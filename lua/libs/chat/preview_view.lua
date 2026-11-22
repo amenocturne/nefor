@@ -76,7 +76,7 @@ local function tool_value(value, result, ctx)
     local display = require("libs.chat.tool_display")
     local contract = type(ctx.state.tool_displays) == "table"
       and ctx.state.tool_displays[name] or nil
-    local projection = display.project(contract, args, nil, false, name)
+    local projection = display.project(contract, args, nil, false)
     if projection then
       label = "▸ " .. tostring(projection.label or name or "tool")
       if projection.primary and projection.primary ~= "" then

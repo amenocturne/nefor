@@ -588,3 +588,26 @@ do
   eq(projected.arguments[1].value, "é\n…", "byte clipping still preserves whole characters")
   eq(rawget(_G, "clipped_bytes"), before, "clipping does not write a global")
 end
+
+do
+  local preview = require("libs.chat.preview_view")
+  local display = require("libs.chat.tool_display")
+  local contract = display.generic("sample")
+  local args = { text = "sample text" }
+  local original_project, original_tui = display.project, tui
+  tui = { text = function(spec) return spec end }
+  display.project = function(...)
+    eq(select("#", ...), 4, "preview uses the display projection signature")
+    local actual_contract, actual_args, result, is_error = ...
+    eq(actual_contract, contract)
+    eq(actual_args, args)
+    eq(result, nil)
+    eq(is_error, false)
+    return { label = "Sample display", primary = "sample text" }
+  end
+  local widget = preview.activity({ item = { value = {
+    kind = "tool_call", value = { name = "sample", arguments = args },
+  } } }, { tool_displays = { sample = contract } })
+  display.project, tui = original_project, original_tui
+  eq(widget.content, "▸ Sample display · sample text", "preview renders the display projection")
+end
