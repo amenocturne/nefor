@@ -41,7 +41,10 @@ type ExecutionOccurrence {identity: String, definition: ExecutionDefinition, pro
 type StoredNode {id: String, role: String, actors: List<Actor>, routes: List<StoredRoute>, messages: List<Message>, operations: List<nefor.mag.ProgramOperation>, nodes: List<LogicalNode>, occurrences: List<DefinitionOccurrence>, executions: List<ExecutionOccurrence>, input: StoredBoundary, output: StoredBoundary}
 type Node<I, O> {id: String, role: String, actors: List<Actor>, routes: List<StoredRoute>, messages: List<Message>, operations: List<nefor.mag.ProgramOperation>, nodes: List<LogicalNode>, occurrences: List<DefinitionOccurrence>, executions: List<ExecutionOccurrence>, input: Port<I>, output: Port<O>}
 type Into = Left | Right | RightSlot(Int)
-type Edge {from: StoredNode, to: StoredNode, routes: List<StoredRoute>, steps: List<Transform>}
+// Named edges may select a concrete boundary instead of the whole node.
+// Keep the node definitions intact for occurrence checks and transparent routing.
+type BoundarySelection = Whole | Selected(StoredBoundary)
+type Edge {from: StoredNode, to: StoredNode, routes: List<StoredRoute>, steps: List<Transform>, source: BoundarySelection, destination: BoundarySelection}
 type Graph {edges: List<Edge>}
 type GraphAnalysis {edges: List<Edge>, all_nodes: List<StoredNode>, nodes: List<StoredNode>, nodes_by_id: Map<String, List<StoredNode>>, actors: List<Actor>, actors_by_id: Map<String, List<Actor>>, input_ports_by_address: Map<String, List<StoredPort>>, output_ports_by_address: Map<String, List<StoredPort>>, routes: List<StoredRoute>, route_input_addresses: List<String>, diagnostic_routes_by_input: Map<String, List<StoredRoute>>, routes_by_input: Map<String, List<StoredRoute>>, routes_by_output: Map<String, List<StoredRoute>>, routes_by_source_actor: Map<String, List<StoredRoute>>, messages: List<Message>, messages_by_input: Map<String, List<Message>>, graph_operations: List<nefor.mag.ProgramOperation>, graph_operations_by_output: Map<String, List<nefor.mag.ProgramOperation>>, edges_by_from_node: Map<String, List<Edge>>, edges_by_to_node: Map<String, List<Edge>>, roots: List<StoredNode>, outputs: List<StoredNode>, terminal_outputs_by_full_port: Map<String, List<StoredNode>>, identity_conflicts: List<String>}
 type GraphProjection {edges: List<Edge>, all_nodes: List<StoredNode>, nodes: List<StoredNode>, actors: List<Actor>, routes: List<StoredRoute>, messages: List<Message>, graph_operations: List<nefor.mag.ProgramOperation>, logical_nodes: List<LogicalNode>, edges_by_from_node: Map<String, List<Edge>>, edges_by_to_node: Map<String, List<Edge>>, roots: List<StoredNode>, outputs: List<StoredNode>, identity_conflicts: List<String>}
@@ -65,7 +68,7 @@ type LowerMessage {to: StoredPort, transforms: List<Transform>, semantic_type: T
 type ResultBoundary {from: StoredBoundary}
 type RouteIdentity {from: StoredPort, to: StoredPort, transforms: List<Transform>}
 type MessageContent<T> {kind: String, value: T}
-type EdgeIdentity {from_node: String, to_node: String, routes: List<StoredRoute>, steps: List<Transform>}
+type EdgeIdentity {from_node: String, to_node: String, routes: List<StoredRoute>, steps: List<Transform>, source: BoundarySelection, destination: BoundarySelection}
 type PortAddressIdentity {endpoint: Endpoint, wire: String}
 type RouteSourceDescription {kind: String, from: String, `type`: TypeDescriptor}
 type RouteHandlerDescription {kind: String, to: String, `type`: TypeDescriptor}
@@ -244,30 +247,39 @@ let transformed_route: fn(StoredPort, StoredPort, List<Transform>) -> StoredRout
 let stored_route<A, B>: fn(Port<A>, Port<B>) -> StoredRoute = |from, to| => transformed_route(store_port(from), store_port(to), [])
 let boundary_routes: fn(StoredBoundary, StoredBoundary) -> List<StoredRoute> = |from, to| => flat_map(((|source| => map(((|destination| => transformed_route(get(source, "port"), get(destination, "port"), concat(get(source, "steps"), get(destination, "steps")))) : fn(BoundaryLeaf) -> StoredRoute), get(to, "leaves"))) : fn(BoundaryLeaf) -> List<StoredRoute>), get(from, "leaves"))
 let connect<A, B>: fn(Port<A>, Port<B>) -> List<StoredRoute> = |from, to| => boundary_routes(store_boundary(from), store_boundary(to))
-let edge_with_steps<I, T, U, O>: fn(Node<I, T>, Node<U, O>, List<Transform>) -> Edge = |from, to, steps| => Edge {from: store_node(from), to: store_node(to), routes: boundary_routes(output_with_steps(store_boundary(get(from, "output")), steps), store_boundary(get(to, "input"))), steps: steps}
-let edge<I, T, U, O>: fn(Node<I, T>, Node<U, O>) -> Edge = |from, to| => Edge {from: store_node(from), to: store_node(to), routes: connect(get(from, "output"), get(to, "input")), steps: []}
+let select_boundary: fn(BoundarySelection, StoredBoundary) -> StoredBoundary = |selection, whole| => match selection {case Whole => whole, case Selected(value) => value}
+let selected_edge: fn(StoredNode, BoundarySelection, StoredNode, BoundarySelection, List<Transform>) -> Edge = |from, source, to, destination, steps| => {
+  let output = select_boundary(source, get(from, "output"))
+  let input = select_boundary(destination, get(to, "input"))
+  Edge {from: from, to: to, routes: boundary_routes(output_with_steps(output, steps), input), steps: steps, source: source, destination: destination}
+}
+let edge_with_steps<I, T, U, O>: fn(Node<I, T>, Node<U, O>, List<Transform>) -> Edge = |from, to, steps| => selected_edge(store_node(from), BoundarySelection.Whole, store_node(to), BoundarySelection.Whole, steps)
+let edge<I, T, U, O>: fn(Node<I, T>, Node<U, O>) -> Edge = |from, to| => edge_with_steps(from, to, [])
 
 let into_pack: fn(TypeDescriptor, String) -> Transform = |owner, constructor| => Transform.Pack(AdtTransform {owner: owner, payload: adt_constructor_payload(owner, constructor), constructor: constructor})
 // An authored slot gets a separate structural path at lowering.
 let explicit_slot_marker = [-1]
-let into_slot: fn(TypeDescriptor, Int) -> Transform = |product, slot| => {
+let into_slot: fn(TypeDescriptor, Int, String) -> Transform = |product, slot, context| => {
   let slot_types = type_components(product)
   let valid_slot = if (=)(slot, 0) then true else (=)(slot, 1)
   let pair = if (=)(type_constructor(product), "") then (=)(count(slot_types), 2) else false
-  if not(pair) then fail(["edge_into: RightSlot requires a pair"]) else if not(valid_slot) then fail(["edge_into: RightSlot index must be 0 or 1"]) else Transform.Assemble(Assembly {inputs: slot_types, output: product, slot: slot, path: explicit_slot_marker, kind: "product"})
+  if not(pair) then fail([str(context, ": RightSlot requires a pair")]) else if not(valid_slot) then fail([str(context, ": RightSlot index must be 0 or 1")]) else Transform.Assemble(Assembly {inputs: slot_types, output: product, slot: slot, path: explicit_slot_marker, kind: "product"})
 }
 
+let into_steps: fn(TypeDescriptor, Into, String) -> List<Transform> = |input, target, context| => {
+  let either = (=)(type_constructor(input), "core.types.Either")
+  match target {
+    case Left => if either then [into_pack(input, "Left")] else fail([str(context, ": Left requires an Either input")]),
+    case Right => if either then [into_pack(input, "Right")] else fail([str(context, ": Right requires an Either input")]),
+    case RightSlot(slot) => if either then [into_slot(adt_constructor_payload(input, "Right"), slot, context), into_pack(input, "Right")] else [into_slot(input, slot, context)],
+  }
+}
 // Target a constructor of Either, or fill one zero-based slot of a pair
 // (the input itself, or the payload of Either.Right).
 let edge_into<I, T, U, O>: fn(Node<I, T>, Node<U, O>, Into) -> Edge = |from, to, target| => {
   let output = type_evidence(type_tag<T>())
   let input = type_evidence(type_tag<U>())
-  let either = (=)(type_constructor(input), "core.types.Either")
-  let steps = match target {
-    case Left => if either then [into_pack(input, "Left")] else fail(["edge_into: Left requires an Either input"]),
-    case Right => if either then [into_pack(input, "Right")] else fail(["edge_into: Right requires an Either input"]),
-    case RightSlot(slot) => if either then [into_slot(adt_constructor_payload(input, "Right"), slot), into_pack(input, "Right")] else [into_slot(input, slot)],
-  }
+  let steps = into_steps(input, target, "edge_into")
   if descriptor_accepts(input, transformed_type(output, steps)) then edge_with_steps(from, to, steps) else fail(["edge_into: incompatible input"])
 }
 let stored_message<P>: fn(StoredPort, P) -> Message = |to, content| => Message {to: to, transforms: [], semantic_type: get(to, "type"), semantic_type_id: get(to, "type_id"), content: pack(content)}
@@ -291,9 +303,9 @@ let output<T>: fn(String) -> Node<T, T> = |id| => pass_node<T>(id, "output")
 let identity<T>: fn(String) -> Node<T, T> = |id| => pass_node<T>(id, "ordinary")
 let output_for<I, T>: fn(String, Node<I, T>) -> Node<T, T> = |id, from| => output<T>(id)
 
-let same_edge: fn(Edge, Edge) -> Bool = |left, right| => if (=)(get(get(left, "from"), "id"), get(get(right, "from"), "id")) then if (=)(get(get(left, "to"), "id"), get(get(right, "to"), "id")) then if serialized_equal(get(left, "steps"), get(right, "steps")) then serialized_equal(get(left, "routes"), get(right, "routes")) else false else false else false
+let same_edge: fn(Edge, Edge) -> Bool = |left, right| => if (=)(get(get(left, "from"), "id"), get(get(right, "from"), "id")) then if (=)(get(get(left, "to"), "id"), get(get(right, "to"), "id")) then if serialized_equal(get(left, "steps"), get(right, "steps")) then if serialized_equal(get(left, "routes"), get(right, "routes")) then if serialized_equal(get(left, "source"), get(right, "source")) then serialized_equal(get(left, "destination"), get(right, "destination")) else false else false else false else false else false
 
-let edge_key: fn(Edge) -> String = |value| => canonical(EdgeIdentity {from_node: get(get(value, "from"), "id"), to_node: get(get(value, "to"), "id"), routes: get(value, "routes"), steps: get(value, "steps")})
+let edge_key: fn(Edge) -> String = |value| => canonical(EdgeIdentity {from_node: get(get(value, "from"), "id"), to_node: get(get(value, "to"), "id"), routes: get(value, "routes"), steps: get(value, "steps"), source: get(value, "source"), destination: get(value, "destination")})
 
 let edge_in: fn(List<Edge>, Edge) -> Bool = |edges, candidate| => not((=)(count(filter(((|value| => same_edge(value, candidate)) : fn(Edge) -> Bool), edges)), 0))
 
@@ -713,10 +725,14 @@ let resolved_output: fn(Map<String, List<Edge>>, List<String>, StoredNode) -> St
   let own = get(node, "output")
   let edges = __map_get_or(incoming, id, ([]: List<Edge>))
   if (=)(count(get(own, "through")), 0) then own else if (=)(count(edges), 0) then own else if contains_string(visited, id) then fail(["transparent boundary cycle"]) else (((| | => {
-    let upstream = map(((|edge| => output_with_steps(resolved_output(incoming, concat(visited, [id]), get(edge, "from")), get(edge, "steps"))) : fn(Edge) -> StoredBoundary), edges)
+    let upstream = map(((|edge| => output_with_steps(resolved_edge_source(incoming, concat(visited, [id]), edge), get(edge, "steps"))) : fn(Edge) -> StoredBoundary), edges)
     let joined = StoredBoundary {`type`: get(get(node, "input"), "type"), type_id: get(get(node, "input"), "type_id"), leaves: flat_map(((|value| => get(value, "leaves")) : fn(StoredBoundary) -> List<BoundaryLeaf>), upstream), through: flat_map(((|value| => get(value, "through")) : fn(StoredBoundary) -> List<Flow>), upstream)}
     substitute_output(joined, own)
   }) : fn() -> StoredBoundary))()
+}
+let resolved_edge_source: fn(Map<String, List<Edge>>, List<String>, Edge) -> StoredBoundary = |incoming, visited, edge| => match get(edge, "source") {
+  case Whole => resolved_output(incoming, visited, get(edge, "from")),
+  case Selected(value) => value,
 }
 let resolved_edges: fn(List<Edge>) -> List<Edge> = |edges| => {
   let incoming = group_by(((|edge| => node_id(get(edge, "to"))) : fn(Edge) -> String), edges)
@@ -724,7 +740,7 @@ let resolved_edges: fn(List<Edge>) -> List<Edge> = |edges| => {
     let from = get(edge, "from")
     let to = get(edge, "to")
     let output = resolved_output(incoming, [], from)
-    Edge {from: stored_node_output(from, output), to: stored_node_output(to, resolved_output(incoming, [], to)), routes: unique_definitions(concat(get(edge, "routes"), boundary_routes(output_with_steps(output, get(edge, "steps")), get(to, "input")))), steps: get(edge, "steps")}
+    Edge {from: stored_node_output(from, output), to: stored_node_output(to, resolved_output(incoming, [], to)), routes: unique_definitions(concat(get(edge, "routes"), boundary_routes(output_with_steps(select_boundary(get(edge, "source"), output), get(edge, "steps")), select_boundary(get(edge, "destination"), get(to, "input"))))), steps: get(edge, "steps"), source: get(edge, "source"), destination: get(edge, "destination")}
   }) : fn(Edge) -> Edge), edges)
 }
 let external_route_occurrences: fn(List<Edge>) -> List<RouteOccurrence> = |edges| => flat_map(((|edge| => indexed_map(((|index, route| => RouteOccurrence {value: route, provenance: occurrence_provenance_for(str(get(get(edge, "from"), "id"), " -> ", get(get(edge, "to"), "id")), concat(route_logical_paths(get(get(edge, "from"), "nodes"), route), route_logical_paths(get(get(edge, "to"), "nodes"), route)), index)}) : fn(Int, StoredRoute) -> RouteOccurrence), get(edge, "routes"))) : fn(Edge) -> List<RouteOccurrence>), edges)
@@ -852,4 +868,15 @@ let result_value_valid: fn(StoredBoundary) -> Bool = |value| => {
   let bad_leaves = filter(((|leaf| => not(descriptor_accepts(expected, transformed_type(get(get(leaf, "port"), "type"), get(leaf, "steps"))))) : fn(BoundaryLeaf) -> Bool), get(value, "leaves"))
   let bad_flows = filter(((|flow| => not(descriptor_accepts(expected, transformed_type(type_evidence(type_tag<Unit>()), get(flow, "steps"))))) : fn(Flow) -> Bool), get(value, "through"))
   if (=)(count(bad_leaves), 0) then (=)(count(bad_flows), 0) else false
+}
+
+// The first stage determines what an edge must supply. The existing route
+// validator still checks the complete chain after boundaries are flattened.
+let transform_input: fn(TypeDescriptor, List<Transform>) -> TypeDescriptor = |whole, steps| => if (=)(count(steps), 0) then whole else match first(steps) {
+  case Unit(expected) => expected,
+  case Project(spec) => get(spec, "input"),
+  case Pack(spec) => get(spec, "payload"),
+  case Unpack(spec) => get(spec, "owner"),
+  case Assemble(spec) => item_at(get(spec, "inputs"), get(spec, "slot")),
+  case EmptyList(_) => whole,
 }

@@ -111,3 +111,23 @@ type ResolvedModel = nefor.actors.ResolvedModel
 type AuthoredModel = nefor.actors.AuthoredModel
 type AgentConfig<M> = nefor.actors.AgentConfig<M>
 let agent = nefor.actors.agent
+
+// Named graph authoring; the whole-node edge_into above remains compatible.
+import nefor.graph.named.{}
+type PortSpec = nefor.graph.named.PortSpec
+type NodeType<C> = nefor.graph.named.NodeType<C>
+type NamedNode = nefor.graph.named.NamedNode
+type InputPort = nefor.graph.named.InputPort
+type OutputPort = nefor.graph.named.OutputPort
+let port = nefor.graph.named.port
+let node_type = nefor.graph.named.node_type
+let node = nefor.graph.named.node
+let subgraph = nefor.graph.named.subgraph
+let whole_input = nefor.graph.named.whole_input
+let whole_output = nefor.graph.named.whole_output
+let wire_output = nefor.graph.named.wire_output
+let input_alternative = nefor.graph.named.input_alternative
+let input_port = nefor.graph.named.input_port
+let output_port = nefor.graph.named.output_port
+let edge = nefor.graph.named.edge
+let edge_named_into = nefor.graph.named.edge_into

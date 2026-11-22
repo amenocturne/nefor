@@ -70,13 +70,62 @@ pub mod kernel {
                 )
             };
             compile(example).expect("compile the exact Book example");
+            let named_example = book
+                .split("## Named, typed ports")
+                .nth(1)
+                .unwrap()
+                .split("```mag\n")
+                .nth(1)
+                .unwrap()
+                .split("\n```")
+                .next()
+                .unwrap();
+            compile(named_example).expect("compile the exact named-ports Book example");
+            let check_diagnostic = |from: &str, to: &str, message: &str| {
+                assert!(named_example.contains(from));
+                let source = named_example.replace(from, to);
+                let diagnostic = compile(&source).unwrap_err().to_string();
+                assert!(diagnostic.contains(message), "{diagnostic}");
+            };
+            check_diagnostic(
+                "start_flag, \"out\"",
+                "start_flag, \"missing\"",
+                "unknown output port flag.missing",
+            );
+            check_diagnostic(
+                "renamed, \"ready\"",
+                "renamed, \"missing\"",
+                "unknown input port receiver.missing",
+            );
+            check_diagnostic(
+                "renamed, \"ready\"",
+                "renamed, \"record\"",
+                "edge flag.out -> receiver.record: incompatible type",
+            );
+            check_diagnostic(
+                "start_text, \"out\", renamed, \"record\", Into.RightSlot(0)",
+                "start_text, \"out\", renamed, \"record\", Into.RightSlot(1)",
+                "edge text.out -> receiver.record: incompatible type",
+            );
+
             let graph = |input: &str, edges: &str| {
+                let named_bindings = if edges.contains("named.edge") {
+                    r#"
+        let named_a = named.subgraph(a, [], [named.whole_output("out", a)])
+        let named_b = named.subgraph(b, [], [named.whole_output("out", b)])
+        let named_c = named.subgraph(c, [], [named.whole_output("out", c)])
+        let named_receiver = named.subgraph(receiver, [named.input_alternative("flag", receiver, "Left"), named.input_alternative("pair", receiver, "Right")], [named.whole_output("out", receiver)])
+"#
+                } else {
+                    ""
+                };
                 format!(
                     r#"
         import core.types.{{Either}}
         import nefor.{{Into, edge_into, identity, source}}
         import nefor.artifact.{{}}
         import nefor.graph.{{}}
+        import nefor.graph.named as named
 
         type Input = {input}
         let a = source("a", "A")
@@ -88,6 +137,7 @@ pub mod kernel {
         let actor = nefor.graph.actor("receiver", "test.receive", [], (), stored, [stored])
         let receiver = nefor.graph.node("receiver", "ordinary", [actor], [], [], port, port)
         let result = nefor.graph.output<Input>("result")
+        {named_bindings}
         nefor.artifact.compile((|g| => nefor.graph.add_edges(g, [
           {edges}
           nefor.graph.edge(receiver, result),
@@ -102,9 +152,13 @@ pub mod kernel {
           edge_into(c, receiver, Into.Right),
           edge_into(b, pair, Into.RightSlot(1)),
           edge_into(pair, receiver, Into.Left),"#;
+            let named = r#"named.edge_into(named_a, "out", named_receiver, "pair", Into.RightSlot(0)),
+          named.edge(named_c, "out", named_receiver, "flag"),
+          named.edge_into(named_b, "out", named_receiver, "pair", Into.RightSlot(1)),"#;
             for (input, edges, solo, assembled) in [
                 ("Either<(String, Int), Bool>", left, "Right", "Left"),
                 ("Either<Bool, (String, Int)>", right, "Left", "Right"),
+                ("Either<Bool, (String, Int)>", named, "Left", "Right"),
             ] {
                 let artifact = compile(&graph(input, edges)).unwrap();
                 let host = shipped_host();
@@ -2175,6 +2229,12 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         assert!(
             host.drain_emits().expect("kernel emits").is_empty(),
             "loading cannot emit mag.run_started"
+        );
+        // Recorded by loading this same program against e17e5832, before the
+        // built-in agent's internal edges were rewritten with named ports.
+        assert_eq!(
+            body["hash"],
+            "sha256:669dfdfeb653410a810ebc030047db76763a48e541a0866f3512f10cacff137c"
         );
         fs::remove_dir_all(root).ok();
     }

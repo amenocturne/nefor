@@ -1,0 +1,109 @@
+// Named ports are compile-time views over the existing wiring. Config, port
+// names, and bindings never enter the runtime artifact.
+import nefor.graph as g
+
+type PortSpec {name: String, descriptor: TypeDescriptor}
+type NodeType<C> {name: String, config: TypeTag<C>, in_ports: List<PortSpec>, out_ports: List<PortSpec>}
+type InputPort {name: String, boundary: g.StoredBoundary, steps: List<g.Transform>}
+type OutputPort {name: String, boundary: g.StoredBoundary}
+type NamedNode {backing: g.StoredNode, in_ports: List<InputPort>, out_ports: List<OutputPort>}
+
+let port<T>: fn(String) -> PortSpec = |name| => PortSpec {name: name, descriptor: type_evidence(type_tag<T>())}
+let node_type<C>: fn(String, List<PortSpec>, List<PortSpec>) -> NodeType<C> = |name, in_ports, out_ports| => {
+  let valid = unique_names(map(spec_name, in_ports))
+  if (if valid then unique_names(map(spec_name, out_ports)) else false) then NodeType<C> {name: name, config: type_tag<C>(), in_ports: in_ports, out_ports: out_ports} else fail([str("invalid or duplicate port on node type ", name)])
+}
+let unique_names: fn(List<String>) -> Bool = |names| => (=)(count(names), count(g.unique_definitions(filter(((|name| => not((=)(name, ""))) : fn(String) -> Bool), names))))
+let spec_name: fn(PortSpec) -> String = |value| => get(value, "name")
+let input_name: fn(InputPort) -> String = |value| => get(value, "name")
+let output_name: fn(OutputPort) -> String = |value| => get(value, "name")
+let id: fn(NamedNode) -> String = |node| => get(get(node, "backing"), "id")
+let address: fn(String, String) -> String = |node, name| => str(node, ".", name)
+
+// Bind an entire existing boundary, a constructor of an input, or a concrete
+// output wire. A constructor binding adds Pack; whole in_ports and wires do not.
+let whole_input<I, O>: fn(String, g.Node<I, O>) -> InputPort = |name, node| => InputPort {name: name, boundary: g.store_boundary(get(node, "input")), steps: []}
+let whole_output<I, O>: fn(String, g.Node<I, O>) -> OutputPort = |name, node| => OutputPort {name: name, boundary: g.store_boundary(get(node, "output"))}
+let wire_output<T>: fn(String, g.Port<T>) -> OutputPort = |name, bound| => OutputPort {name: name, boundary: g.store_boundary(bound)}
+let input_alternative<I, O>: fn(String, g.Node<I, O>, String) -> InputPort = |name, node, constructor| => {
+  let input = g.store_boundary(get(node, "input"))
+  InputPort {name: name, boundary: input, steps: [g.into_pack(get(input, "type"), constructor)]}
+}
+
+let lookup_input: fn(NamedNode, String) -> InputPort = |node, name| => {
+  let found = filter(((|value| => (=)(input_name(value), name)) : fn(InputPort) -> Bool), get(node, "in_ports"))
+  if (=)(count(found), 1) then first(found) else fail([str("unknown input port ", address(id(node), name))])
+}
+let lookup_output: fn(NamedNode, String) -> OutputPort = |node, name| => {
+  let found = filter(((|value| => (=)(output_name(value), name)) : fn(OutputPort) -> Bool), get(node, "out_ports"))
+  if (=)(count(found), 1) then first(found) else fail([str("unknown output port ", address(id(node), name))])
+}
+let input_port: fn(String, NamedNode, String) -> InputPort = |name, node, existing| => assoc(lookup_input(node, existing), "name", name)
+let output_port: fn(String, NamedNode, String) -> OutputPort = |name, node, existing| => assoc(lookup_output(node, existing), "name", name)
+
+let input_type: fn(InputPort) -> TypeDescriptor = |bound| => g.transform_input(get(get(bound, "boundary"), "type"), get(bound, "steps"))
+let output_type: fn(OutputPort) -> TypeDescriptor = |bound| => get(get(bound, "boundary"), "type")
+let validate_declaration<C>: fn(NodeType<C>, NamedNode) -> NamedNode = |declaration, node| => {
+  let in_ports = get(declaration, "in_ports")
+  let out_ports = get(declaration, "out_ports")
+  let bad_inputs = filter(((|spec| => not(g.serialized_equal(get(spec, "descriptor"), input_type(lookup_input(node, spec_name(spec)))))) : fn(PortSpec) -> Bool), in_ports)
+  let bad_outputs = filter(((|spec| => not(g.serialized_equal(get(spec, "descriptor"), output_type(lookup_output(node, spec_name(spec)))))) : fn(PortSpec) -> Bool), out_ports)
+  if not((=)(count(bad_inputs), 0)) then fail([str("wrong type for input port ", address(id(node), spec_name(first(bad_inputs))))]) else
+  if not((=)(count(bad_outputs), 0)) then fail([str("wrong type for output port ", address(id(node), spec_name(first(bad_outputs))))]) else
+  if (if (=)(count(in_ports), count(get(node, "in_ports"))) then (=)(count(out_ports), count(get(node, "out_ports"))) else false) then node else fail([str("undeclared port on node ", id(node))])
+}
+
+// A re-export must resolve inside its parent, not to an unrelated node
+// elsewhere in the enclosing graph.
+let owns_leaves: fn(g.StoredBoundary, List<g.StoredPort>) -> Bool = |bound, ports| => {
+  let foreign = filter(((|leaf| => not(((not((=)(count(filter(((|port| => g.serialized_equal(port, get(leaf, "port"))) : fn(g.StoredPort) -> Bool), ports)), 0)))))) : fn(g.BoundaryLeaf) -> Bool), get(bound, "leaves"))
+  (=)(count(foreign), 0)
+}
+let check_input: fn(g.StoredNode, InputPort) -> InputPort = |node, bound| => {
+  let ports = map(((|actor| => get(actor, "input")) : fn(g.Actor) -> g.StoredPort), get(node, "actors"))
+  if owns_leaves(get(bound, "boundary"), ports) then bound else fail([str("input port ", address(get(node, "id"), input_name(bound)), " binds outside its node")])
+}
+let check_output: fn(g.StoredNode, OutputPort) -> OutputPort = |node, bound| => {
+  let ports = flat_map(((|actor| => get(actor, "outputs")) : fn(g.Actor) -> List<g.StoredPort>), get(node, "actors"))
+  if owns_leaves(get(bound, "boundary"), ports) then bound else fail([str("output port ", address(get(node, "id"), output_name(bound)), " binds outside its node")])
+}
+
+// Attach names to a composed node's existing flattened boundaries. Re-export
+// a child's port with input_port/output_port; no child gains a runtime wrapper.
+let subgraph<I, O>: fn(g.Node<I, O>, List<InputPort>, List<OutputPort>) -> NamedNode = |node, in_ports, out_ports| => {
+  let name = get(node, "id")
+  if (if unique_names(map(input_name, in_ports)) then unique_names(map(output_name, out_ports)) else false) then {
+    let backing = g.store_node(node)
+    NamedNode {
+      backing: backing,
+      in_ports: map(((|bound| => check_input(backing, bound)) : fn(InputPort) -> InputPort), in_ports),
+      out_ports: map(((|bound| => check_output(backing, bound)) : fn(OutputPort) -> OutputPort), out_ports),
+    }
+  } else fail([str("invalid or duplicate port on node ", name)])
+}
+let node<C>: fn(NodeType<C>, C, fn(C) -> NamedNode) -> NamedNode = |declaration, config, build| => validate_declaration(declaration, build(config))
+
+let selection: fn(g.StoredBoundary, g.StoredBoundary) -> g.BoundarySelection = |bound, whole| => if g.serialized_equal(bound, whole) then g.BoundarySelection.Whole else g.BoundarySelection.Selected(bound)
+let wire_edge: fn(NamedNode, OutputPort, NamedNode, InputPort, List<g.Transform>) -> g.Edge = |from, out, to, in, steps| => {
+  let context = str("edge ", address(id(from), output_name(out)), " -> ", address(id(to), input_name(in)))
+  let expected = g.transform_input(input_type(in), steps)
+  let left = get(from, "backing")
+  let right = get(to, "backing")
+  let out_boundary = get(out, "boundary")
+  let in_boundary = get(in, "boundary")
+  let source = selection(out_boundary, get(left, "output"))
+  let destination = selection(in_boundary, get(right, "input"))
+  if not(descriptor_accepts(expected, output_type(out))) then fail([str(context, ": incompatible type; expected ", canonical(expected), ", got ", canonical(output_type(out)))]) else
+  if (if g.serialized_equal(out_boundary, get(left, "output")) then false else not((=)(count(get(out_boundary, "through")), 0))) then fail([str(context, ": a transparent output must be the whole output boundary")]) else
+  if (if g.serialized_equal(in_boundary, get(right, "input")) then false else not((=)(count(get(get(right, "output"), "through")), 0))) then fail([str(context, ": a transparent node must use its whole input boundary")]) else
+  g.selected_edge(left, source, right, destination, concat(steps, get(in, "steps")))
+}
+let edge: fn(NamedNode, String, NamedNode, String) -> g.Edge = |from, out, to, in| => wire_edge(from, lookup_output(from, out), to, lookup_input(to, in), [])
+let edge_into: fn(NamedNode, String, NamedNode, String, g.Into) -> g.Edge = |from, out, to, in, target| => {
+  let source = lookup_output(from, out)
+  let destination = lookup_input(to, in)
+  let context = str("edge_into ", address(id(from), out), " -> ", address(id(to), in))
+  wire_edge(from, source, to, destination, g.into_steps(input_type(destination), target, context))
+}
+
+let routes: fn(g.Edge) -> List<g.StoredRoute> = |value| => get(value, "routes")
