@@ -307,11 +307,15 @@ function M.reduce(previous, body)
       -- Model context only; no delta reaches the transcript.
     elseif message and message.role == "user" and type(chunk) == "table"
         and chunk.kind == "structured" and message.display_text == nil then
+      message = copy_map(message)
+      state.messages[change.message_id] = message
       message.display_text = authored_prompt.display_text({
         role = "user", authored_prompt = message.authored_prompt, structured = { chunk.data },
       })
     elseif message and message.role == "assistant" and type(chunk) == "table"
         and type(chunk.data) == "string" and chunk.data ~= "" then
+      message = copy_map(message)
+      state.messages[change.message_id] = message
       message.streamed = true
       if chunk.kind == "text" then
         if message.turn_id ~= nil then

@@ -42,6 +42,7 @@ reduce({
     message = { id = "assistant", turn_id = "turn-1", role = "assistant" },
   },
 })
+local before_stream = state
 actions = reduce({
   kind = "conversation.projection.delta", conversation_id = "root",
   change = {
@@ -50,6 +51,8 @@ actions = reduce({
   },
 })
 eq(actions[1].kind, "reasoning_delta", "reasoning remains distinct")
+eq(before_stream.messages.assistant.streamed, false, "streaming does not mutate the previous assistant record")
+eq(state.messages.assistant.streamed, true, "the new assistant record is marked streamed")
 actions = reduce({
   kind = "conversation.projection.delta", conversation_id = "root",
   change = {
@@ -155,11 +158,15 @@ local function structured_user_actions(chunk_data, completed)
       id = "structured-user", turn_id = "structured-turn", role = "user",
     } },
   }))
+  local before_chunk = structured
   structured = select(1, projection.reduce(structured, {
     kind = "conversation.projection.delta", conversation_id = "structured",
     change = { kind = "content_chunk_appended", message_id = "structured-user",
       chunk = { kind = "structured", data = chunk_data } },
   }))
+  eq(before_chunk.messages["structured-user"].display_text, nil,
+    "structured chunks do not mutate the previous user record")
+  assert(structured.messages["structured-user"].display_text ~= nil)
   local produced
   structured, produced = projection.reduce(structured, {
     kind = "conversation.projection.delta", conversation_id = "structured",
