@@ -453,6 +453,20 @@ if boot_prompt ~= nil and startup.session_id ~= nil then
     end
   end)
 end
+if startup.frontend == "tui" and startup.session_id ~= nil then
+  local envelope = require("core.envelope")
+  startup_request_id = "startup-resume-" .. envelope.uuid_lite()
+  -- Pre-activation failures have no session_start to correlate in the TUI.
+  nefor.bus.on_event("sessions.transition_failed", function(entry)
+    local env = require("core.json_decode").owned(entry.payload)
+    local body = env.body
+    if env.from ~= "sessions" or body.request_id ~= startup_request_id
+        or body.session_id ~= startup.session_id or sessions.current_id() ~= nil then return end
+    envelope.emit_as("startup", "nefor-tui", {
+      kind = "chat.popup", level = "error", title = "Startup resume failed", message = body.message,
+    })
+  end)
+end
 local active_session = sessions.init(startup.session_id, startup_request_id)
 startup_args.apply_mode(startup, agentic_loop)
 if active_session ~= nil and startup.session_id == nil then submit_boot_prompt() end
