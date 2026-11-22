@@ -52,6 +52,8 @@ eq(run_panel.member_label("lead", "other.lead.entry"), "other.lead.entry",
   "arbitrary prefixes are not stripped")
 
 local state = { runs = {} }
+eq(run_panel.actor_busy(state, "unknown", "worker.entry", 0), state,
+  "activity for an unknown run leaves the panel unchanged")
 state = run_panel.mag_run_started(state, "run", "workflow", "lead", 0)
 state = run_panel.actor_spawned(state, "run", "worker.entry", "entry", 100)
 state = run_panel.actor_ready(state, "run", "worker.entry", 110)

@@ -503,7 +503,9 @@ end
 -- `mag.actor_busy` — an activation was delivered; the member ticks its
 -- current activation from here while retaining prior active intervals.
 function M.actor_busy(state, run_id, actor_id, now_ms)
-  local node = ((state.runs or {})[run_id].nodes or {})[actor_id] or {}
+  local run = state.runs and state.runs[run_id]
+  if not run then return state end
+  local node = (run.nodes or {})[actor_id] or {}
   return mark_actor(state, run_id, actor_id, now_ms, "working", {
     started_at_ms = node.started_at_ms or now_ms,
     activation_started_at_ms = node.status == "working"
