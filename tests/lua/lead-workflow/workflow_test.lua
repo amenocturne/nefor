@@ -1488,10 +1488,30 @@ local function start_file_run(firing_id, file)
   return exec.body.run_id
 end
 
+-- Drive the real scheduler with a fake process that reports exit even after
+-- kill, as nefor.process does. This avoids waiting for the real deadline.
+local function mock_grace_process()
+  local timers = {}
+  local process = nefor.process
+  lw._internals.set_grace_scheduler(nil)
+  local function spawn_timer(opts)
+    local timer = { exit = opts.on_exit, killed = false }
+    function timer:kill()
+      self.killed = true
+      return true
+    end
+    timers[#timers + 1] = timer
+    return timer
+  end
+  nefor.process = { spawn = spawn_timer }
+  return timers, function() nefor.process = process end
+end
+
 do
   fresh()
-  local timers = controlled_grace()
+  local timers, restore_spawn = mock_grace_process()
   local run_id = start_file_run("grace-fast-success", "grace-fast-success.mag")
+  restore_spawn()
   assert_eq(tool_result("grace-fast-success"), nil,
     "execute remains open during the grace window")
   _test.calls_clear()
@@ -1502,9 +1522,15 @@ do
     "completion before grace returns the canonical terminal result")
   assert_eq(result.body.output.result.value, "fast result",
     "sync result preserves canonical payload")
-  assert_true(timers[1].canceled, "terminal settlement cancels its deadline")
+  assert_true(timers[1].killed, "terminal settlement stops the deadline process")
   assert_eq(has_relayed_lead_turn(), false,
     "sync-delivered completion is not relayed as a second lead turn")
+  _test.calls_clear()
+  timers[1].exit(-1)
+  assert_eq(tool_result("grace-fast-success"), nil,
+    "the canceled timer exit does not emit another tool result")
+  assert_eq(has_relayed_lead_turn(), false,
+    "the canceled timer exit does not relay a lead turn")
 end
 
 do
@@ -1528,10 +1554,12 @@ end
 
 do
   fresh()
-  local timers = controlled_grace()
+  local timers, restore_spawn = mock_grace_process()
   local run_id = start_file_run("grace-timeout", "grace-timeout.mag")
+  restore_spawn()
   _test.calls_clear()
-  timers[1].callback()
+  assert_eq(timers[1].killed, false, "the pending workflow keeps its deadline")
+  timers[1].exit(0)
   local ack = tool_result("grace-timeout")
   assert_eq(ack.body.output.status, "executing",
     "deadline returns the existing async acknowledgment")

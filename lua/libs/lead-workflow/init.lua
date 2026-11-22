@@ -165,12 +165,17 @@ local termination_scheduler
 
 local function default_grace_scheduler(delay_ms, callback)
   local seconds = math.max(delay_ms, 1) / 1000
+  local canceled = false
   local timer = nefor.process.spawn({
     cmd = "sh",
     args = { "-c", "sleep " .. tostring(seconds) },
-    on_exit = callback,
+    on_exit = function()
+      if not canceled then callback() end
+    end,
   })
   return function()
+    -- Killing the process still queues its exit callback; that is not a deadline.
+    canceled = true
     pcall(function() timer:kill() end)
   end
 end

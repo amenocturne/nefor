@@ -15,9 +15,9 @@
 //!
 //! ## Process userdata
 //!
-//! `nefor.process.spawn(...)` returns a userdata with `kill()` /
-//! `wait()` / `write_stdin(bytes)` methods. The userdata holds the kill
-//! handle and a one-shot for the exit-wait future.
+//! `nefor.process.spawn(...)` returns a userdata with synchronous `kill()`
+//! and `write_stdin(bytes)` methods. They enqueue requests; only Tokio tasks
+//! touch the child and its stdin. Completion is reported through `on_exit`.
 //!
 //! ## Stdin policy
 //!
@@ -33,8 +33,8 @@ use std::sync::{Arc, Mutex as SyncMutex};
 
 use mlua::{Function, Lua, RegistryKey, Table, UserData, UserDataMethods};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, Command};
-use tokio::sync::{mpsc, oneshot, watch, Mutex};
+use tokio::process::Command;
+use tokio::sync::{mpsc, watch};
 
 /// Errors-as-data sentinel for `nefor.process.run` spawn failures. The
 /// caller branches on `code` (any non-zero value) rather than handling
@@ -165,8 +165,7 @@ pub fn install_process(
         let on_stderr_key = stash_fn(&spawn_lua, on_stderr)?;
         let on_exit_key = stash_fn(&spawn_lua, on_exit)?;
 
-        // Line-dispatch channel. Capacity is generous — most subprocesses
-        // produce a manageable trickle of output and backpressure is fine.
+        // Readers enqueue output without waiting for the Lua callback.
         let (tx, mut rx) = mpsc::unbounded_channel::<DispatchMsg>();
 
         // stdout reader.
@@ -213,28 +212,31 @@ pub fn install_process(
             })
         });
 
-        // Optional stdin pre-write: write `stdin_string` and drop stdin to
-        // close the pipe. Callers who want interactive write-multiple use
-        // the userdata's `write_stdin(bytes)` method instead (and should
-        // omit the top-level `stdin` option).
-        let shared_stdin: Arc<Mutex<Option<ChildStdin>>> = Arc::new(Mutex::new(child.stdin.take()));
-        if let Some(payload) = stdin_string {
-            let stdin = Arc::clone(&shared_stdin);
-            tokio::spawn(async move {
-                let mut guard = stdin.lock().await;
-                if let Some(s) = guard.as_mut() {
-                    if let Err(e) = s.write_all(payload.as_bytes()).await {
+        let (stdin_tx, stdin_writer) = match (child.stdin.take(), stdin_string) {
+            (Some(mut pipe), Some(payload)) => (
+                None,
+                Some(tokio::spawn(async move {
+                    if let Err(e) = pipe.write_all(payload.as_bytes()).await {
                         tracing::warn!(error = %e, "process stdin pre-write failed");
                     }
-                    // Drop to close the pipe and signal EOF to the child.
-                }
-                *guard = None;
-            });
-        }
+                    // Drop the pipe to signal EOF, even with stdin_piped = true.
+                })),
+            ),
+            (Some(mut pipe), None) => {
+                let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+                let writer = tokio::spawn(async move {
+                    while let Some(bytes) = rx.recv().await {
+                        if let Err(e) = pipe.write_all(&bytes).await {
+                            tracing::warn!(error = %e, "process write_stdin failed");
+                            break;
+                        }
+                    }
+                });
+                (Some(tx), Some(writer))
+            }
+            (None, _) => (None, None),
+        };
 
-        // Exit waiter — converts `child.wait().await` into a dispatch message.
-        // We also provide `wait_done_rx` for the userdata's `wait()` method.
-        let (exit_tx_user, exit_rx_user) = oneshot::channel::<i32>();
         let (terminate_tx, mut terminate_rx) = watch::channel(false);
         match runtime_processes.lock() {
             Ok(mut controls) => controls.push(terminate_tx.clone()),
@@ -243,33 +245,57 @@ pub fn install_process(
         let process_group = child.id();
         let tx_exit = tx.clone();
         tokio::spawn(async move {
-            let waited = tokio::select! {
-                status = child.wait() => status,
+            // Keep the leader unreaped while descendants can still hold the
+            // output pipes. This keeps its group ID reserved and lets kill or
+            // shutdown stop the group even after the leader itself exits.
+            let drain = async {
+                if let Some(reader) = stdout_reader {
+                    let _ = reader.await;
+                }
+                if let Some(reader) = stderr_reader {
+                    let _ = reader.await;
+                }
+            };
+            tokio::pin!(drain);
+            tokio::select! {
+                biased;
                 changed = terminate_rx.changed() => {
-                    if changed.is_ok() && *terminate_rx.borrow() {
+                    if changed.is_ok() {
+                        terminate_process_tree(&mut child, process_group);
+                    }
+                    if let Some(writer) = &stdin_writer {
+                        writer.abort();
+                    }
+                    drain.await;
+                }
+                () = &mut drain => {}
+            }
+
+            // EOF can also arrive before the process exits.
+            let status = tokio::select! {
+                biased;
+                changed = terminate_rx.changed() => {
+                    if changed.is_ok() {
                         terminate_process_tree(&mut child, process_group);
                     }
                     child.wait().await
                 }
+                status = child.wait() => status,
             };
-            let code = match waited {
+            if let Some(writer) = stdin_writer {
+                writer.abort();
+                let _ = writer.await;
+            }
+            let code = match status {
                 Ok(status) => status.code().unwrap_or(-1),
                 Err(e) => {
                     tracing::warn!(error = %e, "process wait failed");
                     -1
                 }
             };
-
-            // Child exit and pipe EOF are separate async observations. Publish
-            // Exit only after both readers have drained every preceding line.
-            if let Some(reader) = stdout_reader {
-                let _ = reader.await;
-            }
-            if let Some(reader) = stderr_reader {
-                let _ = reader.await;
-            }
-
-            let _ = exit_tx_user.send(code);
+            // Both readers have finished. The handle is no longer live
+            // by the time Lua sees the terminal callback.
+            drop(terminate_rx);
             let _ = tx_exit.send(DispatchMsg::Exit(code));
         });
         // Serialization task: preserve the process stream order while
@@ -303,8 +329,7 @@ pub fn install_process(
                                 code,
                             });
                         }
-                        // Exit is terminal — drain any remaining messages
-                        // then stop.
+                        // Exit is terminal; all output was already queued.
                         break;
                     }
                 }
@@ -312,8 +337,7 @@ pub fn install_process(
         });
 
         Ok(ProcessHandle {
-            exit_rx: Arc::new(Mutex::new(Some(exit_rx_user))),
-            stdin: shared_stdin,
+            stdin: stdin_tx,
             terminate: terminate_tx,
         })
     })?;
@@ -503,59 +527,25 @@ fn invoke_exit_handler(lua: &Lua, key: &RegistryKey, code: i32) {
 }
 
 /// Lua-visible handle returned by `nefor.process.spawn`.
-///
-/// `wait()` yields until the child exits and returns its status code.
-/// `kill()` is best-effort: on Unix it sends SIGKILL via the pid; on
-/// Windows it's a no-op for MVP (callers wanting cross-platform signaling
-/// can build on top later).
-/// `write_stdin(bytes)` writes to the child's stdin if the pipe is still
-/// open. Writing after exit is a no-op, not an error.
+/// `write_stdin` reports queue acceptance, not delivery to the child.
+/// `kill` requests group termination on Unix (child-only elsewhere).
+/// Neither operation waits for I/O or exit.
 pub struct ProcessHandle {
-    exit_rx: Arc<Mutex<Option<oneshot::Receiver<i32>>>>,
-    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    stdin: Option<mpsc::UnboundedSender<Vec<u8>>>,
     terminate: watch::Sender<bool>,
 }
 
 impl UserData for ProcessHandle {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        // wait() -> exit code. Yields the Lua coroutine until the child
-        // exits; safe to call multiple times — subsequent calls after the
-        // receiver is consumed return -1.
-        methods.add_async_method("wait", |_, this, ()| async move {
-            let mut guard = this.exit_rx.lock().await;
-            match guard.take() {
-                Some(rx) => match rx.await {
-                    Ok(code) => Ok(code),
-                    Err(_) => Ok(-1),
-                },
-                None => Ok(-1),
-            }
+        methods.add_method("write_stdin", |_, this, data: mlua::String| {
+            Ok(!*this.terminate.borrow()
+                && this
+                    .stdin
+                    .as_ref()
+                    .is_some_and(|stdin| stdin.send(data.as_bytes().to_vec()).is_ok()))
         });
-
-        // write_stdin(bytes) -> bool indicating whether the write was
-        // accepted (stdin still open) vs dropped (already closed).
-        methods.add_async_method("write_stdin", |_, this, data: String| async move {
-            let mut guard = this.stdin.lock().await;
-            match guard.as_mut() {
-                Some(pipe) => match pipe.write_all(data.as_bytes()).await {
-                    Ok(()) => Ok(true),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "process write_stdin failed");
-                        Ok(false)
-                    }
-                },
-                None => Ok(false),
-            }
-        });
-
-        methods.add_async_method("kill", |_, this, ()| async move {
-            Ok(signal_termination(&this.terminate))
-        });
+        methods.add_method("kill", |_, this, ()| Ok(this.terminate.send(true).is_ok()));
     }
-}
-
-fn signal_termination(terminate: &watch::Sender<bool>) -> bool {
-    terminate.send(true).is_ok()
 }
 
 #[cfg(test)]
@@ -610,18 +600,12 @@ mod tests {
                 on_stdout = on_stdout,
                 on_exit = on_exit,
             })
-            return proc:wait()
             "#,
         )
-        .eval_async::<i32>()
-        .await
-        .expect("wait ok");
+        .exec()
+        .unwrap();
 
-        // Let the serializer enqueue, then invoke callbacks as the broker would.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        while let Ok(callback) = callback_rx.try_recv() {
-            invoke_runtime_callback(&lua, callback);
-        }
+        pump_to_exit(&lua, &mut callback_rx).await;
 
         let lines = lines.lock().unwrap().clone();
         let exit = *exit.lock().unwrap();
@@ -678,21 +662,12 @@ mod tests {
                 on_stderr = on_stderr,
                 on_exit = on_exit,
             })
-            return proc:wait()
             "#,
         )
-        .eval_async::<i32>()
-        .await
-        .expect("wait ok");
+        .exec()
+        .unwrap();
 
-        while observed.lock().unwrap().2.is_none() {
-            let callback =
-                tokio::time::timeout(std::time::Duration::from_secs(1), callback_rx.recv())
-                    .await
-                    .expect("process callbacks stalled")
-                    .expect("process callback channel closed");
-            invoke_runtime_callback(&lua, callback);
-        }
+        pump_to_exit(&lua, &mut callback_rx).await;
 
         let observed = observed.lock().unwrap();
         assert_eq!(observed.0.len(), 64);
@@ -709,8 +684,7 @@ mod tests {
         let (lua, _callback_rx) = setup();
         let err = lua
             .load(r#"nefor.process.spawn({ cmd = "" })"#)
-            .exec_async()
-            .await
+            .exec()
             .expect_err("empty cmd must error");
         assert!(err.to_string().contains("non-empty"));
     }
@@ -720,8 +694,7 @@ mod tests {
         let (lua, _callback_rx) = setup();
         let err = lua
             .load(r#"nefor.process.spawn({ cmd = "definitely-not-a-real-binary-xxxyyyzzz" })"#)
-            .exec_async()
-            .await
+            .exec()
             .expect_err("missing binary must error");
         assert!(err.to_string().contains("failed to spawn"));
     }
@@ -794,48 +767,74 @@ mod tests {
         assert!(stderr.contains("spawn failed"), "got: {stderr}");
     }
 
+    async fn pump_to_exit(lua: &Lua, rx: &mut RuntimeCallbackReceiver) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let callback = rx.recv().await.expect("process callback channel closed");
+                let exited = matches!(callback, RuntimeCallback::ProcessExit { .. });
+                invoke_runtime_callback(lua, callback);
+                if exited {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("process callbacks stalled");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
-    async fn kill_terminates_and_reaps_spawned_process_group() {
-        let (lua, _callback_rx) = setup();
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("descendant.pid");
-        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
-        let wait_for_pid = format!(
-            "i=0; while [ ! -s '{}' ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i + 1)); done; [ -s '{}' ]",
-            pid_file.display(),
-            pid_file.display()
-        );
-        lua.globals().set("script", script).unwrap();
-        lua.globals().set("wait_for_pid", wait_for_pid).unwrap();
-        let (killed, code): (bool, i32) = lua
-            .load(
-                r#"
-            local proc = nefor.process.spawn({ cmd = "sh", args = { "-c", script } })
-            local ready = nefor.process.spawn({ cmd = "sh", args = { "-c", wait_for_pid } })
-            assert(ready:wait() == 0, "descendant pid was not published")
-            local killed = proc:kill()
-            return killed, proc:wait()
+    async fn synchronous_handlers_echo_and_stop_group_without_waiting_for_stdin() {
+        let (lua, mut callback_rx) = setup();
+        lua.load(
+            r#"
+            local proc
+            stderr = {}
+            local function start()
+                proc = nefor.process.spawn({
+                    cmd = "sh",
+                    args = { "-c", [[
+                        IFS= read -r one; IFS= read -r two
+                        printf '%s/%s\n' "$one" "$two"
+                        # Only the grandchild prints ready. It never reads
+                        # stdin and holds stdout open until the group stops.
+                        grandchild() { printf 'tail' >&2; echo ready; exec sleep 30; }
+                        (grandchild & wait) &
+                        wait
+                    ]] },
+                    stdin_piped = true,
+                    on_stdout = function(line)
+                        if line == "ready" then
+                            assert(proc:write_stdin(string.rep("x", 1024 * 1024)))
+                            stopped = proc:kill()
+                        else
+                            echo = line
+                        end
+                    end,
+                    on_stderr = function(line) stderr[#stderr + 1] = line end,
+                    on_exit = function(code)
+                        status = code
+                        stderr_at_exit = table.concat(stderr)
+                        accepted_after_exit = proc:write_stdin("late")
+                        stopped_after_exit = proc:kill()
+                    end,
+                })
+                assert(proc:write_stdin("first\n"))
+                assert(proc:write_stdin("second\n"))
+            end
+            start()
         "#,
-            )
-            .eval_async()
-            .await
+        )
+        .exec()
+        .unwrap();
+        pump_to_exit(&lua, &mut callback_rx).await;
+        let observed: (String, bool, i32, String, bool, bool) = lua
+            .load("return echo, stopped, status, stderr_at_exit, accepted_after_exit, stopped_after_exit")
+            .eval()
             .unwrap();
-        assert!(killed);
-        assert_ne!(code, 0);
-        let pid: i32 = std::fs::read_to_string(pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while unsafe { libc::kill(pid, 0) } == 0 && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert_ne!(
-            unsafe { libc::kill(pid, 0) },
-            0,
-            "descendant remained alive after kill"
+        assert_eq!(
+            observed,
+            ("first/second".into(), true, -1, "tail".into(), false, false)
         );
     }
 
