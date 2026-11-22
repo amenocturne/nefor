@@ -5,6 +5,7 @@ import nefor.actors.{}
 import nefor.collections.{}
 import nefor.contracts.{}
 import nefor.human.{}
+import nefor.graph.{}
 import nefor.path.{}
 import nefor.process.{}
 import nefor.retry.{}
@@ -42,6 +43,10 @@ let result_map = nefor.workflow.result_map
 let result_map_named = nefor.workflow.result_map_named
 let map_error = nefor.workflow.map_error
 let map_error_named = nefor.workflow.map_error_named
+
+// nefor.graph: target part of a node input.
+type Into = nefor.graph.Into
+let edge_into = nefor.graph.edge_into
 
 // nefor.contracts: what agents and commands take and return.
 type TextAnswer = nefor.contracts.TextAnswer

@@ -36,6 +36,147 @@ pub mod kernel {
             host
         }
 
+        // Compile the public API through the ordinary graph pipeline, then feed a
+        // concrete receiver via its installed routes with controlled source arrivals.
+        #[test]
+        fn edge_into_interleaves_complete_alternative_with_waiting_pair() {
+            use mlua::LuaSerdeExt;
+            use serde_json::json;
+            let book = include_str!("../../../mag/book/02. nefor/02. Graphs as Library Data.md");
+            let example = book
+                .split("## Targeting part of an input")
+                .nth(1)
+                .unwrap()
+                .split("```mag\n")
+                .nth(1)
+                .unwrap()
+                .split("\n```")
+                .next()
+                .unwrap();
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let starter = root.join("examples/nefor-agent");
+            let contracts = json!({"factory_contracts": [
+                {"identity":"nefor.factory.source","type_scheme":{"input_tags":["mag.Unit"],"outputs":["nefor.graph.Value"]}},
+                {"identity":"test.receive","type_scheme":{"input_tags":["test.Value"],"outputs":["test.Value"]}}
+            ]});
+            let compile = |source: &str| {
+                nefor_mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
+                    source,
+                    &starter,
+                    contracts.clone(),
+                    &[root.join("mag/lib"), starter.join("mag/lib")],
+                    nefor_mag::CompilerOptions::default(),
+                    nefor_mag::SyntaxMode::New,
+                )
+            };
+            compile(example).expect("compile the exact Book example");
+            let graph = |input: &str, edges: &str| {
+                format!(
+                    r#"
+        import core.types.{{Either}}
+        import nefor.{{Into, edge_into, identity, source}}
+        import nefor.artifact.{{}}
+        import nefor.graph.{{}}
+
+        type Input = {input}
+        let a = source("a", "A")
+        let c = source("c", true)
+        let b = source("b", 2)
+        let pair = identity<(String, Int)>("pair")
+        let port = nefor.graph.port("receiver", type_tag<Input>(), "test.Value")
+        let stored = nefor.graph.store_port(port)
+        let actor = nefor.graph.actor("receiver", "test.receive", [], (), stored, [stored])
+        let receiver = nefor.graph.node("receiver", "ordinary", [actor], [], [], port, port)
+        let result = nefor.graph.output<Input>("result")
+        nefor.artifact.compile((|g| => nefor.graph.add_edges(g, [
+          {edges}
+          nefor.graph.edge(receiver, result),
+        ])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+        "#
+                )
+            };
+            let right = r#"edge_into(a, receiver, Into.RightSlot(0)),
+          edge_into(c, receiver, Into.Left),
+          edge_into(b, receiver, Into.RightSlot(1)),"#;
+            let left = r#"edge_into(a, pair, Into.RightSlot(0)),
+          edge_into(c, receiver, Into.Right),
+          edge_into(b, pair, Into.RightSlot(1)),
+          edge_into(pair, receiver, Into.Left),"#;
+            for (input, edges, solo, assembled) in [
+                ("Either<(String, Int), Bool>", left, "Right", "Left"),
+                ("Either<Bool, (String, Int)>", right, "Left", "Right"),
+            ] {
+                let artifact = compile(&graph(input, edges)).unwrap();
+                let host = shipped_host();
+                let lua = &host.lua;
+                let modification = crate::artifact_modification(&artifact).unwrap();
+                let mod_value = lua.to_value(&modification).unwrap();
+                let test = lua
+                    .load(
+                        r#"
+                  local mod = ...
+                  local Topology = require("topology")
+                  local typed_value = require("typed-value")
+                  local seen, actors = {}, {}
+                  for _, actor in ipairs(mod.actors) do actors[actor.id] = actor end
+                  local topo = Topology.new({inventory={pairs=function() return pairs(actors) end},
+                    semantic=nefor.semantic_type, settle_result=function() end,
+                    dispatch=function(_,id,_,arrival)
+                      assert(id=="receiver"); seen[#seen+1]=arrival.payload.value
+                    end})
+                  local state, err=topo:preflight(mod); assert(state,err); topo:install(mod,state)
+                  local function send(id, value)
+                    local from=actors[id].outputs[1]
+                    topo:route(id, from.wire, typed_value.initial({arrival_id=id, from=id,
+                      type_id=from.type_id, type=from.type, declared_type_id=from.type_id,
+                      declared_type=from.type, constructor_id=from.type_id, protocol_wire=from.wire,
+                      product_position=-1, payload={value=value,semantic_value=value}}))
+                  end
+                  send("a", "A"); assert(#seen==0)
+                  send("c", true); assert(#seen==1)
+                  send("b", 2); assert(#seen==2)
+                  return seen
+                "#,
+                    )
+                    .into_function()
+                    .unwrap();
+                let result: mlua::Value = test.call(mod_value).unwrap();
+                assert_eq!(
+                    lua.from_value::<serde_json::Value>(result).unwrap(),
+                    json!([
+                        {"constructor":solo,"value":true}, {"constructor":assembled,"value":["A",2]}
+                    ])
+                );
+            }
+
+            let input = "Either<Bool, (String, Int)>";
+            let missing = compile(&graph(
+                input,
+                "edge_into(a, receiver, Into.RightSlot(0)), edge_into(c, receiver, Into.Left),",
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                missing.contains("invalid or incomplete destination assembly"),
+                "{missing}"
+            );
+            for (edges, diagnostic) in [
+                (
+                    right.replace("RightSlot(1)", "RightSlot(2)"),
+                    "RightSlot index must be 0 or 1",
+                ),
+                (
+                    right.replace("RightSlot(1)", "RightSlot(0)"),
+                    "assembly slot input type mismatch",
+                ),
+            ] {
+                let error = compile(&graph(input, &edges)).unwrap_err().to_string();
+                assert!(error.contains(diagnostic), "{error}");
+            }
+            // A sum input need not have an incoming route for every alternative.
+            compile(&graph(input, "edge_into(c, receiver, Into.Left),")).unwrap();
+        }
+
         fn drain_canonical(
             host: &LuaHost,
         ) -> Result<Vec<Map<String, JsonValue>>, crate::error::MagError> {
