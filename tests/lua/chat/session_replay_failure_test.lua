@@ -39,3 +39,27 @@ assert(cold.resume_loading.session_id == "cold" and cold.replay_mode == true)
 local cold_failed = fail({ operation = "resume", session_id = "cold", message = "incomplete: EIO" }, cold)
 assert(cold_failed.resume_loading == nil and cold_failed.replay_mode == nil)
 assert(cold_failed.entries[#cold_failed.entries].message == "incomplete: EIO")
+
+-- The status line follows the running gate, not session lifecycle or history.
+local start = handlers["sessions.session_start"]
+local changed = handlers["tool-gate.mode_changed"]
+local yolo = changed({ mode = "yolo" }, { entries = {}, runs = {}, gate_mode = "safe" })
+local fresh = start({ session_id = "new-yolo" }, yolo)
+assert(fresh.gate_mode == "yolo")
+local safe = changed({ mode = "safe" }, fresh)
+local next_new = start({ session_id = "new-safe" }, safe)
+assert(next_new.gate_mode == "safe")
+
+local resume = { session_id = "legacy", from_resume = true }
+local loading_mode = start(resume, next_new)
+local replaying = handlers["sessions.replay.start"](resume, loading_mode)
+assert(changed({ mode = "yolo" }, replaying) == replaying)
+local between = handlers["sessions.replay.end"](resume, replaying)
+assert(between.gate_mode == "safe" and between.replay_mode == true)
+local switched = changed({ mode = "auto" }, between)
+assert(switched.gate_mode == "auto", "accept live switches between replay chunks")
+local next_chunk = handlers["sessions.replay.start"](resume, switched)
+assert(changed({ mode = "safe" }, next_chunk) == next_chunk)
+local done = handlers["sessions.resume_done"](resume,
+  handlers["sessions.replay.end"](resume, next_chunk))
+assert(done.gate_mode == "auto" and changed({ mode = "safe" }, done).gate_mode == "safe")

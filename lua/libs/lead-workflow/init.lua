@@ -2703,6 +2703,7 @@ local function receive_msg(entry)
   end
 
   if kind == "tool-gate.mode_changed" then
+    if replay_window.active() then return end
     local mode = body.mode
     if mode == "normal" then mode = "safe" end
     if mode == "safe" or mode == "auto" or mode == "yolo" then state.gate_mode = mode end
@@ -2919,7 +2920,6 @@ end
 -- Bus subscriptions — session lifecycle.
 if nefor.bus and nefor.bus.on_event then
   nefor.bus.on_event("sessions.session_end", function(entry)
-    state.gate_mode = "safe"
     local session_id
     if type(entry) == "table" and type(entry.payload) == "string" then
       local ok, decoded = pcall(json_decode.owned, entry.payload)

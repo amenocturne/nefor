@@ -2495,9 +2495,19 @@ do
     "mag-status cooldown exists before session_end")
   _test.calls_clear()
 
-  -- Direct invocation matches the bus.on_event subscriber the actor
-  -- installs at module load.
-  lw._internals.terminate_active_graph()
+  feed("tool-gate", { kind = "tool-gate.mode_changed", mode = "yolo" })
+  for _, handler in ipairs(assert(_bus_handlers["sessions.session_end"])) do
+    handler({ payload = json.encode({ body = { kind = "sessions.session_end" } }) })
+  end
+  assert_eq(lw._internals.state.gate_mode, "yolo", "session end preserves the live mode")
+
+  local replay_window = require("core.replay_window")
+  replay_window.set(true)
+  feed("tool-gate", { kind = "tool-gate.mode_changed", mode = "safe" })
+  replay_window.set(false)
+  assert_eq(lw._internals.state.gate_mode, "yolo", "replay cannot replace the live mode")
+  feed("tool-gate", { kind = "tool-gate.mode_changed", mode = "safe" })
+  assert_eq(lw._internals.state.gate_mode, "safe", "live switches still take effect")
 
   local calls = decode_calls()
   local kill = find_call(calls, function(c)

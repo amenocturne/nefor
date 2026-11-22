@@ -87,8 +87,10 @@ local function stable(value, seen)
   for _, key in ipairs(keys) do
     -- Entry versions and generated optimistic IDs are representation noise;
     -- their surrounding canonical IDs, content, ordering, and effects remain.
+    -- The separate replay frame is exercised by the session replay Lua test.
     if key ~= "version" and key ~= "v"
-        and key ~= "raw_selector" and key ~= "raw_number" then
+        and key ~= "raw_selector" and key ~= "raw_number"
+        and key ~= "replay_chunk_active" then
       parts[#parts + 1] = stable(key, seen) .. "=" .. stable(value[key], seen)
     end
   end
@@ -126,6 +128,8 @@ local function apply(label, msg)
       session_id = current_msg.session_id, request_id = current_msg.request_id, replayed = 0,
     } or nil
     next_legacy.replay_mode = current_msg.from_resume and true or nil
+    -- Permission mode now follows the gate process, not session activation.
+    next_legacy.gate_mode = legacy_state.gate_mode
   end
   -- Accepted startup input now displays activity before a provider turn exists.
   -- The rendered pending/error contract is covered by the startup catalog test.

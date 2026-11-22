@@ -35,7 +35,6 @@ local format_args   = common.format_args
 local M = {}
 local run_bindings = mag_run_bindings.new()
 local transition_sequence = 0
-local persist_mode = false
 local usage_policy = { account_ids = {}, session_ids = {} }
 
 local function clear_session_usage(state)
@@ -735,7 +734,7 @@ local function handle_session_start(msg, state)
       session_id = msg.session_id, request_id = msg.request_id, replayed = 0,
     } or NIL_SENTINEL,
     replay_mode = msg.from_resume and true or NIL_SENTINEL,
-    gate_mode = persist_mode and state.gate_mode or "safe",
+    replay_chunk_active = NIL_SENTINEL,
     runs = runs,
     node_previews = {}, mag_arrivals = {}, capability_owners = {}, scope_to_run = {},
     conversation_id = NIL_SENTINEL,
@@ -755,6 +754,7 @@ local function handle_transition_failed(msg, state)
   local next_state = shallow_merge(state, {
     resume_loading = NIL_SENTINEL,
     replay_mode = NIL_SENTINEL,
+    replay_chunk_active = NIL_SENTINEL,
     pending_session_transition = NIL_SENTINEL,
     pending = false,
     turn_started_at = NIL_SENTINEL,
@@ -792,11 +792,12 @@ end
 local function handle_replay_start(msg, state)
   if not replay_event_is_current(msg, state) then return state, {} end
   if state.resume_loading == nil then
-    return shallow_merge(state, { replay_mode = true }), {}
+    return shallow_merge(state, { replay_mode = true, replay_chunk_active = true }), {}
   end
   local loading = state.resume_loading
   return shallow_merge(state, {
     replay_mode = true,
+    replay_chunk_active = true,
     resume_loading = {
       session_id = loading.session_id or msg.session_id,
       request_id = loading.request_id or msg.request_id,
@@ -824,16 +825,16 @@ end
 
 local function handle_replay_end(msg, state)
   if not replay_event_is_current(msg, state) then return state, {} end
-  if state.resume_loading == nil then
-    return shallow_merge(state, { replay_mode = NIL_SENTINEL }), {}
-  end
-  return state, {}
+  local patch = { replay_chunk_active = NIL_SENTINEL }
+  if state.resume_loading == nil then patch.replay_mode = NIL_SENTINEL end
+  return shallow_merge(state, patch), {}
 end
 
 local function handle_resume_done(msg, state)
   if not replay_event_is_current(msg, state) then return state, {} end
   return shallow_merge(state, {
     replay_mode = NIL_SENTINEL,
+    replay_chunk_active = NIL_SENTINEL,
     resume_loading = NIL_SENTINEL,
   }), {}
 end
@@ -1392,6 +1393,9 @@ local function handle_mag_approval_cancel(msg, state)
 end
 
 local function handle_gate_mode_changed(msg, state)
+  -- The gate's live mode can change between replay chunks. Ignore only
+  -- announcements inside the replay frame, not the whole loading period.
+  if state.replay_chunk_active then return state, {} end
   local mode = msg.mode
   if mode == "normal" then mode = "safe" end
   if mode ~= "safe" and mode ~= "auto" and mode ~= "yolo" then return state, {} end
@@ -2415,7 +2419,6 @@ end
 
 function M.build(options)
   options = options or {}
-  persist_mode = options.persist_mode == true
   usage_policy = { account_ids = {}, session_ids = {} }
   for _, usage_id in ipairs((options.usage_policy or {}).account_ids or {}) do
     usage_policy.account_ids[usage_id] = true
