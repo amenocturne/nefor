@@ -5,7 +5,7 @@
 -- flow_test.lua): a bare Lua VM with a stub `nefor.log` and package.path
 -- pointed at `plugins/mag/lua/mag-kernel/`.
 --
--- These exercise the factories directly — construct an instance, feed it
+-- Most cases exercise the factories directly — construct an instance, feed it
 -- activation messages (graph deliveries and correlated replies), assert what
 -- it emits. Emit is stubbed; there is no real tool-gate: capability.invoke
 -- envelopes are captured and their refs replayed as reply activations, exactly
@@ -106,6 +106,52 @@ do
   assert_eq(tr.inputs.handle, "generic-tool.ToolHandle", "tool-result input is ToolHandle")
   assert_eq(tr.outputs[1], "generic-provider.ProviderOut", "tool-result output is ProviderInput")
   assert_eq(#tr.signals, 0, "tool-result declares no signals (synchronous)")
+end
+
+-- Route two batches through the kernel before answering either. The second
+-- batch must start while the first is still pending, and its reply must settle
+-- only the second batch. This goes through the actual input firing machine and
+-- reply correlation, not just the factory's deliver method.
+do
+  local routing = require("routing")
+  local id = "overlapping-batches"
+  local calls_wire, handle_wire = "generic-tool.ToolCalls", "generic-tool.ToolHandle"
+  local actor = { id = id, state = "alive", factory = "run-tool" }
+  local registry = Registry.new()
+  assert(registry:register(run_tool))
+  local bus, emit_bus = capture()
+  local handles, emit_handle = capture()
+  local sequence = 0
+  local handle_type = { kind = "named", name = "nefor.wire.ToolHandle", arguments = {} }
+  local router = routing.new({
+    inventory = { get = function(target) if target == id then return actor end end },
+    registry = registry,
+    gen_id = function() sequence = sequence + 1; return "overlap-" .. sequence end,
+    bus_emit = emit_bus,
+    output_port = function(_, wire)
+      if wire == handle_wire then return { type = handle_type, type_id = nefor.semantic_type.id(handle_type) } end
+    end,
+    observe_output = function(_, wire, message)
+      if wire == handle_wire then emit_handle(message) end
+    end,
+  })
+  router:set_construct(function()
+    return run_tool.construct(id, { tool_approval_policy = { constructor = "ReadOnly" } }, router:emitter(id))
+  end)
+  for _, call_id in ipairs({ "first", "second" }) do
+    router:deliver(id, "model", calls_wire, {
+      calls = { { id = call_id, name = "fs/read", args = { path = call_id .. ".txt" } } },
+    })
+  end
+  local requests = collect_kind(bus, "tool.invoke")
+  assert_eq(#requests, 2, "both batches invoke before either receives a reply")
+  assert_eq(#handles, 0, "neither batch has completed")
+  for index, call_id in ipairs({ "second", "first" }) do
+    assert_true(router:bus_response({ id = requests[3 - index].id, result = { output = call_id } }))
+    assert_eq(#handles, index, "each reply completes only its own batch")
+    assert_eq(#handles[index].results, 1, "one result in each batch")
+    assert_eq(handles[index].results[1].id, call_id, "out-of-order replies stay with their batch")
+  end
 end
 
 -- ==================================================================
