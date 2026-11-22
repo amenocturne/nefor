@@ -244,17 +244,6 @@ function M:lookup(run_id, session_id)
     "no lead-dispatched run is known for this handle", run_id)
 end
 
-function M:await(run_id, session_id, firing_id, dispatcher_id)
-  local run, err = self:authorize(run_id, session_id, dispatcher_id)
-  if not run then return { immediate = err } end
-  if run.phase == "terminal" then
-    return { immediate = run.canonical }
-  end
-  run.waiters[firing_id] = true
-  self.waiter_runs[firing_id] = run_id
-  return { waiting = true, run = run }
-end
-
 function M:detach_waiter(firing_id)
   local run_id = self.waiter_runs[firing_id]
   if not run_id then return false end
