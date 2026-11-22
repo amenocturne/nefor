@@ -115,7 +115,7 @@ function plugin_process_terminated(fact)
   end
   if startup and startup.frontend == "cli" then return end
   nefor.engine.shutdown {
-    code = 0,
+    code = fact.outcome and fact.outcome.kind == "clean_exit" and 0 or 1,
     reason = "plugin " .. tostring(fact.plugin) .. " terminated",
     grace_ms = 2000,
   }
