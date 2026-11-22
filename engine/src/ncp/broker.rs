@@ -652,6 +652,9 @@ impl Broker {
             self.observe_losses_and_local_deadlines();
             self.account_finished_exits();
             self.drain_engine_envelopes();
+            if self.host.subscriptions_pending(self.mirrored_count) {
+                self.drain_pending_dispatch();
+            }
 
             // Cooperative close gets one grace window. After it expires,
             // terminate every still-owned process tree and keep consuming exit
@@ -689,11 +692,14 @@ impl Broker {
             // If no shutdown in flight and all connections have quietly
             // left, return. This handles the "empty config" case (no
             // plugins spawned) and the "last plugin exited" case.
-            if shutdown_grace.is_none() && self.conns_by_id.is_empty() {
+            let subscriptions_pending = self.host.subscriptions_pending(self.mirrored_count);
+            if shutdown_grace.is_none() && self.conns_by_id.is_empty() && !subscriptions_pending {
                 return BrokerStopReason::AllPluginsGone;
             }
 
-            let mut sleep_dur = if shutdown_grace.is_none() && self.host.has_cooperative_tasks() {
+            let mut sleep_dur = if subscriptions_pending
+                || (shutdown_grace.is_none() && self.host.has_cooperative_tasks())
+            {
                 Duration::ZERO
             } else if forced_exit_deadline.is_some() {
                 Duration::from_millis(10)
@@ -881,36 +887,39 @@ impl Broker {
         }
     }
 
-    /// Drain new tail entries into Lua's dispatch + subscription handlers.
-    /// Idempotent: a no-op when no entries have been appended since the
-    /// last drain. Called after every inbound line, every drain of the
-    /// engine-envelope queue, and every cli-driven hook so wrapper
-    /// `to_plugin` callbacks (and `nefor.bus.on_event` subscribers) see
-    /// what was published.
+    /// Route new entries to `dispatch`, then let subscribers catch up through
+    /// that same log index. Registration alone can require another pass:
+    /// a handler added during delivery starts at zero and must not need
+    /// an unrelated append to get unstuck.
     ///
-    /// Loops until the bus log stops growing — a `to_plugin` handler may
-    /// call `nefor.engine.send` to publish a derived envelope, and that
-    /// derived envelope must itself fire dispatch on the next iteration so
-    /// its own `to_plugin` reactions run. The fixed iteration cap (8)
-    /// guards against pathological cascades; in practice 1-2 iterations is
-    /// the steady state.
+    /// Keep the fixed cascade cap for callbacks that keep publishing or
+    /// registering more handlers. The run loop resumes pending catch-up
+    /// even when the inbound channel is quiet.
     fn drain_pending_dispatch(&mut self) {
         for _ in 0..8 {
+            let start = self.mirrored_count;
             let new_entries = {
                 let guard = lock_shared(&self.shared);
-                let total = guard.event_log.len();
-                if total <= self.mirrored_count {
-                    return;
-                }
-                let tail = guard.event_log[self.mirrored_count..].to_vec();
-                self.mirrored_count = total;
-                tail
+                guard.event_log[start..].to_vec()
             };
-
-            if let Err(e) = self.host.invoke_dispatch(&new_entries) {
-                tracing::error!(error = %e, "dispatch invocation errored at VM level");
+            let end = start + new_entries.len();
+            if !new_entries.is_empty() {
+                self.mirrored_count = end;
+                if let Err(e) = self.host.invoke_dispatch(&new_entries) {
+                    tracing::error!(error = %e, "dispatch invocation errored at VM level");
+                }
+            } else if !self.host.subscriptions_pending(end) {
+                return;
             }
-            self.host.dispatch_subscriptions(&new_entries);
+
+            self.host.dispatch_subscriptions(end, |range| {
+                if range.start >= start {
+                    (&new_entries[range.start - start..range.end - start]).into()
+                } else {
+                    // Read canonical history, not the mutable Lua dispatch mirror.
+                    lock_shared(&self.shared).event_log[range].to_vec().into()
+                }
+            });
         }
         // Drop a breadcrumb if we hit the cascade cap so the operator
         // notices a runaway dispatch rather than silently masking it.
@@ -918,11 +927,13 @@ impl Broker {
             let guard = lock_shared(&self.shared);
             guard.event_log.len().saturating_sub(self.mirrored_count)
         };
-        if pending > 0 {
+        let subscriptions_pending = self.host.subscriptions_pending(self.mirrored_count);
+        if pending > 0 || subscriptions_pending {
             tracing::warn!(
                 pending,
+                subscriptions_pending,
                 "drain_pending_dispatch: cascade cap reached; \
-                 remaining entries will be drained on next tick"
+                 remaining work will be drained on next tick"
             );
         }
     }
@@ -1307,6 +1318,121 @@ mod tests {
     }
 
     // --- tests ---------------------------------------------------------
+
+    #[test]
+    fn bus_subscriber_replays_an_already_delivered_log_then_follows_live() {
+        let shared = shared_state();
+        let host = build_host(
+            &shared,
+            r#"
+            local dispatch_count = 0
+            function dispatch(log)
+                dispatch_count = dispatch_count + 1
+                -- Subscription history comes from the canonical log, not this Lua table.
+                log[1].payload = "changed by dispatch"
+            end
+            function publish(n)
+                nefor.engine.send(string.format([[{"body":{"kind":"test.event","seq":%d}}]], n))
+            end
+            function record(list, entry)
+                assert(entry.origin == "step")
+                list[#list + 1] = tonumber(entry.payload:match([["seq":(%d+)]]))
+            end
+            early, late = {}, {}
+            nefor.bus.on_event("test.*", function(entry) record(early, entry) end)
+            function check(n, late_n, dispatches)
+                assert(#early == n and #late == late_n)
+                for i = 1, n do assert(early[i] == i) end
+                for i = 1, late_n do assert(late[i] == i) end
+                assert(dispatch_count == dispatches)
+            end
+            for i = 1, 10 do publish(i) end
+        "#,
+        );
+        let mut broker = Broker::new(shared, host);
+        broker.drain_pending_dispatch();
+        broker
+            .host
+            .exec_str("check.lua", "check(10, 0, 1)")
+            .unwrap();
+        broker
+            .host
+            .exec_str(
+                "register.lua",
+                r#"
+            nefor.bus.on_event("test.event", function(entry) record(late, entry) end)
+        "#,
+            )
+            .unwrap();
+        broker.drain_pending_dispatch();
+        broker.drain_pending_dispatch();
+        broker
+            .host
+            .exec_str("check.lua", "check(10, 10, 1); publish(11)")
+            .unwrap();
+        broker.drain_pending_dispatch();
+        broker.drain_pending_dispatch();
+        broker
+            .host
+            .exec_str("check.lua", "check(11, 11, 2)")
+            .unwrap();
+    }
+
+    #[test]
+    fn bus_subscriber_registered_inside_handler_catches_up_without_an_append() {
+        let shared = shared_state();
+        let host = build_host(
+            &shared,
+            r#"
+            function dispatch(_) end
+            order = {}
+            local function record(label, entry)
+                local n = entry.payload:match([["seq":(%d+)]])
+                order[#order + 1] = label .. n
+                return n
+            end
+            function publish(n)
+                nefor.engine.send(string.format([[{"body":{"kind":"k","seq":%d}}]], n))
+            end
+            nefor.bus.on_event("k", function(entry)
+                if record("a", entry) == "2" then
+                    nefor.bus.on_event("k", function(e) record("c", e) end)
+                    error("registration survives a raising handler")
+                end
+            end)
+            nefor.bus.on_event("k", function(entry) record("b", entry) end)
+            publish(1)
+        "#,
+        );
+        let mut broker = Broker::new(shared, host);
+        broker.drain_pending_dispatch();
+        broker
+            .host
+            .exec_str("publish.lua", "publish(2); publish(3)")
+            .unwrap();
+        broker.drain_pending_dispatch();
+        broker.drain_pending_dispatch();
+        broker
+            .host
+            .exec_str(
+                "check.lua",
+                r#"
+            assert(table.concat(order, " ") == "a1 b1 a2 b2 a3 b3 c1 c2 c3")
+            publish(4)
+        "#,
+            )
+            .unwrap();
+        broker.drain_pending_dispatch();
+        broker
+            .host
+            .exec_str(
+                "check.lua",
+                r#"
+            assert(table.concat(order, " ") == "a1 b1 a2 b2 a3 b3 c1 c2 c3 a4 b4 c4")
+        "#,
+            )
+            .unwrap();
+    }
 
     #[test]
     fn admission_precedes_publication_and_batch_enqueue() {

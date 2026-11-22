@@ -2,8 +2,9 @@
 //!
 //! This is the engine's only built-in subscription primitive. Its job is
 //! pure routing into Lua: keep a small, ordered list of (pattern, handler)
-//! pairs; when an envelope is routed (after `step`), match its `body.kind`
-//! against each pattern and invoke matching handlers.
+//! pairs with independent log cursors. Match each entry's `body.kind` against
+//! each pattern and invoke matching handlers, from the first entry through
+//! the live tail, including entries published by the subscriber itself.
 //!
 //! The match is intentionally trivial:
 //! - pattern with no `*` → exact-string equality.
@@ -26,13 +27,15 @@ use mlua::{Function, Lua, RegistryKey, Table, Value};
 /// One subscription kept in the registry. The function lives in the Lua
 /// registry so its lifetime tracks the VM, not Rust references; we hold
 /// the key. Pattern is parsed once at registration.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Subscription {
     /// Match shape (exact or prefix).
     pub pattern: KindPattern,
     /// Lua function to invoke. Borrowed back into a `Function` via the
     /// VM at dispatch time.
     pub handler: Arc<RegistryKey>,
+    /// Zero-based index of the next entry to consider, matching or not.
+    pub next_entry: usize,
 }
 
 /// Closed set of supported pattern shapes. D-16 — match logic is enum
@@ -83,14 +86,23 @@ impl EventSubscriptions {
         Self::default()
     }
 
-    /// Snapshot of every (pattern, handler) pair, in registration order.
-    /// The dispatcher iterates this snapshot rather than holding the lock
-    /// across handler invocations — handlers may register or remove
-    /// subscriptions of their own.
-    pub fn snapshot(&self) -> Vec<(KindPattern, Arc<RegistryKey>)> {
+    /// Earliest entry still owed to any subscription.
+    pub fn next_entry(&self) -> Option<usize> {
+        self.subs.iter().map(|s| s.next_entry).min()
+    }
+
+    /// Snapshot pending subscriptions in registration order. Advance them
+    /// before calling Lua: errors do not retry, and new registrations are
+    /// picked up separately, starting at zero.
+    pub fn take_pending(&mut self, end: usize) -> Vec<Subscription> {
         self.subs
-            .iter()
-            .map(|s| (s.pattern.clone(), Arc::clone(&s.handler)))
+            .iter_mut()
+            .filter(|s| s.next_entry < end)
+            .map(|s| {
+                let pending = s.clone();
+                s.next_entry = end;
+                pending
+            })
             .collect()
     }
 
@@ -134,6 +146,7 @@ pub fn install_bus(
         let sub = Subscription {
             pattern: KindPattern::parse(&pattern),
             handler: Arc::new(key),
+            next_entry: 0,
         };
         let mut guard = match subscriptions.lock() {
             Ok(g) => g,
@@ -209,10 +222,11 @@ mod tests {
         lua.load(r#"nefor.bus.on_event("chat.*", function(env) end)"#)
             .exec()
             .expect("ok");
-        let guard = subs.lock().unwrap();
-        let snap = guard.snapshot();
+        let mut guard = subs.lock().unwrap();
+        assert_eq!(guard.next_entry(), Some(0));
+        let snap = guard.take_pending(1);
         assert_eq!(snap.len(), 1);
-        assert_eq!(snap[0].0, KindPattern::Prefix("chat.".into()));
+        assert_eq!(snap[0].pattern, KindPattern::Prefix("chat.".into()));
     }
 
     #[test]

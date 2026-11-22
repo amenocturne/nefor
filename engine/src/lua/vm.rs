@@ -469,8 +469,19 @@ impl LuaHost {
         Ok(())
     }
 
-    /// Dispatch `nefor.bus.on_event` subscribers for each entry in
-    /// `entries`. Each entry's `payload` is parsed as JSON to extract
+    pub(crate) fn subscriptions_pending(&self, end: usize) -> bool {
+        self.subscription_registry()
+            .next_entry()
+            .is_some_and(|next| next < end)
+    }
+
+    fn subscription_registry(&self) -> std::sync::MutexGuard<'_, EventSubscriptions> {
+        self.subscriptions.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Deliver a snapshot of subscriptions through the exclusive log index
+    /// `end`. `load_entries` supplies only the needed range, without holding
+    /// the log lock during Lua calls. Each entry's `payload` is parsed as JSON to extract
     /// `body.kind`; pattern-matching subscriptions are invoked with the
     /// envelope as a Lua table.
     ///
@@ -481,26 +492,25 @@ impl LuaHost {
     /// and don't see protocol-malformed traffic. (`dispatch` still saw it;
     /// the distinction is: `dispatch` is the protocol authority, on_event
     /// is a convenience over kind-based routing.)
-    pub fn dispatch_subscriptions(&self, entries: &[LogEntry]) {
-        let snap = {
-            let guard = match self.subscriptions.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            guard.snapshot()
-        };
-        if snap.is_empty() {
+    pub(crate) fn dispatch_subscriptions<'a>(
+        &self,
+        end: usize,
+        load_entries: impl FnOnce(std::ops::Range<usize>) -> std::borrow::Cow<'a, [LogEntry]>,
+    ) {
+        let snap = self.subscription_registry().take_pending(end);
+        let Some(start) = snap.iter().map(|s| s.next_entry).min() else {
             return;
-        }
-        for entry in entries {
+        };
+        let entries = load_entries(start..end);
+        for (index, entry) in (start..end).zip(entries.iter()) {
             let Some(kind) = extract_body_kind(&entry.payload) else {
                 continue;
             };
-            for (pattern, handler_key) in &snap {
-                if !pattern.matches(&kind) {
+            for sub in &snap {
+                if index < sub.next_entry || !sub.pattern.matches(&kind) {
                     continue;
                 }
-                let handler: mlua::Function = match self.lua.registry_value(handler_key.as_ref()) {
+                let handler: mlua::Function = match self.lua.registry_value(sub.handler.as_ref()) {
                     Ok(f) => f,
                     Err(e) => {
                         tracing::error!(error = %e, "bus.on_event handler missing from registry");
@@ -923,7 +933,8 @@ mod tests {
         .unwrap();
         let e1 = entry(r#"{"type":"event","from":"p","ts":"x","body":{"kind":"chat.input"}}"#);
         let e2 = entry(r#"{"type":"event","from":"p","ts":"x","body":{"kind":"chat.other"}}"#);
-        h.dispatch_subscriptions(&[e1.clone(), e2]);
+        let entries = [e1.clone(), e2];
+        h.dispatch_subscriptions(entries.len(), |range| (&entries[range]).into());
         let saw: mlua::Table = h.lua.globals().get("saw").unwrap();
         let len = saw.len().unwrap();
         assert_eq!(len, 1);
@@ -947,7 +958,7 @@ mod tests {
             entry(r#"{"body":{"kind":"chat.message.append"}}"#),
             entry(r#"{"body":{"kind":"unrelated.kind"}}"#),
         ];
-        h.dispatch_subscriptions(&entries);
+        h.dispatch_subscriptions(entries.len(), |range| (&entries[range]).into());
         let count: i64 = h.lua.globals().get("count").unwrap();
         assert_eq!(count, 2);
     }
@@ -967,7 +978,8 @@ mod tests {
         )
         .unwrap();
         let e = entry(r#"{"body":{"kind":"k"}}"#);
-        h.dispatch_subscriptions(&[e]);
+        let entries = [e];
+        h.dispatch_subscriptions(entries.len(), |range| (&entries[range]).into());
         let tally: i64 = h.lua.globals().get("tally").unwrap();
         assert_eq!(tally, 1, "second handler must still run after first errors");
     }
