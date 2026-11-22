@@ -60,6 +60,8 @@ local model_snapshot_data = require("libs.model-snapshot")
 local mag_workspace = require("libs.mag-workspace")
 local RequestLifecycle = require("libs.agentic-loop.request-lifecycle")
 
+local M = {}
+
 -- The lead program's public result is deliberately fixed to
 -- Result<AgentError, TextAnswer>; exact identities keep terminal projection nominal.
 local LEAD_RESULT_TYPE_ID = "sha256:aa6047bf525dee9532563264d6e0d119dd2359ae92013e228bf405f434c4b8cd"
@@ -1832,8 +1834,6 @@ local function fire_tool_end_observers(id, output, err)
 end
 
 -- ── public API ────────────────────────────────────────────────────────
-
-local M = {}
 
 -- Public API (consumed by cli/init.lua + chat surfaces).
 function M.submit(text, opts)

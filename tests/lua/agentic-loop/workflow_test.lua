@@ -730,6 +730,26 @@ do
   assert_eq(agentic_loop._internals.state.current_run_id, nil)
 end
 
+for _, reply_kind in ipairs({ "conversation.context.snapshot", "conversation.query.rejected" }) do
+  fresh_loop()
+  local exec = begin_turn("terminal context unavailable", "terminal-context-request")
+  _test.calls_clear()
+  raw_send_to_loop("mag", {
+    kind = "mag.run_result", run_id = exec.body.run_id,
+    status = "failed", error = "lead entry failed",
+  })
+  local fence = assert(find_kind(decode_calls(), "conversation.context.request")).body
+  raw_send_to_loop("conversation-manager", {
+    kind = reply_kind, request_id = fence.request_id, conversation_id = fence.conversation_id,
+    found = false, code = "unavailable",
+  })
+  local completed = assert(find_kind(decode_calls(), "agentic_loop.request_completed"))
+  assert_eq(completed.body.request_id, "terminal-context-request")
+  assert_eq(completed.body.status, "error")
+  assert_eq(completed.body.error.code, "terminal_context_unavailable")
+  assert_eq(agentic_loop._internals.state.current_turn, nil)
+end
+
 -- Convenience: start a turn and bind its run (mag.run_started).
 local function begin_bound_turn(text, scope)
   local exec = begin_turn(text)
