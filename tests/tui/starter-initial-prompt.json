@@ -9,6 +9,9 @@
   "steps": [
     {"kind": "wait_text", "text": "CLI_INITIAL_PROMPT_MARKER", "timeout_ms": 30000},
     {"kind": "wait_text", "text": "secret key is now", "timeout_ms": 30000},
+    {"kind": "paste", "text": "/effort low"},
+    {"kind": "key", "key": "Enter"},
+    {"kind": "wait_text", "text": "mock-model · low", "timeout_ms": 10000},
     {"kind": "capture"},
     {"kind": "key", "key": "CtrlC"},
     {"kind": "key", "key": "CtrlC"},

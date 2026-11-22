@@ -1,8 +1,10 @@
 local tool = require("libs.tool")
+local display = require("libs.chat.tool_display")
 local M = {}
 
 local function skill_paths(folders, cwd)
   local paths = {}
+  if cwd == nil then return paths end
   for _, folder in ipairs(folders) do
     local root = folder:sub(1, 1) == "/" and folder or cwd .. "/" .. folder
     for _, entry in ipairs(nefor.fs.list_dir(root) or {}) do
@@ -32,8 +34,8 @@ function M.build(folders)
       description = "Load an available workflow skill by name. Supply the project path to look up skills in that project.",
       display = {
         compact = { label = "load skill" },
-        expanded = { label = "load skill", fields = {} },
-        result = { kind = "receipt", text = "skill loaded", fields = {} },
+        expanded = { label = "load skill", fields = display.fields({}) },
+        result = { kind = "receipt", text = "skill loaded", fields = display.fields({}) },
       },
       parameters = { type = "object", properties = {
         name = { type = "string" }, path = { type = "string" },
@@ -44,7 +46,7 @@ function M.build(folders)
       },
       prepare = tool.nothing,
       execute = function(args, call)
-        local path = skill_paths(folders, args.path or nefor.fs.cwd())[args.name]
+        local path = skill_paths(folders, args.path or nefor.fs.getcwd())[args.name]
         local file = path and io.open(path, "r")
         if not file then call.err("No readable skill named " .. args.name); return end
         local content = file:read(require("libs.model-context-policy").item_limit + 1)

@@ -4,7 +4,7 @@ The lead can write MAG sources in its workflow workspace, preview what they woul
 
 ## Sidebar and run inspection
 
-Use the sidebar to inspect runs and their nodes. The tool detail view shows tool arguments and results. Paste an image into a prompt or use `read_image` to read an existing image; the terminal supports copying selected content. Link activation displays the destination without launching it.
+Use the sidebar to inspect runs and their nodes. The tool detail view shows tool arguments and results. Paste an image into a prompt or use `read_image` to read an existing image; the terminal supports copying selected content. Link activation passes the destination verbatim as a `link.activate` event to the selected `config.active.chat_extension.on_event` handler. The example does not open links by default.
 
 ## Path references
 

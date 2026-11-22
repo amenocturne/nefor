@@ -182,6 +182,8 @@ local function active_config()
   return {}
 end
 
+local extensions = require("libs.chat.extensions")
+extensions.load(active_config())
 
 local history = require("libs.chat.history")
 local raw_selector = require("libs.chat.raw_selector")
@@ -294,6 +296,10 @@ local function initial_state()
     history_cursor   = nil,
     command_completions = slash.completions(),
   }
+  local patch = extensions.initial_patch(state)
+  if patch ~= nil then
+    for key, value in pairs(patch) do state[key] = value end
+  end
   return state
 end
 
@@ -302,13 +308,7 @@ tui.start {
   view          = view,
   update        = update,
   on_link       = function(destination, state)
-    -- Keep activation in the TUI; show the destination rather
-    -- than launching a process from a model-authored link.
-    if type(destination) ~= "string" or destination == "" then return nil end
-    local next_state = {}
-    for key, value in pairs(state) do next_state[key] = value end
-    next_state.popup = { variant = "warning", title = "Link destination", body = destination }
-    return next_state
+    return extensions.handle_event({ kind = "link.activate", destination = destination }, state)
   end,
 }
 

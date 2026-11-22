@@ -8,7 +8,7 @@ For one noninteractive mock turn:
 nefor --config /path/to/nefor-agent run -- --frontend cli --mode auto --prompt 'Hello'
 ```
 
-Add `--format json` for a structured result. Headless runs require `auto` or `yolo`; they cannot ask for manual decisions. To install the example's managed classifier without starting a chat, pass `run -- --prepare-packages`.
+Add `--format json` for a structured result. Headless runs have no UI for manual approvals; `safe` still allows calls that do not require approval. To install the example's managed classifier without starting a chat, pass `run -- --prepare-packages`.
 
 ## Customize the copied composition
 

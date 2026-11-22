@@ -70,7 +70,7 @@ fn starter_startup_parser_and_mode_application() {
         .find("actor.spawn(lead_workflow)")
         .expect("lead workflow registration");
     let read_only_tools = init
-        .find("actor.spawn(require(\"read-only-tools\"))")
+        .find("actor.spawn(skill_tools.build(skills_folders))")
         .expect("read-only tools registration");
     let tool_validator = init
         .find("actor.spawn(tool_validator)")
@@ -87,13 +87,18 @@ fn starter_startup_parser_and_mode_application() {
     let chat = init
         .find("actor.spawn(require(\"libs.compositors.chat_bridge\").spawn_spec({")
         .expect("chat surface registration");
-    let prompt = init
-        .find("if startup.prompt ~= nil then")
-        .expect("startup prompt readiness barrier");
+    let resume_listener = init
+        .find(r#"nefor.bus.on_event("agentic_loop.ready""#)
+        .expect("resumed boot prompt listener");
+    let boot_submit = init
+        .find(
+            "if active_session ~= nil and startup.session_id == nil then submit_boot_prompt() end",
+        )
+        .expect("fresh boot prompt submission");
 
     assert!(sessions < conversation && conversation < session_init);
-    assert!(agentic_loop < lead_workflow && prompt < session_init);
+    assert!(agentic_loop < lead_workflow && resume_listener < session_init);
     assert!(lead_workflow < read_only_tools && read_only_tools < tool_validator);
     assert!(tool_validator < gate && gate < basic_tools && basic_tools < chat);
-    assert!(chat < prompt && session_init < mode);
+    assert!(chat < resume_listener && session_init < mode && mode < boot_submit);
 }

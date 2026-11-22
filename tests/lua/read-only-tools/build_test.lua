@@ -63,7 +63,7 @@ assert_true(not discovery.output:find("Root repository guidance", 1, true),
 
 -- The actual starter source advertises a surviving capability and can satisfy
 -- a readiness barrier without any deleted base tool.
-local starter = require("read-only-tools")
+local starter = require("read-only-tools").build {}
 local starter_names = advertise(starter)
 assert_true(starter_names.discover_instruction_files, "starter advertises repository discovery")
 for _, name in ipairs(removed) do

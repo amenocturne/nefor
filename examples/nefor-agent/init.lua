@@ -62,11 +62,6 @@ if not parsed then
   os.exit(2)
 end
 startup = options
-if startup.frontend == "cli" and (startup.mode == nil or startup.mode == "safe") then
-  io.stderr:write("nefor: safe mode requires interactive approvals; use --mode auto or --mode yolo for CLI\n")
-  os.exit(2)
-end
-
 pm.install(packages.external(), { on_progress = pm.stderr_progress })
 if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
 local SHELL_CLASSIFIER = pm.bin("da", "da")
@@ -171,11 +166,7 @@ require("libs.generic-tool").declare()
 local function build_runtime_context()
   local parts = {}
 
-  local cwd = nefor and nefor.fs and nefor.fs.cwd and nefor.fs.cwd()
-  if not cwd then
-    local p = io.popen("pwd")
-    if p then cwd = p:read("*l"); p:close() end
-  end
+  local cwd = nefor.fs.getcwd()
   if cwd then
     parts[#parts + 1] = "## Working directory\n\n`" .. cwd .. "`"
   end
@@ -231,9 +222,16 @@ local mag_docs = require("libs.mag-context").new {
 local mag_context = {}
 function mag_context:compose(base, opts)
   opts = opts or {}
-  local cwd = nefor.fs.cwd()
-  local skills = skill_tools.context(skills_folders, cwd)
-  if skills ~= "" then opts.trailing_sections = { skills } end
+  local cwd = nefor.fs.getcwd()
+  local skills = cwd and skill_tools.context(skills_folders, cwd) or ""
+  if skills ~= "" then
+    local composed_opts = {}
+    for key, value in pairs(opts) do composed_opts[key] = value end
+    local trailing = { table.unpack(opts.trailing_sections or {}) }
+    trailing[#trailing + 1] = skills
+    composed_opts.trailing_sections = trailing
+    opts = composed_opts
+  end
   return mag_docs:compose(base, opts)
 end
 
@@ -405,7 +403,9 @@ actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({
 
 end
 
-local composition_readiness = {
+local startup_request_id
+if startup.frontend == "cli" then
+  local readiness = {
     required_plugins = {
       "mag", "tool-gate", "git-worktree", "basic-tools",
     },
@@ -423,30 +423,36 @@ local composition_readiness = {
       ["lead-workflow"] = { "mag-status", "mag-await", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply" },
     },
     timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
-}
-local startup_request_id
-if startup.frontend == "cli" then
-  startup_request_id = require("libs.cli").start {
-    prompt = startup.prompt, format = startup.format, readiness = composition_readiness,
   }
-elseif startup.prompt ~= nil then
-  composition_readiness.required_plugins[#composition_readiness.required_plugins + 1] = "chat-surface"
-  composition_readiness.is_ready = function() return sessions.ready() and agentic_loop.is_ready() end
-  composition_readiness.on_ready = function()
-    require("core.envelope").emit_as("startup", nil, {
-      kind = "chat.input.submit", text = startup.prompt,
-      submission_id = "request-" .. require("core.envelope").uuid_lite(),
-    })
-  end
-  composition_readiness.on_error = function(message)
-    io.stderr:write("nefor: " .. message .. "\n")
-    io.stderr:flush()
-    nefor.engine.shutdown { code = 1, reason = "startup failed", grace_ms = 2000 }
-  end
-  require("libs.startup-readiness").wait(composition_readiness)
+  startup_request_id = require("libs.cli").start {
+    prompt = startup.prompt, format = startup.format, readiness = readiness,
+  }
 end
 
 -- Register all replay consumers and frontend observers before session activation:
 -- resume may synchronously emit its first chunk during init.
-sessions.init(startup.session_id, startup_request_id)
+local boot_prompt = startup.frontend == "tui" and startup.prompt or nil
+local function submit_boot_prompt()
+  if boot_prompt == nil then return end
+  local envelope = require("core.envelope")
+  local text = boot_prompt
+  boot_prompt = nil
+  envelope.emit_as("startup", nil, {
+    kind = "chat.input.submit", text = text,
+    submission_id = "request-" .. envelope.uuid_lite(),
+  })
+end
+-- Fresh boot can use normal input intake and NCP catch-up. Resume must
+-- first finish replay and restore the loop's canonical conversation context.
+if boot_prompt ~= nil and startup.session_id ~= nil then
+  nefor.bus.on_event("agentic_loop.ready", function(entry)
+    local env = require("core.json_decode").owned(entry.payload)
+    if env.from == "engine" and not replay_window.active()
+        and env.body.session_id == startup.session_id then
+      submit_boot_prompt()
+    end
+  end)
+end
+local active_session = sessions.init(startup.session_id, startup_request_id)
 startup_args.apply_mode(startup, agentic_loop)
+if active_session ~= nil and startup.session_id == nil then submit_boot_prompt() end
