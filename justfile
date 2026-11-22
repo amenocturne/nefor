@@ -189,6 +189,11 @@ test-tui-scenarios prepared="false":
       tests/tui/starter-permission-commands.json
       tests/tui/starter-sidebar-overflow.json
       tests/tui/starter-interrupt-recovery.json
+      tests/tui/starter-crash-exit.json
+      tests/tui/starter-startup-resume-failure.json
+      tests/tui/starter-slash-feedback.json
+      tests/tui/starter-help-commands.json
+      tests/tui/starter-mock-process.json
     )
     export NEFOR_LUA_DEPENDENCIES_ROOT="${NEFOR_LUA_DEPENDENCIES_ROOT:-$repo/target/lua-dependencies}"
     config_dir="$repo/examples/nefor-agent"
@@ -203,7 +208,7 @@ test-tui-scenarios prepared="false":
     fi
     for scenario in "${scenarios[@]}"; do
       scenario_name="$(basename "$scenario" .json)"
-      if [ -n "${NEFOR_TEST_DA_BINARY:-}" ]; then scenario="$suite_dir/$scenario_name.json"; fi
+      if [ -f "$suite_dir/$scenario_name.json" ]; then scenario="$suite_dir/$scenario_name.json"; fi
       data_dir="$suite_dir/$scenario_name"
       mkdir -p "$data_dir"
       if [ -z "${NEFOR_TEST_DA_BINARY:-}" ]; then

@@ -1,0 +1,16 @@
+{
+  "name": "starter-crash-exit",
+  "command": {
+    "argv": ["bash", "-c", "export NEFOR_MOCK_PROVIDER_SCRIPT=$PWD/tests/tui/crash-provider.lua; exec bash tests/tui/run-nefor-under-test.sh"],
+    "cwd": ".",
+    "cols": 150,
+    "rows": 36
+  },
+  "steps": [
+    {"kind": "wait_text", "text": "mock-model", "timeout_ms": 10000},
+    {"kind": "paste", "text": "crash fixture"},
+    {"kind": "key", "key": "Enter"},
+    {"kind": "wait_exit", "timeout_ms": 10000},
+    {"kind": "assert_exit_code", "expected": 1}
+  ]
+}

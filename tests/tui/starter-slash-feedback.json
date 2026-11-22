@@ -1,0 +1,22 @@
+{
+  "name": "starter-slash-feedback",
+  "command": {
+    "argv": ["bash", "tests/tui/run-nefor-under-test.sh"],
+    "cwd": ".",
+    "cols": 150,
+    "rows": 36
+  },
+  "steps": [
+    {"kind": "wait_text", "text": "mock-model", "timeout_ms": 10000},
+    {"kind": "type", "text": "/does-not-exist"},
+    {"kind": "key", "key": "Enter"},
+    {"kind": "wait_text", "text": "Unknown slash command", "timeout_ms": 10000},
+    {"kind": "wait_text", "text": "Unknown command /does-not-exist", "timeout_ms": 10000},
+    {"kind": "key", "key": "Enter"},
+    {"kind": "wait_not_text", "text": "Unknown slash command", "timeout_ms": 5000},
+    {"kind": "type", "text": "/quit"},
+    {"kind": "key", "key": "Enter"},
+    {"kind": "wait_exit", "timeout_ms": 10000},
+    {"kind": "assert_exit_code", "expected": 0}
+  ]
+}

@@ -11,9 +11,6 @@ local preview_state = require("libs.chat.preview_state")
 local preview_view  = require("libs.chat.preview_view")
 local run_panel     = require("libs.chat.run_panel")
 local model_selection = require("libs.chat.model_selection")
-local quota_policy = require("libs.chat.quota_policy")
-local ok_config, config = pcall(require, "config")
-local usage_config = ok_config and config.active and config.active.usage or nil
 
 local STYLE         = common.STYLE
 local C             = common.C

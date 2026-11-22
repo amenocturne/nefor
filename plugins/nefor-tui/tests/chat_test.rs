@@ -5889,22 +5889,21 @@ fn autocomplete_open_tab_completes_without_submitting() {
 
 #[test]
 fn slash_quit_emits_exit_side_effect() {
-    // Bug-1 regression coverage. Distinct from `slash_quit_requests_exit`
-    // above (which exercises the same code path under a different name)
-    // because the spec's bug-list explicitly names this scenario.
-    let mut engine = Engine::new(80, 24).expect("engine");
-    load_chat_scenario(&mut engine);
-    let _ = render_str(&mut engine);
+    for command in ["/quit", "/exit"] {
+        let mut engine = Engine::new(80, 24).expect("engine");
+        load_chat_scenario(&mut engine);
+        let _ = render_str(&mut engine);
+        type_text(&mut engine, command);
+        engine.handle_key(key("enter")).expect("enter");
 
-    for ch in "/quit".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
+        assert!(engine.exit_requested(), "{command} must request exit");
+        let emits = engine.take_emit_queue();
+        assert_eq!(emits.len(), 1, "{command} must interrupt active work");
+        assert_eq!(
+            emits[0].1.get("kind").and_then(|v| v.as_str()),
+            Some("chat.interrupt_all")
+        );
     }
-    engine.handle_key(key("enter")).expect("enter");
-
-    assert!(
-        engine.exit_requested(),
-        "/quit must emit `{{ kind = \"exit\" }}` side effect that the engine acts on"
-    );
 }
 
 #[test]

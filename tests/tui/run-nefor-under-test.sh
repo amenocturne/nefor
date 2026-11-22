@@ -6,7 +6,7 @@ set -u
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 target="${CARGO_TARGET_DIR:-$repo/target}"
 if [[ "$target" != /* ]]; then target="$repo/$target"; fi
-"$target/debug/nefor"
+"$target/debug/nefor" "$@"
 status=$?
 printf '\nNEFOR_EXIT_CODE=%s\n' "$status"
 exit "$status"
