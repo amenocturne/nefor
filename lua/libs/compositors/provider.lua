@@ -3,10 +3,9 @@
 -- lib's translation primitives with conversation-manager projections and
 -- starter-owned control-plane state.
 --
--- The mock-plugin Rust binary speaks the same provider wire-protocol
--- (`<prefix>.chat.create`, `<prefix>.stream.delta`, …), so it uses the
--- exact same actor spec with a different command; no separate wrapper
--- needed — callers point `command` at the mock binary.
+-- The mock-plugin binary uses the same actor spec with a different
+-- command. Both provider paths use request-scoped `<prefix>.completion.request`
+-- and `<prefix>.completion.event` messages for completions.
 --
 -- ## Translation (delegated to the lib)
 --
