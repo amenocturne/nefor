@@ -46,7 +46,7 @@ let map_error_named = nefor.workflow.map_error_named
 
 // nefor.graph: target part of a node input.
 type Into = nefor.graph.Into
-let edge_into = nefor.graph.edge_into
+let edge_into = nefor.graph.named.edge_into
 
 // nefor.contracts: what agents and commands take and return.
 type TextAnswer = nefor.contracts.TextAnswer
@@ -112,7 +112,7 @@ type AuthoredModel = nefor.actors.AuthoredModel
 type AgentConfig<M> = nefor.actors.AgentConfig<M>
 let agent = nefor.actors.agent
 
-// Named graph authoring; the whole-node edge_into above remains compatible.
+// Named graph authoring.
 import nefor.graph.named.{}
 type PortSpec = nefor.graph.named.PortSpec
 type NodeType<C> = nefor.graph.named.NodeType<C>
@@ -130,4 +130,3 @@ let input_alternative = nefor.graph.named.input_alternative
 let input_port = nefor.graph.named.input_port
 let output_port = nefor.graph.named.output_port
 let edge = nefor.graph.named.edge
-let edge_named_into = nefor.graph.named.edge_into
