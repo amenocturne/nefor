@@ -70,6 +70,8 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/var/empty/nefor-test-data"));
     nefor::lua::bindings::install_fs(lua, &nefor, nefor::paths::DataDir::new(data_dir))?;
+    let (callback_tx, _callback_rx) = tokio::sync::mpsc::unbounded_channel();
+    nefor::lua::bindings::install_process(lua, &nefor, callback_tx, Default::default())?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;

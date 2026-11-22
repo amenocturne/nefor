@@ -76,7 +76,7 @@ fn small_string_output_does_not_dump() {
 #[test]
 fn large_output_writes_full_contents_to_file_and_returns_summary() {
     // The load-bearing assertion: 50 KiB of output → file exists at
-    // <NEFOR_DATA_DIR>/tool-results/<chat_id>/<call_id>.txt with the
+    // <NEFOR_DATA_DIR>/tool-results/<chat_id>/dump.XXXXXX/<call_id>.txt with the
     // EXACT original bytes; the returned summary names the path and
     // includes the "Output written to" + "use `grep` … to extract
     // more" framing that the model reads to decide its next move.
@@ -399,7 +399,10 @@ fn tool_gate_wrapper_swaps_huge_tool_result_output_to_summary() {
     // The on-disk file landed with the FULL original bytes, ready
     // for the model to grep on a subsequent turn.
     let scope_dir = tempdir.path().join("tool-results").join("_unscoped");
-    let dump_path = scope_dir.join("call-big.txt");
+    let published: serde_json::Value = serde_json::from_str(big).expect("parse published result");
+    let dump_path = std::path::Path::new(published["body"]["output_path"].as_str().expect("path"));
+    assert!(dump_path.starts_with(scope_dir));
+    assert!(dump_path.ends_with("call-big.txt"));
     assert!(dump_path.exists(), "dump file missing at {dump_path:?}");
     let on_disk = std::fs::read_to_string(&dump_path).expect("read dump");
     assert_eq!(
@@ -858,6 +861,8 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/var/empty/nefor-test-data"));
     nefor::lua::bindings::install_fs(lua, &nefor, nefor::paths::DataDir::new(data_dir))?;
+    let (callback_tx, _callback_rx) = tokio::sync::mpsc::unbounded_channel();
+    nefor::lua::bindings::install_process(lua, &nefor, callback_tx, Default::default())?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
@@ -958,4 +963,47 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         plugin_lua = plugin_lua_str,
     );
     lua.load(&script).exec()
+}
+#[test]
+fn tool_gate_keeps_dumps_when_mag_reuses_a_result_id_after_restart() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
+    let publish = |byte: &str| -> (String, String) {
+        let lua = Lua::new();
+        install_stub_nefor_with_send_recorder(&lua).expect("stub");
+        set_package_path(&lua).expect("set package.path");
+        let send: Function = lua
+            .load(
+                r#"
+            local spec = require("libs.compositors.tools").gate_spec("tool-gate", { "fake" },
+                { agentic_loop = require("libs.agentic-loop") })
+            return function(byte)
+              spec.from_plugin({ { type = "event", from = "tool-gate", body = {
+                kind = "tool.result", id = "same-synthetic-mag-id", name = "read_file",
+                output = byte:rep(40 * 1024),
+              } } })
+              local body = nefor.json.decode(_send_trace[1]).body
+              return body.output_path, body.output
+            end
+        "#,
+            )
+            .eval()
+            .expect("load wrapper");
+        send.call(byte).expect("publish result")
+    };
+    // A fresh VM repeats the same synthesized result ID, but shares the data root.
+    let (first, first_summary) = publish("A");
+    let (second, second_summary) = publish("B");
+    assert_ne!(first, second);
+    for (path, summary, byte) in [(first, first_summary, "A"), (second, second_summary, "B")] {
+        assert!(summary.contains(&format!("Output written to {path};")));
+        assert!(summary.contains(&format!("full content at {path};")));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            byte.repeat(40 * 1024)
+        );
+        assert!(std::path::Path::new(&path)
+            .with_extension("meta.json")
+            .is_file());
+    }
 }

@@ -1,6 +1,6 @@
 -- Dump-to-file layer for huge tool results. When a tool.result's
 -- output exceeds the inline budget, the full payload lands on disk
--- under `<data_root>/tool-results/<chat_id>/<call_id>.txt` and only
+-- under `<data_root>/tool-results/<chat_id>/dump.XXXXXX/<call_id>.txt` and only
 -- a summary + path reference flows into the model's chat history.
 -- The model can read additional chunks of the file on a later turn.
 
@@ -25,15 +25,6 @@ M.PREVIEW_BYTES = 4 * 1024
 ---@return string|nil
 local function data_root()
   return nefor.fs.data_root()
-end
-
----@param path string
-local function ensure_dir(path)
-  -- Best-effort recursive mkdir via the Rust binding. Idempotent on
-  -- EEXIST and surfaces permission errors on the subsequent io.open
-  -- with a real error string (the return value here is intentionally
-  -- ignored — the next write_file is the source of truth on success).
-  nefor.fs.mkdir_p(path)
 end
 
 -- Realistic chat_ids are already filesystem-safe (UUIDs, `chat-1`);
@@ -205,11 +196,12 @@ end
 ---@param contents string
 ---@return boolean, string|nil
 local function write_file(path, contents)
-  local fh, err = io.open(path, "w")
-  if not fh then return false, tostring(err) end
-  local ok, write_err = pcall(function() fh:write(contents) end)
-  fh:close()
-  if not ok then return false, tostring(write_err) end
+  local fh, err = io.open(path, "wb")
+  if not fh then return false, err end
+  local ok, write_err = fh:write(contents)
+  local closed, close_err = fh:close()
+  if not ok then return false, write_err end
+  if not closed then return false, close_err end
   return true, nil
 end
 
@@ -245,14 +237,25 @@ function M.dump(chat_id, call_id, output, args)
   if not cid then return nil, nil, "missing call_id" end
 
   local scope_dir = root .. "/tool-results/" .. safe_scope(chat_id)
-  ensure_dir(scope_dir)
+  local directory = nefor.fs.mkdir_p(scope_dir)
+  if not directory.ok then return nil, nil, directory.error end
 
-  local path = scope_dir .. "/" .. cid .. ".txt"
+  -- Result IDs can repeat after a MAG restart or in another engine. Reserve
+  -- a directory atomically so neither payloads nor sidecars can overwrite
+  -- a previous result, even when multiple engines share the data root.
+  local reserved = nefor.process.run { cmd = "mktemp", args = { "-d", "dump.XXXXXX" }, cwd = scope_dir }
+  if reserved.code ~= 0 then return nil, nil, reserved.stderr end
+  local dump_dir = scope_dir .. "/" .. reserved.stdout:gsub("\n$", "")
+  local stem = dump_dir .. "/" .. cid
+  local path = stem .. ".txt"
   local ok, err = write_file(path, payload)
-  if not ok then return nil, nil, err end
+  if not ok then
+    nefor.fs.remove_dir_all(dump_dir)
+    return nil, nil, err
+  end
 
   if type(args) == "table" then
-    write_meta(scope_dir .. "/" .. cid .. ".meta.json", {
+    write_meta(stem .. ".meta.json", {
       tool        = args.tool,
       args        = args.args,
       total_bytes = #payload,

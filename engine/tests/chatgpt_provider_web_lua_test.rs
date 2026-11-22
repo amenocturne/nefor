@@ -330,24 +330,11 @@ fn large_web_result_uses_generic_gate_persistence_with_retrievable_full_payload(
     let temp = tempfile::tempdir().expect("tempdir");
     let lua = lua_with_adapter();
     let nefor: Table = lua.globals().get("nefor").expect("nefor table");
-    let fs = lua.create_table().expect("fs table");
-    let data_root = temp.path().display().to_string();
-    fs.set(
-        "data_root",
-        lua.create_function(move |_, ()| Ok(data_root.clone()))
-            .expect("data_root function"),
-    )
-    .expect("set data_root");
-    fs.set(
-        "mkdir_p",
-        lua.create_function(|_, path: String| {
-            std::fs::create_dir_all(path).map_err(mlua::Error::external)?;
-            Ok(true)
-        })
-        .expect("mkdir_p function"),
-    )
-    .expect("set mkdir_p");
-    nefor.set("fs", fs).expect("set fs");
+    nefor::lua::bindings::install_fs(&lua, &nefor, nefor::paths::DataDir::new(temp.path().into()))
+        .expect("install fs");
+    let (callback_tx, _callback_rx) = tokio::sync::mpsc::unbounded_channel();
+    nefor::lua::bindings::install_process(&lua, &nefor, callback_tx, Default::default())
+        .expect("install process");
 
     let rewritten: Table = lua
         .load(
