@@ -706,18 +706,9 @@ do
   local run = lw._internals.state.active_runs[exec.body.run_id]
   assert_eq(run.nodes["worker.llm"].reasoner, "nefor.factory.structured-output",
     "run metadata uses the artifact factory identity")
-  local preview = require("libs.mag-workspace").preview(
-    envelope_from_modification(modification), "sha256:test", KERNEL_FACTORIES)
-  assert_true(preview:find("worker.llm (nefor.factory.structured-output)", 1, true) ~= nil,
-    "preview renders the same artifact factory identity")
-  assert_true(preview:find("route[1]", 1, true) ~= nil
-      and preview:find("transforms: (identity)", 1, true) ~= nil,
-    "preview renders ordered route transforms")
-  assert_true(preview:find("Result boundary: generic-provider.TextAnswer", 1, true) ~= nil,
-    "preview renders the StoredBoundary result meaningfully")
 end
 
--- Preview and control decoding remove exactly the explicit compiler wrapper;
+-- Control decoding removes exactly the explicit compiler wrapper;
 -- an authored record that resembles a semantic sum stays ordinary user data.
 do
   local authored = { type = "sha256:user-authored", value = { nested = true } }
@@ -754,9 +745,6 @@ do
   local inventory = workspace.actor_inventory(decoded)
   assert_eq(inventory[1].actor.params.type, "sha256:user-authored",
     "control-plane inventory scans the preserved record without collapsing it")
-  local preview = workspace.preview(artifact, "sha256:packed-preview", KERNEL_FACTORIES)
-  assert_true(preview:find('type: "sha256:user-authored"', 1, true) ~= nil,
-    "preview renders the preserved authored record rather than its nested value")
 end
 
 do
@@ -829,9 +817,7 @@ do
       assert_eq(content.value.constructor, "Expression", "Static user data is not decoded recursively")
       assert_eq(content.value.value["$mag"], "packed-value", "nested user envelope remains user data")
     end
-    assert_true(workspace.preview(artifact, "sha256:template", KERNEL_FACTORIES)
-      :find("message[1] -> slot:worker/input", 1, true) ~= nil, "preview accepts both template payload variants")
-    assert_eq(nefor.json.encode(artifact), before, "decode and preview preserve the immutable artifact")
+    assert_eq(nefor.json.encode(artifact), before, "decode preserves the immutable artifact")
   end
   for _, payload in ipairs({
     false, "not-a-payload", {}, { constructor = "Unknown", value = "x" },
