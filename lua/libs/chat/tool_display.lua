@@ -301,6 +301,7 @@ local function bounded_text(value, lines, bytes)
   end
   local rendered = table.concat(kept, "\n")
   local clipped_lines = count > lines
+  local clipped_bytes
   rendered, clipped_bytes = utf8_prefix(rendered, bytes)
   if clipped_lines or clipped_bytes then rendered = rendered .. "\n…" end
   return rendered

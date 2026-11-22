@@ -575,3 +575,16 @@ eq(table.concat(run_projection.enclosing_path(rows, "a.run-tool"), "/"), "a.run-
   "without declarations each actor is its own top-level row")
 
 print("mag_runtime_projection_test: all assertions passed")
+
+do
+  local display = require("libs.chat.tool_display")
+  local contract = display.generic("sample")
+  contract.expanded.fields = {{
+    label = "text", select = { source = "args", path = "text" },
+    kind = "text", max_lines = 1, max_bytes = 2,
+  }}
+  local before = rawget(_G, "clipped_bytes")
+  local projected = assert(display.project(contract, { text = "éé" }, nil, false))
+  eq(projected.arguments[1].value, "é\n…", "byte clipping still preserves whole characters")
+  eq(rawget(_G, "clipped_bytes"), before, "clipping does not write a global")
+end
