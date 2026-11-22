@@ -147,15 +147,6 @@ actor.spawn(require("libs.conversation-manager.runtime").build({
   service = conversation_service,
 }))
 
--- Spawn order matters: type-tag registrations must complete before the
--- kernel queries on submit. Order:
---   1. libs.generic-{provider,tool}.declare()
---   2. agentic-loop
---   3. providers
---   4. mag + tool-gate + basic-tools
---   5. lead-workflow
---   6. chat (declarative TUI)
-
 require("libs.generic-provider").declare()
 require("libs.generic-tool").declare()
 

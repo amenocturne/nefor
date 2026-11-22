@@ -925,7 +925,7 @@ end
 -- force idle (the run is still working; it settles through the normal
 -- completed path). The deferred relay queue is kept (matching the prior
 -- behaviour): a dispatched run's completion still reaches the model on the next
--- submit. A transcript notice makes the interrupt visible.
+-- submit.
 local function cancel_all()
   state.delivery_paused = true
   if state.current_turn then state.current_turn.stopping = true end
@@ -1411,9 +1411,7 @@ local function finish_mag_run_result(body)
   end
 
   if body.status == "killed" then
-    -- A killed turn (hard kill) still preserves context: the
-    -- The manager's interrupted projection already owns the durable context;
-    -- the transcript notice from cancel_all remains presentation-only.
+    -- The conversation manager's interrupted projection owns durable context.
     nefor.log.info("agentic-loop: lead turn killed", {
       run_id = run_id, history_len = #conversation_history(),
     })

@@ -7,7 +7,8 @@
 -- command. Both provider paths use request-scoped `<prefix>.completion.request`
 -- and `<prefix>.completion.event` messages for completions.
 --
--- ## Translation (delegated to the lib)
+-- Legacy provider events and chat controls are translated by the plugin
+-- library; model output in the starter uses the request-scoped wire above.
 --
 --   <prefix>.stream.delta          → chat.stream.delta
 --   <prefix>.stream.end            → chat.stream.end

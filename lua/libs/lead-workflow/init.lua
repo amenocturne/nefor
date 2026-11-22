@@ -1374,13 +1374,8 @@ local function handle_mag_pre_start_error(body)
   return true
 end
 
--- Double-Esc entry point (`chat.interrupt_all`). A fresh `mag apply` is
--- FIRE-AND-FORGET: it dispatches a detached sub-run into state.active_runs and
--- acks "executing" at once, so the lead's turn completes and goes idle while
--- the sub-run keeps churning. The agentic-loop's own interrupt only sees a run
--- the lead is BLOCKED on (current_run_id), so those detached runs would sail on
--- untouched — the incident. lead-workflow owns state.active_runs, so it
--- interrupts EACH live dispatched run directly.
+-- `chat.interrupt_all` also stops detached workflows. The lead loop can
+-- interrupt only its own turn; this registry tracks the dispatched runs.
 --
 -- TERMINATING interrupt (`terminate = true`): a dispatched run is ephemeral —
 -- its only output is the relayed result, so an interrupt must STOP it, not
