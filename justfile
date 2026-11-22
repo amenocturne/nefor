@@ -11,6 +11,23 @@ run:
     export NEFOR_LUA_DEPENDENCIES_ROOT="${NEFOR_LUA_DEPENDENCIES_ROOT:-{{justfile_directory()}}/target/lua-dependencies}"
     cargo run --bin nefor
 
+# Launch this checkout's example with separate data and sessions.
+[positional-arguments]
+run-example *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export NEFOR_DEV_DIR="{{justfile_directory()}}"
+    export NEFOR_CONFIG_DIR="$NEFOR_DEV_DIR/examples/nefor-agent"
+    export NEFOR_DATA_DIR="${HOME:?HOME must be set}/.local/share/nefor-example"
+    export NEFOR_SESSIONS_DIR="$NEFOR_DATA_DIR/sessions"
+    export NEFOR_LUA_DEPENDENCIES_ROOT="$NEFOR_DEV_DIR/target/lua-dependencies"
+    unset NEFOR_RUNTIME_ROOT NEFOR_EXECUTABLE_ROOT NEFOR_LOG_FILE NEFOR_LOG_STDERR
+    # Optional shared ChatGPT login: manually symlink $NEFOR_DATA_DIR/chatgpt-auth.json
+    # to the existing distribution's auth file once. The launcher never creates the link.
+    cd "$NEFOR_DEV_DIR"
+    cargo build --workspace --locked --target-dir "$NEFOR_DEV_DIR/target"
+    exec "$NEFOR_DEV_DIR/target/debug/nefor" "$@"
+
 # Fetch all workspace dependencies without compiling — warms the cache.
 setup:
     cargo fetch
