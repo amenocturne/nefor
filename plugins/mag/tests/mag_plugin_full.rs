@@ -122,7 +122,8 @@ pub mod kernel {
                 format!(
                     r#"
         import core.types.{{Either}}
-        import nefor.{{Into, edge_into, identity, source}}
+        import nefor.{{Into, edge_into as named_edge_into, identity, source}}
+        import nefor.graph.{{edge_into}}
         import nefor.artifact.{{}}
         import nefor.graph.{{}}
         import nefor.graph.named as named
@@ -152,9 +153,9 @@ pub mod kernel {
           edge_into(c, receiver, Into.Right),
           edge_into(b, pair, Into.RightSlot(1)),
           edge_into(pair, receiver, Into.Left),"#;
-            let named = r#"named.edge_into(named_a, "out", named_receiver, "pair", Into.RightSlot(0)),
+            let named = r#"named_edge_into(named_a, "out", named_receiver, "pair", Into.RightSlot(0)),
           named.edge(named_c, "out", named_receiver, "flag"),
-          named.edge_into(named_b, "out", named_receiver, "pair", Into.RightSlot(1)),"#;
+          named_edge_into(named_b, "out", named_receiver, "pair", Into.RightSlot(1)),"#;
             for (input, edges, solo, assembled) in [
                 ("Either<(String, Int), Bool>", left, "Right", "Left"),
                 ("Either<Bool, (String, Int)>", right, "Left", "Right"),
