@@ -237,8 +237,6 @@ do
   for _, c in ipairs(_test.calls()) do
     local ok, decoded = pcall(json.decode, c.payload)
     if ok and type(decoded) == "table" and type(decoded.body) == "table" then
-      assert(decoded.body.kind ~= "chat.reset",
-        "session_end must NOT broadcast chat.reset — would wipe sibling chat histories on the provider, breaking later /resume")
       assert(decoded.body.kind ~= "tool-gate.set_mode",
         "session_end must not change the running gate mode")
     end
@@ -1797,7 +1795,7 @@ do
     "the post-resume turn does not duplicate universal messages")
 end
 
--- (/new) chat.reset clears queue + history so the next turn is fresh.
+-- Session teardown clears the old conversation before the next turn.
 do
   fresh_loop()
   local exec = begin_bound_turn("hi", "r11")
@@ -1807,8 +1805,8 @@ do
   })
   assert_eq(#agentic_loop.history(), 2, "turn recorded before reset")
   _test.calls_clear()
-  send_to_loop("nefor-tui", { kind = "chat.reset" })
-  assert_eq(#agentic_loop.history(), 0, "chat.reset clears canonical history")
+  _test.fire_bus("sessions.session_end", {})
+  assert_eq(#agentic_loop.history(), 0, "session end clears the local projection")
   project_pending_conversation(decode_calls())
   local exec2 = begin_turn("fresh start")
   assert_eq(exec2.body.params_overlay["actor:8:lead.llm"].history, nil,
@@ -2014,7 +2012,7 @@ for _, outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   if outcome == "cancel" then
     send_to_loop("nefor-tui", { kind = "chat.interrupt", drop_queued = true })
   elseif outcome == "reset" then
-    send_to_loop("nefor-tui", { kind = "chat.reset" })
+    _test.fire_bus("sessions.session_end", {})
     project_pending_conversation(decode_calls())
   end
   _test.calls_clear()
@@ -2050,7 +2048,7 @@ for _, outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   if outcome == "cancel" then
     send_to_loop("nefor-tui", { kind = "chat.interrupt" })
   elseif outcome == "reset" then
-    send_to_loop("nefor-tui", { kind = "chat.reset" })
+    _test.fire_bus("sessions.session_end", {})
     project_pending_conversation(decode_calls())
   end
   _test.calls_clear()
@@ -2384,8 +2382,8 @@ for _, kernel_first in ipairs({ true, false }) do
   assert_eq(messages[2].submission_ids[1], "fresh-during")
 end
 
--- Reset invalidates volatile receipts and settles the old local owner, never
--- adding its context to the new conversation.
+-- /new interrupts queued input and ends the session. A late steering
+-- receipt must not carry that input into the next session.
 do
   fresh_loop()
   local exec = begin_bound_turn("base", "fifo-reset")
@@ -2393,14 +2391,15 @@ do
   _test.calls_clear()
   raw_send_to_loop("nefor-tui", { kind = "chat.steer" })
   local steer = assert(find_kind(decode_calls(), "mag.steer_run")).body
-  raw_send_to_loop("nefor-tui", { kind = "chat.reset" })
+  raw_send_to_loop("nefor-tui", { kind = "chat.interrupt_all" })
+  _test.fire_bus("sessions.session_end", {})
   raw_send_to_loop("mag", { kind = "mag.run_steered", in_reply_to = steer.id, run_id = exec.body.run_id, accepted = true })
   raw_send_to_loop("mag", { kind = "mag.run_result", run_id = exec.body.run_id, status = "killed" })
   assert_eq(agentic_loop._internals.state.pending_steer, nil)
   assert_eq(#agentic_loop._internals.state.pending_user_inputs, 0)
   local settled = false
   for _, c in ipairs(decode_calls()) do if c.body.kind == "agentic_loop.request_completed" and c.body.request_id == "reset-old" then settled = true end end
-  assert(settled, "reset cannot leave an input obligation without an owner")
+  assert(settled, "interrupting the old session settles its queued input")
 end
 
 -- Retained trace shape: three older root results plus chat-local-entry-3

@@ -35,7 +35,6 @@
 --   * `chat.steer`                       — inject queued input before next LLM turn
 --   * `chat.interrupt`                   — kill the active lead run
 --   * `chat.interrupt_all`               — graceful interrupt + drop queues
---   * `chat.reset`                       — /new: clear state + history
 --   * `chat.model.set`                   — runtime model switch
 --   * `chat.compaction.request`          — compact canonical model context
 --   * `mag.loaded` / `mag.error`         — the turn-program load handshake
@@ -945,40 +944,6 @@ local function cancel_all()
   }
 end
 
--- /new handler: clear turn + queue + canonical history so the next submit
--- starts a fresh conversation. The retained turn-program artifact survives — the
--- program is per-session config, not per-conversation state.
-local function new_chat()
-  -- Reset cancels the old request owner before discarding its local delivery
-  -- state. Registry-owned child obligations still settle through their owner.
-  local turn, pending = state.current_turn, state.pending_steer
-  local groups = {}
-  for _, group in ipairs(turn and turn.intake and turn.intake.groups or {}) do groups[#groups + 1] = group end
-  for _, group in ipairs(pending and pending.groups or {}) do groups[#groups + 1] = group end
-  fail_open_requests({ code = "conversation_reset", message = "Conversation was reset" })
-  for _, group in ipairs(groups) do
-    for _, obligation in ipairs(group.obligations) do request_lifecycle:release_all(obligation.request_ids, obligation.id) end
-  end
-  if turn then request_lifecycle:release_all(turn.request_ids, "turn:" .. turn.run_id) end
-  discard_pending_inputs()
-  state.current_run_id = nil
-  state.current_turn = nil
-  state.deferred_queue = {}
-  state.pending_user_inputs = {}
-  state.delivered_runs = {}
-  state.delivery_paused = false
-  state.pending_steer = nil
-  state.conversation:reset()
-  state.conversation_id = nil
-  state.pending_conversation_create = nil
-  state.pending_system_seed = nil
-  state.pending_compaction = nil
-  state.pending_context_request = nil
-  state.ready_announced = false
-  state.context_error = nil
-  ensure_conversation_id()
-end
-
 local function compaction_failure(message, pending)
   pending = pending or {}
   emit("nefor-tui", {
@@ -1131,17 +1096,6 @@ local function handle_chat_input_submit(body)
   ensure_lead_program_loaded()
   if not provider_ready() then return end
   flush_intake()
-end
-
-local function handle_chat_reset()
-  nefor.log.info("agentic-loop: chat.reset received, clearing turn state", {
-    dropped_deferred = #state.deferred_queue,
-    dropped_pending_inputs = #state.pending_user_inputs,
-    had_run = state.current_run_id ~= nil,
-    history_len = #conversation_history(),
-  })
-  new_chat()
-  emit_idle_state("reset")
 end
 
 local function handle_chat_model_set(body)
@@ -1842,7 +1796,6 @@ function M.submit(text, opts)
 end
 function M.cancel()      cancel() end
 function M.cancel_all()  return cancel_all() end
-function M.new_chat()    new_chat() end
 function M.set_model(provider, model) set_model(provider, model) end
 function M.model_snapshot() return model_snapshot() end
 function M.set_yolo(enabled) set_yolo(enabled) end
@@ -2183,7 +2136,6 @@ local function receive_msg(entry)
     -- the user already saw the answer for).
     if kind == "chat.input.submit"
         or kind == "chat.steer"
-        or kind == "chat.reset"
         or kind == "chat.interrupt"
         or kind == "chat.interrupt_all"
         or kind == "chat.model.set"
@@ -2197,7 +2149,6 @@ local function receive_msg(entry)
   end
 
   if kind == "chat.input.submit" then handle_chat_input_submit(body); return end
-  if kind == "chat.reset"        then handle_chat_reset(); return end
   if kind == "chat.steer"        then steer_pending_inputs(); return end
   if kind == "chat.interrupt"    then cancel(body.drop_queued == true); return end
   if kind == "chat.interrupt_all" then cancel_all(); return end

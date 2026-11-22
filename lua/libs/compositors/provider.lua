@@ -27,7 +27,6 @@
 --   chat.input.submit              → drop (lib doesn't accept UI-shaped prompts)
 --   chat.interrupt_all             → drop (single-chat cancel via chat.interrupt)
 --   chat.interrupt                 → <prefix>.interrupt
---   chat.reset                     → <prefix>.reset
 --   chat.auth.set                  → <prefix>.auth.set (target match)
 --   chat.login_requested           → <prefix>.login_requested
 --   chat.logout_requested          → <prefix>.logout_requested

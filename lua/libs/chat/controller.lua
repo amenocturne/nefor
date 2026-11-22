@@ -839,10 +839,6 @@ local function handle_resume_done(msg, state)
   }), {}
 end
 
-local function handle_chat_reset(_msg, state)
-  return close_and_flush_lead_unit(state), {}
-end
-
 -- ── inbound chat-contract events ──────────────────────────────────────
 
 local function handle_instruction_notice(msg, state)
@@ -1965,7 +1961,6 @@ local default_handlers = {
   ["sessions.replay.progress"]    = handle_replay_progress,
   ["sessions.replay.end"]         = handle_replay_end,
   ["sessions.resume_done"]        = handle_resume_done,
-  ["chat.reset"]                  = handle_chat_reset,
   ["chat.error.append"]           = handle_error_append,
   ["chat.queue.steered"]          = handle_queue_steered,
   ["chat.instruction.notice"]     = handle_instruction_notice,

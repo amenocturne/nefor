@@ -1511,7 +1511,7 @@ fn fast_graph_completion_waits_for_the_open_conversation_turn() {
 }
 
 #[test]
-fn chat_reset_closes_the_lead_unit_and_preserves_buffered_graph_results() {
+fn session_end_closes_the_lead_unit_and_preserves_buffered_graph_results() {
     let mut engine = Engine::new(100, 30).expect("engine");
     load_chat_scenario(&mut engine);
     let _ = render_str(&mut engine);
@@ -1526,17 +1526,17 @@ fn chat_reset_closes_the_lead_unit_and_preserves_buffered_graph_results() {
             "status": "failed",
         }),
     );
-    dispatch_event(&mut engine, json!({ "kind": "chat.reset" }));
+    dispatch_event(&mut engine, json!({ "kind": "sessions.session_end" }));
 
     let out = render_str(&mut engine);
     assert!(
         out.contains("preserved-result"),
-        "reset closes the interrupted lead unit without losing its graph result:\n{out}"
+        "session end closes the interrupted lead unit without losing its graph result:\n{out}"
     );
 }
 
 #[test]
-fn replayed_reset_preserves_results_but_new_session_selects_a_fresh_conversation() {
+fn replay_preserves_results_but_new_session_selects_a_fresh_conversation() {
     let mut engine = Engine::new(100, 30).expect("engine");
     load_chat_scenario(&mut engine);
     let _ = render_str(&mut engine);
@@ -1557,13 +1557,12 @@ fn replayed_reset_preserves_results_but_new_session_selects_a_fresh_conversation
             "duration_ms": 432_000,
         }),
     );
-    dispatch_event(&mut engine, json!({ "kind": "chat.reset" }));
     dispatch_event(&mut engine, json!({ "kind": "sessions.replay.end" }));
 
     let replayed = render_str(&mut engine);
     assert!(
         replayed.contains("mag result [async] · replayed-result · 07m 12s"),
-        "replaying a reset must deterministically retain the preceding result header:\n{replayed}"
+        "replay must deterministically retain the preceding result header:\n{replayed}"
     );
 
     fixture_assistant_delta(&mut engine, "old session lead");
@@ -7849,7 +7848,7 @@ fn chat_toast_slides_horizontally_during_enter() {
 /// conversation manager projects the submitted text back as a canonical message
 /// role=user` so it persists + replays; the chat side has a `pending_user_echo`
 /// dedup marker so the echo doesn't double-render the live message. The
-/// regression: the lifecycle events from `/new` (chat.reset, session_end,
+/// regression: the lifecycle events from `/new` (session_end,
 /// session_start, resume_done) used to land BEFORE the echo, and
 /// session_end's `entries = {}` clear wiped the locally-pushed user message.
 /// Then when the echo arrived, `pending_user_echo` was nil → `push_entry`
@@ -7880,10 +7879,7 @@ fn slash_new_then_submit_shows_user_message_after_lifecycle_round_trip() {
     let _ = engine.take_emit_queue();
     let _ = render_str(&mut engine);
 
-    // Now the engine catches up: agentic_workflow's session_end teardown
-    // broadcasts chat.reset, sessions.lua emits the three lifecycle
-    // envelopes, and the chat.input.submit handler emits the echo.
-    dispatch_event(&mut engine, json!({ "kind": "chat.reset" }));
+    // The session lifecycle events and the echo for the first new input arrive.
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.session_end", "session_id": "old-id" }),
@@ -8115,7 +8111,6 @@ fn slash_new_clears_pending_user_echo_so_repeated_text_is_not_swallowed() {
     let _ = render_str(&mut engine);
 
     // Lifecycle catches up + echo arrives for the post-/new submit.
-    dispatch_event(&mut engine, json!({ "kind": "chat.reset" }));
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.session_end", "session_id": "old" }),
@@ -8197,7 +8192,6 @@ fn realistic_new_flow_with_prior_content_displays_first_message() {
 
     // Lifecycle catches up FIRST (engine is fast → events arrive before
     // the user finishes typing the next prompt).
-    dispatch_event(&mut engine, json!({ "kind": "chat.reset" }));
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.session_end", "session_id": "old" }),
@@ -8388,14 +8382,12 @@ fn first_submit_after_slash_new_renders_user_message_when_tool_call_follows() {
         "boot session must show user message:\n{first}"
     );
 
-    // Step 2: /new fires the lifecycle. Engine broadcasts chat.reset +
-    // session_end + session_start + resume_done back.
+    // Step 2: /new receives session_end, session_start, and resume_done.
     for ch in "/new".chars() {
         engine.handle_key(key(&ch.to_string())).expect("type");
     }
     engine.handle_key(key("enter")).expect("enter");
     let _ = engine.take_emit_queue();
-    dispatch_event(&mut engine, json!({ "kind": "chat.reset" }));
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.session_end", "session_id": "boot" }),

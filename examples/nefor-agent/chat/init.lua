@@ -15,7 +15,7 @@
 --   mag.run_started and the rest of the mag.* kernel lifecycle stream.
 --
 -- Outbound:
---   chat.input.submit, chat.interrupt, chat.interrupt_all, chat.reset,
+--   chat.input.submit, chat.interrupt, chat.interrupt_all,
 --   tool.permission_response.
 
 -- The nefor-tui binary loads this file via `--script chat.lua`. Its

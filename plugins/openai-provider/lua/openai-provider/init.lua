@@ -56,7 +56,6 @@ function M.translator(name)
     login_requested         = prefix .. "login_requested",
     logout_requested        = prefix .. "logout_requested",
     interrupt               = prefix .. "interrupt",
-    reset                   = prefix .. "reset",
     prompt                  = prefix .. "prompt",
   }
 
@@ -198,9 +197,6 @@ function M.translator(name)
       return nil
     elseif k == "chat.interrupt" then
       body.kind = kinds.interrupt
-      return body
-    elseif k == "chat.reset" then
-      body.kind = kinds.reset
       return body
     elseif k == "chat.auth.set" then
       if body.provider ~= name then return nil end
