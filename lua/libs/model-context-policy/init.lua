@@ -9,7 +9,7 @@ local M = {
 function M.instruction()
   return string.format([[## Bounded model context
 
-Model-visible MAG and tool-result content is bounded to %d bytes per result and %d bytes combined in one continuation. Full outputs remain persisted. Truncation markers name the canonical output path and the exact omitted zero-based half-open byte range `[start, end)`; retrieve it with `read_file(path=<canonical path>, offset=start, max_bytes=end-start)`.
+Model-visible MAG and tool-result content is bounded to %d bytes per result and %d bytes combined in one continuation. If a truncation marker names a persisted output path, use its omitted zero-based half-open byte range `[start, end)` to retrieve bytes with `read_file(path=<canonical path>, offset=start, max_bytes=end-start)`. If the marker says full output is unavailable, there is no file to read.
 ]], M.item_limit, M.continuation_limit)
 end
 
