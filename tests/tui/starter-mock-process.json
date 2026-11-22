@@ -1,0 +1,24 @@
+{
+  "name": "starter-mock-process-workflows",
+  "command": {
+    "argv": ["bash", "tests/tui/run-nefor-under-test.sh"],
+    "cwd": ".",
+    "cols": 160,
+    "rows": 48
+  },
+  "steps": [
+    {"kind": "wait_text", "text": "mock-model", "timeout_ms": 30000},
+    {"kind": "type", "text": "pwd"},
+    {"kind": "key", "key": "Enter"},
+    {"kind": "wait_text", "text": "Working directory:", "timeout_ms": 15000},
+    {"kind": "type", "text": "list files"},
+    {"kind": "key", "key": "Enter"},
+    {"kind": "wait_text", "text": "Files in cwd:", "timeout_ms": 15000},
+    {"kind": "wait_text", "text": "Cargo.toml", "timeout_ms": 10000},
+    {"kind": "key", "key": "CtrlC"},
+    {"kind": "key", "key": "CtrlC"},
+    {"kind": "wait_text", "text": "NEFOR_EXIT_CODE=0", "timeout_ms": 10000},
+    {"kind": "wait_exit", "timeout_ms": 10000},
+    {"kind": "assert_exit_code", "expected": 0}
+  ]
+}

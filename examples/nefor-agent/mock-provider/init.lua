@@ -16,6 +16,28 @@ local function delay(ms) if fast then return nil end return ms end
 -- agents' system instructions and result types here, so it recognises its own
 -- agents by those instructions and writes their typed results directly.
 local MAG_FILE = "octo-lighthouse.mag"
+local PROCESS_PROGRAM = [=[
+import nefor.{ProcessExecParams, Timeout, compile_graph, exec}
+
+compile_graph(exec("%s", ProcessExecParams {
+  argv: %s,
+  cwd: ".",
+  timeout: Timeout.Seconds(5),
+}))
+]=]
+local PROCESS_DEMOS = {
+  pwd = { argv = '["pwd"]', prefix = "Working directory: " },
+  list = { argv = '["ls", "-la"]', prefix = "Files in cwd:\n" },
+}
+
+local function process_demo(user)
+  local low = string.lower(user or "")
+  if low:find("list files", 1, true) then return "list" end
+  if low:find("pwd", 1, true) or low:find("where am i", 1, true) or low:find("cwd", 1, true) then
+    return "pwd"
+  end
+end
+
 local OCTOPUS_SYSTEM = "Summarise octopuses in one sentence."
 local LIGHTHOUSE_SYSTEM = "Summarise lighthouses in one sentence."
 local COMBINE_SYSTEM = "Combine the two summaries above into one paragraph."
@@ -89,8 +111,8 @@ local HELP_BODY = table.concat({
   "|------|---------|-------------------|",
   "| mag dispatch | `summarize octopuses and lighthouses` | multi-agent kernel run |",
   "| read_file | `read readme` | 📄 tool-gate allowlist |",
-  "| process.exec (pwd) | `what is my cwd` | direct structured process |",
-  "| process.exec (ls -la) | `list files` | 📁 direct structured process |",
+  "| MAG (pwd) | `what is my cwd` | structured process node |",
+  "| MAG (ls -la) | `list files` | 📁 structured process node |",
   "| memory (set) | `the secret key is <v>` | 🔑 store in chat history |",
   "| memory (recall) | `what is the secret key?` | 🔑 history scan |",
   "| translation | `translate hello to japanese` | 🌐 CJK wide-char render |",
@@ -113,8 +135,8 @@ local HELP_BODY = table.concat({
   "",
   "- 📄 `read readme` — uses the `read_file` tool to fetch `README.md`",
   "  (requires `read_file` on the tool-gate allowlist, or auto)",
-  "- `what is my cwd` — uses `process.exec`",
-  "- 📁 `list files` — uses `process.exec`",
+  "- `what is my cwd` — runs a process node via `mag-write-file` and `mag-apply`",
+  "- 📁 `list files` — runs a process node via `mag-write-file` and `mag-apply`",
   "",
   "### 3. Memory",
   "",
@@ -194,13 +216,35 @@ local function demo_agent(request)
   if contains(request.system, COMBINE_SYSTEM) then return mock.text(COMBINED_TEXT, { delay_ms = delay(5000) }) end
 end
 
+local function process_answer(result, process)
+  local value = type(result) == "table" and result.value
+  local termination = type(value) == "table" and value.termination
+  if type(termination) ~= "table" or termination.constructor ~= "ProcessExited"
+      or type(termination.value) ~= "table" or termination.value.code ~= 0
+      or type(value.stdout) ~= "string" then
+    return mock.text("Process did not complete successfully: " .. text_of(value or result))
+  end
+  return mock.text(PROCESS_DEMOS[process].prefix .. value.stdout:gsub("%s+$", ""))
+end
+
 local function after_tool(tool, user)
   local output = text_of(tool.content)
-  local low = string.lower(user or "")
+  local process = process_demo(user)
   if tool.name == "mag-write-file" then
-    return mock.tool_call("mag-apply", { file = MAG_FILE })
+    if tool.error or (type(tool.content) == "table" and tool.content.error) then
+      return mock.text(output)
+    end
+    return mock.tool_call("mag-apply", { file = process and (process .. ".mag") or MAG_FILE })
   end
   if tool.name == "mag-apply" then
+    if process then
+      local ok, receipt = pcall(nefor.json.decode, output)
+      if ok and type(receipt) == "table" then
+        if receipt.status == "completed" then return process_answer(receipt.result, process) end
+        if receipt.status == "executing" then return mock.text("Waiting for the process workflow result.") end
+      end
+      return mock.text(output)
+    end
     if contains(output, COMBINED_TEXT) then
       return mock.text(COMBINED_TEXT, { reasoning = RELAY_REASONING })
     end
@@ -209,12 +253,6 @@ local function after_tool(tool, user)
   if tool.name == "read_file" then
     return mock.text(string.format("Tool returned README.md (length: %d chars). Snippet: %s...",
       #output, utf8_truncate(output, 200)))
-  end
-  if tool.name == "process.exec" and contains(low, "list files") then
-    return mock.text("Files in cwd:\n" .. output)
-  end
-  if tool.name == "process.exec" then
-    return mock.text("Working directory: " .. (string.match(output, "^%s*(.-)%s*$") or output))
   end
   return mock.text(output)
 end
@@ -243,6 +281,16 @@ local function respond(request)
   if user == nil then return mock.text("[mock provider: no user message]") end
 
   -- The MAG run's result returns to the lead as a later user message.
+  local process_run = user:match("^%[mag_run%(run_name=(%w+),")
+  if PROCESS_DEMOS[process_run] then
+    local result = user:match("\n%-%-%- output %-%-%-\n(.*)")
+    if result then
+      result = result:match("^(.-)\n\n%-%-%- workflow %-%-%-") or result
+      local ok, decoded = pcall(nefor.json.decode, result)
+      if ok then return process_answer(decoded, process_run) end
+    end
+    return mock.text("Process workflow did not return a usable result.")
+  end
   if contains(user, COMBINED_TEXT) then
     return mock.text(COMBINED_TEXT, { reasoning = RELAY_REASONING })
   end
@@ -255,13 +303,10 @@ local function respond(request)
   if contains(low, "read readme") then
     return mock.tool_call("read_file", { path = "README.md" })
   end
-  if contains(low, "pwd") or contains(low, "where am i") or contains(low, "cwd") then
-    return mock.tool_call("process.exec",
-      { argv = { "pwd" }, cwd = ".", timeout = { present = true, milliseconds = 5000 } })
-  end
-  if contains(low, "list files") then
-    return mock.tool_call("process.exec",
-      { argv = { "ls", "-la" }, cwd = ".", timeout = { present = true, milliseconds = 5000 } })
+  local process = process_demo(user)
+  if process then
+    return mock.tool_call("mag-write-file", { file = process .. ".mag",
+      new_string = string.format(PROCESS_PROGRAM, process, PROCESS_DEMOS[process].argv) })
   end
   if low == "fail" or contains(low, "trigger error") then
     return mock.error("Mock provider triggered error on user request.")
