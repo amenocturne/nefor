@@ -18,20 +18,30 @@ M.BASE_COMMANDS = {
   { name = "quit",    aliases = { "exit" },  hint = "exit nefor",                             takes_args = false },
   { name = "login",   aliases = {},          hint = "authenticate a provider",                takes_args = true },
   { name = "logout",  aliases = {},          hint = "revoke a provider's auth",               takes_args = true },
-  { name = "model",   aliases = {},          hint = "pick a model: /model [<provider>] <model>", takes_args = true },
+  { name = "model",   aliases = {},          hint = "open picker or use /model [<provider>] <model>", takes_args = true },
   { name = "usage",   aliases = {},          hint = "show configured provider usage",           takes_args = false },
-  { name = "effort",  aliases = { "think" }, hint = "set reasoning effort",                  takes_args = true },
+  { name = "effort",  aliases = { "think" }, hint = "set reasoning effort: /effort <level>",                  takes_args = true },
   { name = "compact", aliases = {},          hint = "compact active model context",           takes_args = false },
-  { name = "resume",  aliases = {},          hint = "resume previous session",                takes_args = true },
-  { name = "safe",    aliases = {},          hint = "use safe permission prompts",           takes_args = false },
-  { name = "auto",    aliases = {},          hint = "auto-deny requests needing humans",      takes_args = false },
-  { name = "yolo",    aliases = {},          hint = "approve all tool requests (DANGEROUS)",  takes_args = false },
-  { name = "raw",     aliases = {},          hint = "reveal one numbered tool receipt",       takes_args = true },
+  { name = "resume",  aliases = {},          hint = "open session picker or use /resume <id>",                takes_args = true },
+  { name = "safe",    aliases = {},          hint = "ask before unsure calls; deny denied calls",           takes_args = false },
+  { name = "auto",    aliases = {},          hint = "run unsure calls without asking; deny denied calls",      takes_args = false },
+  { name = "yolo",    aliases = {},          hint = "run even denied calls under Default policy (DANGEROUS)",  takes_args = false },
+  { name = "raw",     aliases = {},          hint = "reveal a tool receipt: /raw <id>",       takes_args = true },
 }
 
 local function commands()
   return quota_policy.filter_commands(
     M.BASE_COMMANDS, active_usage_config())
+end
+
+function M.help()
+  local lines = { "Slash commands (permission modes never widen ReadOnly):" }
+  for _, cmd in ipairs(commands()) do
+    local names = { "/" .. cmd.name }
+    for _, alias in ipairs(cmd.aliases) do names[#names + 1] = "/" .. alias end
+    lines[#lines + 1] = "  " .. table.concat(names, " / ") .. " — " .. cmd.hint
+  end
+  return table.concat(lines, "\n")
 end
 
 local function command_matches(cmd, q)

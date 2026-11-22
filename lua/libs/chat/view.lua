@@ -268,7 +268,7 @@ local function render(state, statusline, slash)
   return tui.stack {
     children = compact {
       main_row,
-      popups.help(state),
+      popups.help(state, slash.help),
       popups.message(state),
       popups.model_picker(state),
       popups.rewind_picker(state),

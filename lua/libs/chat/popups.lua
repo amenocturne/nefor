@@ -40,27 +40,9 @@ local HELP_BODY = [[Keys:
   PgUp / PgDn  scroll transcript by one page
   Home / End   jump to top / bottom
   Ctrl+C ×2    quit
-  Ctrl+D       quit
+  Ctrl+D       quit]]
 
-Slash commands:
-  /new /clear  new chat (clears transcript)
-  /help        this help
-  /quit /exit  exit nefor
-  /safe /auto /yolo  set tool permission mode
-  /login /logout  provider auth
-  /model       browse every provider's catalog and pick a model
-  /model <provider> <model>  switch provider and model together
-  /model <model>             switch when one catalog offers that model
-  /resume      resume a previous session]]
-
-local function help_body()
-  if not quota_policy.surfaces_enabled(usage_config) then return HELP_BODY end
-  return HELP_BODY:gsub(
-    "  /resume      resume a previous session",
-    "  /usage       configured provider usage\n  /resume      resume a previous session")
-end
-
-function M.help(state)
+function M.help(state, slash_help)
   if not state.popup or state.popup.variant ~= "help" then return nil end
   return W.popup.view({
     open         = true,
@@ -71,7 +53,7 @@ function M.help(state)
     title        = "── help ──",
     title_style  = STYLE.popup_user,
     child        = tui.column { gap = 1, children = {
-      tui.text { content = help_body(), wrap = "word" },
+      tui.text { content = slash_help and (HELP_BODY .. "\n\n" .. slash_help()) or HELP_BODY, wrap = "word" },
       tui.text { content = "(Esc / Q / Enter to close)", style = STYLE.status_dim },
     }},
   })
