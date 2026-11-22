@@ -258,17 +258,9 @@ local state = {
   -- workflow's nodes from it; a factory missing here cannot be assessed.
   factory_approvals = {},
 
-  -- `mag` tool invocations awaiting their `mag.load` reply, keyed by the load
-  -- request id. Compile and apply go through this handshake:
-  -- `mag.load` is sent, then the immutable envelope is previewed and either
-  -- executed inline as a fresh program or applied inline as a delta
-  -- to one live run.
+  -- Preview and assessment requests awaiting their correlated compiler reply.
   pending_mag_load = {},
 
-  -- Compiled apply invocations awaiting the kernel's correlated `mag.applied`
-  -- acknowledgment. Compilation and application are separate failure
-  -- boundaries, so a firing moves here only after a valid delta was loaded.
-  pending_mag_apply = {},
 
   -- Invocations awaiting the short terminal-result grace deadline, keyed by
   -- exact run_id. Timeout emits the unchanged async acknowledgment;
@@ -291,9 +283,7 @@ local SOURCE_NAME = "lead-workflow"
 
 local register_active_run
 local submit_loaded_run
-local fail_pending_apply
 local invalidate_pending_mag_loads
-local invalidate_pending_mag_applies
 local graph_status
 local await_run
 local terminate_graph
@@ -1727,12 +1717,6 @@ local function reconcile_mag_authority_loss(reason)
     state.pending_mag_load[load_id] = nil
     emit_tool_result_err(pending.firing_id, "mag: authority lost: " .. message)
   end
-  for request_id, pending in pairs(state.pending_mag_apply) do
-    state.pending_mag_apply[request_id] = nil
-    require("libs.agentic-loop").settle_request_obligation(
-      pending.attached_request_ids, "run:" .. pending.run_id)
-    emit_tool_result_err(pending.firing_id, "mag apply: authority lost: " .. message)
-  end
   for run_id in pairs(state.completion_grace_waiters) do
     local waiter = cancel_completion_grace(run_id)
     if waiter then emit_tool_result_err(waiter.firing_id, "mag: authority lost: " .. message) end
@@ -1759,7 +1743,6 @@ end
 
 local function terminate_active_graph(session_id)
   invalidate_pending_mag_loads(nil)
-  invalidate_pending_mag_applies(nil)
   for run_id in pairs(state.completion_grace_waiters) do
     cancel_completion_grace(run_id)
   end
@@ -1999,28 +1982,12 @@ end
 -- library shapes are ambient in every model actor's system prompt, so there is no
 -- discovery tool.
 
--- Compile and apply both run a synchronous load handshake against the mag
--- plugin: `mag.load` is sent, the `mag.loaded` reply carries the lowered
--- versioned program or delta envelope, its hash, and the kernel
--- registry's factory names. resume_pending_load then renders the compile
--- preview, submits a fresh internal `mag.execute` with the inline program, or
--- submits a live-run internal `mag.apply`.
--- A `mag.error` reply (compile failure) fails the firing with the compiler message
--- (fail_pending_load). Lifecycle events (mag.run_started, actor spawn/ready,
--- mag.run_complete) stream on the bus; the terminal mag.run_result (carrying
--- the sink's output PATH) closes the run and relays a fresh model turn in
--- receive_msg.
+-- Both tools send mag.load. Preview returns the node tree; mag-apply
+-- assesses the compiled artifact before executing it as a fresh run.
 local function begin_mag_load(firing_id, action, args, ws, provenance)
   local graph_name = args.file:gsub("%.mag$", ""):gsub("/", "-"):sub(1, 20)
-  local run_id
-  if action == "apply" then run_id = args.run_id or run_registry:mint_run_id()
-  else run_id = "mag-load-" .. envelope.uuid_lite() end
-  -- An assessed apply runs the artifact it was assessed on, as a fresh run.
-  local invocation_kind = action
-  if action == "assess" then
-    run_id = run_registry:mint_run_id()
-    invocation_kind = "apply"
-  end
+  local run_id = action == "assess" and run_registry:mint_run_id()
+    or "mag-load-" .. envelope.uuid_lite()
   local load_id = "mag-load-" .. envelope.uuid_lite()
 
   state.pending_mag_load[load_id] = {
@@ -2028,9 +1995,8 @@ local function begin_mag_load(firing_id, action, args, ws, provenance)
     firing_id  = firing_id,
     file       = args.file,
     run_id     = run_id,
-    target_run_id = args.run_id,
     run_name   = graph_name,
-    invocation_kind = invocation_kind,
+    invocation_kind = action == "assess" and "apply" or action,
     invocation_label = args.file,
     session_id = provenance.session_id,
     dispatcher_id = provenance.dispatcher_id,
@@ -2059,17 +2025,6 @@ invalidate_pending_mag_loads = function(firing_id)
   for load_id, pending in pairs(state.pending_mag_load) do
     if firing_id == nil or pending.firing_id == firing_id then
       state.pending_mag_load[load_id] = nil
-      hit = true
-    end
-  end
-  return hit
-end
-
-invalidate_pending_mag_applies = function(firing_id)
-  local hit = false
-  for request_id, pending in pairs(state.pending_mag_apply) do
-    if firing_id == nil or pending.firing_id == firing_id then
-      state.pending_mag_apply[request_id] = nil
       hit = true
     end
   end
@@ -2196,116 +2151,7 @@ submit_loaded_run = function(pending, body, error_prefix)
   return true
 end
 
-local function submit_loaded_apply(pending, body)
-  local decoded, decode_error = mag.decode_artifact(body.artifact)
-  if not decoded or decoded.kind ~= "delta" then
-    emit_tool_result_err(pending.firing_id,
-      "mag apply: " .. tostring(decode_error or "requires a delta envelope"))
-    return false
-  end
-  local inventory = mag.actor_inventory(decoded)
-  if not validate_factories(inventory, pending.firing_id) then return false end
-  if plan_gate and actors_have_writers(inventory) and state.gate_mode == "safe" and not has_approved_plan() then
-    emit_tool_result_err(pending.firing_id,
-      "This modification contains write-capable agents and needs an approved plan first.")
-    return false
-  end
-  local target = state.active_runs[pending.run_id]
-  local overlay = compose_agent_params(inventory, pending.session_id, pending.run_id,
-    run_projection.merge_declared(target and target.logical_nodes, decoded.modification.nodes))
-  local request_id = "mag-apply-" .. envelope.uuid_lite()
-  state.pending_mag_apply[request_id] = {
-    firing_id = pending.firing_id,
-    run_id = pending.run_id,
-    hash = body.hash,
-    workflow_tree = pending.workflow_tree,
-    request_ids = pending.request_ids,
-  }
-  state.pending_mag_apply[request_id].attached_request_ids = {}
-  if target then
-    local seen = {}
-    for _, id in ipairs(target.request_ids or {}) do seen[id] = true end
-    for _, id in ipairs(pending.request_ids or {}) do
-      if not seen[id] then
-        target.request_ids[#target.request_ids + 1] = id
-        state.pending_mag_apply[request_id].attached_request_ids[#state.pending_mag_apply[request_id].attached_request_ids + 1] = id
-        seen[id] = true
-      end
-    end
-    require("libs.agentic-loop").acquire_request_obligation(
-      pending.request_ids, "run:" .. pending.run_id, pending.session_id)
-  end
-  local apply = { kind = "mag.apply", id = request_id, run_id = pending.run_id,
-    source = "lead-workflow.mag.apply", artifact = body.artifact }
-  if next(overlay) ~= nil then apply.params_overlay = overlay end
-  local admitted, err = envelope.checked_emit_as(SOURCE_NAME, "mag", apply)
-  if not admitted then
-    fail_pending_apply({ in_reply_to = request_id, message = "Apply not published: " .. tostring(err) })
-    return false
-  end
-  return true
-end
-
-local function detach_rejected_apply(pending)
-  local target = state.active_runs[pending.run_id]
-  local remove = {}
-  for _, id in ipairs(pending.attached_request_ids or {}) do remove[id] = true end
-  if target then
-    local retained = {}
-    for _, id in ipairs(target.request_ids or {}) do
-      if not remove[id] then retained[#retained + 1] = id end
-    end
-    target.request_ids = retained
-  end
-  require("libs.agentic-loop").settle_request_obligation(
-    pending.attached_request_ids, "run:" .. pending.run_id)
-end
-
-local function resolve_pending_apply(body)
-  local request_id = body.in_reply_to
-  local pending = type(request_id) == "string"
-    and state.pending_mag_apply[request_id] or nil
-  if not pending then return false end
-  state.pending_mag_apply[request_id] = nil
-  if body.ok == true then
-    emit_tool_result_ok(pending.firing_id, {
-      status = "applied",
-      run_id = pending.run_id,
-      hash = pending.hash,
-      engine = "mag-kernel",
-      workflow_tree = pending.workflow_tree,
-      message = "Modification applied atomically to the live MAG run.",
-    })
-  else
-    detach_rejected_apply(pending)
-    emit_tool_result_err(pending.firing_id,
-      "mag apply rejected: " .. tostring(body.error or "unknown rejection"))
-  end
-  return true
-end
-
-fail_pending_apply = function(body)
-  local request_id = body.in_reply_to
-  local pending = type(request_id) == "string"
-    and state.pending_mag_apply[request_id] or nil
-  if not pending then return false end
-  state.pending_mag_apply[request_id] = nil
-  detach_rejected_apply(pending)
-  emit_tool_result_err(pending.firing_id,
-    "mag apply failed: " .. tostring(body.message or "unknown error"))
-  return true
-end
-
--- Resume a pending compile/apply once its `mag.load` reply arrives. The
--- reply's registry has already refreshed state.kernel_factories
--- (capture_kernel_factories runs first). Compile renders the preview from the
--- modification. A targetless apply validates a fresh-run artifact; an apply
--- with target_run_id validates a delta artifact. Only then is it submitted.
--- Validation failure acks the firing with an error and drops the pending entry.
---
--- The composed system prompt is threaded to agents through `params_overlay`
--- on the kernel's fresh-run or live-run path. Model selection is already concrete in the
--- compiled artifact; the runtime does not reinterpret config-owned values.
+-- A correlated mag.loaded reply can finish a preview or an assessment.
 local function resume_pending_load(body)
   local load_id = body.in_reply_to
   local pending = type(load_id) == "string" and state.pending_mag_load[load_id] or nil
@@ -2344,15 +2190,7 @@ local function resume_pending_load(body)
     end
     call.assessed = { pending = pending, body = body }
     call.decided(result, reason)
-    return
   end
-
-  if pending.action == "apply" and pending.target_run_id ~= nil then
-    submit_loaded_apply(pending, body)
-    return
-  end
-
-  submit_loaded_run(pending, body, "mag apply")
 end
 
 -- A `mag.error` reply to an in-flight load: the compiler rejected the
@@ -2535,13 +2373,6 @@ local function invoke_owned_handler(handler, firing_id, args, body, call)
   end
   if error_kind == nil then error(err, 0) end
   invalidate_pending_mag_loads(firing_id)
-  local apply_settled = false
-  for request_id, pending in pairs(state.pending_mag_apply) do
-    if pending.firing_id == firing_id then
-      apply_settled = fail_pending_apply({ in_reply_to = request_id,
-        message = "Invocation publication failed; prior effects are unknown" }) or apply_settled
-    end
-  end
   run_registry:detach_waiter(firing_id)
   cancel_completion_grace_by_firing(firing_id)
   for run_id, waiters in pairs(state.termination_waiters) do
@@ -2556,7 +2387,7 @@ local function invoke_owned_handler(handler, firing_id, args, body, call)
   end
   local plan = state.active_plan
   if plan and plan.pending_firing_id == firing_id then clear_pending_plan(plan) end
-  if not apply_settled and not invocation.settled then
+  if not invocation.settled then
     emit_tool_result_err(firing_id,
       "lead-workflow: invocation publication failed; prior effects are unknown (" .. error_kind .. ")")
   end
@@ -2685,7 +2516,6 @@ local function receive_msg(entry)
     end
     cancel_completion_grace_by_firing(body.id)
     invalidate_pending_mag_loads(body.id)
-    invalidate_pending_mag_applies(body.id)
     interrupt_run_by_dispatch_firing(body.id)
     return
   end
@@ -2753,14 +2583,9 @@ local function receive_msg(entry)
     return
   end
   -- mag.loaded is the load-reply half of the synchronous handshake: refresh
-  -- the registry, then resume the awaiting compile (preview) or apply
-  -- (validate → fresh mag.execute or live mag.apply internally).
+  -- the registry, then finish the pending preview or assessment.
   if kind == "mag.loaded" then
     resume_pending_load(body)
-    return
-  end
-  if kind == "mag.applied" then
-    resolve_pending_apply(body)
     return
   end
   if (kind == "ncp.delivery_failed" and body.peer ~= "mag")
@@ -2801,9 +2626,7 @@ local function receive_msg(entry)
         if type(correlation.id) == "string" and (correlation.kind == "mag.apply"
             or correlation.kind == "mag.execute" or correlation.kind == "mag.load"
             or correlation.kind == "mag.build") then identified = true end
-        if correlation.kind == "mag.apply" then
-          fail_pending_apply(rejection)
-        elseif correlation.kind == "mag.execute" then
+        if correlation.kind == "mag.execute" then
           handle_mag_pre_start_error(rejection)
         elseif correlation.kind == "mag.load" or correlation.kind == "mag.build" then
           fail_pending_load(rejection)
@@ -2830,7 +2653,6 @@ local function receive_msg(entry)
   -- queued registry entry retains an admission rejection, not an invented
   -- executor result; its grace timer cannot emit a false executing acknowledgment.
   if kind == "mag.error" then
-    if fail_pending_apply(body) then return end
     if handle_mag_pre_start_error(body) then return end
     fail_pending_load(body)
     return
@@ -3021,7 +2843,6 @@ local M = {
       state.kernel_factories = {}
       state.factory_approvals = {}
       state.pending_mag_load = {}
-      state.pending_mag_apply = {}
       for run_id in pairs(state.completion_grace_waiters) do
         cancel_completion_grace(run_id)
       end
