@@ -19,11 +19,9 @@ local height_cache = require("libs.chat.height_cache")
 local raw_selector = require("libs.chat.raw_selector")
 local queued_input = require("libs.chat.queued_input")
 local model_selection = require("libs.chat.model_selection")
-local extensions = require("libs.chat.extensions")
 local controller = require("libs.chat.controller")
 local begin_session_transition = controller.lifecycle_context.begin_session_transition
 local prepare_transition_effects = controller.lifecycle_context.prepare_transition_effects
-local has_pending_plan = controller.lifecycle_context.has_pending_plan
 
 return function(msg, state)
   local text = msg.value or ""
@@ -42,30 +40,6 @@ return function(msg, state)
   if state.pending_rewind ~= nil then return state, {} end
   -- Slash dispatch.
   local cmd, args, _has_ws = slash.parse(text)
-  local extension_state, extension_effects = extensions.handle_command(
-    cmd, args, state, {
-      patch = function(patch)
-        return shallow_merge(state, patch or {})
-      end,
-      finish = function(patch)
-        return shallow_merge(state, shallow_merge({
-          input_value = "",
-          completion = NIL_SENTINEL,
-        }, patch or {}))
-      end,
-      new_session = function(patch)
-        local pending, request_id = begin_session_transition(state, "new", patch)
-        return pending, request_id
-      end,
-    })
-  if extension_state ~= nil then
-    local pending = extension_state.pending_session_transition
-    if type(pending) == "table" then
-      return prepare_transition_effects(
-        extension_state, extension_effects, pending.request_id)
-    end
-    return extension_state, extension_effects
-  end
   if cmd == "quit" or cmd == "exit" then
     return state, { { kind = "exit" } }
   end
@@ -239,8 +213,8 @@ return function(msg, state)
         input_value = "", completion = NIL_SENTINEL,
         popup = {
           variant = "warning",
-          title   = "/think",
-          body    = "Usage: /think low|medium|high|xhigh",
+          title   = "/effort",
+          body    = "Usage: /effort low|medium|high|xhigh",
         },
       }), {}
     end
@@ -287,21 +261,6 @@ return function(msg, state)
         cursor   = 1,
       },
     }), {}
-  end
-  if has_pending_plan(state) then
-    local hist = { text }
-    for i, v in ipairs(state.prompt_history or {}) do
-      if i >= history.INPUT_HISTORY_MAX then break end
-      hist[#hist + 1] = v
-    end
-    history.persist(hist)
-    return shallow_merge(state, {
-      input_value = "", completion = NIL_SENTINEL,
-      prompt_history = hist, history_cursor = NIL_SENTINEL,
-    }), {
-      { kind = "send_to", target = "engine",
-        body = { kind = "chat.review.respond", text = text } },
-    }
   end
   if cmd ~= nil then
     -- Unknown slash → generic chat.command for user-defined Lua handlers.

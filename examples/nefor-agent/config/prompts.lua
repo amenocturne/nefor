@@ -1,0 +1,36 @@
+-- Authored role prompts share the same source layout in checkouts and installs.
+local policy = require("libs.model-context-policy")
+local M = {}
+
+local function read_fragment(root, name)
+  local path = root .. "/prompt-sources/" .. name .. ".md"
+  local file, open_error = io.open(path, "rb")
+  if not file then
+    error("config.prompts: cannot open " .. path .. ": " .. tostring(open_error), 0)
+  end
+  local content, read_error = file:read("*a")
+  local closed, close_error = file:close()
+  if not content or not closed then
+    error("config.prompts: cannot read " .. path .. ": " .. tostring(read_error or close_error), 0)
+  end
+  content = content:match("^%s*(.-)%s*$")
+  if content == "" then
+    error("config.prompts: empty fragment at " .. path, 0)
+  end
+  return content
+end
+
+function M.load(root)
+  local fragments = {}
+  for _, name in ipairs({ "lead", "worker", "shared" }) do
+    fragments[name] = read_fragment(root, name)
+  end
+  local prompts = {}
+  for _, role in ipairs({ "lead", "worker" }) do
+    local authored = fragments[role] .. "\n\n---\n\n" .. fragments.shared .. "\n"
+    prompts[role] = policy.inject_before_tools(authored)
+  end
+  return prompts
+end
+
+return M

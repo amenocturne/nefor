@@ -150,6 +150,7 @@ local dependency_module_roots = {}
 local project_build = nil
 local agent_system = nil
 local ambient_context = nil
+local plan_gate = true
 local resolve_model_snapshot = nil
 -- What a capability call means under an approval policy, as its tool says:
 -- `decide_capability(tool_name, policy, args) -> result, reason`, or nothing
@@ -2148,7 +2149,7 @@ submit_loaded_run = function(pending, body, error_prefix)
   local modification = decoded.modification
   local inventory = mag.actor_inventory(decoded)
   if not validate_factories(inventory, pending.firing_id) then return false end
-  if actors_have_writers(inventory) and state.gate_mode == "safe" and not has_approved_plan() then
+  if plan_gate and actors_have_writers(inventory) and state.gate_mode == "safe" and not has_approved_plan() then
     return reject("This program contains write-capable agents and needs an approved plan first.")
   end
   local terminal_id, result_err = result_boundary(modification)
@@ -2204,7 +2205,7 @@ local function submit_loaded_apply(pending, body)
   end
   local inventory = mag.actor_inventory(decoded)
   if not validate_factories(inventory, pending.firing_id) then return false end
-  if actors_have_writers(inventory) and state.gate_mode == "safe" and not has_approved_plan() then
+  if plan_gate and actors_have_writers(inventory) and state.gate_mode == "safe" and not has_approved_plan() then
     emit_tool_result_err(pending.firing_id,
       "This modification contains write-capable agents and needs an approved plan first.")
     return false
@@ -2575,6 +2576,7 @@ local function tool_definitions()
   end
   local definitions = {}
   for _, spec in ipairs(lead_workflow_tool_specs()) do
+    if not plan_gate and spec.name == "write-review" then goto continue end
     spec.execute = owned(assert(TOOL_HANDLERS[spec.name], spec.name))
     spec.prepare = tool.nothing
     if spec.name == "mag-apply" then
@@ -2590,11 +2592,16 @@ local function tool_definitions()
       spec.approval.Default.decide = decide
     end
     definitions[#definitions + 1] = tool.define(spec)
+    ::continue::
   end
   return definitions
 end
 
-tool_source = tool.source { name = SOURCE_NAME, tools = tool_definitions(), emit = emit_tool_result, propagate_errors = true }
+local function make_tool_source()
+  return tool.source { name = SOURCE_NAME, tools = tool_definitions(), emit = emit_tool_result, propagate_errors = true }
+end
+
+tool_source = make_tool_source()
 
 local function handle_tool_invoke(body)
   tool_source.invoke(body)
@@ -3034,6 +3041,8 @@ local M = {
       project_build = nil
       agent_system = nil
       ambient_context = nil
+      plan_gate = true
+      tool_source = make_tool_source()
       resolve_model_snapshot = nil
       decide_capability = nil
       advertised = false
@@ -3056,6 +3065,10 @@ function M.configure(opts)
   if opts == nil then opts = {} end
   if type(opts) ~= "table" then
     error("lead-workflow: configure options must be a table", 2)
+  end
+  if plan_gate ~= (opts.plan_gate ~= false) then
+    plan_gate = opts.plan_gate ~= false
+    tool_source = make_tool_source()
   end
   project_build = mag.project_build_options(opts.project_build)
   local roots = opts.dependency_module_roots

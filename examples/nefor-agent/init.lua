@@ -41,12 +41,34 @@ pm.register({
   { name = "nefor-mag", dir = NEFOR_ROOT .. "/mag" },
 })
 
+local cfg = require("config").active
+
 -- External executable dependencies use nefor-pm's writable package lifecycle;
 -- the selected immutable Nefor runtime tree above remains read-only.
 local da_package = require("libs.tool-validator.da")
 local packages = require("config.packages")
 local DA_VERSION = packages.classifier_version
+local argv = (nefor.runtime and nefor.runtime.argv) or {}
+local startup_args = require("libs.startup")
+local parsed, options = true, {}
+if not (#argv == 1 and argv[1] == "--prepare-packages") then
+  parsed, options = pcall(startup_args.parse, argv)
+end
+if not parsed then
+  io.stderr:write("nefor: " .. tostring(options) .. "\n")
+  io.stderr:flush()
+  -- The broker's shutdown sink is installed only after init returns. No
+  -- process has been spawned at this point, so usage exits directly.
+  os.exit(2)
+end
+startup = options
+if startup.frontend == "cli" and (startup.mode == nil or startup.mode == "safe") then
+  io.stderr:write("nefor: safe mode requires interactive approvals; use --mode auto or --mode yolo for CLI\n")
+  os.exit(2)
+end
+
 pm.install(packages.external(), { on_progress = pm.stderr_progress })
+if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
 local SHELL_CLASSIFIER = pm.bin("da", "da")
 
 local MAG_PACKAGE_ROOT = pm.root("nefor-mag")
@@ -64,8 +86,9 @@ if sessions_root == nil or sessions_root == "" then
   sessions_root = nefor.fs.data_root() .. "/sessions"
 end
 sessions.configure { root = sessions_root }
-local cfg            = require("config").active
-local lead_role      = require("libs.lead-workflow.role")
+local skills_folders = cfg.skills_folders or { ".claude/skills", ".codex/skills", ".nefor/skills" }
+local skill_tools    = require("read-only-tools")
+local prompts        = require("config.prompts").load(STARTER_ROOT)
 
 function dispatch(current_log)
   local entry = current_log[#current_log]
@@ -129,17 +152,6 @@ actor.spawn(require("libs.conversation-manager.runtime").build({
   service = conversation_service,
 }))
 
-local startup_args = require("startup")
-local parsed, options = pcall(startup_args.parse, (nefor.runtime and nefor.runtime.argv) or {})
-if not parsed then
-  io.stderr:write("nefor: " .. tostring(options) .. "\n")
-  io.stderr:flush()
-  -- The broker's shutdown sink is installed only after init returns. No
-  -- process has been spawned at this point, so usage exits directly.
-  os.exit(2)
-end
-startup = options
-
 -- Spawn order matters: type-tag registrations must complete before the
 -- kernel queries on submit. Order:
 --   1. libs.generic-{provider,tool}.declare()
@@ -169,10 +181,10 @@ local function build_runtime_context()
   end
 
   if #parts == 0 then return "" end
-  return "\n\n---\n\n# Runtime Context\n\n" .. table.concat(parts, "\n\n")
+  return "\n\n# Runtime Context\n\n" .. table.concat(parts, "\n\n")
 end
 
-local mag_context = require("libs.mag-context").new {
+local mag_docs = require("libs.mag-context").new {
   guides = {
     {
       title = "MAG in Five Minutes",
@@ -216,19 +228,27 @@ local mag_context = require("libs.mag-context").new {
   trailing_sections = { build_runtime_context() },
 }
 
+local mag_context = {}
+function mag_context:compose(base, opts)
+  opts = opts or {}
+  local cwd = nefor.fs.cwd()
+  local skills = skill_tools.context(skills_folders, cwd)
+  if skills ~= "" then opts.trailing_sections = { skills } end
+  return mag_docs:compose(base, opts)
+end
+
 local agentic_loop = require("libs.agentic-loop")
 local function resolve_model_snapshot()
-  local snapshot = agentic_loop.model_snapshot()
-  snapshot.compaction_policy = cfg.compaction_policy
-  return snapshot
+  return require("model-profiles").snapshot(agentic_loop.model_snapshot())
 end
 
 agentic_loop.configure {
   resolve_model_snapshot = resolve_model_snapshot,
+  persist_mode = true,
   provider         = cfg.default_provider,
   model            = cfg.default_model,
   reasoning_effort = cfg.lead_reasoning_effort,
-  system           = lead_role.LEAD_SYSTEM_PROMPT,
+  system           = prompts.lead,
   ambient_context  = mag_context,
   -- The lead's turn-program (config-as-program): each user message spawns
   -- this constellation on the mag kernel. The lead's tool surface is
@@ -326,19 +346,14 @@ local model_context_policy = require("libs.model-context-policy")
 -- not use.
 local tool_gate_argv = { require("config").bin("tool-gate") }
 
--- lead-workflow lives alongside agentic-loop, not inside it: separate
--- bus subscriptions, separate state. Owns plan/approval state and the
--- active graph run id; advertises mag / write-review / mag-status to
--- tool-gate. Registered BEFORE tool-gate's spawn so
--- its bus subscription is live when tool-gate.hello arrives —
--- otherwise the advertise is missed and the lead model gets "no such
--- tool" at runtime.
+-- Register workflow tools before the gate sends its first hello.
 local lead_workflow = require("libs.lead-workflow")
 lead_workflow.configure {
   project_build = MAG_PROJECT_BUILD,
   dependency_module_roots = MAG_MODULE_ROOTS,
   ambient_context = mag_context,
-  agent_system = lead_role.WORKER_SYSTEM_PROMPT,
+  agent_system = prompts.worker,
+  plan_gate = false,
   resolve_model_snapshot = resolve_model_snapshot,
 }
 actor.spawn(lead_workflow)
@@ -346,7 +361,7 @@ actor.spawn(lead_workflow)
 -- read-only-tools advertises the composition-selected Lua read tools.
 -- Same ordering as lead-workflow: register before
 -- tool-gate spawn so the gate's first hello triggers our advertise.
-actor.spawn(require("read-only-tools"))
+actor.spawn(skill_tools.build(skills_folders))
 
 -- Tool-validator owns command classification: what running a command means
 -- under each approval policy, answered by `da` with that policy's flags (this
@@ -361,10 +376,6 @@ local tool_validator = require("tool-validator").build {
 actor.spawn(tool_validator)
 
 actor.spawn(tools.gate_spec("tool-gate", tool_gate_argv))
--- This starter's explicit choices for a Default agent. Creating or opening a
--- worktree asks in safe mode; write_file needs a current approved
--- write-review plan. (For a ReadOnly agent the tools themselves say:
--- creating and writing are denied, opening is safe.)
 local git_worktree_tools = tools.git_worktree_actor_spec {
   decide_create = { "unsure", "it creates a Git worktree and a branch" },
   decide_open = { "unsure", "it opens a Git worktree outside the session" },
@@ -373,10 +384,7 @@ local basic_tools = tools.basic_actor_spec {
   max_read_bytes = model_context_policy.item_limit,
   classify_command = tool_validator.classify_command,
   classify_argv = tool_validator.classify_argv,
-  decide_write = function()
-    if lead_workflow.has_approved_plan() then return "safe" end
-    return "denied", "write_file requires an approved plan"
-  end,
+  decide_write = { "unsure", "it writes a file" },
 }
 actor.spawn(git_worktree_tools)
 actor.spawn(basic_tools)
@@ -405,14 +413,14 @@ local composition_readiness = {
     required_tools = {
       "read_file", "read_image", "write_file", "process.exec", "shell.script",
       "git_worktree_create", "git_worktree_open",
-      "discover_instruction_files", "mag-status", "mag-await",
-      "mag-terminate", "write-review", "mag-write-file", "mag-preview", "mag-apply",
+      "discover_instruction_files", "skill", "mag-status", "mag-await",
+      "mag-terminate", "mag-write-file", "mag-preview", "mag-apply",
     },
     tool_sources = {
       ["basic-tools"] = { "read_file", "read_image", "write_file", "process.exec", "shell.script" },
       ["git-worktree"] = { "git_worktree_create", "git_worktree_open" },
-      ["read-only-tools"] = { "discover_instruction_files" },
-      ["lead-workflow"] = { "mag-status", "mag-await", "mag-terminate", "write-review", "mag-write-file", "mag-preview", "mag-apply" },
+      ["read-only-tools"] = { "discover_instruction_files", "skill" },
+      ["lead-workflow"] = { "mag-status", "mag-await", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply" },
     },
     timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
 }

@@ -4,7 +4,6 @@
 -- module owns the data (slash list, @-path filesystem source).
 
 local M = {}
-local extensions = require("libs.chat.extensions")
 local quota_policy = require("libs.chat.quota_policy")
 local raw_selector = require("libs.chat.raw_selector")
 
@@ -21,20 +20,18 @@ M.BASE_COMMANDS = {
   { name = "logout",  aliases = {},          hint = "revoke a provider's auth",               takes_args = true },
   { name = "model",   aliases = {},          hint = "pick a model: /model [<provider>] <model>", takes_args = true },
   { name = "usage",   aliases = {},          hint = "show configured provider usage",           takes_args = false },
-  { name = "think",   aliases = { "effort" }, hint = "set reasoning effort",                  takes_args = true },
+  { name = "effort",  aliases = { "think" }, hint = "set reasoning effort",                  takes_args = true },
   { name = "compact", aliases = {},          hint = "compact active model context",           takes_args = false },
   { name = "resume",  aliases = {},          hint = "resume previous session",                takes_args = true },
   { name = "safe",    aliases = {},          hint = "use safe permission prompts",           takes_args = false },
   { name = "auto",    aliases = {},          hint = "auto-deny requests needing humans",      takes_args = false },
   { name = "yolo",    aliases = {},          hint = "approve all tool requests (DANGEROUS)",  takes_args = false },
-  { name = "approve", aliases = {},          hint = "approve the pending plan (optional reason)", takes_args = true },
-  { name = "reject",  aliases = {},          hint = "reject the pending plan with a reason", takes_args = true },
   { name = "raw",     aliases = {},          hint = "reveal one numbered tool receipt",       takes_args = true },
 }
 
 local function commands()
   return quota_policy.filter_commands(
-    extensions.commands(M.BASE_COMMANDS), active_usage_config())
+    M.BASE_COMMANDS, active_usage_config())
 end
 
 local function command_matches(cmd, q)

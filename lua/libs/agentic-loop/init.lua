@@ -1898,6 +1898,7 @@ function M.configure(opts)
     end
     state.config.resolve_model_snapshot = opts.resolve_model_snapshot
   end
+  state.config.persist_mode = opts.persist_mode == true
   if opts.resolve_provider_readiness ~= nil then
     assert(type(opts.resolve_provider_readiness) == "function",
       "configure: resolve_provider_readiness must be a function")
@@ -2282,7 +2283,7 @@ if nefor.bus and nefor.bus.on_event then
     -- Modes are session-scoped authority. A session switch must reset the
     -- live gate rather than letting the previous session's process state leak
     -- across the boundary; explicit startup mode is applied separately.
-    set_mode("safe")
+    if not state.config.persist_mode then set_mode("safe") end
   end)
   -- Replay is chunked; settle the restored conversation only after the whole
   -- resume, never at each chunk boundary.

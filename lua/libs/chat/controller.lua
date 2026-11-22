@@ -35,6 +35,7 @@ local format_args   = common.format_args
 local M = {}
 local run_bindings = mag_run_bindings.new()
 local transition_sequence = 0
+local persist_mode = false
 local usage_policy = { account_ids = {}, session_ids = {} }
 
 local function clear_session_usage(state)
@@ -734,7 +735,7 @@ local function handle_session_start(msg, state)
       session_id = msg.session_id, request_id = msg.request_id, replayed = 0,
     } or NIL_SENTINEL,
     replay_mode = msg.from_resume and true or NIL_SENTINEL,
-    gate_mode = "safe",
+    gate_mode = persist_mode and state.gate_mode or "safe",
     runs = runs,
     node_previews = {}, mag_arrivals = {}, capability_owners = {}, scope_to_run = {},
     conversation_id = NIL_SENTINEL,
@@ -2414,6 +2415,7 @@ end
 
 function M.build(options)
   options = options or {}
+  persist_mode = options.persist_mode == true
   usage_policy = { account_ids = {}, session_ids = {} }
   for _, usage_id in ipairs((options.usage_policy or {}).account_ids or {}) do
     usage_policy.account_ids[usage_id] = true

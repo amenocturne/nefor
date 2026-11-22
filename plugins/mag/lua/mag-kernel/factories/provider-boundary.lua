@@ -150,12 +150,14 @@ function M.construct(id, params, emit, options)
   for _, spec in ipairs(params.tool_specs) do
     if spec.name == "self_compact" then return nil, "configured tool conflicts with intrinsic self_compact" end
   end
-  params.tools[#params.tools + 1] = "self_compact"
-  params.tool_specs[#params.tool_specs + 1] = {
-    name = "self_compact", owner = "mag-runtime", execution = { kind = "routed" },
-    description = "Compact the current context after a context-usage notice has been received. Takes no arguments. Do not combine with submit_output.",
-    parameters = { type = "object", properties = {}, additionalProperties = false },
-  }
+  if policy.kind ~= "Disabled" then
+    params.tools[#params.tools + 1] = "self_compact"
+    params.tool_specs[#params.tool_specs + 1] = {
+      name = "self_compact", owner = "mag-runtime", execution = { kind = "routed" },
+      description = "Compact the current context after a context-usage notice has been received. Takes no arguments. Do not combine with submit_output.",
+      parameters = { type = "object", properties = {}, additionalProperties = false },
+    }
+  end
   local seed_history, history_error = validate_seed_history(id, factory_name, params.history)
   if not seed_history then return nil, history_error end
   -- The seed is recorded into the canonical conversation on first firing. Do

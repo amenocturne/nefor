@@ -8,7 +8,6 @@ local STYLE   = common.STYLE
 local context_bar = require("chat.context_bar")
 local usage_view = require("libs.chat.usage")
 local quota_policy = require("libs.chat.quota_policy")
-local extensions = require("libs.chat.extensions")
 local ok_config, config = pcall(require, "config")
 local usage_config = ok_config and config.active and config.active.usage or {
   statusline_ids = { "chatgpt/subscription", "openrouter/session-total" },
@@ -23,11 +22,11 @@ M.MODE_BORDER_STYLES = {
 function M.input_border_style(state, focused)
   local canonical = not focused and STYLE.input_border_unfocused
     or M.MODE_BORDER_STYLES[state.mode or "default"] or STYLE.input_border
-  return extensions.input_border_style(state, focused, canonical)
+  return canonical
 end
 
 local function build_segments(state)
-  local segs = extensions.status_segments(state)
+  local segs = {}
   if state.gate_mode == "safe" then
     segs[#segs + 1] = { spans = { { text = "SAFE", fg = C.status_ok, bold = true } } }
   elseif state.gate_mode == "yolo" then

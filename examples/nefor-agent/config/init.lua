@@ -13,6 +13,14 @@
 
 local M = {}
 
+local local_options = {}
+local local_path = package.searchpath("config.local", package.path)
+if local_path then
+  local chunk = assert(loadfile(local_path))
+  local_options = chunk()
+  assert(type(local_options) == "table", "config/local.lua must return a table")
+end
+
 local transport_retry = {
   max_attempts = 8,
   max_rounds = 6,
@@ -24,7 +32,7 @@ local transport_retry = {
   response_headers_timeout_ms = 120000,
 }
 
-local DEFAULT_REASONING_EFFORT = "xhigh"
+local DEFAULT_REASONING_EFFORT = local_options.reasoning_effort or "xhigh"
 
 local function env_truthy(name)
   local v = os.getenv(name)
@@ -35,8 +43,9 @@ local distribution = require("config.distribution")
 
 M.bin = distribution.binary
 
-local DEFAULT_PROVIDER = os.getenv("NEFOR_DEFAULT_PROVIDER") or "mock-plugin"
-local DEFAULT_MODEL    = os.getenv("NEFOR_DEFAULT_MODEL") or "mock-model"
+local DEFAULT_PROVIDER = local_options.provider or os.getenv("NEFOR_DEFAULT_PROVIDER") or "mock-plugin"
+local DEFAULT_MODEL    = local_options.model or os.getenv("NEFOR_DEFAULT_MODEL")
+  or (DEFAULT_PROVIDER == "chatgpt" and "gpt-5.6-sol") or "mock-model"
 
 local providers = {
   {
@@ -49,7 +58,7 @@ local providers = {
   },
 }
 
-if env_truthy("NEFOR_ENABLE_CHATGPT") then
+if DEFAULT_PROVIDER == "chatgpt" or local_options.chatgpt or env_truthy("NEFOR_ENABLE_CHATGPT") then
   providers[#providers + 1] = {
     kind = "chatgpt",
     name = "chatgpt",
@@ -88,7 +97,7 @@ if env_truthy("NEFOR_ENABLE_CHATGPT") then
   }
 end
 
-if env_truthy("NEFOR_ENABLE_OPENROUTER") then
+if DEFAULT_PROVIDER == "openrouter" or local_options.openrouter or env_truthy("NEFOR_ENABLE_OPENROUTER") then
   providers[#providers + 1] = {
     kind = "openai",
     transport_retry = transport_retry,
@@ -119,7 +128,7 @@ if env_truthy("NEFOR_ENABLE_OPENROUTER") then
   }
 end
 
-if env_truthy("NEFOR_ENABLE_OLLAMA") then
+if DEFAULT_PROVIDER == "ollama" or local_options.ollama or env_truthy("NEFOR_ENABLE_OLLAMA") then
   providers[#providers + 1] = {
     kind         = "openai",
     transport_retry = transport_retry,
@@ -131,7 +140,8 @@ if env_truthy("NEFOR_ENABLE_OLLAMA") then
 end
 
 M.active = {
-  compaction_policy = { kind = "Disabled" },
+  skills_folders = local_options.skills_folders,
+  transport_retry = transport_retry,
   default_provider = DEFAULT_PROVIDER,
   default_model    = DEFAULT_MODEL,
   default_reasoning_effort = DEFAULT_REASONING_EFFORT,
