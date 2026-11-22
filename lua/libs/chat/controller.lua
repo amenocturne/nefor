@@ -2444,6 +2444,7 @@ function M.default_handlers()
 end
 
 M.lifecycle_context = {
+  exit = exit_effects,
   begin_session_transition = begin_session_transition,
   prepare_transition_effects = prepare_transition_effects,
   has_pending_plan = has_pending_plan,

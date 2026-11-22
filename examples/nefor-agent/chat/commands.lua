@@ -41,7 +41,7 @@ return function(msg, state)
   -- Slash dispatch.
   local cmd, args, _has_ws = slash.parse(text)
   if cmd == "quit" or cmd == "exit" then
-    return state, { { kind = "exit" } }
+    return controller.lifecycle_context.exit(state)
   end
   if cmd == "new" or cmd == "clear" then
     local pending, request_id = begin_session_transition(state, "new")
