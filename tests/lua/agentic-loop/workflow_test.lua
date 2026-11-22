@@ -518,18 +518,18 @@ local function project_pending_conversation(calls)
   return true
 end
 
--- A fresh headless session is ready with an empty model context, but prepare
--- keeps root creation lazy so chat.input.submit remains the persistence opener.
+-- An empty session has a ready model context. The resume-complete marker
+-- announces readiness without writing conversation facts before a submit.
 do
   fresh_loop()
-  agentic_loop.prepare()
+  _test.fire_bus("sessions.resume_done", {})
   local calls = decode_calls()
   assert_eq(find_kind(calls, "conversation.fact.append"), nil,
-    "prepare does not create facts before the canonical submit is persisted")
+    "readiness does not create facts before the canonical submit is persisted")
   assert_eq(agentic_loop.is_ready(), true,
     "an uncreated fresh root has a ready empty model context")
   local ready = find_kind(calls, "agentic_loop.ready")
-  assert(ready ~= nil, "prepare announces lazy fresh-session readiness")
+  assert(ready ~= nil, "resume completion announces readiness for the empty session")
   assert_eq(ready.body.session_id, require("libs.sessions").current_id(),
     "readiness names the active session")
 end

@@ -1067,10 +1067,6 @@ local function set_mode(mode)
   nefor.log.info("agentic-loop.set_mode: tool-gate mode requested", { mode = mode })
 end
 
-local function set_yolo(enabled)
-  set_mode(enabled and "yolo" or "safe")
-end
-
 local function handle_chat_input_submit(body)
   local text = body.text or ""
   if type(text) ~= "string" or #text == 0 then return end
@@ -1798,7 +1794,6 @@ function M.cancel()      cancel() end
 function M.cancel_all()  return cancel_all() end
 function M.set_model(provider, model) set_model(provider, model) end
 function M.model_snapshot() return model_snapshot() end
-function M.set_yolo(enabled) set_yolo(enabled) end
 function M.set_mode(mode) set_mode(mode) end
 
 function M.on_stream(fn)
@@ -1978,15 +1973,6 @@ function M.mag_authority_lost(err)
   state.deferred_queue = {}
   state.pending_steer = nil
   return request_lifecycle:authority_lost(err)
-end
-
-function M.prepare()
-  -- Fresh sessions deliberately keep the root lazy so the first canonical
-  -- chat.input.submit opens persistence before any conversation facts exist.
-  -- Resumed roots are rebuilt by replay and refreshed on sessions.resume_done.
-  state.prepare_requested = true
-  emit_ready_if_ready()
-  return true
 end
 
 function M.provider_readiness_changed(provider)
