@@ -2,8 +2,7 @@
 -- output exceeds the inline budget, the full payload lands on disk
 -- under `<data_root>/tool-results/<chat_id>/<call_id>.txt` and only
 -- a summary + path reference flows into the model's chat history.
--- The model greps the file from a later turn (via bash) to extract
--- specifics it didn't get in the inlined preview.
+-- The model can read additional chunks of the file on a later turn.
 
 local json = nefor.json
 
@@ -15,8 +14,8 @@ local M = {}
 M.INLINE_BUDGET = 32 * 1024
 
 -- 4 KiB head-preview alongside the "written to <path>" notice — enough
--- for the model to recognise what it's looking at and decide on a grep
--- pattern, without replicating the whole thing back into context.
+-- for the model to decide which parts it needs without bringing the
+-- whole payload back into context.
 M.PREVIEW_BYTES = 4 * 1024
 
 -- Delegates to `nefor.fs.data_root()` — the engine's canonical resolved
@@ -60,7 +59,7 @@ end
 
 -- Strings pass through; anything else is JSON-encoded so a
 -- table-shaped output gets a deterministic textual form for both the
--- size check and the on-disk write (the model greps the textual form).
+-- size check and the on-disk write.
 ---@param output any
 ---@return string|nil, string|nil
 local function stringify(output)
@@ -197,7 +196,7 @@ local function summarise(payload, path)
     preview,
     "",
     "... [output continues; full content at " .. path
-      .. "; use a search command on the path, or read_file with offset + "
+      .. "; use read_file with offset and "
       .. "max_bytes to read bounded chunks] ...",
   }, "\n")
 end
