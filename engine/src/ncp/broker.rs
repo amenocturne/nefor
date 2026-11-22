@@ -652,7 +652,7 @@ impl Broker {
             self.observe_losses_and_local_deadlines();
             self.account_finished_exits();
             self.drain_engine_envelopes();
-            if self.host.subscriptions_pending(self.mirrored_count) {
+            if self.has_pending_dispatch() {
                 self.drain_pending_dispatch();
             }
 
@@ -680,11 +680,13 @@ impl Broker {
                 self.drain_pending_dispatch();
             }
 
-            // If the engine said to shut down and there are no connections
-            // left, exit immediately without waiting out the grace.
+            let dispatch_pending = self.has_pending_dispatch();
+            // Close and process accounting keep their existing deadlines;
+            // only pending log delivery can defer this early return.
             if shutdown_grace.is_some()
                 && self.conns_by_id.is_empty()
                 && self.host.active_runtime_processes() == 0
+                && !dispatch_pending
             {
                 return BrokerStopReason::Shutdown;
             }
@@ -692,12 +694,11 @@ impl Broker {
             // If no shutdown in flight and all connections have quietly
             // left, return. This handles the "empty config" case (no
             // plugins spawned) and the "last plugin exited" case.
-            let subscriptions_pending = self.host.subscriptions_pending(self.mirrored_count);
-            if shutdown_grace.is_none() && self.conns_by_id.is_empty() && !subscriptions_pending {
+            if shutdown_grace.is_none() && self.conns_by_id.is_empty() && !dispatch_pending {
                 return BrokerStopReason::AllPluginsGone;
             }
 
-            let mut sleep_dur = if subscriptions_pending
+            let mut sleep_dur = if dispatch_pending
                 || (shutdown_grace.is_none() && self.host.has_cooperative_tasks())
             {
                 Duration::ZERO
@@ -887,13 +888,24 @@ impl Broker {
         }
     }
 
+    fn pending_log_entries(&self) -> usize {
+        lock_shared(&self.shared)
+            .event_log
+            .len()
+            .saturating_sub(self.mirrored_count)
+    }
+
+    fn has_pending_dispatch(&self) -> bool {
+        self.pending_log_entries() > 0 || self.host.subscriptions_pending(self.mirrored_count)
+    }
+
     /// Route new entries to `dispatch`, then let subscribers catch up through
     /// that same log index. Registration alone can require another pass:
     /// a handler added during delivery starts at zero and must not need
     /// an unrelated append to get unstuck.
     ///
     /// Keep the fixed cascade cap for callbacks that keep publishing or
-    /// registering more handlers. The run loop resumes pending catch-up
+    /// registering more handlers. The run loop resumes pending dispatch
     /// even when the inbound channel is quiet.
     fn drain_pending_dispatch(&mut self) {
         for _ in 0..8 {
@@ -923,10 +935,7 @@ impl Broker {
         }
         // Drop a breadcrumb if we hit the cascade cap so the operator
         // notices a runaway dispatch rather than silently masking it.
-        let pending = {
-            let guard = lock_shared(&self.shared);
-            guard.event_log.len().saturating_sub(self.mirrored_count)
-        };
+        let pending = self.pending_log_entries();
         let subscriptions_pending = self.host.subscriptions_pending(self.mirrored_count);
         if pending > 0 || subscriptions_pending {
             tracing::warn!(
@@ -1432,6 +1441,112 @@ mod tests {
         "#,
             )
             .unwrap();
+    }
+
+    fn cascade_host(shared: &Arc<StdMutex<BrokerShared>>) -> LuaHost {
+        build_host(
+            shared,
+            r#"
+            local function publish(n)
+                nefor.engine.send(string.format([[{"body":{"kind":"test.cascade","seq":%d}}]], n))
+            end
+            function start_cascade(kind)
+                nefor.bus.on_event(kind, function() publish(1) end)
+                local seen = {}
+                nefor.bus.on_event("test.cascade", function(entry)
+                    local n = tonumber(entry.payload:match([["seq":(%d+)]]))
+                    seen[#seen + 1] = n
+                    if n == 6 then
+                        -- The late subscriber catches up on pass eight and appends
+                        -- after all cursors have reached the mirrored tail.
+                        nefor.bus.on_event(kind, function() publish(7) end)
+                    elseif n < 20 then
+                        publish(n + 1)
+                    elseif report_completion then
+                        nefor.engine.deliver("peer", "done")
+                    end
+                end)
+                function check_cascade()
+                    assert(#seen == 20, "delivered " .. #seen .. " of 20 cascade entries")
+                    for i = 1, 20 do assert(seen[i] == i) end
+                    assert(#mirrored == 21 and mirrored[21].payload:find([["seq":20]], 1, true))
+                end
+            end
+            function dispatch(current) mirrored = current end
+        "#,
+        )
+    }
+
+    #[tokio::test]
+    async fn bus_cascade_resumes_without_more_traffic() {
+        let shared = shared_state();
+        let host = cascade_host(&shared);
+        let lua = host.lua().clone();
+        lua.load("report_completion = true; start_cascade('test.start')")
+            .exec()
+            .unwrap();
+        let mut broker = Broker::new(shared, host);
+        let (mut peer, transport) = make_transport();
+        broker.attach_transport(transport, pn("peer"));
+        broker.queue_engine_envelope(serde_json::json!({"kind": "test.start"}));
+        let shutdown = broker.shutdown_handle();
+        let run = tokio::spawn(broker.run());
+
+        let line = tokio::time::timeout(Duration::from_secs(1), recv_line(&mut peer))
+            .await
+            .expect("cascade must finish without more traffic");
+        assert_eq!(line.as_deref(), Some("done"));
+        lua.load("check_cascade()").exec().unwrap();
+        shutdown.shutdown(0).await;
+        run.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bus_cascade_completes_after_last_plugin_exit() {
+        let shared = shared_state();
+        let host = cascade_host(&shared);
+        let lua = host.lua().clone();
+        lua.load("start_cascade('engine.plugin_process_terminated')")
+            .exec()
+            .unwrap();
+        let mut broker = Broker::new(shared, host);
+        let (peer, transport, exit) = make_transport_with_exit();
+        broker.attach_transport(transport, pn("peer"));
+        drop(peer);
+        exit.send(ExitOutcome::CleanExit).unwrap();
+
+        let outcome = tokio::time::timeout(Duration::from_secs(1), broker.run())
+            .await
+            .unwrap();
+        assert_eq!(outcome, BrokerStopReason::AllPluginsGone);
+        lua.load("check_cascade()").exec().unwrap();
+    }
+
+    #[tokio::test]
+    async fn bus_cascade_completes_on_normal_shutdown() {
+        let shared = shared_state();
+        let host = cascade_host(&shared);
+        let lua = host.lua().clone();
+        lua.load("start_cascade('engine.plugin_process_terminated')")
+            .exec()
+            .unwrap();
+        let mut broker = Broker::new(shared, host);
+        let (mut peer, transport, exit) = make_transport_with_exit();
+        broker.attach_transport(transport, pn("peer"));
+        broker.shutdown_handle().shutdown(500).await;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(1), async {
+            let (outcome, ()) = tokio::join!(broker.run(), async {
+                assert_eq!(recv_line(&mut peer).await, None);
+                drop(peer);
+                exit.send(ExitOutcome::CleanExit).unwrap();
+            });
+            outcome
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome, BrokerStopReason::Shutdown);
+        lua.load("check_cascade()").exec().unwrap();
     }
 
     #[test]
