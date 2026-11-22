@@ -16,7 +16,7 @@
 --
 -- Outbound:
 --   chat.input.submit, chat.interrupt, chat.interrupt_all, chat.reset,
---   chat.command, tool.permission_response.
+--   tool.permission_response.
 
 -- The nefor-tui binary loads this file via `--script chat.lua`. Its
 -- embedded Lua VM starts with a vanilla package.path; install two

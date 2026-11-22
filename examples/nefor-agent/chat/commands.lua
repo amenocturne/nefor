@@ -263,11 +263,11 @@ return function(msg, state)
     }), {}
   end
   if cmd ~= nil then
-    -- Unknown slash → generic chat.command for user-defined Lua handlers.
-    return shallow_merge(state, { input_value = "", completion = NIL_SENTINEL }), {
-      { kind = "send_to", target = "engine",
-        body = { kind = "chat.command", name = cmd, args = args or "" } },
-    }
+    return shallow_merge(state, {
+      input_value = "", completion = NIL_SENTINEL,
+      popup = { variant = "warning", title = "Unknown slash command",
+        body = "Unknown command /" .. cmd .. ". See /help for available commands." },
+    }), {}
   end
   -- Plain text submit.
   local wire_text = at_path.expand(text)
