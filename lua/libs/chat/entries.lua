@@ -8,7 +8,6 @@ local common = require("libs.chat.common")
 local C        = common.C
 local STYLE    = common.STYLE
 local md       = common.md
-local compact  = common.compact
 local pad_block = common.pad_block
 local pretty_json = common.pretty_json
 local humanize_duration_ms = common.humanize_duration_ms

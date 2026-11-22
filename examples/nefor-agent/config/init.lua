@@ -157,7 +157,6 @@ M.active = {
   },
   providers = providers,
 
-  log_level = "info",
 }
 
 return M

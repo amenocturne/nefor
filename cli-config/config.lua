@@ -18,7 +18,6 @@ M.active = {
     -- Resolved against STARTER_ROOT in init.lua at load time.
     mock_script = "mock-provider/init.lua",
   },
-  log_level = "warn",
 }
 
 return M
