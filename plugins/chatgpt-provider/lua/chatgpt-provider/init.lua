@@ -443,8 +443,7 @@ local function translator(name, options)
     local request_id = body.request_id or body.chat_id
     if type(request_id) ~= "string" or #request_id == 0 then return base_outbound(env) end
     local event
-    if kind == t.kinds.completion_event then event = body.event
-    elseif kind == t.kinds.stream_delta then event = "text_delta"
+    if kind == t.kinds.stream_delta then event = "text_delta"
     elseif kind == t.kinds.stream_reasoning_delta then event = "reasoning_delta"
     elseif kind == t.kinds.stream_reasoning_end then event = "reasoning_completed"
     elseif kind == t.kinds.stream_tool_call_delta then event = "tool_call_delta"
