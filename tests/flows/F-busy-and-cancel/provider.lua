@@ -25,17 +25,26 @@ local function read_brass(message)
   return content:find('brass', 1, true) ~= nil
 end
 
--- Render the first reasoning chunk while that request is still in flight.
--- The pace between chunks leaves time to queue text and press Esc before the tool round.
-local function in_flight(label)
-  return {reasoning = {label, '…'}}
+-- Resize is an explicit release from the driver after the relevant screen
+-- condition. Poll the fixture signal, not elapsed time or app output. A
+-- timeout is an error, never a fallback successful response.
+local function held_until(columns, response)
+  local deadline = os.time() + 60
+  repeat
+    local size = assert(io.popen('stty size < "$NEFOR_BUSY_TTY"', 'r'))
+    local line = size:read('*l') or ''
+    if not size:close() then return mock.error('Could not read fixture PTY size') end
+    if tonumber(line:match('%d+%s+(%d+)')) == columns then return response end
+    nefor.sleep(25)
+  until os.time() >= deadline
+  return mock.error('Timed out waiting for fixture PTY width ' .. columns)
 end
 
-local function read_fixture(label)
-  return mock.tool_call('read_file', {path = 'busy-tool-fixture.txt'}, in_flight(label))
+local function read_fixture()
+  return mock.tool_call('read_file', {path = 'busy-tool-fixture.txt'})
 end
 
-mock.serve {pace_ms = 3000, chunk_codepoints = 1000, respond = function(request)
+mock.serve {chunk_codepoints = 1000, respond = function(request)
   local messages = request.messages
   local last = messages[#messages]
 
@@ -65,27 +74,27 @@ mock.serve {pace_ms = 3000, chunk_codepoints = 1000, respond = function(request)
   if last.role == 'user' then
     if last.content == 'Check lead recovery' then return mock.text('Lead recovery answered') end
     if last.content == 'Hold this lead turn' then
-      return mock.text('The delayed turn finished normally', {delay_ms = 15000})
+      return held_until(0)
     end
     if last.content == 'Hold for queue restoration' then
-      return mock.text('The restoration request was not stopped', in_flight('Restoration request in flight'))
+      return held_until(0)
     end
     if last.content == 'Keep working through one Esc' then
-      return mock.text('Lead answered after one Esc', in_flight('No-queue request in flight'))
+      return held_until(181, mock.text('Lead answered after one Esc'))
     end
     if last.content == original and count(messages, 'user', deferred) == 0 then
-      return read_fixture('Unsteered request in flight')
+      return held_until(182, read_fixture())
     end
     if last.content == deferred and count(messages, 'assistant', original_answer) == 1 then
       return mock.text('Queued follow-up answered in a new turn')
     end
     if last.content == grouping_lead then
       awaiting_grouped_turn = true
-      return mock.text(grouping_answer, in_flight('Grouping request in flight'))
+      return held_until(184, mock.text(grouping_answer))
     end
     if last.content == steering and count(messages, 'user', follow_up) == 0 then
       awaiting_steered_continuation = true
-      return read_fixture('Steering request in flight')
+      return held_until(183, read_fixture())
     end
   end
 

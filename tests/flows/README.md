@@ -45,6 +45,61 @@ mock answers. A TUI-only flow needs no headless script, and vice versa.
   mutate scenario sources. Classifier fixtures may replace the disposable
   symlink at `NEFOR_FLOW_DA_LINK` before the frontend starts.
 
-Assert what users see: flags, keys, screen text, exit codes, and CLI output.
-Do not assert on bus messages or runtime module paths. Real providers, login,
-terminal colors, and behavior the mock cannot produce need separate checks.
+### What a flow may depend on
+
+- User-visible contracts: keys, rendered text and ordering, CLI output,
+  exit codes, and documented output files or locations.
+- Documented flags and environment variables.
+- Scripted mock inputs and responses, including fixture-owned synchronization
+  that does not inspect runtime state.
+- MAG source authored for a scenario, and pack setup such as disposable roots,
+  prepared packages, and fixture files.
+
+Do not send or assert on bus messages, inspect internal actor state, or depend
+on private event/session schemas, actor IDs, runtime module paths, or compiled
+MAG envelopes. Keep assertions on the visible behavior rather than how it was
+implemented. Real providers, login, terminal colors, and behavior the mock
+cannot produce need separate checks.
+
+For multi-Esc gestures, put consecutive `type` steps with text
+`"\\u001b[27u"` (one CSI-u Escape per step) after a bounded wait for the
+relevant screen state. Wait for the outcome only after all presses. Do not
+use screen idleness to separate keys inside the 600 ms gesture window. Do
+not map an attempted triple press to a product assertion until its outcome
+has been observed.
+
+## Stock launcher hand checks (F-startup-01–03)
+
+The automated pack supplies its own roots, so use the unmodified
+`just run-example` launcher from the checkout for these three checks.
+Prepare `target/lua-dependencies` first with
+`just prepare-distribution-lua-dependencies`. Also prepare the pinned
+classifier in the disposable HOME with the stock launcher's
+`--prepare-packages`; that prerequisite may download the classifier and
+is not part of the offline turn check. If the package is already prepared
+in that same disposable HOME, skip the preparation line.
+
+```sh
+mkdir -p tmp
+home=$(mktemp -d "$PWD/tmp/startup-home.XXXXXX")
+run_example() {
+    env -i PATH="$PATH" HOME="$home" \\
+        CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \\
+        CARGO_NET_OFFLINE=true just run-example "$@"
+}
+run_example --prepare-packages
+run_example run --frontend cli --mode auto --prompt 'count to 3'
+find "$home/.local/share/nefor-example/sessions" -name '*.jsonl' -size +0c -print
+test -s "$home/.local/share/nefor-example/logs/nefor.log"
+test ! -e "$home/.local/share/nefor"
+```
+
+1. **F-startup-01:** The turn exits 0 and prints `1, 2, 3` from the shipped
+   default mock. Do not inject a provider, model, mock script, or credentials.
+2. **F-startup-02:** The `find` command lists a nonempty session file under
+   the example data root; the personal data root does not exist.
+3. **F-startup-03:** The nonempty `logs/nefor.log` is under that same example
+   data root.
+
+Inspect the artifacts before removing the disposable HOME. Do not pass config,
+data, session, or log overrides: this check is for the stock paths.
