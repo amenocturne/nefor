@@ -12,6 +12,11 @@
   },
   "steps": [
     {"kind":"wait_text","text":"SAFE │ mock-model","timeout_ms":10000},
+    {"kind":"paste","text":"/model"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"mock-plugin  [connected]","timeout_ms":10000},
+    {"kind":"key","key":"Escape"},
+    {"kind":"wait_not_text","text":"mock-plugin  [connected]","timeout_ms":10000},
     {"kind":"paste","text":"/model mock-plugin opening-model"},
     {"kind":"key","key":"Enter"},
     {"kind":"wait_text","text":"SAFE │ opening-model","timeout_ms":10000},
