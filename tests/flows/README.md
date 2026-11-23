@@ -31,7 +31,8 @@ mock answers. A TUI-only flow needs no headless script, and vice versa.
   paths are workspace-relative. Beside the script, `tui-assertions.json`
   maps each assertion's **1-based** step number (e.g. `"4"`) to its exact
   flow-spec statement ID (e.g. `"F-plain-turn-03"`). Map text/regex waits and
-  `assert_*` steps; `wait_idle` and `wait_exit` need IDs only when checking
+  `assert_*` steps. Use `null` for setup, synchronization or harness checks
+  that must pass but do not verify a spec statement; `wait_idle` and `wait_exit` need IDs only when checking
   product behavior rather than synchronizing the script.
 - `headless.sh` runs with Bash from the workspace. Start with `set -euo pipefail`
   and `source "$NEFOR_FLOW_ASSERTIONS"`. Use `flow_assert F-id-NN command ...`
@@ -41,7 +42,8 @@ mock answers. A TUI-only flow needs no headless script, and vice versa.
   executable), `NEFOR_FLOW_DIR` (scenario source), `NEFOR_FLOW_WORKSPACE`,
   `NEFOR_FLOW_DATA`, `NEFOR_FLOW_PROVIDER` (selected mock script), and
   `NEFOR_FLOW_ASSERTIONS`. Use the workspace for writable fixtures; do not
-  mutate scenario sources.
+  mutate scenario sources. Classifier fixtures may replace the disposable
+  symlink at `NEFOR_FLOW_DA_LINK` before the frontend starts.
 
 Assert what users see: flags, keys, screen text, exit codes, and CLI output.
 Do not assert on bus messages or runtime module paths. Real providers, login,

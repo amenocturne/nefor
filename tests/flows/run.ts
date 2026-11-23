@@ -50,11 +50,16 @@ function loadFlow(id: string): Flow {
     throw new Error(`${id}: tui-assertions.json must be an object mapping step numbers to statement IDs`);
   }
   const assertions = new Map<number, string>();
+  const uncounted = new Set<number>();
   for (const [index, statement] of Object.entries(mapping)) {
     const step = scenario.steps[Number(index) - 1];
     if (!/^[1-9][0-9]*$/.test(index) ||
         (!assertionSteps.has(step?.kind) && !optionalAssertions.has(step?.kind))) {
       throw new Error(`${id}: step ${index} is not a TUI assertion`);
+    }
+    if (statement === null) {
+      uncounted.add(Number(index));
+      continue;
     }
     if (typeof statement !== "string" || !new RegExp(`^${id}-[0-9]{2}$`).test(statement)) {
       throw new Error(`${id}: step ${index} needs a ${id}-NN statement ID`);
@@ -62,7 +67,7 @@ function loadFlow(id: string): Flow {
     assertions.set(Number(index), statement);
   }
   scenario.steps.forEach((step, index) => {
-    if (assertionSteps.has(step?.kind) && !assertions.has(index + 1)) {
+    if (assertionSteps.has(step?.kind) && !assertions.has(index + 1) && !uncounted.has(index + 1)) {
       throw new Error(`${id}: missing statement ID for TUI step ${index + 1} (${step.kind})`);
     }
   });
@@ -198,7 +203,8 @@ function main() {
         for (const dir of [home, data, sessions, workspace, join(localDa, "bin"), temp]) {
           mkdirSync(dir, { recursive: true });
         }
-        symlinkSync(da, join(localDa, "bin/da"));
+        const daLink = join(localDa, "bin/da");
+        symlinkSync(da, daLink);
         stageStarter(config, files, localDa);
         const provider = join(flow.dir, "provider.lua");
         const mock = existsSync(provider) ? provider : join(config, "mock-provider/init.lua");
@@ -227,6 +233,7 @@ function main() {
           NEFOR_FLOW_DIR: flow.dir,
           NEFOR_FLOW_WORKSPACE: workspace,
           NEFOR_FLOW_DATA: data,
+          NEFOR_FLOW_DA_LINK: daLink,
           NEFOR_FLOW_PROVIDER: mock,
           NEFOR_FLOW_ASSERTIONS: join(flows, "assertions.sh"),
           NEFOR_FLOW_ASSERTION_LOG: join(root, "assertions.log"),

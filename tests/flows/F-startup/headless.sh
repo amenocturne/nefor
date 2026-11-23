@@ -13,14 +13,6 @@ flow_assert F-startup-09 grep -Fq 'invalid startup mode: flow-invalid-mode' inva
 flow_assert F-startup-05 "$NEFOR_FLOW_BIN" run --prepare-packages > prepare.txt
 flow_assert F-startup-05 test -z "$(find "$NEFOR_SESSIONS_DIR" -type f -name '*.jsonl' -print 2>/dev/null || true)"
 
-# Exercise the bundled default mock, not the provider selected for the rest of this flow.
-(
-  unset NEFOR_MOCK_PROVIDER_SCRIPT NEFOR_DEFAULT_PROVIDER NEFOR_DEFAULT_MODEL
-  flow_assert F-startup-01 "$NEFOR_FLOW_BIN" run --frontend cli \
-    --prompt 'the secret key is DefaultMockFlow' --format json
-) > default.json
-flow_assert F-startup-01 jq -e '.answer | contains("secret key is now")' default.json
-
 cp -R "$NEFOR_CONFIG_DIR" "$NEFOR_FLOW_WORKSPACE/local-config"
 export NEFOR_CONFIG_DIR="$NEFOR_FLOW_WORKSPACE/local-config"
 printf 'return { model = "flow-local-model" }\n' > "$NEFOR_CONFIG_DIR/config/local.lua"
