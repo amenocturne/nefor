@@ -8,6 +8,10 @@ queued row, or Esc gestures.
 - F-busy-and-cancel-02: without Esc, the first turn finishes its tool round
   without the follow-up. The mock answers the follow-up only after it sees the
   original answer in history.
+- F-busy-and-cancel-03: two follow-ups are submitted separately while the lead
+  request is in flight, without Esc. The mock answers only if the next request
+  adds one user message after the lead answer, with the two texts joined by
+  exactly one newline in submission order.
 - F-busy-and-cancel-04 and F-busy-and-cancel-05: after one Esc, the follow-up
   appears after the tool row. The mock renders a successful answer only if
   its next request contains the tool result followed by exactly one copy of

@@ -6,6 +6,10 @@ local original_answer = 'Original turn finished without follow-up'
 local steering = 'Read the fixture before answering'
 local follow_up = 'Use the follow-up now'
 local awaiting_steered_continuation = false
+local grouping_lead = 'Finish before taking both follow-ups'
+local grouping_answer = 'Lead finished before the grouped follow-ups'
+local grouped = 'Queue the copper note\nQueue the silver note'
+local awaiting_grouped_turn = false
 
 local function count(messages, role, text)
   local matches = 0
@@ -35,6 +39,18 @@ mock.serve {pace_ms = 3000, chunk_codepoints = 1000, respond = function(request)
   local messages = request.messages
   local last = messages[#messages]
 
+  if awaiting_grouped_turn then
+    awaiting_grouped_turn = false
+    local answer = messages[#messages - 1]
+    local lead = messages[#messages - 2]
+    if lead and lead.role == 'user' and lead.content == grouping_lead
+        and answer.role == 'assistant' and answer.content == grouping_answer
+        and last.role == 'user' and last.content == grouped then
+      return mock.text('Copper and silver arrived as one next-turn message')
+    end
+    return mock.error('Expected one newline-joined user message after the lead answer')
+  end
+
   -- Only the very next request may answer successfully; a later queued turn
   -- must not pass just because its history also contains the earlier tool result.
   if awaiting_steered_continuation then
@@ -62,6 +78,10 @@ mock.serve {pace_ms = 3000, chunk_codepoints = 1000, respond = function(request)
     end
     if last.content == deferred and count(messages, 'assistant', original_answer) == 1 then
       return mock.text('Queued follow-up answered in a new turn')
+    end
+    if last.content == grouping_lead then
+      awaiting_grouped_turn = true
+      return mock.text(grouping_answer, in_flight('Grouping request in flight'))
     end
     if last.content == steering and count(messages, 'user', follow_up) == 0 then
       awaiting_steered_continuation = true
