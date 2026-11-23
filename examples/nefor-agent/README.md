@@ -31,4 +31,4 @@ just run-example run --frontend cli --mode auto --prompt 'launcher smoke check'
 
 You can log in with `/login` after opting into ChatGPT. An existing login can
 be linked manually via `~/.local/share/nefor-example/chatgpt-auth.json`; the
-current provider reads through the symlink but can replace it on refresh.
+provider saves refreshed login data to the linked file without replacing the symlink.
