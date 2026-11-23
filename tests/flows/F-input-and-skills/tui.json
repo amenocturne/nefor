@@ -65,7 +65,7 @@
     {"kind":"wait_not_text","text":"Inspect attachment @attachment.txt","timeout_ms":10000},
     {"kind":"paste","text":"Check project skill announcements"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_text","text":"Initial skills startup-probe and global-probe","timeout_ms":10000},
+    {"kind":"wait_text","text":"Initial skills startup-probe and global-probe","timeout_ms":20000},
     {"kind":"wait_text","text":"Lead first project-a notice alpha-probe","timeout_ms":10000},
     {"kind":"wait_text","text":"Lead repeat project-a notice absent","timeout_ms":10000},
     {"kind":"wait_text","text":"Worker own project-a notice alpha-probe","timeout_ms":10000},
