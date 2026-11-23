@@ -1238,10 +1238,10 @@ fn unusable_tool_call_answers_with_the_callers_available_tools() {
         "a tool outside the allowlist never runs"
     );
 
-    // The lead's list is its toolset's tools, in authored order, followed by
-    // the runtime's own `self_compact`, which every model request is offered.
-    let lead_tools = "read_file, read_image, mag-status, mag-await, mag-terminate, \
-                      write-review, mag-write-file, mag-preview, mag-apply, self_compact";
+    // Match the starter's lead-turn allowlist in authored order, not the
+    // wider set of tools registered at startup.
+    let lead_tools = "read_file, read_image, discover_instruction_files, skill, mag-status, \
+                      mag-terminate, mag-write-file, mag-preview, mag-apply";
     assert_eq!(
         result["answer"].as_str().unwrap().trim_end(),
         format!(
@@ -1251,8 +1251,9 @@ fn unusable_tool_call_answers_with_the_callers_available_tools() {
     );
 
     // The worker's allowlist is `read_image, bash, read_file`: the unadvertised
-    // `bash` drops out and the typed-result tools its request added follow.
-    let worker_tools = "read_image, read_file, write_output, submit_output, self_compact";
+    // `bash` drops out and the typed-result tools follow. The worker fixture
+    // disables compaction, so it is not offered `self_compact`.
+    let worker_tools = "read_image, read_file, write_output, submit_output";
     let session = result["session_id"].as_str().unwrap();
     let persisted = std::fs::read_to_string(
         dir.join("data/nefor/sessions")
