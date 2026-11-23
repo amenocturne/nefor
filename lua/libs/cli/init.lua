@@ -22,7 +22,6 @@ function M.start(opts)
   local request_id = "request-" .. envelope.uuid_lite()
   local phase = "starting"
   local session_id, result
-  local gate_mode = "safe"
   local settlement_requested = false
 
   local function required_plugin(name)
@@ -115,19 +114,12 @@ function M.start(opts)
         or (kind == "sessions.persistence_failed"
           and (phase ~= "flushing" or body.request_id == request_id)) then
       fail("session_failure", body.message)
-    elseif kind == "tool-gate.mode_changed" then
-      gate_mode = body.mode
     elseif phase == "submitted" and kind == "chat.tool.popup_request" then
       envelope.emit_as("cli", nil, {
         kind = "tool.permission_response", id = body.id, decision = "deny",
         reason = "Noninteractive frontend requires explicit approval",
       })
       fail("approval_required", "Tool requires interactive approval; no approval was granted")
-    elseif phase == "submitted" and kind == "lead-workflow.plan.submitted" and gate_mode ~= "yolo" then
-      envelope.emit_as("cli", nil, {
-        kind = "chat.review.respond", text = "/reject Noninteractive frontend requires explicit approval",
-      })
-      fail("approval_required", "Review requires interactive approval; no approval was granted")
     elseif phase == "submitted" and kind == "agentic_loop.request_completed" and body.request_id == request_id then
       flush { session_id = body.session_id, request_id = request_id,
         status = body.status, answer = body.answer or "", error = body.error }

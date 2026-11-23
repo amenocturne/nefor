@@ -1,7 +1,6 @@
 -- Per-entry rendering for the transcript. Entries are tagged by `kind`
 -- and `role`; this module owns the visual shape of each variant and
--- the small helpers (tool_salient, format_submitted_at,
--- humanize_duration_ms) the renderer pulls in.
+-- the small helpers (tool_salient, humanize_duration_ms) it pulls in.
 
 local common = require("libs.chat.common")
 
@@ -317,76 +316,6 @@ local function graph_result_expanded(entry)
   return tui.column { gap = 0, children = rows }
 end
 
--- Plan entries carry a `submitted_at` timestamp the lead-workflow
--- actor stamps when the write-review tool fires. Render as "HH:MM"
--- for the plan-box subtitle. Accepts ISO 8601 strings and epoch-ms
--- numbers; anything else stringifies as-is so a malformed value
--- doesn't crash the surface.
-local function format_submitted_at(s)
-  if type(s) == "number" then
-    return os.date("!%H:%M", math.floor(s / 1000))
-  end
-  if type(s) ~= "string" then return tostring(s) end
-  local hh, mm = s:match("T(%d%d):(%d%d)")
-  if hh ~= nil then return hh .. ":" .. mm end
-  return s
-end
-
--- Plan entry: full-width yellow-bordered block carrying a write-review
--- plan the lead-workflow actor submitted. Render-only — the model
--- already saw the plan via the tool call's args, so chat.lua does NOT
--- forward the body into model context. Status drives the border style:
--- pending = yellow active, approved = yellow italic with green check
--- subtitle, rejected = red strikethrough with red status subtitle.
--- The hint row only renders for `pending`.
-local function render_plan_entry(entry)
-  local status = entry.status or "pending"
-  local border_style
-  if status == "approved" then
-    border_style = STYLE.plan_chrome_approved
-  elseif status == "rejected" then
-    border_style = STYLE.plan_chrome_rejected
-  else
-    border_style = STYLE.plan_chrome
-  end
-
-  local subtitle_text = "plan"
-  local stamped = format_submitted_at(entry.submitted_at)
-  if stamped and stamped ~= "" then
-    subtitle_text = subtitle_text .. " · submitted at " .. stamped
-  end
-
-  local rows = {
-    tui.text { content = subtitle_text, style = STYLE.plan_subtitle, wrap = "none" },
-    md(entry.text or ""),
-  }
-
-  if status == "pending" then
-    rows[#rows + 1] = tui.text {
-      content = "[/approve to proceed | /reject <reason> to send back]",
-      style   = STYLE.plan_hint,
-      wrap    = "word",
-    }
-  elseif status == "approved" then
-    rows[#rows + 1] = tui.text {
-      content = "✓ approved",
-      style   = STYLE.plan_status_approved,
-      wrap    = "none",
-    }
-  elseif status == "rejected" then
-    rows[#rows + 1] = tui.text {
-      content = "✗ rejected",
-      style   = STYLE.plan_status_rejected,
-      wrap    = "none",
-    }
-  end
-
-  return bordered_box(
-    tui.column { gap = 0, children = rows },
-    border_style
-  )
-end
-
 -- Instruction-file reminders are useful model context but noisy in the
 -- chat surface; render them as foldable blocks keyed on the path.
 local function agents_md_collapsed(entry)
@@ -534,9 +463,6 @@ function M.render(entry, _i, expanded, queued, raw_tool_id)
   if entry.kind == "compaction" then
     if expanded then return compaction_expanded(entry) end
     return compaction_collapsed(entry)
-  end
-  if entry.kind == "plan" then
-    return render_plan_entry(entry)
   end
   if entry.role == "assistant" or entry.kind == "stream" then
     return render_assistant_entry(entry, expanded)

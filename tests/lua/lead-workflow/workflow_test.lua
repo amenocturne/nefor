@@ -1042,32 +1042,6 @@ do
   end
 end
 
--- ------------------------------------------------------------------
--- parse_approval_command — pin the command grammar
--- ------------------------------------------------------------------
-
-do
-  local parse = lw._internals.parse_approval_command
-  local v, r = parse("/approve")
-  assert_eq(v, true, "/approve → approved")
-  assert_eq(r, nil,  "/approve → no reason")
-
-  v, r = parse("/approve ship it")
-  assert_eq(v, true,        "/approve <reason> still approved")
-  assert_eq(r, "ship it",   "/approve <reason> captures reason")
-
-  v, r = parse("/reject too risky")
-  assert_eq(v, false,        "/reject → rejected")
-  assert_eq(r, "too risky",  "/reject reason captured")
-
-  v, r = parse("  /approve  ")  -- surrounding whitespace
-  assert_eq(v, true, "/approve with whitespace still parses")
-
-  assert_eq(parse("hello world"), nil, "non-command returns nil")
-  assert_eq(parse("approve"),     nil, "missing slash returns nil")
-end
-
--- ------------------------------------------------------------------
 -- Fresh mag apply: the load handshake — mag.load first, internal mag.execute only
 -- after the mag.loaded reply validates the modification.
 -- ------------------------------------------------------------------
@@ -1993,468 +1967,27 @@ do
     "mag.loaded populates the factory registry snapshot")
 end
 
--- ------------------------------------------------------------------
--- Approval gate: builder/writer roles are rejected without an
--- approved plan.
--- ------------------------------------------------------------------
-
+-- A writer program already admitted by the tool gate reaches MAG without a second approval.
 do
   fresh()
-  write_mag_file("firing-writer-write-no-plan", "feature-build.mag", WRITER_MAG)
+  write_mag_file("firing-writer-write", "feature-build.mag", WRITER_MAG)
   _test.calls_clear()
-  execute_mag("firing-writer-no-plan", "feature-build.mag")
-  feed_loaded(writer_modification())
-  local calls = decode_calls()
-  local err = find_call(calls, function(c)
-    return c.body.kind == "tool.result"
-       and c.body.id == "firing-writer-no-plan"
-       and type(c.body.error) == "string"
-  end)
-  assert_true(err ~= nil,
-    "write-capable fresh MAG apply without plan must return a tool.result error")
-  assert_true(err.body.error:find("write%-capable agents") ~= nil
-              and err.body.error:find("approved plan") ~= nil,
-    "gate-error message names the approved-plan precondition")
-  -- No mag.execute should leak through.
-  local leaked = find_call(calls, function(c)
-    return c.body.kind == "mag.execute"
-  end)
-  assert_true(leaked == nil,
-    "gate rejection must NOT send mag.execute to the kernel")
-end
-
--- After /approve, the same writer program is accepted; the system overlay
--- keys on the writer's namespaced llm actor.
-do
-  fresh()
-  write_mag_file("firing-writer-write-with-plan", "feature-build.mag", WRITER_MAG)
-  _test.calls_clear()
-  -- Submit a plan + approve it via the live path.
-  feed("tool-gate", {
-    kind = "lead-workflow.tool.invoke",
-    id   = "firing-plan-pre",
-    name = "write-review",
-    args = { plan = "test plan" },
-  })
-  feed("nefor-tui", { kind = "chat.review.respond", text = "/approve" })
-  _test.calls_clear()
-
-  execute_mag("firing-writer-with-plan", "feature-build.mag")
+  execute_mag("firing-writer", "feature-build.mag")
   feed_loaded(writer_modification())
   local calls = decode_calls()
   local exec = find_call(calls, function(c)
     return c.body.kind == "mag.execute" and c.target == "mag"
   end)
   assert_true(exec ~= nil,
-    "after plan approval, write-capable fresh MAG apply must reach the kernel; got "
+    "admitted write-capable MAG apply must reach the kernel; got "
     .. json.encode(_test.calls()))
   assert_eq(exec.body.params_overlay, nil,
     "writer needs no runtime overlay without ambient system context")
   assert_eq(artifact_from_modification(writer_modification()).actors[1].params.value.reasoning_effort, "low",
     "writer keeps the effort authored in the compiled artifact")
 end
-
 -- ------------------------------------------------------------------
--- write-review is BLOCKING — no tool.result yet, plan slot records
--- the pending firing_id.
--- ------------------------------------------------------------------
-
-do
-  fresh()
-  feed("tool-gate", {
-    kind = "lead-workflow.tool.invoke",
-    id   = "firing-plan-1",
-    name = "write-review",
-    args = { plan = "1. Read auth.lua\n2. Add login flow\n3. Test it" },
-  })
-
-  local calls = decode_calls()
-
-  -- Plan envelope on the bus (for the chat surface).
-  local sub = find_call(calls, function(c)
-    return c.body.kind == "lead-workflow.plan.submitted"
-  end)
-  assert_true(sub ~= nil,
-    "write-review must emit lead-workflow.plan.submitted; got "
-    .. json.encode(_test.calls()))
-  assert_eq(sub.body.plan, "1. Read auth.lua\n2. Add login flow\n3. Test it",
-    "plan text in envelope")
-  assert_eq(sub.body.plan_id, "plan-firing-plan-1",
-    "plan_id is derived from the write-review firing id")
-
-  -- BLOCKING: no tool.result yet for write-review.
-  local pre = find_call(calls, function(c)
-    return c.body.kind == "tool.result" and c.body.id == "firing-plan-1"
-  end)
-  assert_eq(pre, nil,
-    "write-review is blocking — no tool.result until user verdict; got "
-    .. json.encode(_test.calls()))
-
-  -- Active plan state records the pending firing.
-  local ap = lw._internals.state.active_plan
-  assert_true(type(ap) == "table",               "active_plan recorded")
-  assert_eq(ap.status, "pending",                "status starts pending")
-  assert_eq(ap.pending_firing_id, "firing-plan-1",
-    "pending_firing_id captures the write-review firing for later ack")
-  assert_eq(ap.content, "1. Read auth.lua\n2. Add login flow\n3. Test it",
-    "plan content stored verbatim")
-end
-
--- ------------------------------------------------------------------
--- /approve resolves the deferred write-review ack with approval.
--- ------------------------------------------------------------------
-
-do
-  fresh()
-  feed("tool-gate", {
-    kind = "lead-workflow.tool.invoke",
-    id   = "firing-plan-2",
-    name = "write-review",
-    args = { plan = "Plan A" },
-  })
-  _test.calls_clear()
-
-  feed("nefor-tui", { kind = "chat.review.respond", text = "/approve" })
-
-  local calls = decode_calls()
-
-  local approved_env = find_call(calls, function(c)
-    return c.body.kind == "lead-workflow.plan.approved"
-  end)
-  assert_true(approved_env ~= nil,
-    "user /approve must emit lead-workflow.plan.approved; got "
-    .. json.encode(_test.calls()))
-  assert_eq(approved_env.body.approved, true, "approved=true on /approve")
-
-  -- The deferred write-review ack resolves.
-  local reply = find_call(calls, function(c)
-    return c.body.kind == "tool.result" and c.body.id == "firing-plan-2"
-  end)
-  assert_true(reply ~= nil,
-    "/approve resolves the deferred write-review tool.result")
-  assert_eq(reply.body.output.status, "approved",
-    "tool.result.output.status == 'approved'")
-  assert_true(type(reply.body.output.notice) == "string"
-              and #reply.body.output.notice > 0,
-    "tool.result carries a notice directive for the model")
-
-  -- State: approved, pending_firing_id cleared.
-  local ap = lw._internals.state.active_plan
-  assert_true(type(ap) == "table", "active_plan still present after verdict")
-  assert_eq(ap.status, "approved", "status flipped to approved")
-  assert_eq(ap.pending_firing_id, nil,
-    "pending_firing_id cleared once the deferred ack fires")
-end
-
--- ------------------------------------------------------------------
--- /reject resolves the deferred ack with rejection + reason.
--- ------------------------------------------------------------------
-
-do
-  fresh()
-  feed("tool-gate", {
-    kind = "lead-workflow.tool.invoke",
-    id   = "firing-plan-3",
-    name = "write-review",
-    args = { plan = "Plan B" },
-  })
-  _test.calls_clear()
-
-  feed("nefor-tui", { kind = "chat.review.respond",
-                      text = "/reject too aggressive timeline" })
-
-  local calls = decode_calls()
-  local approved_env = find_call(calls, function(c)
-    return c.body.kind == "lead-workflow.plan.approved"
-  end)
-  assert_true(approved_env ~= nil, "rejection still emits plan.approved envelope")
-  assert_eq(approved_env.body.approved, false, "approved=false on /reject")
-  assert_eq(approved_env.body.approval_reason, "too aggressive timeline",
-    "rejection reason captured")
-
-  local reply = find_call(calls, function(c)
-    return c.body.kind == "tool.result" and c.body.id == "firing-plan-3"
-  end)
-  assert_true(reply ~= nil, "/reject resolves the deferred write-review ack")
-  assert_eq(reply.body.output.status, "rejected",
-    "tool.result.output.status == 'rejected'")
-  assert_eq(reply.body.output.reason, "too aggressive timeline",
-    "tool.result carries the rejection reason for the model")
-end
-
--- ------------------------------------------------------------------
--- Non-verdict user message while plan pending — discards the plan and
--- resolves the deferred ack with status: "discarded".
--- ------------------------------------------------------------------
-
-do
-  fresh()
-  feed("tool-gate", {
-    kind = "lead-workflow.tool.invoke",
-    id   = "firing-plan-discard",
-    name = "write-review",
-    args = { plan = "Plan C" },
-  })
-  _test.calls_clear()
-
-  feed("nefor-tui", { kind = "chat.review.respond",
-                      text = "actually can you also add step 4" })
-
-  local calls = decode_calls()
-  local reply = find_call(calls, function(c)
-    return c.body.kind == "tool.result" and c.body.id == "firing-plan-discard"
-  end)
-  assert_true(reply ~= nil,
-    "comment while plan pending must resolve the deferred ack")
-  assert_eq(reply.body.output.status, "discarded",
-    "comment resolves with status: 'discarded'")
-  assert_eq(reply.body.output.comment, "actually can you also add step 4",
-    "comment text rides along in the tool.result for the model")
-
-  -- active_plan is flushed.
-  assert_eq(lw._internals.state.active_plan, nil,
-    "non-verdict comment discards the plan slot entirely")
-end
-
--- ------------------------------------------------------------------
--- Single-use approval: a non-verdict user message AFTER /approve
--- flushes the approval so the next writer MAG apply is gated again.
--- ------------------------------------------------------------------
-
-do
-  fresh()
-  write_mag_file("firing-writer-write-expired", "expired-build.mag", WRITER_MAG)
-  _test.calls_clear()
-  feed("tool-gate", {
-    kind = "lead-workflow.tool.invoke",
-    id   = "firing-plan-single-use",
-    name = "write-review",
-    args = { plan = "Plan D" },
-  })
-  feed("nefor-tui", { kind = "chat.review.respond", text = "/approve" })
-  assert_eq(lw._internals.state.active_plan.status, "approved",
-    "verdict applied")
-
-  -- Next user message expires the approval.
-  feed("nefor-tui", { kind = "chat.input.submit", text = "do this please" })
-  assert_eq(lw._internals.state.active_plan, nil,
-    "next user message after verdict flushes the approval")
-
-  _test.calls_clear()
-  execute_mag("firing-writer-expired", "expired-build.mag")
-  feed_loaded(writer_modification())
-  local err = find_call(decode_calls(), function(c)
-    return c.body.kind == "tool.result"
-       and c.body.id == "firing-writer-expired"
-       and type(c.body.error) == "string"
-  end)
-  assert_true(err ~= nil,
-    "after approval expires, the writer MAG apply is gated again")
-end
-
--- ------------------------------------------------------------------
--- Replay must not synthesize fresh chat.plan.append envelopes from
--- lead-workflow.plan.submitted. The session log already contains the
--- original chat.plan.append in chronological order; regenerating it
--- during replay appends historical plans at the tail on reattach.
--- ------------------------------------------------------------------
-
-do
-  fresh()
-  local replay_window = require("core.replay_window")
-  replay_window.set(true)
-  feed("step", {
-    kind         = "lead-workflow.plan.submitted",
-    plan         = "Replayed plan body",
-    submitted_at = "2026-05-08T00:00:00.000Z",
-  })
-  replay_window.set(false)
-
-  local calls = decode_calls()
-  local appended = find_call(calls, function(c)
-    return c.body.kind == "chat.plan.append"
-  end)
-  assert_eq(appended, nil,
-    "replayed plan.submitted must not synthesize chat.plan.append; got "
-    .. json.encode(_test.calls()))
-end
-
--- Replay does NOT rebuild state.active_plan. Approval/verdict state is
--- per-session — flushing on session boundary is the contract.
-do
-  fresh()
-  local replay_window = require("core.replay_window")
-  replay_window.set(true)
-  feed("step", {
-    kind         = "lead-workflow.plan.submitted",
-    plan         = "Old session plan",
-    submitted_at = "2026-05-08T00:00:00.000Z",
-  })
-  feed("step", {
-    kind     = "lead-workflow.plan.approved",
-    approved = true,
-  })
-  replay_window.set(false)
-  assert_eq(lw._internals.state.active_plan, nil,
-    "replay does NOT rebuild active_plan — each session starts with no carry-over approval")
-end
-
--- Live path: the actor emits lead-workflow.plan.submitted from
--- write-review; the bus feeds that envelope back through receive_msg,
--- and the reducer re-emits chat.plan.append for the chat surface. The
--- test simulates the bus feedback explicitly because the test driver
--- doesn't wire actor.lua's bus subscription.
-do
-  fresh()
-  feed("tool-gate", {
-    kind = "lead-workflow.tool.invoke",
-    id   = "firing-plan-live",
-    name = "write-review",
-    args = { plan = "Live plan body" },
-  })
-
-  -- Simulate the bus feedback (in production, actor.lua's bus.on_event
-  -- subscriber re-dispatches the actor's own emitted envelope through
-  -- receive_msg).
-  feed("step", {
-    kind         = "lead-workflow.plan.submitted",
-    plan         = "Live plan body",
-    submitted_at = "2026-05-08T00:00:00.000Z",
-  })
-
-  local calls = decode_calls()
-  local appended = find_call(calls, function(c)
-    return c.body.kind == "chat.plan.append"
-       and c.body.submitted_at == "2026-05-08T00:00:00.000Z"
-  end)
-  assert_true(appended ~= nil,
-    "write-review on live path (with bus feedback) must emit chat.plan.append; got "
-    .. json.encode(_test.calls()))
-  assert_eq(appended.body.text, "Live plan body",
-    "live chat.plan.append carries the plan text")
-end
-
--- ------------------------------------------------------------------
--- Permission modes: auto/yolo bypass safe-mode writer gates. Auto
--- write-review immediately approves so the writer can execute.
--- ------------------------------------------------------------------
-
-do
-  fresh()
-  feed("tool-gate", { kind = "tool-gate.mode_changed", mode = "auto" })
-  feed("tool-gate", {
-    kind = "lead-workflow.tool.invoke",
-    id   = "firing-plan-auto",
-    name = "write-review",
-    args = { plan = "Auto mode plan" },
-  })
-
-  local calls = decode_calls()
-  local sub = find_call(calls, function(c)
-    return c.body.kind == "lead-workflow.plan.submitted"
-  end)
-  assert_true(sub ~= nil, "auto write-review emits plan.submitted")
-  assert_eq(sub.body.plan, "Auto mode plan", "submitted event carries plan text")
-
-  local approved_env = find_call(calls, function(c)
-    return c.body.kind == "lead-workflow.plan.approved"
-  end)
-  assert_true(approved_env ~= nil, "auto write-review emits plan.approved")
-  assert_eq(approved_env.body.approved, true, "auto write-review approves")
-
-  local reply = find_call(calls, function(c)
-    return c.body.kind == "tool.result" and c.body.id == "firing-plan-auto"
-  end)
-  assert_true(reply ~= nil, "auto write-review returns immediately")
-  assert_eq(reply.body.error, nil, "auto write-review does not return an error")
-  assert_eq(reply.body.output.status, "approved", "auto write-review returns approved")
-
-  local ap = lw._internals.state.active_plan
-  assert_true(type(ap) == "table", "auto write-review records active_plan")
-  assert_eq(ap.status, "approved", "auto active_plan is approved")
-  assert_eq(ap.pending_firing_id, nil,
-    "auto active_plan has no pending_firing_id")
-
-  write_mag_file("firing-writer-write-auto-reviewed", "auto-reviewed-build.mag", WRITER_MAG)
-  _test.calls_clear()
-  execute_mag("firing-writer-auto-reviewed", "auto-reviewed-build.mag")
-  feed_loaded(writer_modification())
-  local exec = find_call(decode_calls(), function(c)
-    return c.body.kind == "mag.execute" and c.target == "mag"
-  end)
-  assert_true(exec ~= nil, "auto write-review approval lets writer execute")
-end
-
-do
-  fresh()
-  feed("tool-gate", { kind = "tool-gate.mode_changed", mode = "auto" })
-  write_mag_file("firing-writer-write-auto", "auto-build.mag", WRITER_MAG)
-  _test.calls_clear()
-  execute_mag("firing-writer-auto", "auto-build.mag")
-  feed_loaded(writer_modification())
-  local calls = decode_calls()
-  local exec = find_call(calls, function(c)
-    return c.body.kind == "mag.execute" and c.target == "mag"
-  end)
-  assert_true(exec ~= nil, "auto bypasses the human plan gate for writer MAG apply")
-end
-
-do
-  fresh()
-  feed("tool-gate", { kind = "tool-gate.mode_changed", mode = "yolo" })
-  write_mag_file("firing-writer-write-yolo", "yolo-build.mag", WRITER_MAG)
-  _test.calls_clear()
-  execute_mag("firing-writer-yolo", "yolo-build.mag")
-  feed_loaded(writer_modification())
-  local calls = decode_calls()
-  local exec = find_call(calls, function(c)
-    return c.body.kind == "mag.execute" and c.target == "mag"
-  end)
-  assert_true(exec ~= nil, "yolo bypasses writer MAG apply approval gate")
-end
-
--- A killed lead run invalidates its parked write-review correlation. A late
--- verdict cannot approve dead work, and the next run can still request approval.
-do
-  fresh()
-  local session_id = sessions.current_id()
-  invoke_tool_with_metadata("dead-plan", "write-review",
-    { plan = "dead run plan" },
-    { invocation = invocation(session_id, "lead", "dead-run/cap-1") })
-  local plan = lw._internals.state.active_plan
-  assert_eq(plan.pending_firing_id, "dead-plan", "write-review parks the firing")
-  assert_eq(plan.pending_correlation, "dead-run/cap-1", "write-review records correlation")
-  assert_eq(plan.pending_run_id, "run-provenance", "write-review records owning run")
-
-  feed("mag", { kind = "mag.run_result", run_id = "run-provenance", status = "killed" })
-  assert_eq(lw._internals.state.active_plan, nil, "killed owner clears pending approval state")
-  _test.calls_clear()
-  feed("nefor-tui", { kind = "chat.command", name = "approve", args = "too late" })
-  assert_eq(find_call(decode_calls(), function(c)
-    return c.body.kind == "tool.result" and c.body.id == "dead-plan"
-  end), nil, "late approval for a dead run emits no verdict")
-
-  invoke_tool_with_metadata("cancelled-plan", "write-review",
-    { plan = "cancelled plan" },
-    { invocation = invocation(session_id, "lead", "cancelled-run/cap-1") })
-  feed("tool-gate", { kind = "lead-workflow.tool.cancel", id = "cancelled-plan" })
-  assert_eq(lw._internals.state.active_plan, nil,
-    "hard cancellation clears the parked write-review state")
-
-  invoke_tool_with_metadata("fresh-plan", "write-review",
-    { plan = "fresh run plan" },
-    { invocation = invocation(session_id, "lead", "fresh-run/cap-1") })
-  assert_eq(lw._internals.state.active_plan.pending_firing_id, "fresh-plan",
-    "future write-review remains usable")
-  feed("nefor-tui", { kind = "chat.command", name = "approve", args = "ship" })
-  assert_true(find_call(decode_calls(), function(c)
-    return c.body.kind == "tool.result" and c.body.id == "fresh-plan"
-      and c.body.output.status == "approved"
-  end) ~= nil, "future approval resolves normally")
-end
-
--- ------------------------------------------------------------------
--- session_end terminates active graph AND flushes the plan slot
+-- session_end terminates the active graph
 -- ------------------------------------------------------------------
 
 do
@@ -2466,35 +1999,15 @@ do
   local run_id = next(lw._internals.state.active_runs)
   assert_true(type(run_id) == "string", "active_runs has an entry after fresh MAG apply")
 
-  -- Also submit a plan that's awaiting approval at session-end.
-  feed("tool-gate", {
-    kind = "lead-workflow.tool.invoke",
-    id   = "firing-plan-at-end",
-    name = "write-review",
-    args = { plan = "in-flight plan" },
-  })
-  assert_eq(lw._internals.state.active_plan.status, "pending",
-    "plan slot is pending before session_end")
   lw._internals.set_graph_status_now(function() return 100 end)
   invoke_tool("status-at-session-end", "mag-status", { run_id = run_id })
   assert_true(next(lw._internals.state.graph_status_cooldowns) ~= nil,
     "mag-status cooldown exists before session_end")
   _test.calls_clear()
 
-  feed("tool-gate", { kind = "tool-gate.mode_changed", mode = "yolo" })
   for _, handler in ipairs(assert(_bus_handlers["sessions.session_end"])) do
     handler({ payload = json.encode({ body = { kind = "sessions.session_end" } }) })
   end
-  assert_eq(lw._internals.state.gate_mode, "yolo", "session end preserves the live mode")
-
-  local replay_window = require("core.replay_window")
-  replay_window.set(true)
-  feed("tool-gate", { kind = "tool-gate.mode_changed", mode = "safe" })
-  replay_window.set(false)
-  assert_eq(lw._internals.state.gate_mode, "yolo", "replay cannot replace the live mode")
-  feed("tool-gate", { kind = "tool-gate.mode_changed", mode = "safe" })
-  assert_eq(lw._internals.state.gate_mode, "safe", "live switches still take effect")
-
   local calls = decode_calls()
   local kill = find_call(calls, function(c)
     return c.body.kind == "mag.kill_run" and c.body.run_id == run_id
@@ -2505,8 +2018,6 @@ do
 
   assert_eq(next(lw._internals.state.active_runs), nil,
     "active_runs cleared after termination")
-  assert_eq(lw._internals.state.active_plan, nil,
-    "active_plan flushed at session_end — no carry-over approval")
   assert_eq(next(lw._internals.state.graph_status_cooldowns), nil,
     "mag-status cooldown state is cleared at session_end")
 end
@@ -3374,28 +2885,25 @@ do
   assert_eq(#decode_calls(), 0, "late terminals cannot reclassify authority loss")
 end
 
--- Invocation-boundary publication rejection cleans deferred plan ownership;
--- no engine shutdown and a later invocation remains usable.
+-- A publication failure at the invocation boundary settles the tool call
+-- with an error and leaves later invocations usable.
 do
   fresh()
   local encode = json.encode
   json.encode = function(value)
-    if value.body and value.body.kind == "lead-workflow.plan.submitted" then
+    if value.body and value.body.kind == "tool.result" and value.body.output then
       error("encoding rejected by test boundary")
     end
     return encode(value)
   end
-  invoke_tool("encoding-plan", "write-review", { plan = "proposal" })
+  invoke_tool("encoding-status", "mag-status", {})
   json.encode = encode
-  local result = assert(tool_result("encoding-plan"))
+  local result = assert(tool_result("encoding-status"))
   assert_true(result.body.error:find("prior effects are unknown", 1, true) ~= nil)
-  assert_true(lw._internals.state.active_plan == nil
-    or lw._internals.state.active_plan.pending_firing_id == nil)
   _test.calls_clear()
-  feed("nefor-tui", { kind = "chat.review.respond", text = "/approve" })
-  assert_eq(tool_result("encoding-plan"), nil, "late approval cannot resettle failure")
+  lw._internals.set_graph_status_now(function() return os.time() + 100 end)
   invoke_tool("next-status", "mag-status", {})
-  assert_true(tool_result("next-status") ~= nil, "subsequent work is admitted")
+  assert_true(assert(tool_result("next-status")).body.error == nil, "subsequent work succeeds")
 end
 
 do

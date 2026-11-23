@@ -349,7 +349,6 @@ lead_workflow.configure {
   dependency_module_roots = MAG_MODULE_ROOTS,
   ambient_context = mag_context,
   agent_system = prompts.worker,
-  plan_gate = false,
   resolve_model_snapshot = resolve_model_snapshot,
 }
 actor.spawn(lead_workflow)

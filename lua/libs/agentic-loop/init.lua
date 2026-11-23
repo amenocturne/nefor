@@ -1221,15 +1221,6 @@ local function error_display(raw, partial)
       partial = partial,
     }
   end
-  if lower:find("write-capable agents", 1, true)
-      or lower:find("write-review", 1, true) then
-    return {
-      title = "Approval required",
-      message = "This workflow can modify files. Submit its plan for review and approve it before execution.",
-      retryable = false,
-      partial = partial,
-    }
-  end
   if lower:find("semantic_type", 1, true)
       or lower:find("constructor_id", 1, true)
       or lower:find("arrival_id", 1, true) then

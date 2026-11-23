@@ -1,44 +1,10 @@
 -- libs/lead-workflow/init.lua — lead-workflow actor (mechanism).
 --
 -- Config-agnostic: derives every path from env/globals the engine sets
--- (NEFOR_CONFIG_DIR, NEFOR_DATA_DIR, NEFOR_REVIEW_HOOK), never from its
+-- (NEFOR_CONFIG_DIR, NEFOR_DATA_DIR), never from its
 -- own file location, so it runs identically from the shared lua tree.
 -- Config compositions load this mechanism directly through
 -- `libs.lead-workflow`.
---
--- Owns two pieces of state on top of the lead's chat-side agentic-loop
--- (see `agentic-loop/init.lua`):
---
---   1. The currently-executing graph (if any) — its run_id, so a
---      session-end can cancel it cleanly.
---   2. The currently-in-flight plan slot — one plan at a time.
---      Ephemeral: lives in process memory, never replayed across
---      session boundaries. Flushed when the user types anything
---      non-verdict, or at session-end.
---
--- ## Plan approval contract (blocking write-review)
---
--- `write-review` is a BLOCKING tool. The lead calls it; this actor
--- records the plan and the firing_id in `state.active_plan` but does
--- NOT emit `tool.result`. The agentic-loop is now waiting for the tool
--- to complete — the lead's turn is effectively paused.
---
--- Inline review resolves when the user replies in chat:
---
---   * `/approve [reason]`      — emit tool.result = "approved, proceed
---                                with implementation". status="approved".
---   * `/reject [reason]`       — emit tool.result = "rejected: <reason>,
---                                revise". status="rejected".
---   * any other review reply   — emit tool.result = "user replied with
---                                a comment, plan discarded — address
---                                their reply: <text>". active_plan is
---                                cleared.
---
--- After the verdict resolves, the approval is single-use per turn: the
--- next genuine user message clears `state.active_plan`. Combined with
--- the no-replay rule (state.active_plan does not survive session
--- restart), this means writer dispatches always need a fresh approval
--- across session boundaries.
 --
 -- ## Tools the lead invokes
 --
@@ -46,13 +12,6 @@
 -- gate forwards `tool-gate.tool.invoke` → `lead-workflow.tool.invoke`;
 -- this actor handles the forwarded envelopes and emits `tool.result`
 -- back. The gate's id-rewriting machinery handles the round-trip.
---
---   * `write-review` — args: { plan = <string> }
---     Stores the plan in `state.active_plan`, broadcasts
---     `lead-workflow.plan.submitted { plan, submitted_at }` for the
---     chat surface to render the yellow review block. Does NOT emit
---     tool.result — the agentic-loop blocks until the user verdict
---     resolves the deferred ack.
 --
 --   * `mag` — write, compile, and apply MAG workflow graphs.
 --
@@ -64,8 +23,7 @@
 --
 -- Subscribes to `sessions.session_end`. If any lead-owned kernel runs are
 -- active, emits one `mag.kill_run { run_id }` per run and archives each as
--- canceled. Also clears `state.active_plan` so a resumed/new session starts
--- with no carry-over approval.
+-- canceled.
 
 local json_decode = require("core.json_decode")
 local json = nefor.json
@@ -150,7 +108,6 @@ local dependency_module_roots = {}
 local project_build = nil
 local agent_system = nil
 local ambient_context = nil
-local plan_gate = true
 local resolve_model_snapshot = nil
 -- What a capability call means under an approval policy, as its tool says:
 -- `decide_capability(tool_name, policy, args) -> result, reason`, or nothing
@@ -229,25 +186,6 @@ local state = {
   -- has its own key, independent of every explicit run id.
   graph_status_cooldowns = {},
 
-  -- The single in-flight plan slot. Lifetime is one verdict turn:
-  -- created by write-review, decided by /approve or /reject, flushed
-  -- on the next user message after the verdict (or immediately when
-  -- the user comments instead of voting). Not replayed across session
-  -- boundaries — each session starts with no approval.
-  --
-  -- Shape when non-nil:
-  --   {
-  --     content           = string,  -- the plan text
-  --     submitted_at      = number,  -- engine.now() at submit time
-  --     pending_firing_id = string|nil, -- write-review firing waiting
-  --                                       for verdict; nil after resolved
-  --     status            = "pending"|"approved"|"rejected",
-  --     reason            = string|nil, -- /reject reason, if given
-  --   }
-  ---@type table|nil
-  active_plan = nil,
-  gate_mode = "safe",
-
   -- Factory names from the kernel registry, snapshotted from `mag.hello` (at
   -- plugin startup) and refreshed by every `mag.loaded` reply. The single
   -- source of truth for valid factory types (see validate_factories).
@@ -287,7 +225,6 @@ local invalidate_pending_mag_loads
 local graph_status
 local await_run
 local terminate_graph
-local now_ms
 local emit_verdict_approved
 local emit_verdict_rejected
 local emit_verdict_discarded
@@ -398,25 +335,6 @@ local function validate_factories(inventory, firing_id)
   return true
 end
 
--- Write-capable detection over a modification's actors: any actor whose
--- params.tools names a write-capable tool makes the program write-capable and
--- subject to the plan-approval gate. Shell and read-tool actors run freely —
--- the tool gate and its configured validator enforce runtime permissions.
-local WRITE_TOOLS = { ["write_file"] = true }
-
-local function actors_have_writers(inventory)
-  for _, entry in ipairs(inventory or {}) do
-    local actor = entry.actor
-    local tools = type(actor.params) == "table" and actor.params.tools or nil
-    if type(tools) == "table" then
-      for _, t in ipairs(tools) do
-        if WRITE_TOOLS[t] then return true end
-      end
-    end
-  end
-  return false
-end
-
 local function result_boundary(modification)
   local boundary = type(modification.result) == "table" and modification.result.from or nil
   if type(boundary) ~= "table" or type(boundary.leaves) ~= "table"
@@ -508,11 +426,6 @@ local function compose_agent_params(inventory, session_id, run_id, logical_nodes
     end
   end
   return overlay
-end
-
-local function has_approved_plan()
-  return type(state.active_plan) == "table"
-         and state.active_plan.status == "approved"
 end
 
 -- ## Workflow approval
@@ -646,223 +559,6 @@ local function assess_workflow(policy, decoded)
   return state_.result, "the workflow declares " .. count .. (count == 1 and " node" or " nodes")
     .. " not shown to be allowed under the " .. policy .. " approval policy:\n"
     .. table.concat(state_.offenders, "\n")
-end
-
--- Tool: write-review.
---
--- Blocking semantics: stores the plan + the firing_id, emits the chat-
--- surface envelope, then returns WITHOUT calling emit_tool_result_ok.
--- The agentic-loop now sits idle waiting for the deferred tool.result.
--- handle_chat_input resolves the ack when the user types /approve,
--- /reject, or any other text.
-local function submit_plan(firing_id, args, metadata)
-  local plan = args.plan
-  if #plan == 0 then
-    emit_tool_result_err(firing_id, "write-review: plan must not be empty")
-    return
-  end
-  -- Calling write-review while another plan is in-flight discards the
-  -- earlier one. The earlier firing_id is dead-acked so the agentic-
-  -- loop doesn't leak the deferred entry (this happens when an agent
-  -- mis-orders calls or the test driver fires a second submit before
-  -- a verdict; not a normal happy-path).
-  if type(state.active_plan) == "table"
-      and state.active_plan.pending_firing_id ~= nil
-      and state.active_plan.pending_firing_id ~= firing_id then
-    emit_tool_result_err(state.active_plan.pending_firing_id,
-      "write-review: superseded by a newer plan submitted in the same turn")
-  end
-
-  local submitted_at = nefor.engine.now()
-  local plan_id = "plan-" .. tostring(firing_id)
-  local yolo_approved = (state.gate_mode == "yolo")
-  local auto_approved = (state.gate_mode == "auto")
-  local immediately_approved = yolo_approved or auto_approved
-
-  local invocation = type(metadata) == "table" and metadata.invocation or nil
-  state.active_plan = {
-    plan_id             = plan_id,
-    content             = plan,
-    submitted_at        = submitted_at,
-    pending_firing_id   = (not immediately_approved) and firing_id or nil,
-    pending_correlation = (not immediately_approved) and
-      type(invocation) == "table" and invocation.capability_id or nil,
-    pending_run_id      = (not immediately_approved) and
-      type(invocation) == "table" and invocation.run_id or nil,
-    status              = immediately_approved and "approved" or "pending",
-    reason              = nil,
-  }
-
-  -- Broadcast the plan-submission envelope so the chat surface can
-  -- render the yellow review block. This is for UI only — the actor
-  -- state above is the source of truth; the envelope is not consumed
-  -- back into actor state and does not survive across sessions.
-  emit_as(SOURCE_NAME, nil, {
-    kind         = "lead-workflow.plan.submitted",
-    plan_id      = plan_id,
-    plan         = plan,
-    submitted_at = submitted_at,
-  })
-
-  if immediately_approved then
-    emit_as(SOURCE_NAME, nil, {
-      kind     = "lead-workflow.plan.approved",
-      plan_id  = plan_id,
-      approved = true,
-    })
-    local notice
-    if yolo_approved then
-      notice = "Plan approved automatically (yolo mode)."
-    else
-      notice = "Plan approved automatically (auto mode)."
-    end
-    emit_tool_result_ok(firing_id, {
-      status = "approved",
-      notice = notice,
-    })
-    return
-  end
-
-  -- No tool.result here — the call is blocking. handle_chat_input emits
-  -- the deferred ack when the verdict arrives.
-end
-
--- Resolve the deferred write-review ack with an approval payload.
--- Tool.result text is structured for the model: a directive, not just
--- a status code. /approve carries no reason field by spec; if the user
--- typed `/approve <text>`, the trailing text rides along as a `note`.
-emit_verdict_approved = function(firing_id, note)
-  local out = { status = "approved", notice = "Plan approved by the user. The approval is valid for this turn only." }
-  if type(note) == "string" and #note > 0 then out.note = note end
-  emit_tool_result_ok(firing_id, out)
-end
-
-emit_verdict_rejected = function(firing_id, reason)
-  local out = { status = "rejected", notice = "Plan rejected by the user." }
-  if type(reason) == "string" and #reason > 0 then out.reason = reason end
-  emit_tool_result_ok(firing_id, out)
-end
-
-emit_verdict_discarded = function(firing_id, comment)
-  local out = { status = "discarded",
-    notice = "The user replied without a verdict; the plan is discarded and the reply is new input." }
-  if type(comment) == "string" and #comment > 0 then out.comment = comment end
-  emit_tool_result_ok(firing_id, out)
-end
-
--- chat.review.respond watcher — /approve and /reject patterns.
--- Match `/approve` or `/approve <reason>` and `/reject <reason>`. The
--- patterns are lenient: surrounding whitespace is stripped. Returns
--- (verdict, reason) or nil if the text doesn't match.
-local function parse_approval_command(text)
-  if type(text) ~= "string" then return nil end
-  local trimmed = text:match("^%s*(.-)%s*$") or ""
-  local approve_reason = trimmed:match("^/approve%s*(.*)$")
-  if approve_reason then
-    if approve_reason == "" then return true, nil end
-    return true, approve_reason
-  end
-  local reject_reason = trimmed:match("^/reject%s*(.*)$")
-  if reject_reason then
-    if reject_reason == "" then return false, nil end
-    return false, reject_reason
-  end
-  return nil
-end
-
-local function handle_chat_input(body)
-  local verdict, reason = parse_approval_command(body.text)
-  local plan = state.active_plan
-
-  -- /approve or /reject
-  if verdict ~= nil then
-    -- No-op when no pending plan to vote on. The user's message stays
-    -- a plain chat input (it'll be handled by agentic-loop as a regular
-    -- user.message); we just don't bind a verdict to it. If the plan was
-    -- already decided (for example YOLO auto-approval), the slash verdict
-    -- still ends the approval validity window.
-    if type(plan) ~= "table" then return end
-    if plan.status ~= "pending" then
-      state.active_plan = nil
-      return
-    end
-
-    local firing_id = plan.pending_firing_id
-    plan.pending_firing_id = nil
-    plan.pending_correlation = nil
-    plan.pending_run_id = nil
-    plan.status = verdict and "approved" or "rejected"
-    plan.reason = reason
-
-    emit_as(SOURCE_NAME, nil, {
-      kind             = "lead-workflow.plan.approved",
-      plan_id          = plan.plan_id,
-      submitted_at     = plan.submitted_at,
-      approved         = verdict,
-      approval_reason  = reason,
-    })
-
-    if verdict then
-      emit_verdict_approved(firing_id, reason)
-    else
-      emit_verdict_rejected(firing_id, reason)
-    end
-    return
-  end
-
-  -- Non-verdict text.
-  if type(plan) ~= "table" then return end
-
-  if plan.status == "pending" then
-    -- Comment arrived while the plan was awaiting a verdict. Discard
-    -- the plan and ack the deferred firing with the comment text inlined.
-    local firing_id = plan.pending_firing_id
-    state.active_plan = nil
-    emit_verdict_discarded(firing_id, body.text)
-    return
-  end
-
-  -- Plan was already decided (approved / rejected). The next user
-  -- message ends the verdict's validity window; flush so any further
-  -- writer dispatch needs a fresh plan + approval cycle.
-  state.active_plan = nil
-end
-
-local function handle_user_turn_after_verdict(_body)
-  local plan = state.active_plan
-  if type(plan) == "table" and plan.status ~= "pending" then
-    state.active_plan = nil
-  end
-end
-
--- Replay reducers. Plan state is ephemeral
--- per session (see header doc): we do NOT rebuild state.active_plan
--- from the bus log, since carrying an approval into a new session
--- would let a writer dispatch run without a fresh user verdict.
-
-local function reduce_plan_submitted(body)
-  -- Live write-review feedback emits the chat-surface envelope once.
-  -- Replay uses the persisted chat.plan.append envelope directly; regenerating
-  -- it here appends historical plans at the tail on reattach.
-  emit_as(SOURCE_NAME, nil, {
-    kind         = "chat.plan.append",
-    plan_id      = body.plan_id,
-    text         = body.plan,
-    submitted_at = body.submitted_at,
-  })
-end
-
-local function reduce_plan_approved(_body)
-  -- No-op. The chat surface tracks plan status from chat.plan.append +
-  -- its own verdict envelopes; the actor's state.active_plan is not
-  -- rebuilt from replay.
-end
-
-now_ms = function()
-  if nefor.engine and type(nefor.engine.now) == "function" then
-    return nefor.engine.now()
-  end
-  return os.time()
 end
 
 -- Track a submitted run for mag-status. Definition inventory is used for
@@ -1195,27 +891,9 @@ end
 -- The relayed content is the sink's final result carried INLINE on the reply
 -- (`body.result` — the model needs the answer, not a path); the persisted
 -- output file is the fallback when the reply predates the inline result.
-local function clear_pending_plan(plan)
-  if type(plan) ~= "table" or plan.status ~= "pending" then return false end
-  plan.pending_firing_id = nil
-  plan.pending_correlation = nil
-  plan.pending_run_id = nil
-  state.active_plan = nil
-  return true
-end
-
-local function clear_pending_plan_for_dead_run(run_id)
-  local plan = state.active_plan
-  if type(plan) ~= "table" or plan.pending_run_id ~= run_id then return false end
-  return clear_pending_plan(plan)
-end
-
 local function handle_mag_run_result(body)
   local run_id = body.run_id or body.in_reply_to
   if type(run_id) ~= "string" then return end
-  if body.status == "killed" or body.status == "failed" then
-    clear_pending_plan_for_dead_run(run_id)
-  end
   local run = state.active_runs[run_id]
   if not run then return end
   local terminal_ms = monotonic_now_ms() or 0
@@ -1748,7 +1426,6 @@ local function terminate_active_graph(session_id)
         "mag-terminate: session ended before canonical terminal confirmation")
     end
   end
-  state.active_plan = nil
   state.graph_status_cooldowns = {}
 
   session_id = session_id or sessions.current_id()
@@ -1855,31 +1532,6 @@ local function lead_workflow_tool_specs()
           },
         },
         required = { "run_id" },
-      },
-    },
-    {
-      name        = "write-review",
-      approval = {
-        ReadOnly = {
-          decide = { "denied", "it asks the user to approve a plan to write" },
-          describe = approval.read_only_rejection("it asks the user to approve a plan to write"),
-        },
-        -- Submitting a plan changes nothing; the user's verdict is the approval.
-        Default = { decide = "safe", describe = tool.nothing },
-      },
-      display = display_contract("write review", nil, {}, "receipt", "AWAITING USER REVIEW", { display_field("status", "result", "$", "status", { sensitive = "omit" }) }),
-      description =
-        "Submits a plan for the user's review and returns their decision: approved, rejected with " ..
-        "a reason, or discarded when the user replies with something else, in which case that reply " ..
-        "is new input. Waits until the user responds; depending on the session's mode, the plan may " ..
-        "be approved immediately. An approval is valid for the current turn only.",
-      parameters  = {
-        type = "object",
-        additionalProperties = false,
-        properties = {
-          plan = { type = "string", description = "The plan to review." },
-        },
-        required = { "plan" },
       },
     },
     {
@@ -2099,9 +1751,6 @@ submit_loaded_run = function(pending, body, error_prefix)
   local modification = decoded.modification
   local inventory = mag.actor_inventory(decoded)
   if not validate_factories(inventory, pending.firing_id) then return false end
-  if plan_gate and actors_have_writers(inventory) and state.gate_mode == "safe" and not has_approved_plan() then
-    return reject("This program contains write-capable agents and needs an approved plan first.")
-  end
   local terminal_id, result_err = result_boundary(modification)
   if not terminal_id then return reject(error_prefix .. ": " .. result_err) end
   if type(resolve_model_snapshot) ~= "function" then
@@ -2341,7 +1990,6 @@ local TOOL_HANDLERS = {
   ["mag-status"]     = graph_status,
   ["mag-await"]      = await_run,
   ["mag-terminate"]  = terminate_graph,
-  ["write-review"]   = submit_plan,
   ["mag-write-file"] = mag_write_file,
   ["mag-preview"]    = mag_preview,
   ["mag-apply"]      = mag_apply,
@@ -2380,16 +2028,14 @@ local function invoke_owned_handler(handler, firing_id, args, body, call)
     end
     if #waiters == 0 then state.termination_waiters[run_id] = nil end
   end
-  local plan = state.active_plan
-  if plan and plan.pending_firing_id == firing_id then clear_pending_plan(plan) end
   if not invocation.settled then
     emit_tool_result_err(firing_id,
       "lead-workflow: invocation publication failed; prior effects are unknown (" .. error_kind .. ")")
   end
 end
 
--- Handlers keep firing-id addressing so deferred settlement (plan verdicts,
--- run completion, termination confirmation) can resolve later by id.
+-- Handlers keep firing-id addressing so deferred settlement (run
+-- completion, termination confirmation) can resolve later by id.
 local function tool_definitions()
   local function owned(handler)
     return function(args, call)
@@ -2402,7 +2048,6 @@ local function tool_definitions()
   end
   local definitions = {}
   for _, spec in ipairs(lead_workflow_tool_specs()) do
-    if not plan_gate and spec.name == "write-review" then goto continue end
     spec.execute = owned(assert(TOOL_HANDLERS[spec.name], spec.name))
     spec.prepare = tool.nothing
     if spec.name == "mag-apply" then
@@ -2418,7 +2063,6 @@ local function tool_definitions()
       spec.approval.Default.decide = decide
     end
     definitions[#definitions + 1] = tool.define(spec)
-    ::continue::
   end
   return definitions
 end
@@ -2484,7 +2128,6 @@ local function receive_msg(entry)
   -- only (nefor-tui emits it; replay never does).
   if kind == "chat.interrupt_all" then
     if replay_window.active() then return end
-    clear_pending_plan(state.active_plan)
     interrupt_active_runs()
     return
   end
@@ -2493,11 +2136,6 @@ local function receive_msg(entry)
   if kind == "lead-workflow.tool.cancel" then
     if replay_window.active() then return end
     tool_source.cancel(body)
-    local plan = state.active_plan
-    if type(plan) == "table" and (plan.pending_firing_id == body.id
-        or plan.pending_correlation == body.id) then
-      clear_pending_plan(plan)
-    end
     if run_registry:detach_waiter(body.id) then return end
     for run_id, waiters in pairs(state.termination_waiters) do
       for index, waiter in ipairs(waiters) do
@@ -2515,57 +2153,7 @@ local function receive_msg(entry)
     return
   end
 
-  -- Plan envelopes: live feedback paints the review block. Replay relies on
-  -- the persisted chat.plan.append event to restore chat order.
-  if kind == "lead-workflow.plan.submitted" then
-    if replay_window.active() then return end
-    reduce_plan_submitted(body)
-    return
-  end
-  if kind == "lead-workflow.plan.approved" then
-    reduce_plan_approved(body)
-    return
-  end
-
-  if kind == "tool-gate.mode_changed" then
-    if replay_window.active() then return end
-    local mode = body.mode
-    if mode == "normal" then mode = "safe" end
-    if mode == "safe" or mode == "auto" or mode == "yolo" then state.gate_mode = mode end
-    return
-  end
-
-  -- Skip the rest during replay — chat input + run-close watching are
-  -- live-only concerns (they drive new bus emissions which sessions
-  -- shouldn't double-record).
   if replay_window.active() then return end
-
-  if kind == "chat.review.respond" then
-    handle_chat_input(body)
-    return
-  end
-  if kind == "chat.input.submit" then
-    handle_user_turn_after_verdict(body)
-    return
-  end
-
-  -- Slash commands `/approve [reason]` and `/reject [reason]` arrive
-  -- as `chat.command` envelopes (the chat surface routes any unknown
-  -- slash through this generic kind). We synthesise the same shape
-  -- handle_chat_input expects so the existing parser handles both
-  -- entry points identically.
-  if kind == "chat.command" then
-    local name = body.name
-    if name == "approve" or name == "reject" then
-      local args = body.args or ""
-      local text = "/" .. name
-      if type(args) == "string" and #args > 0 then
-        text = text .. " " .. args
-      end
-      handle_chat_input({ text = text })
-    end
-    return
-  end
 
   -- Refresh the registry before file-load validation consumes a loaded artifact.
   if kind == "mag.loaded" then capture_kernel_factories(body) end
@@ -2781,7 +2369,6 @@ local M = {
   receive_msg = receive_msg,
   send_msg    = function(_) end,
 
-  has_approved_plan = has_approved_plan,
   cancel_request = cancel_request,
   reconcile_mag_authority_loss = reconcile_mag_authority_loss,
 
@@ -2795,10 +2382,6 @@ local M = {
     -- through receive_msg; these helpers exist only when the test
     -- needs to skip the wire-decode boilerplate.
     handle_tool_invoke    = handle_tool_invoke,
-    handle_chat_input     = handle_chat_input,
-    reduce_plan_submitted = reduce_plan_submitted,
-    reduce_plan_approved  = reduce_plan_approved,
-    parse_approval_command = parse_approval_command,
     terminate_active_graph = terminate_active_graph,
     register_active_run = register_active_run,
     summarize_run = summarize_run,
@@ -2833,8 +2416,6 @@ local M = {
       state.completed_runs = run_registry.completed_runs
       state.graph_status_cooldowns = {}
       graph_status_now = os.time
-      state.active_plan = nil
-      state.gate_mode = "safe"
       state.kernel_factories = {}
       state.factory_approvals = {}
       state.pending_mag_load = {}
@@ -2857,7 +2438,6 @@ local M = {
       project_build = nil
       agent_system = nil
       ambient_context = nil
-      plan_gate = true
       tool_source = make_tool_source()
       resolve_model_snapshot = nil
       decide_capability = nil
@@ -2881,10 +2461,6 @@ function M.configure(opts)
   if opts == nil then opts = {} end
   if type(opts) ~= "table" then
     error("lead-workflow: configure options must be a table", 2)
-  end
-  if plan_gate ~= (opts.plan_gate ~= false) then
-    plan_gate = opts.plan_gate ~= false
-    tool_source = make_tool_source()
   end
   project_build = mag.project_build_options(opts.project_build)
   local roots = opts.dependency_module_roots

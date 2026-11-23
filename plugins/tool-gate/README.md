@@ -92,7 +92,7 @@ A caller whose call was not run is told why:
 
 ```text
 tool `write_file` was not run: your approval policy is ReadOnly and it writes a file
-tool `write_file` was not run: write_file requires an approved plan
+tool `write_file` was not run: this workspace does not allow file writes
 ```
 
 The gate never stands in for a tool that did not decide. An answer without a

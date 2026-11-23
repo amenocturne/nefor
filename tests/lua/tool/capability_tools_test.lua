@@ -72,7 +72,6 @@ end
 
 -- Advertisements equal the previous Rust-owned advertisements.
 local classified = {}
-local plan_approved = false
 local basic = tools.basic_actor_spec {
   max_read_bytes = 12345,
   classify_command = function(policy, command)
@@ -86,9 +85,9 @@ local basic = tools.basic_actor_spec {
     if argv[1] == "ls" then return "safe" end
     return "unsure", "not shown to be safe"
   end,
-  decide_write = function()
-    if plan_approved then return "safe" end
-    return "denied", "write_file requires an approved plan"
+  decide_write = function(args)
+    if args.path == "scratch.txt" then return "safe" end
+    return "denied", "the destination is not scratch.txt"
   end,
 }
 eq(pcall(tools.basic_actor_spec, { max_read_bytes = 1 }), false,
@@ -226,10 +225,9 @@ do
   check(worktree, "git_worktree_open", { repository = "/r", path = "/p", branch = "b" }, "Default", "safe", nil)
   -- write_file under Default is the composition's write decision.
   check(basic, "write_file", { path = "x", new_string = "" }, "Default", "denied",
-    "write_file requires an approved plan")
-  plan_approved = true
-  check(basic, "write_file", { path = "x", new_string = "" }, "Default", "safe", nil)
-  check(basic, "write_file", { path = "x", new_string = "" }, "ReadOnly", "denied", "it writes a file")
+    "the destination is not scratch.txt")
+  check(basic, "write_file", { path = "scratch.txt", new_string = "" }, "Default", "safe", nil)
+  check(basic, "write_file", { path = "scratch.txt", new_string = "" }, "ReadOnly", "denied", "it writes a file")
   -- Command tools: the configured classification, under every policy.
   classified = {}
   check(basic, "shell.script", { script = "ls -la", cwd = ".", timeout = timeout }, "ReadOnly", "safe", nil)

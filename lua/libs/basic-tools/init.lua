@@ -20,8 +20,8 @@
 -- the two classifiers are the configured command classification
 -- (`libs.tool-validator`), from which `shell.script` and `process.exec`
 -- answer under every approval policy, and `decide_write` is what a
--- `write_file` call means for a `Default` caller (the starter requires an
--- approved write-review plan). `write_file` is always denied for a `ReadOnly`
+-- `write_file` call means for a `Default` caller (the starter marks writes as
+-- `unsure`). `write_file` is always denied for a `ReadOnly`
 -- caller, and the reading tools are safe for every caller.
 
 local tool = require("libs.tool")

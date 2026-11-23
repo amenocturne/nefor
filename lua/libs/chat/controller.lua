@@ -158,44 +158,6 @@ local function refresh_prompt_completion(state)
   return fold_prompt_patch(state, patch or {})
 end
 
-local function has_pending_plan(state)
-  local entries = state.entries or {}
-  for i = #entries, 1, -1 do
-    local entry = entries[i]
-    if type(entry) == "table" and entry.kind == "plan" then
-      return entry.status == "pending"
-    end
-  end
-  return false
-end
-
-local function plan_key(entry)
-  if type(entry) ~= "table" then return nil end
-  return entry.plan_id or entry.submitted_at
-end
-
-local function pending_plan_status(state, key)
-  local pending = state.pending_plan_status
-  if type(pending) ~= "table" or key == nil then return nil end
-  return pending[key]
-end
-
-local function without_pending_plan_status(state, key)
-  local pending = state.pending_plan_status
-  if type(pending) ~= "table" or key == nil or pending[key] == nil then return state end
-  local next_pending = {}
-  local any = false
-  for k, v in pairs(pending) do
-    if k ~= key then
-      next_pending[k] = v
-      any = true
-    end
-  end
-  return shallow_merge(state, {
-    pending_plan_status = any and next_pending or NIL_SENTINEL,
-  })
-end
-
 -- Pure-update prune for stale panel runs + expired toasts.
 local function prune_expired(state)
   local now = tui.now_ms()
@@ -324,7 +286,6 @@ local function reset_session_state(state, patch)
     completion = NIL_SENTINEL,
     stats = {},
     current_context_tokens = NIL_SENTINEL,
-    pending_plan_status = NIL_SENTINEL,
     pending = false,
     turn_started_at = NIL_SENTINEL,
     last_turn_duration_ms = NIL_SENTINEL,
@@ -674,7 +635,6 @@ local function handle_session_end(msg, state)
     stats = {},
     current_context_tokens = NIL_SENTINEL,
     usage = clear_session_usage(state),
-    pending_plan_status = NIL_SENTINEL,
     raw_tool_id = NIL_SENTINEL,
     raw_selector = raw_selector.initial(),
     popup = NIL_SENTINEL,
@@ -1058,58 +1018,6 @@ local function handle_graph_result_append(msg, state)
       msg.invocation_label,
       msg.invocation_kind)
   ), {}
-end
-
-local function handle_plan_append(msg, state)
-  local text = msg.text or ""
-  if #text == 0 then return state, {} end
-  local key = msg.plan_id or msg.submitted_at
-  local submitted_at = msg.submitted_at
-  if key ~= nil then
-    for _, v in ipairs(state.entries) do
-      if v.kind == "plan" and plan_key(v) == key then
-        return state, {}
-      end
-    end
-  end
-  local approved = msg.approved
-  local pending_status = pending_plan_status(state, key)
-  local status
-  if approved == true or pending_status == true then
-    status = "approved"
-  elseif approved == false or pending_status == false then
-    status = "rejected"
-  end
-  local next_state = transcript.push_entry(state,
-    Entry.plan(text, submitted_at, msg.plan_id, status)
-  )
-  return without_pending_plan_status(next_state, key), {}
-end
-
-local function handle_plan_approved(msg, state)
-  local approved = (msg.approved == true)
-  local key = msg.plan_id or msg.submitted_at
-  local entries = {}
-  local target_idx
-  for i, v in ipairs(state.entries) do
-    if v.kind == "plan" and v.status == "pending" then
-      if key == nil or plan_key(v) == key then
-        target_idx = i
-      end
-    end
-    entries[i] = v
-  end
-  if target_idx == nil then
-    if key == nil then return state, {} end
-    local pending = {}
-    for k, v in pairs(state.pending_plan_status or {}) do pending[k] = v end
-    pending[key] = approved
-    return shallow_merge(state, { pending_plan_status = pending }), {}
-  end
-  entries[target_idx] = shallow_merge(entries[target_idx], {
-    status = approved and "approved" or "rejected",
-  })
-  return without_pending_plan_status(shallow_merge(state, { entries = entries }), key), {}
 end
 
 local function handle_popup(msg, state)
@@ -1977,8 +1885,6 @@ local default_handlers = {
   ["conversation.usage.publish.rejected"] = handle_usage_error,
   ["tool.register"]               = handle_tool_register,
   ["chat.graph_result.append"]    = handle_graph_result_append,
-  ["chat.plan.append"]            = handle_plan_append,
-  ["lead-workflow.plan.approved"] = handle_plan_approved,
   ["chat.popup"]                  = handle_popup,
   ["chat.toast"]                  = handle_toast,
   ["chat.model.set_ack"]          = handle_model_set_ack,
@@ -2445,7 +2351,6 @@ M.lifecycle_context = {
   exit = exit_effects,
   begin_session_transition = begin_session_transition,
   prepare_transition_effects = prepare_transition_effects,
-  has_pending_plan = has_pending_plan,
 }
 
 return M

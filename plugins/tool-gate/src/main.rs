@@ -1951,7 +1951,6 @@ mod tests {
             "mag-status",
             "mag-await",
             "mag-terminate",
-            "write-review",
             "mag-write-file",
             "mag-preview",
             "mag-apply",
@@ -1960,6 +1959,7 @@ mod tests {
         ] {
             assert!(state.tool_owner.contains_key(name), "missing {name}");
         }
+        assert!(!state.tool_owner.contains_key("write-review"));
     }
 
     #[test]
@@ -2958,13 +2958,7 @@ mod tests {
 
     #[tokio::test]
     async fn denial_with_reason_surfaces_reason_in_tool_result_error() {
-        // tool-validator emits permission_response{decision="deny",
-        // reason="..."} when it auto-rejects an invocation (e.g. a
-        // dispatch-graph call without an approved plan). The reason
-        // must reach the agent verbatim — that's the whole point of
-        // the auto-deny: tell the agent what to do next instead of
-        // letting it discover the rejection only by re-asking the
-        // user via popup.
+        // A permission response may include a denial reason. Preserve it verbatim.
         let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
         let mut state = make_state();
         let advertise = advertise_body(
@@ -2992,7 +2986,7 @@ mod tests {
             "kind": "tool.permission_response",
             "id": "prov-11",
             "decision": "deny",
-            "reason": "writer roles need an approved plan, but no plan was submitted yet"
+            "reason": "destination is outside the allowed workspace"
         })
         .as_object()
         .unwrap()
@@ -3006,7 +3000,7 @@ mod tests {
         let body = v.get("body").unwrap();
         let err = body.get("error").and_then(Value::as_str).unwrap();
         assert!(
-            err.contains("writer roles need an approved plan"),
+            err.contains("destination is outside the allowed workspace"),
             "tool.result.error must surface the validator's reason verbatim, got: {err}"
         );
         assert!(
@@ -3835,8 +3829,8 @@ mod tests {
             ),
             (
                 "Default",
-                json!({"decision": "denied", "reason": "write_file requires an approved plan"}),
-                "tool `tool` was not run: write_file requires an approved plan",
+                json!({"decision": "denied", "reason": "this workspace does not allow file writes"}),
+                "tool `tool` was not run: this workspace does not allow file writes",
             ),
         ];
         for (policy, answer, expected) in cases {

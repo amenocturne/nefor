@@ -239,18 +239,6 @@ M.C = {
   md_code_inline_bg = "#3a3a3a",
   md_code_block_bg  = "#3a3a3a",
   footer          = "#707070",
-  -- Plan-message border. Yellow distinguishes a write-review plan from
-  -- the user's blue block and the system's grey-italic line. Bright
-  -- gold reads on every terminal profile and doesn't collide with the
-  -- existing status_warn (#D7AF5F) which carries semantic "warning"
-  -- weight; plans aren't warnings, they're a third entry kind.
-  plan            = "#FFD75F",
-  -- graph_result header colour. Cyan picks up the orchestration /
-  -- kernel-run register — distinct from tool_name (md_heading orange,
-  -- request side) and plan (yellow, write-review). The blockquote
-  -- accent (#7faaaa) is the closest existing neighbour but reads as
-  -- "quoted text"; a brighter saturated cyan separates the graph-result
-  -- block from prose without colliding with status_warn / plan yellow.
   graph_result    = "#5FD7D7",
 }
 
@@ -295,19 +283,6 @@ M.STYLE = {
   -- agent must be impossible to miss — but named separately because it
   -- marks suspicion, not a terminal state.
   panel_stale       = { fg = C.status_danger, bold = true },
-  -- Plan-entry chrome (yellow border). `bold = true` matches
-  -- user_chrome's weight so the two read as parallel "input/output of
-  -- a decision" frames at equal visual weight.
-  plan_chrome           = { fg = C.plan, bold = true },
-  -- Approved plans dim the border so the chat scroll de-emphasises
-  -- already-resolved plans without hiding them. Rejected plans go
-  -- danger-red so they stand out as "do NOT proceed on this".
-  plan_chrome_approved  = { fg = C.plan, italic = true },
-  plan_chrome_rejected  = { fg = C.status_danger, strikethrough = true },
-  plan_subtitle         = { fg = C.footer },
-  plan_hint             = { fg = C.footer, italic = true },
-  plan_status_approved  = { fg = C.status_ok, bold = true },
-  plan_status_rejected  = { fg = C.status_danger, bold = true },
 }
 
 M.MARKDOWN_THEME = {

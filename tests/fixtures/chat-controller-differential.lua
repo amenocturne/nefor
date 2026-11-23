@@ -220,12 +220,6 @@ sequence("model think compact resume", {
   { kind = "sessions.resume_loading", session_id = "session-b", request_id = "$pending" },
 })
 
-sequence("plan controls", {
-  { kind = "chat.plan.append", plan_id = "plan-1", submitted_at = 1, text = "Ship it" },
-  { kind = "input.submit", value = "approve with note" },
-  { kind = "lead-workflow.plan.approved", plan_id = "plan-1", approved = true },
-})
-
 sequence("matching stale replay ids", {
   { kind = "input.submit", value = "/resume session-current" },
   { kind = "sessions.session_start", session_id = "session-current", request_id = "stale-request" },

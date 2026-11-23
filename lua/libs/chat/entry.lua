@@ -90,15 +90,6 @@ function M.graph_result(run_id, status, nodes, output, err, duration_ms, run_nam
   }
 end
 
-function M.plan(text, submitted_at, plan_id, status)
-  local v = next_v()
-  log.log("entry", "create kind=plan v=%d", v)
-  return {
-    kind = "plan", text = text, submitted_at = submitted_at, plan_id = plan_id,
-    status = status or "pending", v = v,
-  }
-end
-
 function M.agents_md(path, dir, text, notice_id)
   local v = next_v()
   log.log("entry", "create kind=agents_md path=%s v=%d", path or "?", v)

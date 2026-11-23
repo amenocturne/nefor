@@ -96,8 +96,8 @@ composition supplies the capability meanings with
 `configure_approval { decide_capability = require("libs.tool").decision { sources } }`;
 without it a workflow with a capability node cannot be assessed.
 
-The plan-review rule below is separate and unchanged: in `safe` mode a
-workflow with write-capable agents also needs an approved plan.
+The `nefor.human.approval_gate` node is separate: its human decision is part
+of the workflow itself, not authorization to run it.
 
 ## Runs
 
@@ -220,24 +220,6 @@ an ancestor and a descendant of each other, the descendant's workspace lies
 inside the ancestor's, and the ancestor can reach it by relative path. Nefor's
 own node constructors give calling actors sibling containing nodes, so this
 does not occur with them.
-
-## Plan review
-
-`write-review {plan}` submits a plan for the user's review. The gate mode
-decides what happens:
-
-- `safe` (the default): the call blocks until the user responds. `/approve`
-  authorizes the plan for the current turn, `/reject` returns a reason, and any
-  other reply discards the pending review and becomes new input.
-- `auto` and `yolo`: the plan is approved immediately.
-
-In `safe` mode, `mag-apply` rejects a program containing write-capable agents
-until a plan is approved. Approval is turn- and session-scoped: new ordinary
-user input invalidates it. Approving a plan does not bypass per-tool risk
-policy inside agents.
-
-`nefor.human.approval_gate` is a different mechanism: a node inside a graph
-whose human decision is part of the workflow's meaning.
 
 ## Files
 
