@@ -104,8 +104,19 @@ pub fn load(path: &Path) -> Result<Option<AuthDotJson>, ChatgptError> {
 }
 
 /// Atomically replace the auth file with a fully flushed same-directory
-/// temporary file. On Unix the mode is `0600`.
+/// temporary file. If the configured path is a symlink, replace its existing
+/// target instead. On Unix the mode is `0600`.
 pub fn save(path: &Path, auth: &AuthDotJson) -> Result<(), ChatgptError> {
+    let target;
+    let path = match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_symlink() => {
+            target = path.canonicalize()?;
+            target.as_path()
+        }
+        Ok(_) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => path,
+        Err(err) => return Err(err.into()),
+    };
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
     let file_name = path
@@ -198,4 +209,77 @@ pub fn parse_chatgpt_jwt_claims(jwt: &str) -> Result<IdTokenInfo, ChatgptError> 
     Ok(IdTokenInfo {
         chatgpt_account_id: account_id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn auth_record(version: &str) -> AuthDotJson {
+        AuthDotJson {
+            tokens: TokenData {
+                id_token: format!("id-{version}"),
+                access_token: AccessToken(format!("access-{version}")),
+                refresh_token: RefreshToken(format!("refresh-{version}")),
+                account_id: Some(ChatgptAccountId("synthetic-account".into())),
+            },
+            last_refresh: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn save_creates_and_replaces_direct_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new-parent/auth.json");
+        let original = auth_record("original");
+        let updated = auth_record("updated");
+        save(&path, &original).unwrap();
+        assert_eq!(load(&path).unwrap().as_ref(), Some(&original));
+        save(&path, &updated).unwrap();
+        assert_eq!(load(&path).unwrap(), Some(updated));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_atomically_replaces_relative_symlink_target() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("shared/auth.json");
+        let link = dir.path().join("local/auth.json");
+        let relative_target = Path::new("../shared/auth.json");
+        let original = auth_record("original");
+        let updated = auth_record("updated");
+        save(&target, &original).unwrap();
+        std::fs::create_dir(dir.path().join("local")).unwrap();
+        symlink(relative_target, &link).unwrap();
+        let old_file = std::fs::File::open(&target).unwrap();
+
+        save(&link, &updated).unwrap();
+
+        assert_eq!(std::fs::read_link(&link).unwrap(), relative_target);
+        assert_eq!(load(&link).unwrap().as_ref(), Some(&updated));
+        assert_eq!(load(&target).unwrap(), Some(updated));
+        assert_eq!(
+            serde_json::from_reader::<_, AuthDotJson>(old_file).unwrap(),
+            original
+        );
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_does_not_replace_dangling_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("auth.json");
+        let missing = Path::new("missing.json");
+        std::os::unix::fs::symlink(missing, &link).unwrap();
+
+        assert!(save(&link, &auth_record("new")).is_err());
+        assert_eq!(std::fs::read_link(&link).unwrap(), missing);
+        assert!(!dir.path().join(missing).exists());
+    }
 }

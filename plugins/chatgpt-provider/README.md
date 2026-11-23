@@ -10,9 +10,15 @@ Includes a standalone OAuth PKCE login flow (`chatgpt-provider login`) that
 persists tokens to `$XDG_DATA_HOME/nefor/chatgpt-auth.json`. The plugin
 mode (default, no subcommand) runs as an NCP stdio plugin. A running plugin
 refreshes OAuth access tokens five minutes before their JWT expiry, serializes
-concurrent refreshes, and can adopt a same-account login written by another
-process. A Responses 401 is recovered with one credential reload and one
-forced refresh before the plugin asks the user to log in again.
+concurrent refreshes within its own auth store, and can adopt newer
+same-account credentials written by another process. Separate processes do
+not share a refresh lock. A Responses 401 is recovered with one credential
+reload and one forced refresh before the plugin asks the user to log in again.
+
+If `$NEFOR_DATA_DIR/chatgpt-auth.json` is a manual symlink to an existing auth
+file, saves atomically replace the target and leave the link in place. A
+relative target is resolved from the link's directory. Saving through a
+broken link fails rather than replacing the link.
 
 The model list is fetched from the backend at runtime -- no `--model` CLI
 flag. Users pick via `/model` in the chat surface.
