@@ -195,6 +195,7 @@ end
 local function ensure_conversation_id()
   local conversation_id = state.conversation_id
   if conversation_id ~= nil then return conversation_id end
+  if state.pending_context_request and state.pending_context_request.reason == "resume" then return nil end
   conversation_id = "conversation-" .. envelope.uuid_lite()
   local event_id = "conversation-event-" .. envelope.uuid_lite()
   state.conversation_id = conversation_id
@@ -246,7 +247,8 @@ local function record_configuration()
 end
 
 local function request_context(reason)
-  if not conversation_ready() then return false end
+  local resume = reason == "resume"
+  if not resume and not conversation_ready() then return false end
   local request_id = "conversation-context-" .. envelope.uuid_lite()
   state.ready_announced = false
   state.context_error = nil
@@ -254,6 +256,7 @@ local function request_context(reason)
   emit("conversation-manager", {
     kind = "conversation.context.request",
     request_id = request_id,
+    scope = resume and "active_lead" or nil,
     conversation_id = state.conversation_id,
   })
   return true
@@ -1526,21 +1529,16 @@ local terminal_turn_changes = {
 }
 
 local function handle_conversation_projection_delta(body)
+  -- Resume takes an authoritative snapshot after replay, not these queued deltas.
+  if body.replay == true or replay_window.active() then return end
   local change = body.change
   if type(change) ~= "table" then return end
   if change.kind == "conversation_created" then
-    local provenance = type(change.conversation) == "table"
-      and change.conversation.provenance or nil
-    local is_pending_root = state.pending_conversation_create ~= nil
-        and body.conversation_id == state.conversation_id
-    local is_replayed_root = type(provenance) == "table"
-        and provenance.surface == "lead"
-    if not is_pending_root and not is_replayed_root then return end
+    if state.pending_conversation_create == nil or body.conversation_id ~= state.conversation_id then return end
   end
   if not state.conversation:apply_delta(body) then return end
 
-  if body.replay ~= true and not replay_window.active()
-      and change.kind == "content_chunk_appended" then
+  if change.kind == "content_chunk_appended" then
     local turn = state.current_turn
     local chunk = change.chunk
     if turn ~= nil and change.turn_id == turn.turn_id and type(chunk) == "table"
@@ -1556,7 +1554,6 @@ local function handle_conversation_projection_delta(body)
   if change.kind == "conversation_created" then
     state.conversation_id = body.conversation_id
     state.pending_conversation_create = nil
-    if body.replay == true or replay_window.active() then return end
     emit("conversation-manager", {
       kind = "conversation.active.set",
       request_id = "conversation-active-" .. envelope.uuid_lite(),
@@ -1629,11 +1626,46 @@ local function handle_conversation_projection_delta(body)
   end
 end
 
+local function restore_generation(provenance)
+  if type(provenance) ~= "table" then return end
+  local changed = false
+  for _, key in ipairs({ "provider", "model", "reasoning_effort" }) do
+    local value = provenance[key]
+    if type(value) == "string" and value ~= "" and state.config[key] ~= value then
+      state.config[key] = value
+      changed = true
+    end
+  end
+  if not changed then return end
+  nefor.log.info("agentic-loop: /resume restored canonical conversation configuration", {
+    provider = state.config.provider,
+    model = state.config.model,
+    reasoning_effort = state.config.reasoning_effort,
+  })
+  if type(state.config.model) == "string" and state.config.model ~= "" then
+    emit(nil, {
+      kind = "chat.model.set_ack",
+      provider = state.config.provider,
+      model = state.config.model,
+    })
+  end
+  if type(state.config.reasoning_effort) == "string"
+      and state.config.reasoning_effort ~= "" then
+    emit(nil, {
+      kind = "chat.reasoning.set_ack",
+      provider = state.config.provider,
+      effort = state.config.reasoning_effort,
+    })
+  end
+end
+
 local function handle_conversation_context_snapshot(body)
   local pending = state.pending_context_request
   if type(pending) ~= "table" or body.request_id ~= pending.id then return end
   state.pending_context_request = nil
-  if body.found ~= true or not state.conversation:apply_snapshot(body) then
+  local resume = pending.reason == "resume"
+  local empty_resume = resume and body.found == false and body.conversation_id == nil
+  if not empty_resume and not state.conversation:apply_snapshot(body) then
     if pending.reason == "manual-compaction" then
       local compaction = state.pending_compaction
       state.pending_compaction = nil
@@ -1650,6 +1682,13 @@ local function handle_conversation_context_snapshot(body)
     return
   end
   state.context_error = nil
+  if resume then
+    state.conversation_id = state.conversation:id()
+    restore_generation(body.last_generation)
+    if empty_resume and (#state.pending_user_inputs > 0 or #state.deferred_queue > 0) then
+      ensure_conversation_id()
+    end
+  end
   if pending.reason == "manual-compaction" then submit_manual_compaction(body.context) end
   flush_pending_user_inputs()
   flush_deferred()
@@ -2173,39 +2212,6 @@ local function receive_msg(entry)
   end
 end
 
-local function restore_configuration_from_projection()
-  local provenance = state.conversation:provenance()
-  local changed = false
-  for _, key in ipairs({ "provider", "model", "reasoning_effort" }) do
-    local value = provenance[key]
-    if type(value) == "string" and value ~= "" and state.config[key] ~= value then
-      state.config[key] = value
-      changed = true
-    end
-  end
-  if not changed then return end
-  nefor.log.info("agentic-loop: /resume restored canonical conversation configuration", {
-    provider = state.config.provider,
-    model = state.config.model,
-    reasoning_effort = state.config.reasoning_effort,
-  })
-  if type(state.config.model) == "string" and state.config.model ~= "" then
-    emit(nil, {
-      kind = "chat.model.set_ack",
-      provider = state.config.provider,
-      model = state.config.model,
-    })
-  end
-  if type(state.config.reasoning_effort) == "string"
-      and state.config.reasoning_effort ~= "" then
-    emit(nil, {
-      kind = "chat.reasoning.set_ack",
-      provider = state.config.provider,
-      effort = state.config.reasoning_effort,
-    })
-  end
-end
-
 -- Drive `teardown_for_session_end` from the bus marker. Replay-mode
 -- gating is owned by `core.replay_window`, which subscribes to
 -- `sessions.replay.start` / `sessions.replay.end` independently.
@@ -2220,12 +2226,7 @@ if nefor.bus and nefor.bus.on_event then
   nefor.bus.on_event("sessions.resume_done", function(_entry)
     state.prepare_requested = true
     state.ready_announced = false
-    if conversation_ready() then
-      restore_configuration_from_projection()
-      request_context("resume")
-    else
-      emit_ready_if_ready()
-    end
+    request_context("resume")
   end)
 end
 

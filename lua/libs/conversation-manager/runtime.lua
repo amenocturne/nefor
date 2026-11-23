@@ -165,11 +165,33 @@ function M.build(options)
 
   local function handle_context(body)
     if replay_active() then return end
-    if not nonempty(body.request_id) or not nonempty(body.conversation_id) then
+    local active_lead = body.scope == "active_lead"
+    if not nonempty(body.request_id) or (not active_lead and not nonempty(body.conversation_id)) then
       send({ kind = "conversation.query.rejected", request_id = body.request_id, code = "invalid_context_request" })
       return
     end
-    local context = reader:context(body.conversation_id, { provider = body.provider, model = body.model })
+    local conversation_id, last_generation
+    if active_lead then
+      local conversation = active_conversation_id and store:owned(active_conversation_id)
+      if conversation and conversation.provenance.surface == "lead" then
+        conversation_id = active_conversation_id
+        for i = #conversation.turns, 1, -1 do
+          local provenance = conversation.turns[i].provenance
+          if nonempty(provenance.provider) and nonempty(provenance.model) then
+            last_generation = {
+              provider = provenance.provider,
+              model = provenance.model,
+              reasoning_effort = provenance.reasoning_effort or conversation.provenance.reasoning_effort,
+            }
+            break
+          end
+        end
+      end
+    else
+      conversation_id = body.conversation_id
+    end
+    local context = conversation_id and reader:context(conversation_id,
+      last_generation or { provider = body.provider, model = body.model }) or nil
     if context and type(body.min_watermark) == "number" and context.watermark < body.min_watermark then
       send({ kind = "conversation.query.rejected", request_id = body.request_id,
         code = "conversation_watermark_stale" })
@@ -178,9 +200,10 @@ function M.build(options)
     send({
       kind = "conversation.context.snapshot",
       request_id = body.request_id,
-      conversation_id = body.conversation_id,
+      conversation_id = conversation_id,
       found = context ~= nil,
       context = context,
+      last_generation = last_generation,
     })
   end
 

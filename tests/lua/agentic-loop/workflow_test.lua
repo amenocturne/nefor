@@ -523,6 +523,11 @@ end
 do
   fresh_loop()
   _test.fire_bus("sessions.resume_done", {})
+  local query = assert(find_kind(decode_calls(), "conversation.context.request"))
+  assert_eq(agentic_loop.is_ready(), false, "resume waits for canonical context")
+  send_to_loop("conversation-manager", {
+    kind = "conversation.context.snapshot", request_id = query.body.request_id, found = false,
+  })
   local calls = decode_calls()
   assert_eq(find_kind(calls, "conversation.fact.append"), nil,
     "readiness does not create facts before the canonical submit is persisted")
@@ -1738,13 +1743,6 @@ do
     "a replayed chat.input.submit must not trigger a program load")
 
   manager_conversation_id = "resumed-conversation"
-  manager_delta({ kind = "conversation_created", conversation = {
-    provenance = { surface = "lead", provider = "restored", model = "restored-model",
-      reasoning_effort = "medium" },
-  } })
-  manager_delta({ kind = "turn_started", turn_id = "old-turn", run_id = "old-turn",
-    provenance = { provider = "restored", model = "restored-model",
-      reasoning_effort = "medium" } })
   local resumed_messages = {
     { role = "user", content = "old question" },
     { role = "assistant", content = "old answer" },
@@ -1754,7 +1752,6 @@ do
     { role = "tool", tool_call_id = "call-9", name = "list_dir", content = "listing" },
     { role = "assistant", content = "tooled answer" },
   }
-  manager_delta({ kind = "message_completed", context_messages = resumed_messages })
   _test.calls_clear()
   _test.fire_bus("sessions.replay.end", { session_id = "resume-1" })
   assert_eq(find_kind(decode_calls(), "conversation.context.request"), nil,
@@ -1762,16 +1759,25 @@ do
   _test.fire_bus("sessions.resume_done", { session_id = "resume-1" })
   local query = find_kind(decode_calls(), "conversation.context.request")
   assert(query ~= nil, "overall resume completion requests one manager context snapshot")
-  assert_eq(agentic_loop.config().provider, "restored", "resume restores canonical provider")
-  assert_eq(agentic_loop.config().model, "restored-model", "resume restores canonical model")
-  assert_eq(agentic_loop.config().reasoning_effort, "medium",
-    "resume restores canonical reasoning effort")
+  assert_eq(query.body.scope, "active_lead", "resume reads the active lead, not a projected id")
+  assert_eq(agentic_loop.is_ready(), false, "the first request waits for the snapshot")
+  local function late_replay_delta(change, sequence)
+    raw_send_to_loop("conversation-manager", {
+      kind = "conversation.projection.delta", replay = true,
+      conversation_id = manager_conversation_id, sequence = sequence, change = change,
+    })
+  end
+  late_replay_delta({ kind = "conversation_created", conversation = {
+    provenance = { surface = "lead", provider = "restored", model = "opening-model" },
+  } }, 1)
   send_to_loop("conversation-manager", {
     kind = "conversation.context.snapshot",
     request_id = query.body.request_id,
     conversation_id = manager_conversation_id,
     found = true,
+    last_generation = { provider = "restored", model = "restored-model", reasoning_effort = "medium" },
     context = {
+      watermark = 20,
       messages = resumed_messages,
       tail_messages = resumed_messages,
       history_length = #resumed_messages,
@@ -1779,6 +1785,12 @@ do
     },
   })
 
+  late_replay_delta({ kind = "message_completed", context_messages = resumed_messages }, 20)
+  assert_eq(agentic_loop.is_ready(), true, "resume becomes ready with restored context")
+  assert_eq(agentic_loop.config().provider, "restored", "resume restores the provider of the last generation")
+  assert_eq(agentic_loop.config().model, "restored-model", "resume restores the model of the last generation")
+  assert_eq(agentic_loop.config().reasoning_effort, "medium", "resume keeps existing reasoning restoration")
+  assert_eq(find_kind(decode_calls(), "tool-gate.set_mode"), nil, "resume does not set process permission mode")
   local history = agentic_loop.history()
   assert_eq(#history, 6, "manager projection rebuilt the canonical context")
   assert_eq(history[1].content, "old question")

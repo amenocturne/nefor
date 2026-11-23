@@ -6,10 +6,11 @@ resume reports an error (F-sessions-01–03 and 08). Headless resume preserves t
 session ID, presents the old prompt exactly once to the mock, and retains the
 original working directory in the system context (04–05 and 07).
 
-F-sessions-06 was not reproduced: the mock's answer reported the new startup
-default on restart, even after explicit TUI model selection. The provider's
-footer label is not evidence of the requested model. The pack does not enshrine
-either model outcome pending clarification. In-process switch failure and empty
+F-sessions-06 checks the model echoed by the mock on the actual resumed request,
+not the footer. Cold CLI resume with a prompt starts with a different default;
+in-process /resume distinguishes the opening model, last-used model, and a later
+selection that was never used. A fresh CLI session still uses the startup
+default. In-process switch failure and empty
 session pruning (09–10) are source-only. The picker scenario does not require
 switching to stay in one process (14; planned to change).
 

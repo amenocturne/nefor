@@ -40,8 +40,9 @@ informational; no code change is needed for that path. Paths are repo-relative.
   settlement. There is no equivalent flow for giant-result persistence and
   bounds, replay-reader failure, or canonical settlement.
 - `F-sessions-04` and `F-sessions-05` check the visible headless resume and
-  retained ID, not provider/model restoration. `F-sessions-06` is not asserted
-  in the pack; retain the saved-provider case and existing model evidence.
+  retained ID. `F-sessions-06` verifies last-used model restoration via the mock
+  answer in cold CLI resume and in-process TUI resume. Retain the separate
+  saved-provider case.
 - `F-busy-and-cancel-01` checks the queued row and `F-busy-and-cancel-08`
   checks lead interruption. Neither settles how repeated queued submissions
   reach the next turn. Keep the TUI and agentic-loop evidence unchanged.
