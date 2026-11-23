@@ -83,6 +83,7 @@ end
 sessions.configure { root = sessions_root }
 local skills_folders = cfg.skills_folders or { ".claude/skills", ".codex/skills", ".nefor/skills" }
 local skill_tools    = require("read-only-tools")
+local project_skills = skill_tools.project_announcements(skills_folders, nefor.fs.getcwd())
 local prompts        = require("config.prompts").load(STARTER_ROOT)
 
 function dispatch(current_log)
@@ -267,7 +268,11 @@ for _, p in ipairs(cfg.providers or {}) do
         "--script", mock_script,
         "--lua-root", LUA_ROOT,
       },
-      { agentic_loop = agentic_loop, conversations = conversation_reader }
+      {
+        agentic_loop = agentic_loop,
+        conversations = conversation_reader,
+        project_completion_context = project_skills.completion_context,
+      }
     ))
   elseif p.kind == "openai" then
     local provider_command = require("config.provider_command").openai(
@@ -279,6 +284,7 @@ for _, p in ipairs(cfg.providers or {}) do
         static_token = p.static_token,
         agentic_loop = agentic_loop,
         conversations = conversation_reader,
+        project_completion_context = project_skills.completion_context,
         request_additions = p.request_additions,
         usage = p.usage,
       }
@@ -296,6 +302,7 @@ for _, p in ipairs(cfg.providers or {}) do
         tool_gate = "tool-gate",
         agentic_loop = agentic_loop,
         conversations = conversation_reader,
+        project_completion_context = project_skills.completion_context,
         usage = p.usage,
       }
     ))
@@ -364,7 +371,9 @@ local tool_validator = require("tool-validator").build {
 }
 actor.spawn(tool_validator)
 
-actor.spawn(tools.gate_spec("tool-gate", tool_gate_argv))
+actor.spawn(tools.gate_spec("tool-gate", tool_gate_argv, {
+  on_action_scope = project_skills.enter,
+}))
 local git_worktree_tools = tools.git_worktree_actor_spec {
   decide_create = { "unsure", "it creates a Git worktree and a branch" },
   decide_open = { "unsure", "it opens a Git worktree outside the session" },

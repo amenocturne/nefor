@@ -326,6 +326,10 @@ function M.spawn_spec(name, command, opts)
       tool_specs = request_tool_specs(body),
       invocation = clone_table(body.invocation),
     }
+    local on_delivered
+    if opts.project_completion_context then
+      context, on_delivered = opts.project_completion_context(body, context)
+    end
     local ok, native = pcall(translator.complete, request, context)
     if not ok or type(native) ~= "table" then
       fail_request(body, "provider_request_lowering_failed", ok and "provider returned no request" or tostring(native))
@@ -380,6 +384,8 @@ function M.spawn_spec(name, command, opts)
     if not delivered then
       pending_requests[body.request_id] = nil
       fail_request(body, "provider_request_delivery_failed", tostring(delivery_error))
+    elseif on_delivered then
+      on_delivered()
     end
     return true
   end

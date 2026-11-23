@@ -32,6 +32,8 @@ local tool             = require("libs.tool")
 local chat_emitter     = require("libs.chat-emitter")
 local mag_run_bindings = require("libs.mag-run-bindings")
 
+local instruction_files = require("libs.instruction-files")
+
 local M = {}
 
 -- ## from_plugin (binary → bus)
@@ -54,7 +56,8 @@ local M = {}
 --     structured MAG provenance is mandatory; invalid scope logs a
 --     non-content warning and suppresses only the notice.
 --   * Then forward the envelope verbatim to the binary's stdin.
-function M.gate_spec(gate_name, command)
+function M.gate_spec(gate_name, command, opts)
+  opts = opts or {}
   gate_name = gate_name or "tool-gate"
   if type(command) ~= "table" then
     error("tools.gate_spec: command must be a table, got " .. type(command))
@@ -78,6 +81,29 @@ function M.gate_spec(gate_name, command)
     if translator.is_tool_result(env) then
       translator.publish(gate_lib.maybe_dump_output(env.body, nil), nil)
       return
+    end
+
+    -- Observe the source dispatch, not the initial request: rejected calls
+    -- and calls still awaiting approval have not entered the project.
+    local body = env.body
+    local invocation = body.invocation
+    if opts.on_action_scope and type(body.kind) == "string"
+        and body.kind:match("%.tool%.invoke$") and tool.approval.is_policy(body.approval_policy)
+        and type(invocation) == "table" and invocation.capability_id == body.caller_id
+        and invocation.actor_id == body.from and run_bindings.validate(invocation) then
+      local ok, err = pcall(function()
+        local seen = {}
+        for _, folder in ipairs(instruction_files.folders_for_tool_call(body.name, body.args)) do
+          local root = instruction_files.resolve_scope(folder)
+          if not seen[root] then
+            seen[root] = true
+            opts.on_action_scope(invocation, root)
+          end
+        end
+      end)
+      if not ok then
+        nefor.log.warn("tool-gate: action scope observation failed", { tool = body.name, error = tostring(err) })
+      end
     end
 
     -- Default (hello included): republish verbatim.

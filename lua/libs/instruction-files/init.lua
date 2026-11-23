@@ -442,6 +442,7 @@ end
 function M._reset() return default._reset() end
 function M._state(...) return default._state(...) end
 
+M.resolve_scope = resolve_scope
 M._normalise = normalise
 M._parent_dir = parent_dir
 M._to_absolute = to_absolute

@@ -1888,3 +1888,61 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
         );
     }
 }
+
+#[test]
+fn first_project_action_announces_skills_to_its_agent_only() {
+    let dir = isolated_starter("project-skills-");
+    std::fs::copy(
+        root().join("engine/tests/agentic_cli_mock_e2e/project_skills_provider.lua"),
+        dir.join("fixture-config/mock-provider/acceptance.lua"),
+    )
+    .unwrap();
+    for path in [
+        "project-a/.custom/alpha-probe/SKILL.md",
+        "project-b/.custom/beta-probe/skill.md",
+        ".custom/startup-probe/SKILL.md",
+        "global/global-probe/SKILL.md",
+        "project-a/AGENTS.md",
+        "project-a/sub/first.txt",
+        "project-a/other/second.txt",
+        "project-b/sub/first.txt",
+    ] {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "disposable fixture").unwrap();
+    }
+    for project in ["project-a", "project-b"] {
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.join(project))
+            .status()
+            .unwrap()
+            .success());
+    }
+    let local_config = dir.join("fixture-config/config/local.lua");
+    std::fs::write(
+        local_config,
+        format!(
+            "return {{ skills_folders = {{ '.custom', {:?} }} }}",
+            dir.join("global").display().to_string()
+        ),
+    )
+    .unwrap();
+    let output = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--mode",
+            "yolo",
+            "--prompt",
+            "PROJECT_SKILLS_PROBE",
+        ],
+    );
+    assert_eq!(success(&output).trim(), "lead verified project skills");
+    let persisted = accepted_session_text(&dir, "PROJECT_SKILLS_PROBE");
+    assert!(
+        persisted.contains("worker verified project skills"),
+        "worker did not verify its own model input"
+    );
+}

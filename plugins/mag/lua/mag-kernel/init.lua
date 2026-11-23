@@ -225,6 +225,7 @@ local function new_run_context(meta)
     conversation_id = meta.conversation_id
       or (tostring(meta.session_id or "sessionless") .. "/" .. tostring(meta.run_id)),
     actor_conversations = {},
+    conversation_peers = {},
     last_output_path = nil,
     run_complete = nil,
     run_complete_taken = false,
@@ -419,6 +420,7 @@ local function new_run_context(meta)
         run_id = ctx.run_id,
         run_scope = ctx.scope,
         actor_id = actor_id,
+        model_actor_id = ctx.conversation_peers[actor_id] or actor_id,
         capability_id = capability_id,
         principal = ctx.principal,
         conversation_id = ctx.actor_conversations[actor_id],
@@ -551,6 +553,7 @@ local function new_run_context(meta)
       or tostring(ctx.conversation_id) .. "/turns/" .. tostring(ctx.run_id)
         .. "/actors/" .. tostring(record.id)
     ctx.actor_conversations[record.id] = actor_conversation_id
+    ctx.conversation_peers[record.id] = conversation_peer
     local is_root_conversation = actor_conversation_id == ctx.conversation_id
     -- Tool dispatch shares model identity, but only provider actors consume policy.
     if has_model_context(record.factory) and record.factory ~= "nefor.factory.run-tool"
