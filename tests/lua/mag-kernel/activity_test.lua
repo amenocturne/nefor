@@ -312,6 +312,58 @@ do
 end
 
 -- ==================================================================
+-- An opt-in actor takes complete inputs in FIFO order, one at a time.
+do
+  local delivered = {}
+  local h = harness({
+    serial = {
+      declaration = {
+        name = "serial", approval = require("node-approval").inert("test node"),
+        queue_while_busy = true, inputs = { input = "seed.In" }, outputs = {},
+      },
+      make = function(_, emit)
+        return {
+          deliver = function(activation)
+            if activation.kind == "reply" then
+              assert_eq(activation.ref, "third", "capability reply reaches the pending activation")
+              return "ok"
+            end
+            local label = activation.messages[1].message.label
+            delivered[#delivered + 1] = label
+            if label == "first" then return nil end
+            if label == "third" then
+              emit({ kind = "capability.invoke", capability = "test", ref = label })
+              return { status = "pending" }
+            end
+            return "ok"
+          end,
+          finish = function() emit({ kind = "mag.complete" }) end,
+        }
+      end,
+    },
+  })
+  assert_true(h.obs:apply({
+    actors = { { id = "serial", factory = "serial" } },
+    messages = {
+      { to = "serial", content = { label = "first" } },
+      { to = "serial", content = { label = "second" } },
+      { to = "serial", content = { label = "third" } },
+      { to = "serial", content = { label = "fourth" } },
+    },
+  }).ok, "install serial actor and send four inputs")
+  assert_eq(table.concat(delivered, ","), "first", "later inputs are not delivered while the first runs")
+  assert_eq(#h.bus, 0, "queued work has not started a capability")
+
+  h.router.instances.serial.finish()
+  assert_eq(table.concat(delivered, ","), "first,second,third",
+    "synchronous second completion advances the FIFO; pending third pauses it")
+  assert_eq(#h.bus, 1, "the third input started its capability")
+
+  assert_true(h.router:bus_response({ id = h.bus[1].id, result = {} }), "the reply correlates")
+  assert_eq(table.concat(delivered, ","), "first,second,third,fourth", "the reply releases the fourth input")
+end
+
+-- ==================================================================
 -- (d) failed settles still emit idle — both the routed-failure path and the
 -- unrouted escalation (mag.run_failed)
 -- ==================================================================

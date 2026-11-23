@@ -118,6 +118,13 @@ The instance exposes `deliver(activation) -> completion`.
     (`mag.run_result status:"failed"`).
   - `nil` / `{ status = "pending" }` — deferred (async); completion arrives later
     as a reserved emit.
+The Lua factory declaration can opt in with `queue_while_busy = true`. The
+router then holds complete graph activations in a per-actor FIFO until the
+current activation settles, and delivers the next after routing its status.
+Partial input still assembles as usual; capability replies and control signals
+are not queued. An unrouted failure stops delivery, and killing the actor
+clears its queue. Without the opt-in, overlapping graph activations are still
+delivered directly.
 
 Declared outputs flow through `emit` (routed by tag); the return value is only
 the completion status. Reserved emit kinds the kernel intercepts: `mag.ready`

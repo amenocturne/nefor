@@ -187,6 +187,7 @@ function M.new(opts)
     machines = {}, -- id -> { port -> firing machine }
     ready = {}, -- id -> true once the factory confirmed ready
     busy = {}, -- id -> busy-since stamp while an activation window is open
+    activation_queues = {}, -- id -> FIFO of assembled activations for an opt-in actor
     signaling = {}, -- id -> true while a signal handler (kill/drain) is running
     generations = {}, -- id -> emitter generation currently authorized to speak
     dynamic_streams = {}, -- actor/wire -> ordered DynamicList protocol state
@@ -792,12 +793,49 @@ function M:machines_for(id, arrival)
   return ports
 end
 
+function M:activate(id, activation)
+  local queue = self.activation_queues[id]
+  if not queue then
+    local actor = self.inventory.get(id)
+    if not actor or not self.registry:queues_while_busy(actor.factory) then
+      return self:deliver_activation(id, activation)
+    end
+    queue = { head = 1, tail = 0, items = {}, phase = "ready" }
+    self.activation_queues[id] = queue
+  end
+  queue.tail = queue.tail + 1
+  queue.items[queue.tail] = activation
+  self:advance_activations(id, queue)
+end
+
+function M:advance_activations(id, queue)
+  if queue.pumping or queue.phase ~= "ready" then return end
+  -- A synchronous completion may make the next input ready before deliver
+  -- returns. Let this loop start it rather than growing the Lua stack.
+  queue.pumping = true
+  while self.activation_queues[id] == queue and queue.phase == "ready" do
+    if queue.head > queue.tail then
+      self.activation_queues[id] = nil
+      break
+    end
+    local activation = queue.items[queue.head]
+    queue.items[queue.head] = nil
+    queue.head = queue.head + 1
+    queue.phase = "running"
+    if not self:deliver_activation(id, activation) then
+      self.activation_queues[id] = nil
+      break
+    end
+  end
+  queue.pumping = nil
+end
+
 -- Hand one assembled activation to the instance — constructing it first when
 -- this is the actor's first activation — and apply its completion. The
 -- instance emits its declared outputs synchronously through its emitter (so
 -- they are already routed by the time deliver returns); the kernel then emits
 -- the reserved status type for the completion (docs/ir.md, Firing).
-function M:activate(id, activation)
+function M:deliver_activation(id, activation)
   local instance = self.instances[id] or self:construct_instance(id)
   if not instance or type(instance.deliver) ~= "function" then
     self.log.warn(string.format("actor '%s' has no deliver entry point", tostring(id)))
@@ -807,6 +845,7 @@ function M:activate(id, activation)
   self:mark_busy(id)
   local completion = instance.deliver(activation)
   self:apply_completion(id, completion)
+  return true
 end
 
 -- Open the actor's busy window at activation delivery (mag.actor_busy — see
@@ -877,6 +916,9 @@ function M:apply_completion(id, completion)
   if completion == "ok" then
     completion = { status = "ok" }
   end
+  local queue = self.activation_queues[id]
+  -- Keep the queue locked through status routing: a status edge can feed a
+  -- new input back to this actor, behind the inputs already waiting.
   -- Any real settle — ok or failed, routed or escalated — closes the busy
   -- window BEFORE the status type routes downstream, so the wire reads
   -- idle(this actor) → busy(dependent) in delivery order.
@@ -888,22 +930,29 @@ function M:apply_completion(id, completion)
     local routed = self.output_port and self.output_port(id, completion.failure)
     if routed then
       self:route_output(id, completion.failure, { kind = completion.failure, from = id, value = completion.value })
+    else
+      local value = completion.value
+      local detail
+      if type(value) == "table" and type(value.error) == "string" and #value.error > 0 then
+        detail = value.error
+      else
+        detail = string.format("actor '%s' failed with %s", tostring(id), tostring(completion.failure))
+      end
+      self.events({
+        kind = EVT_RUN_FAILED,
+        from = id,
+        failure = completion.failure,
+        error = detail,
+        value = value,
+      })
       return
     end
-    local value = completion.value
-    local detail
-    if type(value) == "table" and type(value.error) == "string" and #value.error > 0 then
-      detail = value.error
-    else
-      detail = string.format("actor '%s' failed with %s", tostring(id), tostring(completion.failure))
-    end
-    self.events({
-      kind = EVT_RUN_FAILED,
-      from = id,
-      failure = completion.failure,
-      error = detail,
-      value = value,
-    })
+  else
+    return
+  end
+  if queue and self.activation_queues[id] == queue then
+    queue.phase = "ready"
+    self:advance_activations(id, queue)
   end
 end
 
@@ -1080,6 +1129,7 @@ end
 -- Drop all local routing state for a killed id. Capability ownership is
 -- consumed and cancelled by dispatch_kill before this removal step.
 function M:forget(id)
+  self.activation_queues[id] = nil
   self.machines[id] = nil
   self.ready[id] = nil
   self.busy[id] = nil

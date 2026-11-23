@@ -221,6 +221,10 @@ local function validate_declaration(decl)
     return nil,"generic declaration requires a semantic endpoint scheme"
   end
 
+  if decl.queue_while_busy ~= nil and type(decl.queue_while_busy) ~= "boolean" then
+    return nil, "declaration.queue_while_busy must be a boolean"
+  end
+
   if decl.signals ~= nil then
     if type(decl.signals) ~= "table" then
       return nil, "declaration.signals must be a list of signal names"
@@ -300,6 +304,11 @@ end
 registry.declaration = function(self, name)
   local f = factory_entry(self, name)
   return f and plain_data.copy(f.declaration) or nil
+end
+
+function registry:queues_while_busy(name)
+  local f = factory_entry(self, name)
+  return f ~= nil and f.declaration.queue_while_busy == true
 end
 
 -- Serializable immutable input for MAG libraries and their generic checker.
