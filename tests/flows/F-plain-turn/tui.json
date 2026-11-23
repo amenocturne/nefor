@@ -1,0 +1,30 @@
+{
+  "name": "F-plain-turn",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "cd \"$NEFOR_FLOW_WORKSPACE\" && exec \"$NEFOR_FLOW_BIN\" run"
+    ],
+    "cwd": ".",
+    "cols": 150,
+    "rows": 36
+  },
+  "steps": [
+    {"kind":"wait_text","text":"SAFE │ mock-model","timeout_ms":10000},
+    {"kind":"paste","text":"Remember this phrase: Indigo-42"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"★ Phrase stored for this conversation.","timeout_ms":10000},
+    {"kind":"wait_text","text":"tok/s","timeout_ms":10000},
+    {"kind":"wait_not_text","text":"[thinking","timeout_ms":10000},
+    {"kind":"paste","text":"What phrase did I give you?"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"The phrase was Indigo-42.","timeout_ms":10000},
+    {"kind":"wait_regex","regex":"(?s)tok/s.*The phrase was Indigo-42[.].*tok/s","timeout_ms":10000},
+    {"kind":"wait_regex","regex":"^[^★]*★ Phrase stored for this conversation[.][^★]*$","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":0}
+  ]
+}

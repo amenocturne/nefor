@@ -1,0 +1,26 @@
+{
+  "name": "F-startup",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "exec bash \"$NEFOR_FLOW_DIR/launch-tui.sh\""
+    ],
+    "cwd": ".",
+    "cols": 150,
+    "rows": 36
+  },
+  "steps": [
+    {"kind":"wait_text","text":"Startup turn answered.","timeout_ms":10000},
+    {"kind":"wait_text","text":"tok/s","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Startup follow-up recalled the prior answer.","timeout_ms":10000},
+    {"kind":"wait_text","text":"Startup turn answered.","timeout_ms":10000},
+    {"kind":"wait_regex","regex":"(?s)tok/s.*Startup follow-up recalled the prior answer\\..*tok/s","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":0}
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "name": "F-status-and-errors",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "exec bash \"$NEFOR_FLOW_DIR/launch-tui.sh\""
+    ],
+    "cwd": ".",
+    "cols": 150,
+    "rows": 36
+  },
+  "steps": [
+    {"kind":"wait_text","text":"SAFE │ mock-model","timeout_ms":10000},
+    {"kind":"paste","text":"/effort low"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"· low","timeout_ms":10000},
+    {"kind":"paste","text":"Show a completed response"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Status fixture answered successfully.","timeout_ms":10000},
+    {"kind":"wait_text","text":"tok/s","timeout_ms":10000},
+    {"kind":"paste","text":"/usage"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Unavailable:","timeout_ms":10000},
+    {"kind":"key","key":"Escape"},
+    {"kind":"wait_not_text","text":"Unavailable:","timeout_ms":10000},
+    {"kind":"paste","text":"Trigger provider overload"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"The model provider is overloaded right now.","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Overload session exited cleanly.","timeout_ms":10000},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":1}
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "name": "F-sessions",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "exec bash \"$NEFOR_FLOW_DIR/launch-tui.sh\""
+    ],
+    "cwd": ".",
+    "cols": 150,
+    "rows": 36
+  },
+  "steps": [
+    {"kind":"wait_text","text":"SAFE │ mock-model","timeout_ms":10000},
+    {"kind":"paste","text":"Save the copper lantern"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Saved item: copper lantern.","timeout_ms":10000},
+    {"kind":"wait_text","text":"tok/s","timeout_ms":10000},
+    {"kind":"paste","text":"/new"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_not_text","text":"Saved item: copper lantern.","timeout_ms":10000},
+    {"kind":"paste","text":"/resume"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"resume a session","timeout_ms":10000},
+    {"kind":"wait_text","text":"Save the copper lantern","timeout_ms":10000},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Saved item: copper lantern.","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Startup resume failed","timeout_ms":10000},
+    {"kind":"wait_text","text":"missing-flow-session","timeout_ms":10000},
+    {"kind":"wait_text","text":"does not exist","timeout_ms":10000},
+    {"kind":"key","key":"Escape"},
+    {"kind":"wait_not_text","text":"Startup resume failed","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":0}
+  ]
+}
