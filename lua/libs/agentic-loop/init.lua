@@ -40,8 +40,7 @@
 --   * `mag.loaded` / `mag.error`         — the turn-program load handshake
 --   * `mag.run_started { run_id, scope }`— bind the transcript prefix
 --   * `mag.run_result { run_id, status }`— close the turn
---   * `<gate>.tool.invoke` / `tool.result` (lead-scoped ids) — transcript
---     tool events + observers
+--   * `<gate>.tool.invoke` / `tool.result` (lead-scoped ids) — tool observers
 --   * `conversation.projection.delta`    — update the disposable context cache
 --   * `conversation.context.snapshot`    — restore/query universal model context
 --   * `sessions.session_end`             — teardown
@@ -127,7 +126,6 @@ local state = {
   reasoning_observers    = {},  ---@type table
   tool_start_observers   = {},  ---@type table
   tool_end_observers     = {},  ---@type table
-  complete_observers     = {},  ---@type table
 }
 
 local emit           = envelope.emit
@@ -1379,7 +1377,6 @@ local function finish_mag_run_result(body)
         error = display.message,
         history_len = #conversation_history(),
       })
-      fire_observers(state.complete_observers, run_id, "error")
       request_lifecycle:set_terminal(request_ids, "error", "", {
         code = decoded.kind == "malformed" and "invalid_terminal_result" or "agent_error",
         message = display.message,
@@ -1395,7 +1392,6 @@ local function finish_mag_run_result(body)
       run_id = run_id,
       answer_len = #answer, history_len = #conversation_history(),
     })
-    fire_observers(state.complete_observers, run_id, "success", answer)
     request_lifecycle:set_terminal(request_ids, "success", answer)
     request_lifecycle:release_all(request_ids, turn_obligation)
     flush_deferred()
@@ -1409,7 +1405,6 @@ local function finish_mag_run_result(body)
     nefor.log.info("agentic-loop: lead turn killed", {
       run_id = run_id, history_len = #conversation_history(),
     })
-    fire_observers(state.complete_observers, run_id, "killed")
     request_lifecycle:set_terminal(request_ids, "interrupted", "", {
       code = "interrupted",
       message = "request interrupted",
@@ -1437,7 +1432,6 @@ local function finish_mag_run_result(body)
     run_id = run_id, error = body.error, status = body.status,
     history_len = #conversation_history(),
   })
-  fire_observers(state.complete_observers, run_id, tostring(body.status))
   request_lifecycle:set_terminal(request_ids, "error", "", {
     code = tostring(body.status or "failed"),
     message = tostring(body.error or "agent run failed"),
@@ -1467,7 +1461,6 @@ handle_execute_rejection = function(body)
   local message = tostring(body.message or "Lead execution was rejected before starting")
   emit("nefor-tui", { kind = "chat.error.append", title = "Lead execution rejected",
     message = message, retryable = true })
-  fire_observers(state.complete_observers, run_id, "error")
   request_lifecycle:set_terminal(request_ids, "error", "", {
     code = "execute_rejected", message = message,
   })
@@ -1751,13 +1744,13 @@ local function handle_conversation_query_rejection(body)
   flush_deferred()
 end
 
--- Lead-scoped gated tool invocations → transcript tool events + the
--- on_tool_* observer registries. The kernel mints run-scoped correlation
+-- Tool observers only see invocations scoped to the active lead turn.
+-- The kernel mints run-scoped correlation
 -- ids (`<scope>/cap-N`); the bridge keeps them as the gate's outer id and
 -- the gate echoes them on its broadcast tool.result, so a prefix match on
 -- the current turn's scope identifies exactly the lead's own calls
 -- (dispatched sub-runs carry their own scopes). Provider-class invokes
--- never reach the gate (the bridge drives them as chat.* conversations),
+-- never reach the gate,
 -- so this observes real tools only.
 local function lead_scoped_id(body_id)
   local turn = state.current_turn
@@ -1803,14 +1796,6 @@ local function teardown_for_session_end()
   nefor.log.info("agentic-loop: sessions.session_end → state cleared", {})
 end
 
-local function fire_tool_start_observers(id, name, input)
-  fire_observers(state.tool_start_observers, id, name, input)
-end
-
-local function fire_tool_end_observers(id, output, err)
-  fire_observers(state.tool_end_observers, id, output, err)
-end
-
 -- ── public API ────────────────────────────────────────────────────────
 
 -- Public API (consumed by cli/init.lua + chat surfaces).
@@ -1840,11 +1825,6 @@ function M.on_tool_end(fn)
   assert(type(fn) == "function", "on_tool_end: callback must be a function")
   state.tool_end_observers[#state.tool_end_observers + 1] = fn
 end
-function M.on_complete(fn)
-  assert(type(fn) == "function", "on_complete: callback must be a function")
-  state.complete_observers[#state.complete_observers + 1] = fn
-end
-
 -- Configuration. Called once at boot from init.lua to set provider /
 -- model / system / turn-program location. Idempotent for config rebinds.
 function M.configure(opts)
@@ -2098,8 +2078,6 @@ end
 -- need to classify a capability correlation against the active lead turn.
 function M.lead_scoped_id(id) return lead_scoped_id(id) end
 
-function M.fire_tool_start_observers(id, name, input) fire_tool_start_observers(id, name, input) end
-function M.fire_tool_end_observers(id, output, err) fire_tool_end_observers(id, output, err) end
 function M.set_reasoning_effort(provider, effort) set_reasoning_effort(provider, effort) end
 
 function M._teardown_for_session_end() return teardown_for_session_end() end
@@ -2269,7 +2247,6 @@ M._internals  = {
     state.reasoning_observers = {}
     state.tool_start_observers = {}
     state.tool_end_observers = {}
-    state.complete_observers = {}
     request_lifecycle:reset()
     envelope._reset()
   end,
