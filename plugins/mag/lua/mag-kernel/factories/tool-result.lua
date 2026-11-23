@@ -1,36 +1,5 @@
--- plugins/mag/lua/mag-kernel/factories/tool-result.lua — the tool-result adaptation
--- boundary.
---
--- The contract-declared replacement for the shape-sniffing `adapter` handler
--- (examples/nefor-agent/reasoners/init.lua, `adapter_run_node`): it turns aggregated tool
--- results into the provider input for the next llm turn. The baseline scanned
--- its inputs for a `.tool_results` field to decide what it had received; here
--- the declared input contract states it — nothing sniffs a runtime shape
--- (docs/ir.md, Firing; task-nefor-mag-primitive-tools "Done when").
---
--- Contract (reconciled against the plugin acceptance graph —
--- `run-tool` routes `generic-tool.ToolHandle` here, and this node routes
--- `generic-provider.ProviderOut` onward, back into the llm; flagged):
---   input   generic-tool.ToolHandle       (single; fires per handle)
---   output  generic-provider.ProviderOut  (the next provider turn's input)
---
--- ── adaptation shape (flagged) ───────────────────────────────────────────────
---   The ToolHandle carries `results = { { id, name, output, error }, … }` (the
---   run-tool aggregation). Each becomes one tool-role message keyed by the
---   model's `tool_call_id`, so the provider can pair a result to the call that
---   produced it:
---     { kind="generic-provider.ProviderOut", from=id,
---       messages = { { role="tool", tool_call_id=<id>, name=<tool>,
---                      content=<string|structured>, error=<e?> }, … } }
---   `content` is the tool output projected as bounded provider text: strings pass
---   through unchanged while structured output is JSON-encoded. Recognized image
---   media remains structured so the provider can consume it as media. An errored
---   call carries a readable `[tool error] …` content plus the raw `error`. No
---   shape sniffing: the per-field handling is output FORMATTING, not input SELECTION.
---
--- No signal handlers: adaptation is synchronous over an already-arrived batch;
--- the node holds no in-flight external work to abort or flush (actor-model.md,
--- Signals: "explicit signal handlers only where meaningful").
+-- Project the whole tool batch against one model-context budget. Image
+-- media stays structured instead of going through text projection.
 
 local kinds = require("kinds")
 local node_approval = require("node-approval")
@@ -72,9 +41,6 @@ M.declaration = {
   signals = {},
 }
 
--- Format one aggregated tool result into a tool-role provider message. Pure:
--- strings pass through, structured output passes through verbatim, an error
--- becomes readable content while keeping the raw error field.
 local function to_message(r)
   r = r or {}
   local content

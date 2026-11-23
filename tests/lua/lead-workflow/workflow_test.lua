@@ -156,36 +156,6 @@ local function fresh()
   agentic_loop._internals.reset()
   sessions._internals.reset_state()
   sessions.init()
-  agentic_loop.receive_msg(make_entry("conversation-manager", {
-    kind = "conversation.projection.delta",
-    conversation_id = "lead-workflow-test-conversation",
-    sequence = 1,
-    change = {
-      kind = "conversation_created",
-      conversation = { provenance = { surface = "lead" } },
-    },
-  }))
-  local system_completed = find_call(decode_calls(), function(call)
-    return call.body.kind == "conversation.fact.append"
-       and type(call.body.fact) == "table"
-       and call.body.fact.kind == "message_completed"
-       and call.body.fact.conversation_id == "lead-workflow-test-conversation"
-  end)
-  if system_completed ~= nil then
-    agentic_loop.receive_msg(make_entry("conversation-manager", {
-      kind = "conversation.projection.delta",
-      conversation_id = "lead-workflow-test-conversation",
-      sequence = 2,
-      change = {
-        kind = "message_completed",
-        message = {
-          id = system_completed.body.fact.message_id,
-          role = "system",
-          content = {},
-        },
-      },
-    }))
-  end
   _test.set_plugins({ "mag", "tool-gate", "nefor-tui" })
   _test.calls_clear()
 end
@@ -1656,6 +1626,42 @@ end
 
 local function relayed_lead_prompt()
   local calls = decode_calls()
+  -- The loop waits for the manager to confirm the conversation it requested.
+  local created = assert(find_call(calls, function(call)
+    return call.body.kind == "conversation.fact.append" and call.body.fact.kind == "created"
+  end), "relay requests a new lead conversation").body.fact
+  local conversation_id = created.conversation_id
+  agentic_loop.receive_msg(make_entry("conversation-manager", {
+    kind = "conversation.projection.delta",
+    conversation_id = conversation_id,
+    sequence = 1,
+    change = {
+      kind = "conversation_created",
+      conversation = { provenance = created.provenance },
+    },
+  }))
+  local system_completed = find_call(decode_calls(), function(call)
+    return call.body.kind == "conversation.fact.append"
+       and type(call.body.fact) == "table"
+       and call.body.fact.kind == "message_completed"
+       and call.body.fact.conversation_id == conversation_id
+  end)
+  if system_completed ~= nil then
+    agentic_loop.receive_msg(make_entry("conversation-manager", {
+      kind = "conversation.projection.delta",
+      conversation_id = conversation_id,
+      sequence = 2,
+      change = {
+        kind = "message_completed",
+        message = {
+          id = system_completed.body.fact.message_id,
+          role = "system",
+          content = {},
+        },
+      },
+    }))
+  end
+  calls = decode_calls()
   local load = find_call(calls, function(c)
     return c.body.kind == "mag.load"
        and c.body.entry == "agentic-loop/lead-turn.mag"
@@ -2281,7 +2287,7 @@ do
   assert_eq(#run_ids, 2, "two detached dispatched runs are tracked in active_runs")
   _test.calls_clear()
 
-  -- Double-Esc while the lead is idle. nefor-tui broadcasts chat.interrupt_all.
+  -- The TUI can broadcast chat.interrupt_all on exit even with no active lead turn.
   feed("nefor-tui", { kind = "chat.interrupt_all" })
 
   local interrupts = find_calls(decode_calls(), function(c)

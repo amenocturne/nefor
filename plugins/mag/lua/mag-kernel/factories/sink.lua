@@ -1,28 +1,6 @@
--- plugins/mag/lua/mag-kernel/factories/sink.lua — the program's terminal marker.
---
--- One sink per program (docs/lowering.md, "The program sink"). Terminality is
--- structural, not a flag: its only declared output is the kernel completion
--- wire and it lowers with `routes: {}`, so nothing routes downstream. On activation it does the
--- two jobs a terminal owes the control plane:
---
---   1. Select the persisted final output. The sink strips transcript metadata
---      as the final result without carrying conversation reconstruction data.
---      The kernel's terminal settlement boundary performs the actual write, so
---      persistence and completion share one first-write-wins decision.
---
---   2. Propose run completion to the control plane via `emit`, using the
---      reserved kind `mag.RunComplete` (flagged for review). A signal is just
---      a message with a reserved kind (actor-model.md, Signals); this one
---      carries the final result and whether it was persisted, so the control
---      plane can read the run result and mark the run done.
---
--- Input contract: `( generic-provider.TextAnswer | mag.Text | human.Approved )`
--- (union) — the fixture's `code-writer.llm -> sink` edge, the shell chain's
--- implicit terminal edge (`bash -> sink`, docs/lowering.md "The program
--- sink"), and the gate template's approval exit (an approval-terminated
--- program ends in `human.Approved` — examples/nefor-agent/mag/lib/templates.mag). No
--- signal handlers: the sink persists synchronously on activation, holding no
--- pending work to drain or abort.
+-- Terminality is structural: the sink has no downstream routes. It
+-- proposes the final result unchanged; when the kernel owns persistence,
+-- the write and completion share its first-write-wins decision.
 
 local kinds = require("kinds")
 local node_approval = require("node-approval")
@@ -49,11 +27,6 @@ M.declaration = {
   params = {},
 
   inputs = {
-    -- Union (fires on any): an agent program terminates in a TextAnswer;
-    -- a shell program's implicit terminal receives the last command's stdout
-    -- (mag.Text — the bash capability node, factories/bash.lua); a gate
-    -- program terminates in the human's approval (human.Approved —
-    -- factories/human.lua, the gate template's exit).
     final = { "generic-provider.TextAnswer", "mag.Text", "human.Approved" },
   },
 
@@ -75,9 +48,6 @@ function M.construct(id, params, emit, deps)
 
   local instance = { id = id }
 
-  -- deliver(activation) -> completion (routing.lua, the kernel⇄factory
-  -- contract). Single input: fires per arriving TextAnswer. Synchronous —
-  -- propose run completion and return a successful activation completion.
   function instance.deliver(activation)
     activation = activation or {}
     local final = ((activation.messages or {})[1] or {}).message

@@ -1,70 +1,6 @@
--- plugins/mag/lua/mag-kernel/factories/run-tool.lua — the tool-invocation boundary.
---
--- The contract-declared replacement for the shape-sniffing `tool-executor`
--- handler (examples/nefor-agent/reasoners/init.lua): given the model's tool calls, invoke
--- each through the gated tool surface and hand the aggregated results to the
--- next node. Nothing here inspects an input's runtime shape to decide what it
--- received — the declared input contract does that (docs/ir.md, Firing).
---
--- Contract (reconciled against the plugin acceptance graph —
--- `run-tool` routes `generic-tool.ToolHandle` to its `tool-result`; flagged):
---   input   generic-tool.ToolCalls   (single; fires per ToolCalls message)
---   output  generic-tool.ToolHandle  (one aggregated handle per batch)
---   params  { allowlist, tool_approval_policy } per-node gating threaded to the tool surface
---
--- (The task note names the output `generic-tool.ToolResults`; the landed
--- fixture wires `generic-tool.ToolHandle`. The fixture is the contract source,
--- so `ToolHandle` is used and flagged. `ToolResults` is a one-line change if the
--- fixture is later reconciled the other way.)
---
--- ── async flow (routing.lua, the kernel⇄factory contract) ───────────────────
---   * A ToolCalls activation arrives as a graph delivery. Per call, emit a
---     `capability.invoke` (correlated request — routing mints a request id and
---     puts a `tool.invoke` envelope on the bus) and return `{ status="pending" }`:
---     completion defers until every call answers.
---   * Each answer arrives as a SEPARATE reply activation
---     (`{ kind="reply", ref, result, error }` — routing.lua bus_response), the
---     `ref` echoed back untouched so the batch/slot it belongs to is known
---     without the kernel understanding the scheme. Fill the slot; while the
---     batch is incomplete return nil (still pending). On the last answer, emit
---     the aggregated `generic-tool.ToolHandle` and signal async success with a
---     `mag.complete` emit (the kernel then emits mag.Unit along dependency
---     edges); the reply delivery itself returns nil.
---
--- ── multiple tool calls → one aggregated output (aggregation shape, flagged) ──
---   Several calls in one ToolCalls fan out to parallel `capability.invoke`s
---   (one bus request each, all in flight together), and their answers reassemble
---   into ONE `generic-tool.ToolHandle` per batch:
---     { kind="generic-tool.ToolHandle", from=id,
---       results = { { id=<tool_call_id>, name=<tool>, output=<result>, error=<e> }, … } }
---   `results` is index-ordered to match the incoming calls (slot = call index),
---   and each entry keeps the model's `tool_call_id` so the downstream provider
---   turn can map a result back to the call that produced it. One handle, not one
---   per call: the next node (`tool-result`) fires once with the whole batch,
---   mirroring a provider turn that consumes all tool outputs together.
---
--- ── tool approval policy threading ───────────────────────────────────────────
---   The MAG node authors `tool_approval_policy` and a tool allowlist; lowering
---   places them in THIS actor's `params`. Per call the factory carries both in
---   the invocation `request` (which routing forwards as the `tool.invoke`
---   args): the allowlist, and the policy's name as `approval_policy`. The
---   factory does not decide anything from the policy; the tool gate does.
---
---   The factory does not judge whether a called name is usable. Every call
---   that the provider actor did not settle itself goes to the tool surface with
---   the allowlist and the `request_local_tools` the ToolCalls message names;
---   the surface answers a name outside them, or one that does not exist, with
---   its one "unknown tool" message listing what this agent's model was offered.
---
--- ── kill with in-flight calls (signal choice, flagged) ───────────────────────
---   run-tool holds live external work (in-flight tool invocations), so a signal
---   handler is meaningful (actor-model.md, Signals). But the tool surface
---   (basic-tools `bash`) exposes NO abort primitive: a running bash process
---   finishes server-side regardless of the kernel. On kill the kernel has
---   already unrouted this id and dropped its correlations (router:forget), so
---   each in-flight answer, when it lands, finds no correlation and is discarded —
---   the result is voided. So kill has nothing to abort; the handler only drops
---   local batch state and documents the void. Written inline — no wrapper.
+-- The tool gate decides approval for calls the provider has not already
+-- settled. The factory forwards the agent's policy and tool scope, then
+-- emits one handle for the batch so the next turn sees all answers together.
 
 local kinds = require("kinds")
 local node_approval = require("node-approval")
@@ -187,7 +123,7 @@ function M.construct(id, params, emit, deps)
 
     -- A degenerate empty batch has nothing to await: emit an empty handle and
     -- complete synchronously rather than deferring on zero outstanding calls
-    -- (which would never resolve). (Flagged.)
+    -- (which would never resolve).
     if #calls == 0 then
       emit(sign({ kind = "generic-tool.ToolHandle",
         value = { results = {} }, results = {} }))
@@ -245,10 +181,7 @@ function M.construct(id, params, emit, deps)
     return handle_calls(message)
   end
 
-  -- Explicit kill handler (SIGKILL analog; signal choice documented in the
-  -- header). Nothing to abort — bash finishes server-side and the kernel's
-  -- correlation drop voids the answer — so only local batch state is dropped.
-  -- Written inline; no wrapper composed this in.
+  -- Routing cancels in-flight tool requests before this handler drops batches.
   function instance.handle_kill()
     batches = {}
   end

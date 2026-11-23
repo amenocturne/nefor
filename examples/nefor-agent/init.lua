@@ -234,7 +234,6 @@ end
 
 agentic_loop.configure {
   resolve_model_snapshot = resolve_model_snapshot,
-  persist_mode = true,
   provider         = cfg.default_provider,
   model            = cfg.default_model,
   reasoning_effort = cfg.lead_reasoning_effort,

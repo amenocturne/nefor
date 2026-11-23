@@ -2121,12 +2121,10 @@ local function receive_msg(entry)
     return
   end
 
-  -- Double-Esc: interrupt every live dispatched run. The lead is typically
-  -- IDLE here (its fresh `mag apply` dispatches are fire-and-forget), so the
-  -- agentic-loop's own interrupt sees nothing — this is the entry point that
-  -- reaches the detached runs the user is actually trying to stop. Live path
-  -- only (nefor-tui emits it; replay never does).
+  -- The TUI's exit broadcast must also reach detached runs: they can
+  -- still be live when agentic-loop has no active lead turn to interrupt.
   if kind == "chat.interrupt_all" then
+
     if replay_window.active() then return end
     interrupt_active_runs()
     return
