@@ -1,5 +1,18 @@
 local M = {}
 
+local function request_headers(query)
+  local socket = require("cqueues.socket")
+  -- Release redirects can have a CSP field longer than cqueues' 4 KiB default.
+  -- lua-http opens the sockets inside :go(), including those for redirects.
+  local previous = socket.setmaxline()
+  if previous >= 16 * 1024 then return query:go() end
+  socket.setmaxline(16 * 1024)
+  local ok, headers, response, request_error = pcall(query.go, query)
+  socket.setmaxline(previous)
+  if not ok then error(headers, 0) end
+  return headers, response, request_error
+end
+
 function M.download(url, destination)
   local request = require("http.request")
   local stream, file
@@ -7,7 +20,7 @@ function M.download(url, destination)
     local query = request.new_from_uri(url)
     -- A single archive transfer uses HTTP/1.1 so an unfinished stream can be detached.
     query.version = 1.1
-    local headers, response, request_error = query:go()
+    local headers, response, request_error = request_headers(query)
     if not headers then error("HTTP request failed: " .. tostring(response or request_error), 0) end
     stream = response
     local status = tonumber(headers:get(":status"))

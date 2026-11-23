@@ -17,9 +17,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == "/redirect":
+        if path in ("/redirect", "/long-redirect"):
             self.send_response(302)
             self.send_header("Location", "/payload")
+            if path == "/long-redirect":
+                self.send_header("Content-Security-Policy", "connect-src" + " https://example.invalid" * 200)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -56,20 +58,24 @@ package.path = {json.dumps(str(lua))} .. "/?.lua;" .. {json.dumps(str(lua))} .. 
   {json.dumps(str(tree))} .. "/share/lua/5.4/?.lua;" .. {json.dumps(str(tree))} .. "/share/lua/5.4/?/init.lua;" .. package.path
 package.cpath = {json.dumps(str(tree))} .. "/lib/lua/5.4/?.so;" .. package.cpath
 local download = require("nefor-pm.download").download
+local socket = require("cqueues.socket")
+socket.setmaxline(4096)
 local base = assert(os.getenv("TRANSPORT_BASE"))
 local destination = {json.dumps(str(args.scratch / "body"))}
-for _, path in ipairs({{"/payload", "/redirect"}}) do
+for _, path in ipairs({{"/payload", "/redirect", "/long-redirect"}}) do
   print("download " .. path)
   download(base .. path, destination)
   local file = assert(io.open(destination, "rb"))
   assert(file:read("*a") == "external Lua transport")
   assert(file:close())
+  assert(socket.setmaxline() == 4096)
 end
 for _, path in ipairs({{"/failure", "/partial"}}) do
   print("reject " .. path)
   local ok, err = pcall(download, base .. path, destination)
   assert(not ok, "accepted failed response " .. path)
   assert(type(err) == "string")
+  assert(socket.setmaxline() == 4096)
   if path == "/failure" then assert(err:find("503", 1, true), err) end
 end
 function dispatch(_) end
@@ -96,7 +102,7 @@ print("external transport passed")
                 raise RuntimeError(f"transport timeout (proxy={proxied}): {error.stdout!r} {error.stderr!r}") from error
             if result.returncode or "external transport passed" not in result.stdout:
                 raise RuntimeError(f"transport failed (proxy={proxied}): {result.stdout} {result.stderr}")
-            print(f"HTTP redirect, status, incomplete body passed (proxy={proxied})")
+            print(f"HTTP redirects (including long header), status, incomplete body passed (proxy={proxied})")
     finally:
         server.shutdown()
         server.server_close()
