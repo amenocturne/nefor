@@ -1,6 +1,7 @@
 # Starter test disposition
 
-Inventory at `8f15f81b`: `git grep -l -F examples/nefor-agent 8f15f81b -- ':!examples'`.
+Inventory taken before retiring the old starter fixtures. The table records
+paths found by searching tracked files outside `examples/` for `examples/nefor-agent`.
 The table records those tracked references, including descriptive and packaging
 references. “Keep” means the seed still supplies the input, or the reference is
 informational; no code change is needed for that path. Paths are repo-relative.
@@ -20,10 +21,12 @@ informational; no code change is needed for that path. Paths are repo-relative.
   lead and worker prompt wording, including the removed plan gate. No flow
   checks those clauses. Keep role loading and bounded context using local
   fixture prompts; the corpus test checks that the seed leaves MAG tutorials
-  to ambient context.
+  to ambient context. The public-prompt guard scans the checked-in fragments
+  and assembled lead and worker prompts for known personal markers and home paths.
 - `lead_turn`: the removed requirement to advertise `write-review` has no
-  replacement flow; the seed no longer places it in the lead toolset. The
-  shared plan and human-node tests are not removed by this change.
+  replacement flow; the shared plan gate itself was removed, along with its
+  plan-only tests. The independent human-decision node is outside the preservation
+  baseline and its implementation is separate cleanup.
 - `structured_output_test.lua`: a disabled-compaction worker no longer
   advertises `self_compact`. No replacement flow. Retain the typed draft,
   validation, submit, and admission checks.
@@ -43,33 +46,36 @@ informational; no code change is needed for that path. Paths are repo-relative.
   retained ID. `F-sessions-06` verifies last-used model restoration via the mock
   answer in cold CLI resume and in-process TUI resume. Retain the separate
   saved-provider case.
-- `F-busy-and-cancel-01` checks the queued row and `F-busy-and-cancel-08`
-  checks lead interruption. Neither settles how repeated queued submissions
-  reach the next turn. Keep the TUI and agentic-loop evidence unchanged.
+- `F-busy-and-cancel-01` checks the queued row; `F-busy-and-cancel-03` verifies
+  that multiple queued submissions arrive as one newline-joined message.
+  `F-busy-and-cancel-08` checks lead interruption. The pack also covers steering,
+  restoring queued text, and opening rewind; it does not claim the full triple-Esc
+  outcome. Retain lower-level settlement checks.
 - Plugin/compiler contracts and tests for sessions, conversation state,
   workflow graphs, tool policy and TUI reduction remain below the flow pack.
-  The scenario directories and runner are unchanged.
+  Approval checks remain after deleting the plan gate and obsolete chat
+  extension fixtures. The standalone TUI link callback is tested separately.
 
 ## Tracked reference inventory
 
 | Path at baseline | Disposition |
 | --- | --- |
 | `.github/workflows/release.yml` | Keep unchanged. |
-| `CHANGELOG.md` | Keep unchanged. |
+| `CHANGELOG.md` | Keep and update: Remove the old plan-gate claim. |
 | `CLAUDE.md` | Keep and update: Remove the retired virtual CLI description. |
 | `README.md` | Keep unchanged. |
 | `crates/nefor-mag/benches/mag_compile.rs` | Keep unchanged. |
 | `crates/nefor-mag/benches/support/cache_scenarios.rs` | Keep unchanged. |
-| `docs/architecture.md` | Keep unchanged. |
+| `docs/architecture.md` | Keep and update: Remove the plan-gate and legacy chat extension descriptions. |
 | `docs/glossary.md` | Keep and update: Remove the starter plan-gate description. |
 | `docs/index.md` | Keep unchanged. |
 | `docs/plugin-authoring.md` | Keep unchanged. |
-| `docs/testing.md` | Keep unchanged. |
+| `docs/testing.md` | Keep and update: Document mock process prerequisites and test disposition. |
 | `engine/src/lua/bindings/engine.rs` | Keep unchanged. |
 | `engine/src/lua/vm.rs` | Keep unchanged. |
 | `engine/src/main.rs` | Keep unchanged. |
 | `engine/src/ncp/broker.rs` | Keep unchanged. |
-| `engine/tests/agentic_cli_mock_e2e.rs` | Keep unchanged. |
+| `engine/tests/agentic_cli_mock_e2e.rs` | Keep and update: Use prepared Lua dependencies, current tool lists and persistent project-skill coverage. |
 | `engine/tests/compaction_process/init.lua` | Keep unchanged. |
 | `engine/tests/conversation_manager_test.rs` | Keep and update: Keep subsystem tests; delete source-text wiring checks (above). |
 | `engine/tests/cooperative_session_resume_integration.rs` | Keep unchanged. |
@@ -78,8 +84,8 @@ informational; no code change is needed for that path. Paths are repo-relative.
 | `engine/tests/read_only_tools_test.rs` | Keep unchanged. |
 | `engine/tests/starter_agentic_cli_test.rs` | Keep unchanged. |
 | `engine/tests/starter_agentic_workflow_test.rs` | Keep unchanged. |
-| `engine/tests/starter_lead_role_test.rs` | Keep and update: Use fixture prompts for the role loader (above). |
-| `engine/tests/starter_lead_workflow_test.rs` | Keep unchanged. |
+| `engine/tests/starter_lead_role_test.rs` | Keep and update: Use role-loader fixtures and check the public prompts for personal markers and paths. |
+| `engine/tests/starter_lead_workflow_test.rs` | Keep: its Lua fixture no longer exercises the removed plan gate and now answers the actual lead conversation request. |
 | `engine/tests/starter_ncp_test.rs` | Keep unchanged. |
 | `engine/tests/starter_openai_provider_test.rs` | Keep unchanged. |
 | `engine/tests/starter_sessions_test.rs` | Keep unchanged. |
