@@ -1,0 +1,27 @@
+{
+  "name": "F-compaction",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "export NEFOR_MOCK_PROVIDER_SCRIPT=\"$NEFOR_FLOW_PROVIDER\"; exec \"$NEFOR_FLOW_BIN\" run"
+    ],
+    "cwd": ".",
+    "cols": 180,
+    "rows": 42
+  },
+  "steps": [
+    {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
+    {"kind":"paste","text":"Remember the copper bicycle"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Noted: copper bicycle","timeout_ms":10000},
+    {"kind":"paste","text":"/compact"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_regex","regex":"context compact(?:ing|ion failed).*manual","timeout_ms":10000},
+    {"kind":"wait_text","text":"context compaction failed","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":0}
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "name": "F-workflows",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "export NEFOR_MOCK_PROVIDER_SCRIPT=\"$NEFOR_FLOW_PROVIDER\"; source \"$NEFOR_FLOW_DIR/setup.sh\" && exec \"$NEFOR_FLOW_BIN\" run --mode yolo"
+    ],
+    "cwd": ".",
+    "cols": 230,
+    "rows": 42
+  },
+  "steps": [
+    {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
+    {"kind":"paste","text":"what is my cwd"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Working directory: ","timeout_ms":10000},
+    {"kind":"wait_regex","regex":"Working directory: /[^\\n]+/directory-probe","timeout_ms":10000},
+    {"kind":"paste","text":"list files"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Files in cwd: flow-directory-probe.txt","timeout_ms":10000},
+    {"kind":"paste","text":"run delayed workflow"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Still running: ","timeout_ms":10000},
+    {"kind":"wait_text","text":"Detached result: violet workflow payload","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":0}
+  ]
+}

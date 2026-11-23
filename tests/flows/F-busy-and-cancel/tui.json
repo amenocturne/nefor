@@ -1,0 +1,36 @@
+{
+  "name": "F-busy-and-cancel",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "export NEFOR_MOCK_PROVIDER_SCRIPT=\"$NEFOR_FLOW_PROVIDER\"; exec \"$NEFOR_FLOW_BIN\" run"
+    ],
+    "cwd": ".",
+    "cols": 180,
+    "rows": 42
+  },
+  "steps": [
+    {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
+    {"kind":"paste","text":"Hold this lead turn"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"[thinking","timeout_ms":10000},
+    {"kind":"key","key":"Escape"},
+    {"kind":"wait_idle","idle_ms":100,"timeout_ms":1000},
+    {"kind":"key","key":"Escape"},
+    {"kind":"wait_not_text","text":"[thinking","timeout_ms":5000},
+    {"kind":"paste","text":"Check lead recovery"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Lead recovery answered","timeout_ms":10000},
+    {"kind":"paste","text":"Hold this lead turn"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"[thinking","timeout_ms":10000},
+    {"kind":"paste","text":"Another prompt while busy"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_regex","regex":"(?s)\\[thinking[^\\n]*\\n.*?│Another prompt while busy[^\\n]*\\n[^\\n]*\\n[^\\n]*╭","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":0}
+  ]
+}
