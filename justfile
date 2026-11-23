@@ -235,6 +235,11 @@ test-tui-scenarios prepared="false":
         --env "NEFOR_TEST_SIDEBAR_OVERFLOW=$([ "$scenario_name" = "starter-sidebar-overflow" ] && echo 1 || echo 0)"
     done
 
+# Run the offline black-box flow pack (see tests/flows/README.md).
+[positional-arguments]
+check-flows *ids:
+    bun --no-env-file tests/flows/run.ts "$@"
+
 # Backwards-compatible name for the full deterministic TUI scenario pack.
 test-tui-smoke: test-tui-scenarios
 
