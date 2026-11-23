@@ -88,25 +88,18 @@ function M.gate_spec(gate_name, command, opts)
     local body = env.body
     local invocation = body.invocation
     if opts.publish_action_scope and type(body.kind) == "string"
-        and body.kind:match("%.tool%.invoke$") and tool.approval.is_policy(body.approval_policy)
-        and type(invocation) == "table" and invocation.capability_id == body.caller_id
-        and invocation.actor_id == body.from and run_bindings.validate(invocation) then
-      local ok, err = pcall(function()
-        local seen = {}
-        for _, folder in ipairs(instruction_files.folders_for_tool_call(body.name, body.args)) do
-          local root = instruction_files.resolve_scope(folder)
-          if not seen[root] then
-            seen[root] = true
-            translator.publish({
-              kind = "tool.action_scope_entered",
-              root = root,
-              invocation = invocation,
-            }, nil)
-          end
+        and body.kind:match("%.tool%.invoke$") and invocation and invocation.conversation_id then
+      local seen = {}
+      for _, folder in ipairs(instruction_files.folders_for_tool_call(body.name, body.args, nefor.fs.getcwd())) do
+        local root = instruction_files.resolve_scope(folder)
+        if not seen[root] then
+          seen[root] = true
+          translator.publish({
+            kind = "tool.action_scope_entered",
+            root = root,
+            invocation = invocation,
+          }, nil)
         end
-      end)
-      if not ok then
-        nefor.log.warn("tool-gate: action scope observation failed", { tool = body.name, error = tostring(err) })
       end
     end
 

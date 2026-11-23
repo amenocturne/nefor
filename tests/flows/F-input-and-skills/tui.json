@@ -67,7 +67,7 @@
     {"kind":"key","key":"Enter"},
     {"kind":"wait_text","text":"Initial skills startup-probe and global-probe","timeout_ms":20000},
     {"kind":"wait_text","text":"Lead first project-a notice alpha-probe","timeout_ms":10000},
-    {"kind":"wait_text","text":"Lead repeat project-a notice absent","timeout_ms":10000},
+    {"kind":"wait_text","text":"Lead repeat project-a notice still present exactly once","timeout_ms":10000},
     {"kind":"wait_text","text":"Worker own project-a notice alpha-probe","timeout_ms":10000},
     {"kind":"wait_text","text":"Lead first project-b notice beta-probe","timeout_ms":10000},
     {"kind":"wait_text","text":"Launch project notice absent","timeout_ms":10000},

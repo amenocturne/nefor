@@ -27,8 +27,6 @@ local lead_reads = {
   {'project-b/sub/first.txt', 'beta first payload'},
 }
 local worker_reads = {lead_reads[2], lead_reads[3]}
-local lead_notices = {[2] = 'project-a:alpha-probe', [4] = 'project-b:beta-probe'}
-local worker_notices = {[1] = 'project-a:alpha-probe'}
 local function respond(request)
   local last = request.messages[#request.messages]
   local worker = contains(request.system, 'PROJECT_SKILLS_WORKER')
@@ -39,7 +37,6 @@ local function respond(request)
   end
   local reads, notices = 0, {}
   local plan = worker and worker_reads or lead_reads
-  local expected = worker and worker_notices or lead_notices
   local raw = nefor.json.encode(request.messages)
   if not worker and not contains(raw, 'Check project skill announcements') then
     return mock.error('Unexpected request in skills fixture')
@@ -59,7 +56,8 @@ local function respond(request)
     if notice then notices[#notices + 1] = notice end
   end
   local applied = last.role == 'tool' and last.name == 'mag-apply'
-  local want = not applied and expected[reads] or ''
+  local want = reads >= (worker and 1 or 2) and 'project-a:alpha-probe' or ''
+  if not worker and reads == 4 then want = want .. ',project-b:beta-probe' end
   if table.concat(notices, ',') ~= want then
     return mock.error(('Expected notice [%s] after %d reads, got [%s]'):format(want, reads, table.concat(notices, ',')))
   end
@@ -75,7 +73,7 @@ local function respond(request)
   -- A success answer is reachable only after every real request and read-back above.
   return mock.text(table.concat({
     'Initial skills startup-probe and global-probe', 'Launch project notice absent',
-    'Lead first project-a notice alpha-probe', 'Lead repeat project-a notice absent',
+    'Lead first project-a notice alpha-probe', 'Lead repeat project-a notice still present exactly once',
     'Lead first project-b notice beta-probe', 'Worker own project-a notice alpha-probe',
     'Old instruction notices absent',
   }, '\n\n'))

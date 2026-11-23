@@ -121,8 +121,6 @@ function M.spawn_spec(name, command, opts)
   local kinds = translator.kinds
   local pending_compactions = {}
   local pending_requests = {}
-  local project_skills = opts.project_skill_notice
-    and require("libs.compositors.project-skill-context").new(name, opts.project_skill_notice)
   local usage_config = opts.usage
   local usage_values = {}
   local usage_value_versions = {}
@@ -236,6 +234,10 @@ function M.spawn_spec(name, command, opts)
     return type(context) == "table" and context.watermark or nil
   end
 
+  local project_skills = opts.project_skill_notice
+    and require("libs.compositors.project-skill-context").new(conversations, opts.project_skill_notice,
+      function(fact) emit_synthetic(name, { kind = "conversation.fact.append", fact = fact }) end)
+
   local function report(body)
     local reported = clone_table(body or {})
     reported.kind = "conversation.provider.event.reported"
@@ -328,10 +330,6 @@ function M.spawn_spec(name, command, opts)
       tool_specs = request_tool_specs(body),
       invocation = clone_table(body.invocation),
     }
-    local on_delivered
-    if project_skills then
-      context, on_delivered = project_skills.project(body, context)
-    end
     local ok, native = pcall(translator.complete, request, context)
     if not ok or type(native) ~= "table" then
       fail_request(body, "provider_request_lowering_failed", ok and "provider returned no request" or tostring(native))
@@ -386,9 +384,6 @@ function M.spawn_spec(name, command, opts)
     if not delivered then
       pending_requests[body.request_id] = nil
       fail_request(body, "provider_request_delivery_failed", tostring(delivery_error))
-    elseif project_skills then
-      project_skills.request_delivered(body)
-      if on_delivered then on_delivered() end
     end
     return true
   end
@@ -1042,7 +1037,10 @@ function M.spawn_spec(name, command, opts)
         end
       else
         local body = env.body
-        if project_skills and project_skills.observe(env.from, body, kind) then goto continue end
+        if kind == "tool.action_scope_entered" and project_skills then
+          if body.invocation.provider == name then project_skills(body.invocation.conversation_id, body.root) end
+          goto continue
+        end
         if kind == "conversation.compaction.prepare.request" and body.provider == name then
           local outcome = prepare_compaction(body)
           if outcome.kind ~= "Waiting" then

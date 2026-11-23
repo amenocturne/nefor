@@ -25,9 +25,6 @@ local function bucket(tbl, principal, create)
 end
 
 local function cwd()
-  local fs = nefor and nefor.fs
-  local actual = fs and fs.getcwd and fs.getcwd()
-  if type(actual) == "string" and actual ~= "" then return actual end
   local pwd = os.getenv("PWD")
   if type(pwd) == "string" and pwd ~= "" then return pwd end
   return "."
@@ -214,7 +211,7 @@ local function append_group(lines, title, files)
   end
 end
 
-local function resolve_arg_path(args, spec)
+local function resolve_arg_path(args, spec, action_cwd)
   local arg_name = spec.arg or "path"
   local raw = args[arg_name]
   if type(raw) ~= "string" or raw == "" then
@@ -223,6 +220,9 @@ local function resolve_arg_path(args, spec)
   if type(raw) ~= "string" or raw == "" then return nil end
   local cwd_arg = spec.cwd_arg or "cwd"
   local base = type(args[cwd_arg]) == "string" and args[cwd_arg] or nil
+  if action_cwd then
+    base = base and to_absolute(base, action_cwd) or action_cwd
+  end
   return normalise(to_absolute(raw, base))
 end
 
@@ -285,7 +285,7 @@ function M.new()
     return count
   end
 
-  function S.folders_for_tool_call(tool_name, args)
+  function S.folders_for_tool_call(tool_name, args, action_cwd)
     if type(args) ~= "table" then args = {} end
     local context = tool_contexts[tool_name]
     if type(context) ~= "table" or type(context.folders) ~= "table" then
@@ -299,9 +299,9 @@ function M.new()
         local folder = nil
         if spec.from == "cwd" then
           local raw = args[spec.arg or "cwd"] or spec.default or "."
-          folder = normalise(to_absolute(raw))
+          folder = normalise(to_absolute(raw, action_cwd))
         else
-          local resolved = resolve_arg_path(args, spec)
+          local resolved = resolve_arg_path(args, spec, action_cwd)
           if resolved then
             if spec.from == "file_path" then
               folder = parent_dir(resolved)

@@ -1947,12 +1947,65 @@ fn first_project_action_announces_skills_to_its_agent_only() {
             "yolo",
             "--prompt",
             "PROJECT_SKILLS_PROBE",
+            "--format",
+            "json",
         ],
     );
-    assert_eq!(success(&output).trim(), "lead verified project skills");
+    let answer: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+    assert_eq!(answer["answer"], "lead verified project skills");
     let persisted = accepted_session_text(&dir, "PROJECT_SKILLS_PROBE");
     assert!(
         persisted.contains("worker verified project skills"),
         "worker did not verify its own model input"
+    );
+    let notices: Vec<_> = persisted
+        .lines()
+        .filter_map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).ok()?;
+            let envelope: serde_json::Value =
+                serde_json::from_str(row["payload"].as_str()?).ok()?;
+            let body = &envelope["body"];
+            let event = &body["event"];
+            let text = event["chunk"]["data"].as_str()?;
+            (body["kind"] == "conversation.fact.recorded"
+                && text.starts_with("Project skills for "))
+            .then(|| {
+                (
+                    event["conversation_id"].as_str().unwrap().to_owned(),
+                    text.to_owned(),
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        notices.len(),
+        3,
+        "one recorded A and B for lead, one A for worker"
+    );
+    let lead = notices
+        .iter()
+        .find(|(_, text)| text.contains("beta-probe"))
+        .unwrap();
+    assert_eq!(notices.iter().filter(|(id, _)| id == &lead.0).count(), 2);
+    assert!(notices
+        .iter()
+        .filter(|(id, _)| id != &lead.0)
+        .all(|(_, text)| text.contains("alpha-probe")));
+
+    // No project action on the resumed turn: only replay can supply the notices.
+    let resumed = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--resume",
+            answer["session_id"].as_str().unwrap(),
+            "--prompt",
+            "PROJECT_SKILLS_RESUME",
+        ],
+    );
+    assert_eq!(
+        success(&resumed).trim(),
+        "resumed lead verified project skills"
     );
 }

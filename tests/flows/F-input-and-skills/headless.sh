@@ -9,7 +9,7 @@ answer_contains() {
 }
 flow_assert F-input-and-skills-21 answer_contains 'Initial skills startup-probe and global-probe'
 flow_assert F-input-and-skills-23 answer_contains 'Lead first project-a notice alpha-probe'
-flow_assert F-input-and-skills-24 answer_contains 'Lead repeat project-a notice absent'
+flow_assert F-input-and-skills-24 answer_contains 'Lead repeat project-a notice still present exactly once'
 flow_assert F-input-and-skills-25 answer_contains 'Worker own project-a notice alpha-probe'
 flow_assert F-input-and-skills-26 answer_contains 'Lead first project-b notice beta-probe'
 flow_assert F-input-and-skills-27 answer_contains 'Launch project notice absent'

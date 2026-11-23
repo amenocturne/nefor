@@ -27,6 +27,11 @@ local function respond(request)
   assert(not raw:find("Local instruction files available", 1, true))
   assert(raw:find("startup-probe", 1, true) and raw:find("global-probe", 1, true))
 
+  if not worker and request.messages[#request.messages].content == "PROJECT_SKILLS_RESUME" then
+    assert(table.concat(notices, ",") == "project-a:alpha-probe,project-b:beta-probe")
+    return mock.text("resumed lead verified project skills")
+  end
+
   if not worker then
     if reads == 0 then
       assert(#notices == 0)
@@ -34,9 +39,8 @@ local function respond(request)
     end
     reads = reads - 1
   end
-  local expected = reads == 1 and "project-a:alpha-probe" or ""
-  if not worker and reads == 3 then expected = "project-b:beta-probe" end
-  if applied then expected = "" end
+  local expected = reads >= 1 and "project-a:alpha-probe" or ""
+  if not worker and reads == 3 then expected = expected .. ",project-b:beta-probe" end
   local actual = table.concat(notices, ",")
   assert(actual == expected, (worker and "worker" or "lead") .. " reads=" .. reads
     .. " expected " .. expected .. " got " .. actual)
