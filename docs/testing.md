@@ -61,6 +61,13 @@ The CLI mock process tests copy the starter configuration into retained project
 test fixture. Providers, gate, tools, MAG, sessions and CLI still use their real
 routed owners. Fixture observation does not perform settlement.
 
+Before running the headless CLI mock pack, stage the native Lua dependencies with
+`just prepare-distribution-lua-dependencies`. The pack uses `target/lua-dependencies`
+by default and passes `NEFOR_LUA_DEPENDENCIES_ROOT` into its isolated engine
+processes when CI or a local caller selects another tree. From the repository
+root, `just build-headless` followed by `just test-engine agentic_cli_mock_e2e`
+runs just this pack; neither command prepares the Lua tree.
+
 Before starting the TUI scenario clocks, the recipe installs the starter's
 external packages once into a private suite data directory through `nefor-pm`.
 `examples/nefor-agent/config/packages.lua` owns the same release pins and

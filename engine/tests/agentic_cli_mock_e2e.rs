@@ -154,8 +154,14 @@ end
         )
         .unwrap();
     }
+    // Keep the fixture isolated while passing through the prepared native Lua tree.
+    let lua_dependencies = std::env::var_os("NEFOR_LUA_DEPENDENCIES_ROOT")
+        .filter(|path| !path.is_empty())
+        .map(|path| root().join(path))
+        .unwrap_or_else(|| root().join("target/lua-dependencies"));
     let mut cmd = Command::new(binaries().join("nefor"));
     cmd.env_clear()
+        .env("NEFOR_LUA_DEPENDENCIES_ROOT", lua_dependencies)
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", dir.join("home"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
