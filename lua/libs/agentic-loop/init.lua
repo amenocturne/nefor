@@ -1851,7 +1851,7 @@ function M.configure(opts)
   end
   -- lead_program: where the shipped turn-program lives. `source_dir`
   -- defaults to the config dir (NEFOR_CONFIG_DIR); compositions whose
-  -- config dir is not the starter (cli-config) pass it explicitly.
+  -- config dir does not contain that program, pass the program explicitly.
   -- `module_roots`, when present, is the complete ordered MAG module search
   -- path. It is copied so later caller mutation cannot alter live config.
   if type(opts.lead_program) == "table" then

@@ -89,8 +89,7 @@ local function continue(actor, calls)
 end
 local actor, out, facts = make()
 local request = last(out, "capability.invoke").request
-assert(request.output_schema == nil and #request.tools == 3 and #request.tool_specs == 3)
-assert(request.tool_specs[3].name == "self_compact" and next(request.tool_specs[3].parameters.properties) == nil)
+assert(request.output_schema == nil and #request.tools == 2 and #request.tool_specs == 2)
 assert(request.tool_specs[1].parameters.properties.validate.default == false)
 assert(request.tool_specs[1].parameters.properties.new_string.description:find("Whole draft", 1, true))
 assert(request.tool_specs[2].description:find("only tool call in a response", 1, true))
@@ -153,13 +152,13 @@ for _, mixed in ipairs({
   -- The actor names its request-local result tools beside the calls, and the
   -- executor hands them to the tool surface with its allowlist.
   local tool_calls = last(out, "generic-tool.ToolCalls")
-  assert(table.concat(tool_calls.request_local_tools, ",") == "write_output,submit_output,self_compact")
+  assert(table.concat(tool_calls.request_local_tools, ",") == "write_output,submit_output")
   executor.deliver({messages = {{message = tool_calls}}})
   if #calls == 3 then
     assert(count(emitted, "capability.invoke") == 1)
     local invoked = last(emitted, "capability.invoke")
     assert(table.concat(invoked.request.allowlist, ",") == "read_file")
-    assert(table.concat(invoked.request.request_local_tools, ",") == "write_output,submit_output,self_compact")
+    assert(table.concat(invoked.request.request_local_tools, ",") == "write_output,submit_output")
     executor.deliver({kind = "reply", ref = invoked.ref, result = "normal result"})
   else assert(count(emitted, "capability.invoke") == 0) end
   local handle = last(emitted, "generic-tool.ToolHandle")

@@ -175,11 +175,8 @@ async fn shutdown(mut stdin: ChildStdin, mut child: Child) {
 #[test]
 fn starter_prompts_defer_mag_reference_material_to_ambient_context() {
     let root = repo_root();
-    let mut prompts = source_files(&root.join("examples/nefor-agent/prompts"), "md");
-    prompts.extend(source_files(
-        &root.join("examples/nefor-agent/mag/lib/prompts"),
-        "md",
-    ));
+    let prompts = source_files(&root.join("examples/nefor-agent/prompt-sources"), "md");
+    assert!(!prompts.is_empty(), "no authored starter prompts found");
     let tutorial_markers = [
         "```mag",
         "import nefor.",
@@ -291,13 +288,14 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     let lib_root = root.join("mag/lib");
     let config_lib_root = starter.join("mag/lib");
     let module_roots = vec![lib_root.clone(), config_lib_root.clone()];
-    let fixture_root = starter.join("mag/tests");
+    let fixture_root = root.join("plugins/mag/tests/fixtures/invalid");
     let book_root = root.join("mag/examples");
     let all_mag = mag_files(&root);
     let libraries = mag_files(&lib_root);
     let config_libraries = mag_files(&config_lib_root);
     let fixtures = mag_files(&fixture_root);
     let book_examples = mag_files(&book_root);
+    assert!(!fixtures.is_empty(), "no MAG failure fixtures found");
     // Programs that integration tests run as they are, such as the compaction
     // process acceptance program. They are shipped test inputs, so they must
     // keep compiling against the library like any entrypoint.
@@ -306,7 +304,11 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     for entry in fs::read_dir(root.join("plugins")).expect("plugin directories") {
         let tests = entry.expect("plugin directory").path().join("tests");
         if tests.is_dir() {
-            test_programs.extend(mag_files(&tests));
+            test_programs.extend(
+                mag_files(&tests)
+                    .into_iter()
+                    .filter(|path| !path.starts_with(&fixture_root)),
+            );
         }
     }
     let entrypoints = all_mag
@@ -315,7 +317,6 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
             path.starts_with(&starter)
                 && !path.starts_with(&lib_root)
                 && !path.starts_with(&config_lib_root)
-                && !path.starts_with(&fixture_root)
         })
         .cloned()
         .collect::<Vec<_>>();

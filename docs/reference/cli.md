@@ -69,13 +69,6 @@ virtual CLI that needs its own help may require:
 nefor plugin <name> -- --help
 ```
 
-### Development-only `agentic-cli`
-
-The repository's `cli-config/` registers `agentic-cli` for deterministic
-experiments. It is not part of the shipped starter, release archive, or
-Homebrew distribution. Normal headless execution uses `run --frontend cli`.
-The virtual entry delegates to the same [frontend](../../lua/libs/cli/README.md).
-
 ## Directory resolution
 
 Configuration:

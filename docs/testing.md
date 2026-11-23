@@ -84,3 +84,8 @@ only copied scenario launch arguments. The executable is not a classifier stub;
 permission-policy scenarios continue exercising its actual behavior. Without
 this explicit test-only option, normal package resolution is unchanged. Neither
 fixture edits the production starter or its archive pin.
+
+## Starter coverage inventory
+
+See [Starter test disposition](starter-test-disposition.md) for which checks
+remain below the offline flow pack and which starter assertions were retired.

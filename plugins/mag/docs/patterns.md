@@ -20,7 +20,7 @@ template per occurrence, while
 `nefor.dynamic.context` buffers by index and presents one ordered provider turn,
 including for zero occurrences. No runtime-sized MAG `List` value or compiler
 name-based compatibility privilege exists. The shipped
-`examples/nefor-agent/agentic-loop/dynamic-tasks.mag` exercises zero, invalid,
+[the dynamic task test program](../tests/fixtures/lead-turn/dynamic-tasks.mag) exercises zero, invalid,
 and reverse-completion cases.
 
 ## Products and ADTs

@@ -1,16 +1,8 @@
-//! Smoke tests for `examples/nefor-agent/lead_role.lua`. The loader has no bus
-//! dependency — it just reads `prompts/<role>.md` files off disk and
-//! exposes the contents through three module-level tables. The Rust
-//! side here only needs to set `package.path` and run the Lua test
-//! file; no bus or engine stubbing required.
+//! Contract for loading configuration-owned role prompts.
 
 use std::path::PathBuf;
 
 use mlua::Lua;
-
-fn starter_dir() -> PathBuf {
-    repo_root().join("examples/nefor-agent")
-}
 
 fn lua_dir() -> PathBuf {
     repo_root().join("lua")
@@ -25,7 +17,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let starter = starter_dir();
+    let starter = repo_root().join("tests/lua/lead-workflow/fixtures");
     let starter_str = starter.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
@@ -33,8 +25,6 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         r#"
         NEFOR_CONFIG_DIR = "{starter}"
         package.path = table.concat({{
-          "{starter}/?.lua",
-          "{starter}/?/init.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,

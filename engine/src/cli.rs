@@ -181,11 +181,11 @@ mod tests {
 
     #[test]
     fn plugin_short_session_like_arg_is_forwarded() {
-        let cli = Cli::try_parse_from(["nefor", "plugin", "agentic-cli", "-s", "abc123"])
+        let cli = Cli::try_parse_from(["nefor", "plugin", "example-cli", "-s", "abc123"])
             .expect("parse ok");
         match engine_mode_from_cli(&cli) {
             EngineMode::PluginDispatch { name, args } => {
-                assert_eq!(name, "agentic-cli");
+                assert_eq!(name, "example-cli");
                 assert_eq!(args, vec!["-s", "abc123"]);
             }
             other => panic!("expected PluginDispatch, got {other:?}"),

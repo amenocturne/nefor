@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "identity": {
-    "source": "examples/nefor-agent/agentic-loop/dynamic-tasks.mag"
+    "source": "plugins/mag/tests/fixtures/lead-turn/dynamic-tasks.mag"
   },
   "item_delta": {
     "actors": [

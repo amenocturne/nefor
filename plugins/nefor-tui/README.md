@@ -190,7 +190,7 @@ Every real user submission is persisted to a JSONL session. `/new` (alias `/clea
 
 ## Permissions
 
-The starter begins in `safe` unless this invocation explicitly selects another startup mode. `/safe`, `/auto`, and `/yolo` change the live mode. `yolo` accepts broad risk; `auto` runs without interactive prompts and denies ordinary requests that still need a human, although the current starter auto-approves its separate write-review plan gate. Read [permissions](../../examples/nefor-agent/docs/permissions.md): the UI presents three distinct approval systems, and their boundaries matter.
+The starter begins in `safe` unless this invocation explicitly selects another startup mode. `/safe`, `/auto`, and `/yolo` change the live mode. Read [permissions](../../examples/nefor-agent/docs/permissions.md) for the example’s tool and workflow approval policy.
 
 ## More
 

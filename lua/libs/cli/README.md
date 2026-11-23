@@ -86,9 +86,3 @@ before it prints and asks the engine to tear down processes. If MAG itself
 dies, lead-workflow marks its live handles unknown and request lifecycle emits a
 correlated `mag_authority_lost` completion after releasing obligations. This is
 not a `mag.run_result`: only MAG can author that canonical execution terminal.
-
-The development-only `plugin agentic-cli` spelling calls the same `start`
-implementation. Its one positional prompt is translated to `--prompt`;
-otherwise it accepts the shared startup options. The former REPL,
-`stream-json`, file-prepend and model-switching parser are removed. The
-shipped starter needs no virtual plugin for headless operation.

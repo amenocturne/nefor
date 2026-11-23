@@ -538,7 +538,7 @@ end
 -- is still queued behind canonical conversation creation.
 do
   fresh_loop()
-  send_to_loop("agentic-cli", {
+  send_to_loop("test-frontend", {
     kind = "chat.input.submit",
     text = "requires approval",
     submission_id = "request-approval-failure",

@@ -1,4 +1,4 @@
-local startup = require("startup")
+local startup = require("libs.startup")
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then

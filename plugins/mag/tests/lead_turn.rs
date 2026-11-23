@@ -5,9 +5,9 @@
 //!   * `mag.load` the shipped program from the starter tree, take the
 //!     compiled artifact off `mag.loaded`;
 //!   * per turn, clone it — point the initial `mag.Task` at the user
-//!     message — and overlay `{ system, provider, model, history }` onto
+//!     message — and overlay `{ system, history }` onto
 //!     the lead llm actor via `params_overlay`;
-//!   * `mag.execute` with the artifact inline.
+//!   * `mag.execute` with the artifact and the acknowledged model snapshot inline.
 //!
 //! Test 1 (full turn + seeded history): a turn runs user message → kernel
 //! run (scope-carrying `mag.run_started`) → gated tool round-trip
@@ -61,6 +61,10 @@ fn binary_path() -> PathBuf {
 
 fn starter_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent")
+}
+
+fn fixture_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lead-turn")
 }
 
 fn module_roots() -> [PathBuf; 2] {
@@ -192,9 +196,19 @@ async fn write_env(stdin: &mut ChildStdin, env: Envelope) {
     stdin.flush().await.expect("flush envelope");
 }
 
-async fn send_event(stdin: &mut ChildStdin, body: Map<String, Value>) {
-    let kind = body.get("kind").and_then(Value::as_str);
+fn model_snapshot(provider: &str, model: &str) -> Value {
+    let selected = json!({"provider": provider, "model": model, "reasoning_effort": "high", "compaction_policy": {"kind": "Disabled"}});
+    let mut snapshot = selected.clone();
+    snapshot["profiles"] = json!({"current": selected});
+    snapshot
+}
+
+async fn send_event(stdin: &mut ChildStdin, mut body: Map<String, Value>) {
+    let kind = body.get("kind").and_then(Value::as_str).map(str::to_owned);
+    let kind = kind.as_deref();
     let source = if kind == Some("mag.execute") {
+        body.entry("model_snapshot")
+            .or_insert_with(|| model_snapshot("mock-provider", "mock-model"));
         PluginName::new("agentic-loop").expect("agentic-loop plugin name")
     } else if kind == Some("conversation.provider.event") {
         PluginName::new("conversation-manager").expect("conversation-manager plugin name")
@@ -374,12 +388,10 @@ fn execute_body(
         "principal": "lead",
         "conversation_id": CONVERSATION_ID,
         "artifact": artifact,
+        "model_snapshot": model_snapshot(PROVIDER, "test-model"),
         "params_overlay": {
             "actor:8:lead.llm": {
                 "system": LEAD_SYSTEM,
-                "provider": PROVIDER,
-                "model": "test-model",
-                "reasoning_effort": "high",
                 "history": history,
                 "conversation_id": CONVERSATION_ID,
             }
@@ -412,9 +424,9 @@ async fn load_typed_task_program(reader: &mut ProcessReader, stdin: &mut ChildSt
         obj(json!({
             "kind": "mag.load",
             "id": "typed-task-load",
-            "source_dir": starter_dir().to_string_lossy(),
+            "source_dir": fixture_dir().to_string_lossy(),
             "module_roots": module_roots(),
-            "entry": "agentic-loop/typed-task.mag",
+            "entry": "typed-task.mag",
         })),
     )
     .await;
@@ -567,9 +579,9 @@ async fn whole_agent_error_union_can_drive_a_recovery_agent() {
         obj(json!({
             "kind": "mag.load",
             "id": "recovery-chain-load",
-            "source_dir": starter_dir().to_string_lossy(),
+            "source_dir": fixture_dir().to_string_lossy(),
             "module_roots": module_roots(),
-            "entry": "agentic-loop/recovery-chain.mag",
+            "entry": "recovery-chain.mag",
         })),
     )
     .await;
@@ -886,9 +898,9 @@ async fn load_dynamic_program(
         obj(json!({
             "kind": "mag.load",
             "id": load_id,
-            "source_dir": starter_dir().to_string_lossy(),
+            "source_dir": fixture_dir().to_string_lossy(),
             "module_roots": module_roots(),
-            "entry": "agentic-loop/dynamic-tasks.mag",
+            "entry": "dynamic-tasks.mag",
         })),
     )
     .await;
@@ -1146,7 +1158,7 @@ async fn dynamic_tasks_real_agents_complete_out_of_order_and_preserve_planner_or
         obj(json!({"kind":"mag.execute","id":"dynamic-exec",
       "run_id":"dynamic-run","run_name":"dynamic-tasks","session_id":SESSION_ID,
       "principal":"lead","conversation_id":CONVERSATION_ID,"artifact":loaded["artifact"].clone(),
-      "model_snapshot":{"provider":"mock-provider","model":"snapshot-dynamic","reasoning_effort":"high","compaction_policy":{"kind":"Disabled"}}})),
+      "model_snapshot":model_snapshot("mock-provider", "snapshot-dynamic")})),
     )
     .await;
 
@@ -1552,7 +1564,7 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
     let source = root.join("source/agentic-loop");
     std::fs::create_dir_all(&source).expect("create temporary source");
     std::fs::copy(
-        starter_dir().join("agentic-loop/dynamic-tasks.mag"),
+        fixture_dir().join("dynamic-tasks.mag"),
         source.join("dynamic-tasks.mag"),
     )
     .expect("copy operation-bearing source");
@@ -1904,13 +1916,7 @@ async fn lead_turn_runs_through_gate_and_second_turn_replays_seeded_history() {
         .and_then(Value::as_array)
         .expect("thin request names the program-authored tool surface");
     let tool_names: Vec<&str> = tools.iter().filter_map(Value::as_str).collect();
-    for expected in [
-        "read_file",
-        "write-review",
-        "mag-write-file",
-        "mag-preview",
-        "mag-apply",
-    ] {
+    for expected in ["read_file", "mag-write-file", "mag-preview", "mag-apply"] {
         assert!(
             tool_names.contains(&expected),
             "lead tool surface carries {expected}; got {tool_names:?}"
@@ -1919,7 +1925,7 @@ async fn lead_turn_runs_through_gate_and_second_turn_replays_seeded_history() {
     // World queries use direct process tools; the deprecated plain query tools are
     // deliberately off the lead's surface. mag-env is gone entirely — the
     // workspace context is ambient in the system prompt now.
-    for absent in ["list_dir", "search_text", "bash", "mag-env"] {
+    for absent in ["list_dir", "search_text", "bash", "mag-env", "write-review"] {
         assert!(
             !tool_names.contains(&absent),
             "lead tool surface must not carry {absent}; got {tool_names:?}"
