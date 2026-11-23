@@ -197,7 +197,6 @@ local input_submit = require("chat.commands")
 local dispatch = require("libs.chat.dispatch")
 local update = require("libs.chat.controller").build {
   usage_policy = active_config().usage,
-  persist_mode = true,
   handler_groups = {
     dispatch.group("starter commands", { ["input.submit"] = input_submit }),
   },
