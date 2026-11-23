@@ -1891,13 +1891,22 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
 
 #[test]
 fn first_project_action_announces_skills_to_its_agent_only() {
-    let dir = isolated_starter("project-skills-");
+    let project = isolated_starter("project-skills-");
+    let dir = project.join("launch");
+    std::fs::create_dir(&dir).unwrap();
+    for name in ["home", "config", "data", "cache", "bin", "fixture-config"] {
+        std::fs::rename(project.join(name), dir.join(name)).unwrap();
+    }
+    let root_skill = project.join(".custom/root-probe/SKILL.md");
+    std::fs::create_dir_all(root_skill.parent().unwrap()).unwrap();
+    std::fs::write(root_skill, "disposable fixture").unwrap();
     std::fs::copy(
         root().join("engine/tests/agentic_cli_mock_e2e/project_skills_provider.lua"),
         dir.join("fixture-config/mock-provider/acceptance.lua"),
     )
     .unwrap();
     for path in [
+        "initial.txt",
         "project-a/.custom/alpha-probe/SKILL.md",
         "project-b/.custom/beta-probe/skill.md",
         ".custom/startup-probe/SKILL.md",
@@ -1911,10 +1920,10 @@ fn first_project_action_announces_skills_to_its_agent_only() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, "disposable fixture").unwrap();
     }
-    for project in ["project-a", "project-b"] {
+    for project in [project, dir.join("project-a"), dir.join("project-b")] {
         assert!(Command::new("git")
             .args(["init", "-q"])
-            .current_dir(dir.join(project))
+            .current_dir(project)
             .status()
             .unwrap()
             .success());

@@ -25,6 +25,9 @@ local function bucket(tbl, principal, create)
 end
 
 local function cwd()
+  local fs = nefor and nefor.fs
+  local actual = fs and fs.getcwd and fs.getcwd()
+  if type(actual) == "string" and actual ~= "" then return actual end
   local pwd = os.getenv("PWD")
   if type(pwd) == "string" and pwd ~= "" then return pwd end
   return "."

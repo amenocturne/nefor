@@ -31,63 +31,21 @@ function M.context(folders, cwd)
   return "## Available skills\n\nLoad a relevant skill by name before using its workflow: " .. table.concat(names, ", ")
 end
 
--- Project notices are live per-agent context, not transcript messages. The
--- runtime binds the tool dispatcher to its model actor through conversation_peer.
-function M.project_announcements(folders, startup_cwd)
+-- Startup context stays cwd-relative; only entry into another scope is a notice.
+function M.project_notice(folders, startup_cwd)
   local relative = {}
   for _, folder in ipairs(folders) do
     if folder:sub(1, 1) ~= "/" then relative[#relative + 1] = folder end
   end
-  local agents = {}
-  local function key(invocation)
-    if type(invocation) ~= "table" or not invocation.conversation_id
-        or not invocation.model_actor_id then return nil end
-    return nefor.json.encode({ invocation.session_id, invocation.conversation_id,
-      invocation.model_actor_id })
-  end
-
-  local function enter(invocation, root)
-    local agent = key(invocation)
-    if not agent or root == startup_cwd or #relative == 0 then return end
-    agents[agent] = agents[agent] or {}
-    local projects = agents[agent]
-    if projects[root] ~= nil then return end
+  if #relative == 0 then return nil end
+  local startup_root = require("libs.instruction-files").resolve_scope(startup_cwd)
+  return function(root)
+    if root == startup_root then return nil end
     local names = skill_names(relative, root)
-    if #names == 0 then return end
-    projects[root] = {
-      role = "system",
-      content = "Project skills for " .. root .. ": " .. table.concat(names, ", ")
-        .. ". To load one, call skill with its name and this project path.",
-    }
+    if #names == 0 then return nil end
+    return "Project skills for " .. root .. ": " .. table.concat(names, ", ")
+      .. ". To load one, call skill with its name and this project path."
   end
-
-  local function completion_context(request, context)
-    local invocation = request.invocation
-    local agent = key(invocation)
-    local projects = agent and agents[agent]
-    if not projects or invocation.conversation_id ~= request.conversation_id then return context end
-    local roots = {}
-    for root, notice in pairs(projects) do
-      if notice then roots[#roots + 1] = root end
-    end
-    if #roots == 0 then return context end
-    table.sort(roots)
-    local function append(messages)
-      local out = {}
-      for index, message in ipairs(messages or {}) do out[index] = message end
-      for _, root in ipairs(roots) do out[#out + 1] = projects[root] end
-      return out
-    end
-    local projected = {}
-    for field, value in pairs(context) do projected[field] = value end
-    projected.messages = append(context.messages)
-    if context.compaction then projected.tail_messages = append(context.tail_messages) end
-    return projected, function()
-      for _, root in ipairs(roots) do projects[root] = false end
-    end
-  end
-
-  return { enter = enter, completion_context = completion_context }
 end
 
 function M.build(folders)

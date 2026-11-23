@@ -27,6 +27,13 @@ local function respond(request)
   assert(not raw:find("Local instruction files available", 1, true))
   assert(raw:find("startup-probe", 1, true) and raw:find("global-probe", 1, true))
 
+  if not worker then
+    if reads == 0 then
+      assert(#notices == 0)
+      return mock.tool_call("read_file", {path = "initial.txt"})
+    end
+    reads = reads - 1
+  end
   local expected = reads == 1 and "project-a:alpha-probe" or ""
   if not worker and reads == 3 then expected = "project-b:beta-probe" end
   if applied then expected = "" end

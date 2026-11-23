@@ -87,7 +87,7 @@ function M.gate_spec(gate_name, command, opts)
     -- and calls still awaiting approval have not entered the project.
     local body = env.body
     local invocation = body.invocation
-    if opts.on_action_scope and type(body.kind) == "string"
+    if opts.publish_action_scope and type(body.kind) == "string"
         and body.kind:match("%.tool%.invoke$") and tool.approval.is_policy(body.approval_policy)
         and type(invocation) == "table" and invocation.capability_id == body.caller_id
         and invocation.actor_id == body.from and run_bindings.validate(invocation) then
@@ -97,7 +97,11 @@ function M.gate_spec(gate_name, command, opts)
           local root = instruction_files.resolve_scope(folder)
           if not seen[root] then
             seen[root] = true
-            opts.on_action_scope(invocation, root)
+            translator.publish({
+              kind = "tool.action_scope_entered",
+              root = root,
+              invocation = invocation,
+            }, nil)
           end
         end
       end)

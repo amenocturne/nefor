@@ -121,6 +121,8 @@ function M.spawn_spec(name, command, opts)
   local kinds = translator.kinds
   local pending_compactions = {}
   local pending_requests = {}
+  local project_skills = opts.project_skill_notice
+    and require("libs.compositors.project-skill-context").new(name, opts.project_skill_notice)
   local usage_config = opts.usage
   local usage_values = {}
   local usage_value_versions = {}
@@ -327,8 +329,8 @@ function M.spawn_spec(name, command, opts)
       invocation = clone_table(body.invocation),
     }
     local on_delivered
-    if opts.project_completion_context then
-      context, on_delivered = opts.project_completion_context(body, context)
+    if project_skills then
+      context, on_delivered = project_skills.project(body, context)
     end
     local ok, native = pcall(translator.complete, request, context)
     if not ok or type(native) ~= "table" then
@@ -384,8 +386,9 @@ function M.spawn_spec(name, command, opts)
     if not delivered then
       pending_requests[body.request_id] = nil
       fail_request(body, "provider_request_delivery_failed", tostring(delivery_error))
-    elseif on_delivered then
-      on_delivered()
+    elseif project_skills then
+      project_skills.request_delivered(body)
+      if on_delivered then on_delivered() end
     end
     return true
   end
@@ -1039,6 +1042,7 @@ function M.spawn_spec(name, command, opts)
         end
       else
         local body = env.body
+        if project_skills and project_skills.observe(env.from, body, kind) then goto continue end
         if kind == "conversation.compaction.prepare.request" and body.provider == name then
           local outcome = prepare_compaction(body)
           if outcome.kind ~= "Waiting" then

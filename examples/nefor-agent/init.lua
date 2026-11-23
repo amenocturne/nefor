@@ -83,7 +83,7 @@ end
 sessions.configure { root = sessions_root }
 local skills_folders = cfg.skills_folders or { ".claude/skills", ".codex/skills", ".nefor/skills" }
 local skill_tools    = require("read-only-tools")
-local project_skills = skill_tools.project_announcements(skills_folders, nefor.fs.getcwd())
+local project_skills = skill_tools.project_notice(skills_folders, nefor.fs.getcwd())
 local prompts        = require("config.prompts").load(STARTER_ROOT)
 
 function dispatch(current_log)
@@ -271,7 +271,7 @@ for _, p in ipairs(cfg.providers or {}) do
       {
         agentic_loop = agentic_loop,
         conversations = conversation_reader,
-        project_completion_context = project_skills.completion_context,
+        project_skill_notice = project_skills,
       }
     ))
   elseif p.kind == "openai" then
@@ -284,7 +284,7 @@ for _, p in ipairs(cfg.providers or {}) do
         static_token = p.static_token,
         agentic_loop = agentic_loop,
         conversations = conversation_reader,
-        project_completion_context = project_skills.completion_context,
+        project_skill_notice = project_skills,
         request_additions = p.request_additions,
         usage = p.usage,
       }
@@ -302,7 +302,7 @@ for _, p in ipairs(cfg.providers or {}) do
         tool_gate = "tool-gate",
         agentic_loop = agentic_loop,
         conversations = conversation_reader,
-        project_completion_context = project_skills.completion_context,
+        project_skill_notice = project_skills,
         usage = p.usage,
       }
     ))
@@ -372,7 +372,7 @@ local tool_validator = require("tool-validator").build {
 actor.spawn(tool_validator)
 
 actor.spawn(tools.gate_spec("tool-gate", tool_gate_argv, {
-  on_action_scope = project_skills.enter,
+  publish_action_scope = project_skills ~= nil,
 }))
 local git_worktree_tools = tools.git_worktree_actor_spec {
   decide_create = { "unsure", "it creates a Git worktree and a branch" },
