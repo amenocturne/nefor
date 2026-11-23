@@ -773,24 +773,18 @@ fn context_meter_is_inline_after_all_widgets_with_free_space_to_its_right() {
         .unwrap()
         .set("reasoning_effort", "medium")
         .unwrap();
-    engine
-        .lua()
-        .load(
-            r#"
-      require("libs.chat.extensions").configure({ status_segments = function()
-        return { { spans = { { text = "quota 85%" } } } }
-      end })
-    "#,
-        )
-        .exec()
-        .unwrap();
     dispatch_event(
         &mut engine,
         json!({
             "kind": "conversation.usage.update", "subscription_id": "status",
-            "values": [{ "usage_id": "openrouter/session-total", "usage": {
-                "kind": "monetary", "amount": "0.125", "currency": "USD"
-            }}]
+            "values": [
+                { "usage_id": "chatgpt/subscription", "usage": {
+                    "kind": "subscription", "windows": [{"used_percent": 15}]
+                } },
+                { "usage_id": "openrouter/session-total", "usage": {
+                    "kind": "monetary", "amount": "0.125", "currency": "USD"
+                } }
+            ]
         }),
     );
     for (used, capacity, count, percent) in [
@@ -821,9 +815,9 @@ fn context_meter_is_inline_after_all_widgets_with_free_space_to_its_right() {
             let snapshot = engine.snapshot();
             let footer = snapshot
                 .lines()
-                .find(|line| line.contains("quota 85%"))
+                .find(|line| line.contains("$0.125"))
                 .unwrap();
-            let identity = "quota 85% │ SAFE │ mock-model · medium │ $0.125";
+            let identity = "SAFE │ mock-model · medium │ ◕ 85% │ $0.125";
             assert!(footer.starts_with(identity), "{footer}");
             let prefix = format!(" │ {count:>4} · {percent:<4} ");
             assert!(
@@ -865,20 +859,19 @@ fn context_meter_is_inline_after_all_widgets_with_free_space_to_its_right() {
 }
 
 #[test]
-fn context_bar_partial_measurement_survives_long_quota_and_sidebar() {
+fn context_bar_partial_measurement_survives_long_usage_and_sidebar() {
     let mut engine = Engine::new(120, 24).expect("engine");
     load_chat_scenario(&mut engine);
-    engine
-        .lua()
-        .load(
-            r#"
-      require("libs.chat.extensions").configure({ status_segments = function()
-        return { { spans = { { text = string.rep("quota until tomorrow ", 20) } } } }
-      end })
-    "#,
-        )
-        .exec()
-        .expect("configure long quota fixture");
+    dispatch_event(
+        &mut engine,
+        json!({
+            "kind": "conversation.usage.update", "subscription_id": "status",
+            "values": [{ "usage_id": "openrouter/session-total", "usage": {
+                "kind": "monetary", "amount": format!("0.123456{}", "7".repeat(160)),
+                "currency": "USD"
+            }}]
+        }),
+    );
     fixture_assistant_completed(
         &mut engine,
         Some("answer".into()),
@@ -897,8 +890,14 @@ fn context_bar_partial_measurement_survives_long_quota_and_sidebar() {
             .expect("unknown denominator");
         assert!(
             footer.contains("47k"),
-            "quota cannot take the measurement's space: {snapshot}"
+            "usage cannot take the measurement's space: {snapshot}"
         );
+        if width == 160 {
+            assert!(
+                footer.contains("$0.123456"),
+                "usage fixture missing: {footer}"
+            );
+        }
         assert!(snapshot.contains("Workflows"), "{snapshot}");
     }
 }
@@ -11077,8 +11076,8 @@ fn tool_display_projection_preserves_entry_payload_identity() {
 
 #[test]
 #[cfg(unix)]
-fn config_chat_extension_coexists_with_canonical_conversation_projection() {
-    let temp = tempfile::tempdir().expect("chat extension tempdir");
+fn starter_chat_uses_config_settings_without_shadowing_its_modules() {
+    let temp = tempfile::tempdir().expect("chat config tempdir");
     let config = temp.path().join("config");
     std::fs::create_dir_all(config.join("config")).expect("config module dir");
     std::fs::create_dir_all(config.join("chat")).expect("poison chat dir");
@@ -11104,118 +11103,52 @@ fn config_chat_extension_coexists_with_canonical_conversation_projection() {
           default_provider = "mock-plugin",
           default_model = "mock-model",
           default_reasoning_effort = "medium",
-          chat_extension = "test-chat-extension",
         } }
         "#,
     )
     .expect("write config");
-    std::fs::write(
-        config.join("test-chat-extension.lua"),
-        r#"
-        local function effect(kind, value)
-          return { kind = "send_to", target = "engine",
-            body = { kind = kind, value = value } }
-        end
-        return {
-          initial_state = function(_state) return { extension_value = "ready" } end,
-          commands = {
-            {
-              name = "echo", hint = "set extension state", takes_args = true,
-              arg_completions = { { name = "hello", hint = "test value" } },
-              run = function(args, state, api)
-                assert(state.extension_value ~= nil)
-                return api.finish({ extension_value = args or "" }),
-                  { effect("test.extension.echo", args) }
-              end,
-            },
-            {
-              name = "mode", hint = "test mode", takes_args = true,
-              arg_completions = { { name = "audio", hint = "test mode" } },
-              run = function(args, _state, api)
-                if args ~= "audio" then return nil end
-                return api.new_session({
-                  mode = "audio", provider = "audio-provider", model = "audio-model",
-                }), {
-                  effect("sessions.new_request"),
-                  { kind = "send_to", target = "engine", body = {
-                    kind = "chat.model.set", provider = "audio-provider", model = "audio-model",
-                  } },
-                }
-              end,
-            },
-            {
-              name = "mutate", hint = "prove state is immutable", takes_args = false,
-              run = function(_args, state, _api)
-                state.mode = "corrupted"
-              end,
-            },
-          },
-          status_segments = function(state)
-            return { { spans = { { text = "EXT:" .. tostring(state.extension_value) } } } }
-          end,
-        }
-        "#,
-    )
-    .expect("write extension");
-
     let mut engine = Engine::new(120, 40).expect("engine");
     engine
         .load_scenario(&canonical_chat_lua_source_for_config(&config))
-        .expect("load canonical chat with extension");
+        .expect("load starter chat with config settings");
     let initial = render_snapshot(&mut engine);
-    assert!(initial.contains("EXT:ready"), "{initial}");
+    assert!(initial.contains("SAFE │ mock-model · medium"), "{initial}");
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "input.changed", "value": "/echo " }),
+        json!({ "kind": "input.changed", "value": "/aut" }),
     );
     let state = engine.state_table().expect("state");
     let completion: mlua::Table = state.get("completion").expect("completion");
     let matches: mlua::Table = completion.get("matches").expect("matches");
-    let names = matches
-        .sequence_values::<mlua::Table>()
-        .map(|entry| entry.unwrap().get::<String>("name").unwrap())
-        .collect::<Vec<_>>();
-    assert!(names.iter().any(|name| name == "echo hello"), "{names:?}");
+    let first: mlua::Table = matches.get(1).expect("first completion");
+    assert_eq!(first.get::<String>("name").unwrap(), "auto");
     drop(state);
 
-    dispatch_event(&mut engine, json!({ "kind": "input.changed", "value": "" }));
+    engine.take_emit_queue();
     dispatch_event(
         &mut engine,
-        json!({ "kind": "input.submit", "value": "/echo configured" }),
+        json!({ "kind": "input.submit", "value": "/aut" }),
     );
-    let state = engine.state_table().expect("state");
+    let emits = engine.take_emit_queue();
+    assert_eq!(emits.len(), 1, "{emits:?}");
     assert_eq!(
-        state.get::<String>("extension_value").unwrap(),
-        "configured"
-    );
-    drop(state);
-    assert!(engine
-        .take_emit_queue()
-        .iter()
-        .any(|(_, body)| body.get("kind") == Some(&json!("test.extension.echo"))));
-
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "input.submit", "value": "/mode audio" }),
+        json!(emits[0].1),
+        json!({ "kind": "tool-gate.set_mode", "mode": "auto" })
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "audio-session",
-            "request_id": "chat-transition-1" }),
+        json!({ "kind": "tool-gate.mode_changed", "mode": "auto" }),
     );
-    let state = engine.state_table().expect("state");
-    assert_eq!(state.get::<String>("mode").unwrap(), "audio");
-    assert_eq!(state.get::<String>("provider").unwrap(), "audio-provider");
-    assert_eq!(state.get::<String>("model").unwrap(), "audio-model");
-    drop(state);
+    let updated = render_snapshot(&mut engine);
+    assert!(updated.contains("AUTO │ mock-model · medium"), "{updated}");
 
     fixture_assistant_delta(&mut engine, "CANONICAL ANSWER");
     fixture_assistant_completed(
         &mut engine,
         Some("CANONICAL ANSWER".into()),
         json!({
-            "model": "ext-model", "duration_ms": 2_000,
+            "model": "mock-model", "duration_ms": 2_000,
             "usage": { "output_tokens": 40 }
         }),
     );
@@ -11238,19 +11171,10 @@ fn config_chat_extension_coexists_with_canonical_conversation_projection() {
     assert!(!snapshot.contains("LEGACY DUPLICATE"), "{snapshot}");
     assert!(!snapshot.contains("legacy-model"), "{snapshot}");
     assert_eq!(
-        snapshot.matches("▣ ext-model · 2s · 20 tok/s").count(),
+        snapshot.matches("▣ mock-model · 2s · 20 tok/s").count(),
         1,
-        "extension must not duplicate the canonical terminal footer:\n{snapshot}"
+        "only canonical facts contribute to the terminal footer:\n{snapshot}"
     );
-
-    let mutation = json!({ "kind": "input.submit", "value": "/mutate" });
-    let mutation_body = mutation.as_object().expect("mutation body").clone();
-    let error = engine
-        .dispatch_envelope_body(&mutation_body)
-        .expect_err("extension must not mutate canonical state");
-    assert!(error.to_string().contains("read-only"), "{error}");
-    let state = engine.state_table().expect("state after rejected mutation");
-    assert_eq!(state.get::<String>("mode").unwrap(), "audio");
 }
 
 #[test]
@@ -13488,39 +13412,12 @@ fn model_picker_marks_the_active_pair_and_the_pending_one() {
 }
 
 #[test]
-fn canonical_extension_events_links_and_popup_hooks_preserve_permission_precedence() {
+fn starter_link_has_no_action_and_permission_popup_still_claims_escape() {
     let mut engine = Engine::new(100, 30).unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent");
     engine
         .load_scenario(&canonical_chat_lua_source_for_config(&root))
         .unwrap();
-    engine.lua().load(r#"
-      require("libs.chat.extensions").configure {
-        on_event = function(msg, state, api)
-          if msg.kind == "link.activate" or msg.kind == "test.extension.open" then
-            assert(state.popup == nil)
-            return api.finish { extension_popup = { destination = msg.destination or "fixture" } }, {}
-          end
-          if state.extension_popup and msg.kind == "key.escape" then
-            return api.finish { extension_popup = api.clear }, {}
-          end
-          if state.extension_popup and msg.kind == "key.a" then
-            return api.finish { extension_key_seen = true }, {}
-          end
-        end,
-        popup_view = function(popup, _state)
-          return tui.text { content = "EXTENSION POPUP " .. popup.destination }
-        end,
-      }
-    "#).exec().unwrap();
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "test.extension.open", "destination": "custom:Exact" }),
-    );
-    assert!(render_str(&mut engine).contains("EXTENSION POPUP custom:Exact"));
-    engine.handle_key(key("escape")).unwrap();
-    assert!(!render_str(&mut engine).contains("EXTENSION POPUP"));
-    // Reach the callback installed by the canonical entry via actual rendered cells.
     dispatch_event(
         &mut engine,
         json!({ "kind": "conversation.active.changed", "conversation_id": "links" }),
@@ -13540,6 +13437,7 @@ fn canonical_extension_events_links_and_popup_hooks_preserve_permission_preceden
         .find(|(_, line)| line.contains("LINKLABEL"))
         .unwrap();
     let x = line.chars().position(|ch| ch == 'L').unwrap();
+    engine.take_emit_queue();
     for kind in [MouseKind::Click, MouseKind::Up] {
         engine
             .handle_mouse(MouseMessage {
@@ -13551,28 +13449,31 @@ fn canonical_extension_events_links_and_popup_hooks_preserve_permission_preceden
             })
             .unwrap();
     }
-    assert!(render_str(&mut engine).contains("EXTENSION POPUP APP:Verbatim"));
-    engine.handle_key(key("escape")).unwrap();
-    dispatch_event(&mut engine, json!({ "kind": "test.extension.open" }));
+    let link_overlay = render_str(&mut engine);
+    assert!(link_overlay.contains("Link: no action"), "{link_overlay}");
+    assert!(
+        engine.take_emit_queue().is_empty(),
+        "link click must not emit"
+    );
+    engine.handle_key(key("left")).unwrap();
+    let cleared = render_snapshot(&mut engine);
+    assert!(!cleared.contains("Link: no action"), "{cleared}");
+
     dispatch_event(
         &mut engine,
         json!({ "kind": "chat.tool.popup_request", "id": "correlated-permission", "tool": "Bash", "args": {} }),
     );
-    let snapshot = render_str(&mut engine);
+    let snapshot = render_snapshot(&mut engine);
     assert!(snapshot.contains("permission requested"), "{snapshot}");
-    assert!(!snapshot.contains("EXTENSION POPUP"), "{snapshot}");
-    engine.handle_key(key("a")).unwrap();
+    engine.handle_key(key("escape")).unwrap();
     let emits = engine.take_emit_queue();
-    assert!(emits.iter().any(|(_, body)| body.get("kind")
-        == Some(&json!("tool.permission_response"))
-        && body.get("id") == Some(&json!("correlated-permission"))));
-    assert!(engine
-        .state_table()
-        .unwrap()
-        .get::<Option<bool>>("extension_key_seen")
-        .unwrap()
-        .is_none());
-    assert!(render_str(&mut engine).contains("EXTENSION POPUP"));
+    assert_eq!(emits.len(), 1, "{emits:?}");
+    let (_, response) = &emits[0];
+    assert_eq!(response["kind"], "tool.permission_response");
+    assert_eq!(response["id"], "correlated-permission");
+    assert_eq!(response["decision"], "deny");
+    let closed = render_snapshot(&mut engine);
+    assert!(!closed.contains("permission requested"), "{closed}");
 }
 
 #[test]

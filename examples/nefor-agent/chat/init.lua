@@ -86,12 +86,9 @@ do
     error("examples/nefor-agent/chat.lua: could not locate plugins/nefor-tui/lua/init.lua")
   end
 
-  -- The entry script and its sibling modules are one canonical consumer.
-  -- NEFOR_CONFIG_DIR is deliberately absent: foreign configs contribute
-  -- only `config.active.chat_extension` and cannot shadow update/slash/
-  -- statusline with stale reducer copies. nefor-tui exports the `--script`
-  -- parent as NEFOR_STARTER_CHAT_DIR; explicit overrides remain available to
-  -- in-process tests and development launchers.
+  -- The entry script and its sibling modules belong together. The config
+  -- directory supplies settings, not replacements for the starter's chat
+  -- modules. nefor-tui exports the --script parent as NEFOR_STARTER_CHAT_DIR.
   local chat_dir = pick_dir("NEFOR_STARTER_CHAT_DIR", "/commands.lua", table.pack(
     dev_dir    and (dev_dir    .. "/examples/nefor-agent/chat") or nil,
     runtime_dir and (runtime_dir .. "/examples/nefor-agent/chat") or nil,
@@ -182,9 +179,6 @@ local function active_config()
   return {}
 end
 
-local extensions = require("libs.chat.extensions")
-extensions.load(active_config())
-
 local history = require("libs.chat.history")
 local raw_selector = require("libs.chat.raw_selector")
 local statusline = require("chat.statusline")
@@ -237,7 +231,7 @@ local function initial_state()
   if os.getenv("NEFOR_TEST_SIDEBAR_OVERFLOW") == "1" and next(fixture_runs) == nil then
     error("sidebar overflow fixture environment was visible but fixture construction failed")
   end
-  local state = {
+  return {
     entries          = {},
     in_flight        = nil,
     pending_graph_results = nil,
@@ -295,20 +289,12 @@ local function initial_state()
     history_cursor   = nil,
     command_completions = slash.completions(),
   }
-  local patch = extensions.initial_patch(state)
-  if patch ~= nil then
-    for key, value in pairs(patch) do state[key] = value end
-  end
-  return state
 end
 
 tui.start {
   initial_state = initial_state(),
   view          = view,
   update        = update,
-  on_link       = function(destination, state)
-    return extensions.handle_event({ kind = "link.activate", destination = destination }, state)
-  end,
 }
 
 -- Startup prompts must wait until this process has loaded the composition;

@@ -219,31 +219,13 @@ transactions: imperative effects already performed by a callback cannot be
 rolled back, and callbacks should return replacement state rather than mutate
 the supplied table before a possible error.
 
-## Canonical chat extension events and popups
+## Composing a chat interface
 
-The canonical entry loads `config.active.chat_extension` (a table or module
-name) through `libs.chat.extensions`. In addition to existing command and
-status hooks, it supports:
-
-- `on_event(msg, readonly_state, api) -> next_state, effects` (or `nil` to
-  decline). Unclaimed events reach this hook through `libs.chat.controller`.
-  The entry's `on_link` callback translates activation to
-  `{kind = "link.activate", destination = verbatim_destination}` and calls
-  the same hook. This is an event adapter, not a link action.
-- `api.finish(patch)` constructs replacement state; `api.clear` clears a
-  patched field. Store custom popup data in `extension_popup`, not `popup`.
-  The latter is reserved for correlated canonical popups and cannot be patched
-  by this helper.
-- `popup_view(readonly_popup, readonly_state) -> widget_or_nil` renders that
-  slot through `libs.chat.view`; use the generic `nefor-tui` popup widget or
-  any other widget composition. While the slot exists, prompt input loses
-  focus and key/mouse messages reach `on_event` before ordinary key handlers.
-
-Canonical handlers for bus events still run first. When a canonical popup is
-active, extension events, link activation and popup rendering are suppressed:
-permission request correlation and approve/deny handling remain authoritative.
-The extension popup is retained behind it and resumes after it closes. There
-is no default extension popup or link menu.
+The [starter chat entry](../../examples/nefor-agent/chat/init.lua) supplies
+its statusline and slash registry to the chat view and registers its command
+handler with the controller. To build a different chat interface, compose
+those Lua modules directly or use the TUI widgets in your own script. The
+starter does not install a link callback or open links.
 
 ## Queued output admission
 

@@ -25,7 +25,6 @@ local workflow_controls = require("libs.chat.workflow_controls")
 local exit_controls = require("libs.chat.exit_controls")
 local queued_input = require("libs.chat.queued_input")
 local mag_run_bindings = require("libs.mag-run-bindings")
-local extensions   = require("libs.chat.extensions")
 
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL
@@ -311,30 +310,6 @@ local function handle_input_submit(msg, state)
   if #text == 0 then return state, {} end
   -- Slash dispatch.
   local cmd, args, _has_ws = slash.parse(text)
-  local extension_state, extension_effects = extensions.handle_command(
-    cmd, args, state, {
-      patch = function(patch)
-        return shallow_merge(state, patch or {})
-      end,
-      finish = function(patch)
-        return shallow_merge(state, shallow_merge({
-          input_value = "",
-          completion = NIL_SENTINEL,
-        }, patch or {}))
-      end,
-      new_session = function(patch)
-        local pending, request_id = begin_session_transition(state, "new", patch)
-        return pending, request_id
-      end,
-    })
-  if extension_state ~= nil then
-    local pending = extension_state.pending_session_transition
-    if type(pending) == "table" then
-      return prepare_transition_effects(
-        extension_state, extension_effects, pending.request_id)
-    end
-    return extension_state, extension_effects
-  end
   if cmd == "quit" or cmd == "exit" then
     return state, { { kind = "exit" } }
   end
