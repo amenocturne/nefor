@@ -49,8 +49,9 @@ Frontend display catalogs and descriptors are not persisted.
 `session_id`, `prompt`, `mode`, and `format`. `apply_mode(options, loop)`
 applies only an explicit mode override.
 
-A composition configures and registers shared providers, sessions, the
-conversation manager, loop, tool gate and workflow once. It then either
+A composition constructs its session actor with `libs.sessions.new { root = sessions_root }`
+and registers it alongside the shared providers, conversation manager, loop,
+tool gate and workflow. It then either
 spawns its chat surface or registers CLI:
 
 ```lua
@@ -58,12 +59,16 @@ require("libs.cli").start {
   prompt = startup.prompt,
   format = startup.format,
   readiness = composition_readiness,
+  is_ready = loop.is_ready,
+  fail_request = loop.fail_request,
+  interrupt_request = loop.interrupt_request,
 }
 ```
 
 The readiness table supplies `required_plugins`, `required_tools`,
 `tool_sources`, and optional `timeout_ms`. Exclude `chat-surface` for CLI.
-Register replay consumers and frontend observers before calling
+Pass `initial_session_id` only when attaching after a session is already ready.
+Otherwise register replay consumers and frontend observers before calling
 `sessions.init(startup.session_id)`; replay may begin synchronously.
 Apply explicit startup mode after session initialization. The starter
 composition is the executable ordering example.

@@ -1,4 +1,4 @@
-local sessions = require("libs.sessions")
+local sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
 local state = sessions._internals.state
 local original_open = io.open
 local json = nefor.json
@@ -8,7 +8,6 @@ local row = json.encode({ origin = "step", payload = json.encode({
 
 for _, fault in ipairs({ "open", "initial_seek", "size", "reset", "writer_open", "step_seek", "loop_seek", "after_seek", "final_seek", "read", "eof", "stale" }) do
   sessions._internals.reset_state()
-  sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
   sessions.init()
   local old_id = sessions.current_id()
   local sent, deferred, handles = {}, {}, {}

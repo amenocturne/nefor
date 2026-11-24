@@ -5,7 +5,6 @@ local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local M = {}
-local configured = nil
 local function stderr(text) io.stderr:write(text); io.stderr:flush() end
 local function stdout(text) io.stdout:write(text); io.stdout:flush() end
 
@@ -13,10 +12,13 @@ function M.start(opts)
   if type(opts) ~= "table" or type(opts.readiness) ~= "table" then
     return nil, { code = "invalid_cli_config", message = "cli.start requires readiness" }
   end
-  local loop = opts.agentic_loop
-  if type(loop) ~= "table" or type(loop.fail_request) ~= "function"
-      or type(loop.interrupt_request) ~= "function" or type(loop.is_ready) ~= "function" then
-    return nil, { code = "invalid_cli_config", message = "cli.start requires an agentic-loop instance" }
+  local is_ready, fail_request, interrupt_request = opts.is_ready, opts.fail_request, opts.interrupt_request
+  if type(is_ready) ~= "function" or type(fail_request) ~= "function" or type(interrupt_request) ~= "function" then
+    return nil, { code = "invalid_cli_config", message = "cli.start requires request lifecycle callbacks" }
+  end
+  local initial_session_id = opts.initial_session_id
+  if initial_session_id ~= nil and (type(initial_session_id) ~= "string" or initial_session_id == "") then
+    return nil, { code = "invalid_cli_config", message = "initial_session_id must be a non-empty string" }
   end
   local format = opts.format or "text"
   if type(opts.prompt) ~= "string" or not opts.prompt:find("%S")
@@ -24,7 +26,6 @@ function M.start(opts)
     return nil, { code = "invalid_startup_arguments", message = "CLI requires a nonempty --prompt and --format text|json" }
   end
   local envelope = require("core.envelope")
-  local sessions = require("libs.sessions")
   local replay = require("core.replay_window")
   local request_id = "request-" .. envelope.uuid_lite()
   local phase = "starting"
@@ -83,7 +84,7 @@ function M.start(opts)
     elseif phase == "submitted" then
       if settlement_requested then return end
       settlement_requested = true
-      loop.fail_request(request_id, err)
+      fail_request(request_id, err)
     elseif phase ~= "flushing" then
       flush { status = "error", error = err }
     end
@@ -93,7 +94,7 @@ function M.start(opts)
     if phase == "submitted" then
       if settlement_requested then return end
       settlement_requested = true
-      loop.interrupt_request(request_id)
+      interrupt_request(request_id)
     elseif phase ~= "flushing" then
       finish { status = "interrupted", error = {
         code = "interrupted", message = "Request interrupted by runtime signal",
@@ -140,14 +141,14 @@ function M.start(opts)
 
   if nefor.events and nefor.events.on then
     nefor.events.on("shutdown", function()
-      if phase == "submitted" then loop.interrupt_request(request_id) end
+      if phase == "submitted" then interrupt_request(request_id) end
     end)
   end
 
   local readiness = {}
   for k, v in pairs(opts.readiness) do readiness[k] = v end
   readiness.is_ready = function()
-    return session_id ~= nil and loop.is_ready()
+    return session_id ~= nil and is_ready()
   end
   readiness.on_ready = function()
     if phase ~= "starting" then return end
@@ -159,32 +160,11 @@ function M.start(opts)
   readiness.on_error = function(message) fail("startup_failure", message) end
   require("libs.startup-readiness").wait(readiness)
   -- Supports a frontend attached after synchronous session initialization.
-  if sessions.ready() and not session_id then
-    session_id = sessions.current_id()
+  if initial_session_id and not session_id then
+    session_id = initial_session_id
     stderr("session_id: " .. tostring(session_id) .. "\n")
   end
   return request_id
 end
 
-function M.configure(opts) configured = opts end
-
--- The legacy virtual-plugin spelling shares the same noninteractive path.
--- Only a single positional prompt is translated; there is no second parser/REPL.
-function M.run(argv)
-  local args = { "--frontend", "cli" }
-  for _, arg in ipairs(argv or {}) do args[#args + 1] = arg end
-  if #args == 3 and args[3]:sub(1, 1) ~= "-" then table.insert(args, 3, "--prompt") end
-  local opts, err = require("libs.startup").parse(args)
-  if err then return nil, err end
-  if type(configured) ~= "table" or type(configured.initialize_session) ~= "function" then
-    return nil, { code = "invalid_cli_config", message = "virtual CLI session initialization not configured" }
-  end
-  opts.readiness = configured.readiness
-  opts.agentic_loop = configured.agentic_loop
-  local request_id, start_err = M.start(opts)
-  if start_err then return nil, start_err end
-  configured.initialize_session(opts.session_id, request_id)
-  require("libs.startup").apply_mode(opts, opts.agentic_loop)
-  return 0
-end
 return M

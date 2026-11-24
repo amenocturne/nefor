@@ -75,6 +75,10 @@ end
 -- Keep the handlers and their storage in the same instance scope.
 local function new(opts, test_hooks)
   if type(opts) ~= "table" then return invalid("options must be a table") end
+  local current_session_id = opts.current_session_id
+  if type(current_session_id) ~= "function" then
+    return invalid("current_session_id must be a function")
+  end
   if opts.cancel_workflow_request ~= nil and type(opts.cancel_workflow_request) ~= "function" then
     return invalid("cancel_workflow_request must be a function")
   end
@@ -253,7 +257,7 @@ local function new(opts, test_hooks)
     state.ready_announced = true
     emit(nil, {
       kind = "agentic_loop.ready",
-      session_id = require("libs.sessions").current_id(),
+      session_id = current_session_id(),
       conversation_id = state.conversation_id,
     })
     return true
@@ -323,8 +327,7 @@ local function new(opts, test_hooks)
   local function system_with_mag_context(base)
     local context = state.config.compose_context
     if type(context) ~= "function" then return base end
-    local sessions = require("libs.sessions")
-    local session_id = sessions.current_id()
+    local session_id = current_session_id()
     if type(session_id) ~= "string" or session_id == "" then return base end
     return context(base, { workspace = workspace_store.lead_workspace(session_id) })
   end
@@ -628,10 +631,9 @@ local function new(opts, test_hooks)
       request_ids = RequestLifecycle.copy_ids(submission_ids),
       intake = intake,
     }
-    local sessions = require("libs.sessions")
     local turn_obligation = "turn:" .. run_id
     request_lifecycle:acquire_all(state.current_turn.request_ids, turn_obligation,
-      sessions.current_id())
+      current_session_id())
     for _, obligation in ipairs(release_obligations or {}) do
       request_lifecycle:release_all(obligation.request_ids, obligation.id)
     end
@@ -644,7 +646,7 @@ local function new(opts, test_hooks)
       turn_id        = run_id,
       run_name       = "lead",
       conversation_id = conversation_id,
-      session_id     = sessions.current_id(),
+      session_id     = current_session_id(),
       principal      = "lead",
       artifact       = p.artifact,
       params_overlay = {},
@@ -1090,10 +1092,9 @@ local function new(opts, test_hooks)
     local request_id = type(body.submission_id) == "string" and body.submission_id
       or "submission-" .. envelope.uuid_lite()
     local submission_ids = { request_id }
-    local sessions = require("libs.sessions")
     if request_lifecycle:get(request_id) ~= nil then return end
-    request_lifecycle:accept(request_id, sessions.current_id())
-    request_lifecycle:acquire(request_id, "input:" .. request_id, sessions.current_id())
+    request_lifecycle:accept(request_id, current_session_id())
+    request_lifecycle:acquire(request_id, "input:" .. request_id, current_session_id())
 
     nefor.log.info("agentic-loop: chat.input.submit received", {
       text_len = #text,

@@ -96,12 +96,12 @@ local MAG_MODULE_ROOTS = {
 local ncp            = require("core.ncp")
 local actor          = require("core.actor")
 local replay_window = require("core.replay_window")
-local sessions       = require("libs.sessions")
 local sessions_root = os.getenv("NEFOR_SESSIONS_DIR")
 if sessions_root == nil or sessions_root == "" then
   sessions_root = nefor.fs.data_root() .. "/sessions"
 end
-sessions.configure { root = sessions_root }
+local sessions, sessions_err = require("libs.sessions").new { root = sessions_root }
+if sessions_err then return stop_startup(sessions_err) end
 local skills_folders = tool_settings.skills_folders
 local skill_tools    = require("read-only-tools")
 local instruction_cwd = os.getenv("PWD")
@@ -243,6 +243,7 @@ end
 local agentic_loop, loop_err = require("libs.agentic-loop").new {
   cancel_workflow_request = function(id, err) return lead_workflow.cancel_request(id, err) end,
   sessions_root = sessions_root,
+  current_session_id = sessions.current_id,
   resolve_model_snapshot = resolve_model_snapshot,
   tool_gate        = tool_settings.gate,
   provider         = lead_settings.provider,
@@ -307,6 +308,7 @@ local workflow_err
 lead_workflow, workflow_err = require("libs.lead-workflow").new {
   tool_gate = tool_settings.gate,
   sessions_root = sessions_root,
+  current_session_id = sessions.current_id,
   project_build = MAG_PROJECT_BUILD,
   dependency_module_roots = MAG_MODULE_ROOTS,
   compose_context = compose_context,
@@ -474,7 +476,9 @@ if startup.frontend == "cli" then
   }
   local cli_err
   startup_request_id, cli_err = require("libs.cli").start {
-    agentic_loop = agentic_loop,
+    is_ready = agentic_loop.is_ready,
+    fail_request = agentic_loop.fail_request,
+    interrupt_request = agentic_loop.interrupt_request,
     prompt = startup.prompt, format = startup.format, readiness = readiness,
   }
   if cli_err then return stop_startup(cli_err) end

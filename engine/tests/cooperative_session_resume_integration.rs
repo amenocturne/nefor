@@ -153,8 +153,8 @@ fn engine_init_source(root: &Path) -> String {
         local ncp = require("core.ncp")
         local actor = require("core.actor")
         local replay_window = require("core.replay_window")
-        local sessions = require("libs.sessions")
-        sessions.configure {{ root = nefor.fs.data_root() .. "/sessions" }}
+        local sessions = assert(require("libs.sessions").new {{ root = nefor.fs.data_root() .. "/sessions" }})
+        resume_session = sessions.resume
 
         function dispatch(current_log) ncp.dispatch(current_log) end
         function invoke_from_plugin(source, payload)
@@ -593,7 +593,7 @@ fn switching_sessions_between_chunks_cancels_the_stale_replay() {
           end
           real_send(payload, target)
         end
-        require("libs.sessions").resume("cooperative-resume")
+        resume_session("cooperative-resume")
         "#,
     )
     .expect("start first cooperative replay");
@@ -605,7 +605,7 @@ fn switching_sessions_between_chunks_cancels_the_stale_replay() {
     );
     host.exec_str(
         "cooperative-cancellation-switch.lua",
-        r#"require("libs.sessions").resume("replacement-session")"#,
+        r#"resume_session("replacement-session")"#,
     )
     .expect("switch sessions between replay chunks");
     while host

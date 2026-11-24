@@ -573,6 +573,7 @@ end
 -- pre-decoded envelope; assertion is on what `_test.calls()` recorded.
 
 local agentic_loop_mod = assert(require("libs.agentic-loop").new({
+  current_session_id = function() return nil end,
   provider = "ollama", tool_gate = "tool-gate",
   login_message = "Sign in to the configured provider before retrying.",
   lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead-turn.mag" },

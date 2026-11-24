@@ -29,7 +29,6 @@ local mag            = require("libs.mag-workspace")
 local run_projection = require("nefor.mag_run_projection")
 local RunRegistry    = require("libs.lead-workflow.run-registry")
 local chat_emitter   = require("libs.chat-emitter")
-local sessions       = require("libs.sessions")
 local envelope       = require("core.envelope")
 local replay_window  = require("core.replay_window")
 local results_lib    = require("libs.agentic-loop.results")
@@ -73,6 +72,10 @@ end
 
 local function new(opts, test_hooks)
   if type(opts) ~= "table" then return invalid("options must be a table") end
+  local current_session_id = opts.current_session_id
+  if type(current_session_id) ~= "function" then
+    return invalid("current_session_id must be a function")
+  end
   local tool_gate = opts.tool_gate
   if type(tool_gate) ~= "string" or tool_gate == "" then
     return invalid("tool_gate must be a non-empty string")
@@ -1089,7 +1092,7 @@ local function new(opts, test_hooks)
   local function resolve_invocation(metadata, direct_default_principal)
     local has_invocation = type(metadata) == "table" and metadata.invocation ~= nil
     if not has_invocation then
-      local session_id = sessions.current_id()
+      local session_id = current_session_id()
       if type(session_id) ~= "string" or session_id == "" then
         return nil, "no active session"
       end
@@ -1115,7 +1118,7 @@ local function new(opts, test_hooks)
     if not invocation then
       return nil, "invalid invocation provenance: " .. tostring(validation_error)
     end
-    if sessions.current_id() ~= invocation.session_id then
+    if current_session_id() ~= invocation.session_id then
       return nil, "invocation session is no longer active"
     end
     local request_ids = {}
@@ -1413,7 +1416,7 @@ local function new(opts, test_hooks)
     end
     state.graph_status_cooldowns = {}
 
-    session_id = session_id or sessions.current_id()
+    session_id = session_id or current_session_id()
     if type(session_id) ~= "string" or session_id == "" then return end
     local ended = run_registry:end_session(session_id)
     state.active_runs = run_registry.active_runs
@@ -1961,7 +1964,7 @@ local function new(opts, test_hooks)
       return
     end
     call.assessed = nil
-    if sessions.current_id() ~= assessed.pending.session_id then
+    if current_session_id() ~= assessed.pending.session_id then
       emit_tool_result_err(firing_id, "mag-apply: the session that approved this workflow has ended")
       return
     end

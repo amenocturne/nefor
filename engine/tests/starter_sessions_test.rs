@@ -29,6 +29,45 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
+fn session_factory_keeps_roots_identity_and_flush_state_separate() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("stub");
+    set_package_path(&lua).expect("paths");
+    lua.load(r#"
+      local factory = require("libs.sessions")
+      local invalid, err = factory.new { root = "" }
+      assert(invalid == nil and err.code == "invalid_sessions_config" and type(err.message) == "string")
+      local root = os.getenv("NEFOR_DATA_DIR")
+      local settings = { root = root .. "/first" }
+      local first = assert(factory.new(settings))
+      settings.root = root .. "/second"
+      local second = assert(factory.new(settings))
+      assert(first._internals == nil and second._internals == nil)
+      assert(first.init() and first.ready() and second.current_id() == nil and not second.ready())
+      local second_id = assert(second.init())
+      assert(first.current_path() == root .. "/first/" .. first.current_id() .. ".jsonl")
+      assert(second.current_path() == root .. "/second/" .. second_id .. ".jsonl")
+
+      local sent = {}
+      nefor.engine.send = function(payload) sent[#sent + 1] = nefor.json.decode(payload).body end
+      local function deliver(actor, body)
+        actor.receive_msg { origin = "engine", payload = nefor.json.encode({ from = "test", body = body }) }
+      end
+      deliver(first, { kind = "sessions.flush_request", request_id = "first" })
+      assert(sent[#sent].kind == "sessions.flush_done" and sent[#sent].error.code == "persistence_failed")
+      deliver(second, { kind = "chat.input.submit", text = "retained", submission_id = "second" })
+      deliver(first, { kind = "sessions.new_request" })
+      deliver(first, { kind = "engine.shutdown" })
+      deliver(second, { kind = "sessions.flush_request", request_id = "second" })
+      assert(sent[#sent].kind == "sessions.flush_done" and sent[#sent].request_id == "second")
+      assert(sent[#sent].session_id == second_id and sent[#sent].error == nil)
+      deliver(second, { kind = "engine.shutdown" })
+    "#).exec().expect("scoped sessions");
+}
+
+#[test]
 fn jsonl_excludes_session_control_events() {
     // Sessions module's persistence hook drops any envelope whose inner
     // `body.kind` starts with "sessions." so a resume_request event
@@ -47,9 +86,8 @@ fn jsonl_excludes_session_control_events() {
     // Initialise the sessions module (mints a session id, opens jsonl).
     lua.load(
         r#"
-        sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-        sessions_test = require("sessions.test")
+        sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+        sessions_test = require("sessions.test")(sessions)
         sessions.init()
         "#,
     )
@@ -206,9 +244,8 @@ fn inbound_outbound_cycle_lands_in_jsonl() {
 
     lua.load(
         r#"
-        sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-        sessions_test = require("sessions.test")
+        sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+        sessions_test = require("sessions.test")(sessions)
         sessions.init()
         "#,
     )
@@ -340,9 +377,8 @@ fn resume_emits_lifecycle_markers_in_order() {
 
     lua.load(
         r#"
-        sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-        sessions_test = require("sessions.test")
+        sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+        sessions_test = require("sessions.test")(sessions)
         sessions.init()
 
         -- Clear the trace so we only see what resume() does.
@@ -396,9 +432,8 @@ fn shutdown_prunes_truly_empty_session_preserves_session_with_any_envelope() {
         set_package_path(&lua).expect("set package.path");
         lua.load(
             r#"
-            sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-            sessions_test = require("sessions.test")
+            sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+            sessions_test = require("sessions.test")(sessions)
             sessions.init()
             "#,
         )
@@ -428,9 +463,8 @@ fn shutdown_prunes_truly_empty_session_preserves_session_with_any_envelope() {
         set_package_path(&lua).expect("set package.path");
         lua.load(
             r#"
-            sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-            sessions_test = require("sessions.test")
+            sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+            sessions_test = require("sessions.test")(sessions)
             sessions.init()
             local json = nefor.json
             sessions_test._persist_envelope({
@@ -477,9 +511,8 @@ fn new_mints_fresh_session_and_prunes_empty_outgoing() {
 
     lua.load(
         r#"
-        sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-        sessions_test = require("sessions.test")
+        sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+        sessions_test = require("sessions.test")(sessions)
         sessions.init()
         "#,
     )
@@ -556,9 +589,8 @@ fn resume_to_existing_session_appends_in_order() {
 
     lua.load(
         r#"
-        sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-        sessions_test = require("sessions.test")
+        sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+        sessions_test = require("sessions.test")(sessions)
         sessions.init()
         "#,
     )
@@ -648,9 +680,8 @@ fn resume_to_self_replays_log_so_chat_repaints() {
                 _trace[#_trace + 1] = "emit:" .. decoded.body.kind
             end
         end
-        sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-        sessions_test = require("sessions.test")
+        sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+        sessions_test = require("sessions.test")(sessions)
         sessions.init()
 
         -- Persist one chat.input.submit so replay has something to
@@ -713,8 +744,7 @@ fn failed_resume_retains_current_session() {
     set_package_path(&lua).expect("set package.path");
     lua.load(
         r#"
-        sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
+        sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
         sessions.init()
         _before_id = sessions.current_id()
         _before_path = sessions.current_path()
@@ -761,8 +791,7 @@ fn init_with_resume_id_cold_starts_without_session_end() {
             end
             return original_send(payload, target)
         end
-        sessions = require("libs.sessions")
-        sessions.configure {{ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }}
+        sessions = assert(require("libs.sessions").new({{ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }}, true))
         sessions.init("{target_id}")
         "#
     );
@@ -811,9 +840,8 @@ fn new_then_new_prunes_each_empty_predecessor() {
 
     lua.load(
         r#"
-        sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-        sessions_test = require("sessions.test")
+        sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+        sessions_test = require("sessions.test")(sessions)
         sessions.init()
         sessions_test._on_new_request(nil)  -- /new #1
         sessions_test._on_new_request(nil)  -- /new #2
@@ -858,8 +886,7 @@ fn failed_new_preserves_current_identity_and_emits_correlated_failure() {
         local json = nefor.json
         _sent = {}
         nefor.engine.send = function(payload) table.insert(_sent, payload) end
-        local sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
+        local sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
         sessions.init()
         _sent = {}
         _original_id = sessions.current_id()
@@ -908,9 +935,8 @@ fn new_after_submit_preserves_prior_session() {
 
     lua.load(
         r#"
-        sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-        sessions_test = require("sessions.test")
+        sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+        sessions_test = require("sessions.test")(sessions)
         sessions.init()
         local json = nefor.json
         -- Real user submit in the boot session.
@@ -988,9 +1014,8 @@ fn replay_window_frames_resume_and_skips_persistence_inside() {
                 _emits[#_emits + 1] = decoded.body.kind
             end
         end
-        sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-        sessions_test = require("sessions.test")
+        sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+        sessions_test = require("sessions.test")(sessions)
         sessions.init()
         _emits = {}
         "#,
@@ -1131,8 +1156,7 @@ fn resume_sets_global_replay_window_during_replay_burst() {
                 _active_trace[#_active_trace + 1] = decoded.body.kind .. ":" .. tostring(replay.active())
             end
         end
-        sessions = require("libs.sessions")
-        sessions.configure {{ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }}
+        sessions = assert(require("libs.sessions").new({{ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }}, true))
         sessions.init()
         _active_trace = {{}}
         sessions.resume("{target_id}")
@@ -1211,8 +1235,7 @@ fn large_resume_replays_complete_burst_without_progress_workaround() {
                 _resume_done_replayed = decoded.body.replayed
             end
         end
-        sessions = require("libs.sessions")
-        sessions.configure {{ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }}
+        sessions = assert(require("libs.sessions").new({{ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }}, true))
         sessions.init()
         sessions.resume("{target_id}")
         "#
@@ -1276,8 +1299,7 @@ fn resume_skips_malformed_and_non_object_jsonl_rows() {
                 end
             end
         end
-        sessions = require("libs.sessions")
-        sessions.configure {{ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }}
+        sessions = assert(require("libs.sessions").new({{ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }}, true))
         sessions.init()
         _seen = {{}}
         sessions.resume("{target_id}")
@@ -1340,8 +1362,7 @@ fn session_switch_cancels_stale_replay_before_new_window() {
             _trace[#_trace + 1] = kind .. ":" .. tostring(decoded.body.session_id)
           end
         end
-        local sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
+        local sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
         sessions.init()
         sessions.resume("66666666-2222-4333-8444-555555555555")
         sessions.resume("55555555-2222-4333-8444-555555555555")
@@ -1405,8 +1426,7 @@ fn cooperative_resume_exposes_numeric_byte_progress_before_completion() {
             _done = true
           end
         end
-        local sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
+        local sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
         sessions.init()
         sessions.resume("77777777-2222-4333-8444-555555555555")
         assert(_progress == nil and not _done)
@@ -1464,8 +1484,7 @@ fn resume_progress_is_monotonic_and_bounded() {
             _progress[#_progress + 1] = decoded.body.replayed
           end
         end
-        local sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
+        local sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
         sessions.init()
         _trace = {}
         sessions.resume("11111111-2222-4333-8444-555555555555")
@@ -1501,9 +1520,8 @@ fn failed_resume_preserves_current_identity_and_writable_history() {
     set_package_path(&lua).expect("set package.path");
     lua.load(
         r#"
-        local sessions = require("libs.sessions")
-        sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
-        local sessions_test = require("sessions.test")
+        local sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+        local sessions_test = require("sessions.test")(sessions)
         sessions.init()
         local json = nefor.json
         local function submit(text)
@@ -1633,8 +1651,7 @@ fn headless_persistence_filters_display_and_reports_flush_failure() {
     install_stub_nefor(&lua).unwrap();
     set_package_path(&lua).unwrap();
     lua.load(r#"
-      local sessions = require("libs.sessions")
-      sessions.configure { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }
+      local sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
       sessions.init()
       local sent = {}
       nefor.engine.send = function(payload) sent[#sent + 1] = nefor.json.decode(payload).body end

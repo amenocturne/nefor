@@ -17,15 +17,13 @@
 local loop_factory = require("libs.agentic-loop")
 local json = nefor.json
 
--- Seed an active session so the ambient MAG-workspace block can anchor a
--- workspace dir (mirrors a booted session in the live runtime). Set once —
--- the sessions module is separate state the loop's reset() doesn't touch.
-require("libs.sessions")._internals.state.current_session_id = "wf-mag-session"
+local session_id = "wf-mag-session"
 local sessions_root = nefor.fs.data_root() .. "/sessions"
 local workspace = require("libs.mag-workspace").new { sessions_root = sessions_root }
 local function loop_options(extra)
   local opts = {
     sessions_root = sessions_root,
+    current_session_id = function() return session_id end,
     provider = "ollama", tool_gate = "tool-gate",
     login_message = "Sign in to the configured provider before retrying.",
     lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead-turn.mag" },
@@ -490,7 +488,7 @@ local function project_pending_conversation(calls)
   assert(system_chunk.chunk.data:find("# MAG workspace", 1, true),
     "canonical system message carries ambient MAG context")
   local lead_workspace = workspace.lead_workspace(
-    require("libs.sessions").current_id())
+    session_id)
   assert(system_chunk.chunk.data:find("Writable source directory: `" .. lead_workspace .. "`", 1, true),
     "the lead's prompt names the lead's own workspace")
   assert(lead_workspace:match("/mag/lead$"), "the lead's workspace is its stable session folder")
@@ -547,7 +545,7 @@ do
     "an uncreated fresh root has a ready empty model context")
   local ready = find_kind(calls, "agentic_loop.ready")
   assert(ready ~= nil, "resume completion announces readiness for the empty session")
-  assert_eq(ready.body.session_id, require("libs.sessions").current_id(),
+  assert_eq(ready.body.session_id, session_id,
     "readiness names the active session")
 end
 
@@ -1659,7 +1657,7 @@ do
   fresh_loop()
   local exec = begin_turn("account for all work", "request-lifecycle-1")
   agentic_loop.acquire_request_obligation({ "request-lifecycle-1" },
-    "run:mag-run-detached", require("libs.sessions").current_id())
+    "run:mag-run-detached", session_id)
   _test.calls_clear()
   send_to_loop("mag", {
     kind = "mag.run_result",
@@ -1969,7 +1967,7 @@ do
   local request = "request-redispatch"
   local exec = begin_turn("start parallel work", request)
   local function acquire(run)
-    agentic_loop.acquire_request_obligation({ request }, "run:" .. run, require("libs.sessions").current_id())
+    agentic_loop.acquire_request_obligation({ request }, "run:" .. run, session_id)
   end
   local function terminal(run, text)
     send_to_loop("mag", { kind = "mag.run_result", run_id = run, status = "completed", result = { text = text } })

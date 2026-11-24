@@ -1,10 +1,9 @@
 local json = nefor.json
-local sessions = require("libs.sessions")
 local decoder = require("core.json_decode")
 local owned = decoder.owned
 local root = os.getenv("NEFOR_DATA_DIR") .. "/sessions"
 nefor.fs.mkdir_p(root)
-sessions.configure { root = root }
+local sessions = assert(require("libs.sessions").new({ root = root }, true))
 local path = root .. "/equivalence.jsonl"
 local file = assert(io.open(path, "w"))
 file:write(json.encode({ _session = true, session_id = "equivalence" }), "\n")

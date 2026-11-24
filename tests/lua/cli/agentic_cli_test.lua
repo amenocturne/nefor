@@ -8,7 +8,6 @@ local loop = {
   fail_request = function(id, error) failures[#failures + 1] = { id = id, error = error } end,
   interrupt_request = function(id) interruptions[#interruptions + 1] = id end,
 }
-package.loaded["libs.sessions"] = { ready = function() return false end }
 package.loaded["core.replay_window"] = { active = function() return false end }
 nefor.bus.on_event = function(pattern, callback) subscriptions[#subscriptions + 1] = { pattern, callback } end
 nefor.process = { spawn = function(spec) timers[#timers + 1] = spec; return #timers end }
@@ -27,8 +26,10 @@ local function reset()
   subscriptions, sent, exits, timers, out, err, failures, interruptions = {}, {}, {}, {}, {}, {}, {}, {}
   ready = false
 end
-local function start(format)
-  return cli.start { agentic_loop = loop, prompt = "question", format = format, readiness = {
+local function start(format, initial_session_id)
+  return cli.start { is_ready = loop.is_ready, fail_request = loop.fail_request,
+    interrupt_request = loop.interrupt_request, initial_session_id = initial_session_id,
+    prompt = "question", format = format, readiness = {
     required_plugins = { "tool-gate" },
     required_provider = function() return "provider" end,
     required_tools = { "read_file" },
@@ -207,8 +208,18 @@ assert(#exits == 0 and sent[1].body.kind == "sessions.flush_request")
 emit { kind = "sessions.flush_done", request_id = sent[1].body.request_id }
 assert(exits[1].code == 1 and nefor.json.decode(table.concat(out)).error.code == "startup_failure")
 reset()
-local invalid, invalid_err = cli.start { agentic_loop = loop, prompt = " ", readiness = {} }
+local invalid, invalid_err = cli.start { is_ready = loop.is_ready, fail_request = loop.fail_request,
+  interrupt_request = loop.interrupt_request, prompt = " ", readiness = {} }
 assert(invalid == nil and invalid_err.code == "invalid_startup_arguments")
 assert(#exits == 0 and #timers == 0)
+reset()
+local id = start("json", "already-active")
+assert(table.concat(err) == "session_id: already-active\n")
+ready = true
+emit { kind = "provider.hello" }
+emit { kind = "tool-gate.hello" }
+emit { kind = "tool.register", tools = { { name = "read_file" } } }
+assert(#sent == 1 and sent[1].body.submission_id == id)
+assert(cli.configure == nil and cli.run == nil)
 io.stdout, io.stderr = old_out, old_err
 print("agentic_cli_test: all assertions passed")
