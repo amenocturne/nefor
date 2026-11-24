@@ -113,6 +113,11 @@ admits a single half-open probe after a shared outage so concurrent agents do no
 retry in lockstep. Set `--stream-retry-timeout-seconds <seconds>` only when an
 embedding needs a finite elapsed recovery window.
 
+A failed Responses stream attempt on the request-scoped completion wire emits
+`retry_decision`, whether or not another attempt will run. The compositor logs
+its `failure_kind`, safe `failure_message`, and observed HTTP `status` when
+available. The diagnostic text excludes raw upstream responses and URLs.
+
 Image media returned by tools such as `read_image` is converted to Responses
 API `InputImage` items for vision-capable models. If the active model cannot
 accept images, the provider returns an explicit model-capability error instead

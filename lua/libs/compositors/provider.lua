@@ -978,13 +978,18 @@ function M.spawn_spec(name, command, opts)
           end
           if pending_requests[request_id] then
             report(translated)
-            if translated.event == "retry" then
+            -- Legacy stream notices still follow their existing report/toast route,
+            -- but only the completion wire diagnoses a pending direct request.
+            if env.body.kind ~= kinds.stream_retry
+                and (translated.event == "retry" or translated.event == "retry_decision")
+                and type(translated.failure_message) == "string" then
               nefor.log.warn("provider: failed attempt", {
                 provider = name,
                 request_id = request_id,
                 attempt = translated.attempt,
                 status = translated.status,
-                error = translated.message or translated.error or translated.retry_reason,
+                failure_kind = translated.failure_kind or translated.category,
+                error = translated.failure_message,
               })
             end
             -- Only the explicit transport-round notice contract guarantees a

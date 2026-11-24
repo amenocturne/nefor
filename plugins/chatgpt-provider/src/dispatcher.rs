@@ -329,7 +329,7 @@ fn retry_decision_body(
     decision: RetryDecision,
     state: StreamAttemptState,
 ) -> Map<String, Value> {
-    completion_event_body(
+    let mut body = completion_event_body(
         args,
         request_id,
         "retry_decision",
@@ -359,8 +359,13 @@ fn retry_decision_body(
                 Value::Bool(state.tool_state_observed),
             ),
             ("error", Value::String(failure.message.clone())),
+            ("failure_message", Value::String(failure.diagnostic.clone())),
         ],
-    )
+    );
+    if let Some(status) = failure.status {
+        body.insert("status".into(), status.into());
+    }
+    body
 }
 
 fn attempt_discarded_body(
@@ -3709,6 +3714,8 @@ impl StreamFailureKind {
 struct StreamFailure {
     kind: StreamFailureKind,
     message: String,
+    diagnostic: String,
+    status: Option<u16>,
     retryable: bool,
 }
 
@@ -3724,6 +3731,35 @@ impl StreamFailure {
             }
             _ => false,
         };
+        // Keep remote text and URLs out of the aggregate log, without changing the
+        // error already used for stream reports and terminal results.
+        let (diagnostic, status) = match &error {
+            ChatgptError::ResponsesEndpoint { status, .. } => (
+                reqwest::StatusCode::from_u16(*status)
+                    .map(|code| format!("HTTP {code}"))
+                    .unwrap_or_else(|_| format!("HTTP {status}")),
+                Some(*status),
+            ),
+            ChatgptError::Http(error) => (
+                if error.is_timeout() {
+                    "timed out sending Responses request"
+                } else if error.is_connect() {
+                    "could not connect to Responses endpoint"
+                } else {
+                    "could not send Responses request"
+                }
+                .into(),
+                error.status().map(|status| status.as_u16()),
+            ),
+            ChatgptError::ResponsesStreamRead(_) => ("could not read response stream".into(), None),
+            ChatgptError::ResponsesStreamParse(_) => {
+                ("could not parse response stream".into(), None)
+            }
+            ChatgptError::ResponsesStreamIdleTimeout { .. }
+            | ChatgptError::ResponsesStreamRecoveryTimeout { .. }
+            | ChatgptError::ResponsesStreamEnded => (error.to_string(), None),
+            _ => ("Responses stream failed".into(), None),
+        };
         let kind = match error {
             ChatgptError::ResponsesStreamRead(_) => StreamFailureKind::BodyRead,
             ChatgptError::ResponsesStreamIdleTimeout { .. } => StreamFailureKind::IdleTimeout,
@@ -3738,6 +3774,8 @@ impl StreamFailure {
         Self {
             kind,
             message: format!("stream error: {error}"),
+            diagnostic,
+            status,
             retryable: kind.transport_retryable() || request_retryable,
         }
     }
@@ -3746,6 +3784,8 @@ impl StreamFailure {
         Self {
             kind: StreamFailureKind::Semantic,
             message: response_failure_message(response),
+            diagnostic: "provider reported response.failed".into(),
+            status: None,
             retryable: response_failure_is_transient(response),
         }
     }
@@ -4780,7 +4820,8 @@ async fn run_turn(
             final_stream_attempts = pre_output_stream_retries + 1;
             final_terminal_event_seen = terminal_event_seen;
 
-            if let Some(failure) = iter_failure.take() {
+            if let Some(mut failure) = iter_failure.take() {
+                failure.status = failure.status.or(stream.status());
                 let attempt = pre_output_stream_retries + 1;
                 let candidate_delay = pre_output_retry_delay(attempt);
                 let state = StreamAttemptState {
@@ -4804,23 +4845,26 @@ async fn run_turn(
                 } else {
                     Duration::ZERO
                 };
-                tracing::warn!(
-                    chat_id = %chat_id,
-                    attempt,
-                    max_attempts = ctx.stream_retry_policy.max_attempts,
-                    retry = decision.retry,
-                    retry_reason = decision.reason.as_str(),
-                    failure_kind = failure.kind.as_str(),
-                    terminal_event_seen,
-                    visible_state_observed = state.visible_state_observed,
-                    native_output_state_observed = state.native_output_state_observed,
-                    tool_state_observed = state.tool_state_observed,
-                    elapsed_ms = retry_elapsed.as_millis() as u64,
-                    budget_ms = ctx.stream_retry_policy.budget.map(|budget| budget.as_millis() as u64),
-                    delay_ms = delay.as_millis() as u64,
-                    error = %failure.message,
-                    "Responses stream retry decision",
-                );
+                if direct_request.is_none() {
+                    tracing::warn!(
+                        chat_id = %chat_id,
+                        attempt,
+                        max_attempts = ctx.stream_retry_policy.max_attempts,
+                        retry = decision.retry,
+                        retry_reason = decision.reason.as_str(),
+                        failure_kind = failure.kind.as_str(),
+                        terminal_event_seen,
+                        visible_state_observed = state.visible_state_observed,
+                        native_output_state_observed = state.native_output_state_observed,
+                        tool_state_observed = state.tool_state_observed,
+                        elapsed_ms = retry_elapsed.as_millis() as u64,
+                        budget_ms = ctx.stream_retry_policy.budget.map(|budget| budget.as_millis() as u64),
+                        delay_ms = delay.as_millis() as u64,
+                        status = failure.status,
+                        error = %failure.diagnostic,
+                        "Responses stream retry decision",
+                    );
+                }
                 if let Some((request_id, _)) = &direct_request {
                     if decision.retry && state.has_provisional_state() {
                         let body =
@@ -5204,6 +5248,44 @@ fn body_signals_reasoning_unsupported(body: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_decision_diagnostics_exclude_untrusted_endpoint_body() {
+        let failure = StreamFailure::from_error(ChatgptError::ResponsesEndpoint {
+            status: 503,
+            body: "untrusted upstream text".into(),
+        });
+        let args = args();
+        let body = retry_decision_body(
+            &args,
+            "completion",
+            1,
+            Duration::from_millis(250),
+            &failure,
+            RetryDecision {
+                retry: true,
+                reason: RetryDecisionReason::RetryableProvisionalFailure,
+            },
+            StreamAttemptState {
+                visible_state_observed: false,
+                native_output_state_observed: false,
+                tool_state_observed: false,
+                terminal_event_seen: false,
+            },
+        );
+        assert_eq!(
+            body["kind"],
+            format!("{}completion.event", args.event_prefix())
+        );
+        assert_eq!(body["event"], "retry_decision");
+        assert_eq!(body["failure_kind"], "endpoint");
+        assert_eq!(body["status"], 503);
+        assert_eq!(body["failure_message"], "HTTP 503 Service Unavailable");
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("untrusted upstream text"));
+    }
 
     fn args() -> ServeArgs {
         ServeArgs {

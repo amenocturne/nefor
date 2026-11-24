@@ -1355,3 +1355,89 @@ fn canonical_retry_preserves_progress_and_toasts_only_pending_current_requests()
     .exec()
     .expect("canonical progress visibility and cancellation guards");
 }
+
+#[test]
+fn provider_retry_wire_events_log_failure_diagnostics_without_changing_toasts() {
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("install nefor stub");
+    set_package_path(&lua).expect("set package.path");
+    lua.load(r#"
+      local warnings = {}
+      nefor.log.warn = function(message, fields)
+        warnings[#warnings + 1] = { message = message, fields = fields }
+      end
+      local provider = require("libs.compositors.provider")
+      local function exercise(lib, name, canonical, legacy, expected_kind, toast_count)
+        local spec = provider.spawn_spec(name, { "/bin/true" }, {
+          translator_lib = lib, tool_gate = "gate", agentic_loop = {}, conversations = {
+            context = function() return { messages = {}, watermark = 1 } end,
+            watermark = function() return 1 end,
+          },
+        })
+        local function emit(body)
+          spec.from_plugin({{ type = "event", from = name, body = body }})
+        end
+        emit(canonical)
+        assert(#warnings == 0, "unmatched retry must not log")
+        spec.to_plugin({{ type = "event", from = "conversation-manager", body = {
+          kind = "conversation.provider.invoke", approval_policy = "Default", provider = name,
+          request_id = canonical.request_id, conversation_id = "conversation", watermark = 1,
+        }}})
+        assert(#_test.delivered() == 1, "fixture must register a live request")
+        _test.sent()
+        emit(legacy)
+        assert(#warnings == 0, "legacy alternate is not a completion diagnostic")
+        emit(canonical)
+        assert(#warnings == 1 and warnings[1].message == "provider: failed attempt")
+        local fields = warnings[1].fields
+        local expected = { provider = name, request_id = canonical.request_id,
+          attempt = canonical.attempt, status = canonical.status, failure_kind = expected_kind,
+          error = canonical.failure_message }
+        for key, value in pairs(expected) do assert(fields[key] == value, key) end
+        for key, value in pairs(fields) do assert(expected[key] == value, key) end
+        local toasts, reports = {}, {}
+        for _, sent in ipairs(_test.sent()) do
+          if sent.kind == "chat.toast" then toasts[#toasts + 1] = sent.body end
+          if sent.kind == "conversation.provider.event.reported" then
+            reports[#reports + 1] = sent.body
+          end
+        end
+        assert(#toasts == toast_count)
+        for _, toast in ipairs(toasts) do
+          assert(toast.text == canonical.message and toast.level == "warn" and toast.ttl_ms == 1750)
+        end
+        local report = reports[#reports]
+        assert(report.event == canonical.event and report.retry == canonical.retry)
+        assert(report.failure_message == canonical.failure_message and report.status == canonical.status)
+        warnings = {}
+      end
+      exercise("openai-provider", "compatible", {
+        kind = "compatible.completion.event", request_id = "completion", event = "retry",
+        attempt = 1, phase = "attempt", delay_ms = 250, status = 503, category = "server",
+        message = "server HTTP 503; round 1/2 attempt 1/3; next round 1 attempt 2 in 250ms",
+        failure_message = "HTTP 503 Service Unavailable",
+      }, {
+        kind = "compatible.stream.retry", id = "completion", chat_id = "completion",
+        attempt = 1, phase = "attempt", delay_ms = 250, status = 503, category = "server",
+        message = "server HTTP 503; round 1/2 attempt 1/3; next round 1 attempt 2 in 250ms",
+        failure_message = "HTTP 503 Service Unavailable",
+      }, "server", 2)
+      exercise("chatgpt-provider", "chatgpt", {
+        kind = "chatgpt.completion.event", request_id = "completion", event = "retry_decision",
+        attempt = 1, retry = true, retry_reason = "retryable_provisional_failure",
+        failure_kind = "endpoint", delay_ms = 250, status = 503,
+        error = "stream error: HTTP 503: untrusted upstream text",
+        failure_message = "HTTP 503 Service Unavailable",
+      }, {
+        kind = "chatgpt.stream.retry", chat_id = "completion", attempt = 1,
+        retry = true, retry_reason = "retryable_provisional_failure", failure_kind = "endpoint",
+        delay_ms = 250, message = "stream error: HTTP 503: untrusted upstream text",
+      }, "endpoint", 0)
+      exercise("chatgpt-provider", "chatgpt", {
+        kind = "chatgpt.completion.event", request_id = "completion", event = "retry_decision",
+        attempt = 2, retry = false, retry_reason = "elapsed_budget_exhausted",
+        failure_kind = "recovery_timeout", delay_ms = 0,
+        error = "stream error: recovery timed out", failure_message = "recovery timed out",
+      }, { kind = "chatgpt.stream.retry", chat_id = "completion", attempt = 1 }, "recovery_timeout", 0)
+    "#).exec().expect("both provider translators and compositor retry diagnostics");
+}

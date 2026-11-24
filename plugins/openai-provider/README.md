@@ -119,10 +119,12 @@ separate.
 
 Cancellation interrupts both waits, header acquisition, error/non-SSE body
 reads and SSE consumption. Header timeout applies anew to every send.
-`completion.event` with `event="retry"` and legacy `<prefix>.stream.retry` carry
+`<prefix>.completion.event` with `event="retry"` and legacy `<prefix>.stream.retry` carry
 `phase`, `round`, `max_rounds`, `attempt`, `max_attempts`, `next_round`,
 `next_attempt`, `total_attempts`, `delay_ms`, `category`, optional `status`, and a
-safe `message`. Categories are `rate_limit`, `server`, `transport`, and
+safe `message` for the toast plus a separate `failure_message` for diagnostics.
+`status` records the observed HTTP response, including a successful status if
+the failure happened while reading the stream. Categories are `rate_limit`, `server`, `transport`, and
 `stream_transport`; notices never contain raw server bodies. Both routes produce
 visible toasts, with canonical notices correlated only to pending current-session
 requests. Budget errors add `retry` metadata with the same counters/category and

@@ -318,9 +318,12 @@ impl ResponsesClient {
 
         turn.capture_response_headers(response.headers());
         let usage = UsageSnapshot::from_headers(response.headers());
+        let status = response.status().as_u16();
         let byte_stream = response.bytes_stream();
         let parsed = parse_byte_stream(byte_stream, self.sse_idle_timeout);
-        Ok(ResponseStream::new(Box::pin(parsed), usage))
+        let mut stream = ResponseStream::new(Box::pin(parsed), usage);
+        stream.status = Some(status);
+        Ok(stream)
     }
 
     pub async fn usage(&self, auth: &AuthSnapshot) -> Result<UsageSnapshot, ChatgptError> {

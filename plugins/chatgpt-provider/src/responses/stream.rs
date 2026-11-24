@@ -115,6 +115,7 @@ pub enum ResponseEvent {
 pub struct ResponseStream {
     inner: BoxStream<'static, Result<ResponseEvent, ChatgptError>>,
     usage: Option<UsageSnapshot>,
+    pub(super) status: Option<u16>,
 }
 
 impl ResponseStream {
@@ -122,7 +123,15 @@ impl ResponseStream {
         inner: BoxStream<'static, Result<ResponseEvent, ChatgptError>>,
         usage: Option<UsageSnapshot>,
     ) -> Self {
-        Self { inner, usage }
+        Self {
+            inner,
+            usage,
+            status: None,
+        }
+    }
+
+    pub(crate) fn status(&self) -> Option<u16> {
+        self.status
     }
 
     pub fn usage(&self) -> Option<&UsageSnapshot> {

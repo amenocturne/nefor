@@ -198,7 +198,7 @@ impl RetryExhaustionReason {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetryProgress {
     pub phase: RetryPhase,
     pub round: usize,
@@ -211,6 +211,7 @@ pub struct RetryProgress {
     pub failed_attempt: usize,
     pub max_attempts: usize,
     pub next_delay: Duration,
+    pub failure_message: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -253,8 +254,9 @@ impl RetryProgress {
             "next_round": self.next_round, "next_attempt": self.next_attempt,
             "total_attempts": self.total_attempts, "delay_ms": self.next_delay.as_millis() as u64,
             "category": self.category,
+            "failure_message": self.failure_message,
             "message": format!("{}{}; round {}/{} attempt {}/{}; next round {} attempt {} in {}ms",
-                self.category.as_str(), self.status.map(|status| format!(" HTTP {status}")).unwrap_or_default(),
+                self.category.as_str(), self.status.filter(|_| self.category != RetryCategory::StreamTransport).map(|status| format!(" HTTP {status}")).unwrap_or_default(),
                 self.round, self.max_rounds, self.failed_attempt, self.max_attempts,
                 self.next_round, self.next_attempt, self.next_delay.as_millis())
         }).as_object().cloned().unwrap_or_default();
@@ -559,15 +561,21 @@ where
                 _ = cancel.cancelled() => return Ok(interrupted(&mut wire, total_attempts)),
                 sent = tokio::time::timeout(Duration::from_millis(retry_policy.response_headers_timeout_ms), builder.send()) => match sent {
                     Ok(Ok(response)) => Ok(response),
-                    Ok(Err(error)) => Err(StreamError::Request(reqwest_error_detail(&error))),
-                    Err(_) => Err(StreamError::Request(format!("timed out waiting for response headers after {}ms", retry_policy.response_headers_timeout_ms))),
+                    Ok(Err(error)) => Err((StreamError::Request(reqwest_error_detail(&error)), request_failure_message(&error).into())),
+                    Err(_) => {
+                    let message = format!("timed out waiting for response headers after {}ms", retry_policy.response_headers_timeout_ms);
+                    Err((StreamError::Request(message.clone()), message))
+                }
                 }
             };
             let mut received_retry_after = None;
-            let (error, category, status) = match sent {
-                Err(error) => (error, RetryCategory::Transport, None),
+            let mut response_status = None;
+            let (error, category, status, failure_message) = match sent {
+                Err((error, message)) => (error, RetryCategory::Transport, None, message),
                 Ok(response) => {
-                    let status = response.status().as_u16();
+                    let http_status = response.status();
+                    let status = http_status.as_u16();
+                    response_status = Some(status);
                     let received_at = tokio::time::Instant::now();
                     received_retry_after =
                         retry_after_delay(response.headers(), std::time::SystemTime::now())
@@ -595,9 +603,12 @@ where
                         .await
                         {
                             Ok(outcome) => return Ok(outcome),
-                            Err(failure) if failure.replay_safe => {
-                                (failure.error, RetryCategory::StreamTransport, None)
-                            }
+                            Err(failure) if failure.replay_safe => (
+                                failure.error,
+                                RetryCategory::StreamTransport,
+                                None,
+                                failure.diagnostic.into(),
+                            ),
                             Err(failure) => {
                                 wire.error(Some(total_attempts), failure.error.to_string());
                                 return Err(failure.error);
@@ -644,6 +655,7 @@ where
                                 RetryCategory::Server
                             },
                             Some(status),
+                            format!("HTTP {http_status}"),
                         )
                     }
                 }
@@ -705,8 +717,9 @@ where
                 next_attempt: if exhausted { 1 } else { attempt + 1 },
                 total_attempts,
                 category,
-                status,
+                status: response_status,
                 next_delay: delay,
+                failure_message,
             });
             wire.retry(
                 total_attempts,
@@ -791,6 +804,7 @@ impl RetryPolicy {
 struct StreamAttemptFailure {
     error: StreamError,
     replay_safe: bool,
+    diagnostic: &'static str,
 }
 
 impl StreamAttemptFailure {
@@ -800,7 +814,11 @@ impl StreamAttemptFailure {
             && outcome.reasoning_text.is_empty()
             && outcome.reasoning_continuation.is_none()
             && tool_calls.is_empty();
-        Self { error, replay_safe }
+        Self {
+            error,
+            replay_safe,
+            diagnostic: "response stream ended before a complete semantic response",
+        }
     }
 }
 
@@ -839,11 +857,17 @@ where
                         if stream_semantically_complete(&outcome) && buffer.is_empty() {
                             break;
                         }
-                        return Err(StreamAttemptFailure::new(
+                        let mut failure = StreamAttemptFailure::new(
                             StreamError::Body(reqwest_error_detail(&error)),
                             &outcome,
                             &tool_calls,
-                        ));
+                        );
+                        failure.diagnostic = if error.is_timeout() {
+                            "timed out reading response stream"
+                        } else {
+                            "could not read response stream"
+                        };
+                        return Err(failure);
                     }
                     Some(Ok(bytes)) => {
                         wire.stream_data(successful_attempt, &bytes);
@@ -887,6 +911,7 @@ where
             return Err(StreamAttemptFailure {
                 error,
                 replay_safe: false,
+                diagnostic: "incomplete streamed tool call",
             });
         }
     };
@@ -1021,6 +1046,17 @@ pub async fn list_models(
     wire.response_body(1, &body_bytes);
     wire.end(Some(1), "response_complete");
     Ok(parse_models_response(&String::from_utf8_lossy(&body_bytes)))
+}
+
+// Raw transport errors can contain the configured URL or other request data.
+fn request_failure_message(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "timed out sending provider request"
+    } else if error.is_connect() {
+        "could not connect to provider"
+    } else {
+        "could not send provider request"
+    }
 }
 
 fn reqwest_error_detail(err: &reqwest::Error) -> String {
@@ -1332,6 +1368,31 @@ impl ToolCallAccumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_progress_diagnostics_keep_stream_status_out_of_toast() {
+        let fields = RetryProgress {
+            phase: RetryPhase::Attempt,
+            round: 1,
+            max_rounds: 2,
+            next_round: 1,
+            next_attempt: 2,
+            total_attempts: 1,
+            category: RetryCategory::StreamTransport,
+            status: Some(200),
+            failed_attempt: 1,
+            max_attempts: 3,
+            next_delay: Duration::from_millis(250),
+            failure_message: "could not read response stream".into(),
+        }
+        .fields();
+        assert_eq!(fields["status"], 200);
+        assert_eq!(fields["failure_message"], "could not read response stream");
+        assert_eq!(
+            fields["message"],
+            "stream_transport; round 1/2 attempt 1/3; next round 1 attempt 2 in 250ms"
+        );
+    }
 
     fn selected_policy() -> RetryPolicy {
         RetryPolicy::from_json(r#"{"max_attempts":8,"max_rounds":6,"backoff_multiplier":2,"initial_delay_ms":500,"max_delay_ms":30000,"round_cooldown_ms":60000,"jitter_bps":1000,"response_headers_timeout_ms":120000}"#).unwrap()
