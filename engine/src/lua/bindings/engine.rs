@@ -1,4 +1,4 @@
-//! `nefor.engine.send` / `nefor.engine.deliver` — outbound paths from Lua.
+//! Outbound paths from Lua: publication and direct delivery.
 //!
 //! Dispatch (`init.lua`'s `function dispatch(current_log) ... end`) is
 //! the policy engine. Two structurally different operations live here:
@@ -7,7 +7,8 @@
 //!   a new envelope onto the bus. The broker stamps it as `Origin::Step`,
 //!   appends a [`LogEntry`](crate::event_log::LogEntry), and writes the line
 //!   to the target peer (broadcast = every connected peer). One emission,
-//!   one log entry. Lua exposes this as `nefor.engine.send(payload, target?)`.
+//!   one log entry. Lua exposes this as `nefor.engine.send(payload, target?)`
+//!   or `nefor.engine.try_send(payload, target?)` to return admission errors as values.
 //! * [`deliver`](EngineOps::deliver) — **delivery**. The Lua caller is
 //!   forwarding an emission that's already been logged (e.g. ncp.lua's
 //!   per-peer fan-out of a plugin's broadcast event). The broker writes
@@ -120,7 +121,42 @@ pub trait EngineOps: Send + Sync {
     fn request_shutdown(&self, _code: i32, _reason: String, _grace_ms: u64) {}
 }
 
-/// Install `nefor.engine.send` onto `nefor_tbl`.
+fn parse_send_args(
+    binding: &str,
+    args: mlua::Variadic<Value>,
+) -> mlua::Result<(SendTarget, String)> {
+    let payload = match args.first() {
+        Some(Value::String(s)) => s.to_str()?.to_owned(),
+        Some(other) => {
+            return Err(mlua::Error::runtime(format!(
+                "nefor.engine.{binding}: payload must be a string (got {})",
+                other.type_name(),
+            )));
+        }
+        None => {
+            return Err(mlua::Error::runtime(format!(
+                "nefor.engine.{binding}: payload required (first argument must be a string)",
+            )));
+        }
+    };
+    let target = match args.get(1) {
+        None | Some(Value::Nil) => SendTarget::Broadcast,
+        Some(Value::String(s)) => {
+            let name = PluginName::new(s.to_str()?.to_owned())
+                .map_err(|e| mlua::Error::runtime(format!("nefor.engine.{binding}: {e}")))?;
+            SendTarget::Targeted(name)
+        }
+        Some(other) => {
+            return Err(mlua::Error::runtime(format!(
+                "nefor.engine.{binding}: target must be a string or nil (got {})",
+                other.type_name(),
+            )));
+        }
+    };
+    Ok((target, payload))
+}
+
+/// Install `nefor.engine` onto `nefor_tbl`.
 pub fn install_engine(
     lua: &Lua,
     nefor_tbl: &Table,
@@ -165,40 +201,28 @@ pub fn install_engine(
 
     let ops_for_send = Arc::clone(&ops);
     let send_fn = lua.create_function(move |_, args: mlua::Variadic<Value>| {
-        let payload = match args.first() {
-            Some(Value::String(s)) => s.to_str()?.to_owned(),
-            Some(other) => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.engine.send: payload must be a string (got {})",
-                    other.type_name(),
-                )));
-            }
-            None => {
-                return Err(mlua::Error::runtime(
-                    "nefor.engine.send: payload required (first argument must be a string)",
-                ));
-            }
-        };
-        let target = match args.get(1) {
-            None | Some(Value::Nil) => SendTarget::Broadcast,
-            Some(Value::String(s)) => {
-                let name = PluginName::new(s.to_str()?.to_owned())
-                    .map_err(|e| mlua::Error::runtime(format!("nefor.engine.send: {e}")))?;
-                SendTarget::Targeted(name)
-            }
-            Some(other) => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.engine.send: target must be a string or nil (got {})",
-                    other.type_name(),
-                )));
-            }
-        };
+        let (target, payload) = parse_send_args("send", args)?;
         ops_for_send
             .send(target, payload)
             .map_err(mlua::Error::external)?;
         Ok(())
     })?;
     engine.set("send", send_fn)?;
+
+    let ops_for_try_send = Arc::clone(&ops);
+    let try_send_fn = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
+        let (target, payload) = parse_send_args("try_send", args)?;
+        match ops_for_try_send.send(target, payload) {
+            Ok(()) => Ok((Some(true), None)),
+            Err(error) => {
+                let value = lua.create_table()?;
+                value.set("code", error.kind())?;
+                value.set("message", error.to_string())?;
+                Ok((None, Some(value)))
+            }
+        }
+    })?;
+    engine.set("try_send", try_send_fn)?;
 
     // nefor.engine.deliver(peer, payload) — write `payload` to one peer's
     // stdin without appending a log entry. Used by the dispatch hook's

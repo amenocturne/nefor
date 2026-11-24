@@ -1609,6 +1609,64 @@ mod tests {
         assert!(lock_shared(&shared).event_log.is_empty());
     }
 
+    #[test]
+    fn lua_try_send_returns_admission_errors_without_publishing() {
+        let shared = shared_state();
+        let host = build_host(
+            &shared,
+            "function dispatch(current) dispatched = current end",
+        );
+        host.exec_str(
+            "reject.lua",
+            r#"
+            local ok, err = nefor.engine.try_send("a\nb", "peer")
+            assert(ok == nil and type(err) == "table")
+            assert(err.code == "invalid_framing")
+            assert(err.message == "invalid_framing: embedded LF")
+
+            ok, err = nefor.engine.try_send(string.rep("x", 16777216))
+            assert(ok == nil and type(err) == "table")
+            assert(err.code == "frame_too_large")
+            assert(err.message == "frame_too_large: 16777217 wire bytes exceeds 16777216")
+        "#,
+        )
+        .unwrap();
+        assert!(lock_shared(&shared).event_log.is_empty());
+
+        host.exec_str(
+            "publish.lua",
+            r#"
+            local function publish(payload, target)
+                nefor.engine.send(payload, target)
+                local ok, err = nefor.engine.try_send(payload, target)
+                assert(ok == true and err == nil)
+            end
+            publish("targeted\n", "peer")
+            publish("broadcast\n")
+        "#,
+        )
+        .unwrap();
+        let mut broker = Broker::new(shared, host);
+        broker.drain_pending_dispatch();
+        broker
+            .host
+            .exec_str(
+                "check.lua",
+                r#"
+            assert(#dispatched == 4)
+            for i, entry in ipairs(dispatched) do
+                assert(entry.origin == "step")
+                if i <= 2 then
+                    assert(entry.payload == "targeted" and entry.target == "peer")
+                else
+                    assert(entry.payload == "broadcast" and entry.target == nil)
+                end
+            end
+        "#,
+            )
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn overflow_is_attributed_and_coalesced() {
         let shared = shared_state();

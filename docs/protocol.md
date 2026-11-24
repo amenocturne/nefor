@@ -32,19 +32,20 @@ Events sent before readiness are rejected with an error direct-delivered to the 
 
 ## Bus publishing and delivery
 
-Lua exposes three engine paths:
+Lua exposes these engine bindings:
 
 - nefor.engine.send(payload, target?) publishes a Step entry to the in-memory bus log. The broker drain invokes Lua dispatch for the new tail.
+- `nefor.engine.try_send(payload, target?)` uses the same publication path and returns `true, nil` on success or `nil, { code, message }` on admission rejection. `code` is `invalid_framing` or `frame_too_large`; `message` is the broker’s diagnostic string. Invalid Lua arguments still raise.
 - nefor.engine.deliver(peer, payload) writes one line to one peer stdin without appending a bus-log entry.
 - nefor.engine.deliver_batch(peer, payloads) writes a finite ordered batch to one peer without appending bus-log entries or applying the ordinary live-queue overflow policy. Earlier deliveries drain first; later deliveries and connection close cannot overtake the batch. This path is intended for replay/state restoration, not unbounded live streams.
 
-All three paths normalize one optional final LF and reject remaining literal LF. The maximum is `16 * 1024 * 1024` UTF-8 wire bytes, including the one emitted LF. JSON-escaped `\\n` remains ordinary content; the engine does not parse JSON for admission. Rejected `send` publishes nothing. `deliver_batch` validates every member before any enqueue: a later invalid member admits none. Atomic admission is not atomic writing, peer consumption, callback effects, or execution.
+All four bindings normalize one optional final LF and reject remaining literal LF. The maximum is `16 * 1024 * 1024` UTF-8 wire bytes, including the one emitted LF. JSON-escaped `\\n` remains ordinary content; the engine does not parse JSON for admission. Rejected `send` and `try_send` publish nothing. `deliver_batch` validates every member before any enqueue: a later invalid member admits none. Atomic admission is not atomic writing, peer consumption, callback effects, or execution.
 
-Bindings raise admission/enqueue errors usable with `pcall`. `nefor.engine.error_kind(err)` classifies the returned error as `frame_too_large`, `invalid_framing`, `unavailable`, or `writer_closed` (nil for other errors). A missing or disconnected delivery target is an error, not acknowledged loss. `send` is publication, not a delivery acknowledgement: its optional target is routing metadata consumed by Lua, and may identify an in-VM actor.
+Except for `try_send`, these bindings raise admission/enqueue errors usable with `pcall`. `nefor.engine.error_kind(err)` classifies the caught error as `frame_too_large`, `invalid_framing`, `unavailable`, or `writer_closed` (nil for other errors). A missing or disconnected delivery target is an error, not acknowledged loss. `send` and `try_send` are publication, not delivery acknowledgements: the optional target is routing metadata consumed by Lua, and may identify an in-VM actor.
 
 Rust SDK producers use `nefor_plugin_sdk::checked_send(&sender, message).await`, returning typed `TransportError::FrameTooLarge { bytes, limit_bytes }`, `InvalidFraming`, or `WriterClosed` before enqueue. Producers own small correlated rejection responses; the transport does not infer application IDs. Successful enqueue does not promise OS write or peer consumption. The stdout writer defensively closes on unchecked invalid sends. The bounded stdin reader ends after one size, invalid-UTF-8, or I/O error, without interpreting the oversized remainder as a new frame. A final unterminated EOF frame is still accepted. Malformed bounded JSON is a parse error, not transport death; readiness ignores parse errors but returns terminal transport faults.
 
-The bus log contains only payloads explicitly published with send. Session persistence is implemented by Lua session actors that observe the bus; the engine itself writes no session jsonl.
+The bus log contains only payloads explicitly published with `send` or `try_send`. Session persistence is implemented by Lua session actors that observe the bus; the engine itself writes no session jsonl.
 
 Default core.ncp routing offers published Step events to ready wrappers. Without a wrapper override, delivery:
 
