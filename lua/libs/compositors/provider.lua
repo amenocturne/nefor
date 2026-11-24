@@ -41,6 +41,7 @@
 -- options; this actor reads the manager-owned conversation view and delivers the
 -- expanded native request directly to its process.
 
+local provider_protocol = require("nefor.provider_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local M = {}
@@ -240,8 +241,7 @@ function M.spawn_spec(name, command, opts)
       function(fact) emit_synthetic(name, { kind = "conversation.fact.append", fact = fact }) end)
 
   local function report(body)
-    local reported = clone_table(body or {})
-    reported.kind = "conversation.provider.event.reported"
+    local reported = provider_protocol.event_reported(clone_table(body or {}))
     reported.provider = name
     emit_synthetic(name, reported)
   end
@@ -401,6 +401,11 @@ function M.spawn_spec(name, command, opts)
     if ok and type(native) == "table" then translator.deliver(native) end
     return true
   end
+
+  local provider_handler = require("nefor.message_type").receiver {
+    [provider_protocol.generate] = begin_request,
+    [provider_protocol.cancel] = cancel_request,
+  }
 
   local function canonical_decimal(value)
     local text, allow_exponent
@@ -1211,12 +1216,9 @@ function M.spawn_spec(name, command, opts)
           end
           goto continue
         end
-        if type(env.body) == "table" and env.body.kind == "conversation.provider.invoke" then
-          begin_request(env.body)
-          goto continue
-        end
-        if type(env.body) == "table" and env.body.kind == "conversation.provider.cancel" then
-          cancel_request(env.body)
+        local handle_provider = type(env.body) == "table" and provider_handler(env.body.kind)
+        if handle_provider then
+          handle_provider(env.body)
           goto continue
         end
         if type(env.body) == "table"

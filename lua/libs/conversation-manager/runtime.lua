@@ -1,4 +1,5 @@
 local json_decode = require("core.json_decode")
+local provider_protocol = require("nefor.provider_protocol")
 local manager = require("libs.conversation-manager")
 local domain = manager.domain
 local projection = require("libs.conversation-manager.projection")
@@ -412,9 +413,14 @@ function M.build(options)
     end
   end
 
+  local rejection_types = {
+    invoke = provider_protocol.invoke_rejected,
+    cancel = provider_protocol.cancel_rejected,
+    event = provider_protocol.event_rejected,
+  }
+
   local function provider_rejection(action, body, code, context)
-    send({
-      kind = "conversation.provider." .. action .. ".rejected",
+    send(rejection_types[action] {
       request_id = type(body) == "table" and body.request_id or nil,
       conversation_id = type(body) == "table" and body.conversation_id or nil,
       provider = type(body) == "table" and body.provider or nil,
@@ -468,8 +474,7 @@ function M.build(options)
       provider = body.provider,
       model = body.model,
     }
-    local invocation = {
-      kind = "conversation.provider.invoke",
+    local invocation = provider_protocol.generate {
       request_id = body.request_id,
       conversation_id = body.conversation_id,
       provider = body.provider,
@@ -507,8 +512,7 @@ function M.build(options)
     local active = matching_invocation("cancel", body)
     if not active then return end
     active_invocations[body.request_id] = nil
-    send({
-      kind = "conversation.provider.cancel",
+    send(provider_protocol.cancel {
       request_id = body.request_id,
       conversation_id = active.conversation_id,
       provider = body.provider,
@@ -531,8 +535,7 @@ function M.build(options)
       provider_rejection("event", body, "invalid_provider_event")
       return
     end
-    local event = {
-      kind = "conversation.provider.event",
+    local event = provider_protocol.event {
       request_id = body.request_id,
       conversation_id = active.conversation_id,
       provider = body.provider,
@@ -806,6 +809,12 @@ function M.build(options)
       requester = subscription.requester, values = values })
   end
 
+  local provider_handler = require("nefor.message_type").receiver {
+    [provider_protocol.invoke_requested] = handle_provider_invoke,
+    [provider_protocol.cancel_requested] = handle_provider_cancel,
+    [provider_protocol.event_reported] = handle_provider_event,
+  }
+
   local function receive_msg(entry)
     if type(entry.payload) ~= "string" or entry.payload == "" then return end
     local ok, decoded = pcall(json_decode.owned, entry.payload)
@@ -862,9 +871,8 @@ function M.build(options)
     if body.kind == "conversation.context.compact.failed" then
       handle_compaction_terminal(body, "context_compaction_failed"); return
     end
-    if body.kind == "conversation.provider.invoke.request" then handle_provider_invoke(body); return end
-    if body.kind == "conversation.provider.cancel.request" then handle_provider_cancel(body); return end
-    if body.kind == "conversation.provider.event.reported" then handle_provider_event(body); return end
+    local handle_provider = provider_handler(body.kind)
+    if handle_provider then handle_provider(body); return end
     if body.kind == "conversation.usage.expose" then handle_usage_expose(body, decoded.from); return end
     if body.kind == "conversation.usage.query" then handle_usage_query(body, decoded.from); return end
     if body.kind == "conversation.usage.subscribe" then handle_usage_subscribe(body, decoded.from); return end
