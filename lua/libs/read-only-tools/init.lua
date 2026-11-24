@@ -31,7 +31,6 @@ local function display(label, primary, fields, result_kind, result_text, result_
 end
 
 local SOURCE_NAME = "read-only-tools"
-local GATE = "tool-gate"
 
 local function emit_result(body)
   local admitted = envelope.checked_emit_as(SOURCE_NAME, nil, body)
@@ -49,12 +48,9 @@ local function discover_instruction_files(args, call)
   call.ok(instruction_files.format_discovery(result))
 end
 
--- Load an ordinary workflow skill from the config-owned skills directory.
-local SKILLS_DIR = (rawget(_G, "NEFOR_CONFIG_DIR") or ".") .. "/skills"
-
-local function read_one_skill(raw_name)
+local function read_one_skill(skills_dir, raw_name)
   local name = raw_name:gsub("/skill%.md$", ""):gsub("%.md$", "")
-  local path = SKILLS_DIR .. "/" .. name .. "/skill.md"
+  local path = skills_dir .. "/" .. name .. "/skill.md"
   local f, err = io.open(path, "r")
   if not f then
     return nil, tostring(err or ("no skill at " .. path))
@@ -67,10 +63,10 @@ local function read_one_skill(raw_name)
   return content, nil
 end
 
-local function skill(args, call)
+local function skill(skills_dir, args, call)
   local name = args.name
   if type(name) == "string" then
-    local content, err = read_one_skill(name)
+    local content, err = read_one_skill(skills_dir, name)
     if not content then call.err("skill: " .. err); return end
     call.ok(content)
     return
@@ -81,14 +77,14 @@ local function skill(args, call)
   end
   local parts = {}
   for _, n in ipairs(name) do
-    local content, err = read_one_skill(n)
+    local content, err = read_one_skill(skills_dir, n)
     parts[#parts + 1] = "--- skill: " .. n .. " ---\n" ..
       (content or ("[error: " .. tostring(err) .. "]"))
   end
   call.ok(table.concat(parts, "\n\n"))
 end
 
-local function base_tools()
+local function base_tools(skills_dir)
   return {
     tool.define {
       name = "discover_instruction_files",
@@ -124,12 +120,12 @@ local function base_tools()
       prepare = tool.nothing,
       execute = discover_instruction_files,
     },
-    tool.define {
+    skills_dir and tool.define {
       name = "skill",
       display = display("load skill", field("source", "args", "name", "list"), {}, "receipt", "skill loaded", { field("status", "result", "$", "status", { sensitive = "omit" }) }),
       description =
         "Load a workflow skill by name from the config's skills directory " ..
-        "(" .. SKILLS_DIR .. "/<name>/skill.md). Read the skill BEFORE acting on a " ..
+        "(" .. skills_dir .. "/<name>/skill.md). Read the skill BEFORE acting on a " ..
         "task that matches its description — it carries the workflow, CLI " ..
         "usage, and conventions. Pass an array to load several at once.",
       parameters = {
@@ -150,7 +146,7 @@ local function base_tools()
         Default = { decide = "safe", describe = tool.nothing },
       },
       prepare = tool.nothing,
-      execute = skill,
+      execute = function(args, call) skill(skills_dir, args, call) end,
     },
   }
 end
@@ -168,12 +164,15 @@ local function build(opts)
   local extra_tools = opts.extra_tools or {}
 
   local base_by_name = {}
-  for _, definition in ipairs(base_tools()) do
+  for _, definition in ipairs(base_tools(opts.skills_dir)) do
     base_by_name[definition.name] = definition
   end
 
   local tools, included = {}, {}
   for _, name in ipairs(include) do
+    if name == "skill" then
+      assert(opts.skills_dir, "read-only-tools.build: skills_dir is required for skill")
+    end
     local definition = base_by_name[name]
     if not definition then
       error("read-only-tools.build: unknown base tool '" .. tostring(name) ..
@@ -191,7 +190,7 @@ local function build(opts)
 
   return tool.actor {
     source = tool.source { name = SOURCE_NAME, tools = tools, emit = emit_result },
-    gate = GATE,
+    gate = assert(opts.gate, "read-only-tools.build: gate is required"),
   }
 end
 

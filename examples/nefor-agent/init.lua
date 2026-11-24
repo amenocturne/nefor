@@ -63,7 +63,21 @@ if parse_err then return stop_startup(parse_err) end
 startup = options
 pm.install(packages.external(), { on_progress = pm.stderr_progress })
 if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
-local cfg = require("config").active
+local config = require("config")
+local cfg = config.active
+local tool_settings = {
+  gate = "tool-gate",
+  gate_binary = "tool-gate",
+  basic_tools = "basic-tools",
+  git_worktree = "git-worktree",
+  skills_folders = cfg.skills_folders or { ".claude/skills", ".codex/skills", ".nefor/skills" },
+}
+local lead_settings = {
+  provider = cfg.default_provider or "ollama",
+  login_message = "Sign in to the ChatGPT provider before retrying this request.",
+  source_dir = STARTER_ROOT,
+  entry = "agentic-loop/lead-turn.mag",
+}
 for _, p in ipairs(cfg.providers or {}) do
   if p.kind ~= "mock" and p.kind ~= "openai" and p.kind ~= "chatgpt" then
     return stop_startup { code = "invalid_provider_kind", message = "unknown provider kind: " .. tostring(p.kind) }
@@ -86,7 +100,7 @@ if sessions_root == nil or sessions_root == "" then
   sessions_root = nefor.fs.data_root() .. "/sessions"
 end
 sessions.configure { root = sessions_root }
-local skills_folders = cfg.skills_folders or { ".claude/skills", ".codex/skills", ".nefor/skills" }
+local skills_folders = tool_settings.skills_folders
 local skill_tools    = require("read-only-tools")
 local project_skills = skill_tools.project_notice(skills_folders, nefor.fs.getcwd())
 local prompts        = require("config.prompts").load(STARTER_ROOT)
@@ -217,7 +231,9 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
   cancel_workflow_request = function(id, err) return lead_workflow.cancel_request(id, err) end,
   sessions_root = sessions_root,
   resolve_model_snapshot = resolve_model_snapshot,
-  provider         = cfg.default_provider,
+  tool_gate        = tool_settings.gate,
+  provider         = lead_settings.provider,
+  login_message    = lead_settings.login_message,
   model            = cfg.default_model,
   reasoning_effort = cfg.lead_reasoning_effort,
   system           = prompts.lead,
@@ -228,8 +244,8 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
   -- prompt / provider / model above overlay onto its llm actor per turn.
   lead_program = {
     project_build = MAG_PROJECT_BUILD,
-    source_dir = STARTER_ROOT,
-    entry      = "agentic-loop/lead-turn.mag",
+    source_dir = lead_settings.source_dir,
+    entry      = lead_settings.entry,
     module_roots = MAG_MODULE_ROOTS,
   },
 }
@@ -242,7 +258,7 @@ local model_context_policy = require("libs.model-context-policy")
 -- each tool, below where the tools are built; the gate has no per-tool
 -- settings except `--deny <tool>`, an explicit restriction this starter does
 -- not use.
-local tool_gate_argv = { require("config").bin("tool-gate") }
+local tool_gate_argv = { config.bin(tool_settings.gate_binary) }
 
 -- Tool-validator owns command classification: what running a command means
 -- under each approval policy, answered by `da` with that policy's flags (this
@@ -255,11 +271,15 @@ local tool_validator = require("tool-validator").build {
   classifier_check = function(path) return da_package.verify_version(path, DA_VERSION) end,
 }
 local git_worktree_tools = tools.git_worktree_actor_spec {
+  binary = config.bin(tool_settings.git_worktree),
+  gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
   decide_create = { "unsure", "it creates a Git worktree and a branch" },
   decide_open = { "unsure", "it opens a Git worktree outside the session" },
 }
 local basic_tools = tools.basic_actor_spec {
+  binary = config.bin(tool_settings.basic_tools),
+  gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
   max_read_bytes = model_context_policy.item_limit,
   classify_command = tool_validator.classify_command,
@@ -270,6 +290,7 @@ local basic_tools = tools.basic_actor_spec {
 -- trigger workflow tool advertisement immediately.
 local workflow_err
 lead_workflow, workflow_err = require("libs.lead-workflow").new {
+  tool_gate = tool_settings.gate,
   sessions_root = sessions_root,
   project_build = MAG_PROJECT_BUILD,
   dependency_module_roots = MAG_MODULE_ROOTS,
@@ -313,7 +334,7 @@ for _, p in ipairs(cfg.providers or {}) do
     actor.spawn(provider.spawn_spec(
       p.name,
       {
-        require("config").bin("mock-plugin"),
+        config.bin("mock-plugin"),
         "--script", mock_script,
         "--lua-root", LUA_ROOT,
       },
@@ -325,7 +346,7 @@ for _, p in ipairs(cfg.providers or {}) do
     ))
   elseif p.kind == "openai" then
     local provider_command = require("config.provider_command").openai(
-      require("config").bin("openai-provider"), p)
+      config.bin("openai-provider"), p)
     actor.spawn(provider.spawn_spec(
       p.name,
       provider_command,
@@ -342,13 +363,13 @@ for _, p in ipairs(cfg.providers or {}) do
     -- No `--model` flag: chatgpt-provider fetches its model list from
     -- the backend at runtime; the user picks via `/model` in chat.
     local provider_command = require("config.provider_command").chatgpt(
-      require("config").bin("chatgpt-provider"), p)
+      config.bin("chatgpt-provider"), p)
     actor.spawn(provider.spawn_spec(
       p.name,
       provider_command,
       {
         translator_lib = "chatgpt-provider",
-        tool_gate = "tool-gate",
+        tool_gate = tool_settings.gate,
         agentic_loop = agentic_loop,
         conversations = conversation_reader,
         project_skill_notice = project_skills,
@@ -375,23 +396,23 @@ end
 -- tree and the shared libs (`output-persistence`) regardless of where the
 -- config dir lives — installed configs carry no `lua/` tree of their own.
 actor.spawn(actor.identity_spec("mag", {
-  require("config").bin("mag-plugin"),
-  "--tool-gate", "tool-gate",
+  config.bin("mag-plugin"),
+  "--tool-gate", tool_settings.gate,
   "--lua-root", LUA_ROOT,
 }))
 
 lead_workflow.install()
 actor.spawn(lead_workflow)
-actor.spawn(skill_tools.build(skills_folders))
+actor.spawn(skill_tools.build(skills_folders, tool_settings.gate))
 actor.spawn(tool_validator)
-actor.spawn(tools.gate_spec("tool-gate", tool_gate_argv, {
+actor.spawn(tools.gate_spec(tool_settings.gate, tool_gate_argv, {
   publish_action_scope = project_skills ~= nil,
 }))
 actor.spawn(git_worktree_tools)
 actor.spawn(basic_tools)
 if startup.frontend == "tui" then
 actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({
-  require("config").bin("nefor-tui"),
+  config.bin("nefor-tui"),
   "--script", STARTER_ROOT .. "/chat/init.lua",
   -- Thread the composition's resolved lua/ tree explicitly (same contract
   -- as mag's --lua-root). The chat script's env-based fallbacks can
@@ -403,23 +424,24 @@ end
 
 local startup_request_id
 if startup.frontend == "cli" then
+  local tool_sources = {
+    [tool_settings.basic_tools] = { "read_file", "read_image", "write_file", "process.exec", "shell.script" },
+    [tool_settings.git_worktree] = { "git_worktree_create", "git_worktree_open" },
+    ["read-only-tools"] = { "discover_instruction_files", "skill" },
+    ["lead-workflow"] = { "mag-status", "mag-await", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply" },
+  }
+  local required_tools = {}
+  for _, names in pairs(tool_sources) do
+    for _, name in ipairs(names) do required_tools[#required_tools + 1] = name end
+  end
   local readiness = {
+    tool_gate = tool_settings.gate,
     required_plugins = {
-      "mag", "tool-gate", "git-worktree", "basic-tools",
+      "mag", tool_settings.gate, tool_settings.git_worktree, tool_settings.basic_tools,
     },
     required_provider = function() return agentic_loop.model_snapshot().provider end,
-    required_tools = {
-      "read_file", "read_image", "write_file", "process.exec", "shell.script",
-      "git_worktree_create", "git_worktree_open",
-      "discover_instruction_files", "skill", "mag-status", "mag-await",
-      "mag-terminate", "mag-write-file", "mag-preview", "mag-apply",
-    },
-    tool_sources = {
-      ["basic-tools"] = { "read_file", "read_image", "write_file", "process.exec", "shell.script" },
-      ["git-worktree"] = { "git_worktree_create", "git_worktree_open" },
-      ["read-only-tools"] = { "discover_instruction_files", "skill" },
-      ["lead-workflow"] = { "mag-status", "mag-await", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply" },
-    },
+    required_tools = required_tools,
+    tool_sources = tool_sources,
     timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
   }
   local cli_err

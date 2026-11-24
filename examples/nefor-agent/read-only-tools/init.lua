@@ -48,8 +48,11 @@ function M.project_notice(folders, startup_cwd)
   end
 end
 
-function M.build(folders)
+function M.build(folders, gate)
+  local skill_folders = {}
+  for i, folder in ipairs(folders) do skill_folders[i] = folder end
   return require("libs.read-only-tools").build {
+    gate = gate,
     include = { "discover_instruction_files" },
     extra_tools = { tool.define {
       name = "skill",
@@ -68,7 +71,7 @@ function M.build(folders)
       },
       prepare = tool.nothing,
       execute = function(args, call)
-        local path = skill_paths(folders, args.path or nefor.fs.getcwd())[args.name]
+        local path = skill_paths(skill_folders, args.path or nefor.fs.getcwd())[args.name]
         local file = path and io.open(path, "r")
         if not file then call.err("No readable skill named " .. args.name); return end
         local content = file:read(require("libs.model-context-policy").item_limit + 1)

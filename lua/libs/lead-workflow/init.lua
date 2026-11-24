@@ -73,6 +73,7 @@ end
 
 local function new(opts, test_hooks)
   if type(opts) ~= "table" then return invalid("options must be a table") end
+  local tool_gate = opts.tool_gate or "tool-gate"
   local al = opts.agentic_loop
   if type(al) ~= "table" then return invalid("agentic_loop must be an actor instance") end
   local loop = {}
@@ -2346,8 +2347,8 @@ local function new(opts, test_hooks)
     -- mean the first non-gate plugin to say hello silently locks the
     -- advertised flag and tool-gate never sees the ad. The
     -- advertise_tools target must always be tool-gate.
-    if kind == "tool-gate.hello" then
-      advertise_tools("tool-gate")
+    if kind == tool_gate .. ".hello" then
+      advertise_tools(tool_gate)
       return
     end
   end

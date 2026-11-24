@@ -27,6 +27,7 @@ end
 
 local function new_barrier(opts)
   opts = opts or {}
+  local tool_gate = opts.tool_gate
   local required_tools = set(opts.required_tools)
   local tool_sources = opts.tool_sources or {}
   local live_plugins = {}
@@ -98,7 +99,7 @@ local function new_barrier(opts)
     if plugin then live_plugins[plugin] = true end
     if kind == "chat.surface.ready" then live_plugins["chat-surface"] = true end
 
-    if kind == "tool.register" and (from == nil or from == "tool-gate") then
+    if kind == "tool.register" and (from == nil or from == tool_gate) then
       local replacement = {}
       for _, schema in ipairs(body.tools or {}) do
         if type(schema) == "table" and type(schema.name) == "string" then

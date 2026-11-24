@@ -45,9 +45,6 @@ nefor.engine = {
     delivered[#delivered + 1] = { target = target, envelope = json.decode(payload) }
   end,
 }
-package.preload["config"] = function()
-  return { bin = function(name) return "/bin/" .. name end }
-end
 
 local tools = require("libs.compositors.tools")
 
@@ -74,6 +71,7 @@ end
 local classified = {}
 local losses = {}
 local basic = tools.basic_actor_spec {
+  gate = "tool-gate", binary = "/bin/basic-tools",
   on_capability_lost = function(peer, message)
     losses[#losses + 1] = { peer = peer, message = message }
   end,
@@ -98,10 +96,10 @@ eq(pcall(tools.basic_actor_spec, { max_read_bytes = 1 }), false,
   "the command tools need the configured command classification")
 do
   local classify = function() return "safe" end
-  local ok, err = pcall(tools.basic_actor_spec, { max_read_bytes = 1, classify_command = classify, classify_argv = classify })
+  local ok, err = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", max_read_bytes = 1, classify_command = classify, classify_argv = classify })
   eq(ok, false, "write_file's Default decision must be chosen by the composition")
   assert(tostring(err):find("decide_write is not defined", 1, true), tostring(err))
-  ok, err = pcall(tools.git_worktree_actor_spec, {})
+  ok, err = pcall(tools.git_worktree_actor_spec, { gate = "tool-gate", binary = "/bin/git-worktree" })
   eq(ok, false, "the worktree tools' Default decisions must be chosen by the composition")
   assert(tostring(err):find("decide_create and decide_open are not defined", 1, true), tostring(err))
 end
@@ -110,6 +108,7 @@ eq(table.concat(basic.command, " "), "/bin/basic-tools --read-file-max-bytes 123
   "binary receives the read cap and no gate flag")
 same(hello(basic), read_fixture("basic-tools-advertisement.json"))
 local worktree = tools.git_worktree_actor_spec {
+  gate = "tool-gate", binary = "/bin/git-worktree",
   decide_create = { "unsure", "it creates a Git worktree and a branch" },
   decide_open = "safe",
 }

@@ -7,7 +7,8 @@ local function assert_eq(actual, expected, message)
   end
 end
 
-local required_plugins = { "provider", "mag", "tool-gate", "basic-tools", "chat-surface" }
+local tool_gate = "custom-gate"
+local required_plugins = { "provider", "mag", tool_gate, "basic-tools", "chat-surface" }
 local required_tools = { "read_file", "process.exec", "shell.script", "mag" }
 local sources = {
   ["basic-tools"] = { "read_file", "process.exec", "shell.script" },
@@ -19,6 +20,7 @@ local sources = {
 do
   local ready = 0
   local barrier = readiness._new {
+    tool_gate = tool_gate,
     required_plugins = required_plugins,
     required_tools = required_tools,
     tool_sources = sources,
@@ -26,13 +28,14 @@ do
   }
   barrier.observe({ kind = "tool.register", tools = {
     { name = "mag" }, { name = "shell.script" }, { name = "process.exec" }, { name = "read_file" },
-  } }, "tool-gate")
+  } }, tool_gate)
   barrier.observe({ kind = "basic-tools.hello" }, "basic-tools")
-  barrier.observe({ kind = "tool-gate.hello" }, "tool-gate")
+  barrier.observe({ kind = tool_gate .. ".hello" }, tool_gate)
   assert_eq(ready, 0, "catalog alone cannot release prompt")
   barrier.observe({ kind = "provider.hello" }, "provider")
   barrier.observe({ kind = "mag.hello" }, "mag")
   assert_eq(ready, 0, "backend readiness cannot release prompt before the TUI composition")
+  barrier.observe({ kind = "tool.register", tools = {} }, "tool-gate")
   barrier.observe({ kind = "chat.surface.ready" }, "nefor-tui")
   assert_eq(ready, 1, "TUI composition readiness releases prompt")
   barrier.observe({ kind = "mag.hello" }, "mag")
@@ -45,6 +48,7 @@ do
   local selected = "saved-provider"
   local ready = 0
   local barrier = readiness._new {
+    tool_gate = tool_gate,
     required_plugins = { "mag" },
     required_provider = function() return selected end,
     required_tools = {},
@@ -64,6 +68,7 @@ do
   local selected = "default-provider"
   local activated = false
   local barrier = readiness._new {
+    tool_gate = tool_gate,
     required_plugins = {},
     required_provider = function() return selected end,
     required_tools = {},
@@ -81,14 +86,15 @@ end
 -- separate advertisements must not manufacture a complete catalog.
 do
   local barrier = readiness._new {
+    tool_gate = tool_gate,
     required_plugins = {},
     required_tools = required_tools,
     tool_sources = sources,
   }
-  barrier.observe({ kind = "tool.register", tools = { { name = "mag" } } }, "tool-gate")
+  barrier.observe({ kind = "tool.register", tools = { { name = "mag" } } }, tool_gate)
   barrier.observe({ kind = "tool.register", tools = {
     { name = "read_file" }, { name = "process.exec" }, { name = "shell.script" },
-  } }, "tool-gate")
+  } }, tool_gate)
   local state = barrier.snapshot()
   assert_eq(state.ready, false, "replacement catalog remains incomplete")
   assert_eq(table.concat(state.missing_tools, ","), "mag", "latest catalog owns readiness")
@@ -98,6 +104,7 @@ end
 do
   local failure
   local barrier = readiness._new {
+    tool_gate = tool_gate,
     required_plugins = required_plugins,
     required_tools = required_tools,
     tool_sources = sources,
@@ -108,7 +115,7 @@ do
   end
   barrier.observe({ kind = "tool.register", tools = {
     { name = "read_file" }, { name = "process.exec" }, { name = "shell.script" },
-  } }, "tool-gate")
+  } }, tool_gate)
   barrier.timeout()
   assert(failure and failure:find("mag", 1, true), "diagnostic names missing tool")
   assert(failure:find("lead-workflow", 1, true), "diagnostic names missing source")

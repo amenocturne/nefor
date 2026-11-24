@@ -12,14 +12,14 @@
 --     name, calls are prepared, decided and validated in Lua, and `execute` reaches the binary
 --     through `<name>.capability.invoke` / `<name>.capability.cancel`.
 --
---   tools.basic_actor_spec { max_read_bytes = N, gate = "tool-gate",
+--   tools.basic_actor_spec { binary = path, max_read_bytes = N, gate = "tool-gate",
 --                            classify_command = f, classify_argv = f, decide_write = d }
 --     The basic-tools capability binary with the `libs.basic-tools` tools.
 --     The composition must supply the read_file maximum explicitly, and the
 --     command classification its command tools decide from
 --     (`libs.tool-validator`'s `classify_command` / `classify_argv`).
 --
---   tools.git_worktree_actor_spec { gate = "tool-gate", decide_create = d, decide_open = d }
+--   tools.git_worktree_actor_spec { binary = path, gate = "tool-gate", decide_create = d, decide_open = d }
 --     The git-worktree capability binary with the `libs.git-worktree` tools,
 --     used by MAG's worktree factories.
 
@@ -58,7 +58,7 @@ local M = {}
 --   * Then forward the envelope verbatim to the binary's stdin.
 function M.gate_spec(gate_name, command, opts)
   opts = opts or {}
-  gate_name = gate_name or "tool-gate"
+  assert(gate_name, "tools.gate_spec: gate name is required")
   if type(command) ~= "table" then
     error("tools.gate_spec: command must be a table, got " .. type(command))
   end
@@ -291,7 +291,6 @@ function M.capability_tools_spec(opts)
 end
 
 function M.basic_actor_spec(options)
-  local config = require("config")
   options = options or {}
   local max_read_bytes = type(options.max_read_bytes) == "number"
     and math.tointeger(options.max_read_bytes) or nil
@@ -301,10 +300,10 @@ function M.basic_actor_spec(options)
   return M.capability_tools_spec {
     name = "basic-tools",
     command = {
-      config.bin("basic-tools"),
+      assert(options.binary, "tools.basic_actor_spec: binary is required"),
       "--read-file-max-bytes", tostring(max_read_bytes),
     },
-    gate = options.gate or "tool-gate",
+    gate = assert(options.gate, "tools: gate is required"),
     on_capability_lost = options.on_capability_lost,
     tools = function(capability)
       return require("libs.basic-tools").tools {
@@ -320,12 +319,12 @@ function M.basic_actor_spec(options)
 end
 
 function M.git_worktree_actor_spec(options)
-  local config = require("config")
   options = options or {}
+  local binary = assert(options.binary, "tools.git_worktree_actor_spec: binary is required")
   return M.capability_tools_spec {
     name = "git-worktree",
-    command = { config.bin("git-worktree") },
-    gate = options.gate or "tool-gate",
+  command = { binary },
+    gate = assert(options.gate, "tools: gate is required"),
     on_capability_lost = options.on_capability_lost,
     tools = function(capability)
       return require("libs.git-worktree").tools {

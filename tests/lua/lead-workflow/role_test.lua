@@ -1,11 +1,11 @@
 local policy = require("libs.model-context-policy")
-local role = require("libs.lead-workflow.role")
+local role = require("libs.lead-workflow.role").load(ROLE_FIXTURE)
 
 assert(policy.item_limit == 32 * 1024)
 assert(policy.continuation_limit == 96 * 1024)
 
 for _, name in ipairs({ "lead", "worker" }) do
-  local file = assert(io.open(NEFOR_CONFIG_DIR .. "/prompts/" .. name .. ".md", "r"))
+  local file = assert(io.open(ROLE_FIXTURE .. "/" .. name .. ".md", "r"))
   local authored = assert(file:read("*a"))
   file:close()
   local prompt = role[name:upper() .. "_SYSTEM_PROMPT"]

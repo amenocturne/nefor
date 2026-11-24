@@ -20,28 +20,6 @@ local function safe_segment(value, fallback)
   return s
 end
 
-local function sessions_root()
-  if nefor and nefor.fs and type(nefor.fs.sessions_root) == "function" then
-    local ok, root = pcall(nefor.fs.sessions_root)
-    if ok and type(root) == "string" and root ~= "" then return root end
-  end
-  local override = os.getenv("NEFOR_SESSIONS_DIR")
-  if override ~= nil and override ~= "" then return override end
-  local data_root = os.getenv("NEFOR_DATA_DIR")
-  if data_root ~= nil and data_root ~= "" then return data_root .. "/sessions" end
-  return nil
-end
-
-local function current_session_id()
-  local ok, sessions = pcall(require, "sessions")
-  if not ok or type(sessions) ~= "table" or type(sessions.current_id) ~= "function" then
-    return nil
-  end
-  local ok_id, id = pcall(sessions.current_id)
-  if ok_id and type(id) == "string" and id ~= "" then return id end
-  return nil
-end
-
 local function mkdir_p(path)
   if nefor and nefor.fs and type(nefor.fs.mkdir_p) == "function" then
     local ok, result = pcall(nefor.fs.mkdir_p, path)
@@ -65,21 +43,16 @@ local function copy_table(t)
   return out
 end
 
-function M.persist(body, output)
+function M.persist(root, body, output)
   if type(body) ~= "table" or type(output) ~= "table" then return output end
   local run_id = body.run_id
   local node_id = body.node_id
   if type(run_id) ~= "string" or run_id == "" then return output end
   if type(node_id) ~= "string" or node_id == "" then return output end
 
-  local root = sessions_root()
-  -- Session id is normally read from the resident sessions actor, but a host
-  -- without one (the mag plugin VM) injects it on the body instead.
   local session_id = body.session_id
-  if type(session_id) ~= "string" or session_id == "" then
-    session_id = current_session_id()
-  end
-  if type(root) ~= "string" or type(session_id) ~= "string" then return output end
+  if type(root) ~= "string" or root == ""
+      or type(session_id) ~= "string" or session_id == "" then return output end
 
   local run_segment = safe_segment(body.run_name or run_id, safe_segment(run_id, "run"))
   local node_segment = safe_segment(node_id, "node")

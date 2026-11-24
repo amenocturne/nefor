@@ -1066,7 +1066,7 @@ local function new(opts, test_hooks)
   local function set_mode(mode)
     if mode == "normal" then mode = "safe" end
     if mode ~= "safe" and mode ~= "auto" and mode ~= "yolo" then return end
-    emit("tool-gate", {
+    emit(state.config.tool_gate or "tool-gate", {
       kind = "tool-gate.set_mode",
       mode = mode,
     })
@@ -1219,7 +1219,7 @@ local function new(opts, test_hooks)
         or lower:find("login required", 1, true) then
       return {
         title = "Login required",
-        message = "Sign in to the ChatGPT provider before retrying this request.",
+        message = state.config.login_message or raw,
         retryable = false,
         partial = partial,
       }
@@ -2111,7 +2111,7 @@ local function new(opts, test_hooks)
   end
 
   local function configure(settings)
-    for _, key in ipairs({ "provider", "model", "reasoning_effort", "system", "sessions_root" }) do
+    for _, key in ipairs({ "provider", "model", "reasoning_effort", "system", "sessions_root", "tool_gate", "login_message" }) do
       local value = settings[key]
       if value ~= nil and (type(value) ~= "string" or value == "") then
         return invalid(key .. " must be a non-empty string")
@@ -2157,7 +2157,7 @@ local function new(opts, test_hooks)
     if workspace_store == nil or settings.sessions_root ~= nil then
       workspace_store = mag_workspace.new { sessions_root = settings.sessions_root }
     end
-    for _, key in ipairs({ "provider", "model", "reasoning_effort", "system", "compose_context",
+    for _, key in ipairs({ "provider", "model", "reasoning_effort", "system", "compose_context", "tool_gate", "login_message",
         "resolve_model_snapshot", "resolve_provider_readiness" }) do
       if settings[key] ~= nil then state.config[key] = settings[key] end
     end

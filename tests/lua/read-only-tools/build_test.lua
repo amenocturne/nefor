@@ -40,12 +40,12 @@ local function invoke(spec, name, args)
   return assert(replies[id], "every invocation settles its tool result")
 end
 
-local remaining = rot.build { include = { "discover_instruction_files", "skill" } }
+local remaining = rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", include = { "discover_instruction_files", "skill" } }
 local names = advertise(remaining)
 assert_true(names.discover_instruction_files and names.skill, "remaining tools are advertised")
 for _, name in ipairs(removed) do
   assert_true(not names[name], "removed tool is not advertised: " .. name)
-  assert_true(not pcall(rot.build, { include = { name } }), "removed base tool cannot be registered: " .. name)
+  assert_true(not pcall(rot.build, { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", include = { name } }), "removed base tool cannot be registered: " .. name)
   local reply = invoke(remaining, name, {})
   assert_true(type(reply.error) == "string" and reply.output == nil, "removed invocation fails: " .. name)
 end
@@ -63,7 +63,7 @@ assert_true(not discovery.output:find("Root repository guidance", 1, true),
 
 -- The actual starter source advertises a surviving capability and can satisfy
 -- a readiness barrier without any deleted base tool.
-local starter = require("read-only-tools").build {}
+local starter = require("read-only-tools").build({}, "tool-gate")
 local starter_names = advertise(starter)
 assert_true(starter_names.discover_instruction_files, "starter advertises repository discovery")
 for _, name in ipairs(removed) do
@@ -71,6 +71,7 @@ for _, name in ipairs(removed) do
 end
 local ready = false
 local barrier = require("libs.startup-readiness")._new {
+  tool_gate = "tool-gate",
   required_plugins = {}, required_tools = { "discover_instruction_files" },
   on_ready = function() ready = true end,
 }
@@ -80,9 +81,9 @@ assert_true(invoke(starter, "discover_instruction_files", {
   path = READ_ONLY_TEST_WORKSPACE, scope = "subfolders",
 }).error == nil, "starter dispatches the surviving capability")
 
-assert_true(next(advertise(rot.build {})) == nil, "base tools remain opt-in")
-assert_true(not pcall(rot.build, { include = { "does_not_exist" } }), "unknown base name fails")
-assert_true(not pcall(rot.build, { include = { "skill", "skill" } }), "duplicate base name fails")
+assert_true(next(advertise(rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills" })) == nil, "base tools remain opt-in")
+assert_true(not pcall(rot.build, { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", include = { "does_not_exist" } }), "unknown base name fails")
+assert_true(not pcall(rot.build, { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", include = { "skill", "skill" } }), "duplicate base name fails")
 
 local tool = require("libs.tool")
 local function custom_display(label)
@@ -98,7 +99,7 @@ local custom = tool.define {
   display = custom_display("Custom"),
   execute = function(args, call) call.ok(args.value) end,
 }
-local extras = rot.build { include = { "skill" }, extra_tools = { custom } }
+local extras = rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", include = { "skill" }, extra_tools = { custom } }
 local extra_names = advertise(extras)
 assert_true(extra_names.skill and extra_names.custom, "config extras compose with remaining base tools")
 assert_true(invoke(extras, "custom", { value = "custom result" }).output == "custom result",
@@ -111,7 +112,7 @@ assert_true(invoke(extras, "skill", { name = 3 }).error
   "base tool arguments are validated before the handler")
 assert_true(invoke(extras, "skill", { name = {} }).error == "skill: name must list at least one skill",
   "an empty skill list is a semantic error")
-assert_true(not pcall(rot.build, {
+assert_true(not pcall(rot.build, { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills",
   include = { "skill" }, extra_tools = { tool.define {
     approval = { ReadOnly = { decide = "safe", describe = tool.nothing }, Default = { decide = "safe", describe = tool.nothing } }, prepare = tool.nothing,
     name = "skill", description = "x", parameters = { type = "object" },
@@ -148,7 +149,7 @@ for _, already_settled in ipairs({ false, true }) do
     if nefor.json.decode(payload).body.kind == "tool.result" then terminals = terminals + 1 end
     return send(payload)
   end
-  local throwing = rot.build { extra_tools = { tool.define {
+  local throwing = rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", extra_tools = { tool.define {
     approval = { ReadOnly = { decide = "safe", describe = tool.nothing }, Default = { decide = "safe", describe = tool.nothing } }, prepare = tool.nothing,
     name = "custom", description = "Throwing custom tool",
     parameters = { type = "object" }, display = custom_display("custom"),
@@ -172,7 +173,7 @@ do
     if nefor.json.decode(payload).body.kind == "tool.result" then terminals = terminals + 1 end
     return send(payload)
   end
-  local guarded = rot.build { extra_tools = { tool.define {
+  local guarded = rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", extra_tools = { tool.define {
     approval = { ReadOnly = { decide = "safe", describe = tool.nothing }, Default = { decide = "safe", describe = tool.nothing } }, prepare = tool.nothing,
     name = "custom", description = "Callback settlement guard",
     parameters = { type = "object" }, display = custom_display("custom"),
@@ -185,7 +186,7 @@ do
   } } }
   assert_true(invoke(guarded, "custom", {}).output == "first", "first callback owns the result")
   assert_true(terminals == 1 and retained.settled(), "callbacks publish once")
-  local delayed = rot.build { extra_tools = { tool.define {
+  local delayed = rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", extra_tools = { tool.define {
     approval = { ReadOnly = { decide = "safe", describe = tool.nothing }, Default = { decide = "safe", describe = tool.nothing } }, prepare = tool.nothing,
     name = "custom", description = "Deferred callback",
     parameters = { type = "object" }, display = custom_display("custom"),

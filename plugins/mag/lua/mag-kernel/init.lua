@@ -288,11 +288,12 @@ local function new_run_context(meta)
   -- run_id is minted unique per dispatch (and embeds the name, so the layout
   -- stays readable). Consumers are unaffected — the control plane reads output
   -- paths off the wire, never reconstructs them.
+  local sessions_root = nefor.fs and nefor.fs.sessions_root and nefor.fs.sessions_root()
   local function persist_output(node_id, output)
     if not persistence then
       return
     end
-    local persisted = persistence.persist(
+    local persisted = persistence.persist(sessions_root,
       {
         run_id = ctx.run_id,
         run_name = ctx.run_id,
