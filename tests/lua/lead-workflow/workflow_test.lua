@@ -5,7 +5,9 @@
 
 local workflow_factory = require("libs.lead-workflow")
 local json = nefor.json
+local lw
 local agentic_loop = assert(require("libs.agentic-loop").new({
+  cancel_workflow_request = function(id, err) return lw.cancel_request(id, err) end,
   provider = "ollama", tool_gate = "tool-gate",
   login_message = "Sign in to the configured provider before retrying.",
   lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead-turn.mag" },
@@ -15,18 +17,22 @@ local sessions_root = nefor.fs.data_root() .. "/sessions"
 sessions.configure { root = sessions_root }
 local mag_workspace = require("libs.mag-workspace")
 local workspace_store = mag_workspace.new { sessions_root = sessions_root }
+local relay_completion = agentic_loop.relay_run_completion
+local loop_port = setmetatable({
+  relay_run_completion = function(...) return relay_completion(...) end,
+}, { __index = agentic_loop })
 local function workflow_options(extra)
   local options = {
     tool_gate = "tool-gate",
     sessions_root = sessions_root,
-    agentic_loop = agentic_loop,
+    agentic_loop = loop_port,
     resolve_model_snapshot = function() error("test must set a model snapshot") end,
     decide_capability = function(name) return nil, "no tool `" .. name .. "` defines what this capability means" end,
   }
   for key, value in pairs(extra or {}) do options[key] = value end
   return options
 end
-local lw = assert(workflow_factory.new(workflow_options(), true))
+lw = assert(workflow_factory.new(workflow_options(), true))
 agentic_loop.install()
 lw.install()
 
@@ -2364,15 +2370,15 @@ do
   assert_true(type(run_id) == "string", "a run is tracked after dispatch")
 
   local captured
-  local orig = agentic_loop.relay_run_completion
-  agentic_loop.relay_run_completion = function(c) captured = c end
+  local orig = relay_completion
+  relay_completion = function(c) captured = c end
   _test.calls_clear()
 
   feed("mag", {
     kind = "mag.run_result", run_id = run_id,
     status = "failed", error = "interrupted by user",
   })
-  agentic_loop.relay_run_completion = orig
+  relay_completion = orig
 
   assert_true(captured ~= nil,
     "the interrupted run's failure reaches agentic-loop's relay")
@@ -2514,7 +2520,7 @@ do
     "waiter correlation is retained without polling")
   local relays = 0
   local original = agentic_loop.relay_run_completion
-  agentic_loop.relay_run_completion = function(_) relays = relays + 1 end
+  relay_completion = function(_) relays = relays + 1 end
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed",
     result = { text = "slow output" }, gate_metadata = { source = "gate" } })
   local calls = decode_calls()
@@ -2531,7 +2537,7 @@ do
   assert_eq(relays, 0, "explicit waiters suppress automatic asynchronous delivery")
   _test.calls_clear()
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed" })
-  agentic_loop.relay_run_completion = original
+  relay_completion = original
   assert_eq(#decode_calls(), 0, "duplicate terminal event is a total no-op")
   assert_eq(relays, 0, "duplicate terminal event cannot trigger automatic delivery")
 
@@ -3855,7 +3861,7 @@ do
   end
   local root_deliveries = 0
   local original_relay = agentic_loop.relay_run_completion
-  agentic_loop.relay_run_completion = function() root_deliveries = root_deliveries + 1; return true end
+  relay_completion = function() root_deliveries = root_deliveries + 1; return true end
   _test.calls_clear()
   for _, i in ipairs({ 2, 1 }) do
     local terminal = { kind = "mag.run_result", run_id = children[i], status = "completed", result = { text = "child-" .. i } }
@@ -3872,5 +3878,5 @@ do
     feed("mag", { kind = "mag.actor_resumed", run_id = parent, actor_id = body.actor_id, accepted = true })
   end
   assert_eq(root_deliveries, 0, "neither sibling may spill into root context")
-  agentic_loop.relay_run_completion = original_relay
+  relay_completion = original_relay
 end

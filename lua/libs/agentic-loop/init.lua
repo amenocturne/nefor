@@ -322,7 +322,7 @@ local function new(opts, test_hooks)
   -- directory appears with the first source write.
   local function system_with_mag_context(base)
     local context = state.config.compose_context
-    if type(context) ~= "table" or type(context.compose) ~= "function" then return base end
+    if type(context) ~= "function" then return base end
     local sessions = require("libs.sessions")
     local session_id = sessions.current_id()
     if type(session_id) ~= "string" or session_id == "" then return base end

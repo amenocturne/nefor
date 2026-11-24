@@ -98,7 +98,7 @@
 
 local json = nefor.json
 local session_protocol = require("nefor.session_protocol")
-local json_data = require("core.json_data")
+local json_data = require("nefor.json_copy")
 local replay_window = require("core.replay_window")
 
 local M = {}

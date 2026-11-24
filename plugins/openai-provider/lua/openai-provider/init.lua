@@ -4,7 +4,7 @@
 local json = nefor.json
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
-local json_data = require("core.json_data")
+local json_data = require("nefor.json_copy")
 
 local M = {}
 local clone_table = json_data.copy
