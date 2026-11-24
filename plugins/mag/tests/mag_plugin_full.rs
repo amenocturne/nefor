@@ -422,17 +422,19 @@ pub mod kernel {
         fn embedded_nefor_quick_guide_compiles_with_runtime_contracts() {
             let guide =
                 include_str!("../../../mag/book/02. nefor/00. Nefor MAG in Five Minutes.md");
-            let mut entries = guide.split("\n```mag\n").skip(1);
-            let source = entries
-                .next()
-                .and_then(|entry| entry.find("\n```\n").map(|end| &entry[..=end]))
-                .expect("embedded Nefor guide standalone MAG fence");
-            assert!(
-                entries.next().is_none(),
-                "expected one standalone guide fence"
-            );
             let host = shipped_host();
-            compile_book_workflow(&host, source).expect("compile exact embedded Nefor guide");
+            let mut count = 0;
+            for entry in guide.split("\n```mag\n").skip(1) {
+                let (source, _) = entry
+                    .split_once("\n```\n")
+                    .expect("embedded Nefor guide standalone MAG fence");
+                compile_book_workflow(&host, source).expect("compile exact embedded Nefor guide");
+                count += 1;
+            }
+            assert_eq!(
+                count, 2,
+                "expected the shell and worked development examples"
+            );
         }
 
         fn compile_book_workflow(

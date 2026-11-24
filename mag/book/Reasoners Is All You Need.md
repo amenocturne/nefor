@@ -15,7 +15,6 @@ The types may differ:
 
 - a process maps arguments to a process result;
 - an LLM maps prompt and history to a response and updated history;
-- a human gate maps a request to approval or rejection; and
 - in a chat, a human maps the current history to a new history by writing and
   submitting the next message.
 

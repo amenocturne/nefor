@@ -87,9 +87,13 @@ end
 
 local core_guide = source("mag/book/01. core/00. MAG in Five Minutes.md")
 local nefor_guide = source("mag/book/02. nefor/00. Nefor MAG in Five Minutes.md")
-local agents_source = source("examples/nefor-agent/mag/lib/agents.mag")
-local runtime_modules = { "contracts", "shell", "", "workflow", "process", "path", "worktree",
-  "collections", "retry", "human", "actors" }
+local embedded_modules = {
+  { name = "agents", path = "/examples/nefor-agent/mag/lib/agents.mag" },
+  { name = "nefor.contracts", path = "/mag/lib/nefor/contracts.mag" },
+  { name = "nefor.shell", path = "/mag/lib/nefor/shell.mag" },
+}
+local runtime_modules = { "", "workflow", "process", "path", "worktree",
+  "collections", "retry", "actors" }
 
 -- Inspect what the starter really sends, not a second assembly in the test.
 local function mag_prompt_problem(request, role, authored_system)
@@ -97,12 +101,19 @@ local function mag_prompt_problem(request, role, authored_system)
   if not system then return role .. " has no system prompt" end
   local markers = { authored_system, "# Reasoner mental model", core_guide, nefor_guide,
     "# MAG references", "Full MAG Book: `" .. root .. "/mag/book/README.md`", "## Public modules" }
+  for _, module in ipairs(embedded_modules) do
+    markers[#markers + 1] = "- `" .. module.name .. "` — `" .. root .. module.path .. "` (source below)"
+  end
   for _, module in ipairs(runtime_modules) do
     local name = module == "" and "nefor" or "nefor." .. module
     local path = module == "" and "nefor.mag" or "nefor/" .. module .. ".mag"
     markers[#markers + 1] = "- `" .. name .. "` — `" .. root .. "/mag/lib/" .. path .. "` (read when needed)"
   end
-  for _, marker in ipairs({ "### Module `agents`", agents_source, "## Toolsets",
+  for _, module in ipairs(embedded_modules) do
+    markers[#markers + 1] = "### Module `" .. module.name .. "`"
+    markers[#markers + 1] = source(module.path:sub(2))
+  end
+  for _, marker in ipairs({ "## Toolsets",
     "`nefor.read_only_tools` — policy `ToolApprovalPolicy.ReadOnly`:", "- `mag-preview`",
     "`nefor.general_tools` — policy `ToolApprovalPolicy.Default`:", "- `write_file`", "# MAG workspace" }) do
     markers[#markers + 1] = marker
@@ -114,8 +125,9 @@ local function mag_prompt_problem(request, role, authored_system)
     previous = last + 1
   end
   local _, embedded = system:gsub("### Module `", "")
-  if embedded ~= 1 or contains(system, "- `agents.models`") or contains(system, "- `nefor.graph`") then
-    return role .. " prompt should embed only agents and not list internal modules"
+  if embedded ~= #embedded_modules or contains(system, "- `agents.models`")
+      or contains(system, "- `nefor.graph`") or contains(system, "- `nefor.human`") then
+    return role .. " prompt should embed agents, contracts and shell and not list internal modules"
   end
 end
 

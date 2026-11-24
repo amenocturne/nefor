@@ -83,6 +83,7 @@ fn book_factory_contracts() -> serde_json::Value {
         ("structured-output", &[provider], &[calls, result]),
         ("run-tool", &[calls], &[handle]),
         ("tool-result", &[handle], &[provider]),
+        ("worktree-create", &["mag.Unit"], &["nefor.worktree.Ready"]),
         ("shell-script", &process_input, &process_output),
         ("process-exec", &process_input, &process_output),
         (

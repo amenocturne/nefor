@@ -309,7 +309,7 @@ function Context:compose(base_system, opts)
   end
 
   local references = { "# MAG references\n\nFull MAG Book: `" .. self.book_path ..
-    "`\n\nUse the Book as the reference for the runtime MAG API. Read its index or the relevant chapter when the quick guides are insufficient." }
+    "`\n\nRead its index or the relevant chapter when the quick guides are insufficient." }
   append_nonempty(references, self.public_modules)
   append_nonempty(references, self.toolsets)
   parts[#parts + 1] = table.concat(references, "\n\n")

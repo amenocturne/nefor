@@ -183,12 +183,14 @@ local mag_docs = require("libs.mag-context").new {
     { name = "nefor-mag", path = MAG_PACKAGE_ROOT .. "/lib" },
     { name = "config", path = STARTER_ROOT .. "/mag/lib" },
   },
-  -- Embed the configuration's authoring interface. The Book and the paths
-  -- below are the reference for the runtime's public modules.
+  -- Embedded: what every workflow is written against (this configuration's
+  -- agent module, the data types agents and commands exchange, and the shell
+  -- script step). Listed with
+  -- their path only: the modules a task may or may not need.
   public_modules = {
     STARTER_ROOT .. "/mag/lib/agents.mag",
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/contracts.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/shell.mag", embed = false },
+    MAG_PACKAGE_ROOT .. "/lib/nefor/contracts.mag",
+    MAG_PACKAGE_ROOT .. "/lib/nefor/shell.mag",
     { path = MAG_PACKAGE_ROOT .. "/lib/nefor.mag", embed = false },
     { path = MAG_PACKAGE_ROOT .. "/lib/nefor/workflow.mag", embed = false },
     { path = MAG_PACKAGE_ROOT .. "/lib/nefor/process.mag", embed = false },
@@ -196,7 +198,6 @@ local mag_docs = require("libs.mag-context").new {
     { path = MAG_PACKAGE_ROOT .. "/lib/nefor/worktree.mag", embed = false },
     { path = MAG_PACKAGE_ROOT .. "/lib/nefor/collections.mag", embed = false },
     { path = MAG_PACKAGE_ROOT .. "/lib/nefor/retry.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/human.mag", embed = false },
     { path = MAG_PACKAGE_ROOT .. "/lib/nefor/actors.mag", embed = false },
   },
   toolsets = {

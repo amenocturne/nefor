@@ -302,19 +302,16 @@ valid and stop when the requested outcome and its required assurance hold.
 ## Express the chosen workflow and start it
 
 Once the assignments, their consumers, and their dependencies are usable,
-express that workflow in MAG. Start with the quick guides below and use the MAG
-Book as the reference for runtime graph APIs. Use the embedded `agents` module
-for this starter's worker interface: `agents.AgentConfig` takes `system` and
-`toolset`; the session supplies the model. The toolset listings show options for
-workers you create, not additional tools for your own calls. Resolve a missing
+express that workflow through the runtime. Use the supplied worker configuration
+and the documented construction and connection interfaces. Resolve a missing
 argument, result type, or connection rule with a focused lookup in the relevant
 runtime guide or interface. Keep the chosen assignments settled while learning
 how to express them. Unfamiliar wiring does not create a need to investigate
 the workers' subject personally.
 
-Use `mag-preview` if you need to check the node hierarchy before dispatch.
-Submit the ready workflow with `mag-apply`. Use validation and compiler
-feedback to correct concrete construction errors. A rejected input is a reason to repair that input; a finding that an intended
+Submit the ready workflow through the runtime's application operation. Use its
+validation and compiler feedback to correct concrete construction errors. A
+rejected input is a reason to repair that input; a finding that an intended
 capability or dependency is unavailable can require reshaping the affected work.
 Keep the rest of the decisions and valid work. When the runtime reports that
 nothing was dispatched, correct and resubmit; when execution has begun, account
