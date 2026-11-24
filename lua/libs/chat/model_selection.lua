@@ -13,6 +13,7 @@
 -- patch: no intermediate state shows the new model against the previous
 -- model's reasoning effort or context window.
 
+local session_protocol = require("nefor.session_protocol")
 local common = require("libs.chat.common")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
@@ -139,7 +140,7 @@ function M.request(state, provider, model)
   }
   return shallow_merge(state, { pending_model_selection = pending }), {
     { kind = "send_to", target = "engine",
-      body = { kind = "chat.model.set", provider = provider, model = model } },
+      body = session_protocol.model_selected { provider = provider, model = model } },
   }
 end
 

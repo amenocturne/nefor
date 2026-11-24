@@ -25,6 +25,7 @@
 -- active, emits one `mag.kill_run { run_id }` per run and archives each as
 -- canceled.
 
+local chat_protocol = require("nefor.chat_protocol")
 local json_decode = require("core.json_decode")
 local json = nefor.json
 
@@ -2123,7 +2124,7 @@ local function receive_msg(entry)
 
   -- The TUI's exit broadcast must also reach detached runs: they can
   -- still be live when agentic-loop has no active lead turn to interrupt.
-  if kind == "chat.interrupt_all" then
+  if kind == chat_protocol.interrupt_all.kind then
 
     if replay_window.active() then return end
     interrupt_active_runs()

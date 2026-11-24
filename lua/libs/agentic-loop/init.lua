@@ -45,6 +45,8 @@
 --   * `conversation.context.snapshot`    — restore/query universal model context
 --   * `sessions.session_end`             — teardown
 
+local chat_protocol = require("nefor.chat_protocol")
+local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local json = nefor.json
 
@@ -1051,8 +1053,7 @@ local function set_reasoning_effort(provider, effort)
   if type(effort) ~= "string" or #effort == 0 then return end
   state.config.reasoning_effort = effort
   record_configuration()
-  emit(nil, {
-    kind     = "chat.reasoning.set_ack",
+  emit(nil, session_protocol.reasoning_selection_ack {
     provider = state.config.provider,
     effort   = effort,
   })
@@ -1627,16 +1628,14 @@ local function restore_generation(provenance)
     reasoning_effort = state.config.reasoning_effort,
   })
   if type(state.config.model) == "string" and state.config.model ~= "" then
-    emit(nil, {
-      kind = "chat.model.set_ack",
+    emit(nil, session_protocol.model_selection_ack {
       provider = state.config.provider,
       model = state.config.model,
     })
   end
   if type(state.config.reasoning_effort) == "string"
       and state.config.reasoning_effort ~= "" then
-    emit(nil, {
-      kind = "chat.reasoning.set_ack",
+    emit(nil, session_protocol.reasoning_selection_ack {
       provider = state.config.provider,
       effort = state.config.reasoning_effort,
     })
@@ -2087,6 +2086,16 @@ function M.config() return state.config end
 -- Disposable read-only cache of conversation-manager's universal messages.
 function M.history() return conversation_history() end
 
+local input_handler = require("nefor.message_type").receiver {
+  [chat_protocol.submitted] = handle_chat_input_submit,
+  [chat_protocol.nudged] = function() steer_pending_inputs() end,
+  [chat_protocol.cancel_requested] = function(body) cancel(body.drop_queued == true) end,
+  [chat_protocol.interrupt_all] = function() cancel_all() end,
+  [session_protocol.model_selected] = handle_chat_model_set,
+  [session_protocol.model_selection_ack] = handle_chat_model_set_ack,
+  [session_protocol.reasoning_selected] = handle_chat_reasoning_set,
+}
+
 local function receive_msg(entry)
   -- Skip per-peer broadcast fan-out entries. The broker (and ncp.lua)
   -- emit ONE entry with origin=plugin/engine and target=nil for the
@@ -2126,12 +2135,12 @@ local function receive_msg(entry)
     -- input handlers must not
     -- re-fire (a replayed chat.input.submit would spawn a fresh turn
     -- the user already saw the answer for).
-    if kind == "chat.input.submit"
-        or kind == "chat.steer"
-        or kind == "chat.interrupt"
-        or kind == "chat.interrupt_all"
-        or kind == "chat.model.set"
-        or kind == "chat.reasoning.set"
+    if kind == chat_protocol.submitted.kind
+        or kind == chat_protocol.nudged.kind
+        or kind == chat_protocol.cancel_requested.kind
+        or kind == chat_protocol.interrupt_all.kind
+        or kind == session_protocol.model_selected.kind
+        or kind == session_protocol.reasoning_selected.kind
         or kind == "chat.compaction.request" then
       return
     end
@@ -2140,14 +2149,9 @@ local function receive_msg(entry)
     return
   end
 
-  if kind == "chat.input.submit" then handle_chat_input_submit(body); return end
-  if kind == "chat.steer"        then steer_pending_inputs(); return end
-  if kind == "chat.interrupt"    then cancel(body.drop_queued == true); return end
-  if kind == "chat.interrupt_all" then cancel_all(); return end
-  if kind == "chat.model.set" then handle_chat_model_set(body); return end
-  if kind == "chat.model.set_ack" then handle_chat_model_set_ack(body); return end
+  local handle_input = input_handler(kind)
+  if handle_input then handle_input(body); return end
   if kind == "chat.model.set_failed" then handle_chat_model_set_failed(body); return end
-  if kind == "chat.reasoning.set" then handle_chat_reasoning_set(body); return end
   if kind == "chat.compaction.request" then handle_chat_compaction_request(body); return end
 
   if kind == "ncp.delivery_failed" and body.peer == "mag" and body.extent == "none" then
@@ -2192,7 +2196,7 @@ if nefor.bus and nefor.bus.on_event then
   end)
   -- Replay is chunked; settle the restored conversation only after the whole
   -- resume, never at each chunk boundary.
-  nefor.bus.on_event("sessions.resume_done", function(_entry)
+  nefor.bus.on_event(session_protocol.resume_ended.kind, function(_entry)
     state.prepare_requested = true
     state.ready_announced = false
     request_context("resume")

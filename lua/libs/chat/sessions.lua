@@ -7,6 +7,7 @@
 -- replay jsonl → resume_done). No process exit, no sidechannel file —
 -- the TUI stays alive across the whole flip.
 
+local chat_protocol = require("nefor.chat_protocol")
 local common = require("libs.chat.common")
 
 local M = {}
@@ -140,7 +141,7 @@ function M.list_recent(limit)
       s.started_at = extract_started_at(header_line) or "?"
       local preview = nil
       for line in fh:lines() do
-        if line:find("chat.input.submit", 1, true) ~= nil then
+        if line:find(chat_protocol.submitted.kind, 1, true) ~= nil then
           preview = extract_submit_text(line)
           if preview ~= nil then break end
         end

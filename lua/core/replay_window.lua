@@ -1,3 +1,4 @@
+local session_protocol = require("nefor.session_protocol")
 -- Process-wide session replay gate.
 --
 -- Sessions toggle this synchronously around replay delivery so consumers can
@@ -20,10 +21,10 @@ end
 
 function M.install()
   if nefor.bus and nefor.bus.on_event then
-    nefor.bus.on_event("sessions.replay.start", function()
+    nefor.bus.on_event(session_protocol.replay_start.kind, function()
       active = true
     end)
-    nefor.bus.on_event("sessions.replay.end", function()
+    nefor.bus.on_event(session_protocol.replay_end.kind, function()
       active = false
     end)
   end

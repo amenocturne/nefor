@@ -40,6 +40,8 @@
 -- The composition supplies the selected root through `configure` before
 -- initialization. Path: `<sessions-root>/<id>.jsonl`.
 
+local chat_protocol = require("nefor.chat_protocol")
+local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local json = nefor.json
 local replay_window = require("core.replay_window")
@@ -210,6 +212,15 @@ local function ensure_current_session_file()
   return fh
 end
 
+local function send_control(body)
+  nefor.engine.send(json.encode({
+    type = "event",
+    from = "sessions",
+    ts   = nefor.engine.now(),
+    body = body,
+  }))
+end
+
 -- send_msg — translate plugin-internal output to wire envelope, emit.
 ---@param internal table
 local function send_msg(internal)
@@ -218,12 +229,7 @@ local function send_msg(internal)
     if internal.extra then
       for k, v in pairs(internal.extra) do body[k] = v end
     end
-    nefor.engine.send(json.encode({
-      type = "event",
-      from = "sessions",
-      ts   = nefor.engine.now(),
-      body = body,
-    }))
+    send_control(body)
   elseif internal.kind == "replay_envelope" then
     nefor.engine.send(internal.payload, internal.target)
   end
@@ -275,7 +281,7 @@ local function persist_envelope(entry)
   local is_user_submit = ok
       and type(decoded) == "table"
       and type(decoded.body) == "table"
-      and decoded.body.kind == "chat.input.submit"
+      and decoded.body.kind == chat_protocol.submitted.kind
 
   if not state.current_session_file and not is_user_submit then return end
   local fh = ensure_current_session_file()
@@ -403,16 +409,18 @@ local function begin_replay(fh, total, session_id, request_id, report_progress, 
     -- lossless for valid JSONL, so one unusually large record may make a
     -- single chunk larger than REPLAY_CHUNK_BYTES.
     replay_window.set(true)
-    send_msg({ kind = "control", event = "sessions.replay.start",
-               extra = { session_id = session_id, request_id = request_id,
-                         count = total } })
+    send_control(session_protocol.replay_start {
+      session_id = session_id, request_id = request_id,
+      count = total,
+    })
     for _, decoded in ipairs(replay_entries) do
       send_msg({ kind = "replay_envelope", payload = decoded.payload,
                  target = decoded.target })
       delivered = delivered + 1
     end
-    send_msg({ kind = "control", event = "sessions.replay.end",
-               extra = { session_id = session_id, request_id = request_id } })
+    send_control(session_protocol.replay_end {
+      session_id = session_id, request_id = request_id,
+    })
     replay_window.set(false)
 
     if progress_due then
@@ -528,9 +536,10 @@ local function do_resume(target_session_id, show_loading, request_id)
   begin_replay(reader, total, target_session_id, request_id, show_loading, generation, function(replayed)
     if generation ~= state.replay_generation then return end
     state.replay_session_id = nil
-    send_msg({ kind = "control", event = "sessions.resume_done",
-               extra = { session_id = target_session_id, request_id = request_id,
-                         replayed = replayed } })
+    send_control(session_protocol.resume_ended {
+      session_id = target_session_id, request_id = request_id,
+      replayed = replayed,
+    })
   end)
   return target_session_id
 end
@@ -634,11 +643,11 @@ local function receive_msg(entry)
   -- to drop derived emissions from pure-Lua actors processing the
   -- replay. Markers themselves are not persisted (sessions.* filter
   -- below).
-  if kind == "sessions.replay.start" then
+  if kind == session_protocol.replay_start.kind then
     state.in_replay_window = true
     return
   end
-  if kind == "sessions.replay.end" then
+  if kind == session_protocol.replay_end.kind then
     state.in_replay_window = false
     return
   end

@@ -3,6 +3,8 @@
 -- routes onto the bus. Pure update except for `tui.now_ms` reads and
 -- `tui.scroll_*` / `tui.copy_to_clipboard` side-effect bindings.
 
+local chat_protocol = require("nefor.chat_protocol")
+local session_protocol = require("nefor.session_protocol")
 local tui_lib = require("nefor-tui")
 local W       = tui_lib.widget
 
@@ -217,7 +219,7 @@ local function prepare_transition_effects(state, effects, request_id)
         body = shallow_merge(effect.body, { request_id = request_id }),
       })
     elseif effect.kind == "send_to" and type(effect.body) == "table"
-        and effect.body.kind == "chat.interrupt_all" then
+        and effect.body.kind == chat_protocol.interrupt_all.kind then
       immediate[#immediate + 1] = effect
     else
       deferred[#deferred + 1] = effect
@@ -287,7 +289,7 @@ end
 local function exit_effects(state)
   return state, {
     { kind = "send_to", target = "engine",
-      body = { kind = "chat.interrupt_all" } },
+      body = chat_protocol.interrupt_all {} },
     { kind = "exit" },
   }
 end
@@ -407,13 +409,13 @@ local function apply_control_decisions(state, decisions, metadata)
       }
     elseif decision.kind == "steer_queued" then
       effects[#effects + 1] = {
-        kind = "send_to", target = "engine", body = { kind = "chat.steer" },
+        kind = "send_to", target = "engine", body = chat_protocol.nudged {},
       }
     elseif decision.kind == "hard_stop_lead" then
       state = close_and_flush_lead_unit(state)
       effects[#effects + 1] = {
         kind = "send_to", target = "engine",
-        body = { kind = "chat.interrupt", drop_queued = true },
+        body = chat_protocol.cancel_requested { drop_queued = true },
       }
     elseif decision.kind == "terminate_all_workflows" then
       effects[#effects + 1] = {
@@ -1754,14 +1756,14 @@ local default_handlers = {
   ["sessions.session_start"]      = handle_session_start,
   ["sessions.transition_failed"]  = handle_transition_failed,
   ["sessions.resume_loading"]     = handle_resume_loading,
-  ["sessions.replay.start"]       = handle_replay_start,
+  [session_protocol.replay_start.kind]       = handle_replay_start,
   ["sessions.replay.progress"]    = handle_replay_progress,
-  ["sessions.replay.end"]         = handle_replay_end,
-  ["sessions.resume_done"]        = handle_resume_done,
+  [session_protocol.replay_end.kind]         = handle_replay_end,
+  [session_protocol.resume_ended.kind]        = handle_resume_done,
   ["chat.error.append"]           = handle_error_append,
   ["chat.queue.steered"]          = handle_queue_steered,
   ["chat.instruction.notice"]     = handle_instruction_notice,
-  ["chat.input.submit"]           = handle_chat_submit,
+  [chat_protocol.submitted.kind]           = handle_chat_submit,
   ["conversation.active.changed"] = handle_conversation_event,
   ["conversation.projection.delta"] = handle_conversation_event,
   ["conversation.snapshot"]       = handle_conversation_event,
@@ -1776,9 +1778,9 @@ local default_handlers = {
   ["chat.graph_result.append"]    = handle_graph_result_append,
   ["chat.popup"]                  = handle_popup,
   ["chat.toast"]                  = handle_toast,
-  ["chat.model.set_ack"]          = handle_model_set_ack,
+  [session_protocol.model_selection_ack.kind]          = handle_model_set_ack,
   ["chat.model.set_failed"]       = handle_model_set_failed,
-  ["chat.reasoning.set_ack"]      = handle_reasoning_set_ack,
+  [session_protocol.reasoning_selection_ack.kind]      = handle_reasoning_set_ack,
   ["chat.models.listed"]          = handle_models_listed,
   ["chat.auth.status"]            = handle_auth_status,
   ["chat.tool.popup_request"]     = handle_tool_popup_request,

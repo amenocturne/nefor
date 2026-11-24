@@ -2,7 +2,9 @@
 -- conversation reconstruction belongs to conversation-manager.
 
 local json = nefor.json
-local json_data = require("nefor.json_copy")
+local chat_protocol = require("nefor.chat_protocol")
+local session_protocol = require("nefor.session_protocol")
+local json_data = require("core.json_data")
 
 local M = {}
 local clone_table = json_data.copy
@@ -113,11 +115,11 @@ function M.translator(name)
       body.provider = name
       return body
     elseif k == kinds.model_set_ack then
-      body.kind = "chat.model.set_ack"
+      body.kind = session_protocol.model_selection_ack.kind
       body.provider = name
       return body
     elseif k == kinds.reasoning_set_ack then
-      body.kind = "chat.reasoning.set_ack"
+      body.kind = session_protocol.reasoning_selection_ack.kind
       body.provider = name
       return body
     elseif k == kinds.chat_compaction_commit then
@@ -144,8 +146,7 @@ function M.translator(name)
     elseif k == kinds.hello then
       local model = body.model
       if type(model) == "string" and #model > 0 then
-        return {
-          kind     = "chat.model.set_ack",
+        return session_protocol.model_selection_ack {
           provider = name,
           model    = model,
         }
@@ -193,9 +194,9 @@ function M.translator(name)
     -- chat.complete flow. Drop on delivery so a stale fan-out wiring
     -- can't accidentally re-introduce the legacy path. Single-chat
     -- cancel still uses chat.interrupt below.
-    if k == "chat.input.submit" or k == "chat.interrupt_all" then
+    if k == chat_protocol.submitted.kind or k == chat_protocol.interrupt_all.kind then
       return nil
-    elseif k == "chat.interrupt" then
+    elseif k == chat_protocol.cancel_requested.kind then
       body.kind = kinds.interrupt
       return body
     elseif k == "chat.auth.set" then
@@ -210,7 +211,7 @@ function M.translator(name)
     elseif k == "chat.model.list_requested" then
       if body.provider ~= name then return nil end
       return { kind = kinds.models_list_requested }
-    elseif k == "chat.model.set" then
+    elseif k == session_protocol.model_selected.kind then
       if body.provider ~= name then return nil end
       -- Return the bare provider+model body; the caller threads any
       -- active chat_id in before handing to deliver.
@@ -218,7 +219,7 @@ function M.translator(name)
         kind  = kinds.model_set,
         model = body.model,
       }
-    elseif k == "chat.reasoning.set" then
+    elseif k == session_protocol.reasoning_selected.kind then
       if body.provider ~= name then return nil end
       return {
         kind   = kinds.reasoning_set,

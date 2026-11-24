@@ -1,5 +1,7 @@
 local tui_lib = require("nefor-tui")
 local W = tui_lib.widget
+local chat_protocol = require("nefor.chat_protocol")
+local session_protocol = require("nefor.session_protocol")
 local common = require("libs.chat.common")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
@@ -47,7 +49,7 @@ return function(msg, state)
     local pending, request_id = begin_session_transition(state, "new")
     return pending, {
       { kind = "send_to", target = "engine",
-        body = { kind = "chat.interrupt_all" } },
+        body = chat_protocol.interrupt_all {} },
       { kind = "send_to", target = "engine",
         body = { kind = "sessions.new_request", request_id = request_id } },
     }
@@ -218,7 +220,7 @@ return function(msg, state)
         },
       }), {}
     end
-    local body = { kind = "chat.reasoning.set", effort = args }
+    local body = session_protocol.reasoning_selected { effort = args }
     if type(state.provider) == "string" and #state.provider > 0 then
       body.provider = state.provider
     end
@@ -290,7 +292,7 @@ return function(msg, state)
     tui.scroll_into_view("transcript")
     return next_state, {
       { kind = "send_to", target = "engine",
-        body = { kind = "chat.input.submit", text = wire_text, submission_id = submission_id } },
+        body = chat_protocol.submitted { text = wire_text, submission_id = submission_id } },
     }
   end
 
@@ -304,6 +306,6 @@ return function(msg, state)
   tui.scroll_into_view("transcript")
   return cleared, {
     { kind = "send_to", target = "engine",
-      body = { kind = "chat.input.submit", text = wire_text, submission_id = submission_id } },
+      body = chat_protocol.submitted { text = wire_text, submission_id = submission_id } },
   }
 end

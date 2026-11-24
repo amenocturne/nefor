@@ -41,6 +41,7 @@
 -- options; this actor reads the manager-owned conversation view and delivers the
 -- expanded native request directly to its process.
 
+local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local M = {}
 local json_data = require("nefor.json_copy")
@@ -1031,7 +1032,7 @@ function M.spawn_spec(name, command, opts)
           fold_recorded_contribution(env.body)
           suppress_usage_notifications = false
         end
-      elseif kind == "sessions.replay.end" then
+      elseif kind == session_protocol.replay_end.kind then
         for _, rule in ipairs((usage_config and usage_config.contributions) or {}) do
           if contribution_totals[rule.usage_id] ~= nil then notify_usage(rule.usage_id) end
         end
@@ -1219,7 +1220,7 @@ function M.spawn_spec(name, command, opts)
           goto continue
         end
         if type(env.body) == "table"
-            and env.body.kind == "chat.reasoning.set"
+            and env.body.kind == session_protocol.reasoning_selected.kind
             and env.body.provider == nil then
           local cfg = al.config and al.config() or nil
           if type(cfg) == "table" and cfg.provider == name then

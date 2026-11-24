@@ -1,5 +1,7 @@
 -- A noninteractive frontend over the shared session and request lifecycle.
 -- It never interprets tool names, graph activity, or turn terminals as completion.
+local chat_protocol = require("nefor.chat_protocol")
+local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local M = {}
 local configured = nil
@@ -101,7 +103,7 @@ function M.start(opts)
     if type(body) ~= "table" or replay.active() then return end
     local kind = body.kind
     if kind == "sessions.session_start" and not body.from_resume
-        or kind == "sessions.resume_done" then
+        or kind == session_protocol.resume_ended.kind then
       if session_id ~= body.session_id then
         session_id = body.session_id
         stderr("session_id: " .. tostring(session_id) .. "\n")
@@ -145,8 +147,8 @@ function M.start(opts)
   readiness.on_ready = function()
     if phase ~= "starting" then return end
     phase = "submitted"
-    envelope.emit_as("cli", nil, {
-      kind = "chat.input.submit", text = opts.prompt, submission_id = request_id,
+    envelope.emit_as("cli", nil, chat_protocol.submitted {
+      text = opts.prompt, submission_id = request_id,
     })
   end
   readiness.on_error = function(message) fail("startup_failure", message) end

@@ -430,12 +430,13 @@ end
 -- resume may synchronously emit its first chunk during init.
 local boot_prompt = startup.frontend == "tui" and startup.prompt or nil
 local function submit_boot_prompt()
+  local chat_protocol = require("nefor.chat_protocol")
   if boot_prompt == nil then return end
   local envelope = require("core.envelope")
   local text = boot_prompt
   boot_prompt = nil
-  envelope.emit_as("startup", nil, {
-    kind = "chat.input.submit", text = text,
+  envelope.emit_as("startup", nil, chat_protocol.submitted {
+    text = text,
     submission_id = "request-" .. envelope.uuid_lite(),
   })
 end

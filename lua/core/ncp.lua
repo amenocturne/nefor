@@ -97,7 +97,8 @@
 -- "decide whether to publish" and obscure the replay/persistence path.
 
 local json = nefor.json
-local json_data = require("nefor.json_copy")
+local session_protocol = require("nefor.session_protocol")
+local json_data = require("core.json_data")
 local replay_window = require("core.replay_window")
 
 local M = {}
@@ -416,9 +417,9 @@ replay_prior_events = function(target, current_log)
         if type(decoded) == "table" and decoded.type == "event"
             and type(decoded.body) == "table" then
           local kind = decoded.body.kind
-          if kind == "sessions.replay.start" then
+          if kind == session_protocol.replay_start.kind then
             current_replay = true
-          elseif kind == "sessions.replay.end" then
+          elseif kind == session_protocol.replay_end.kind then
             current_replay = false
           end
           local from = (type(decoded.from) == "string") and decoded.from or "engine"
@@ -694,9 +695,9 @@ function M.dispatch(current_log)
       if type(decoded) == "table" and decoded.type == "event"
           and type(decoded.body) == "table" then
         local kind = decoded.body.kind
-        if kind == "sessions.replay.start" then
+        if kind == session_protocol.replay_start.kind then
           replay_window.set(true)
-        elseif kind == "sessions.replay.end" then
+        elseif kind == session_protocol.replay_end.kind then
           replay_window.set(false)
         end
         local current_replay = replay_window.active()
