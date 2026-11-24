@@ -150,15 +150,40 @@ function M.spawn(spec)
   end
 end
 
+local report_kind = "actor.handler_failed"
+
+local function diagnostic_text(text)
+  -- An exception can carry arbitrarily many bytes; the report must itself fit
+  -- on the wire and be valid UTF-8. Keep the original detail in the log.
+  local stop = math.min(#text, 2048)
+  local valid, invalid_at = utf8.len(text:sub(1, stop))
+  if not valid then stop = invalid_at - 1 end
+  if stop == #text then return text end
+  return text:sub(1, stop) .. "… (see engine log)"
+end
+
 -- Internal: run one envelope through every actor.
 local function dispatch_one(envelope)
   for _, a in ipairs(M.actors) do
     local ok, err = pcall(a.receive_msg, envelope)
-    if not ok and nefor.log and nefor.log.error then
-      nefor.log.error("actor: receive_msg raised", {
-        actor = a.name,
-        error = tostring(err),
-      })
+    if not ok then
+      local message = tostring(err)
+      if nefor.log and nefor.log.error then
+        nefor.log.error("actor: receive_msg raised", { actor = a.name, error = message })
+      end
+      local event = require("core.event").decode(envelope)
+      -- Diagnostic handling can fail too. In particular a failed report delivery
+      -- can produce ncp.delivery_failed; neither diagnostic starts another chain.
+      if not event or (event.kind ~= report_kind and event.kind ~= "ncp.delivery_failed") then
+        local sent, failure = require("core.envelope").checked_emit(nil, {
+          kind = report_kind, actor = diagnostic_text(a.name), message = diagnostic_text(message),
+        })
+        if not sent and nefor.log and nefor.log.error then
+          nefor.log.error("actor: handler failure report could not be published", {
+            actor = a.name, error = tostring(failure),
+          })
+        end
+      end
     end
   end
 end

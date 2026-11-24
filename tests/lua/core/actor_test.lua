@@ -172,3 +172,80 @@ do
   ok = pcall(actor.identity_spec, "p", "not a table")
   assert_true(not ok, "rejects non-table command")
 end
+
+-- The report crosses the ordinary bus and chat bridge, even when the actor
+-- that threw cannot handle the report itself.
+do
+  _test.calls_clear()
+  local dispatch
+  nefor.bus = { on_event = function(_, callback) dispatch = callback end }
+  local logs = {}
+  nefor.log.error = function(summary, fields)
+    logs[#logs + 1] = { summary = summary, actor = fields.actor, error = fields.error }
+  end
+  actor.install()
+  local reason = "synthetic handler failure"
+  actor.spawn { name = "throwing", receive_msg = function() error(reason, 0) end }
+  local received = {}
+  actor.spawn { name = "observer", receive_msg = function(entry)
+    received[#received + 1] = assert(event.decode(entry)).kind
+  end }
+  local function dispatch_kind(kind)
+    dispatch { payload = json.encode({ type = "event", body = { kind = kind } }) }
+  end
+
+  dispatch_kind("test.input")
+  assert_eq(received[1], "test.input", "sibling receives the original input")
+  assert_eq(logs[1].summary, "actor: receive_msg raised")
+  assert_eq(logs[1].actor, "throwing")
+  assert_eq(logs[1].error, reason)
+  local sent = _test.calls()
+  assert_eq(#sent, 1, "one report")
+  assert_eq(sent[1].target, nil, "frontend-neutral broadcast")
+  local report = json.decode(sent[1].payload)
+  assert_eq(report.from, "engine")
+  assert_eq(report.body.kind, "actor.handler_failed")
+  assert_eq(report.body.actor, "throwing")
+  assert_eq(report.body.message, reason)
+  dispatch(sent[1])
+  dispatch_kind("ncp.delivery_failed")
+  assert_eq(#_test.calls(), 1, "no recursive reports")
+  assert_eq(#logs, 3, "exceptions on diagnostics are still logged")
+  assert_eq(received[2], "actor.handler_failed")
+  assert_eq(received[3], "ncp.delivery_failed")
+
+  local function identity(value) return value end
+  package.preload["nefor-tui"] = function()
+    return { widget = {}, bordered_box = identity, util = {
+      NIL = {}, shallow_merge = function(base, patch)
+        local result = {}
+        for k, v in pairs(base) do result[k] = v end
+        for k, v in pairs(patch) do result[k] = v end
+        return result
+      end,
+    } }
+  end
+  tui = { text = identity, column = identity }
+  require("libs.compositors.chat_bridge").spawn_spec({ "mock-tui" }).to_plugin({ report })
+  local delivery = _test.calls()[2]
+  assert_eq(delivery.target, "nefor-tui")
+  local body = json.decode(delivery.payload).body
+  local handlers = require("libs.chat.controller").default_handlers()
+  local state, effects = handlers[body.kind](body, { entries = {}, pending = true, turn_started_at = 42 })
+  assert_true(state.pending and state.turn_started_at == 42, "report does not settle a turn")
+  assert_eq(#effects, 0)
+  local widget = require("libs.chat.entries").render(state.entries[1])
+  assert_eq(widget.children[1].content, "✗ Lua actor failed: throwing")
+  assert_eq(widget.children[2].content, "  " .. reason)
+
+  reason = string.rep("x", 2047) .. "é"
+  dispatch_kind("test.input")
+  local clipped = json.decode(_test.calls()[3].payload).body.message
+  assert_eq(clipped, string.rep("x", 2047) .. "… (see engine log)")
+  assert_eq(logs[4].error, reason, "log retains unclipped error")
+
+  nefor.engine.send = function() error("report send rejected", 0) end
+  dispatch_kind("test.later_input")
+  assert_eq(received[5], "test.later_input", "report rejection does not stop dispatch")
+  assert_eq(logs[6].summary, "actor: handler failure report could not be published")
+end

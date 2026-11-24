@@ -558,6 +558,17 @@ change preview, run ownership, or execute/apply behavior. Source readiness does
 not activate an installed generation: adoption requires a separately authorized
 compatible runtime/config installation and a new process.
 
+## Lua actor failure reporting
+
+When a Lua actor raises while receiving a message, the runtime logs the error
+and publishes an `actor.handler_failed` event with the actor name (`actor`)
+and a bounded `message`. This is an observation, not a request outcome: the
+runtime cannot know which work was affected or which effects already happened.
+The chat frontend renders an error entry without changing turn state; the CLI
+writes to stderr without changing its correlated result or JSON output.
+Exceptions while handling this report or `ncp.delivery_failed` are logged only
+so failures in reporting cannot start another diagnostic cycle.
+
 ## Owner-local delivery failure settlement
 
 `core.envelope.checked_emit` and `checked_emit_as` return engine admission

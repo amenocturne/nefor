@@ -823,6 +823,11 @@ local function handle_error_append(msg, state)
   return transcript.flush_graph_results(next_state), {}
 end
 
+local function handle_actor_failure(msg, state)
+  return transcript.push_entry(state,
+    Entry.error("Lua actor failed: " .. msg.actor, msg.message)), {}
+end
+
 -- Provider observations become visible only after conversation-manager has
 -- correlated and recorded them. Raw observations are not a second authority.
 local function handle_context_usage(_, state)
@@ -1761,6 +1766,7 @@ local default_handlers = {
   [session_protocol.replay_end.kind]         = handle_replay_end,
   [session_protocol.resume_ended.kind]        = handle_resume_done,
   ["chat.error.append"]           = handle_error_append,
+  ["actor.handler_failed"]        = handle_actor_failure,
   ["chat.queue.steered"]          = handle_queue_steered,
   ["chat.instruction.notice"]     = handle_instruction_notice,
   [chat_protocol.submitted.kind]           = handle_chat_submit,

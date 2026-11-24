@@ -55,6 +55,19 @@ do
   local id = start("json")
   activate()
   assert(sent[1].body.submission_id == id)
+  local actor = require("core.actor")
+  actor.install()
+  actor.spawn { name = "cli-fixture", receive_msg = function(entry)
+    if nefor.json.decode(entry.payload).body.kind == "test.actor_fault" then
+      error("synthetic CLI error", 0)
+    end
+  end }
+  emit { kind = "test.actor_fault" }
+  local report = table.remove(sent, 2).body
+  assert(report.kind == "actor.handler_failed")
+  emit(report)
+  assert(#out == 0 and #exits == 0 and #failures == 0, "stderr diagnostic does not settle the request")
+  actor._reset()
   emit { kind = "agentic_loop.idle" }
   emit { kind = "mag.run_result", status = "completed" }
   emit { kind = "agentic_loop.request_completed", request_id = "unrelated", status = "success" }
@@ -68,7 +81,7 @@ do
   assert(exits[1].code == 0 and #exits == 1)
   emit { kind = "agentic_loop.request_completed", request_id = id, status = "success", answer = "duplicate" }
   assert(#exits == 1)
-  assert(table.concat(err) == "session_id: s1\n")
+  assert(table.concat(err) == "session_id: s1\nnefor: Lua actor failed: cli-fixture: synthetic CLI error\n")
 end
 
 reset()

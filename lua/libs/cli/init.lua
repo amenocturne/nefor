@@ -108,7 +108,9 @@ function M.start(opts)
     local body = ok and type(env) == "table" and env.body
     if type(body) ~= "table" or replay.active() then return end
     local kind = body.kind
-    if kind == "sessions.session_start" and not body.from_resume
+    if kind == "actor.handler_failed" then
+      stderr("nefor: Lua actor failed: " .. body.actor .. ": " .. body.message .. "\n")
+    elseif kind == "sessions.session_start" and not body.from_resume
         or kind == session_protocol.resume_ended.kind then
       if session_id ~= body.session_id then
         session_id = body.session_id
