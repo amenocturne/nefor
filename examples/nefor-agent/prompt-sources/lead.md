@@ -312,12 +312,9 @@ runtime guide or interface. Keep the chosen assignments settled while learning
 how to express them. Unfamiliar wiring does not create a need to investigate
 the workers' subject personally.
 
-If you need to check the logical node hierarchy before dispatch, `mag-preview`
-compiles without running and returns `workflow_tree`, an indented list of
-logical node paths, not an edge list or lowered actor IDs. Submit the ready
-workflow with `mag-apply`. Use validation and compiler feedback to correct
-concrete construction errors. A
-rejected input is a reason to repair that input; a finding that an intended
+Use `mag-preview` if you need to check the node hierarchy before dispatch.
+Submit the ready workflow with `mag-apply`. Use validation and compiler
+feedback to correct concrete construction errors. A rejected input is a reason to repair that input; a finding that an intended
 capability or dependency is unavailable can require reshaping the affected work.
 Keep the rest of the decisions and valid work. When the runtime reports that
 nothing was dispatched, correct and resubmit; when execution has begun, account

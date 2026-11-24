@@ -1569,8 +1569,9 @@ local function lead_workflow_tool_specs()
           { max_lines = 120, max_bytes = 12000 }) }, "delayed"),
       description =
         "Validates and compiles a MAG source file in your own MAG workspace without running it, " ..
-        "and returns the complete node tree the workflow would run. Compilation errors are returned " ..
-        "as errors.",
+        "and returns `workflow_tree`: an indented list of logical node paths in the compiled workflow, " ..
+        "not an edge list or a list of lowered actor IDs. Use it to check the node hierarchy before " ..
+        "dispatch. Compilation errors are returned as errors.",
       parameters = { type = "object", additionalProperties = false, properties = {
         file = { type = "string", pattern = mag.SOURCE_PATH_PATTERN, description = "Existing " .. MAG_FILE_DESCRIPTION },
       }, required = { "file" } },

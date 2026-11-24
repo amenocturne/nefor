@@ -662,6 +662,8 @@ fn headless_starter_request_resume_tools_and_failures() {
         .collect();
     assert_eq!(authoring_runs.len(), 1, "one run had an authoring node");
     let run_dir = &authoring_runs[0];
+    assert!(run_dir.join("sx/combine-notes.mag").is_file());
+    assert!(run_dir.join("sx/mag.toml").is_file());
     assert!(
         run_dir.join("combine/combine-notes.mag").is_file()
             && run_dir.join("combine/mag.toml").is_file(),
@@ -829,6 +831,54 @@ fn headless_starter_request_resume_tools_and_failures() {
     assert_eq!(mag_death.status.code(), Some(1));
     assert_authority_loss(&dir, &mag_death);
     println!("retained headless artifacts: {}", dir.display());
+}
+
+#[test]
+fn materialized_template_worker_receives_mag_authoring_context() {
+    let dir = isolated_starter("template-authoring-");
+    let out = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--mode",
+            "yolo",
+            "--format",
+            "json",
+            "--prompt",
+            "check MAG authoring in a materialized worker",
+        ],
+    );
+    let result: serde_json::Value = serde_json::from_str(&success(&out)).unwrap();
+    let session = result["session_id"].as_str().unwrap();
+    let sessions = dir.join("data/nefor/sessions");
+    let persisted = std::fs::read_to_string(sessions.join(format!("{session}.jsonl"))).unwrap();
+    // The lead's text need not repeat a dynamic item; witness the item on the
+    // traversal's output, after the worker has checked its prompt and preview.
+    let item = persisted
+        .lines()
+        .filter_map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+            serde_json::from_str::<serde_json::Value>(row["payload"].as_str()?).ok()
+        })
+        .map(|envelope| envelope["body"].clone())
+        .find(|body| {
+            body["kind"] == "mag.arrival"
+                && body["wire"] == "nefor.dynamic.Output"
+                && body["value"]["dynamic"]["index"] == 0
+        })
+        .unwrap_or_else(|| panic!("missing materialized worker output in {}", dir.display()));
+    assert_eq!(
+        item["value"]["value"],
+        serde_json::json!({"constructor": "Ok", "value": "The materialized worker previewed its own MAG source."})
+    );
+    let workspace = sessions
+        .join(session)
+        .join("mag/runs")
+        .join(item["run_id"].as_str().unwrap())
+        .join("workers/plan.llm%401%3A0/template-worker");
+    assert!(workspace.join("combine-notes.mag").is_file());
+    assert!(workspace.join("mag.toml").is_file());
 }
 
 #[test]

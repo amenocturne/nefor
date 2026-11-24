@@ -27,7 +27,7 @@ let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = 
 let resolved_model_value = nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "mock-plugin", model: "mock-model", reasoning_effort: nefor.actors.reasoning_effort("medium")}
 
 let start = nefor.graph.source("task", InvestigationInput {prompt: "<initial task text>"})
-let sx = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, OctopusSummary>("sx", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Summarise octopuses in one sentence.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}})
+let sx = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, OctopusSummary>("sx", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Summarise octopuses in one sentence.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.ReadOnly, tools: ["mag-write-file", "mag-preview"]}})
 let sy = nefor.actors.agent<nefor.actors.ResolvedModel, core.types.Result<nefor.contracts.AgentError, OctopusSummary>, LighthouseSummary>("sy", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Summarise lighthouses in one sentence.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}})
 let combine = nefor.actors.agent<nefor.actors.ResolvedModel, core.types.Result<nefor.contracts.AgentError, LighthouseSummary>, nefor.contracts.TextAnswer>("combine", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Combine the two summaries above into one paragraph.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.ReadOnly, tools: ["mag-write-file", "mag-preview"]}})
 let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("result")
@@ -55,6 +55,20 @@ let topology: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| => nefor.grap
 nefor.artifact.compile(topology)
 ]=]
 
+local TEMPLATE_PROMPT = "check MAG authoring in a materialized worker"
+local PLANNER_SYSTEM = "Plan one template authoring task."
+local TEMPLATE_SYSTEM = "Author MAG in the materialized worker."
+local TEMPLATE_TEXT = "The materialized worker previewed its own MAG source."
+local TEMPLATE_PROGRAM = [=[
+import nefor.{>>>, AgentConfig, AuthoredModel, DynamicList, ResolvedModel, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph, disabled_compaction, reasoning_effort, result_map, source, traverse}
+
+let resolve: fn(ResolvedModel) -> AuthoredModel = |model| => AuthoredModel.ResolvedModel(model)
+let fixture_model = ResolvedModel {compaction_policy: disabled_compaction, provider: "mock-plugin", model: "mock-model", reasoning_effort: reasoning_effort("medium")}
+let plan = agent<ResolvedModel, String, DynamicList<String>>("plan", resolve, AgentConfig<ResolvedModel> {model: fixture_model, system: "Plan one template authoring task.", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []}})
+let worker = agent<ResolvedModel, String, TextAnswer>("template-worker", resolve, AgentConfig<ResolvedModel> {model: fixture_model, system: "Author MAG in the materialized worker.", toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["mag-write-file", "mag-preview"]}})
+compile_graph(result_map(source("task", "One occurrence") >>> plan, traverse("workers", worker)))
+]=]
+
 local OCTOPUS_TEXT = "Octopuses are highly intelligent cephalopods known for problem-solving and camouflage."
 local LIGHTHOUSE_TEXT = "Lighthouses are coastal towers whose beams guide ships past hazards."
 local COMBINED_TEXT = "Octopuses and the steadfast lighthouse are both vigilant sentinels, one beneath the waves and one above them."
@@ -63,32 +77,41 @@ local function contains(haystack, needle)
   return type(haystack) == "string" and string.find(haystack, needle, 1, true) ~= nil
 end
 
+local root = assert(os.getenv("NEFOR_RUNTIME_ROOT"))
+local function source(path)
+  local file = assert(io.open(root .. "/" .. path, "r"))
+  local content = file:read("*a")
+  file:close()
+  return content
+end
+
+local core_guide = source("mag/book/01. core/00. MAG in Five Minutes.md")
+local nefor_guide = source("mag/book/02. nefor/00. Nefor MAG in Five Minutes.md")
+local agents_source = source("examples/nefor-agent/mag/lib/agents.mag")
+local runtime_modules = { "contracts", "shell", "", "workflow", "process", "path", "worktree",
+  "collections", "retry", "human", "actors" }
+
 -- Inspect what the starter really sends, not a second assembly in the test.
-local function mag_prompt_problem(system, role)
-  local previous = 0
-  for _, marker in ipairs({
-    "# Reasoner mental model",
-    "# MAG in Five Minutes\n",
-    "# Nefor MAG in Five Minutes\n",
-    "# MAG references",
-    "/book/README.md`",
-    "## Public modules",
-    "/lib/nefor/contracts.mag` (read when needed)",
-    "/lib/nefor/shell.mag` (read when needed)",
-    "/lib/nefor.mag` (read when needed)",
-    "/lib/nefor/workflow.mag` (read when needed)",
-    "### Module `agents`",
-    "type AgentConfig {",
-    "## Toolsets",
-    "`nefor.read_only_tools` — policy `ToolApprovalPolicy.ReadOnly`:",
-    "- `mag-preview`",
-    "`nefor.general_tools` — policy `ToolApprovalPolicy.Default`:",
-    "- `write_file`",
-    "# MAG workspace",
-  }) do
-    local at = system:find(marker, previous + 1, true)
-    if not at then return role .. " prompt missing or misordered: " .. marker end
-    previous = at
+local function mag_prompt_problem(request, role, authored_system)
+  local system = request.system
+  if not system then return role .. " has no system prompt" end
+  local markers = { authored_system, "# Reasoner mental model", core_guide, nefor_guide,
+    "# MAG references", "Full MAG Book: `" .. root .. "/mag/book/README.md`", "## Public modules" }
+  for _, module in ipairs(runtime_modules) do
+    local name = module == "" and "nefor" or "nefor." .. module
+    local path = module == "" and "nefor.mag" or "nefor/" .. module .. ".mag"
+    markers[#markers + 1] = "- `" .. name .. "` — `" .. root .. "/mag/lib/" .. path .. "` (read when needed)"
+  end
+  for _, marker in ipairs({ "### Module `agents`", agents_source, "## Toolsets",
+    "`nefor.read_only_tools` — policy `ToolApprovalPolicy.ReadOnly`:", "- `mag-preview`",
+    "`nefor.general_tools` — policy `ToolApprovalPolicy.Default`:", "- `write_file`", "# MAG workspace" }) do
+    markers[#markers + 1] = marker
+  end
+  local previous = 1
+  for _, marker in ipairs(markers) do
+    local first, last = system:find(marker, previous, true)
+    if not first then return role .. " prompt missing or misordered: " .. marker:sub(1, 150) end
+    previous = last + 1
   end
   local _, embedded = system:gsub("### Module `", "")
   if embedded ~= 1 or contains(system, "- `agents.models`") or contains(system, "- `nefor.graph`") then
@@ -112,16 +135,65 @@ local function typed_result(last, value)
   return mock.tool_call("write_output", { new_string = nefor.json.encode(value), validate = true })
 end
 
+local function writable_path(system, template)
+  local prefix = template and "your own folder under " or ""
+  local tail = template and ", at your node's path in the workflow tree%." or "\n"
+  return system:match("# MAG workspace\n\nWritable source directory: " .. prefix .. "`([^`]+)`" .. tail)
+end
+
+local function author(request, last, authored_system, template)
+  local role = template and "materialized worker" or "structured worker"
+  local problem = mag_prompt_problem(request, role, authored_system)
+  if problem then return mock.error(problem) end
+  local workspace = writable_path(request.system, template)
+  local suffix = template and "/mag/runs/[^/]+$" or "/mag/runs/[^/]+/sx$"
+  if not workspace or not workspace:match(suffix) then
+    return mock.error(role .. " had unexpected workspace text: " .. tostring(workspace))
+  end
+  if last.role ~= "tool" then
+    return mock.tool_call("mag-write-file", { file = NOTES_FILE, new_string = NOTES_PROGRAM })
+  end
+  if last.name == "mag-write-file" then
+    local receipt = nefor.json.decode(text_of(last.content))
+    local path = receipt.source_path
+    local matches = false
+    if type(path) == "string" then
+      if template then
+        matches = path:sub(1, #workspace + 1) == workspace .. "/"
+          and path:sub(#workspace + 2):match("^workers/[^/]+/template%-worker/combine%-notes%.mag$")
+      else
+        matches = path == workspace .. "/" .. NOTES_FILE
+      end
+    end
+    if not matches then return mock.error(role .. " workspace disagreed with write receipt: " .. tostring(path)) end
+    return mock.tool_call("mag-preview", { file = NOTES_FILE })
+  end
+  if last.name == "mag-preview" then
+    local receipt = nefor.json.decode(text_of(last.content))
+    if not contains(receipt.workflow_tree, "- note-taker") then
+      return mock.error(role .. " did not preview its own source: " .. text_of(last.content))
+    end
+  elseif template or (last.name ~= "write_output" and last.name ~= "submit_output") then
+    return mock.error(role .. " received unexpected tool result: " .. tostring(last.name))
+  end
+  if template then return mock.text(TEMPLATE_TEXT) end
+  return typed_result(last, { content = OCTOPUS_TEXT })
+end
+
 -- The combining node writes a program into its own workspace, compiles it
 -- there, and then asks for the lead's file by name. That name does not exist
 -- in its workspace, so it answers only once the lead's file proved unreachable.
-local function combine(last)
+local function combine(request, last)
+  local workspace = writable_path(request.system, false)
+  if not workspace or not workspace:match("/mag/runs/[^/]+/combine$") then
+    return mock.error("bad static text worker workspace: " .. tostring(workspace))
+  end
   if last.role ~= "tool" then
     return mock.tool_call("mag-write-file", { file = NOTES_FILE, new_string = NOTES_PROGRAM })
   end
   local content = text_of(last.content)
   if last.name == "mag-write-file" then
-    if not contains(content, "/combine/" .. NOTES_FILE) then
+    if nefor.json.decode(content).source_path ~= workspace .. "/" .. NOTES_FILE then
       return mock.error("combine wrote outside its own workspace: " .. content)
     end
     return mock.tool_call("mag-preview", { file = NOTES_FILE })
@@ -137,7 +209,10 @@ end
 
 local function lead_after_tool(tool)
   if tool.name == "read_file" then return mock.text("README: " .. text_of(tool.content)) end
-  if tool.name == "mag-write-file" then return mock.tool_call("mag-apply", { file = MAG_FILE }) end
+  if tool.name == "mag-write-file" then
+    local file = contains(text_of(tool.content), "/template-authoring.mag") and "template-authoring.mag" or MAG_FILE
+    return mock.tool_call("mag-apply", { file = file })
+  end
   if tool.name == "mag-apply" then
     -- A fast run completes inside the apply result; otherwise the result
     -- arrives later as a user message.
@@ -149,20 +224,28 @@ end
 
 local function respond(request)
   local last = request.messages[#request.messages]
-  if contains(request.system, OCTOPUS_SYSTEM) then return typed_result(last, { content = OCTOPUS_TEXT }) end
+  if contains(request.system, OCTOPUS_SYSTEM) then return author(request, last, OCTOPUS_SYSTEM, false) end
   if contains(request.system, LIGHTHOUSE_SYSTEM) then return typed_result(last, { content = LIGHTHOUSE_TEXT }) end
+  if contains(request.system, PLANNER_SYSTEM) then return typed_result(last, { "write and preview a note" }) end
+  if contains(request.system, TEMPLATE_SYSTEM) then return author(request, last, TEMPLATE_SYSTEM, true) end
   if contains(request.system, COMBINE_SYSTEM) then
-    local problem = mag_prompt_problem(request.system, "MAG-capable worker")
+    local problem = mag_prompt_problem(request, "static text worker", COMBINE_SYSTEM)
     if problem then return mock.error(problem) end
-    return combine(last)
+    return combine(request, last)
   end
 
   if last.role == "tool" then return lead_after_tool(last) end
   local prompt = text_of(last.content)
   if contains(prompt, COMBINED_TEXT) then return mock.text(COMBINED_TEXT) end
+  if contains(prompt, "[mag_run(run_name=template-authoring,") then return mock.text("Template run settled.") end
+  if prompt == TEMPLATE_PROMPT then
+    return mock.tool_call("mag-write-file", { file = "template-authoring.mag", new_string = TEMPLATE_PROGRAM })
+  end
   if prompt == "Summarise octopuses in one sentence." then
-    local problem = mag_prompt_problem(request.system, "lead")
+    local problem = mag_prompt_problem(request, "lead", "# Lead")
     if problem then return mock.error(problem) end
+    local workspace = writable_path(request.system, false)
+    if not workspace or not workspace:match("/mag/lead$") then return mock.error("bad lead workspace") end
     return mock.text(OCTOPUS_TEXT)
   end
   if prompt == "read readme" then return mock.tool_call("read_file", { path = "README.md" }) end
