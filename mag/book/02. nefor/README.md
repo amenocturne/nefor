@@ -22,7 +22,12 @@ Read the chapters in order:
 6. [Lowering and Execution](<05. Lowering and Execution.md>)
 7. [Capability Nodes](<06. Capability Nodes.md>)
 
-The first chapter is sufficient for authoring most workflows. Later chapters
-explain the representation, live graph changes, and lowering boundary when that
-additional control is needed; the last is a reference for the deterministic and
-human capability nodes.
+Start with the quick guide, then use the chapter for the job at hand:
+whole-node combinators for pipelines, named port bindings for explicit wiring,
+and lowering for diagnostics and runtime behavior.
+
+In this section, `mag` fences are standalone positive programs, `mag snippet`
+fences are excerpts that need the surrounding definitions, and `mag reject:`
+fences are standalone programs expected to fail with the stated diagnostic.
+`cargo test -p nefor-mag --test book_examples` compiles the exact standalone
+fences with the shipped library and starter configuration; it runs no workflows.
