@@ -429,6 +429,11 @@ and latest usage). Without a view, the snapshot retains both fields. The
 provider compositor reads the untrimmed canonical context locally, including
 full history for a checkpoint it cannot use.
 
+A snapshot or compaction-requested delta over the 16 MiB frame cap settles its
+waiter with `conversation_context_too_large`. The message offers `/compact`
+unless the rejected message is the history view or the compaction request,
+which are what `/compact` itself sends; then it says only a new session helps.
+
 Enabled policy uses the latest applicable successful completed-response TOTAL
 measurement divided by the advertised **regular** window, with exact unrounded
 comparisons. Missing capacity fails preparation rather than inventing a limit.

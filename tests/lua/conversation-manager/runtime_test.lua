@@ -634,3 +634,42 @@ eq(last_body().kind, "conversation.usage.subscribe.forwarded")
 eq(last_body().subscription_id, "usage-status")
 assert(#emitted > before_session_usage_reroute,
   "session start re-forwards live subscriptions without provider interpretation")
+
+-- An oversized snapshot is rejected with advice chosen by the view that
+-- failed: /compact reads the history view, so it is offered only for others.
+do
+  local sent = {}
+  local limited = runtime.build({
+    json = json,
+    now = function() return "2026-08-05T00:00:00Z" end,
+    emit = function(payload) sent[#sent + 1] = json.decode(payload).body end,
+    try_emit = function(payload)
+      if json.decode(payload).body.kind == "conversation.context.snapshot" then
+        return nil, { code = "frame_too_large", message = "frame_too_large: synthetic" }
+      end
+      sent[#sent + 1] = json.decode(payload).body
+      return true
+    end,
+    replay_active = function() return false end,
+    service = require("libs.conversation-manager.service").new(),
+  })
+  local function deliver(body) limited.receive_msg(envelope(body)) end
+  deliver({ kind = "sessions.session_start", session_id = "session-limited" })
+  deliver({ kind = "conversation.fact.append", fact = { event_id = "limited-create",
+    conversation_id = "limited", kind = "created", provenance = { session = "session-limited", purpose = "lead" } } })
+  local function rejected(view)
+    deliver({ kind = "conversation.context.request", request_id = "limited-" .. tostring(view),
+      conversation_id = "limited", view = view })
+    local reply = sent[#sent]
+    eq(reply.kind, "conversation.query.rejected")
+    eq(reply.request_id, "limited-" .. tostring(view))
+    eq(reply.conversation_id, "limited")
+    eq(reply.code, "conversation_context_too_large")
+    return reply.message
+  end
+  local compactable = "The conversation is too large to send. Try /compact or start a new session."
+  eq(rejected("model"), compactable, "a failed model view still allows /compact")
+  eq(rejected(nil), compactable, "a request without a view still allows /compact")
+  eq(rejected("history"), "The conversation is too large to compact. Start a new session to continue.",
+    "a failed history view rules out /compact")
+end

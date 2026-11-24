@@ -387,10 +387,9 @@ fn production_compaction_process() {
 #[test]
 fn full_conversation_admission_settles_waiters() {
     for (case, expected_effects) in [
-        ("admission-model", &[][..]),
-        ("admission-delta", &[][..]),
+        ("admission-model", &["request"][..]),
         ("admission-facet", &[][..]),
-        ("admission-terminal", &[][..]),
+        ("admission-terminal", &["request"][..]),
         ("admission-recovery", &["compact", "request"][..]),
     ] {
         let (_, result, native) = run_case(case);

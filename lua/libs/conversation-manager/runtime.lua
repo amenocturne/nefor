@@ -8,11 +8,15 @@ local replay_window = require("core.replay_window")
 
 local M = {}
 
-local function admission_failure(err)
+-- Compaction reads the full history and sends it in the compaction request.
+-- When one of those two messages is what failed, /compact cannot help.
+local function admission_failure(err, compactable)
   if err.code == "frame_too_large" then
     return {
       code = "conversation_context_too_large",
-      message = "The conversation is too large to send. Try /compact or start a new session.",
+      message = compactable
+        and "The conversation is too large to send. Try /compact or start a new session."
+        or "The conversation is too large to compact. Start a new session to continue.",
     }
   end
   error(err.message, 0)
@@ -99,7 +103,7 @@ function M.build(options)
       }
       if event.kind == "context_compaction_requested" then
         local sent, err = try_emit(encode(delta))
-        if not sent then return admission_failure(err) end
+        if not sent then return admission_failure(err, false) end
       else
         send(delta)
       end
@@ -250,7 +254,7 @@ function M.build(options)
     })
     local sent, err = try_emit(payload)
     if sent then return end
-    local failure = admission_failure(err)
+    local failure = admission_failure(err, body.view ~= "history")
     send({
       kind = "conversation.query.rejected",
       request_id = body.request_id,

@@ -51,12 +51,15 @@ Its retained traces cover delayed/out-of-order write receipts, notice delivery,
 coalesced selves and gated siblings, hard/Disabled/unsupported/missing-capacity
 outcomes, successful native evidence without later usage, structured and dynamic
 workers, cancellation with late native results, and effects-free replay. The
-conversation admission cases exercise the real 16 MiB cap with synthetic history:
-MAG model context, agent-loop history refresh, the terminal fallback query,
-and the compaction-requested delta. They check that rejected frames settle the
-matching waiters visibly, without a model call or native compaction for the
-rejected work. A separate below-cap case exercises manual compaction and a new
-turn in the same conversation. These process witnesses complement the focused
+conversation admission cases exercise the real 16 MiB cap with a synthetic
+history over it: the lead turn still runs because the MAG model context carries
+no message lists, while the agent-loop history read for `/compact`, the
+terminal fallback query and the MAG compaction-requested delta are rejected.
+They check that rejected frames settle the matching waiters visibly, without
+native compaction for the rejected work. A separate below-cap case exercises
+manual compaction and a new turn in the same conversation, and the large-session
+case compacts and continues a conversation whose frames exceeded the cap before
+the history copies were removed. These process witnesses complement the focused
 boundary/manager tests; an isolated synchronous facet fixture is not evidence
 for that transport claim.
 
