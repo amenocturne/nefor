@@ -23,6 +23,10 @@ provider are configured. Failures retain logs and driver artifacts under
 Put runnable files under `tests/flows/<F-id>/`. An optional `provider.lua`
 can script responses with `libs.mock-provider`; otherwise the shipped demo
 mock answers. A TUI-only flow needs no headless script, and vice versa.
+A flow can put a separate scenario in a named subdirectory, with its own
+disposable workspace and starter copy. Select it alone as `F-id/scenario`,
+or select `F-id` to run the base scenario and its subdirectories. Assertions
+in a subdirectory still use the parent flow’s statement IDs.
 
 - `tui.json` is an ordinary `tui-driver` script. Use `command.cwd: "."`;
   the runner launches it from the workspace. Use the repository launcher

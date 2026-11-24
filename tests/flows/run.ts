@@ -32,6 +32,7 @@ function readJson(path: string) {
 
 function loadFlow(id: string): Flow {
   const dir = join(flows, id);
+  const statementFlow = id.split("/", 1)[0];
   const headless = existsSync(join(dir, "headless.sh"));
   const tuiPath = join(dir, "tui.json");
   const mapPath = join(dir, "tui-assertions.json");
@@ -61,8 +62,8 @@ function loadFlow(id: string): Flow {
       uncounted.add(Number(index));
       continue;
     }
-    if (typeof statement !== "string" || !new RegExp(`^${id}-[0-9]{2}$`).test(statement)) {
-      throw new Error(`${id}: step ${index} needs a ${id}-NN statement ID`);
+    if (typeof statement !== "string" || !new RegExp(`^${statementFlow}-[0-9]{2}$`).test(statement)) {
+      throw new Error(`${id}: step ${index} needs a ${statementFlow}-NN statement ID`);
     }
     assertions.set(Number(index), statement);
   }
@@ -169,11 +170,18 @@ function executable(path: string, hint: string): string {
 function main() {
   const available = readdirSync(flows, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && flowName.test(entry.name)).map(entry => entry.name).sort();
+  // A flow may have a separate scenario with its own disposable starter copy.
+  const variants = new Map(available.map(id => [id, readdirSync(join(flows, id), { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name)
+      && ["tui.json", "headless.sh"].some(file => existsSync(join(flows, id, entry.name, file))))
+    .map(entry => `${id}/${entry.name}`).sort()]));
   const requested = Bun.argv.slice(2);
-  const ids = requested.length ? [...new Set(requested)] : available;
+  const ids = [...new Set((requested.length ? requested : available)
+    .flatMap(id => [id, ...(variants.get(id) ?? [])]))];
+  const scenarios = new Set([...available, ...Array.from(variants.values()).flat()]);
   if (!ids.length) throw new Error("no executable scenarios found in tests/flows");
   for (const id of ids) {
-    if (!available.includes(id)) throw new Error(`unknown flow: ${id}`);
+    if (!scenarios.has(id)) throw new Error(`unknown flow: ${id}`);
   }
   const selected = ids.map(loadFlow);
   const driver = selected.some(flow => flow.tui) ? Bun.which("tui-driver") : undefined;
