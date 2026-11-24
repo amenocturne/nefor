@@ -191,7 +191,8 @@ fn nefor_book_fences_match_compiler() {
             }
         }
     }
-    assert!(checked > 0, "no standalone Nefor Book fences");
+    // Nine runnable programs (including the single shell command) and one rejection.
+    assert_eq!(checked, 10, "standalone Nefor Book fences");
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 

@@ -423,15 +423,7 @@ pub mod kernel {
             let host = shipped_host();
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let repository = manifest.join("../..");
-            let markdown = std::fs::read_to_string(
-                repository.join("mag/book/02. nefor/00. Nefor MAG in Five Minutes.md"),
-            )
-            .expect("read Nefor guide");
-            let source = markdown
-                .split("```mag\n")
-                .nth(2)
-                .and_then(|rest| rest.split_once("\n```").map(|(source, _)| source))
-                .expect("Nefor guide contains one complete MAG program");
+            let source = include_str!("fixtures/development_workflow_v4.mag");
             let workspace = repository
                 .join("tmp")
                 .join(format!("mag-book-host-contracts-{}", std::process::id()));
@@ -1463,15 +1455,15 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         #[test]
         fn nefor_mag_single_command_guide_executes_without_agent() {
             let host = shipped_host();
-            let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let markdown = std::fs::read_to_string(
-                repository.join("mag/book/02. nefor/00. Nefor MAG in Five Minutes.md"),
-            )
-            .expect("read Nefor guide");
-            let source = markdown
-                .split_once("```mag\n")
-                .and_then(|(_, rest)| rest.split_once("\n```").map(|(source, _)| source))
-                .expect("Nefor guide starts with a complete single-command program");
+            let book = include_str!("../../../mag/book/02. nefor/06. Capability Nodes.md");
+            let (_, section) = book
+                .split_once("\n## Run one shell command\n")
+                .expect("Capability Nodes contains the single-command section");
+            let section = section.split("\n## ").next().unwrap();
+            let source = section
+                .split_once("\n```mag\n")
+                .and_then(|(_, rest)| rest.split_once("\n```\n").map(|(source, _)| source))
+                .expect("the single-command section contains a standalone MAG program");
             let run_id = "guide-single-command";
             let modification = compile_mag_source(&host, run_id, source);
             assert!(host.begin_run(run_id, run_id, None).unwrap().ok);

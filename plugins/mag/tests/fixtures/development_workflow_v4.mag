@@ -1,0 +1,149 @@
+import agents.{}
+import core.types.{Either, Result}
+import nefor.{&&&, *>, >>>, AgentError, CreateSpec, DynamicList, Node, ProcessResult, ProviderInput, ShellScriptParams, Timeout, ToolApprovalPolicy, Worktree, and_then, before, choose, compile_graph, context, create, general_tools, identity, lift, map_error, node_named, result_map, script, sequence, source, traverse}
+
+// Agents speak in application types rather than generic task or text records.
+type DevelopmentTask {prompt: String}
+newtype LineNumber = Int
+type ReviewComment {path: String, line: LineNumber, body: String}
+type Review {summary: String, comments: List<ReviewComment>}
+type Implementation {summary: String}
+type Approved {review: Review}
+type NeedChanges {review: Review}
+type Followup {title: String, instructions: String}
+type Finding {title: String, finding: String}
+type FinalSummary {summary: String}
+
+type DevelopmentConfig {
+  repository: String,
+  worktree: String,
+  branch: String,
+  base: String,
+  build: String
+}
+
+// A toolset is the tools the agent may call together with its approval
+// policy. general_tools has ToolApprovalPolicy.Default, the configured
+// behavior for the current permission mode; read_only_tools has
+// ToolApprovalPolicy.ReadOnly, which restricts the agent to reading in every
+// mode.
+let reviewer_config = agents.AgentConfig {
+  system: "Review the task and return concrete ReviewComment values with repository-relative path, source line, and actionable body.",
+  toolset: general_tools
+}
+
+// IDs are opaque actor identities; reusable behavior stays in config. Mapping
+// one config over IDs produces same-shaped nodes, and sequence sends one shared
+// DevelopmentTask to every node and returns results in ID-list order.
+let review_ids = ["security-review", "test-review"]
+let review_nodes = map(
+  ((|id| => agents.agent<DevelopmentTask, Review>(id, reviewer_config)): fn(String) -> Node<DevelopmentTask, Result<AgentError, Review>>),
+  review_ids,
+)
+let parallel_reviews = sequence(review_nodes)
+
+// A reusable workflow is an ordinary function returning one Node boundary.
+// The primitive id is separate from repository-specific reusable config.
+let development_workflow: fn(String, DevelopmentConfig) -> Node<DevelopmentTask, Result<AgentError, Review>> = |id, config| => {
+  let task = identity<DevelopmentTask>(str(id, ".task"))
+
+  let worktree = create(str(id, ".worktree"), CreateSpec {
+    repository: get(config, "repository"),
+    path: get(config, "worktree"),
+    branch: get(config, "branch"),
+    base: get(config, "base")
+  })
+  let worktree_after_task = identity<DevelopmentTask>(str(id, ".worktree-trigger")) *> worktree
+  let implementation_input: Node<DevelopmentTask, (DevelopmentTask, Worktree)> = task &&& worktree_after_task
+
+  let implementer = agents.agent<(DevelopmentTask, Worktree), Implementation>(str(id, ".implementer"), agents.AgentConfig {
+      system: "Implement the task in its worktree.",
+    toolset: general_tools
+  })
+  let implemented: Node<DevelopmentTask, Result<AgentError, Implementation>> = implementation_input >>> implementer
+
+  // Pair each successful implementation with its bounded deterministic build.
+  let build = script(str(id, ".build"), ShellScriptParams {
+    script: get(config, "build"),
+    cwd: get(config, "worktree"),
+    timeout: Timeout.Minutes(2)
+  })
+  let implementation = identity<Implementation>(str(id, ".implementation"))
+  let build_after_implementation = identity<Implementation>(str(id, ".build-trigger")) *> build
+  let implementation_and_build = implementation &&& build_after_implementation
+  let built: Node<DevelopmentTask, Result<AgentError, (Implementation, ProcessResult)>> = result_map(implemented, implementation_and_build)
+
+  let reviewer = agents.agent<(DevelopmentTask, Result<AgentError, (Implementation, ProcessResult)>), Review>(str(id, ".reviewer"), reviewer_config)
+
+  // identity preserves original intent; &&& sends the same task through both
+  // branches; the product emits only after both results exist.
+  let retained_task = identity<DevelopmentTask>(str(id, ".retained-task"))
+  let review_input = retained_task &&& built
+  let review_result = review_input >>> reviewer
+
+  // map_error transforms only Error. Identity makes the channel explicit here;
+  // a real workflow can substitute a domain-specific error normalizer.
+  let same_error = identity<AgentError>(str(id, ".same-error"))
+  node_named(id, map_error(review_result, same_error))
+}
+
+let development_task = source("development-task", DevelopmentTask {
+  prompt: "Implement and review the requested repository change."
+})
+let development = development_workflow("development", DevelopmentConfig {
+  repository: ".",
+  worktree: "tmp/mag-book-worktree",
+  branch: "mag-book-work",
+  base: "main",
+  build: "cargo build"
+})
+let reviewed = development_task >>> development
+
+// and_then binds Result-producing nodes: Error passes through unchanged and
+// only Ok enters the continuation. choose branches over nominal Either and
+// repacks it.
+let decide = agents.agent<Review, Either<Approved, NeedChanges>>("decide", agents.AgentConfig {
+  system: "Classify the review.",
+  toolset: general_tools
+})
+let decided = and_then("decided", reviewed, decide)
+let approved = identity<Approved>("approved")
+let changes = identity<NeedChanges>("need-changes")
+let branched = result_map(decided, choose("decision", approved, changes))
+
+// Runtime cardinality is different from sequence's compile-time List. The
+// planner's selected output is DynamicList<Followup>. traverse applies one
+// ordinary typed worker node to every occurrence and preserves completion.
+let planner = agents.agent<Either<Approved, NeedChanges>, DynamicList<Followup>>("planner", agents.AgentConfig {
+  system: "Return ordered follow-up investigations.",
+  toolset: general_tools
+})
+let planned = and_then("planned", branched, planner)
+
+let followup_worker = agents.agent<Followup, Finding>("followup-worker", agents.AgentConfig {
+  system: "Consume the typed Followup input, perform that investigation, and return its Finding.",
+  toolset: general_tools
+})
+let workers = traverse("followups", followup_worker)
+let workers_in_result = lift<DynamicList<Followup>, AgentError, DynamicList<Result<AgentError, Finding>>>("workers-result", workers)
+let investigated = and_then("investigated", planned, workers_in_result)
+
+// context activates once after explicit completion and supplies the ordered
+// results to one integrating provider turn, including for an empty collection.
+let result_context = context<Result<AgentError, Finding>>("followup-context")
+let integrator = agents.agent<ProviderInput, FinalSummary>("integrator", agents.AgentConfig {
+  system: "Integrate the ordered findings.",
+  toolset: general_tools
+})
+let integrate = result_context >>> integrator
+let production = and_then("production", investigated, integrate)
+
+// sequence shares Unit across fixed checks and preserves their order. before
+// waits for those checks but retains the summary.
+let build_check = script("verification.build", ShellScriptParams {script: "cargo build", cwd: ".", timeout: Timeout.Minutes(2)})
+let test_check = script("verification.test", ShellScriptParams {script: "cargo test", cwd: ".", timeout: Timeout.Minutes(2)})
+let fixed_checks = sequence([build_check, test_check])
+let retain_summary = before("verification", identity<FinalSummary>("verification.summary"), fixed_checks)
+let verified = result_map(production, retain_summary)
+
+compile_graph(verified)
