@@ -978,6 +978,15 @@ function M.spawn_spec(name, command, opts)
           end
           if pending_requests[request_id] then
             report(translated)
+            if translated.event == "retry" then
+              nefor.log.warn("provider: failed attempt", {
+                provider = name,
+                request_id = request_id,
+                attempt = translated.attempt,
+                status = translated.status,
+                error = translated.message or translated.error or translated.retry_reason,
+              })
+            end
             -- Only the explicit transport-round notice contract guarantees a
             -- safe message. Other providers keep their own progress vocabulary.
             if translated.event == "retry"
