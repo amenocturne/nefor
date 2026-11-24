@@ -1912,6 +1912,7 @@ mod tests {
         lua.load(
             r#"
             local lead = require("libs.lead-workflow")
+            lead.configure { tool_gate = "tool-gate" }
             lead.receive_msg({
               origin = "tool-gate",
               payload = nefor.json.encode({ body = { kind = "tool-gate.hello" } }),
@@ -1926,6 +1927,9 @@ mod tests {
             r#"
             local spec = require("libs.read-only-tools").build({
               include = { "discover_instruction_files", "skill" },
+              gate = "tool-gate",
+              instruction_cwd = "/var/empty/nefor-tool-advertise-test",
+              skills_dir = "/var/empty/nefor-tool-advertise-test/skills",
             })
             spec.receive_msg({
               origin = "tool-gate",
