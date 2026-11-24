@@ -13,12 +13,6 @@
 -- tool for humans; nothing here shells out to it.
 
 local M = {}
-local configured_sessions_root = nil
-
-function M.configure(options)
-  options = options or {}
-  configured_sessions_root = options.sessions_root or configured_sessions_root
-end
 
 -- Explicit per-consumer opt-in; the composition owns storage selection.
 function M.project_build_options(options)
@@ -46,10 +40,6 @@ function M.compile_request(id, project_root, entry, module_roots, project_build)
 end
 
 local sh_quote = require("nefor.shell").quote
-
-local function sessions_root()
-  return configured_sessions_root
-end
 
 local function mkdir_p(path)
   if nefor and nefor.fs and type(nefor.fs.mkdir_p) == "function" then
@@ -80,8 +70,7 @@ end
 -- The directories between a session's MAG folder and a workspace are created
 -- by this library from run and node names. One of them being a symlink would
 -- move the whole workspace, so they are checked like the workspace itself.
-local function workspace_symlink(workspace)
-  local root = sessions_root()
+local function workspace_symlink(root, workspace)
   local session, rest
   if type(root) == "string" and workspace:sub(1, #root + 1) == root .. "/" then
     session, rest = workspace:sub(#root + 2):match("^([^/]+)/(.+)$")
@@ -123,7 +112,7 @@ end
 -- Resolve a model-authored source name inside one workspace. Rejecting
 -- symlink components is what makes lexical containment meaningful even when a
 -- prior process has written into the workspace.
-function M.resolve_file(workspace, file)
+local function resolve_file(root, workspace, file)
   if type(workspace) ~= "string" or workspace:sub(1, 1) ~= "/" then
     return nil, "workspace must be an absolute path"
   end
@@ -140,7 +129,7 @@ function M.resolve_file(workspace, file)
   if #parts == 0 or table.concat(parts, "/") ~= file then
     return nil, "file must be a normalized relative path: " .. file
   end
-  if workspace_symlink(workspace) then return nil, "workspace is a symlink" end
+  if workspace_symlink(root, workspace) then return nil, "workspace is a symlink" end
   local current = workspace
   for _, part in ipairs(parts) do
     current = current .. "/" .. part
@@ -178,13 +167,37 @@ local function write_text(path, content)
   return true
 end
 
-function M.write_file(workspace, file, new_string, old_string)
-  local path, path_error = M.resolve_file(workspace, file)
+-- Make a workspace a compilable MAG project: the directory and a minimal
+-- manifest. Canonical and config-owned module roots stay where the
+-- package/config materialized them and are supplied to the compiler
+-- explicitly; copying them here would create stale session state.
+local function ensure_project(root, ws)
+  if type(ws) ~= "string" or ws:sub(1, 1) ~= "/" then
+    return nil, "workspace must be an absolute path"
+  end
+  if workspace_symlink(root, ws) then return nil, "workspace is a symlink" end
+  if not mkdir_p(ws) then
+    return nil, "failed to create workspace: " .. ws
+  end
+
+  -- noclobber also protects an authored manifest created concurrently. Existing
+  -- content (even invalid TOML) belongs to the author, not initialization.
+  local manifest = sh_quote(ws .. "/mag.toml")
+  local ok = os.execute("test -e " .. manifest
+    .. " || (set -C; printf 'version = 1\\n' > " .. manifest .. ")")
+  if ok ~= true and ok ~= 0 then
+    return nil, "failed to initialize project manifest: " .. ws .. "/mag.toml"
+  end
+  return ws, nil
+end
+
+local function write_file(root, workspace, file, new_string, old_string)
+  local path, path_error = resolve_file(root, workspace, file)
   if not path then return nil, path_error end
   if type(new_string) ~= "string" then return nil, "new_string must be a string" end
   if old_string == nil then
     local existed = exists(path)
-    local project, project_error = M.ensure_project(workspace)
+    local project, project_error = ensure_project(root, workspace)
     if not project then return nil, project_error end
     local ok, error = write_text(path, new_string)
     if not ok then return nil, error end
@@ -212,8 +225,8 @@ function M.write_file(workspace, file, new_string, old_string)
   return { operation = "edited", source_path = path }
 end
 
-function M.require_file(workspace, file)
-  local path, path_error = M.resolve_file(workspace, file)
+local function require_file(root, workspace, file)
+  local path, path_error = resolve_file(root, workspace, file)
   if not path then return nil, path_error end
   if not exists(path) then return nil, "file does not exist: " .. file end
   return path
@@ -250,8 +263,7 @@ end
 --     lead/                             the lead (exception, see lead_workspace)
 --     runs/<key>/<node>/.../<node>/     one workspace per calling node
 --     runs/<run id>/<actor>.output      written by the runtime
-function M.session_dir(session_id)
-  local root = sessions_root()
+local function session_dir(root, session_id)
   if not root then return nil end
   return root .. "/" .. session_id .. "/mag"
 end
@@ -290,8 +302,8 @@ end
 -- every turn, so a workspace keyed by its run would hide the files it wrote in
 -- earlier turns. It keeps one folder for the session (see the TODO at
 -- `caller_workspace` in libs.lead-workflow).
-function M.lead_workspace(session_id)
-  local dir = M.session_dir(session_id)
+local function lead_workspace(root, session_id)
+  local dir = session_dir(root, session_id)
   return dir and dir .. "/" .. LEAD_DIR or nil
 end
 
@@ -299,8 +311,8 @@ end
 -- that run's folder, shared with the runtime, which writes the run's outputs
 -- into it under the run id as given. A key is therefore used unencoded and
 -- must already be a plain folder name; any other key is rejected.
-function M.run_dir(session_id, run_id)
-  local dir = M.session_dir(session_id)
+local function run_dir(root, session_id, run_id)
+  local dir = session_dir(root, session_id)
   if not dir then return nil, "no data root available" end
   if type(run_id) ~= "string" or run_id == "" or M.encode_segment(run_id) ~= run_id
       or run_id:sub(1, 1) == "-" or run_id:sub(-1) == "-" then
@@ -311,8 +323,8 @@ end
 
 -- A calling node's workspace: its key's folder, then its logical node path as
 -- the sidebar nests it (nefor.mag_run_projection owns that path).
-function M.node_workspace(session_id, run_id, node_path)
-  local dir, run_error = M.run_dir(session_id, run_id)
+local function node_workspace(root, session_id, run_id, node_path)
+  local dir, run_error = run_dir(root, session_id, run_id)
   if not dir then return nil, run_error end
   if type(node_path) ~= "table" or #node_path == 0 then
     return nil, "a workspace requires a logical node path"
@@ -323,30 +335,6 @@ function M.node_workspace(session_id, run_id, node_path)
     dir = dir .. "/" .. segment
   end
   return dir
-end
-
--- Make a workspace a compilable MAG project: the directory and a minimal
--- manifest. Canonical and config-owned module roots stay where the
--- package/config materialized them and are supplied to the compiler
--- explicitly; copying them here would create stale session state.
-function M.ensure_project(ws)
-  if type(ws) ~= "string" or ws:sub(1, 1) ~= "/" then
-    return nil, "workspace must be an absolute path"
-  end
-  if workspace_symlink(ws) then return nil, "workspace is a symlink" end
-  if not mkdir_p(ws) then
-    return nil, "failed to create workspace: " .. ws
-  end
-
-  -- noclobber also protects an authored manifest created concurrently. Existing
-  -- content (even invalid TOML) belongs to the author, not initialization.
-  local manifest = sh_quote(ws .. "/mag.toml")
-  local ok = os.execute("test -e " .. manifest
-    .. " || (set -C; printf 'version = 1\\n' > " .. manifest .. ")")
-  if ok ~= true and ok ~= 0 then
-    return nil, "failed to initialize project manifest: " .. ws .. "/mag.toml"
-  end
-  return ws, nil
 end
 
 local function initial_actor_address(id)
@@ -557,5 +545,36 @@ end
 
 M.initial_actor_address = initial_actor_address
 M.template_actor_address = template_actor_address
+
+-- Each consumer gets its own workspace operations over the supplied root.
+function M.new(options)
+  local root = options.sessions_root
+  return {
+    resolve_file = function(workspace, file)
+      return resolve_file(root, workspace, file)
+    end,
+    ensure_project = function(ws)
+      return ensure_project(root, ws)
+    end,
+    write_file = function(workspace, file, new_string, old_string)
+      return write_file(root, workspace, file, new_string, old_string)
+    end,
+    require_file = function(workspace, file)
+      return require_file(root, workspace, file)
+    end,
+    session_dir = function(session_id)
+      return session_dir(root, session_id)
+    end,
+    lead_workspace = function(session_id)
+      return lead_workspace(root, session_id)
+    end,
+    run_dir = function(session_id, run_id)
+      return run_dir(root, session_id, run_id)
+    end,
+    node_workspace = function(session_id, run_id, node_path)
+      return node_workspace(root, session_id, run_id, node_path)
+    end,
+  }
+end
 
 return M

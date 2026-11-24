@@ -58,6 +58,7 @@ local replay_window   = require("core.replay_window")
 local conversation_projection = require("libs.agentic-loop.conversation_projection")
 local model_snapshot_data = require("nefor.model_snapshot")
 local mag_workspace = require("libs.mag-workspace")
+local workspace_store = mag_workspace.new {}
 local RequestLifecycle = require("libs.agentic-loop.request-lifecycle")
 
 local M = {}
@@ -303,7 +304,7 @@ local function system_with_mag_context(base)
   local sessions = require("libs.sessions")
   local session_id = sessions.current_id()
   if type(session_id) ~= "string" or session_id == "" then return base end
-  return context:compose(base, { workspace = mag_workspace.lead_workspace(session_id) })
+  return context:compose(base, { workspace = workspace_store.lead_workspace(session_id) })
 end
 
 -- Seed system content once into the append-only conversation. Provider actors
@@ -1828,6 +1829,9 @@ end
 -- model / system / turn-program location. Idempotent for config rebinds.
 function M.configure(opts)
   if type(opts) ~= "table" then return end
+  if opts.sessions_root ~= nil then
+    workspace_store = mag_workspace.new { sessions_root = opts.sessions_root }
+  end
   if type(opts.provider) == "string" and #opts.provider > 0 then
     state.config.provider = opts.provider
   end

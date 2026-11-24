@@ -9,9 +9,9 @@ local agentic_loop = require("libs.agentic-loop")
 local sessions = require("libs.sessions")
 local sessions_root = nefor.fs.data_root() .. "/sessions"
 sessions.configure { root = sessions_root }
-require("libs.mag-workspace").configure {
-  sessions_root = sessions_root,
-}
+local mag_workspace = require("libs.mag-workspace")
+local workspace_store = mag_workspace.new { sessions_root = sessions_root }
+lw.configure { sessions_root = sessions_root }
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -24,6 +24,15 @@ end
 
 local function assert_true(cond, msg)
   if not cond then error("assertion failed: " .. (msg or "(no message)"), 2) end
+end
+
+do
+  local first_options = { sessions_root = "/first" }
+  local first = mag_workspace.new(first_options)
+  first_options.sessions_root = "/second"
+  local second = mag_workspace.new(first_options)
+  assert_eq(first.lead_workspace("s"), "/first/s/mag/lead", "first workspace holds its root")
+  assert_eq(second.lead_workspace("s"), "/second/s/mag/lead", "second workspace has its own root")
 end
 
 local function decode_calls()
@@ -704,43 +713,41 @@ do
       operations = {},
     },
   }
-  local workspace = require("libs.mag-workspace")
-  local decoded = assert(workspace.decode_artifact(artifact))
+  local decoded = assert(mag_workspace.decode_artifact(artifact))
   assert_eq(decoded.modification.actors[1].params.type, "sha256:user-authored",
     "Lua decode preserves a user record shaped like a semantic sum")
   assert_eq(decoded.modification.actors[1].params.value.nested, true,
     "Lua decode never recursively collapses the authored record")
   assert_eq(decoded.modification.messages[1].content.type, "sha256:user-authored",
     "message decoding follows the same one-boundary rule")
-  local inventory = workspace.actor_inventory(decoded)
+  local inventory = mag_workspace.actor_inventory(decoded)
   assert_eq(inventory[1].actor.params.type, "sha256:user-authored",
     "control-plane inventory scans the preserved record without collapsing it")
 end
 
 do
-  local workspace = require("libs.mag-workspace")
   local initial = { types = {}, actors = {}, routes = {}, messages = {}, nodes = {}, kills = {},
     result = { from = { type = {}, type_id = "test-type", leaves = {}, through = {} } } }
   local delta = { types = {}, actors = {}, routes = {}, messages = {}, nodes = {}, kills = {} }
-  local _, mixed_program_error = workspace.decode_artifact {
+  local _, mixed_program_error = mag_workspace.decode_artifact {
     format = "nefor.mag", version = 4, kind = "program",
     program = { initial = initial, operations = {} }, delta = delta,
   }
   assert_true(mixed_program_error:find("unknown field delta", 1, true) ~= nil,
     "program envelope rejects a delta sibling")
-  local _, mixed_delta_error = workspace.decode_artifact {
+  local _, mixed_delta_error = mag_workspace.decode_artifact {
     format = "nefor.mag", version = 4, kind = "delta", delta = delta,
     program = { initial = initial, operations = {} },
   }
   assert_true(mixed_delta_error:find("unknown field program", 1, true) ~= nil,
     "delta envelope rejects a program sibling")
-  local _, delta_operations_error = workspace.decode_artifact {
+  local _, delta_operations_error = mag_workspace.decode_artifact {
     format = "nefor.mag", version = 4, kind = "delta",
     delta = { types = {}, actors = {}, routes = {}, messages = {}, nodes = {}, kills = {}, operations = {} },
   }
   assert_true(delta_operations_error:find("unknown field operations", 1, true) ~= nil,
     "delta payload rejects operation residue")
-  local _, operation_error = workspace.decode_artifact {
+  local _, operation_error = mag_workspace.decode_artifact {
     format = "nefor.mag", version = 4, kind = "program",
     program = { initial = initial, operations = { { extra = true } } },
   }
@@ -751,7 +758,6 @@ end
 -- Template payloads are a sum outside the packed-value boundary. Only Static
 -- crosses that boundary; Expression remains an unevaluated reference.
 do
-  local workspace = require("libs.mag-workspace")
   local authored = { constructor = "Expression", value = { ["$mag"] = "packed-value", value = 42 } }
   local function artifact_for(payload)
     return {
@@ -776,7 +782,7 @@ do
   }) do
     local artifact = artifact_for(payload)
     local before = nefor.json.encode(artifact)
-    local decoded = assert(workspace.decode_artifact(artifact))
+    local decoded = assert(mag_workspace.decode_artifact(artifact))
     local content = decoded.operations[1].template.messages[1].content
     assert_eq(content.constructor, payload.constructor, "template constructor survives decoding")
     if payload.constructor == "Expression" then
@@ -796,7 +802,7 @@ do
     { constructor = "Expression", value = "x", extra = true },
     { constructor = "Static", value = authored },
   }) do
-    local decoded, err = workspace.decode_artifact(artifact_for(payload))
+    local decoded, err = mag_workspace.decode_artifact(artifact_for(payload))
     assert_eq(decoded, nil, "malformed template payload is rejected")
     assert_true(err:find("program.operations[1].template.messages[1].content", 1, true) ~= nil,
       "template failure includes indexed occurrence context")
@@ -808,7 +814,7 @@ do
       content = { ["$mag"] = "packed-value", value = authored },
     } }, nodes = {}, kills = {}, types = {},
   } }
-  local decoded = assert(workspace.decode_artifact(delta))
+  local decoded = assert(mag_workspace.decode_artifact(delta))
   assert_eq(decoded.modification.messages[1].content.constructor, "Expression",
     "ordinary delta payload stays data, not a template expression")
 end
@@ -911,7 +917,7 @@ end
 do
   fresh()
   write_mag_file("roots-default-write", "roots-default.mag", READ_ONLY_MAG)
-  local workspace = require("libs.mag-workspace").lead_workspace(sessions.current_id())
+  local workspace = workspace_store.lead_workspace(sessions.current_id())
   assert_true(nefor.fs.exists(workspace),
     "the lead's first write creates its writable source directory")
   assert_true(not nefor.fs.exists(workspace .. "/lib"),
@@ -1177,7 +1183,7 @@ end
 -- so itself, with the value it received, before it writes or compiles anything.
 do
   fresh()
-  local workspace = require("libs.mag-workspace").lead_workspace(sessions.current_id())
+  local workspace = workspace_store.lead_workspace(sessions.current_id())
   local unnamed = "which has no name before the extension"
   local cases = {
     { file = ".mag", problem = "must name a file, like `inspect.mag`; got `.mag`, " .. unnamed },
@@ -1227,8 +1233,8 @@ end
 -- Workspace-relative paths cannot escape through a symlink component.
 do
   fresh()
-  local workspace = require("libs.mag-workspace").lead_workspace(sessions.current_id())
-  assert(require("libs.mag-workspace").ensure_project(workspace))
+  local workspace = workspace_store.lead_workspace(sessions.current_id())
+  assert(workspace_store.ensure_project(workspace))
   local link = workspace .. "/outside"
   local linked = nefor.fs.symlink("/tmp", link)
   assert_true(linked.ok, "test symlink is created")
@@ -1289,7 +1295,7 @@ do
   local reload = find_call(decode_calls(), function(c) return c.body.kind == "mag.load" end)
   assert_true(reload ~= nil, "inline content replaces existing source and compiles it")
   assert_eq(tool_result("inline-replace"), nil, "replacement is not an error")
-  local workspace = require("libs.mag-workspace").lead_workspace(sessions.current_id())
+  local workspace = workspace_store.lead_workspace(sessions.current_id())
   local handle = assert(io.open(workspace .. "/inline.mag", "r"))
   assert_eq(handle:read("*a"), READ_ONLY_MAG, "inline content replaced the earlier source")
   handle:close()
@@ -2699,7 +2705,7 @@ for _, status in ipairs({ "miss", "hit" }) do
       { file = "build.mag" })
     local load = find_call(decode_calls(), function(c) return c.body.kind == "mag.build" end)
     assert_true(load ~= nil, action .. " opts into project build")
-    local ws = require("libs.mag-workspace").lead_workspace(sessions.current_id())
+    local ws = workspace_store.lead_workspace(sessions.current_id())
     assert_eq(load.body.project_root, ws, "the caller's workspace is the project root")
     assert_eq(load.body.cache_dir, "/persistent/cache", "composition-selected cache")
     assert_eq(load.body.module_roots[1], "/immutable/modules", "ordered dependency roots")
@@ -2717,7 +2723,7 @@ for _, status in ipairs({ "miss", "hit" }) do
 end
 
 do
-  local workspace = require("libs.mag-workspace")
+  local workspace = workspace_store
   local ws = assert(workspace.ensure_project(workspace.lead_workspace("manifest-test")))
   local path = ws .. "/mag.toml"
   local file = assert(io.open(path, "r"))
@@ -2728,11 +2734,11 @@ do
   file = assert(io.open(path, "r"))
   assert_eq(file:read("*a"), "invalid authored manifest", "authored manifest is never repaired")
   file:close()
-  assert_eq(workspace.compile_request("cold", ws, "x.mag", {}, nil).kind,
+  assert_eq(mag_workspace.compile_request("cold", ws, "x.mag", {}, nil).kind,
     "mag.load", "helper preserves explicit cold opt-out")
   for _, options in ipairs({ true, { cache_dir = "relative" },
       { cache_dir = "/cache", no_cache = "yes" } }) do
-    assert_true(not pcall(workspace.project_build_options, options), "invalid policy rejected")
+    assert_true(not pcall(mag_workspace.project_build_options, options), "invalid policy rejected")
   end
 end
 
@@ -2972,8 +2978,6 @@ end
 -- folder: `runs/<run id>/<logical node path>/`, the path the sidebar
 -- projection nests. The lead keeps `lead/` until its key is decided.
 
-local mag_workspace_lib = require("libs.mag-workspace")
-
 local function agent_actors(id)
   return {
     { kind = "initial", actor = { id = id .. ".llm", factory = "nefor.factory.llm", params = {} } },
@@ -3022,8 +3026,8 @@ end
 do
   fresh()
   local session_id = sessions.current_id()
-  local session_dir = mag_workspace_lib.session_dir(session_id)
-  local lead_dir = mag_workspace_lib.lead_workspace(session_id)
+  local session_dir = workspace_store.session_dir(session_id)
+  local lead_dir = workspace_store.lead_workspace(session_id)
   assert_eq(lead_dir, session_dir .. "/lead", "the lead's workspace is a stable session folder")
   assert_true(not nefor.fs.exists(lead_dir), "no workspace exists before its first write")
 
@@ -3112,7 +3116,7 @@ end
 -- Isolation: no path reaches another caller's workspace.
 do
   fresh()
-  local session_dir = mag_workspace_lib.session_dir(sessions.current_id())
+  local session_dir = workspace_store.session_dir(sessions.current_id())
   local nodes = {}
   for _, id in ipairs({ "alice", "bob" }) do
     for _, node in ipairs(agent_nodes({}, id)) do nodes[#nodes + 1] = node end
@@ -3190,7 +3194,7 @@ do
   fresh()
   lw.configure { project_build = { cache_dir = "/persistent/cache" },
     dependency_module_roots = { "/immutable/modules" } }
-  local session_dir = mag_workspace_lib.session_dir(sessions.current_id())
+  local session_dir = workspace_store.session_dir(sessions.current_id())
   register_node_run("mag-run-compile", agent_actors("builder"), agent_nodes({ "stage" }, "builder"))
   local builder_dir = session_dir .. "/runs/mag-run-compile/stage/builder"
   local caller = node_call("mag-run-compile", "builder.run-tool")
@@ -3223,7 +3227,7 @@ do
         .. "|parent=" .. tostring(opts.workspace_parent)
     end,
   } })
-  local session_dir = mag_workspace_lib.session_dir(sessions.current_id())
+  local session_dir = workspace_store.session_dir(sessions.current_id())
   register_node_run("mag-run-outer", agent_actors("planner"), agent_nodes({}, "planner"))
   local planner = node_call("mag-run-outer", "planner.run-tool")
   _test.calls_clear()
@@ -3313,7 +3317,7 @@ end
 
 -- Folder names: readable for ordinary ids, and never shared by two names.
 do
-  local encode = mag_workspace_lib.encode_segment
+  local encode = mag_workspace.encode_segment
   local cases = {
     { "review-stage", "review-stage" }, { "worker_2.llm", "worker_2.llm" },
     { "Worker", "%57orker" }, { "worker", "worker" },
@@ -3349,25 +3353,25 @@ do
     assert_eq(seen[case[2]:lower()], nil, "the suffix rule shares no folder either")
     seen[case[2]:lower()] = case[1]
   end
-  assert_true(assert(mag_workspace_lib.node_workspace("s", "mag-run-x", { "worker.output" }))
+  assert_true(assert(workspace_store.node_workspace("s", "mag-run-x", { "worker.output" }))
     :match("/s/mag/runs/mag%-run%-x/worker%%2Eoutput$") ~= nil)
 
   -- The run folder is the runtime's too, so a run id is used as given or not
   -- at all.
   for _, run_id in ipairs({ "Mag-run", "mag/run", "mag run", ".mag-run", "-mag-run", "mag-run-",
       "mag-run.output", "" }) do
-    local dir, run_error = mag_workspace_lib.node_workspace("s", run_id, { "a" })
+    local dir, run_error = workspace_store.node_workspace("s", run_id, { "a" })
     assert_eq(dir, nil, "run id " .. run_id .. " is rejected rather than rewritten")
     assert_true(run_error:find("not usable as a folder name", 1, true) ~= nil)
   end
 
-  local nested = assert(mag_workspace_lib.node_workspace("s", "mag-run-x", { "a", "b" }))
-  local slashed = assert(mag_workspace_lib.node_workspace("s", "mag-run-x", { "a/b" }))
+  local nested = assert(workspace_store.node_workspace("s", "mag-run-x", { "a", "b" }))
+  local slashed = assert(workspace_store.node_workspace("s", "mag-run-x", { "a/b" }))
   assert_true(nested ~= slashed, "a nested path and a name containing a slash stay apart")
   assert_true(nested:match("/s/mag/runs/mag%-run%-x/a/b$") ~= nil)
-  assert_eq(select(1, mag_workspace_lib.node_workspace("s", "mag-run-x", {})), nil,
+  assert_eq(select(1, workspace_store.node_workspace("s", "mag-run-x", {})), nil,
     "a workspace needs a node path")
-  assert_eq(select(1, mag_workspace_lib.node_workspace("s", "mag-run-x", { "a", "" })), nil,
+  assert_eq(select(1, workspace_store.node_workspace("s", "mag-run-x", { "a", "" })), nil,
     "an empty node name is rejected")
 end
 
@@ -3376,7 +3380,7 @@ end
 -- ------------------------------------------------------------------
 
 do
-  local workspace = require("libs.mag-workspace")
+  local workspace = workspace_store
   local tool_lib = require("libs.tool")
   local approval = require("libs.tool.approval")
 
@@ -3490,18 +3494,18 @@ do
   do
     local artifact = program({ script("list", "ls") },
       { operation("each", { script("per-item", "ls"), exec("per-exec", { "ls" }) }), operation("other", { script("again", "ls") }) })
-    local decoded = assert(workspace.decode_artifact(artifact))
-    local visited = workspace.fold_nodes(decoded, {}, function(seen, node)
+    local decoded = assert(mag_workspace.decode_artifact(artifact))
+    local visited = mag_workspace.fold_nodes(decoded, {}, function(seen, node)
       seen[#seen + 1] = node.kind .. ":" .. tostring(node.actor.slot or node.actor.id)
       return seen
     end)
     assert_eq(table.concat(visited, " "),
       "initial:worker.entry initial:worker.llm initial:list template:per-item template:per-exec template:again",
       "fold_nodes visits initial and template nodes in order")
-    assert_eq(workspace.fold_nodes(decoded, 0, function(count) return count + 1 end), 6,
+    assert_eq(mag_workspace.fold_nodes(decoded, 0, function(count) return count + 1 end), 6,
       "fold_nodes returns the final accumulator")
-    assert_eq(#workspace.actor_inventory(decoded), 6, "the actor inventory is the same walk")
-    assert_eq(workspace.actor_inventory(decoded)[4].operation.id, "each",
+    assert_eq(#mag_workspace.actor_inventory(decoded), 6, "the actor inventory is the same walk")
+    assert_eq(mag_workspace.actor_inventory(decoded)[4].operation.id, "each",
       "a template node carries its operation")
   end
 

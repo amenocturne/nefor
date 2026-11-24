@@ -134,9 +134,6 @@ function interrupt_requested(_fact)
 end
 
 actor.install()
-require("libs.mag-workspace").configure {
-  sessions_root = sessions_root,
-}
 -- Defense-in-depth fallback for the synchronous `replay_window.set`
 -- path that sessions drives around its replay burst. Wired explicitly
 -- here so module load stays free of bus dependencies.
@@ -232,6 +229,7 @@ local function resolve_model_snapshot()
 end
 
 agentic_loop.configure {
+  sessions_root = sessions_root,
   resolve_model_snapshot = resolve_model_snapshot,
   provider         = cfg.default_provider,
   model            = cfg.default_model,
@@ -343,6 +341,7 @@ local tool_gate_argv = { require("config").bin("tool-gate") }
 -- Register workflow tools before the gate sends its first hello.
 local lead_workflow = require("libs.lead-workflow")
 lead_workflow.configure {
+  sessions_root = sessions_root,
   project_build = MAG_PROJECT_BUILD,
   dependency_module_roots = MAG_MODULE_ROOTS,
   ambient_context = mag_context,

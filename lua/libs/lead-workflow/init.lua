@@ -106,6 +106,7 @@ local run_registry = RunRegistry.new({
 })
 
 local dependency_module_roots = {}
+local workspace_store = mag.new {}
 local project_build = nil
 local agent_system = nil
 local ambient_context = nil
@@ -360,7 +361,7 @@ local function node_workspace(session_id, run, invocation)
     return nil, "actor " .. tostring(invocation.actor_id) .. " has no workflow node in run "
       .. tostring(run.run_id)
   end
-  return mag.node_workspace(session_id, workspace_key(invocation), path)
+  return workspace_store.node_workspace(session_id, workspace_key(invocation), path)
 end
 
 local function compose_agent_system(base, positional_overlay, workspace)
@@ -419,7 +420,7 @@ local function compose_agent_params(inventory, session_id, run_id, logical_nodes
       if entry.kind == "initial" then
         workspace.workspace = node_workspace(session_id, run, invocation_of(actor.id))
       else
-        workspace.workspace_parent = mag.run_dir(session_id, workspace_key(invocation_of(nil)))
+        workspace.workspace_parent = workspace_store.run_dir(session_id, workspace_key(invocation_of(nil)))
       end
       overlay[entry.address] = {
         system = compose_agent_system(agent_system, params.system, workspace),
@@ -1864,7 +1865,7 @@ local function caller_workspace(provenance)
   -- it dispatches) so it resolves like every other calling node and the
   -- hardcoded folder name disappears.
   if provenance.principal == "lead" then
-    local ws = mag.lead_workspace(provenance.session_id)
+    local ws = workspace_store.lead_workspace(provenance.session_id)
     if not ws then return nil, "no data root available" end
     return ws
   end
@@ -1890,7 +1891,7 @@ local function mag_workspace(firing_id, args, metadata, tool_name)
     emit_tool_result_err(firing_id, tool_name .. ": workspace unavailable: " .. tostring(ws_err))
     return nil
   end
-  local _, path_error = mag.resolve_file(ws, args.file)
+  local _, path_error = workspace_store.resolve_file(ws, args.file)
   if path_error then
     emit_tool_result_err(firing_id, tool_name .. ": " .. path_error)
     return nil
@@ -1901,7 +1902,7 @@ end
 local function mag_write_file(firing_id, args, metadata)
   local ws = mag_workspace(firing_id, args, metadata, "mag-write-file")
   if not ws then return end
-  local receipt, error = mag.write_file(ws, args.file, args.new_string, args.old_string)
+  local receipt, error = workspace_store.write_file(ws, args.file, args.new_string, args.old_string)
   if not receipt then
     emit_tool_result_err(firing_id, "mag-write-file: " .. tostring(error))
   else
@@ -1915,9 +1916,9 @@ end
 -- An existing source file compiles as its workspace's project. A workspace is
 -- created by its first write, so a missing one is only a missing file.
 local function existing_source(ws, file)
-  local _, missing = mag.require_file(ws, file)
+  local _, missing = workspace_store.require_file(ws, file)
   if missing then return nil, missing end
-  return mag.ensure_project(ws)
+  return workspace_store.ensure_project(ws)
 end
 
 local function mag_preview(firing_id, args, metadata)
@@ -1948,7 +1949,7 @@ local function mag_apply_prepare(firing_id, args, metadata, call)
   if not ws then return end
   local _, source_error
   if args.content ~= nil then
-    _, source_error = mag.write_file(ws, args.file, args.content)
+    _, source_error = workspace_store.write_file(ws, args.file, args.content)
   else
     _, source_error = existing_source(ws, args.file)
   end
@@ -2460,6 +2461,9 @@ function M.configure(opts)
   if opts == nil then opts = {} end
   if type(opts) ~= "table" then
     error("lead-workflow: configure options must be a table", 2)
+  end
+  if opts.sessions_root ~= nil then
+    workspace_store = mag.new { sessions_root = opts.sessions_root }
   end
   project_build = mag.project_build_options(opts.project_build)
   local roots = opts.dependency_module_roots

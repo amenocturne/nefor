@@ -21,9 +21,9 @@ local json = nefor.json
 -- workspace dir (mirrors a booted session in the live runtime). Set once —
 -- the sessions module is separate state the loop's reset() doesn't touch.
 require("libs.sessions")._internals.state.current_session_id = "wf-mag-session"
-require("libs.mag-workspace").configure {
-  sessions_root = nefor.fs.data_root() .. "/sessions",
-}
+local sessions_root = nefor.fs.data_root() .. "/sessions"
+local workspace = require("libs.mag-workspace").new { sessions_root = sessions_root }
+agentic_loop.configure { sessions_root = sessions_root }
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -477,7 +477,7 @@ local function project_pending_conversation(calls)
     "canonical system message carries the configured prompt")
   assert(system_chunk.chunk.data:find("# MAG workspace", 1, true),
     "canonical system message carries ambient MAG context")
-  local lead_workspace = require("libs.mag-workspace").lead_workspace(
+  local lead_workspace = workspace.lead_workspace(
     require("libs.sessions").current_id())
   assert(system_chunk.chunk.data:find("Writable source directory: `" .. lead_workspace .. "`", 1, true),
     "the lead's prompt names the lead's own workspace")
