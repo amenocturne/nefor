@@ -1,6 +1,6 @@
 local M = {}
 
-local copy = require("nefor.json").copy
+local copy = require("nefor.json_copy").copy
 
 function M.new()
   local conversation_id = nil

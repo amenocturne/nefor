@@ -2,7 +2,7 @@
 local boundary = require("factories.provider-boundary")
 local run_tool = require("factories.run-tool")
 local tool_result = require("factories.tool-result")
-local copy = require("nefor.json").copy
+local copy = require("nefor.json_copy").copy
 local Async = dofile(package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel/async_compaction_fixture.lua")
 local thresholds = { soft_percent = 60, step_percent = 10, hard_percent = 90 }
 local function eq(a, b) assert(a == b, tostring(a) .. " ~= " .. tostring(b)) end

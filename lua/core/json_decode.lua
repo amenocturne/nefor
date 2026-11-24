@@ -2,7 +2,7 @@
 -- recent parse, never a history-sized cache. Each caller still owns its tables;
 -- only immutable strings are shared, including large tool output strings.
 local json = nefor.json
-local json_data = require("nefor.json")
+local json_data = require("nefor.json_copy")
 local previous_payload, previous_value
 
 local M = {}

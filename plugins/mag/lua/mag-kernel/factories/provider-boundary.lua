@@ -6,7 +6,7 @@
 
 local kinds = require("kinds")
 local conversation_facts = require("conversation-facts")
-local json_data = require("nefor.json")
+local json_data = require("nefor.json_copy")
 local policy_api = require("nefor.compaction_policy")
 local approval = require("libs.tool.approval")
 local M = {}

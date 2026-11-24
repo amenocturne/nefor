@@ -4,7 +4,7 @@
 local M = {}
 M.__index = M
 
-local copy = require("nefor.json").copy
+local copy = require("nefor.json_copy").copy
 
 local function remove_value(list, value)
   for index = #list, 1, -1 do

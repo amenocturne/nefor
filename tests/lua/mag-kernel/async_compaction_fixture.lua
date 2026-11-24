@@ -1,6 +1,6 @@
 -- Deferred transport for consumer fixtures. Pumping is explicit; receipt effects
 -- happen at settlement, never at command enqueue. This owns no production state.
-local copy = require("nefor.json").copy
+local copy = require("nefor.json_copy").copy
 local M = {}
 function M.new(sync)
   local queue, detached, serial = {}, {}, 0

@@ -1,5 +1,5 @@
 local M = {}
-local json_data = require("nefor.json")
+local json_data = require("nefor.json_copy")
 local authored_prompt = require("libs.conversation-manager.authored_prompt")
 local history_path = require("nefor.history_path")
 

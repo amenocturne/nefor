@@ -82,7 +82,7 @@ local function send_to_loop(origin, body)
   if origin == "mag" and body.kind == "mag.run_result" then
     local turn = agentic_loop._internals.state.current_turn
     if turn and turn.intake then
-      local groups = require("nefor.json").copy(turn.intake.groups)
+      local groups = require("nefor.json_copy").copy(turn.intake.groups)
       for _, group in ipairs(groups) do
         manager_delta({ kind = "message_completed", message = {
           delivery_id = group.delivery_id, turn_id = turn.turn_id,
@@ -2102,7 +2102,7 @@ do
     local cid, run = agentic_loop._internals.state.conversation_id, exec.body.run_id
     assert(store:append({ event_id = "fixture-create", conversation_id = cid, kind = "created", provenance = {} }))
     local deltas, invocations, outputs = {}, {}, {}
-    local params = require("nefor.json").copy(exec.body.params_overlay["actor:8:lead.llm"])
+    local params = require("nefor.json_copy").copy(exec.body.params_overlay["actor:8:lead.llm"])
     params.output_type, params.error_type, params.provider_error_type = "answer", "error", "provider-error"
     params.tool_approval_policy = { constructor = "Default" }
     params.compaction_policy = { constructor = "Disabled" }

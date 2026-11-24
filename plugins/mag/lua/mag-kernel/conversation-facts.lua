@@ -1,5 +1,5 @@
 local M = {}
-local copy = require("nefor.json").copy
+local copy = require("nefor.json_copy").copy
 
 local function content_chunk(content)
   if content == nil or content == "" then return nil end

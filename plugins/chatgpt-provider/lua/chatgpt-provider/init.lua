@@ -1,5 +1,5 @@
 local oa = require("openai-provider")
-local json_data = require("nefor.json")
+local json_data = require("nefor.json_copy")
 local tool = require("libs.tool")
 
 local function copy(value)

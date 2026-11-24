@@ -1,6 +1,6 @@
 -- Threshold decisions and accepted-fact replay; callers own effects and scope selection.
 local M = {}
-local json_data = require("nefor.json")
+local json_data = require("nefor.json_copy")
 local function finite(n)
   return type(n) == "number" and n == n and n > -math.huge and n < math.huge
 end

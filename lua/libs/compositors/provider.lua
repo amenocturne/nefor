@@ -43,7 +43,7 @@
 
 local json_decode = require("core.json_decode")
 local M = {}
-local json_data = require("nefor.json")
+local json_data = require("nefor.json_copy")
 local error_value = require("nefor.error")
 local tool = require("libs.tool")
 

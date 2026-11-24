@@ -114,7 +114,7 @@
 -- same message over the whole registry.
 
 local json_decode = require("core.json_decode")
-local json_data = require("nefor.json")
+local json_data = require("nefor.json_copy")
 local envelope = require("core.envelope")
 local replay_window = require("core.replay_window")
 local tool_display = require("nefor.tool_display")

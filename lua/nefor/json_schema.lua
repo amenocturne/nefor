@@ -18,7 +18,7 @@
 -- values have no marker, so a dense 1..n table is an array and an empty
 -- unmarked table satisfies either `object` or `array`.
 
-local json_data = require("nefor.json")
+local json_data = require("nefor.json_copy")
 local pattern = require("nefor.json_schema.pattern")
 
 local M = {}
