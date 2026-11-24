@@ -29,6 +29,28 @@ For a single Esc, the visible thinking counter lets the 600 ms window elapse
 before release; the assertions check continued execution or eventual
 steering, not the exact threshold.
 
-Double Esc uses adjacent, self-delimiting CSI-u Escape sequences. Bare Esc
-bytes arriving together can be decoded as one modified key. There is no
-screen wait between presses, and no triple-Esc outcome is asserted here.
+- F-busy-and-cancel-10 and F-busy-and-cancel-11: stop a different, active lead
+  turn before releasing the detached workflow at width 185. The workflow panel
+  must show its second node succeeding. The mock checks that the first request
+  after the next human submission includes the result and no earlier request
+  did.
+- F-busy-and-cancel-12: triple Esc during a lead turn stops both detached
+  workflows at their held nodes. Neither fixture is released.
+- F-busy-and-cancel-13 and F-busy-and-cancel-16: idle double Esc opens rewind.
+  With the picker focused and the original window expired (as shown by the
+  detached workflow clock), a fresh pair closes it without reopening it.
+  Once that gesture expires, a separate idle triple Esc stops the workflow.
+- F-busy-and-cancel-14: interrupt after the first visible text chunk, before
+  the delayed tail; the next mock request must contain only the answer prefix.
+
+Double and triple Esc use adjacent, self-delimiting CSI-u Escape sequences:
+no screen wait separates presses. Bare Esc bytes arriving together can be
+interpreted as one modified key.
+
+Not mapped: F-busy-and-cancel-06 (single Esc with two queued messages and a
+held final answer showed the queued text, but did not expose a separate steer
+rejection or prove queue retention *after* rejection). F-busy-and-cancel-17
+and F-busy-and-cancel-18: with a detached workflow visibly pending, Ctrl+D,
+`/quit`, `/exit`, and double Ctrl+C all exited with status 0; the first Ctrl+C
+showed the second-press warning. Exit alone cannot distinguish interrupt-all
+from ordinary process teardown.

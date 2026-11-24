@@ -5,4 +5,4 @@ printf 'brass\n' > busy-tool-fixture.txt
 # to observe the driver's resize signal without reading the app's input.
 NEFOR_BUSY_TTY=$(tty)
 export NEFOR_BUSY_TTY
-exec "$NEFOR_FLOW_BIN" run
+exec "$NEFOR_FLOW_BIN" run --mode yolo

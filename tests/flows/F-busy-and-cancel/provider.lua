@@ -1,4 +1,5 @@
 local mock = require('libs.mock-provider')
+local gestures = dofile(assert(os.getenv('NEFOR_FLOW_DIR')) .. '/gestures.lua')
 
 local original = 'Finish before taking the follow-up'
 local deferred = 'Next turn please'
@@ -44,9 +45,11 @@ local function read_fixture()
   return mock.tool_call('read_file', {path = 'busy-tool-fixture.txt'})
 end
 
-mock.serve {chunk_codepoints = 1000, respond = function(request)
+mock.serve {chunk_codepoints = 1000, pace_ms = 60000, respond = function(request)
   local messages = request.messages
   local last = messages[#messages]
+  local gesture = gestures.respond(messages)
+  if gesture then return gesture end
 
   if awaiting_grouped_turn then
     awaiting_grouped_turn = false
@@ -73,11 +76,11 @@ mock.serve {chunk_codepoints = 1000, respond = function(request)
 
   if last.role == 'user' then
     if last.content == 'Check lead recovery' then return mock.text('Lead recovery answered') end
-    if last.content == 'Hold this lead turn' then
-      return held_until(0)
+    if last.content == 'Hold this lead turn' or last.content == 'Hold a lead for gesture testing' then
+      return mock.error("Cancellation fixture was not interrupted", {delay_ms = 60000})
     end
     if last.content == 'Hold for queue restoration' then
-      return held_until(0)
+      return mock.error("Cancellation fixture was not interrupted", {delay_ms = 60000})
     end
     if last.content == 'Keep working through one Esc' then
       return held_until(181, mock.text('Lead answered after one Esc'))
