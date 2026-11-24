@@ -1213,7 +1213,7 @@ do
   end
   -- The advertised pattern and the worded rule accept the same names.
   local mag_workspace = require("libs.mag-workspace")
-  local matches = assert(require("libs.tool.pattern").compile(mag_workspace.SOURCE_PATH_PATTERN))
+  local matches = assert(require("nefor.json_schema.pattern").compile(mag_workspace.SOURCE_PATH_PATTERN))
   for _, file in ipairs({ ".mag", ".magl", "dir/.mag", "notes.txt", "mag", "a.mag/", "inspect.mag",
       "checks/inspect.magl", "a.b.mag", "x.mag.txt", "" }) do
     assert_eq(matches(file), mag_workspace.source_name_problem(file) == nil,
@@ -3389,7 +3389,7 @@ do
     if policy == "ReadOnly" then return "unsure", "not shown to be read-only" end
     return "unsure", "not shown to be safe"
   end
-  local quote_argv = require("core.shell").quote_argv
+  local quote_argv = require("nefor.shell").quote_argv
   local capability_tools = tool_lib.source { name = "capabilities", emit = function() end, tools = (function()
     local list = require("libs.basic-tools").tools {
       max_read_bytes = 10,

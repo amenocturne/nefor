@@ -75,7 +75,7 @@ fn advertises_six_routed_read_tools_with_closed_schemas_and_content_results() {
         r#"
         local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
         local tools = t.tool_source.advertisement("tool-gate").tools
-        local display = require("libs.chat.tool_display")
+        local display = require("nefor.tool_display")
         assert(#tools == 6)
         local expected = {
           web_search = true, web_open = true, web_click = true,

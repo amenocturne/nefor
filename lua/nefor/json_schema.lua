@@ -11,15 +11,15 @@
 -- a constraint a schema advertises. Every object schema is closed: arguments
 -- not declared in `properties` are rejected whether or not the schema spells
 -- `additionalProperties: false`. Patterns use the subset documented in
--- `libs.tool.pattern`.
+-- `nefor.json_schema.pattern`.
 --
 -- JSON values are Lua values as `nefor.json.decode` produces them: arrays
 -- carry the JSON array marker, JSON null is a userdata sentinel. Lua-built
 -- values have no marker, so a dense 1..n table is an array and an empty
 -- unmarked table satisfies either `object` or `array`.
 
-local json_data = require("core.json_data")
-local pattern = require("libs.tool.pattern")
+local json_data = require("nefor.json")
+local pattern = require("nefor.json_schema.pattern")
 
 local M = {}
 

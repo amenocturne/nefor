@@ -48,6 +48,7 @@ test -f "$dist_dir/share/nefor/runtime/lua-dependencies/share/lua/5.4/http/reque
 test -f "$dist_dir/share/nefor/runtime/lua-dependencies/lib/lua/5.4/_cqueues.so"
 test -f "$dist_dir/share/nefor/runtime/lua/core/ncp.lua"
 test -f "$dist_dir/share/nefor/runtime/lua/libs/agentic-loop/init.lua"
+diff -qr "$repo_root/lua/nefor" "$dist_dir/share/nefor/runtime/lua/nefor"
 test -f "$dist_dir/share/nefor/runtime/plugins/nefor-tui/lua/init.lua"
 test -f "$dist_dir/share/nefor/runtime/plugins/mag/lua/mag-kernel/init.lua"
 test -f "$dist_dir/share/nefor/runtime/examples/nefor-agent/agentic-loop/lead-turn.mag"

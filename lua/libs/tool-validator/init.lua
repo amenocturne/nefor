@@ -26,7 +26,7 @@
 --
 -- `classify_argv(policy, argv)` answers the same question for a program run
 -- from an argument vector without a shell. The vector is written as the
--- equivalent POSIX command, every element single-quoted (`core.shell`), and
+-- equivalent POSIX command, every element single-quoted (`nefor.shell`), and
 -- classified as that text, so a program and a script are judged by one rule
 -- set. A vector that cannot be written that way (empty, or not strings)
 -- raises like any other failure to classify.
@@ -63,7 +63,7 @@ local event        = require("core.event")
 local replay_window = require("core.replay_window")
 
 local approval     = require("libs.tool.approval")
-local shell        = require("core.shell")
+local shell        = require("nefor.shell")
 
 local emit = envelope.emit
 

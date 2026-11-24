@@ -97,7 +97,7 @@
 -- "decide whether to publish" and obscure the replay/persistence path.
 
 local json = nefor.json
-local json_data = require("core.json_data")
+local json_data = require("nefor.json")
 local replay_window = require("core.replay_window")
 
 local M = {}

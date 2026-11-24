@@ -1,5 +1,5 @@
 local M = {}
-local copy = require("core.json_data").copy
+local copy = require("nefor.json").copy
 
 local function content_chunk(content)
   if content == nil or content == "" then return nil end
@@ -142,7 +142,7 @@ function M.new(options)
   -- Successful response occupancy also exists when a malformed call produces
   -- no completed assistant message. Keep that measurement on the same authority.
   function recorder:response_usage(request_id, provider, model, measurement)
-    if not require("libs.chat.context_usage").measurement(measurement) then return false end
+    if not require("nefor.context_usage").measurement(measurement) then return false end
     return emit("response_usage_recorded", { request_id = request_id,
       provider = provider, model = model, latest_response_usage = copy(measurement) })
   end

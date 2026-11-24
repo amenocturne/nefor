@@ -151,7 +151,7 @@ not. Nothing executes before the decision. Three owners take part:
   explicitly by the configuration (the starter's are in
   `examples/nefor-agent/tool-validator/init.lua`). `shell.script` decides
   from it; `process.exec` writes its argument vector as the equivalent POSIX
-  command with every element single-quoted (`core.shell`) and decides from
+  command with every element single-quoted (`nefor.shell`) and decides from
   the same function. A classifier that cannot be run, or that exits with any
   other status, raises: the call ends with an error saying classification
   failed, never with a policy answer. The validator's actor only forwards the

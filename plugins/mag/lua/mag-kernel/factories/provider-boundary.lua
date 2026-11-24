@@ -6,8 +6,8 @@
 
 local kinds = require("kinds")
 local conversation_facts = require("conversation-facts")
-local json_data = require("core.json_data")
-local policy_api = require("libs.compaction-policy")
+local json_data = require("nefor.json")
+local policy_api = require("nefor.compaction_policy")
 local approval = require("libs.tool.approval")
 local M = {}
 
@@ -754,7 +754,7 @@ function M.construct(id, params, emit, options)
         if round_detail.latest_response_usage == nil and type(result) == "table"
             and result.finish_reason ~= "error" and result.finish_reason ~= "interrupted"
             and result.billing_components == nil then
-          round_detail.latest_response_usage = require("libs.chat.context_usage").from_response(result.usage)
+          round_detail.latest_response_usage = require("nefor.context_usage").from_response(result.usage)
         end
         provider_round_completion = merge_terminal(round_detail)
         -- Completion metadata is round-local. Terminal billing may accumulate,
@@ -1085,7 +1085,7 @@ function M.construct(id, params, emit, options)
       elseif value.kind == "usage" then
         -- Exact completed-response evidence belongs to the included native
         -- round, even when the enclosing operation subsequently fails.
-        if require("libs.chat.context_usage").measurement(value.latest_response_usage) then
+        if require("nefor.context_usage").measurement(value.latest_response_usage) then
           observed_request.success = true
           resume_delivery(observed_request)
         end

@@ -1,6 +1,6 @@
 local domain = require("libs.conversation-manager.domain")
 local authored_prompt = require("libs.conversation-manager.authored_prompt")
-local history_path = require("libs.conversation-manager.history_path")
+local history_path = require("nefor.history_path")
 
 local M = {}
 
@@ -140,7 +140,7 @@ local function latest_response(conversation, provider, model)
   for _, usage in ipairs(conversation.response_usages or {}) do consider(usage) end
   for _, message in ipairs(conversation.messages) do
     local terminal = message.terminal or {}
-    local measured = require("libs.chat.context_usage").measurement(terminal.latest_response_usage)
+    local measured = require("nefor.context_usage").measurement(terminal.latest_response_usage)
     if message.status == "completed" and message.visibility ~= "discarded" and measured then
       local turn = message.turn_id and conversation.turn_by_id[message.turn_id]
       consider({ history_id = message.history_id, sequence = message.completed_sequence,

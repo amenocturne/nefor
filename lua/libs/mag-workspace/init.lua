@@ -45,7 +45,7 @@ function M.compile_request(id, project_root, entry, module_roots, project_build)
   return request
 end
 
-local sh_quote = require("core.shell").quote
+local sh_quote = require("nefor.shell").quote
 
 local function sessions_root()
   return configured_sessions_root
@@ -310,7 +310,7 @@ function M.run_dir(session_id, run_id)
 end
 
 -- A calling node's workspace: its key's folder, then its logical node path as
--- the sidebar nests it (libs.mag-run-projection owns that path).
+-- the sidebar nests it (nefor.mag_run_projection owns that path).
 function M.node_workspace(session_id, run_id, node_path)
   local dir, run_error = M.run_dir(session_id, run_id)
   if not dir then return nil, run_error end

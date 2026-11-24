@@ -19,7 +19,7 @@ end
 
 tui = { now_ms = function() return 0 end }
 
-local context_usage = require("libs.chat.context_usage")
+local context_usage = require("nefor.context_usage")
 
 local function eq(actual, expected, label)
   assert(actual == expected,

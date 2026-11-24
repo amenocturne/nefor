@@ -1,5 +1,5 @@
 local compaction_broker = require("compaction-broker")
-local compaction_policy = require("libs.compaction-policy")
+local compaction_policy = require("nefor.compaction_policy")
 -- plugins/mag/lua/mag-kernel/init.lua — MAG actor-kernel entry.
 --
 -- Loaded by the `mag` plugin's embedded Lua VM at startup. This module is

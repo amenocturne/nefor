@@ -59,7 +59,7 @@ local function basename(p)
   return tostring(p or ""):match("([^/]+)$") or ""
 end
 
-local shell_quote = require("core.shell").quote
+local shell_quote = require("nefor.shell").quote
 
 local function is_directory(p)
   if type(p) ~= "string" or p == "" then return false end

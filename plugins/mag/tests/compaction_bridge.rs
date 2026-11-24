@@ -21,7 +21,7 @@ mod kernel {
         };
         let snapshot: mlua::Table = host.lua.load(&snapshot_source).eval().unwrap();
         host.lua.globals().set("source_snapshot", snapshot).unwrap();
-        let encoded: String = host.lua.load("local copy,err=require('libs.model-snapshot').copy(source_snapshot); assert(copy,err); assert(copy.compaction_policy.kind=='Disabled'); for _,name in ipairs({'current','fast','efficient','standard','deep'}) do local p=copy.profiles[name].compaction_policy; assert(p.soft_percent==60 and p.step_percent==10 and p.hard_percent==90); assert(p~=source_snapshot.profiles[name].compaction_policy) end; return nefor.json.encode(copy)").eval().unwrap();
+        let encoded: String = host.lua.load("local copy,err=require('nefor.model_snapshot').copy(source_snapshot); assert(copy,err); assert(copy.compaction_policy.kind=='Disabled'); for _,name in ipairs({'current','fast','efficient','standard','deep'}) do local p=copy.profiles[name].compaction_policy; assert(p.soft_percent==60 and p.step_percent==10 and p.hard_percent==90); assert(p~=source_snapshot.profiles[name].compaction_policy) end; return nefor.json.encode(copy)").eval().unwrap();
         let snapshot = serde_json::from_str::<ExecutionModelSnapshot>(&encoded)
             .unwrap()
             .validate()
@@ -44,7 +44,7 @@ mod kernel {
                 local ok, resolver = pcall(dofile, profile_resolver_path)
                 os.getenv = getenv
                 assert(ok, resolver)
-                local snapshot, err = require("libs.model-snapshot").copy(resolver.resolve({provider="chatgpt",model="gpt-6-astra"}))
+                local snapshot, err = require("nefor.model_snapshot").copy(resolver.resolve({provider="chatgpt",model="gpt-6-astra"}))
                 assert(snapshot, err)
                 assert(snapshot.compaction_policy.kind == "Disabled")
                 for _, profile in pairs(snapshot.profiles) do assert(profile.compaction_policy.kind == "Disabled") end
@@ -130,7 +130,7 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
             .globals()
             .set("root_graph", host.lua.to_value(&root_graph).unwrap())
             .unwrap();
-        host.lua.load("captured={}; local k=require('init'); assert(k.end_run('paired')); local snapshot=assert(require('libs.model-snapshot').copy(source_snapshot)); assert(k.begin_run({run_id='root-check',run_name='root-check',conversation_id='root',model_snapshot=snapshot}).ok); assert(k.start('root-check',root_graph).ok); local n=0; for _,c in pairs(captured) do n=n+1; assert(c.root and c.params.compaction_policy.kind=='Disabled') end; assert(n==5)").exec().unwrap();
+        host.lua.load("captured={}; local k=require('init'); assert(k.end_run('paired')); local snapshot=assert(require('nefor.model_snapshot').copy(source_snapshot)); assert(k.begin_run({run_id='root-check',run_name='root-check',conversation_id='root',model_snapshot=snapshot}).ok); assert(k.start('root-check',root_graph).ok); local n=0; for _,c in pairs(captured) do n=n+1; assert(c.root and c.params.compaction_policy.kind=='Disabled') end; assert(n==5)").exec().unwrap();
     }
 
     pub fn fixture(path: &std::path::Path) {

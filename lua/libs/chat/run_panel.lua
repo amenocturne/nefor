@@ -5,7 +5,7 @@
 
 local common = require("libs.chat.common")
 local preview_state = require("libs.chat.preview_state")
-local run_projection = require("libs.mag-run-projection")
+local run_projection = require("nefor.mag_run_projection")
 local STYLE   = common.STYLE
 local CURSOR_ROW_STYLE = common.CURSOR_ROW_STYLE
 local shallow_merge = common.shallow_merge

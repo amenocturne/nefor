@@ -1,7 +1,7 @@
 -- Tool schema checking and argument validation. Driven by
 -- engine/tests/tool_constructor_test.rs.
 
-local schema = require("libs.tool.schema")
+local schema = require("nefor.json_schema")
 local json = nefor.json
 
 local function eq(actual, expected, label)

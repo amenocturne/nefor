@@ -585,7 +585,7 @@ end
 -- immutable and replay reconstructs the same active head.
 do
   local projection = require("libs.conversation-manager.projection")
-  local history_path = require("libs.conversation-manager.history_path")
+  local history_path = require("nefor.history_path")
   local store = manager.new()
   local recorded = {}
   local function recorded_append(value)

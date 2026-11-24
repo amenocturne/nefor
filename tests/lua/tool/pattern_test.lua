@@ -1,6 +1,6 @@
 -- Pattern subset used by tool schemas. Driven by engine/tests/tool_constructor_test.rs.
 
-local pattern = require("libs.tool.pattern")
+local pattern = require("nefor.json_schema.pattern")
 
 local function matches(source, subject)
   local matcher = assert(pattern.compile(source))

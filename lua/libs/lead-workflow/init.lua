@@ -29,18 +29,18 @@ local json_decode = require("core.json_decode")
 local json = nefor.json
 
 local mag            = require("libs.mag-workspace")
-local run_projection = require("libs.mag-run-projection")
+local run_projection = require("nefor.mag_run_projection")
 local RunRegistry    = require("libs.lead-workflow.run-registry")
 local chat_emitter   = require("libs.chat-emitter")
 local sessions       = require("libs.sessions")
 local envelope       = require("core.envelope")
 local replay_window  = require("core.replay_window")
 local results_lib    = require("libs.agentic-loop.results")
-local tool_display   = require("libs.chat.tool_display")
+local tool_display   = require("nefor.tool_display")
 local tool           = require("libs.tool")
 local approval       = require("libs.tool.approval")
-local shell          = require("core.shell")
-local model_snapshot = require("libs.model-snapshot")
+local shell          = require("nefor.shell")
+local model_snapshot = require("nefor.model_snapshot")
 
 local function display_field(label, source, path, kind, extra)
   local value = { label = label, select = { source = source, path = path }, kind = kind }

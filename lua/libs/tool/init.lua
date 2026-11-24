@@ -79,7 +79,7 @@
 -- cannot drift apart. The tool only states meaning: what happens to a `safe`,
 -- `unsure` or `denied` call is the gate's decision.
 --
--- `define` checks the schema (only the keywords `libs.tool.schema` supports)
+-- `define` checks the schema (only the keywords `nefor.json_schema` supports)
 -- and the display contract when the tool is defined. A source groups tools
 -- under one bus name, advertises them to a gate, validates every call's
 -- arguments against the tool's schema before either function runs, and emits
@@ -100,7 +100,7 @@
 --
 -- Invalid arguments never reach a tool function; the caller receives
 -- `tool.result { error = "<tool>: <problem>" }` with the problem worded by
--- `libs.tool.schema`. `execute` settles through `call.ok(output, fields)` or
+-- `nefor.json_schema`. `execute` settles through `call.ok(output, fields)` or
 -- `call.err(message, fields)` (extra `fields` ride on the result envelope),
 -- may report process output with `call.stream(stream, text)`, and may keep
 -- `call.id` to settle later through `source.result`. `prepare` and `decide`
@@ -114,11 +114,11 @@
 -- same message over the whole registry.
 
 local json_decode = require("core.json_decode")
-local json_data = require("core.json_data")
+local json_data = require("nefor.json")
 local envelope = require("core.envelope")
 local replay_window = require("core.replay_window")
-local tool_display = require("libs.chat.tool_display")
-local schema = require("libs.tool.schema")
+local tool_display = require("nefor.tool_display")
+local schema = require("nefor.json_schema")
 local approval = require("libs.tool.approval")
 
 local M = {}

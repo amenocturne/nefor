@@ -1,5 +1,5 @@
-local policy = require("libs.compaction-policy")
-local snapshot = require("libs.model-snapshot")
+local policy = require("nefor.compaction_policy")
+local snapshot = require("nefor.model_snapshot")
 local raw = {soft_percent=60,step_percent=10,hard_percent=90}
 local p = assert(policy.validate(raw))
 assert(policy.validate(nil) == nil)

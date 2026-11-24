@@ -1,7 +1,7 @@
 local M = {}
-local json_data = require("core.json_data")
+local json_data = require("nefor.json")
 local authored_prompt = require("libs.conversation-manager.authored_prompt")
-local history_path = require("libs.conversation-manager.history_path")
+local history_path = require("nefor.history_path")
 
 -- Within this domain, the fold is the sole transcript authority: events are
 -- immutable facts, while lookup maps are derived indexes removed from the
@@ -91,7 +91,7 @@ handlers.response_usage_recorded = function(c, event)
   local ok, e = require_live(c, event); if not ok then return nil, e end
   ok, e = require_id(event, "provider"); if not ok then return nil, e end
   ok, e = require_id(event, "request_id"); if not ok then return nil, e end
-  local measured = require("libs.chat.context_usage").measurement(event.latest_response_usage)
+  local measured = require("nefor.context_usage").measurement(event.latest_response_usage)
   if not measured then return err("invalid_response_usage", {}) end
   c.response_usages[#c.response_usages + 1] = {
     history_id = copy(c.head), sequence = event.sequence,
@@ -443,7 +443,7 @@ function M.policy_state(c, provider, model)
     end
   end
   table.sort(facts, function(a, b) return a.sequence < b.sequence end)
-  local policy = require("libs.compaction-policy")
+  local policy = require("nefor.compaction_policy")
   for _, f in ipairs(facts) do
     if history_path.is_prefix(f.history_id, c.head)
         and (f.kind == "context_compaction_completed" or provider == nil
@@ -618,7 +618,7 @@ local function finish_compaction(status)
         return err("invalid_checkpoint")
       end
       local usage = event.optional_usage
-      if usage ~= nil and not require("libs.chat.context_usage").measurement(usage) then return err("invalid_response_usage") end
+      if usage ~= nil and not require("nefor.context_usage").measurement(usage) then return err("invalid_response_usage") end
       op.checkpoint = copy(cp); op.compatibility = copy(compatible); op.optional_usage = copy(usage)
     else
       if type(event.error) ~= "table" or not nonempty(event.error.code) or type(event.error.message) ~= "string" then

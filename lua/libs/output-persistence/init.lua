@@ -11,7 +11,7 @@ local json = nefor.json
 
 local M = {}
 
-local sh_quote = require("core.shell").quote
+local sh_quote = require("nefor.shell").quote
 
 local function safe_segment(value, fallback)
   local s = tostring(value or "")

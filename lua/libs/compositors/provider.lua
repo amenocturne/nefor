@@ -43,8 +43,8 @@
 
 local json_decode = require("core.json_decode")
 local M = {}
-local json_data = require("core.json_data")
-local error_value = require("core.error")
+local json_data = require("nefor.json")
+local error_value = require("nefor.error")
 local tool = require("libs.tool")
 
 -- opts.hooks lets downstream callers splice per-envelope logic into the
@@ -245,7 +245,7 @@ function M.spawn_spec(name, command, opts)
     emit_synthetic(name, reported)
   end
 
-  local response_usage = require("libs.chat.context_usage")
+  local response_usage = require("nefor.context_usage")
 
   local function publish_context_usage(body)
     local pending = pending_requests[body.request_id]

@@ -51,10 +51,10 @@ local json = nefor.json
 local envelope        = require("core.envelope")
 local ids             = require("core.ids")
 local results_lib     = require("libs.agentic-loop.results")
-local error_value     = require("core.error")
+local error_value     = require("nefor.error")
 local replay_window   = require("core.replay_window")
 local conversation_projection = require("libs.agentic-loop.conversation_projection")
-local model_snapshot_data = require("libs.model-snapshot")
+local model_snapshot_data = require("nefor.model_snapshot")
 local mag_workspace = require("libs.mag-workspace")
 local RequestLifecycle = require("libs.agentic-loop.request-lifecycle")
 

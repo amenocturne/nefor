@@ -154,7 +154,7 @@ supplies:
 
 - The top-level key of the path comes from one function of the invocation,
   `workspace_key` in `init.lua`. Today it is the invocation's `run_id`.
-- The node path comes from `libs.mag-run-projection`, which the sidebar also
+- The node path comes from `nefor.mag_run_projection`, which the sidebar also
   uses, applied to the logical nodes the run declared (the compiled program's,
   then each materialized template's through `mag.nodes_declared`). The
   workspace belongs to the node that directly contains the calling actor's own

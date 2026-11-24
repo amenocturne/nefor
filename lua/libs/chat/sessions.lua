@@ -156,7 +156,7 @@ function M.list_recent(limit)
 end
 
 -- Shared preview-only clipping leaves durable prompts unchanged.
-M.clip_preview = require("libs.chat.preview_text").clip
+M.clip_preview = require("nefor.preview_text").clip
 
 -- Format the started_at timestamp for picker rows. ISO 8601 →
 -- "MM-DD HH:MM". Falls back to the raw string on parse failure.

@@ -1,6 +1,6 @@
 -- Serializable plain-data ownership for kernel interfaces.
 local M = {}
-local json_data = require("core.json_data")
+local json_data = require("nefor.json")
 
 local function fail(path, message)
   return nil, path .. ": " .. message

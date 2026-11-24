@@ -5,7 +5,7 @@
 -- backs `nefor.process.run` with real processes.
 
 local tv = require("libs.tool-validator")
-local shell = require("core.shell")
+local shell = require("nefor.shell")
 
 local function eq(actual, expected, label)
   if actual ~= expected then

@@ -1,4 +1,4 @@
-local display = require("libs.chat.tool_display")
+local display = require("nefor.tool_display")
 
 local M = {}
 

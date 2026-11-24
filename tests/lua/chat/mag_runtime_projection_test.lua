@@ -14,7 +14,7 @@ end
 
 local preview_state = require("libs.chat.preview_state")
 local run_panel = require("libs.chat.run_panel")
-local run_projection = require("libs.mag-run-projection")
+local run_projection = require("nefor.mag_run_projection")
 
 local function eq(actual, expected, message)
   if actual ~= expected then
@@ -577,7 +577,7 @@ eq(table.concat(run_projection.enclosing_path(rows, "a.run-tool"), "/"), "a.run-
 print("mag_runtime_projection_test: all assertions passed")
 
 do
-  local display = require("libs.chat.tool_display")
+  local display = require("nefor.tool_display")
   local contract = display.generic("sample")
   contract.expanded.fields = {{
     label = "text", select = { source = "args", path = "text" },
@@ -591,7 +591,7 @@ end
 
 do
   local preview = require("libs.chat.preview_view")
-  local display = require("libs.chat.tool_display")
+  local display = require("nefor.tool_display")
   local contract = display.generic("sample")
   local args = { text = "sample text" }
   local original_project, original_tui = display.project, tui

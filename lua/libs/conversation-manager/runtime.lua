@@ -541,7 +541,7 @@ function M.build(options)
     for field, value in pairs(body) do
       if not provider_event_reserved[field] then event[field] = domain.copy(value) end
     end
-    local measured = require("libs.chat.context_usage").measurement(body.latest_response_usage)
+    local measured = require("nefor.context_usage").measurement(body.latest_response_usage)
     if measured and (active.model == nil or body.model == nil or active.model == body.model)
         and (body.event == "usage" or body.event == "completed" or body.event == "result") then
       active.measurement_index = (active.measurement_index or 0) + 1

@@ -1,6 +1,6 @@
 local manager = require("libs.conversation-manager")
 local projection = require("libs.conversation-manager.projection")
-local policy = require("libs.compaction-policy")
+local policy = require("nefor.compaction_policy")
 local domain = manager.domain
 local store, events, serial = manager.new(), {}, 0
 local function eq(a, b) assert(domain.equal(a, b), "values differ: " .. tostring(a) .. " / " .. tostring(b)) end

@@ -1,5 +1,5 @@
 local oa = require("openai-provider")
-local json_data = require("core.json_data")
+local json_data = require("nefor.json")
 local tool = require("libs.tool")
 
 local function copy(value)
@@ -369,7 +369,7 @@ local function translator(name, options)
       outcome.kind = "failed"
       outcome.error = body.kind == t.kinds.chat_compaction_commit
         and { code = "compaction_checkpoint_invalid", message = "Native checkpoint is incompatible or empty" }
-        or require("core.error").normalize(body.error or body.message,
+        or require("nefor.error").normalize(body.error or body.message,
           "provider_compaction_failed", "context compaction failed")
     end
     return outcome

@@ -2,7 +2,7 @@
 -- conversation reconstruction belongs to conversation-manager.
 
 local json = nefor.json
-local json_data = require("core.json_data")
+local json_data = require("nefor.json")
 
 local M = {}
 local clone_table = json_data.copy

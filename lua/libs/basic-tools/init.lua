@@ -26,7 +26,7 @@
 
 local tool = require("libs.tool")
 local approval = require("libs.tool.approval")
-local tool_display = require("libs.chat.tool_display")
+local tool_display = require("nefor.tool_display")
 
 local M = {}
 

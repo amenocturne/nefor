@@ -73,7 +73,7 @@ local function tool_value(value, result, ctx)
   end
   local label = "▸ " .. tostring(name or "tool")
   if not expanded then
-    local display = require("libs.chat.tool_display")
+    local display = require("nefor.tool_display")
     local contract = type(ctx.state.tool_displays) == "table"
       and ctx.state.tool_displays[name] or nil
     local projection = display.project(contract, args, nil, false)

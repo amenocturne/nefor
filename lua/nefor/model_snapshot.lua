@@ -1,6 +1,6 @@
 local M = {}
-local policy = require("libs.compaction-policy")
-local json_data = require("core.json_data")
+local policy = require("nefor.compaction_policy")
+local json_data = require("nefor.json")
 
 local function copy_json_object(value, label)
   if type(value) ~= "table" then

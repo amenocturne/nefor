@@ -2,7 +2,7 @@
 -- Driven by engine/tests/capability_tools_test.rs.
 
 local json = nefor.json
-local json_data = require("core.json_data")
+local json_data = require("nefor.json")
 
 local function eq(actual, expected, label)
   if actual ~= expected then

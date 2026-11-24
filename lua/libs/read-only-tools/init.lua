@@ -13,7 +13,7 @@
 local tool = require("libs.tool")
 local envelope = require("core.envelope")
 local instruction_files = require("libs.instruction-files")
-local tool_display = require("libs.chat.tool_display")
+local tool_display = require("nefor.tool_display")
 
 local function field(label, source, path, kind, extra)
   local value = { label = label, select = { source = source, path = path }, kind = kind }

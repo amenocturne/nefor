@@ -1,5 +1,5 @@
 local tool = require("libs.tool")
-local display = require("libs.chat.tool_display")
+local display = require("nefor.tool_display")
 local M = {}
 
 local function skill_paths(folders, cwd)
