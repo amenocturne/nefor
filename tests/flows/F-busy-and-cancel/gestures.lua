@@ -11,8 +11,8 @@ local prefix = 'A partial answer was streamed.'
 local partial = prefix .. string.rep(' ', 1000 - #prefix)
 local collect = 'Collect detached result'
 local survivor_result = 'survivor-result-from-second-node'
-local missed = false
-local premature = false
+local hold = 'Hold the lead before collecting'
+local collection_phase
 
 local function apply(spec)
   local tty = assert(os.getenv('NEFOR_BUSY_TTY'))
@@ -31,27 +31,44 @@ compile_graph(gate *> finish)
 ]=]):format(nefor.json.encode(poll), spec.name)})
 end
 
+local function user_text(message)
+  if message and message.role == 'user' and type(message.content) == 'string' then return message.content end
+end
+
+local function is_survivor_result(text)
+  return text and text:find(survivor_result, 1, true) ~= nil
+end
+
 function M.respond(messages)
   local last = messages[#messages]
-  local human_present, result_present = false, false
-  for _, message in ipairs(messages) do
-    if message.role == 'user' and type(message.content) == 'string' then
-      if message.content == collect then human_present = true end
-      if message.content:find(survivor_result, 1, true) then result_present = true end
-    end
+  local text = user_text(last)
+  if collection_phase == 'expect-hold' and text == hold then
+    collection_phase = 'expect-collection'
+    return mock.error('Cancellation fixture was not interrupted', {delay_ms = 60000})
   end
-  if result_present and not human_present then premature = true end
+  if collection_phase == 'expect-hold' or collection_phase == 'expect-collection' then
+    -- Judge the first request, not cumulative history on a later retry. The
+    -- collection prompt and the workflow output must be fresh input together.
+    collection_phase = 'failed'
+    local previous = user_text(messages[#messages - 1])
+    if text ~= collect and previous ~= collect then
+      return mock.error('Detached result reached the provider before the collection prompt')
+    end
+    if not ((text == collect and is_survivor_result(previous))
+        or (previous == collect and is_survivor_result(text))) then
+      return mock.error('Detached result missing from the first request with the collection prompt')
+    end
+    collection_phase = 'collected'
+    return mock.text('Lead received the detached result with human input')
+  end
+  if collection_phase == 'failed' then
+    return mock.error('The first request after lead cancellation failed the detached result check')
+  end
   if last.role == 'user' then
     local workflow = workflows[last.content]
     if workflow then return apply(workflow) end
     if last.content == 'Stream then interrupt' then
       return mock.text(partial .. 'This tail must never arrive')
-    end
-    if last.content == collect or (type(last.content) == 'string' and last.content:find(survivor_result, 1, true)) then
-      if premature then return mock.error('Detached result arrived before human input') end
-      if not result_present then missed = true end
-      if missed then return mock.error('Detached result missing from the first request after human input') end
-      return mock.text('Lead received the detached result with human input')
     end
     if last.content == 'Recall interrupted answer' then
       for _, message in ipairs(messages) do
@@ -69,7 +86,9 @@ function M.respond(messages)
     for i = #messages - 1, 1, -1 do
       local message = messages[i]
       if message.role == 'user' and workflows[message.content] then
-        return mock.text('Detached ' .. workflows[message.content].name .. ' is pending')
+        local name = workflows[message.content].name
+        if name == 'survivor' then collection_phase = 'expect-hold' end
+        return mock.text('Detached ' .. name .. ' is pending')
       end
     end
   end

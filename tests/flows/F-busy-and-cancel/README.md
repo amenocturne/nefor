@@ -29,17 +29,23 @@ For a single Esc, the visible thinking counter lets the 600 ms window elapse
 before release; the assertions check continued execution or eventual
 steering, not the exact threshold.
 
-- F-busy-and-cancel-10 and F-busy-and-cancel-11: stop a different, active lead
-  turn before releasing the detached workflow at width 185. The workflow panel
-  must show its second node succeeding. The mock checks that the first request
-  after the next human submission includes the result and no earlier request
-  did.
+- F-busy-and-cancel-10: stop a different, active lead turn before releasing
+  the detached workflow at width 185. The survivor's own panel must show
+  both nodes succeeding.
+- F-busy-and-cancel-11: after the survivor finishes, leave the collection
+  prompt visibly unsubmitted before pressing Enter. The mock checks the
+  first provider request after the held lead: the workflow result and the
+  exact human prompt must arrive as fresh input in that same request. An
+  early request or a prompt without the result fails even if a later request
+  contains both.
 - F-busy-and-cancel-12: triple Esc during a lead turn stops both detached
   workflows at their held nodes. Neither fixture is released.
-- F-busy-and-cancel-13 and F-busy-and-cancel-16: idle double Esc opens rewind.
-  With the picker focused and the original window expired (as shown by the
-  detached workflow clock), a fresh pair closes it without reopening it.
-  Once that gesture expires, a separate idle triple Esc stops the workflow.
+- F-busy-and-cancel-16: idle double Esc opens rewind. After the driver waits
+  for at least 750 ms of screen idleness, a fresh pair closes the picker
+  without reopening it or stopping the held workflow. The driver verifies
+  both outcomes after another idle interval.
+- F-busy-and-cancel-13: from that closed-picker, still-running state, a
+  separate idle triple Esc stops the named workflow at its unreleased gate.
 - F-busy-and-cancel-14: interrupt after the first visible text chunk, before
   the delayed tail; the next mock request must contain only the answer prefix.
 
