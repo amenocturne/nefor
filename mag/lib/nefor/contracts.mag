@@ -30,9 +30,10 @@ type AgentError {last_output: JsonValue, reason: AgentErrorReason}
 // compares policies by this order (lua/libs/tool/approval.lua repeats it once
 // for the gate and the workflow runner).
 //
-// ReadOnly: the agent may only read. A tool call that writes or has other
-// effects is rejected, in every permission mode, and so is a workflow that
-// declares such nodes or an agent with a wider policy.
+// ReadOnly: only calls assessed as safe under this policy run. If available,
+// mag-write-file may edit source in the caller's own MAG workspace without
+// running it. Workflow dispatch is assessed separately; for example, commands
+// not established as read-only and agents with a wider policy prevent dispatch.
 // Default: the runtime's configured approval behaviour for the current
 // permission mode, never a bypass.
 type ToolApprovalPolicy = ReadOnly | Default

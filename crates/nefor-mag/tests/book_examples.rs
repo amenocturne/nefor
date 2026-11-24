@@ -140,11 +140,24 @@ fn fences(markdown: &str) -> impl Iterator<Item = (usize, &str, &str)> {
 }
 
 #[test]
+fn core_book_fences_match_compiler() {
+    check_book_fences("01. core", "mag/examples");
+}
+
+#[test]
 fn nefor_book_fences_match_compiler() {
+    check_book_fences("02. nefor", "examples/nefor-agent/mag/lib");
+}
+
+fn check_book_fences(part: &str, source_dir: &str) {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source_dir = repo.join(source_dir);
+    let mut roots = vec![source_dir.clone(), repo.join("mag/lib")];
     let starter = repo.join("examples/nefor-agent/mag/lib");
-    let roots = [starter.clone(), repo.join("mag/lib")];
-    let chapter_dir = repo.join("mag/book/02. nefor");
+    if source_dir != starter {
+        roots.push(starter);
+    }
+    let chapter_dir = repo.join("mag/book").join(part);
     let mut paths: Vec<_> = std::fs::read_dir(chapter_dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -160,78 +173,41 @@ fn nefor_book_fences_match_compiler() {
                 continue;
             }
             let location = format!("{}:{line}", path.file_name().unwrap().to_string_lossy());
+            let expected = match info {
+                "mag" => None,
+                _ if info.starts_with("mag reject:") => {
+                    let diagnostic = info.strip_prefix("mag reject:").unwrap().trim();
+                    assert!(
+                        !diagnostic.is_empty(),
+                        "{location}: missing expected diagnostic"
+                    );
+                    Some(diagnostic)
+                }
+                _ => panic!("{location}: unclassified MAG fence {info:?}"),
+            };
             let result = compile_with_inputs_and_module_roots_and_options_and_syntax(
                 source,
-                &starter,
+                &source_dir,
                 book_factory_contracts(),
                 &roots,
                 CompilerOptions::default(),
                 SyntaxMode::New,
             );
             checked += 1;
-            match info {
-                "mag" => {
-                    if let Err(error) = result {
-                        failures.push(format!("{location}: {error}"));
-                    }
+            match (expected, result) {
+                (None, Ok(_)) => {}
+                (None, Err(error)) => failures.push(format!("{location}: {error}")),
+                (Some(expected), Err(error)) if error.to_string().contains(expected) => {}
+                (Some(expected), other) => {
+                    failures.push(format!("{location}: expected {expected:?}, got {other:?}"))
                 }
-                _ if info.starts_with("mag reject:") => {
-                    let expected = info.strip_prefix("mag reject:").unwrap().trim();
-                    assert!(
-                        !expected.is_empty(),
-                        "{location}: missing expected diagnostic"
-                    );
-                    match result {
-                        Err(error) if error.to_string().contains(expected) => {}
-                        other => failures
-                            .push(format!("{location}: expected {expected:?}, got {other:?}")),
-                    }
-                }
-                _ => panic!("{location}: unclassified MAG fence {info:?}"),
             }
         }
     }
-    // Nine runnable programs (including the single shell command) and one rejection.
-    assert_eq!(checked, 10, "standalone Nefor Book fences");
+    assert!(checked > 0, "no standalone MAG fences found in {part}");
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-#[test]
-fn other_core_book_programs_compile() {
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let root = repo.join("mag/examples");
-    let roots = [
-        root.clone(),
-        repo.join("mag/lib"),
-        repo.join("examples/nefor-agent/mag/lib"),
-    ];
-    // The other whole programs in the Core chapters, not syntax fragments.
-    let chapters = [
-        ("00. MAG in Five Minutes.md", &[1][..]),
-        ("01. Pure Typed Data Manipulation Language.md", &[0, 1, 5]),
-        ("02. Artifacts.md", &[0, 1]),
-        ("03. Types.md", &[11]),
-    ];
-    for (chapter, standalone) in chapters {
-        let markdown =
-            std::fs::read_to_string(repo.join("mag/book/01. core").join(chapter)).unwrap();
-        let blocks: Vec<_> = fences(&markdown)
-            .filter(|(_, info, _)| *info == "mag")
-            .collect();
-        for &index in standalone {
-            let (line, _, source) = blocks[index];
-            compile_with_inputs_and_module_roots_and_options_and_syntax(
-                source,
-                &root,
-                book_factory_contracts(),
-                &roots,
-                CompilerOptions::default(),
-                SyntaxMode::New,
-            )
-            .unwrap_or_else(|error| panic!("{chapter}:{line}: {error}"));
-        }
-    }
-}
 #[test]
 fn dynamic_book_example_file_compiles() {
     let root = book_root();

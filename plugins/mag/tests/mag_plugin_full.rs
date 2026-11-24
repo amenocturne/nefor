@@ -419,32 +419,49 @@ pub mod kernel {
         }
 
         #[test]
-        fn nefor_mag_in_five_minutes_satisfies_v4_runtime_contracts() {
+        fn embedded_nefor_quick_guide_compiles_with_runtime_contracts() {
+            let guide =
+                include_str!("../../../mag/book/02. nefor/00. Nefor MAG in Five Minutes.md");
+            let mut entries = guide.split("\n```mag\n").skip(1);
+            let source = entries
+                .next()
+                .and_then(|entry| entry.find("\n```\n").map(|end| &entry[..=end]))
+                .expect("embedded Nefor guide standalone MAG fence");
+            assert!(
+                entries.next().is_none(),
+                "expected one standalone guide fence"
+            );
             let host = shipped_host();
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let repository = manifest.join("../..");
-            let source = include_str!("fixtures/development_workflow_v4.mag");
-            let workspace = repository
-                .join("tmp")
-                .join(format!("mag-book-host-contracts-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&workspace);
-            std::fs::create_dir_all(&workspace).expect("create guide host workspace");
-            std::fs::write(workspace.join("main.mag"), source).expect("write guide program");
+            compile_book_workflow(&host, source).expect("compile exact embedded Nefor guide");
+        }
 
-            let artifact = nefor_mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-                &workspace,
-                "main.mag",
+        fn compile_book_workflow(
+            host: &LuaHost,
+            source: &str,
+        ) -> Result<JsonValue, nefor_mag::error::MagError> {
+            let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let starter = repository.join("examples/nefor-agent/mag/lib");
+            nefor_mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
+                source,
+                &starter,
                 serde_json::json!({"factory_contracts": host.registry_contracts().expect("runtime contracts")}),
-                &[
-                    repository.join("mag/lib"),
-                    repository.join("examples/nefor-agent/mag/lib"),
-                ],
+                &[repository.join("mag/lib"), starter.clone()],
                 nefor_mag::CompilerOptions::default(),
                 nefor_mag::SyntaxMode::New,
             )
-            .expect("compile Nefor guide with runtime contracts");
-            let decoded = crate::artifact_program(&artifact).expect("decode guide program");
-            let actors = decoded.initial["actors"].as_array().expect("guide actors");
+        }
+
+        #[test]
+        fn development_workflow_fixture_satisfies_v4_runtime_contracts() {
+            let host = shipped_host();
+            let source = include_str!("fixtures/development_workflow_v4.mag");
+            let artifact =
+                compile_book_workflow(&host, source).expect("compile development workflow fixture");
+            let decoded =
+                crate::artifact_program(&artifact).expect("decode development workflow fixture");
+            let actors = decoded.initial["actors"]
+                .as_array()
+                .expect("fixture actors");
             for factory in [
                 "nefor.factory.shell-script",
                 "nefor.factory.dynamic-each",
@@ -453,7 +470,7 @@ pub mod kernel {
             ] {
                 assert!(
                     actors.iter().any(|actor| actor["factory"] == factory),
-                    "guide must exercise {factory}"
+                    "fixture must exercise {factory}"
                 );
             }
             for retired in [
@@ -469,7 +486,7 @@ pub mod kernel {
             ] {
                 assert!(
                     !actors.iter().any(|actor| actor["factory"] == retired),
-                    "guide must not restore retired scaffolding actor {retired}"
+                    "fixture must not restore retired scaffolding actor {retired}"
                 );
             }
             assert!(decoded.initial.get("junctions").is_none());
@@ -481,7 +498,7 @@ pub mod kernel {
                             .is_some_and(|steps| !steps.is_empty())
                     })
                 }),
-                "guide fixed composition lowers to route transformations"
+                "fixture fixed composition lowers to route transformations"
             );
             assert!(
                 decoded.operations.iter().any(|operation| {
@@ -489,7 +506,7 @@ pub mod kernel {
                         .as_array()
                         .is_some_and(|actors| !actors.is_empty())
                 }),
-                "guide declares a runtime-sized worker operation"
+                "fixture declares a runtime-sized worker operation"
             );
             assert_eq!(
                 actor_params(&decoded.initial, "verification.build")["script"],
@@ -502,20 +519,19 @@ pub mod kernel {
 
             assert!(
                 host.begin_run("mag-book-contracts", "mag-book-contracts", None)
-                    .expect("begin guide run")
+                    .expect("begin fixture run")
                     .ok
             );
             let started = host
                 .start_program("mag-book-contracts", &decoded.initial, &decoded.operations)
-                .expect("start guide modification");
+                .expect("start fixture modification");
             assert!(
                 started.ok,
-                "guide host validation failed: {:?}",
+                "fixture host validation failed: {:?}",
                 started.error
             );
             host.end_run("mag-book-contracts", TeardownReason::RunComplete)
-                .expect("end guide host run");
-            std::fs::remove_dir_all(workspace).expect("remove guide host workspace");
+                .expect("end fixture host run");
         }
 
         #[test]

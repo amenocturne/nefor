@@ -17,5 +17,11 @@ The book then has two parts:
 Nefor is what we use MAG for today, not a boundary on what MAG can be used for.
 Future applications can sit beside it without changing the core language path.
 
-Complete examples live in
+A `mag` fence is a complete entry program. A `mag snippet` fence illustrates
+syntax or relies on surrounding definitions; it is not a standalone program.
+A `mag reject:` fence is an entry program that should fail with the diagnostic
+text shown in the fence label. The Book's compiler tests check complete entries
+and expected rejections without running the workflows they describe.
+
+Complete example files live in
 [`mag/examples`](../examples/).

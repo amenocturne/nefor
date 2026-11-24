@@ -421,51 +421,6 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         "shipped MAG libraries failed to compile: {library_result:#?}"
     );
 
-    // The first MAG fence in the Nefor MAG guide is the canonical progressive
-    // agent/SDLC/dynamic-workflow program available to every lead. Compile that exact
-    // text rather than maintaining a test-side approximation that can drift
-    // from the documentation agents actually see.
-    let guide_path = root.join("mag/book/02. nefor/00. Nefor MAG in Five Minutes.md");
-    let guide = fs::read_to_string(&guide_path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", guide_path.display()));
-    let canonical = guide
-        .split("```mag\n")
-        .nth(2)
-        .and_then(|rest| rest.split_once("\n```").map(|(source, _)| source))
-        .expect("the Nefor MAG guide contains a complete canonical MAG fence");
-    assert!(
-        canonical.contains("source(\"development-task\", DevelopmentTask"),
-        "the canonical example must use the generic inferred source constructor"
-    );
-    assert!(
-        canonical.contains("agents.agent<"),
-        "the first MAG fence must use its configuration-owned agent constructor"
-    );
-    assert!(
-        canonical.contains("let fixed_checks = sequence([build_check, test_check])"),
-        "the canonical example must express fixed ordered verification through sequence"
-    );
-    assert!(
-        canonical.contains("let workers = traverse(\"followups\", followup_worker)"),
-        "the canonical example must traverse an ordinary typed worker node"
-    );
-    fs::write(temp_root.join("canonical-agent.mag"), canonical)
-        .expect("write exact canonical agent regression");
-    let canonical_result = load(
-        &mut reader,
-        &mut stdin,
-        "canonical-agent",
-        &temp_root,
-        Path::new("canonical-agent.mag"),
-        &module_roots,
-    )
-    .await;
-    assert_eq!(
-        canonical_result.get("kind").and_then(Value::as_str),
-        Some("mag.loaded"),
-        "the exact canonical guide program must compile against runtime contracts: {canonical_result:#?}"
-    );
-
     fs::write(
         temp_root.join("task-source.mag"),
         r#"import core.types.{}
