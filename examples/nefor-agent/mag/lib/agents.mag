@@ -9,8 +9,9 @@ type AgentConfig {
   // The runtime places these instructions after the common agent prompt
   // and before the MAG context.
   system: String,
-  // nefor.read_only_tools rejects writes in every permission mode;
-  // nefor.general_tools uses the session's configured approval behaviour.
+  // nefor.read_only_tools excludes ordinary file writes but still permits
+  // MAG source edits in the agent's own workspace. Applying a workflow is
+  // assessed under the caller's policy. nefor.general_tools uses Default.
   // A custom Toolset supplies its own policy and exact list of tool names.
   toolset: nefor.contracts.Toolset,
 }

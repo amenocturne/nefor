@@ -4,6 +4,8 @@ import core.types.{}
 // Each user message executes one short-lived lead constellation over the
 // persistent canonical chat history. Model selection is resolved by the
 // config-owned agents module; the runtime composes ambient system context.
+// This engine entry point uses the low-level graph/compile interface for its
+// explicit boundaries. Authored workflows start with the Book's `nefor` facade.
 import agents.{}
 import nefor.artifact.{}
 import nefor.contracts.{}

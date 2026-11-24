@@ -63,6 +63,39 @@ local function contains(haystack, needle)
   return type(haystack) == "string" and string.find(haystack, needle, 1, true) ~= nil
 end
 
+-- Inspect what the starter really sends, not a second assembly in the test.
+local function mag_prompt_problem(system, role)
+  local previous = 0
+  for _, marker in ipairs({
+    "# Reasoner mental model",
+    "# MAG in Five Minutes\n",
+    "# Nefor MAG in Five Minutes\n",
+    "# MAG references",
+    "/book/README.md`",
+    "## Public modules",
+    "/lib/nefor/contracts.mag` (read when needed)",
+    "/lib/nefor/shell.mag` (read when needed)",
+    "/lib/nefor.mag` (read when needed)",
+    "/lib/nefor/workflow.mag` (read when needed)",
+    "### Module `agents`",
+    "type AgentConfig {",
+    "## Toolsets",
+    "`nefor.read_only_tools` — policy `ToolApprovalPolicy.ReadOnly`:",
+    "- `mag-preview`",
+    "`nefor.general_tools` — policy `ToolApprovalPolicy.Default`:",
+    "- `write_file`",
+    "# MAG workspace",
+  }) do
+    local at = system:find(marker, previous + 1, true)
+    if not at then return role .. " prompt missing or misordered: " .. marker end
+    previous = at
+  end
+  local _, embedded = system:gsub("### Module `", "")
+  if embedded ~= 1 or contains(system, "- `agents.models`") or contains(system, "- `nefor.graph`") then
+    return role .. " prompt should embed only agents and not list internal modules"
+  end
+end
+
 local function text_of(content)
   if type(content) == "string" then return content end
   return nefor.json.encode(content)
@@ -94,7 +127,9 @@ local function combine(last)
     return mock.tool_call("mag-preview", { file = NOTES_FILE })
   end
   if last.name == "mag-preview" then
-    if contains(content, "note-taker") then return mock.tool_call("mag-preview", { file = MAG_FILE }) end
+    if contains(content, "workflow_tree") and contains(content, "- note-taker") then
+      return mock.tool_call("mag-preview", { file = MAG_FILE })
+    end
     if contains(content, "file does not exist: " .. MAG_FILE) then return mock.text(COMBINED_TEXT) end
   end
   return mock.error("unexpected tool result for combine from " .. tostring(last.name) .. ": " .. content)
@@ -116,12 +151,20 @@ local function respond(request)
   local last = request.messages[#request.messages]
   if contains(request.system, OCTOPUS_SYSTEM) then return typed_result(last, { content = OCTOPUS_TEXT }) end
   if contains(request.system, LIGHTHOUSE_SYSTEM) then return typed_result(last, { content = LIGHTHOUSE_TEXT }) end
-  if contains(request.system, COMBINE_SYSTEM) then return combine(last) end
+  if contains(request.system, COMBINE_SYSTEM) then
+    local problem = mag_prompt_problem(request.system, "MAG-capable worker")
+    if problem then return mock.error(problem) end
+    return combine(last)
+  end
 
   if last.role == "tool" then return lead_after_tool(last) end
   local prompt = text_of(last.content)
   if contains(prompt, COMBINED_TEXT) then return mock.text(COMBINED_TEXT) end
-  if prompt == "Summarise octopuses in one sentence." then return mock.text(OCTOPUS_TEXT) end
+  if prompt == "Summarise octopuses in one sentence." then
+    local problem = mag_prompt_problem(request.system, "lead")
+    if problem then return mock.error(problem) end
+    return mock.text(OCTOPUS_TEXT)
+  end
   if prompt == "read readme" then return mock.tool_call("read_file", { path = "README.md" }) end
   if prompt == "hello" then return mock.text("hello") end
   if prompt == "fail" then return mock.error("scripted provider failure") end
