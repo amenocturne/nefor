@@ -34,6 +34,7 @@ local mag_run_bindings = require("libs.mag-run-bindings")
 
 local instruction_files = require("libs.instruction-files")
 
+local required_string = require("core.settings").required_string
 local M = {}
 
 -- ## from_plugin (binary → bus)
@@ -58,12 +59,14 @@ local M = {}
 --   * Then forward the envelope verbatim to the binary's stdin.
 function M.gate_spec(gate_name, command, opts)
   opts = opts or {}
-  assert(gate_name, "tools.gate_spec: gate name is required")
+  local _, gate_err = required_string(gate_name, "tools.gate_spec gate name")
+  if gate_err then return nil, gate_err end
   if type(command) ~= "table" then
     error("tools.gate_spec: command must be a table, got " .. type(command))
   end
 
-  local instruction_cwd = opts.instruction_cwd
+  local instruction_cwd, cwd_err = required_string(opts.instruction_cwd, "tools.gate_spec instruction_cwd")
+  if cwd_err then return nil, cwd_err end
   local translator = gate_lib.translator(gate_name)
   local run_bindings = mag_run_bindings.new()
 
@@ -91,7 +94,7 @@ function M.gate_spec(gate_name, command, opts)
     if opts.publish_action_scope and type(body.kind) == "string"
         and body.kind:match("%.tool%.invoke$") and invocation and invocation.conversation_id then
       local seen = {}
-      for _, folder in ipairs(instruction_files.folders_for_tool_call(body.name, body.args, instruction_cwd)) do
+      for _, folder in ipairs(instruction_files.folders_for_tool_call(body.name, body.args, nefor.fs.getcwd())) do
         local root = instruction_files.resolve_scope(folder, nil, instruction_cwd)
         if not seen[root] then
           seen[root] = true
@@ -298,13 +301,17 @@ function M.basic_actor_spec(options)
   if max_read_bytes == nil or max_read_bytes < 1 then
     error("tools.basic_actor_spec: max_read_bytes must be a positive integer")
   end
+  local binary, binary_err = required_string(options.binary, "tools.basic_actor_spec binary")
+  if binary_err then return nil, binary_err end
+  local gate, gate_err = required_string(options.gate, "tools.basic_actor_spec gate")
+  if gate_err then return nil, gate_err end
   return M.capability_tools_spec {
     name = "basic-tools",
     command = {
-      assert(options.binary, "tools.basic_actor_spec: binary is required"),
+      binary,
       "--read-file-max-bytes", tostring(max_read_bytes),
     },
-    gate = assert(options.gate, "tools: gate is required"),
+    gate = gate,
     on_capability_lost = options.on_capability_lost,
     tools = function(capability)
       return require("libs.basic-tools").tools {
@@ -321,11 +328,14 @@ end
 
 function M.git_worktree_actor_spec(options)
   options = options or {}
-  local binary = assert(options.binary, "tools.git_worktree_actor_spec: binary is required")
+  local binary, binary_err = required_string(options.binary, "tools.git_worktree_actor_spec binary")
+  if binary_err then return nil, binary_err end
+  local gate, gate_err = required_string(options.gate, "tools.git_worktree_actor_spec gate")
+  if gate_err then return nil, gate_err end
   return M.capability_tools_spec {
     name = "git-worktree",
-  command = { binary },
-    gate = assert(options.gate, "tools: gate is required"),
+    command = { binary },
+    gate = gate,
     on_capability_lost = options.on_capability_lost,
     tools = function(capability)
       return require("libs.git-worktree").tools {

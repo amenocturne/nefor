@@ -40,6 +40,10 @@ local function invoke(spec, name, args)
   return assert(replies[id], "every invocation settles its tool result")
 end
 
+local spec, err = rot.build { gate = "tool-gate", include = { "discover_instruction_files" } }
+assert_true(spec == nil and err.code == "invalid_setting" and err.message:find("instruction_cwd", 1, true),
+  "missing discovery base is rejected at build time")
+
 local remaining = rot.build { gate = "tool-gate", instruction_cwd = READ_ONLY_TEST_WORKSPACE, skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", include = { "discover_instruction_files", "skill" } }
 local names = advertise(remaining)
 assert_true(names.discover_instruction_files and names.skill, "remaining tools are advertised")
@@ -71,11 +75,10 @@ for _, name in ipairs(removed) do
 end
 local ready = false
 local barrier = require("libs.startup-readiness")._new {
-  tool_gate = "tool-gate",
   required_plugins = {}, required_tools = { "discover_instruction_files" },
   on_ready = function() ready = true end,
 }
-barrier.observe({ kind = "tool.register", tools = captured }, "tool-gate")
+barrier.observe({ kind = "tool.register", tools = captured })
 assert_true(ready, "surviving starter advertisement satisfies readiness")
 assert_true(invoke(starter, "discover_instruction_files", {
   path = "nested", scope = "subfolders",

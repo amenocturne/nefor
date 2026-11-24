@@ -30,6 +30,7 @@ local function display(label, primary, fields, result_kind, result_text, result_
   }
 end
 
+local required_string = require("core.settings").required_string
 local SOURCE_NAME = "read-only-tools"
 
 local function emit_result(body)
@@ -163,17 +164,27 @@ local function build(opts)
   opts = opts or {}
   local include = opts.include or {}
   local extra_tools = opts.extra_tools or {}
+  local gate, gate_err = required_string(opts.gate, "read-only-tools gate")
+  if gate_err then return nil, gate_err end
 
+  local skills_dir
+  for _, name in ipairs(include) do
+    if name == "skill" then
+      local err
+      skills_dir, err = required_string(opts.skills_dir, "read-only-tools skills_dir")
+      if err then return nil, err end
+    elseif name == "discover_instruction_files" then
+      local _, err = required_string(opts.instruction_cwd, "read-only-tools instruction_cwd")
+      if err then return nil, err end
+    end
+  end
   local base_by_name = {}
-  for _, definition in ipairs(base_tools(opts.skills_dir, opts.instruction_cwd)) do
+  for _, definition in ipairs(base_tools(skills_dir, opts.instruction_cwd)) do
     base_by_name[definition.name] = definition
   end
 
   local tools, included = {}, {}
   for _, name in ipairs(include) do
-    if name == "skill" then
-      assert(opts.skills_dir, "read-only-tools.build: skills_dir is required for skill")
-    end
     local definition = base_by_name[name]
     if not definition then
       error("read-only-tools.build: unknown base tool '" .. tostring(name) ..
@@ -191,7 +202,7 @@ local function build(opts)
 
   return tool.actor {
     source = tool.source { name = SOURCE_NAME, tools = tools, emit = emit_result },
-    gate = assert(opts.gate, "read-only-tools.build: gate is required"),
+    gate = gate,
   }
 end
 

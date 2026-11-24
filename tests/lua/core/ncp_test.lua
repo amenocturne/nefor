@@ -572,7 +572,11 @@ end
 -- transform. We exercise it by calling the callback directly with a
 -- pre-decoded envelope; assertion is on what `_test.calls()` recorded.
 
-local agentic_loop_mod = assert(require("libs.agentic-loop").new({}, true))
+local agentic_loop_mod = assert(require("libs.agentic-loop").new({
+  provider = "ollama", tool_gate = "tool-gate",
+  login_message = "Sign in to the configured provider before retrying.",
+  lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead-turn.mag" },
+}, true))
 agentic_loop_mod.install()
 local openai_provider  = require("libs.compositors.provider")
 
@@ -823,7 +827,7 @@ end
 local tools_mod = require("libs.compositors.tools")
 
 local function spawn_tool_gate_wrapper()
-  local spec = tools_mod.gate_spec("tool-gate", { "/bin/true" })
+  local spec = tools_mod.gate_spec("tool-gate", { "/bin/true" }, { instruction_cwd = "." })
   -- Skip the engine-spawn round-trip — register the transforms
   -- directly so we don't try to fork a real binary.
   ncp._test_set_transforms("tool-gate", {

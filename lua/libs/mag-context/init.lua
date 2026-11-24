@@ -47,17 +47,6 @@ local function dense_list(value, label)
   return value
 end
 
-local function first_unknown_field(record, first, second)
-  local unknown
-  for key in pairs(record) do
-    if key ~= first and key ~= second then
-      local field = tostring(key)
-      if not unknown or field < unknown then unknown = field end
-    end
-  end
-  return unknown
-end
-
 local approval = require("libs.tool.approval")
 
 local function nonempty(value, label)
@@ -142,8 +131,11 @@ local function public_modules(entries, roots)
         error(here .. ".embed must be a boolean", 3)
       end
       embed = entry.embed ~= false
-      local unknown = first_unknown_field(entry, "path", "embed")
-      if unknown then error(here .. " has unknown field " .. unknown, 3) end
+      for key in pairs(entry) do
+        if key ~= "path" and key ~= "embed" then
+          error(here .. " has unknown field " .. tostring(key), 3)
+        end
+      end
     end
     nonempty(path, type(entry) == "table" and here .. ".path" or here)
     local name = module_name(path, roots)
@@ -226,9 +218,10 @@ local function toolsets(opts)
     if type(set) ~= "table" or #set > 0 then
       error(where .. " must be an object with `policy` and `tools`", 3)
     end
-    local unknown = first_unknown_field(set, "policy", "tools")
-    if unknown then
-      error(where .. " has unknown key `" .. unknown .. "`; a toolset has exactly `policy` and `tools`", 3)
+    for field in pairs(set) do
+      if field ~= "policy" and field ~= "tools" then
+        error(where .. " has unknown key `" .. tostring(field) .. "`; a toolset has exactly `policy` and `tools`", 3)
+      end
     end
     if set.policy == nil then
       error(where .. " does not state its approval policy (`policy`: "
@@ -329,6 +322,8 @@ end
 
 function M.new(opts)
   if type(opts) ~= "table" then error("mag-context options must be a table", 2) end
+  local reasoner_intro, err = require("core.settings").required_string(opts.reasoner_intro, "mag-context reasoner_intro")
+  if err then return nil, err end
   local guides = {}
   for index, guide in ipairs(dense_list(opts.guides or {}, "mag-context guides")) do
     if type(guide) ~= "table" then error("mag-context guide entries must be tables", 2) end
@@ -349,7 +344,7 @@ function M.new(opts)
 
   local roots = validated_roots(opts.module_roots, "mag-context module_roots")
   return setmetatable({
-    reasoner_intro = nonempty(opts.reasoner_intro, "mag-context reasoner_intro"),
+    reasoner_intro = reasoner_intro,
     guides = guides,
     book_path = nonempty(opts.book_path, "mag-context book_path"),
     public_modules = render_public_modules(public_modules(opts.public_modules, roots)),

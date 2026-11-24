@@ -23,7 +23,17 @@ local json = nefor.json
 require("libs.sessions")._internals.state.current_session_id = "wf-mag-session"
 local sessions_root = nefor.fs.data_root() .. "/sessions"
 local workspace = require("libs.mag-workspace").new { sessions_root = sessions_root }
-local agentic_loop = assert(loop_factory.new({ sessions_root = sessions_root }, true))
+local function loop_options(extra)
+  local opts = {
+    sessions_root = sessions_root,
+    provider = "ollama", tool_gate = "tool-gate",
+    login_message = "Sign in to the configured provider before retrying.",
+    lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead-turn.mag" },
+  }
+  for key, value in pairs(extra or {}) do opts[key] = value end
+  return opts
+end
+local agentic_loop = assert(loop_factory.new(loop_options(), true))
 agentic_loop.install()
 
 local function assert_eq(actual, expected, msg)
@@ -613,19 +623,22 @@ do
     "not-a-list",
   }
   for i, roots in ipairs(invalid) do
-    local actor, err = loop_factory.new { lead_program = { module_roots = roots } }
+    local opts = loop_options()
+    opts.lead_program.module_roots = roots
+    local actor, err = loop_factory.new(opts)
     assert_eq(actor, nil, "invalid module roots case " .. tostring(i) .. " rejected")
     assert_eq(err.code, "invalid_agentic_loop_config")
     assert(err.message:find("module_roots", 1, true))
   end
-  local actor, err = loop_factory.new { resolve_model_snapshot = "not-a-function" }
+  local actor, err = loop_factory.new(loop_options { resolve_model_snapshot = "not-a-function" })
   assert_eq(actor, nil, "invalid model snapshot resolver rejected")
   assert_eq(err.code, "invalid_agentic_loop_config")
   assert(err.message:find("resolve_model_snapshot", 1, true))
 end
 
 do
-  local settings = { provider = "first", lead_program = { module_roots = { "/first" } } }
+  local settings = loop_options { provider = "first" }
+  settings.lead_program.module_roots = { "/first" }
   local first = assert(loop_factory.new(settings, true))
   settings.provider = "second"
   settings.lead_program.module_roots[1] = "/second"
@@ -1327,7 +1340,7 @@ do
   assert_eq(error_event.body.title, "Login required",
     "auth failure explains the required action")
   assert_eq(error_event.body.message,
-    "Sign in to the ChatGPT provider before retrying this request.",
+    "Sign in to the configured provider before retrying.",
     "auth failure does not masquerade as an empty completion")
 end
 

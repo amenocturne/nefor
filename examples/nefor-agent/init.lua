@@ -73,7 +73,9 @@ local tool_settings = {
   skills_folders = cfg.skills_folders or { ".claude/skills", ".codex/skills", ".nefor/skills" },
 }
 local lead_settings = {
-  provider = cfg.default_provider or "ollama",
+  -- The old loop ignored empty default-provider values and retained Ollama.
+  provider = type(cfg.default_provider) == "string" and cfg.default_provider ~= ""
+    and cfg.default_provider or "ollama",
   login_message = "Sign in to the ChatGPT provider before retrying this request.",
   source_dir = STARTER_ROOT,
   entry = "agentic-loop/lead-turn.mag",
@@ -102,8 +104,9 @@ end
 sessions.configure { root = sessions_root }
 local skills_folders = tool_settings.skills_folders
 local skill_tools    = require("read-only-tools")
-local instruction_cwd = nefor.fs.getcwd() or "."
-local project_skills = skill_tools.project_notice(skills_folders, instruction_cwd)
+local instruction_cwd = os.getenv("PWD")
+if instruction_cwd == nil or instruction_cwd == "" then instruction_cwd = "." end
+local project_skills = skill_tools.project_notice(skills_folders, nefor.fs.getcwd())
 local prompts        = require("config.prompts").load(STARTER_ROOT)
 
 function dispatch(current_log)
@@ -166,7 +169,7 @@ local function build_runtime_context()
   return "\n\n# Runtime Context\n\n" .. table.concat(parts, "\n\n")
 end
 
-local mag_docs = require("libs.mag-context").new {
+local mag_docs, mag_docs_err = require("libs.mag-context").new {
   reasoner_intro = [[# Reasoner mental model
 
 A reasoner has the typed shape `Context -> Context`. Agents, deterministic
@@ -216,6 +219,7 @@ by libraries and knows neither concept.]],
   },
   trailing_sections = { build_runtime_context() },
 }
+if mag_docs_err then return stop_startup(mag_docs_err) end
 
 local function compose_context(base, opts)
   opts = opts or {}
@@ -279,14 +283,15 @@ local tool_validator = require("tool-validator").build {
   classifier = SHELL_CLASSIFIER,
   classifier_check = function(path) return da_package.verify_version(path, DA_VERSION) end,
 }
-local git_worktree_tools = tools.git_worktree_actor_spec {
+local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
   binary = config.bin(tool_settings.git_worktree),
   gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
   decide_create = { "unsure", "it creates a Git worktree and a branch" },
   decide_open = { "unsure", "it opens a Git worktree outside the session" },
 }
-local basic_tools = tools.basic_actor_spec {
+if git_worktree_err then return stop_startup(git_worktree_err) end
+local basic_tools, basic_tools_err = tools.basic_actor_spec {
   binary = config.bin(tool_settings.basic_tools),
   gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
@@ -295,6 +300,7 @@ local basic_tools = tools.basic_actor_spec {
   classify_argv = tool_validator.classify_argv,
   decide_write = { "unsure", "it writes a file" },
 }
+if basic_tools_err then return stop_startup(basic_tools_err) end
 -- Build the approval decision before spawning; the gate's first hello can
 -- trigger workflow tool advertisement immediately.
 local workflow_err
@@ -310,6 +316,14 @@ lead_workflow, workflow_err = require("libs.lead-workflow").new {
   decide_capability = require("libs.tool").decision { basic_tools.source, git_worktree_tools.source },
 }
 if workflow_err then return stop_startup(workflow_err) end
+
+local read_tools, read_tools_err = skill_tools.build(skills_folders, tool_settings.gate, instruction_cwd)
+if read_tools_err then return stop_startup(read_tools_err) end
+local gate_spec, gate_err = tools.gate_spec(tool_settings.gate, tool_gate_argv, {
+  instruction_cwd = instruction_cwd,
+  publish_action_scope = project_skills ~= nil,
+})
+if gate_err then return stop_startup(gate_err) end
 
 actor.install()
 -- Defense-in-depth fallback for the synchronous `replay_window.set`
@@ -340,7 +354,7 @@ for _, p in ipairs(cfg.providers or {}) do
     -- script's behavior builds on libs.mock-provider from this lua/ tree.
     local mock_script = p.mock_script:sub(1, 1) == "/" and p.mock_script
       or (STARTER_ROOT .. "/" .. p.mock_script)
-    actor.spawn(provider.spawn_spec(
+    local spec, err = provider.spawn_spec(
       p.name,
       {
         config.bin("mock-plugin"),
@@ -353,11 +367,13 @@ for _, p in ipairs(cfg.providers or {}) do
         conversations = conversation_reader,
         project_skill_notice = project_skills,
       }
-    ))
+    )
+    if err then return stop_startup(err) end
+    actor.spawn(spec)
   elseif p.kind == "openai" then
     local provider_command = require("config.provider_command").openai(
       config.bin("openai-provider"), p)
-    actor.spawn(provider.spawn_spec(
+    local spec, err = provider.spawn_spec(
       p.name,
       provider_command,
       {
@@ -369,13 +385,15 @@ for _, p in ipairs(cfg.providers or {}) do
         request_additions = p.request_additions,
         usage = p.usage,
       }
-    ))
+    )
+    if err then return stop_startup(err) end
+    actor.spawn(spec)
   elseif p.kind == "chatgpt" then
     -- No `--model` flag: chatgpt-provider fetches its model list from
     -- the backend at runtime; the user picks via `/model` in chat.
     local provider_command = require("config.provider_command").chatgpt(
       config.bin("chatgpt-provider"), p)
-    actor.spawn(provider.spawn_spec(
+    local spec, err = provider.spawn_spec(
       p.name,
       provider_command,
       {
@@ -386,7 +404,9 @@ for _, p in ipairs(cfg.providers or {}) do
         project_skill_notice = project_skills,
         usage = p.usage,
       }
-    ))
+    )
+    if err then return stop_startup(err) end
+    actor.spawn(spec)
   end
 end
 
@@ -414,12 +434,9 @@ actor.spawn(actor.identity_spec("mag", {
 
 lead_workflow.install()
 actor.spawn(lead_workflow)
-actor.spawn(skill_tools.build(skills_folders, tool_settings.gate, instruction_cwd))
+actor.spawn(read_tools)
 actor.spawn(tool_validator)
-actor.spawn(tools.gate_spec(tool_settings.gate, tool_gate_argv, {
-  instruction_cwd = instruction_cwd,
-  publish_action_scope = project_skills ~= nil,
-}))
+actor.spawn(gate_spec)
 actor.spawn(git_worktree_tools)
 actor.spawn(basic_tools)
 if startup.frontend == "tui" then
@@ -436,24 +453,23 @@ end
 
 local startup_request_id
 if startup.frontend == "cli" then
-  local tool_sources = {
-    [tool_settings.basic_tools] = { "read_file", "read_image", "write_file", "process.exec", "shell.script" },
-    [tool_settings.git_worktree] = { "git_worktree_create", "git_worktree_open" },
-    ["read-only-tools"] = { "discover_instruction_files", "skill" },
-    ["lead-workflow"] = { "mag-status", "mag-await", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply" },
-  }
-  local required_tools = {}
-  for _, names in pairs(tool_sources) do
-    for _, name in ipairs(names) do required_tools[#required_tools + 1] = name end
-  end
   local readiness = {
-    tool_gate = tool_settings.gate,
     required_plugins = {
       "mag", tool_settings.gate, tool_settings.git_worktree, tool_settings.basic_tools,
     },
     required_provider = function() return agentic_loop.model_snapshot().provider end,
-    required_tools = required_tools,
-    tool_sources = tool_sources,
+    required_tools = {
+      "read_file", "read_image", "write_file", "process.exec", "shell.script",
+      "git_worktree_create", "git_worktree_open",
+      "discover_instruction_files", "skill", "mag-status", "mag-await",
+      "mag-terminate", "mag-write-file", "mag-preview", "mag-apply",
+    },
+    tool_sources = {
+      [tool_settings.basic_tools] = { "read_file", "read_image", "write_file", "process.exec", "shell.script" },
+      [tool_settings.git_worktree] = { "git_worktree_create", "git_worktree_open" },
+      ["read-only-tools"] = { "discover_instruction_files", "skill" },
+      ["lead-workflow"] = { "mag-status", "mag-await", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply" },
+    },
     timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
   }
   local cli_err

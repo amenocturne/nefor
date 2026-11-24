@@ -5,7 +5,11 @@
 
 local workflow_factory = require("libs.lead-workflow")
 local json = nefor.json
-local agentic_loop = assert(require("libs.agentic-loop").new({}, true))
+local agentic_loop = assert(require("libs.agentic-loop").new({
+  provider = "ollama", tool_gate = "tool-gate",
+  login_message = "Sign in to the configured provider before retrying.",
+  lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead-turn.mag" },
+}, true))
 local sessions = require("libs.sessions")
 local sessions_root = nefor.fs.data_root() .. "/sessions"
 sessions.configure { root = sessions_root }
@@ -13,6 +17,7 @@ local mag_workspace = require("libs.mag-workspace")
 local workspace_store = mag_workspace.new { sessions_root = sessions_root }
 local function workflow_options(extra)
   local options = {
+    tool_gate = "tool-gate",
     sessions_root = sessions_root,
     agentic_loop = agentic_loop,
     resolve_model_snapshot = function() error("test must set a model snapshot") end,

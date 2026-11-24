@@ -32,6 +32,8 @@ end
 local policy = require("libs.model-context-policy")
 
 function M.load(prompts_dir)
+  local _, err = require("core.settings").required_string(prompts_dir, "lead-workflow.role prompts_dir")
+  if err then return nil, err end
   return {
     LEAD_SYSTEM_PROMPT = policy.inject_before_tools(load_or_placeholder(prompts_dir, "lead")),
     WORKER_SYSTEM_PROMPT = policy.inject_before_tools(load_or_placeholder(prompts_dir, "worker")),

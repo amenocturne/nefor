@@ -330,7 +330,7 @@ fn tool_gate_wrapper_swaps_huge_tool_result_output_to_summary() {
     lua.load(
         r#"
         local tools = require("libs.compositors.tools")
-        local spec = tools.gate_spec("tool-gate", { "fake-binary" }, { agentic_loop = require("libs.agentic-loop") })
+        local spec = tools.gate_spec("tool-gate", { "fake-binary" }, { instruction_cwd = ".", agentic_loop = require("libs.agentic-loop") })
         _from_plugin = spec.from_plugin
 
         local big = string.rep("PAYLOAD-LINE\n", 5000)  -- ~65 KiB
@@ -697,7 +697,7 @@ fn tool_gate_wrapper_emits_instruction_reminder_on_outbound_folder_touching_invo
         r#"
         require("tool-gate.agents_md")._reset()
         local tools = require("libs.compositors.tools")
-        local spec = tools.gate_spec("tool-gate", {{ "fake-binary" }}, {{ agentic_loop = require("libs.agentic-loop") }})
+        local spec = tools.gate_spec("tool-gate", {{ "fake-binary" }}, {{ instruction_cwd = ".", agentic_loop = require("libs.agentic-loop") }})
         spec.to_plugin({{
             -- Private advertisement teaches the wrapper how to derive folders.
             {{ type = "event", from = "basic-tools",
@@ -976,7 +976,7 @@ fn tool_gate_keeps_dumps_when_mag_reuses_a_result_id_after_restart() {
             .load(
                 r#"
             local spec = require("libs.compositors.tools").gate_spec("tool-gate", { "fake" },
-                { agentic_loop = require("libs.agentic-loop") })
+                { instruction_cwd = ".", agentic_loop = require("libs.agentic-loop") })
             return function(byte)
               spec.from_plugin({ { type = "event", from = "tool-gate", body = {
                 kind = "tool.result", id = "same-synthetic-mag-id", name = "read_file",

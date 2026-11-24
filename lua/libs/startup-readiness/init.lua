@@ -27,7 +27,6 @@ end
 
 local function new_barrier(opts)
   opts = opts or {}
-  local tool_gate = opts.tool_gate
   local required_tools = set(opts.required_tools)
   local tool_sources = opts.tool_sources or {}
   local live_plugins = {}
@@ -90,7 +89,7 @@ local function new_barrier(opts)
     if opts.on_ready then opts.on_ready() end
   end
 
-  local function observe(body, from, replayed)
+  local function observe(body, replayed)
     if settled or replayed or type(body) ~= "table" then return end
     local kind = body.kind
     if type(kind) ~= "string" then return end
@@ -99,7 +98,7 @@ local function new_barrier(opts)
     if plugin then live_plugins[plugin] = true end
     if kind == "chat.surface.ready" then live_plugins["chat-surface"] = true end
 
-    if kind == "tool.register" and (from == nil or from == tool_gate) then
+    if kind == "tool.register" then
       local replacement = {}
       for _, schema in ipairs(body.tools or {}) do
         if type(schema) == "table" and type(schema.name) == "string" then
@@ -147,7 +146,7 @@ function M.wait(opts)
     if type(payload) ~= "string" then return end
     local ok, env = pcall(json_decode.owned, payload)
     if not ok or type(env) ~= "table" then return end
-    barrier.observe(env.body, env.from, replay_window.active())
+    barrier.observe(env.body, replay_window.active())
   end)
 
   local timeout_ms = tonumber(opts.timeout_ms) or 10000

@@ -112,14 +112,14 @@ function M.spawn_spec(name, command, opts)
 
   local make_translator = opts.translator
   if type(make_translator) ~= "function" then
-    error("provider.spawn_spec: opts.translator factory is required")
+    return nil, require("core.settings").invalid("provider.spawn_spec: opts.translator factory is required")
   end
   local tool_gate = opts.tool_gate
   local translator = make_translator(name, { tool_gate = tool_gate })
   -- Provider-owned tools are a `libs.tool` source built by the translator.
   local provider_tools = translator.tool_source
   if provider_tools ~= nil and (type(tool_gate) ~= "string" or tool_gate == "") then
-    error("provider.spawn_spec: opts.tool_gate is required for provider-owned tools")
+    return nil, require("core.settings").invalid("provider.spawn_spec: opts.tool_gate is required for provider-owned tools")
   end
   local kinds = translator.kinds
   local pending_compactions = {}

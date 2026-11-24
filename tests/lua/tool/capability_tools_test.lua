@@ -92,8 +92,9 @@ local basic = tools.basic_actor_spec {
     return "denied", "the destination is not scratch.txt"
   end,
 }
-eq(pcall(tools.basic_actor_spec, { max_read_bytes = 1 }), false,
-  "the command tools need the configured command classification")
+local missing_spec, missing_err = tools.basic_actor_spec { max_read_bytes = 1 }
+eq(missing_spec, nil, "missing binary returns no capability spec")
+eq(missing_err.code, "invalid_setting", "missing binary returns a settings error")
 do
   local classify = function() return "safe" end
   local ok, err = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", max_read_bytes = 1, classify_command = classify, classify_argv = classify })

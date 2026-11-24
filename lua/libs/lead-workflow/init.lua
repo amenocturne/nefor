@@ -73,7 +73,11 @@ end
 
 local function new(opts, test_hooks)
   if type(opts) ~= "table" then return invalid("options must be a table") end
-  local tool_gate = opts.tool_gate or "tool-gate"
+  local tool_gate = opts.tool_gate
+  if type(tool_gate) ~= "string" or tool_gate == "" then
+    return invalid("tool_gate must be a non-empty string")
+  end
+  local gate_hello = tool_gate .. ".hello"
   local al = opts.agentic_loop
   if type(al) ~= "table" then return invalid("agentic_loop must be an actor instance") end
   local loop = {}
@@ -1597,10 +1601,10 @@ local function new(opts, test_hooks)
     }
   end
 
-  local function advertise_tools(gate_name)
+  local function advertise_tools()
     if advertised then return end
     advertised = true
-    tool_source.advertise(gate_name or "tool-gate")
+    tool_source.advertise(tool_gate)
   end
 
   -- MAG tool handlers.
@@ -2208,16 +2212,13 @@ local function new(opts, test_hooks)
           and body.plugin ~= "mag") then
       local peer = body.peer or body.plugin
       if type(peer) ~= "string" then return end
-      if peer ~= "tool-gate" and peer ~= "basic-tools" and peer ~= "git-worktree"
-          and peer ~= SOURCE_NAME then return end
       local identified = false
       if kind == "ncp.delivery_failed" and body.extent == "none" then
         for _, correlation in ipairs(body.correlations or {}) do
           -- Source and id are supplied by the failed egress, never parsed from
           -- opaque actor identities. The gate owns inner-to-outer rewriting.
-          local invoke_kind = (peer == "basic-tools" or peer == "git-worktree")
-            and peer .. ".capability.invoke" or peer .. ".tool.invoke"
-          if correlation.kind == invoke_kind and type(correlation.id) == "string" then
+          if (correlation.kind == peer .. ".capability.invoke" or correlation.kind == peer .. ".tool.invoke")
+              and type(correlation.id) == "string" then
             identified = true
             emit_as(peer, nil, { kind = "tool.result", id = correlation.id,
               error = "Invocation was not delivered; earlier effects are unknown" })
@@ -2342,13 +2343,9 @@ local function new(opts, test_hooks)
       return
     end
 
-    -- Tool-gate hello — advertise our tools on first sight. Narrowed
-    -- to `tool-gate.hello` specifically: matching any `*.hello` would
-    -- mean the first non-gate plugin to say hello silently locks the
-    -- advertised flag and tool-gate never sees the ad. The
-    -- advertise_tools target must always be tool-gate.
-    if kind == tool_gate .. ".hello" then
-      advertise_tools(tool_gate)
+    -- Unrelated hellos must not consume the one advertisement.
+    if kind == gate_hello then
+      advertise_tools()
       return
     end
   end

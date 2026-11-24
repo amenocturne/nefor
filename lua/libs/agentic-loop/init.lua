@@ -78,6 +78,17 @@ local function new(opts, test_hooks)
   if opts.cancel_workflow_request ~= nil and type(opts.cancel_workflow_request) ~= "function" then
     return invalid("cancel_workflow_request must be a function")
   end
+  for _, key in ipairs({ "tool_gate", "login_message", "provider" }) do
+    if type(opts[key]) ~= "string" or opts[key] == "" then
+      return invalid(key .. " must be a non-empty string")
+    end
+  end
+  if type(opts.lead_program) ~= "table" then return invalid("lead_program must be a table") end
+  for _, key in ipairs({ "source_dir", "entry" }) do
+    if type(opts.lead_program[key]) ~= "string" or opts.lead_program[key] == "" then
+      return invalid("lead_program." .. key .. " must be a non-empty string")
+    end
+  end
   local cancel_workflow_request = opts.cancel_workflow_request
   local M = {}
   local workspace_store
@@ -85,7 +96,7 @@ local function new(opts, test_hooks)
   local state = {
     -- The active model can change in response to chat.model.set.
     config = {
-      provider         = "ollama",
+      provider         = opts.provider,
       model            = nil,
       reasoning_effort = nil,
       system           = nil,
@@ -99,8 +110,8 @@ local function new(opts, test_hooks)
     -- (new { lead_program = … }); the artifact is loaded once per
     -- session through the mag plugin and retained inline as an immutable envelope.
     lead_program = {
-      source_dir = rawget(_G, "NEFOR_CONFIG_DIR") or ".",
-      entry      = "agentic-loop/lead-turn.mag",
+      source_dir = opts.lead_program.source_dir,
+      entry      = opts.lead_program.entry,
       module_roots = nil, ---@type string[]|nil explicit ordered search roots
       artifact    = nil,   ---@type table|nil   retained compiled artifact
       hash       = nil,   ---@type string|nil
@@ -1066,7 +1077,7 @@ local function new(opts, test_hooks)
   local function set_mode(mode)
     if mode == "normal" then mode = "safe" end
     if mode ~= "safe" and mode ~= "auto" and mode ~= "yolo" then return end
-    emit(state.config.tool_gate or "tool-gate", {
+    emit(state.config.tool_gate, {
       kind = "tool-gate.set_mode",
       mode = mode,
     })
@@ -1219,7 +1230,7 @@ local function new(opts, test_hooks)
         or lower:find("login required", 1, true) then
       return {
         title = "Login required",
-        message = state.config.login_message or raw,
+        message = state.config.login_message,
         retryable = false,
         partial = partial,
       }
@@ -2172,6 +2183,8 @@ local function new(opts, test_hooks)
 
   local configured, err = configure(opts)
   if not configured then return nil, err end
+  local initial_provider, initial_gate, initial_login = state.config.provider, state.config.tool_gate, state.config.login_message
+  local initial_source, initial_entry = state.lead_program.source_dir, state.lead_program.entry
   opts = nil
 
 
@@ -2206,7 +2219,9 @@ local function new(opts, test_hooks)
       request_lifecycle = request_lifecycle,
       reset = function()
         state.config = {
-          provider = "ollama",
+          provider = initial_provider,
+          tool_gate = initial_gate,
+          login_message = initial_login,
           model = nil,
           reasoning_effort = nil,
           system = nil,
@@ -2216,8 +2231,8 @@ local function new(opts, test_hooks)
         }
         state.pending_model_selection = nil
         state.lead_program = {
-          source_dir = rawget(_G, "NEFOR_CONFIG_DIR") or ".",
-          entry = "agentic-loop/lead-turn.mag",
+          source_dir = initial_source,
+          entry = initial_entry,
           module_roots = nil,
           artifact = nil,
           hash = nil,
