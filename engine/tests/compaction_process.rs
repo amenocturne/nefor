@@ -406,3 +406,59 @@ fn full_conversation_admission_settles_waiters() {
         assert_eq!(&effects[1..], expected_effects, "{case}");
     }
 }
+
+#[test]
+fn manual_compaction_beyond_old_frame_limit() {
+    use nefor::ncp::connection::MAX_LINE_BYTES;
+
+    let (dir, result, native) = run_case("large-session");
+    for key in [
+        "session_id",
+        "conversation_id",
+        "compaction_id",
+        "continued_turn",
+    ] {
+        assert!(result[key].as_str().is_some_and(|s| !s.is_empty()), "{key}");
+    }
+    let mut frames = HashMap::new();
+    for line in fs::read_to_string(dir.join("frames.jsonl"))
+        .unwrap()
+        .lines()
+    {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let new = row["wire_bytes"].as_u64().unwrap() as usize;
+        let old = row["old_wire_bytes"].as_u64().unwrap() as usize;
+        eprintln!("{line}");
+        assert!(new < old && new <= MAX_LINE_BYTES, "{line}");
+        assert!(frames
+            .insert(row["label"].as_str().unwrap().to_owned(), (old, new))
+            .is_none());
+    }
+    assert!(frames["pending"].0 > MAX_LINE_BYTES);
+    assert!(
+        frames["history_before_compaction"].0 <= MAX_LINE_BYTES,
+        "isolate the old failure to the pending delta"
+    );
+    assert!(frames.contains_key("completed"));
+    assert!(frames.contains_key("history_after_commit"));
+    let effects: Vec<_> = native
+        .iter()
+        .filter(|e| matches!(e["kind"].as_str(), Some("request" | "compact")))
+        .collect();
+    assert_eq!(
+        effects
+            .iter()
+            .map(|e| e["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["request", "compact", "request"]
+    );
+    let context = &effects[2]["body"]["request"]["conversation_context"];
+    assert!(context.get("messages").is_none());
+    assert_eq!(
+        context["compaction"]["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
+        "opaque-native-test"
+    );
+    let tail = context["tail_messages"].as_array().unwrap();
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0]["content"], "continued");
+}

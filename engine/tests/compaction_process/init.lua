@@ -6,10 +6,14 @@ function invoke_from_plugin(source,payload) ncp.invoke_from_plugin(source,payloa
 actor.install()
 require("libs.generic-provider").declare(); require("libs.generic-tool").declare()
 local admission_case = CASE:match("^admission%-")
+local large_session = CASE == "large-session" and dofile(ROOT .. "/engine/tests/compaction_process/large_session.lua")
 local held_ack
 local service=require("libs.conversation-manager.service").new()
 local manager = {service=service}
-if not admission_case then
+if large_session then
+manager.emit = function(payload) large_session.observe(service:reader(), payload, nefor.engine.send) end
+manager.try_emit = function(payload) return large_session.observe(service:reader(), payload, nefor.engine.try_send) end
+elseif not admission_case then
 manager.emit = function(payload)
   local body=nefor.json.decode(payload).body
   if not held_ack and body.kind=="conversation.fact.recorded" and body.event.sequence==1 then held_ack=payload; return end
@@ -36,6 +40,7 @@ if admission_case then
   local start = dofile(ROOT .. "/engine/tests/compaction_process/admission.lua")
   return start(service:reader())
 end
+if large_session then return large_session.start(service:reader()) end
 local events={}
 local kill_sent=false
 local saved_result
