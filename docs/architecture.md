@@ -423,10 +423,11 @@ manager or the matching provider edge; reads and continuations are deferred.
 
 On the bus, `conversation.context.request` can select `view = "history"`
 (full `messages` without `tail_messages`, used by the lead) or `view = "model"`
-(omit full `messages` when a checkpoint is selected, retaining the checkpoint
-and tail). Without a view, or for a model read without a selected checkpoint,
-the snapshot retains both fields. The provider compositor reads the untrimmed
-canonical context locally, including full history for a checkpoint it cannot use.
+(neither `messages` nor `tail_messages`; the MAG provider boundary reads only
+history length, watermark, history identity, policy state, pending compaction
+and latest usage). Without a view, the snapshot retains both fields. The
+provider compositor reads the untrimmed canonical context locally, including
+full history for a checkpoint it cannot use.
 
 Enabled policy uses the latest applicable successful completed-response TOTAL
 measurement divided by the advertised **regular** window, with exact unrounded

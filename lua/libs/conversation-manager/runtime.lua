@@ -234,10 +234,10 @@ function M.build(options)
     if context then
       if body.view == "history" then
         context.tail_messages = nil
-      elseif body.view == "model" and context.compaction then
-        -- Provider submission reads canonical history locally; this reply
-        -- need not carry the prefix covered by the checkpoint.
-        context.messages = nil
+      elseif body.view == "model" then
+        -- The MAG provider boundary reads only metadata from this reply, and
+        -- provider submission reads canonical history locally.
+        context.messages, context.tail_messages = nil, nil
       end
     end
     local payload = encode({
