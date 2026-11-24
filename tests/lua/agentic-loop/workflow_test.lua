@@ -5,7 +5,7 @@
 -- `require("libs.agentic-loop")` succeeds, then loads this file. Tests drive
 -- the actor by:
 --
---   * calling its public API directly (configure, submit, set_model,
+--   * calling its public API directly (submit, set_model,
 --     cancel_all) — the orchestrator state machine in isolation;
 --   * fabricating wire envelopes and feeding them to receive_msg — the
 --     mag plugin side of the turn-program contract (mag.loaded /
@@ -14,7 +14,7 @@
 -- The test surface is `_test.fire_bus`, `_test.calls`,
 -- `_test.set_plugins`, `_test.calls_clear`.
 
-local agentic_loop = require("libs.agentic-loop")
+local loop_factory = require("libs.agentic-loop")
 local json = nefor.json
 
 -- Seed an active session so the ambient MAG-workspace block can anchor a
@@ -23,7 +23,8 @@ local json = nefor.json
 require("libs.sessions")._internals.state.current_session_id = "wf-mag-session"
 local sessions_root = nefor.fs.data_root() .. "/sessions"
 local workspace = require("libs.mag-workspace").new { sessions_root = sessions_root }
-agentic_loop.configure { sessions_root = sessions_root }
+local agentic_loop = assert(loop_factory.new({ sessions_root = sessions_root }, true))
+agentic_loop.install()
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -157,7 +158,7 @@ end
 -- configure / chat.model.set — live config plumbing
 -- ------------------------------------------------------------------
 
-agentic_loop.configure {
+agentic_loop._internals.configure {
   provider = "ollama",
   model = "initial-model",
   reasoning_effort = "medium",
@@ -432,10 +433,10 @@ local function fresh_loop()
     },
     trailing_sections = { "TRAILING RUNTIME MARKER" },
   }
-  agentic_loop.configure {
+  agentic_loop._internals.configure {
     provider = "mock", model = "test-model",
     reasoning_effort = "high", system = "lead system prompt",
-    ambient_context = context,
+    compose_context = function(base, opts) return context:compose(base, opts) end,
     resolve_model_snapshot = function()
       run_model_snapshot_resolutions = run_model_snapshot_resolutions + 1
       return selected_run_model_snapshot
@@ -583,7 +584,7 @@ end
 do
   agentic_loop._internals.reset()
   local roots = { "/nefor/standard/lib", "/composition/config/lib" }
-  agentic_loop.configure {
+  agentic_loop._internals.configure {
     lead_program = {
       source_dir = _starter_dir,
       module_roots = roots,
@@ -611,19 +612,28 @@ do
     "not-a-list",
   }
   for i, roots in ipairs(invalid) do
-    local ok, err = pcall(function()
-      agentic_loop.configure { lead_program = { module_roots = roots } }
-    end)
-    assert_eq(ok, false, "invalid module roots case " .. tostring(i) .. " rejected")
-    assert(type(err) == "string" and err:find("module_roots", 1, true),
-      "invalid module roots error identifies the field")
+    local actor, err = loop_factory.new { lead_program = { module_roots = roots } }
+    assert_eq(actor, nil, "invalid module roots case " .. tostring(i) .. " rejected")
+    assert_eq(err.code, "invalid_agentic_loop_config")
+    assert(err.message:find("module_roots", 1, true))
   end
-  local ok, err = pcall(function()
-    agentic_loop.configure { resolve_model_snapshot = "not-a-function" }
-  end)
-  assert_eq(ok, false, "invalid model snapshot resolver rejected")
-  assert(type(err) == "string" and err:find("resolve_model_snapshot", 1, true),
-    "invalid model snapshot resolver error identifies the field")
+  local actor, err = loop_factory.new { resolve_model_snapshot = "not-a-function" }
+  assert_eq(actor, nil, "invalid model snapshot resolver rejected")
+  assert_eq(err.code, "invalid_agentic_loop_config")
+  assert(err.message:find("resolve_model_snapshot", 1, true))
+end
+
+do
+  local settings = { provider = "first", lead_program = { module_roots = { "/first" } } }
+  local first = assert(loop_factory.new(settings, true))
+  settings.provider = "second"
+  settings.lead_program.module_roots[1] = "/second"
+  local second = assert(loop_factory.new(settings, true))
+  assert_eq(first.model_snapshot().provider, "first")
+  assert_eq(second.model_snapshot().provider, "second")
+  assert_eq(first._internals.state.lead_program.module_roots[1], "/first")
+  assert_eq(second._internals.state.lead_program.module_roots[1], "/second")
+  assert(first._internals.request_lifecycle ~= second._internals.request_lifecycle)
 end
 
 -- Submit `text`; drive the load handshake when the program isn't cached
@@ -1787,9 +1797,9 @@ do
 
   late_replay_delta({ kind = "message_completed", context_messages = resumed_messages }, 20)
   assert_eq(agentic_loop.is_ready(), true, "resume becomes ready with restored context")
-  assert_eq(agentic_loop.config().provider, "restored", "resume restores the provider of the last generation")
-  assert_eq(agentic_loop.config().model, "restored-model", "resume restores the model of the last generation")
-  assert_eq(agentic_loop.config().reasoning_effort, "medium", "resume keeps existing reasoning restoration")
+  assert_eq(agentic_loop.model_snapshot().provider, "restored", "resume restores the provider of the last generation")
+  assert_eq(agentic_loop.model_snapshot().model, "restored-model", "resume restores the model of the last generation")
+  assert_eq(agentic_loop.model_snapshot().reasoning_effort, "medium", "resume keeps existing reasoning restoration")
   assert_eq(find_kind(decode_calls(), "tool-gate.set_mode"), nil, "resume does not set process permission mode")
   local history = agentic_loop.history()
   assert_eq(#history, 6, "manager projection rebuilt the canonical context")
@@ -1919,7 +1929,7 @@ end
 for _, status in ipairs({ "miss", "hit" }) do
   fresh_loop()
   local options = { cache_dir = "/persistent/cache", no_cache = true }
-  agentic_loop.configure { lead_program = { project_build = options } }
+  agentic_loop._internals.configure { lead_program = { project_build = options } }
   options.cache_dir = "/mutated"
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "cached lead" })
   local load = find_kind(decode_calls(), "mag.build")
@@ -2006,7 +2016,7 @@ end
 for _, outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   fresh_loop()
   local readiness = { status = "pending" }
-  agentic_loop.configure { resolve_provider_readiness = function(provider)
+  agentic_loop._internals.configure { resolve_provider_readiness = function(provider)
     assert_eq(provider, "mock", "readiness belongs to selected provider")
     return readiness
   end }
@@ -2051,7 +2061,7 @@ end
 for _, outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   fresh_loop()
   local readiness = { status = "pending" }
-  agentic_loop.configure { resolve_provider_readiness = function() return readiness end }
+  agentic_loop._internals.configure { resolve_provider_readiness = function() return readiness end }
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "catalog first",
     submission_id = "early-" .. outcome })
   project_pending_conversation(decode_calls())
@@ -2207,7 +2217,7 @@ for _, order in ipairs({ {"H1", "C1", "H2", "C2"}, {"C1", "H1", "C2"} }) do
   local exec = begin_bound_turn("seed", "fifo-seed")
   send_to_loop("mag", { kind = "mag.run_result", run_id = exec.body.run_id, status = "completed", result = { text = "seed" } })
   local ready = false
-  agentic_loop.configure { resolve_provider_readiness = function() return { status = ready and "ready" or "pending" } end }
+  agentic_loop._internals.configure { resolve_provider_readiness = function() return { status = ready and "ready" or "pending" } end }
   _test.calls_clear()
   for _, name in ipairs(order) do
     if name:sub(1,1) == "H" then
@@ -2328,7 +2338,7 @@ for _, outcome in ipairs({ "rejected", "killed", "failed" }) do
   local seed = begin_turn("seed")
   send_to_loop("mag", { kind = "mag.run_result", run_id = seed.body.run_id, status = "completed", result = { text = "seed" } })
   local ready = false
-  agentic_loop.configure { resolve_provider_readiness = function() return { status = ready and "ready" or "pending" } end }
+  agentic_loop._internals.configure { resolve_provider_readiness = function() return { status = ready and "ready" or "pending" } end }
   for i = 1, 2 do
     local request = "initial-result-" .. i
     agentic_loop.acquire_request_obligation({ request }, "run:initial-" .. i)

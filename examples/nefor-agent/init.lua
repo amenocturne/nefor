@@ -1,4 +1,5 @@
 local startup
+local lead_workflow
 -- init.lua — starter composition.
 --
 -- Runtime source and plugin commands are selected by the distribution helper.
@@ -41,8 +42,6 @@ pm.register({
   { name = "nefor-mag", dir = NEFOR_ROOT .. "/mag" },
 })
 
-local cfg = require("config").active
-
 -- External executable dependencies use nefor-pm's writable package lifecycle;
 -- the selected immutable Nefor runtime tree above remains read-only.
 local da_package = require("libs.tool-validator.da")
@@ -54,16 +53,22 @@ local options, parse_err = {}, nil
 if not (#argv == 1 and argv[1] == "--prepare-packages") then
   options, parse_err = startup_args.parse(argv)
 end
-if parse_err then
-  io.stderr:write("nefor: " .. parse_err .. "\n")
+local function stop_startup(err)
+  io.stderr:write("nefor: " .. err.code .. ": " .. err.message .. "\\n")
   io.stderr:flush()
-  -- The broker's shutdown sink is installed only after init returns. No
-  -- process has been spawned at this point, so usage exits directly.
+  -- The broker's shutdown sink is installed only after init returns.
   os.exit(2)
 end
+if parse_err then return stop_startup(parse_err) end
 startup = options
 pm.install(packages.external(), { on_progress = pm.stderr_progress })
 if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
+local cfg = require("config").active
+for _, p in ipairs(cfg.providers or {}) do
+  if p.kind ~= "mock" and p.kind ~= "openai" and p.kind ~= "chatgpt" then
+    return stop_startup { code = "invalid_provider_kind", message = "unknown provider kind: " .. tostring(p.kind) }
+  end
+end
 local SHELL_CLASSIFIER = pm.bin("da", "da")
 
 local MAG_PACKAGE_ROOT = pm.root("nefor-mag")
@@ -111,7 +116,7 @@ end
 -- the surviving run/request owners; it is never fabricated as mag.run_result.
 function plugin_process_terminated(fact)
   if fact.plugin == "mag" then
-    require("libs.lead-workflow").reconcile_mag_authority_loss(
+    lead_workflow.reconcile_mag_authority_loss(
       "MAG process terminated; accepted run outcomes are unknown")
   end
   if startup and startup.frontend == "cli" then return end
@@ -133,24 +138,6 @@ function interrupt_requested(_fact)
   }
 end
 
-actor.install()
--- Defense-in-depth fallback for the synchronous `replay_window.set`
--- path that sessions drives around its replay burst. Wired explicitly
--- here so module load stays free of bus dependencies.
-replay_window.install()
-actor.spawn(sessions)
-local conversation_service = require("libs.conversation-manager.service").new()
-local conversation_reader = conversation_service:reader()
-actor.spawn(require("libs.conversation-manager.runtime").build({
-  service = conversation_service,
-}))
-
-require("libs.generic-provider").declare()
-require("libs.generic-tool").declare()
-
--- The actor runtime queues incoming envelopes during boot, so spawning
--- the orchestrator before the plugins it coordinates is safe even if a
--- plugin's `ready` arrives early.
 -- Appended to the lead system prompt so the agent knows where it is operating.
 local function build_runtime_context()
   local parts = {}
@@ -207,8 +194,7 @@ local mag_docs = require("libs.mag-context").new {
   trailing_sections = { build_runtime_context() },
 }
 
-local mag_context = {}
-function mag_context:compose(base, opts)
+local function compose_context(base, opts)
   opts = opts or {}
   local cwd = nefor.fs.getcwd()
   local skills = cwd and skill_tools.context(skills_folders, cwd) or ""
@@ -223,19 +209,19 @@ function mag_context:compose(base, opts)
   return mag_docs:compose(base, opts)
 end
 
-local agentic_loop = require("libs.agentic-loop")
-local function resolve_model_snapshot()
-  return require("model-profiles").snapshot(agentic_loop.model_snapshot())
+local function resolve_model_snapshot(selection)
+  return require("model-profiles").snapshot(selection)
 end
 
-agentic_loop.configure {
+local agentic_loop, loop_err = require("libs.agentic-loop").new {
+  cancel_workflow_request = function(id, err) return lead_workflow.cancel_request(id, err) end,
   sessions_root = sessions_root,
   resolve_model_snapshot = resolve_model_snapshot,
   provider         = cfg.default_provider,
   model            = cfg.default_model,
   reasoning_effort = cfg.lead_reasoning_effort,
   system           = prompts.lead,
-  ambient_context  = mag_context,
+  compose_context  = compose_context,
   -- The lead's turn-program (config-as-program): each user message spawns
   -- this constellation on the mag kernel. The lead's tool surface is
   -- authored INSIDE the program (:tools on the agent config); the system
@@ -247,6 +233,73 @@ agentic_loop.configure {
     module_roots = MAG_MODULE_ROOTS,
   },
 }
+if loop_err then return stop_startup(loop_err) end
+
+local tools = require("libs.compositors.tools")
+local model_context_policy = require("libs.model-context-policy")
+-- The gate decides every call from the caller's approval policy, the tool's
+-- own assessment and the permission mode. What a call means is defined by
+-- each tool, below where the tools are built; the gate has no per-tool
+-- settings except `--deny <tool>`, an explicit restriction this starter does
+-- not use.
+local tool_gate_argv = { require("config").bin("tool-gate") }
+
+-- Tool-validator owns command classification: what running a command means
+-- under each approval policy, answered by `da` with that policy's flags (this
+-- configuration's flags are in tool-validator/init.lua). The command tools and
+-- `mag-apply` decide from it. Its actor forwards the gate's
+-- chat.tool.permission_request to the chat surface as
+-- chat.tool.popup_request, so it must be spawned BEFORE tool-gate.
+local tool_validator = require("tool-validator").build {
+  classifier = SHELL_CLASSIFIER,
+  classifier_check = function(path) return da_package.verify_version(path, DA_VERSION) end,
+}
+local git_worktree_tools = tools.git_worktree_actor_spec {
+  on_capability_lost = agentic_loop.capability_lost,
+  decide_create = { "unsure", "it creates a Git worktree and a branch" },
+  decide_open = { "unsure", "it opens a Git worktree outside the session" },
+}
+local basic_tools = tools.basic_actor_spec {
+  on_capability_lost = agentic_loop.capability_lost,
+  max_read_bytes = model_context_policy.item_limit,
+  classify_command = tool_validator.classify_command,
+  classify_argv = tool_validator.classify_argv,
+  decide_write = { "unsure", "it writes a file" },
+}
+-- Build the approval decision before spawning; the gate's first hello can
+-- trigger workflow tool advertisement immediately.
+local workflow_err
+lead_workflow, workflow_err = require("libs.lead-workflow").new {
+  sessions_root = sessions_root,
+  project_build = MAG_PROJECT_BUILD,
+  dependency_module_roots = MAG_MODULE_ROOTS,
+  compose_context = compose_context,
+  agent_system = prompts.worker,
+  agentic_loop = agentic_loop,
+  resolve_model_snapshot = function() return resolve_model_snapshot(agentic_loop.model_snapshot()) end,
+  decide_capability = require("libs.tool").decision { basic_tools.source, git_worktree_tools.source },
+}
+if workflow_err then return stop_startup(workflow_err) end
+
+actor.install()
+-- Defense-in-depth fallback for the synchronous `replay_window.set`
+-- path that sessions drives around its replay burst. Wired explicitly
+-- here so module load stays free of bus dependencies.
+replay_window.install()
+actor.spawn(sessions)
+local conversation_service = require("libs.conversation-manager.service").new()
+local conversation_reader = conversation_service:reader()
+actor.spawn(require("libs.conversation-manager.runtime").build({
+  service = conversation_service,
+}))
+
+require("libs.generic-provider").declare()
+require("libs.generic-tool").declare()
+
+-- The actor runtime queues incoming envelopes during boot, so spawning
+-- the orchestrator before the plugins it coordinates is safe even if a
+-- plugin's `ready` arrives early.
+agentic_loop.install()
 actor.spawn(agentic_loop)
 
 local provider = require("libs.compositors.provider")
@@ -302,8 +355,6 @@ for _, p in ipairs(cfg.providers or {}) do
         usage = p.usage,
       }
     ))
-  else
-    error("examples/nefor-agent/init.lua: unknown provider kind: " .. tostring(p.kind))
   end
 end
 
@@ -329,64 +380,15 @@ actor.spawn(actor.identity_spec("mag", {
   "--lua-root", LUA_ROOT,
 }))
 
-local tools = require("libs.compositors.tools")
-local model_context_policy = require("libs.model-context-policy")
--- The gate decides every call from the caller's approval policy, the tool's
--- own assessment and the permission mode. What a call means is defined by
--- each tool, below where the tools are built; the gate has no per-tool
--- settings except `--deny <tool>`, an explicit restriction this starter does
--- not use.
-local tool_gate_argv = { require("config").bin("tool-gate") }
-
--- Register workflow tools before the gate sends its first hello.
-local lead_workflow = require("libs.lead-workflow")
-lead_workflow.configure {
-  sessions_root = sessions_root,
-  project_build = MAG_PROJECT_BUILD,
-  dependency_module_roots = MAG_MODULE_ROOTS,
-  ambient_context = mag_context,
-  agent_system = prompts.worker,
-  resolve_model_snapshot = resolve_model_snapshot,
-}
+lead_workflow.install()
 actor.spawn(lead_workflow)
-
--- read-only-tools advertises the composition-selected Lua read tools.
--- Same ordering as lead-workflow: register before
--- tool-gate spawn so the gate's first hello triggers our advertise.
 actor.spawn(skill_tools.build(skills_folders))
-
--- Tool-validator owns command classification: what running a command means
--- under each approval policy, answered by `da` with that policy's flags (this
--- configuration's flags are in tool-validator/init.lua). The command tools and
--- `mag-apply` decide from it. Its actor forwards the gate's
--- chat.tool.permission_request to the chat surface as
--- chat.tool.popup_request, so it must be spawned BEFORE tool-gate.
-local tool_validator = require("tool-validator").build {
-  classifier = SHELL_CLASSIFIER,
-  classifier_check = function(path) return da_package.verify_version(path, DA_VERSION) end,
-}
 actor.spawn(tool_validator)
-
 actor.spawn(tools.gate_spec("tool-gate", tool_gate_argv, {
   publish_action_scope = project_skills ~= nil,
 }))
-local git_worktree_tools = tools.git_worktree_actor_spec {
-  decide_create = { "unsure", "it creates a Git worktree and a branch" },
-  decide_open = { "unsure", "it opens a Git worktree outside the session" },
-}
-local basic_tools = tools.basic_actor_spec {
-  max_read_bytes = model_context_policy.item_limit,
-  classify_command = tool_validator.classify_command,
-  classify_argv = tool_validator.classify_argv,
-  decide_write = { "unsure", "it writes a file" },
-}
 actor.spawn(git_worktree_tools)
 actor.spawn(basic_tools)
--- mag-apply approves a workflow as a unit: each command or worktree node
--- means what the tool with the same capability says it means.
-lead_workflow.configure_approval {
-  decide_capability = require("libs.tool").decision { basic_tools.source, git_worktree_tools.source },
-}
 if startup.frontend == "tui" then
 actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({
   require("config").bin("nefor-tui"),
@@ -420,9 +422,12 @@ if startup.frontend == "cli" then
     },
     timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
   }
-  startup_request_id = require("libs.cli").start {
+  local cli_err
+  startup_request_id, cli_err = require("libs.cli").start {
+    agentic_loop = agentic_loop,
     prompt = startup.prompt, format = startup.format, readiness = readiness,
   }
+  if cli_err then return stop_startup(cli_err) end
 end
 
 -- Register all replay consumers and frontend observers before session activation:

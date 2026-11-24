@@ -10,16 +10,20 @@ local function stderr(text) io.stderr:write(text); io.stderr:flush() end
 local function stdout(text) io.stdout:write(text); io.stdout:flush() end
 
 function M.start(opts)
-  assert(type(opts) == "table" and type(opts.readiness) == "table", "cli.start requires readiness")
+  if type(opts) ~= "table" or type(opts.readiness) ~= "table" then
+    return nil, { code = "invalid_cli_config", message = "cli.start requires readiness" }
+  end
+  local loop = opts.agentic_loop
+  if type(loop) ~= "table" or type(loop.fail_request) ~= "function"
+      or type(loop.interrupt_request) ~= "function" or type(loop.is_ready) ~= "function" then
+    return nil, { code = "invalid_cli_config", message = "cli.start requires an agentic-loop instance" }
+  end
   local format = opts.format or "text"
   if type(opts.prompt) ~= "string" or not opts.prompt:find("%S")
       or (format ~= "text" and format ~= "json") then
-    stderr("nefor: CLI requires a nonempty --prompt and --format text|json\n")
-    nefor.engine.shutdown { code = 2, reason = "invalid CLI invocation", grace_ms = 2000 }
-    return
+    return nil, { code = "invalid_startup_arguments", message = "CLI requires a nonempty --prompt and --format text|json" }
   end
   local envelope = require("core.envelope")
-  local loop = require("libs.agentic-loop")
   local sessions = require("libs.sessions")
   local replay = require("core.replay_window")
   local request_id = "request-" .. envelope.uuid_lite()
@@ -171,15 +175,16 @@ function M.run(argv)
   for _, arg in ipairs(argv or {}) do args[#args + 1] = arg end
   if #args == 3 and args[3]:sub(1, 1) ~= "-" then table.insert(args, 3, "--prompt") end
   local opts, err = require("libs.startup").parse(args)
-  if err then
-    stderr("nefor: " .. err .. "\n")
-    nefor.engine.shutdown { code = 2, reason = "invalid CLI invocation", grace_ms = 2000 }
-    return 2
+  if err then return nil, err end
+  if type(configured) ~= "table" or type(configured.initialize_session) ~= "function" then
+    return nil, { code = "invalid_cli_config", message = "virtual CLI session initialization not configured" }
   end
-  opts.readiness = assert(configured and configured.readiness, "CLI readiness not configured")
-  local request_id = M.start(opts)
-  assert(configured.initialize_session, "virtual CLI session initialization not configured")(opts.session_id, request_id)
-  require("libs.startup").apply_mode(opts, require("libs.agentic-loop"))
+  opts.readiness = configured.readiness
+  opts.agentic_loop = configured.agentic_loop
+  local request_id, start_err = M.start(opts)
+  if start_err then return nil, start_err end
+  configured.initialize_session(opts.session_id, request_id)
+  require("libs.startup").apply_mode(opts, opts.agentic_loop)
   return 0
 end
 return M

@@ -10,7 +10,8 @@ end
 local function assert_error(argv, expected)
   local options, err = startup.parse(argv)
   assert_eq(options, nil, "invalid arguments return no options")
-  assert_eq(err, expected, "invalid arguments return a diagnostic")
+  assert_eq(err.code, "invalid_startup_arguments")
+  assert_eq(err.message, expected, "invalid arguments return a diagnostic")
 end
 
 do

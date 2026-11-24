@@ -3,7 +3,7 @@ local subscriptions, sent, exits, timers = {}, {}, {}, {}
 local out, err = {}, {}
 local ready = false
 local failures, interruptions = {}, {}
-package.loaded["libs.agentic-loop"] = {
+local loop = {
   is_ready = function() return ready end,
   fail_request = function(id, error) failures[#failures + 1] = { id = id, error = error } end,
   interrupt_request = function(id) interruptions[#interruptions + 1] = id end,
@@ -28,7 +28,7 @@ local function reset()
   ready = false
 end
 local function start(format)
-  return cli.start { prompt = "question", format = format, readiness = {
+  return cli.start { agentic_loop = loop, prompt = "question", format = format, readiness = {
     required_plugins = { "tool-gate" },
     required_provider = function() return "provider" end,
     required_tools = { "read_file" },
@@ -207,7 +207,8 @@ assert(#exits == 0 and sent[1].body.kind == "sessions.flush_request")
 emit { kind = "sessions.flush_done", request_id = sent[1].body.request_id }
 assert(exits[1].code == 1 and nefor.json.decode(table.concat(out)).error.code == "startup_failure")
 reset()
-cli.start { prompt = " ", readiness = {} }
-assert(exits[1].code == 2 and #timers == 0)
+local invalid, invalid_err = cli.start { agentic_loop = loop, prompt = " ", readiness = {} }
+assert(invalid == nil and invalid_err.code == "invalid_startup_arguments")
+assert(#exits == 0 and #timers == 0)
 io.stdout, io.stderr = old_out, old_err
 print("agentic_cli_test: all assertions passed")

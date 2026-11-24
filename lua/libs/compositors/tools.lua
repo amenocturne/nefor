@@ -178,6 +178,7 @@ end
 -- `<gate>.hello` there implies the capabilities can be served.
 function M.capability_tools_spec(opts)
   if type(opts) ~= "table" then error("tools.capability_tools_spec: options must be a table", 2) end
+  local on_capability_lost = opts.on_capability_lost
   local name, command, gate = opts.name, opts.command, opts.gate
   if type(name) ~= "string" or name == "" then
     error("tools.capability_tools_spec: name must be a non-empty string", 2)
@@ -215,8 +216,8 @@ function M.capability_tools_spec(opts)
       if not (nefor.engine.error_kind and nefor.engine.error_kind(fault)) then error(fault, 0) end
       -- A rejected cancel cannot prove that the native operation stopped.
       -- Reconcile through request authority before releasing its waiter.
-      require("libs.agentic-loop").capability_lost(name,
-        "Capability cancellation publication failed; accepted outcomes are unknown")
+      if on_capability_lost then on_capability_lost(name,
+        "Capability cancellation publication failed; accepted outcomes are unknown") end
     end
     pending[call.id] = nil
   end
@@ -239,8 +240,8 @@ function M.capability_tools_spec(opts)
       error = "Capability response publication failed; prior effects are unknown",
     })
     if not fallback then
-      require("libs.agentic-loop").capability_lost(name,
-        "Capability response authority unavailable; accepted outcomes are unknown")
+      if on_capability_lost then on_capability_lost(name,
+        "Capability response authority unavailable; accepted outcomes are unknown") end
     end
   end
   source = tool.source { name = name, tools = opts.tools(capability), emit = publish }
@@ -304,6 +305,7 @@ function M.basic_actor_spec(options)
       "--read-file-max-bytes", tostring(max_read_bytes),
     },
     gate = options.gate or "tool-gate",
+    on_capability_lost = options.on_capability_lost,
     tools = function(capability)
       return require("libs.basic-tools").tools {
         max_read_bytes = max_read_bytes,
@@ -324,6 +326,7 @@ function M.git_worktree_actor_spec(options)
     name = "git-worktree",
     command = { config.bin("git-worktree") },
     gate = options.gate or "tool-gate",
+    on_capability_lost = options.on_capability_lost,
     tools = function(capability)
       return require("libs.git-worktree").tools {
         invoke = capability.invoke,

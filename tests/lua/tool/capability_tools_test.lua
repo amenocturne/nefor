@@ -72,7 +72,11 @@ end
 
 -- Advertisements equal the previous Rust-owned advertisements.
 local classified = {}
+local losses = {}
 local basic = tools.basic_actor_spec {
+  on_capability_lost = function(peer, message)
+    losses[#losses + 1] = { peer = peer, message = message }
+  end,
   max_read_bytes = 12345,
   classify_command = function(policy, command)
     classified[#classified + 1] = policy .. " command " .. command
@@ -309,13 +313,6 @@ nefor.engine.deliver = deliver
 
 -- Cancellation rejection is authority loss, even when source.cancel catches
 -- handler errors. Stream rejection must still settle its actual invocation.
-local losses = {}
-local old_loop = package.loaded["libs.agentic-loop"]
-package.loaded["libs.agentic-loop"] = {
-  capability_lost = function(peer, message)
-    losses[#losses + 1] = { peer = peer, message = message }
-  end,
-}
 local function result_count(id)
   local total = 0
   for _, env in ipairs(sent) do
@@ -357,6 +354,5 @@ for _, stream_failure in ipairs({ false, true }) do
   eq(#sent, before_late, "late result cannot duplicate settlement after cancel rejection")
   nefor.engine.deliver, nefor.engine.send = deliver, send
 end
-package.loaded["libs.agentic-loop"] = old_loop
 
 return true

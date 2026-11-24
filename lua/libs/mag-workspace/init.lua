@@ -17,11 +17,16 @@ local M = {}
 -- Explicit per-consumer opt-in; the composition owns storage selection.
 function M.project_build_options(options)
   if options == nil or options == false then return nil end
-  assert(type(options) == "table", "project_build must be a table or false")
-  assert(type(options.cache_dir) == "string" and options.cache_dir:sub(1, 1) == "/",
-    "project_build.cache_dir must be an absolute path")
-  assert(options.no_cache == nil or type(options.no_cache) == "boolean",
-    "project_build.no_cache must be a boolean")
+  local function invalid(message)
+    return nil, { code = "invalid_project_build", message = message }
+  end
+  if type(options) ~= "table" then return invalid("project_build must be a table or false") end
+  if type(options.cache_dir) ~= "string" or options.cache_dir:sub(1, 1) ~= "/" then
+    return invalid("project_build.cache_dir must be an absolute path")
+  end
+  if options.no_cache ~= nil and type(options.no_cache) ~= "boolean" then
+    return invalid("project_build.no_cache must be a boolean")
+  end
   return { cache_dir = options.cache_dir, no_cache = options.no_cache or false }
 end
 

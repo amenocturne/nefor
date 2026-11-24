@@ -3,15 +3,27 @@
 -- `crates/nefor/tests/starter_lead_workflow_test.rs`. Mirrors the
 -- harness pattern in `starter_agentic_workflow_test.rs`.
 
-local lw   = require("libs.lead-workflow")
+local workflow_factory = require("libs.lead-workflow")
 local json = nefor.json
-local agentic_loop = require("libs.agentic-loop")
+local agentic_loop = assert(require("libs.agentic-loop").new({}, true))
 local sessions = require("libs.sessions")
 local sessions_root = nefor.fs.data_root() .. "/sessions"
 sessions.configure { root = sessions_root }
 local mag_workspace = require("libs.mag-workspace")
 local workspace_store = mag_workspace.new { sessions_root = sessions_root }
-lw.configure { sessions_root = sessions_root }
+local function workflow_options(extra)
+  local options = {
+    sessions_root = sessions_root,
+    agentic_loop = agentic_loop,
+    resolve_model_snapshot = function() error("test must set a model snapshot") end,
+    decide_capability = function(name) return nil, "no tool `" .. name .. "` defines what this capability means" end,
+  }
+  for key, value in pairs(extra or {}) do options[key] = value end
+  return options
+end
+local lw = assert(workflow_factory.new(workflow_options(), true))
+agentic_loop.install()
+lw.install()
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -24,6 +36,25 @@ end
 
 local function assert_true(cond, msg)
   if not cond then error("assertion failed: " .. (msg or "(no message)"), 2) end
+end
+
+do
+  local opts = workflow_options()
+  opts.decide_capability = nil
+  local actor, err = workflow_factory.new(opts)
+  assert_eq(actor, nil)
+  assert_eq(err.code, "invalid_lead_workflow_config")
+  assert_true(err.message:find("decide_capability", 1, true))
+  opts = workflow_options()
+  opts.resolve_model_snapshot = nil
+  actor, err = workflow_factory.new(opts)
+  assert_eq(actor, nil)
+  assert_eq(err.code, "invalid_lead_workflow_config")
+  assert_true(err.message:find("resolve_model_snapshot", 1, true))
+  local first = assert(workflow_factory.new(workflow_options(), true))
+  local second = assert(workflow_factory.new(workflow_options(), true))
+  assert_true(first._internals.run_registry ~= second._internals.run_registry)
+  assert_true(first._internals.tool_source ~= second._internals.tool_source)
 end
 
 do
@@ -149,7 +180,7 @@ local function fresh()
   lw._internals.reset()
   selected_model_snapshot = { compaction_policy = { kind = "Disabled" }, provider = "snapshot-provider", model = "snapshot-model" }
   model_snapshot_resolutions = 0
-  lw.configure({
+  lw._internals.configure({
     resolve_model_snapshot = function()
       model_snapshot_resolutions = model_snapshot_resolutions + 1
       return selected_model_snapshot
@@ -636,8 +667,8 @@ do
     public_modules = { _repo_root .. "/examples/nefor-agent/mag/lib/agents.mag" },
     trailing_sections = { "NESTED TRAILING CONTEXT" },
   }
-  lw.configure({
-    ambient_context = context,
+  lw._internals.configure({
+    compose_context = function(base, opts) return context:compose(base, opts) end,
     agent_system = "universal composed prompt",
   })
   write_mag_file("system-overlay-write", "system-overlay.mag", READ_ONLY_MAG)
@@ -824,7 +855,7 @@ end
 -- its own lifecycle identity.
 do
   fresh()
-  lw.configure({ agent_system = "ambient template system" })
+  lw._internals.configure({ agent_system = "ambient template system" })
   write_mag_file("template-status-write", "template-status.mag", READ_ONLY_MAG)
   _test.calls_clear()
   execute_mag("template-status-execute", "template-status.mag")
@@ -908,10 +939,9 @@ local function latest_mag_load()
 end
 
 local function assert_config_rejected(value, label)
-  local ok = pcall(function()
-    lw.configure({ dependency_module_roots = value })
-  end)
-  assert_eq(ok, false, label .. " must be rejected")
+  local actor, err = workflow_factory.new(workflow_options { dependency_module_roots = value })
+  assert_eq(actor, nil, label .. " must be rejected")
+  assert_eq(err.code, "invalid_lead_workflow_config")
 end
 
 do
@@ -935,7 +965,7 @@ do
 
   fresh()
   local configured = { "/deps/standard", "/deps/extra" }
-  lw.configure({ dependency_module_roots = configured })
+  lw._internals.configure({ dependency_module_roots = configured })
   configured[1] = "/mutated/caller"
   write_mag_file("roots-custom-write", "roots-custom.mag", READ_ONLY_MAG)
   _test.calls_clear()
@@ -1003,7 +1033,7 @@ do
         end
       end
     end
-    lw.configure({ resolve_model_snapshot = function() return case.value end })
+    lw._internals.configure({ resolve_model_snapshot = function() return case.value end })
     write_mag_file("invalid-snapshot-write-" .. case.label, "invalid-snapshot.mag", READ_ONLY_MAG)
     _test.calls_clear()
     execute_mag("invalid-snapshot-exec-" .. case.label, "invalid-snapshot.mag")
@@ -2697,7 +2727,7 @@ end
 for _, status in ipairs({ "miss", "hit" }) do
   for _, action in ipairs({ "compile", "apply" }) do
     fresh()
-    lw.configure { project_build = { cache_dir = "/persistent/cache" },
+    lw._internals.configure { project_build = { cache_dir = "/persistent/cache" },
       dependency_module_roots = { "/immutable/modules" } }
     write_mag_file("build-write", "build.mag", READ_ONLY_MAG)
     _test.calls_clear()
@@ -2738,13 +2768,15 @@ do
     "mag.load", "helper preserves explicit cold opt-out")
   for _, options in ipairs({ true, { cache_dir = "relative" },
       { cache_dir = "/cache", no_cache = "yes" } }) do
-    assert_true(not pcall(mag_workspace.project_build_options, options), "invalid policy rejected")
+    local value, err = mag_workspace.project_build_options(options)
+    assert_eq(value, nil, "invalid policy rejected")
+    assert_eq(err.code, "invalid_project_build")
   end
 end
 
 for _, action in ipairs({ "compile", "apply" }) do
   fresh()
-  lw.configure { project_build = { cache_dir = "/persistent/cache" } }
+  lw._internals.configure { project_build = { cache_dir = "/persistent/cache" } }
   write_mag_file("build-success-write", "build.mag", READ_ONLY_MAG)
   _test.calls_clear()
   invoke_tool("build-success", action == "compile" and "mag-preview" or "mag-apply",
@@ -3192,7 +3224,7 @@ end
 -- only session-local module root, so another agent's modules are not found.
 do
   fresh()
-  lw.configure { project_build = { cache_dir = "/persistent/cache" },
+  lw._internals.configure { project_build = { cache_dir = "/persistent/cache" },
     dependency_module_roots = { "/immutable/modules" } }
   local session_dir = workspace_store.session_dir(sessions.current_id())
   register_node_run("mag-run-compile", agent_actors("builder"), agent_nodes({ "stage" }, "builder"))
@@ -3221,12 +3253,10 @@ end
 -- new run, and a materialized agent's folder follows its declared node path.
 do
   fresh()
-  lw.configure({ agent_system = "agent base", ambient_context = {
-    compose = function(_, base, opts)
+  lw._internals.configure({ agent_system = "agent base", compose_context = function(base, opts)
       return base .. "|workspace=" .. tostring(opts.workspace)
         .. "|parent=" .. tostring(opts.workspace_parent)
-    end,
-  } })
+  end })
   local session_dir = workspace_store.session_dir(sessions.current_id())
   register_node_run("mag-run-outer", agent_actors("planner"), agent_nodes({}, "planner"))
   local planner = node_call("mag-run-outer", "planner.run-tool")
@@ -3486,7 +3516,7 @@ do
   local function configured()
     fresh()
     gate.prepared, gate.answers = {}, {}
-    lw.configure_approval { decide_capability = decide_capability }
+    lw._internals.configure_approval { decide_capability = decide_capability }
   end
 
   -- The fold visits every node the kernel would spawn: initial actors in
@@ -3730,13 +3760,9 @@ do
     undecidable(program({ { id = "odd.run-tool", factory = "run-tool", params = {} } }), "Default", {},
       "mag-apply: the workflow could not be assessed:\n"
       .. "- node `odd.run-tool`: its approval policy is not one: expected a ToolApprovalPolicy (ReadOnly | Default)")
-    undecidable(program({ script("list", "ls") }), "ReadOnly",
-      { configure = function() fresh(); gate.prepared, gate.answers = {}, {} end },
-      "mag-apply: the workflow could not be assessed:\n"
-      .. "- node `list`: this configuration did not say what capabilities mean (lead-workflow configure_approval)")
     undecidable(program({ script("list", "ls"), script("other", "ls") }), "ReadOnly",
       { configure = function()
-          lw.configure_approval { decide_capability = tool_lib.decision {
+          lw._internals.configure_approval { decide_capability = tool_lib.decision {
             tool_lib.source { name = "empty", tools = {}, emit = function() end } } }
         end },
       "mag-apply: the workflow could not be assessed:\n"
@@ -3744,7 +3770,7 @@ do
       .. "- node `other`: no tool `shell.script` defines what this capability means")
     undecidable(program({ script("list", "ls") }), "Default",
       { configure = function()
-          lw.configure_approval { decide_capability = function()
+          lw._internals.configure_approval { decide_capability = function()
             error("the command could not be classified: the classifier exited with the unknown status 70", 0)
           end }
         end },
