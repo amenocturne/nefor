@@ -259,10 +259,8 @@ local TOOLSETS_INTRO = [[An agent is given one toolset: the tools it can call to
 approval policy its calls are decided under. It can call only those tools, plus
 the runtime's own result tools when its output is a typed value. Each toolset
 below is a ready-made `Toolset`; `Toolset {policy: ..., tools: [...]}` builds
-another. `ToolApprovalPolicy.ReadOnly` rejects calls assessed as effectful in
-any permission mode. If available, `mag-write-file` can still edit source in
-the caller's own MAG workspace; it does not execute anything. `mag-apply`
-assesses the workflow under the caller's policy before dispatch.
+another. `ToolApprovalPolicy.ReadOnly` means the agent may only read: a call
+that writes or has other effects is rejected in every permission mode.
 `ToolApprovalPolicy.Default` is the configured approval behavior for the
 current permission mode.]]
 

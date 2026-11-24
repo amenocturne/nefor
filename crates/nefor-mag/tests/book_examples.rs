@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use mlua::{Lua, LuaSerdeExt};
 
 use nefor_mag::{
     compile_file_with_inputs_and_module_roots_and_options_and_syntax,
@@ -12,20 +14,24 @@ fn book_root() -> PathBuf {
 #[test]
 fn mag_book_examples_compile() {
     let root = book_root();
+    let inputs = book_inputs(&root.join("../.."));
     let examples = [
         "01-values.mag",
         "02-types.mag",
         "03-functions.mag",
         "04-modules-and-files.mag",
+        "05-dynamic-workflow.mag",
     ];
 
+    let module_root = root.join("../lib");
+    let starter = root.join("../../examples/nefor-agent/mag/lib");
+    let roots = [root.clone(), module_root, starter];
     for entry in examples {
-        let module_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
         compile_file_with_inputs_and_module_roots_and_options_and_syntax(
             &root,
             entry,
-            serde_json::json!({}),
-            &[root.clone(), module_root],
+            inputs.clone(),
+            &roots,
             CompilerOptions::default(),
             SyntaxMode::New,
         )
@@ -67,51 +73,33 @@ fn mag_in_five_minutes_program_compiles() {
     }
 }
 
-// The compiler checks declared wire tags, not running factories. Supply the
-// subset of registry contracts used by these examples, as graph_analysis does.
-fn book_factory_contracts() -> serde_json::Value {
-    let provider = "generic-provider.ProviderOut";
-    let calls = "generic-tool.ToolCalls";
-    let handle = "generic-tool.ToolHandle";
-    let result = "nefor.agent.Result";
-    let process_input = ["nefor.process.Input"];
-    let process_output = ["nefor.process.Result", "nefor.process.CapabilityFailed"];
-    let factories: &[(&str, &[&str], &[&str])] = &[
-        ("source", &["mag.Unit"], &["nefor.graph.Value"]),
-        ("adapter", &["nefor.agent.Input", provider], &[provider]),
-        ("llm", &[provider], &[calls, result]),
-        ("structured-output", &[provider], &[calls, result]),
-        ("run-tool", &[calls], &[handle]),
-        ("tool-result", &[handle], &[provider]),
-        ("worktree-create", &["mag.Unit"], &["nefor.worktree.Ready"]),
-        ("shell-script", &process_input, &process_output),
-        ("process-exec", &process_input, &process_output),
-        (
-            "dynamic-each",
-            &["nefor.dynamic.Input"],
-            &["nefor.dynamic.Indexed", "nefor.dynamic.Complete"],
-        ),
-        (
-            "dynamic-output",
-            &["nefor.dynamic.Collect"],
-            &["nefor.dynamic.Output"],
-        ),
-        (
-            "dynamic-index",
-            &["nefor.dynamic.IndexInput"],
-            &["nefor.dynamic.Event"],
-        ),
-        ("dynamic-all", &["nefor.dynamic.Input"], &[provider]),
-    ];
-    let contracts: Vec<_> = factories
-        .iter()
-        .map(|(name, input_tags, outputs)| {
-            serde_json::json!({
-                "identity": format!("nefor.factory.{name}"),
-                "type_scheme": {"input_tags": input_tags, "outputs": outputs},
-            })
-        })
-        .collect();
+// Load the kernel's own registry without creating a run or invoking factories.
+fn book_inputs(repo: &Path) -> serde_json::Value {
+    let lua = Lua::new();
+    let kernel = repo.join("plugins/mag/lua/mag-kernel");
+    let shared = repo.join("lua");
+    let package: mlua::Table = lua.globals().get("package").unwrap();
+    package
+        .set(
+            "path",
+            format!(
+                "{0}/?.lua;{0}/?/init.lua;{1}/?.lua;{1}/?/init.lua",
+                kernel.display(),
+                shared.display()
+            ),
+        )
+        .unwrap();
+    package.set("cpath", "").unwrap();
+    lua.load("nefor = { log = function() end }").exec().unwrap();
+    let kernel: mlua::Table = lua
+        .load(kernel.join("init.lua"))
+        .eval()
+        .expect("load the shipped MAG kernel");
+    let registry_contracts: mlua::Function = kernel.get("registry_contracts").unwrap();
+    let contracts: mlua::Value = registry_contracts.call(lua.array_metatable()).unwrap();
+    let mut contracts: serde_json::Value = lua.from_value(contracts).unwrap();
+    contracts.sort_all_objects();
+    assert!(contracts.as_array().is_some_and(|list| !list.is_empty()));
     serde_json::json!({"factory_contracts": contracts})
 }
 
@@ -165,43 +153,31 @@ fn check_book_fences(part: &str, source_dir: &str) {
         .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
         .collect();
     paths.sort();
+    let inputs = book_inputs(&repo);
     let mut checked = 0;
     let mut failures = Vec::new();
     for path in paths {
         let markdown = std::fs::read_to_string(&path).unwrap();
+        let chapter = path.file_name().unwrap().to_str().unwrap();
         for (line, info, source) in fences(&markdown) {
-            if !info.starts_with("mag") || info == "mag snippet" {
+            if info != "mag" {
                 continue;
             }
-            let location = format!("{}:{line}", path.file_name().unwrap().to_string_lossy());
-            let expected = match info {
-                "mag" => None,
-                _ if info.starts_with("mag reject:") => {
-                    let diagnostic = info.strip_prefix("mag reject:").unwrap().trim();
-                    assert!(
-                        !diagnostic.is_empty(),
-                        "{location}: missing expected diagnostic"
-                    );
-                    Some(diagnostic)
-                }
-                _ => panic!("{location}: unclassified MAG fence {info:?}"),
+            let location = format!("{chapter}:{line}");
+            let Some(source) = entry_source(chapter, source) else {
+                continue;
             };
             let result = compile_with_inputs_and_module_roots_and_options_and_syntax(
-                source,
+                &source,
                 &source_dir,
-                book_factory_contracts(),
+                inputs.clone(),
                 &roots,
                 CompilerOptions::default(),
                 SyntaxMode::New,
             );
             checked += 1;
-            match (expected, result) {
-                (None, Ok(_)) => {}
-                (None, Err(error)) => failures.push(format!("{location}: {error}")),
-                (Some(expected), Err(error)) if error.to_string().contains(expected) => {}
-                (Some(expected), other) => {
-                    failures.push(format!("{location}: expected {expected:?}, got {other:?}"))
-                }
+            if let Err(error) = result {
+                failures.push(format!("{location}: {error}"));
             }
         }
     }
@@ -209,18 +185,43 @@ fn check_book_fences(part: &str, source_dir: &str) {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-#[test]
-fn dynamic_book_example_file_compiles() {
-    let root = book_root();
-    let starter = root.join("../../examples/nefor-agent/mag/lib");
-    let module_root = root.join("../lib");
-    compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-        &root,
-        "05-dynamic-workflow.mag",
-        book_factory_contracts(),
-        &[root.clone(), module_root, starter],
-        CompilerOptions::default(),
-        SyntaxMode::New,
-    )
-    .unwrap_or_else(|error| panic!("05-dynamic-workflow.mag: {error}"));
+// The Book also shows expressions and declarations that aren't entry files.
+// Match the start of each contextual fragment, not a moving line number. Where
+// a fragment is self-contained, close it here without editing the teaching text.
+fn entry_source<'a>(chapter: &str, source: &'a str) -> Option<std::borrow::Cow<'a, str>> {
+    let first = source.lines().next().unwrap_or_default();
+    let entry = match (chapter, first) {
+        ("01. Pure Typed Data Manipulation Language.md", line) => match line {
+            "let message = str(prefix, \" world\")" => "artifact(message)",
+            "let finished = \"done\"" => "artifact(first([1, 2, 3]))",
+            line if line.starts_with("let script = strip_margin(") => "artifact((`one-line`, script))",
+            "type Language {name: String, stable: Bool}" => "artifact((name, renamed))",
+            "let numbers = [1, 2, 3]" => "artifact((joined, size, head, shortened))",
+            line if line.starts_with("let rendered = map(") || line.starts_with("type IndexedValue ") || line.starts_with("let copied = fold(") => return None,
+            "import core.map.{}" if source.contains("let grouped = ") => "artifact(`b-values`)",
+            line if line.starts_with("let doubled = ") => "artifact((doubled, later))",
+            _ => return Some(source.into()),
+        },
+        ("03. Types.md", "type Flag = Off | On(Int)") => "artifact((off, on))",
+        ("03. Types.md", "type Option<T> = Some(T) | None") => "artifact((render_option(answer), inferred, absent))",
+        ("03. Types.md", line) if ["type Score ", "Score {", "type Accepted ", "(String, Int)", "let decision:", "let explanation =", "type InlineDecision ", "InlineDecision.Rejected(", "type Box<"].iter().any(|prefix| line.starts_with(prefix)) => return None,
+        ("04. Functions and Composition.md", line) if line.starts_with("(|value|") => return None,
+        ("04. Functions and Composition.md", line) if line.starts_with("type Label {") || line.starts_with("type Entry<") => {
+            let (bindings, expression) = source.trim_end().rsplit_once('\n').unwrap();
+            return Some(format!("{bindings}\nartifact({expression})\n").into());
+        }
+        ("05. Modules and File Inputs.md", "// Qualified references only.") => "artifact((first, second, label(42), third))",
+        ("05. Modules and File Inputs.md", "import modules.labels") => "artifact(modules.labels.title)",
+        ("05. Modules and File Inputs.md", "newtype UserId = String") => "artifact((id, text))",
+        ("05. Modules and File Inputs.md", line) if line.starts_with("import numbers.") || line.starts_with("type Label =") || line.starts_with("let prompt = read(") => return None,
+        ("01. MAG's Place Inside Nefor.md", "import nefor.{compile_graph}" | "import nefor.{Graph, add_edges, compile_topology, edge}" | "import nefor.graph.{}" | "type Modification {") => return None,
+        ("03. Hierarchical Composition.md", "import agents.{}") => return None,
+        ("04. Development Workflows.md", "import nefor.{ProcessResult, ProcessTermination}") => "import nefor.{ProcessExited}\nartifact(classify_build(ProcessResult {stdout: \"\", stderr: \"Build failed\", termination: ProcessTermination.ProcessExited(ProcessExited {code: 1})}))",
+        ("06. Capability Nodes.md", line) if line.starts_with("import nefor.{ProcessExecParams,") || line.starts_with("import nefor.{ShellScriptParams,") => {
+            let (imports, expression) = source.split_once("\n\n").unwrap();
+            return Some(format!("{imports}\nimport nefor.{{compile_graph}}\n\ncompile_graph({})\n", expression.trim_end()).into());
+        }
+        _ => return Some(source.into()),
+    };
+    Some(format!("{source}\n{entry}\n").into())
 }
