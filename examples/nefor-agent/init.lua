@@ -57,7 +57,13 @@ if not (#argv == 1 and argv[1] == "--prepare-packages") then
   options, parse_err = startup_args.parse(argv)
 end
 local function stop_startup(err)
-  io.stderr:write("nefor: " .. (err.diagnostic or (err.code .. ": " .. err.message)) .. "\n")
+  local message = err.message
+  if err.code ~= "invalid_startup_arguments" then
+    message = err.code .. ": " .. message
+  elseif err.location then
+    message = ("%s:%d: %s"):format(err.location.short_src, err.location.currentline, message)
+  end
+  io.stderr:write("nefor: " .. message .. "\n")
   io.stderr:flush()
   -- The broker's shutdown sink is installed only after init returns.
   os.exit(2)

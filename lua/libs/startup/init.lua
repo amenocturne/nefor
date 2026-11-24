@@ -2,14 +2,20 @@
 local M = {}
 local MODES = { safe = true, auto = true, yolo = true }
 
-local function parse(argv)
+local function invalid(message)
+  -- Preserve Lua's CLI source prefix without throwing or requiring debug in other hosts.
+  local location = debug and debug.getinfo(2, "Sl")
+  return { code = "invalid_startup_arguments", message = message, location = location }
+end
+
+function M.parse(argv)
   local opts = { frontend = "tui", format = "text" }
   local i = 1
   local format_selected = false
   local function value(flag, description)
     local v = argv[i + 1]
     if type(v) ~= "string" or not v:find("%S") or v:sub(1, 2) == "--" then
-      error(flag .. " requires " .. description)
+      return nil, invalid(flag .. " requires " .. description)
     end
     i = i + 2
     return v
@@ -17,43 +23,41 @@ local function parse(argv)
   while i <= #argv do
     local arg = argv[i]
     if arg == "--session" or arg == "--resume" then
-      local v = value(arg, "a session id")
-      if opts.session_id and opts.session_id ~= v then error("contradictory session selectors") end
-      if v:find("[/\\]") or v == "." or v == ".." then error("invalid session id") end
+      local v, err = value(arg, "a session id")
+      if err then return nil, err end
+      if opts.session_id and opts.session_id ~= v then return nil, invalid("contradictory session selectors") end
+      if v:find("[/\\]") or v == "." or v == ".." then return nil, invalid("invalid session id") end
       opts.session_id = v
     elseif arg == "--prompt" then
-      opts.prompt = value(arg, "a prompt")
+      local v, err = value(arg, "a prompt")
+      if err then return nil, err end
+      opts.prompt = v
     elseif arg == "--frontend" then
-      opts.frontend = value(arg, "tui or cli")
-      if opts.frontend ~= "tui" and opts.frontend ~= "cli" then error("invalid frontend: " .. opts.frontend) end
+      local v, err = value(arg, "tui or cli")
+      if err then return nil, err end
+      opts.frontend = v
+      if opts.frontend ~= "tui" and opts.frontend ~= "cli" then return nil, invalid("invalid frontend: " .. opts.frontend) end
     elseif arg == "--format" then
       format_selected = true
-      opts.format = value(arg, "text or json")
-      if opts.format ~= "text" and opts.format ~= "json" then error("invalid format: " .. opts.format) end
+      local v, err = value(arg, "text or json")
+      if err then return nil, err end
+      opts.format = v
+      if opts.format ~= "text" and opts.format ~= "json" then return nil, invalid("invalid format: " .. opts.format) end
     elseif arg == "--mode" then
-      opts.mode = value(arg, "one of: safe, auto, yolo")
-      if not MODES[opts.mode] then error("invalid startup mode: " .. opts.mode) end
+      local v, err = value(arg, "one of: safe, auto, yolo")
+      if err then return nil, err end
+      opts.mode = v
+      if not MODES[opts.mode] then return nil, invalid("invalid startup mode: " .. opts.mode) end
     elseif arg == "--yolo" then
       opts.mode = "yolo"
       i = i + 1
     else
-      error("unknown startup arg: " .. tostring(arg))
+      return nil, invalid("unknown startup arg: " .. tostring(arg))
     end
   end
-  if opts.frontend == "cli" and not opts.prompt then error("CLI requires a nonempty --prompt") end
-  if opts.frontend ~= "cli" and format_selected then error("--format is only supported by the cli frontend") end
+  if opts.frontend == "cli" and not opts.prompt then return nil, invalid("CLI requires a nonempty --prompt") end
+  if opts.frontend ~= "cli" and format_selected then return nil, invalid("--format is only supported by the cli frontend") end
   return opts
-end
-
-function M.parse(argv)
-  local ok, result = pcall(parse, argv)
-  if ok then return result end
-  -- Retain Lua's source location for the starter's existing CLI diagnostic.
-  return nil, {
-    code = "invalid_startup_arguments",
-    message = result:match("^.-:%d+: (.*)$") or result,
-    diagnostic = result,
-  }
 end
 
 function M.apply_mode(options, loop)

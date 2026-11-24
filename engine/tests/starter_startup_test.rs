@@ -83,24 +83,31 @@ async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
 
 #[tokio::test]
 async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
-    let output = run_starter("usage", &["--mode"]).await;
-    let path = repo_root().join("lua/libs/startup/init.lua");
-    let path = path.to_str().expect("Lua source path is UTF-8");
-    // Lua's file chunk identifiers reserve one byte for the terminator.
-    let chunk = if path.len() < 60 {
-        path.to_owned()
-    } else {
-        format!(
-            "...{}",
-            String::from_utf8_lossy(&path.as_bytes()[path.len() - 56..])
-        )
-    };
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-    assert_eq!(
-        output.stderr,
-        format!("nefor: {chunk}:12: --mode requires one of: safe, auto, yolo\n").into_bytes(),
-    );
+    for (args, message) in [
+        (["--mode"], "--mode requires one of: safe, auto, yolo\n"),
+        (["--wat"], "unknown startup arg: --wat\n"),
+    ] {
+        let output = run_starter("usage", &args).await;
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = std::str::from_utf8(&output.stderr).expect("UTF-8 diagnostic");
+        let location = stderr
+            .strip_prefix("nefor: ")
+            .and_then(|s| s.strip_suffix(message))
+            .and_then(|s| s.strip_suffix(": "))
+            .unwrap_or_else(|| panic!("unexpected diagnostic: {stderr:?}"));
+        let (source, line) = location.rsplit_once(':').expect("Lua source and line");
+        assert!(source.ends_with("lua/libs/startup/init.lua"), "{source}");
+        assert!(line.parse::<usize>().is_ok_and(|n| n > 0), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn prepare_packages_loads_config_and_exits_without_composing_actors() {
+    let output = run_starter("prepare", &["--prepare-packages"]).await;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"fixture: prepared packages\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
 }
 
 #[tokio::test]
