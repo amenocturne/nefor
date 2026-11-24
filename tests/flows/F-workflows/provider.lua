@@ -8,13 +8,34 @@ local program = [=[
 import nefor.{ProcessExecParams, Timeout, compile_graph, exec}
 compile_graph(exec("%s", ProcessExecParams {argv: %s, cwd: ".", timeout: Timeout.Seconds(20)}))
 ]=]
+local list_program = [=[
+import core.types.{Either}
+import nefor.{Into, ProcessExecParams, ProcessResult, Timeout, edge_into, exec, subgraph, whole_input, whole_output}
+import nefor.artifact as a
+import nefor.graph as g
+
+let listing = exec("%s", ProcessExecParams {argv: %s, cwd: ".", timeout: Timeout.Seconds(20)})
+let result = g.output<Either<Bool, ProcessResult>>("result")
+let sender = subgraph(listing, [], [whole_output("listing", listing)])
+let receiver = subgraph(result, [whole_input("report", result)], [])
+
+a.compile((|graph| => g.add_edges(graph, [
+  edge_into(sender, "listing", receiver, "report", Into.Right),
+])): fn(g.Graph) -> g.Graph)
+]=]
 local function decoded(text)
   if type(text) == 'table' then return text end
   local ok, value = pcall(nefor.json.decode, text)
   if ok then return value end
 end
-local function answer(result, prefix)
+local function answer(result, prefix, expected_constructor)
   local value = result and result.value
+  if expected_constructor then
+    if type(value) ~= 'table' or value.constructor ~= expected_constructor then
+      return mock.error('Expected ' .. expected_constructor .. ' from the workflow: ' .. nefor.json.encode(result))
+    end
+    value = value.value
+  end
   local term = type(value) == 'table' and value.termination
   if not term or term.constructor ~= 'ProcessExited' or term.value.code ~= 0 or type(value.stdout) ~= 'string' then
     return mock.error('Expected actual process result: ' .. nefor.json.encode(result))
@@ -25,7 +46,8 @@ local function respond(request)
   local last = request.messages[#request.messages]
   if last.role == 'user' and commands[last.content] then
     local cmd = commands[last.content]
-    return mock.tool_call('mag-apply', {file = cmd.name .. '.mag', content = program:format(cmd.name, nefor.json.encode(cmd.argv))})
+    local source = cmd.name == 'list' and list_program or program
+    return mock.tool_call('mag-apply', {file = cmd.name .. '.mag', content = source:format(cmd.name, nefor.json.encode(cmd.argv))})
   end
   if last.role == 'tool' and last.name == 'mag-apply' then
     local receipt = decoded(last.content)
@@ -34,7 +56,7 @@ local function respond(request)
       local cmd = user.role == 'user' and commands[user.content]
       if cmd and receipt then
         if receipt.status == 'completed' and cmd.name ~= 'delayed' then
-          return answer(receipt.result, cmd.prefix)
+          return answer(receipt.result, cmd.prefix, cmd.name == 'list' and 'Right' or nil)
         end
         if receipt.status == 'executing' and cmd.name == 'delayed' and type(receipt.run_id) == 'string' then
           return mock.text('Still running: ' .. receipt.run_id)

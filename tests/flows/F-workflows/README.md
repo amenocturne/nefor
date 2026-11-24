@@ -1,6 +1,9 @@
 # Workflow results
 
-The inline `pwd` and directory-listing cases run in both frontends.
+The inline `pwd` and directory-listing cases run in both frontends. The listing
+uses the public `edge_into` to route the real `ls` result from the named
+`listing` output to the named `report` input as `Right`. The mock only formats
+the answer after receiving that result with a successful process exit.
 The slow case needs the TUI to observe the receipt and the separate answer
 after the lead is idle; the CLI prints one settled response per invocation.
 
