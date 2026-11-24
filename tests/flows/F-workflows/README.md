@@ -10,3 +10,18 @@ response alone took 9.54 seconds. This budget does not change the product's
 3-second completion grace or the fixture's 5-second process delay: the fast
 cases still require completed results, the slow case still requires an
 executing receipt, and the wait for the separate result remains 10 seconds.
+
+The TUI also keeps the session open to check three lifecycle cases:
+
+- **F-workflows-04:** After both inline answers and a real detached result,
+  the mock checks that neither inline workflow appeared as a deferred result
+  in its provider requests. The detached result is a positive control for
+  the notification path, not a fixed observation sleep.
+- **F-workflows-09:** A worker starts a child graph. The child writes a ready
+  marker and waits for a release file. The mock writes the release only after
+  `mag-terminate` confirms that the parent stopped. A second child node must
+  then write the finished marker, so a shell left running after cancellation
+  cannot satisfy the check by itself.
+- **F-workflows-13:** A worker drafts a valid JSON record with the wrong field
+  type, gets a validation rejection, edits the draft, and submits it. The lead
+  renders the corrected integer from the workflow result.
