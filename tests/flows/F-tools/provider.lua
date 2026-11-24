@@ -5,9 +5,9 @@ local order_prompt = 'Check tool result order'
 local function order_response(messages, prompt_index)
   if prompt_index == #messages then
     return mock.tool_calls {
-      {id = 'call_order_z', name = 'read_file', arguments = {path = 'order-violet.txt'}},
-      {id = 'call_order_a', name = 'read_file', arguments = {path = 'order-missing.txt'}},
-      {id = 'call_order_m', name = 'read_file', arguments = {path = 'order-amber.txt'}},
+      {id = 'call_order_z', name = 'order_probe', arguments = {color = 'violet'}},
+      {id = 'call_order_a', name = 'order_probe', arguments = {color = 'copper'}},
+      {id = 'call_order_m', name = 'order_probe', arguments = {color = 'amber'}},
     }
   end
 
