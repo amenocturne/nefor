@@ -635,6 +635,16 @@ do
 end
 
 do
+  local overrides = { model = "mock-model", reasoning_effort = "high", system = "lead prompt" }
+  for key, value in pairs(overrides) do
+    local unset = assert(loop_factory.new(loop_options { [key] = "" }, true))
+    local configured = assert(loop_factory.new(loop_options { [key] = value }, true))
+    assert_eq(unset._internals.state.config[key], nil, "empty " .. key .. " is ignored")
+    assert_eq(configured._internals.state.config[key], value, "nonempty " .. key .. " is applied")
+  end
+end
+
+do
   local settings = loop_options { provider = "first" }
   settings.lead_program.module_roots = { "/first" }
   local first = assert(loop_factory.new(settings, true))

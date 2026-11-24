@@ -2123,10 +2123,16 @@ local function new(opts, test_hooks)
   end
 
   local function configure(settings)
-    for _, key in ipairs({ "provider", "model", "reasoning_effort", "system", "sessions_root", "tool_gate", "login_message" }) do
+    for _, key in ipairs({ "provider", "sessions_root", "tool_gate", "login_message" }) do
       local value = settings[key]
       if value ~= nil and (type(value) ~= "string" or value == "") then
         return invalid(key .. " must be a non-empty string")
+      end
+    end
+    for _, key in ipairs({ "model", "reasoning_effort", "system" }) do
+      local value = settings[key]
+      if value ~= nil and type(value) ~= "string" then
+        return invalid(key .. " must be a string")
       end
     end
     for _, key in ipairs({ "compose_context", "resolve_model_snapshot", "resolve_provider_readiness" }) do
@@ -2169,9 +2175,13 @@ local function new(opts, test_hooks)
     if workspace_store == nil or settings.sessions_root ~= nil then
       workspace_store = mag_workspace.new { sessions_root = settings.sessions_root }
     end
-    for _, key in ipairs({ "provider", "model", "reasoning_effort", "system", "compose_context", "tool_gate", "login_message",
+    for _, key in ipairs({ "provider", "compose_context", "tool_gate", "login_message",
         "resolve_model_snapshot", "resolve_provider_readiness" }) do
       if settings[key] ~= nil then state.config[key] = settings[key] end
+    end
+    for _, key in ipairs({ "model", "reasoning_effort", "system" }) do
+      local value = settings[key]
+      if value and value ~= "" then state.config[key] = value end
     end
     if program then
       state.lead_program.project_build = build

@@ -42,6 +42,9 @@ pm.register({
   { name = "nefor-mag", dir = NEFOR_ROOT .. "/mag" },
 })
 
+local config = require("config")
+local cfg = config.active
+
 -- External executable dependencies use nefor-pm's writable package lifecycle;
 -- the selected immutable Nefor runtime tree above remains read-only.
 local da_package = require("libs.tool-validator.da")
@@ -54,7 +57,7 @@ if not (#argv == 1 and argv[1] == "--prepare-packages") then
   options, parse_err = startup_args.parse(argv)
 end
 local function stop_startup(err)
-  io.stderr:write("nefor: " .. err.code .. ": " .. err.message .. "\\n")
+  io.stderr:write("nefor: " .. (err.diagnostic or (err.code .. ": " .. err.message)) .. "\n")
   io.stderr:flush()
   -- The broker's shutdown sink is installed only after init returns.
   os.exit(2)
@@ -63,8 +66,6 @@ if parse_err then return stop_startup(parse_err) end
 startup = options
 pm.install(packages.external(), { on_progress = pm.stderr_progress })
 if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
-local config = require("config")
-local cfg = config.active
 local tool_settings = {
   gate = "tool-gate",
   gate_binary = "tool-gate",
@@ -80,11 +81,6 @@ local lead_settings = {
   source_dir = STARTER_ROOT,
   entry = "agentic-loop/lead-turn.mag",
 }
-for _, p in ipairs(cfg.providers or {}) do
-  if p.kind ~= "mock" and p.kind ~= "openai" and p.kind ~= "chatgpt" then
-    return stop_startup { code = "invalid_provider_kind", message = "unknown provider kind: " .. tostring(p.kind) }
-  end
-end
 local SHELL_CLASSIFIER = pm.bin("da", "da")
 
 local MAG_PACKAGE_ROOT = pm.root("nefor-mag")
@@ -409,6 +405,8 @@ for _, p in ipairs(cfg.providers or {}) do
     )
     if err then return stop_startup(err) end
     actor.spawn(spec)
+  else
+    error("examples/nefor-agent/init.lua: unknown provider kind: " .. tostring(p.kind))
   end
 end
 

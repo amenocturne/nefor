@@ -51,3 +51,77 @@ fn starter_startup_parser_and_mode_application() {
         "personal state-tracking library must not ship in the shared Lua tree"
     );
 }
+
+async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
+    use std::{process::Stdio, time::Duration};
+
+    let root = repo_root();
+    let scratch = tempfile::tempdir().expect("startup scratch");
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"));
+    command
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .env_clear()
+        .current_dir(scratch.path())
+        .env("HOME", scratch.path())
+        .env("NEFOR_DEV_DIR", &root)
+        .env("NEFOR_STARTUP_FIXTURE", fixture)
+        .arg("--config")
+        .arg(root.join("engine/tests/starter_startup"))
+        .arg("--data-dir")
+        .arg(scratch.path().join("data"))
+        .arg("run")
+        .args(args);
+    if let Some(tree) = std::env::var_os("NEFOR_LUA_DEPENDENCIES_ROOT") {
+        command.env("NEFOR_LUA_DEPENDENCIES_ROOT", tree);
+    }
+    tokio::time::timeout(Duration::from_secs(10), command.output())
+        .await
+        .expect("startup should terminate promptly")
+        .expect("run nefor")
+}
+
+#[tokio::test]
+async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
+    let output = run_starter("usage", &["--mode"]).await;
+    let path = repo_root().join("lua/libs/startup/init.lua");
+    let path = path.to_str().expect("Lua source path is UTF-8");
+    // Lua's file chunk identifiers reserve one byte for the terminator.
+    let chunk = if path.len() < 60 {
+        path.to_owned()
+    } else {
+        format!(
+            "...{}",
+            String::from_utf8_lossy(&path.as_bytes()[path.len() - 56..])
+        )
+    };
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        output.stderr,
+        format!("nefor: {chunk}:12: --mode requires one of: safe, auto, yolo\n").into_bytes(),
+    );
+}
+
+#[tokio::test]
+async fn bad_config_prevents_package_preparation() {
+    let output = run_starter("bad-config", &["--prepare-packages"]).await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("fixture: malformed config"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test]
+async fn unknown_provider_is_an_init_failure_not_a_usage_error() {
+    let output = run_starter("unknown-provider", &[]).await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("examples/nefor-agent/init.lua: unknown provider kind: fixture-unknown"),
+        "{output:?}"
+    );
+}
