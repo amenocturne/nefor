@@ -284,7 +284,6 @@ local function new(opts, test_hooks)
       kind = "conversation.context.request",
       request_id = request_id,
       scope = resume and "active_lead" or nil,
-      view = "history",
       conversation_id = state.conversation_id,
     })
     return true
@@ -1502,7 +1501,7 @@ local function new(opts, test_hooks)
     if turn.terminal_query == nil then
       turn.terminal_query = "lead-terminal-" .. envelope.uuid_lite()
       emit("conversation-manager", { kind = "conversation.context.request",
-        request_id = turn.terminal_query, conversation_id = state.conversation_id, view = "history" })
+        request_id = turn.terminal_query, conversation_id = state.conversation_id })
     end
   end
 
@@ -1743,19 +1742,30 @@ local function new(opts, test_hooks)
   local function handle_conversation_query_rejection(body)
     local turn = state.current_turn
     if turn and body.request_id == turn.terminal_query then
-      M.mag_authority_lost({ code = "terminal_context_unavailable", message = tostring(body.code) })
+      if body.conversation_id and body.conversation_id ~= state.conversation_id then return end
+      if body.code == "conversation_context_too_large" then
+        emit("nefor-tui", { kind = "chat.error.append", title = "Conversation context unavailable",
+          message = body.message, retryable = false })
+        M.mag_authority_lost({ code = body.code, message = body.message })
+        emit_idle_if_idle(turn.run_id)
+      else
+        M.mag_authority_lost({ code = "terminal_context_unavailable", message = tostring(body.code) })
+      end
       return
     end
     local pending = state.pending_context_request
     if type(pending) ~= "table" or body.request_id ~= pending.id then return end
+    if pending.reason ~= "resume" and body.conversation_id and body.conversation_id ~= state.conversation_id then return end
+    local message = body.message or tostring(body.code or "conversation context query rejected")
     state.pending_context_request = nil
     if pending.reason == "manual-compaction" then
       local compaction = state.pending_compaction
       state.pending_compaction = nil
-      compaction_failure(tostring(body.code or "conversation context query rejected"), compaction)
+      compaction_failure(message, compaction)
     end
-    state.context_error = body.message or tostring(body.code or "conversation context query rejected")
-    fail_open_requests({ code = "context_unavailable", message = state.context_error })
+    state.context_error = message
+    fail_open_requests({ code = body.code == "conversation_context_too_large" and body.code or "context_unavailable",
+      message = message })
     emit("nefor-tui", {
       kind = "chat.error.append",
       title = "Conversation context unavailable",

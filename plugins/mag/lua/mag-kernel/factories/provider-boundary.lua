@@ -538,7 +538,7 @@ function M.construct(id, params, emit, options)
 
   local function read_context(min_watermark, done)
     await_operation("read", { conversation_id = conversation.id, provider = provider,
-      model = params.model, min_watermark = min_watermark, view = "model" }, done)
+      model = params.model, min_watermark = min_watermark }, done)
   end
 
   local function canonical_view(done)

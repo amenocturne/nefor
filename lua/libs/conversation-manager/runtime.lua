@@ -8,6 +8,16 @@ local replay_window = require("core.replay_window")
 
 local M = {}
 
+local function admission_failure(err)
+  if err.code == "frame_too_large" then
+    return {
+      code = "conversation_context_too_large",
+      message = "The conversation is too large to send. Try /compact or start a new session.",
+    }
+  end
+  error(err.message, 0)
+end
+
 local function nonempty(value)
   return type(value) == "string" and value ~= ""
 end
@@ -17,6 +27,10 @@ function M.build(options)
   local json = options.json or nefor.json
   local now = options.now or function() return nefor.engine.now() end
   local emit = options.emit or function(payload) nefor.engine.send(payload) end
+  local try_emit = options.try_emit or (options.emit and function(payload)
+    emit(payload)
+    return true
+  end) or function(payload) return nefor.engine.try_send(payload) end
   local replay_active = options.replay_active or replay_window.active
   local service = options.service or service_lib.new()
   local store = service:writer()
@@ -77,20 +91,37 @@ function M.build(options)
       session_id = session_id,
     })
     if not duplicate then
-      send({
+      local delta = {
         kind = "conversation.projection.delta",
         conversation_id = event.conversation_id,
         sequence = event.sequence,
         change = projection.change(conversation, event),
-      })
+      }
+      if event.kind == "context_compaction_requested" then
+        local sent, err = try_emit(encode(delta))
+        if not sent then return admission_failure(err) end
+      else
+        send(delta)
+      end
     end
   end
 
   local function append_fact(fact)
     local conversation, e, duplicate, event = store:append(fact)
     if not conversation then reject(fact, e); return nil, nil, nil, e end
-    publish_recorded(event, duplicate, conversation)
-    return conversation, duplicate, event
+    local publication_error = publish_recorded(event, duplicate, conversation)
+    if publication_error then
+      -- The request was recorded, but the provider never received its input.
+      -- Record its terminal so both manual and MAG compaction waiters settle.
+      local settled = append_fact({ kind = "context_compaction_failed",
+        event_id = "compaction:" .. event.request_id .. ":failed",
+        conversation_id = event.conversation_id, request_id = event.request_id,
+        epoch_id = event.epoch_id, history_id = domain.copy(event.history_id),
+        provider = event.provider, model = event.model, error = publication_error,
+      })
+      assert(settled, "failed to record compaction admission failure")
+    end
+    return conversation, duplicate, event, nil, publication_error
   end
 
   local function handle_append(body)
@@ -200,15 +231,6 @@ function M.build(options)
         code = "conversation_watermark_stale" })
       return
     end
-    if context then
-      if body.view == "history" then
-        context.tail_messages = nil
-      elseif body.view == "model" and context.compaction then
-        -- Do not send the compacted prefix back across the process boundary.
-        -- The compositor reads history locally.
-        context.messages = nil
-      end
-    end
     local payload = encode({
       kind = "conversation.context.snapshot",
       request_id = body.request_id,
@@ -217,15 +239,15 @@ function M.build(options)
       context = context,
       last_generation = last_generation,
     })
-    local sent, err = pcall(emit, payload)
+    local sent, err = try_emit(payload)
     if sent then return end
-    if nefor.engine.error_kind(err) ~= "frame_too_large" then error(err, 0) end
+    local failure = admission_failure(err)
     send({
       kind = "conversation.query.rejected",
       request_id = body.request_id,
       conversation_id = conversation_id,
-      code = "conversation_context_too_large",
-      message = "The conversation is too large to send. Try /compact or start a new session.",
+      code = failure.code,
+      message = failure.message,
     })
   end
 
@@ -276,7 +298,7 @@ function M.build(options)
         conversation_id = body.conversation_id, code = "conversation_not_found" })
       return nil, { code = "conversation_not_found" }
     end
-    local accepted, duplicate, event, failure = append_fact({
+    local accepted, duplicate, event, failure, publication_error = append_fact({
       event_id = "compaction:" .. body.request_id .. ":requested",
       conversation_id = body.conversation_id,
       kind = "context_compaction_requested",
@@ -288,6 +310,7 @@ function M.build(options)
       model = body.model,
       provider_options = domain.copy(body.provider_options),
     })
+    if publication_error then return nil, publication_error end
     if accepted then
       send({ kind = "conversation.context.compact.accepted", request_id = body.request_id,
         conversation_id = body.conversation_id, sequence = event.sequence, duplicate = duplicate })
