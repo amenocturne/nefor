@@ -50,12 +50,12 @@ local packages = require("config.packages")
 local DA_VERSION = packages.classifier_version
 local argv = (nefor.runtime and nefor.runtime.argv) or {}
 local startup_args = require("libs.startup")
-local parsed, options = true, {}
+local options, parse_err = {}, nil
 if not (#argv == 1 and argv[1] == "--prepare-packages") then
-  parsed, options = pcall(startup_args.parse, argv)
+  options, parse_err = startup_args.parse(argv)
 end
-if not parsed then
-  io.stderr:write("nefor: " .. tostring(options) .. "\n")
+if parse_err then
+  io.stderr:write("nefor: " .. parse_err .. "\n")
   io.stderr:flush()
   -- The broker's shutdown sink is installed only after init returns. No
   -- process has been spawned at this point, so usage exits directly.

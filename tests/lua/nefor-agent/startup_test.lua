@@ -8,15 +8,14 @@ local function assert_eq(actual, expected, msg)
 end
 
 local function assert_error(argv, expected)
-  local ok, err = pcall(startup.parse, argv)
-  assert_eq(ok, false, "invalid arguments fail")
-  if not tostring(err):find(expected, 1, true) then
-    error("expected error containing " .. expected .. ", got: " .. tostring(err), 2)
-  end
+  local options, err = startup.parse(argv)
+  assert_eq(options, nil, "invalid arguments return no options")
+  assert_eq(err, expected, "invalid arguments return a diagnostic")
 end
 
 do
-  local opts = startup.parse({ "--prompt", "hello", "--mode", "auto", "--session", "s1" })
+  local opts, err = startup.parse({ "--prompt", "hello", "--mode", "auto", "--session", "s1" })
+  assert_eq(err, nil, "valid arguments return no error")
   assert_eq(opts.prompt, "hello", "prompt parses in arbitrary order")
   assert_eq(opts.session_id, "s1", "session parses in arbitrary order")
   assert_eq(opts.mode, "auto", "mode parses")
@@ -46,8 +45,8 @@ do
   assert_eq(calls, 0, "session resume does not restore a mode")
 end
 
-assert_error({ "--mode" }, "--mode requires one of")
-assert_error({ "--mode", "--prompt", "hello" }, "--mode requires one of")
+assert_error({ "--mode" }, "--mode requires one of: safe, auto, yolo")
+assert_error({ "--mode", "--prompt", "hello" }, "--mode requires one of: safe, auto, yolo")
 assert_error({ "--mode", "reckless" }, "invalid startup mode: reckless")
 assert_error({ "--wat" }, "unknown startup arg: --wat")
 assert_error({ "--session" }, "--session requires a session id")
@@ -61,8 +60,8 @@ assert_eq(cli.format, "json")
 assert_error({ "--frontend", "cli" }, "CLI requires a nonempty --prompt")
 assert_error({ "--frontend", "cli", "--resume", "s1" }, "CLI requires a nonempty --prompt")
 assert_error({ "--frontend", "cli", "--prompt", " " }, "--prompt requires a prompt")
-assert_error({ "--frontend", "other" }, "invalid frontend")
+assert_error({ "--frontend", "other" }, "invalid frontend: other")
 assert_error({ "--resume", "a", "--session", "b" }, "contradictory session selectors")
 assert_error({ "--resume", "../a" }, "invalid session id")
-assert_error({ "--format", "stream-json" }, "invalid format")
+assert_error({ "--format", "stream-json" }, "invalid format: stream-json")
 print("starter_startup_test: all assertions passed")

@@ -170,9 +170,9 @@ function M.run(argv)
   local args = { "--frontend", "cli" }
   for _, arg in ipairs(argv or {}) do args[#args + 1] = arg end
   if #args == 3 and args[3]:sub(1, 1) ~= "-" then table.insert(args, 3, "--prompt") end
-  local ok, opts = pcall(require("libs.startup").parse, args)
-  if not ok then
-    stderr("nefor: " .. tostring(opts) .. "\n")
+  local opts, err = require("libs.startup").parse(args)
+  if err then
+    stderr("nefor: " .. err .. "\n")
     nefor.engine.shutdown { code = 2, reason = "invalid CLI invocation", grace_ms = 2000 }
     return 2
   end
