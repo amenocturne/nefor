@@ -652,17 +652,17 @@ local function receive_msg(entry)
     return
   end
 
-  if kind == "sessions.flush_request" then
+  if kind == session_protocol.flush_requested.kind then
     if state.current_session_file then
       local ok, err = state.current_session_file:flush()
       if not ok then persistence_failed(err) end
     elseif not persistence_error then
       persistence_failed("No session transcript was opened for the request")
     end
-    send_msg({ kind = "control", event = "sessions.flush_done", extra = {
+    send_control(session_protocol.flush_done {
       request_id = decoded.body.request_id, session_id = state.current_session_id,
       error = persistence_error,
-    } })
+    })
     return
   end
 

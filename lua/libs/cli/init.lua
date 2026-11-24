@@ -60,7 +60,7 @@ function M.start(opts)
     result = outcome
     phase = "flushing"
     local admitted, err = envelope.checked_emit_as("cli", nil,
-      { kind = "sessions.flush_request", request_id = request_id })
+      session_protocol.flush_requested { request_id = request_id })
     if not admitted then
       result.status = "error"
       result.error = { code = "session_failure",
@@ -126,7 +126,7 @@ function M.start(opts)
     elseif phase == "submitted" and kind == "agentic_loop.request_completed" and body.request_id == request_id then
       flush { session_id = body.session_id, request_id = request_id,
         status = body.status, answer = body.answer or "", error = body.error }
-    elseif phase == "flushing" and kind == "sessions.flush_done" and body.request_id == request_id then
+    elseif phase == "flushing" and kind == session_protocol.flush_done.kind and body.request_id == request_id then
       if body.error then result.status = "error"; result.error = body.error end
       finish(result)
     elseif kind == "chat.error.append" and phase == "starting" then
