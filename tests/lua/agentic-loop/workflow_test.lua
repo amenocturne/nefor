@@ -1804,6 +1804,7 @@ do
   local query = find_kind(decode_calls(), "conversation.context.request")
   assert(query ~= nil, "overall resume completion requests one manager context snapshot")
   assert_eq(query.body.scope, "active_lead", "resume reads the active lead, not a projected id")
+  assert_eq(query.body.view, "history", "resume requests the full history without a tail copy")
   assert_eq(agentic_loop.is_ready(), false, "the first request waits for the snapshot")
   local function late_replay_delta(change, sequence)
     raw_send_to_loop("conversation-manager", {
@@ -1823,7 +1824,6 @@ do
     context = {
       watermark = 20,
       messages = resumed_messages,
-      tail_messages = resumed_messages,
       history_length = #resumed_messages,
       compaction = { status = "completed", checkpoint = { sealed = "resume" } },
     },

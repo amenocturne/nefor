@@ -231,6 +231,15 @@ function M.build(options)
         code = "conversation_watermark_stale" })
       return
     end
+    if context then
+      if body.view == "history" then
+        context.tail_messages = nil
+      elseif body.view == "model" and context.compaction then
+        -- Provider submission reads canonical history locally; this reply
+        -- need not carry the prefix covered by the checkpoint.
+        context.messages = nil
+      end
+    end
     local payload = encode({
       kind = "conversation.context.snapshot",
       request_id = body.request_id,

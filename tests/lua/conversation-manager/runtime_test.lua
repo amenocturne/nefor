@@ -284,7 +284,22 @@ eq(internal_context.messages[4].input_cause, "internal_async_completion",
 eq(internal_context.messages[4].text, "[mag_run(run_id=sub) result] payload",
   "internal completion remains available for agent consumption")
 
+local function snapshot(view, provider, model)
+  receive({ kind = "conversation.context.request", request_id = "view-" .. view,
+    conversation_id = "replayed", view = view, provider = provider, model = model })
+  local reply = last_body()
+  eq(reply.kind, "conversation.context.snapshot")
+  eq(reply.request_id, "view-" .. view)
+  return reply.context
+end
+
 local frozen = reader:context("replayed")
+local history = snapshot("history")
+eq(#history.messages, 4, "history view preserves the full transcript")
+eq(history.tail_messages, nil, "history view omits the duplicate tail")
+local model = snapshot("model")
+eq(#model.messages, 4, "model view preserves uncompacted history")
+eq(#model.tail_messages, 4, "model view without a checkpoint is unchanged")
 receive({
   kind = "conversation.context.compact.request", request_id = "compact-1",
   epoch_id = frozen.policy_state.epoch_id, history_id = frozen.history_id,
@@ -295,6 +310,9 @@ receive({
 eq(last_body().kind, "conversation.context.compact.accepted")
 delta = body_at(#emitted - 1)
 eq(delta.change.kind, "context_compaction_pending")
+eq(delta.change.context, nil, "only input carries the frozen context")
+eq(#delta.change.input.context.messages, 4, "adapter receives the frozen prefix")
+eq(delta.change.input.context.tail_messages, nil, "no checkpoint means no distinct tail")
 eq(delta.change.compaction.history_cutoff, 4)
 eq(delta.change.compaction.provider, "chatgpt", "pending compaction preserves routing provider")
 eq(delta.change.compaction.model, "gpt-5.6-sol", "pending compaction preserves the selected model")
@@ -311,6 +329,7 @@ receive({
 })
 delta = last_body()
 eq(delta.change.kind, "context_compaction_completed")
+eq(delta.change.context, nil, "compaction completion carries metadata, not history")
 eq(delta.change.compaction.checkpoint, nil, "opaque checkpoint stays out of broadcast deltas")
 
 receive({
@@ -323,6 +342,20 @@ eq(#context.messages, 4, "full neutral history remains universally available")
 eq(#context.tail_messages, 0, "checkpoint tail begins after its cutoff")
 eq(context.compaction.checkpoint.artifact, "provider-owned")
 eq(context.compaction.provider, "chatgpt")
+
+history = snapshot("history")
+eq(#history.messages, 4, "history view still includes the compacted prefix")
+eq(history.tail_messages, nil)
+model = snapshot("model", "chatgpt", "gpt-5.6-sol")
+eq(model.messages, nil, "compacted model view omits full history")
+eq(#model.tail_messages, 0, "compacted model view retains its tail")
+eq(model.history_length, 4, "MAG still sees the full history length for cutoffs")
+eq(model.compaction.checkpoint.artifact, "provider-owned")
+local unmatched = snapshot("model", "chatgpt", "other-model")
+eq(#unmatched.messages, 4, "a model without a matching checkpoint gets full history")
+local local_context = reader:context("replayed")
+eq(#local_context.messages, 4, "filtered replies do not trim the local reader")
+eq(#local_context.tail_messages, 0)
 
 receive({ kind = "conversation.active.set", request_id = "active-1", conversation_id = "replayed" })
 local active_changed = last_body()

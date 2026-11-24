@@ -421,6 +421,13 @@ and reads manager-owned context at the required watermark. It is a transport
 ledger, not another transcript. Replies are accepted only from the canonical
 manager or the matching provider edge; reads and continuations are deferred.
 
+On the bus, `conversation.context.request` can select `view = "history"`
+(full `messages` without `tail_messages`, used by the lead) or `view = "model"`
+(omit full `messages` when a checkpoint is selected, retaining the checkpoint
+and tail). Without a view, or for a model read without a selected checkpoint,
+the snapshot retains both fields. The provider compositor reads the untrimmed
+canonical context locally, including full history for a checkpoint it cannot use.
+
 Enabled policy uses the latest applicable successful completed-response TOTAL
 measurement divided by the advertised **regular** window, with exact unrounded
 comparisons. Missing capacity fails preparation rather than inventing a limit.
@@ -444,7 +451,10 @@ completion: a continuation waits for the matching recorded completion/failure
 and a fresh canonical read. Only a completed commit replaces the opaque context
 checkpoint and advances the epoch; failure preserves measurement and eligibility.
 The compositor delegates to a replaceable capability/operation adapter and owns
-its temporary resource cleanup, not the artifact's contents. Manual `/compact`
+its temporary resource cleanup, not the artifact's contents. A pending
+compaction delta carries its frozen prefix only in `change.input.context`,
+with a tail only if a checkpoint was selected. Completion and failure deltas
+carry compaction metadata without a context snapshot. Manual `/compact`
 queries fresh canonical context and binds the same epoch, history, watermark and
 safe cutoff before admission. Cancellation, actor teardown and session changes
 detach pending callbacks, settle/cancel owned operations, and ignore late native

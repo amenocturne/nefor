@@ -284,6 +284,7 @@ local function new(opts, test_hooks)
       kind = "conversation.context.request",
       request_id = request_id,
       scope = resume and "active_lead" or nil,
+      view = "history",
       conversation_id = state.conversation_id,
     })
     return true
@@ -1501,7 +1502,7 @@ local function new(opts, test_hooks)
     if turn.terminal_query == nil then
       turn.terminal_query = "lead-terminal-" .. envelope.uuid_lite()
       emit("conversation-manager", { kind = "conversation.context.request",
-        request_id = turn.terminal_query, conversation_id = state.conversation_id })
+        request_id = turn.terminal_query, conversation_id = state.conversation_id, view = "history" })
     end
   end
 
