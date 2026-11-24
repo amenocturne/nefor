@@ -50,7 +50,7 @@ local probe = [=[
 import nefor.{ShellScriptParams, Timeout, compile_graph, script}
 compile_graph(script("child-probe", ShellScriptParams {
   script: "until test -f %s; do sleep 0.05; done; printf '%s'",
-  cwd: ".", timeout: Timeout.Seconds(8),
+  cwd: ".", timeout: %s,
 }))
 ]=]
 
@@ -83,9 +83,11 @@ local function child_result(result, prefix)
   return mock.text(prefix .. value.stdout)
 end
 
+-- The driver waits for the child-ready answer. Do not race its wait with a
+-- separate short timeout in the probe that produces the answer.
 local probes = {
-  ['check child started'] = {run = 'lifecycle-ready', marker = 'child-ready', text = 'child ready', prefix = 'Before termination: '},
-  ['check surviving child'] = {run = 'lifecycle-probe', marker = 'child-finished', text = 'child finished', prefix = 'After termination: '},
+  ['check child started'] = {timeout = 'Timeout.Unlimited', run = 'lifecycle-ready', marker = 'child-ready', text = 'child ready', prefix = 'Before termination: '},
+  ['check surviving child'] = {timeout = 'Timeout.Seconds(8)', run = 'lifecycle-probe', marker = 'child-finished', text = 'child finished', prefix = 'After termination: '},
 }
 
 local function probe_for_run(run)
@@ -153,7 +155,7 @@ function M.respond(request, decoded)
       return mock.tool_call('mag-terminate', {run_id = parent_id})
     elseif probes[last.content] then
       local spec = probes[last.content]
-      return apply(spec.run, probe:format(spec.marker, spec.text))
+      return apply(spec.run, probe:format(spec.marker, spec.text, spec.timeout))
     elseif last.content == 'retry typed workflow' then
       return apply('lifecycle-retry', retry)
     end
