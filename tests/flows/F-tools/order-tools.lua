@@ -1,6 +1,6 @@
 -- Staged as the starter's read-only-tools config for the ordering turn only.
 local tool = require('libs.tool')
-local display = require('libs.chat.tool_display')
+local display = require('nefor.tool_display')
 local source = require('libs.read-only-tools')
 local payload = {violet = 'violet order payload', copper = 'copper order payload', amber = 'amber order payload'}
 local settle_violet, copper_done, amber_done
@@ -16,8 +16,11 @@ end
 return {
   context = function() return '' end,
   project_notice = function() return function() end end,
-  build = function()
+  build = function(_, gate, instruction_cwd)
     return source.build {
+      gate = gate,
+      instruction_cwd = instruction_cwd,
+      skills_dir = instruction_cwd .. '/skills',
       include = {'discover_instruction_files', 'skill'},
       extra_tools = {tool.define {
         name = 'order_probe',
