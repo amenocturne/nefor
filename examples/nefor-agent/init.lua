@@ -351,6 +351,9 @@ agentic_loop.install()
 actor.spawn(agentic_loop)
 
 local provider = require("libs.compositors.provider")
+local function selected_provider()
+  return agentic_loop.model_snapshot().provider
+end
 for _, p in ipairs(cfg.providers or {}) do
   if p.kind == "mock" then
     -- mock-plugin speaks the same wire protocol as the openai-provider
@@ -367,7 +370,7 @@ for _, p in ipairs(cfg.providers or {}) do
       },
       {
         translator = require("openai-provider").translator,
-        agentic_loop = agentic_loop,
+        selected_provider = selected_provider,
         conversations = conversation_reader,
         project_skill_notice = project_skills,
       }
@@ -383,7 +386,7 @@ for _, p in ipairs(cfg.providers or {}) do
       {
         translator = require("openai-provider").translator,
         static_token = p.static_token,
-        agentic_loop = agentic_loop,
+        selected_provider = selected_provider,
         conversations = conversation_reader,
         project_skill_notice = project_skills,
         request_additions = p.request_additions,
@@ -403,7 +406,7 @@ for _, p in ipairs(cfg.providers or {}) do
       {
         translator = require("chatgpt-provider").translator,
         tool_gate = tool_settings.gate,
-        agentic_loop = agentic_loop,
+        selected_provider = selected_provider,
         conversations = conversation_reader,
         project_skill_notice = project_skills,
         usage = p.usage,

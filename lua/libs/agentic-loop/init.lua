@@ -79,10 +79,10 @@ local function new(opts, test_hooks)
   if type(current_session_id) ~= "function" then
     return invalid("current_session_id must be a function")
   end
-  if opts.cancel_workflow_request ~= nil and type(opts.cancel_workflow_request) ~= "function" then
+  if type(opts.cancel_workflow_request) ~= "function" then
     return invalid("cancel_workflow_request must be a function")
   end
-  for _, key in ipairs({ "tool_gate", "login_message", "provider" }) do
+  for _, key in ipairs({ "tool_gate", "login_message", "provider", "sessions_root" }) do
     if type(opts[key]) ~= "string" or opts[key] == "" then
       return invalid(key .. " must be a non-empty string")
     end
@@ -1991,7 +1991,7 @@ local function new(opts, test_hooks)
         if id == request_id then kill_active_lead_run(); break end
       end
     end
-    if cancel_workflow_request then cancel_workflow_request(request_id, err) end
+    cancel_workflow_request(request_id, err)
     request_lifecycle:recheck(request_id)
     return true
   end

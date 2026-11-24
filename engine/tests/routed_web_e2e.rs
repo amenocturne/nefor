@@ -73,14 +73,12 @@ local conversations = {{
     return {{ messages = {{}}, tail_messages = {{}}, watermark = 0 }}
   end,
 }}
-local agentic_loop = {{ config = function() return {{ provider = "chatgpt" }} end }}
 actor.spawn(provider.spawn_spec("chatgpt", {{
   "{provider_binary}", "--name", "chatgpt", "--base-url", "{endpoint}",
 }}, {{
   translator = require("chatgpt-provider").translator,
   tool_gate = "tool-gate",
   static_token = "synthetic-test-token",
-  agentic_loop = agentic_loop,
   conversations = conversations,
 }}))
 actor.spawn(actor.identity_spec("tool-gate", {{

@@ -1920,6 +1920,7 @@ mod tests {
             }) do loop[name] = function() end end
             local lead = assert(lead_workflow.new({
               tool_gate = "tool-gate",
+              sessions_root = "/unused/sessions",
               current_session_id = function() return "test-session" end,
               agentic_loop = loop,
               resolve_model_snapshot = function() return {} end,

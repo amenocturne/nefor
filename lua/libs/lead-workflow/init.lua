@@ -220,6 +220,12 @@ local function new(opts, test_hooks)
   }
 
   local SOURCE_NAME = "lead-workflow"
+  local tool_delivery_invocations = {
+    [tool_gate] = tool_gate .. ".tool.invoke",
+    [SOURCE_NAME] = SOURCE_NAME .. ".tool.invoke",
+    ["basic-tools"] = "basic-tools.capability.invoke",
+    ["git-worktree"] = "git-worktree.capability.invoke",
+  }
 
   local register_active_run
   local submit_loaded_run
@@ -2065,9 +2071,6 @@ local function new(opts, test_hooks)
   end
 
   local function configure(settings)
-    if settings.sessions_root ~= nil and (type(settings.sessions_root) ~= "string" or settings.sessions_root == "") then
-      return invalid("sessions_root must be a non-empty string")
-    end
     local build, err = mag.project_build_options(settings.project_build)
     if err then return invalid(err.message) end
     local roots = settings.dependency_module_roots
@@ -2092,7 +2095,9 @@ local function new(opts, test_hooks)
       return invalid("resolve_model_snapshot must be a function")
     end
     if workspace_store == nil or settings.sessions_root ~= nil then
-      workspace_store = mag.new { sessions_root = settings.sessions_root }
+      local store, workspace_err = mag.new { sessions_root = settings.sessions_root }
+      if workspace_err then return invalid(workspace_err.message) end
+      workspace_store = store
     end
     project_build = build
     dependency_module_roots = copy_roots(roots)
@@ -2213,14 +2218,17 @@ local function new(opts, test_hooks)
     if (kind == "ncp.delivery_failed" and body.peer ~= "mag")
         or ((kind == "engine.plugin_transport_failed" or kind == "engine.plugin_delivery_lost")
           and body.plugin ~= "mag") then
-      local peer = body.peer or body.plugin
-      if type(peer) ~= "string" then return end
+      local peer = body.plugin
+      if kind == "ncp.delivery_failed" then peer = body.peer end
+      -- Select the failed destination, not the actor reporting failure.
+      local invoke_kind = tool_delivery_invocations[peer]
+      if not invoke_kind then return end
       local identified = false
       if kind == "ncp.delivery_failed" and body.extent == "none" then
         for _, correlation in ipairs(body.correlations or {}) do
           -- Source and id are supplied by the failed egress, never parsed from
           -- opaque actor identities. The gate owns inner-to-outer rewriting.
-          if (correlation.kind == peer .. ".capability.invoke" or correlation.kind == peer .. ".tool.invoke")
+          if correlation.kind == invoke_kind
               and type(correlation.id) == "string" then
             identified = true
             emit_as(peer, nil, { kind = "tool.result", id = correlation.id,

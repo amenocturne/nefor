@@ -73,9 +73,8 @@ local tool = require("libs.tool")
 --   translator (required) — selected provider translator factory
 --     (name, { tool_gate }) -> translator.
 --
---   agentic_loop (required) — the agentic-loop module table, injected
---     by the caller. Eliminates the require-time cycle between this
---     compositor and agentic-loop.
+--   selected_provider — if the composition sends providerless effort
+--     changes, a function returning the currently selected provider name.
 --
 --   conversations (required) — conversation-manager's runtime read facet.
 --     context(conversation_id) supplies provider-neutral history and
@@ -90,9 +89,9 @@ function M.spawn_spec(name, command, opts)
   end
   opts = opts or {}
   local hooks = opts.hooks or {}
-  local al = opts.agentic_loop
-  if al == nil then
-    error("provider.spawn_spec: opts.agentic_loop is required")
+  local selected_provider = opts.selected_provider
+  if selected_provider ~= nil and type(selected_provider) ~= "function" then
+    return nil, require("core.settings").invalid("provider.spawn_spec: opts.selected_provider must be a function")
   end
   local conversations = opts.conversations
   if type(conversations) ~= "table" or type(conversations.context) ~= "function" then
@@ -1222,13 +1221,11 @@ function M.spawn_spec(name, command, opts)
           handle_provider(env.body)
           goto continue
         end
-        if type(env.body) == "table"
-            and env.body.kind == session_protocol.reasoning_selected.kind
-            and env.body.provider == nil then
-          local cfg = al.config and al.config() or nil
-          if type(cfg) == "table" and cfg.provider == name then
-            env.body.provider = name
-          end
+        if kind == session_protocol.reasoning_selected.kind and body.provider == nil
+            and selected_provider and selected_provider() == name then
+          env = clone_table(env)
+          env.body = clone_table(body)
+          env.body.provider = name
         end
 
         if type(env.body) == "table"

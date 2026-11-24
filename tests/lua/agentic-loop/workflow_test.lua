@@ -23,6 +23,7 @@ local workspace = require("libs.mag-workspace").new { sessions_root = sessions_r
 local function loop_options(extra)
   local opts = {
     sessions_root = sessions_root,
+    cancel_workflow_request = function() end,
     current_session_id = function() return session_id end,
     provider = "ollama", tool_gate = "tool-gate",
     login_message = "Sign in to the configured provider before retrying.",
@@ -40,6 +41,17 @@ local function assert_eq(actual, expected, msg)
       "assertion failed: %s\n  expected: %s\n  actual:   %s",
       msg or "values differ",
       tostring(expected), tostring(actual)), 2)
+  end
+end
+
+for _, key in ipairs({ "cancel_workflow_request", "sessions_root" }) do
+  for _, value in ipairs({ false, 42 }) do
+    local opts = loop_options()
+    opts[key] = value or nil
+    local actor, err = loop_factory.new(opts)
+    assert_eq(actor, nil, key)
+    assert_eq(err.code, "invalid_agentic_loop_config")
+    assert(err.message:find(key, 1, true))
   end
 end
 

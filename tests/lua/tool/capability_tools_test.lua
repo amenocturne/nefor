@@ -97,19 +97,31 @@ eq(missing_spec, nil, "missing binary returns no capability spec")
 eq(missing_err.code, "invalid_setting", "missing binary returns a settings error")
 do
   local classify = function() return "safe" end
-  local ok, err = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", max_read_bytes = 1, classify_command = classify, classify_argv = classify })
+  local ok, err = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", max_read_bytes = 1, classify_command = classify, classify_argv = classify, on_capability_lost = function() end })
   eq(ok, false, "write_file's Default decision must be chosen by the composition")
   assert(tostring(err):find("decide_write is not defined", 1, true), tostring(err))
-  ok, err = pcall(tools.git_worktree_actor_spec, { gate = "tool-gate", binary = "/bin/git-worktree" })
+  ok, err = pcall(tools.git_worktree_actor_spec, { gate = "tool-gate", binary = "/bin/git-worktree", on_capability_lost = function() end })
   eq(ok, false, "the worktree tools' Default decisions must be chosen by the composition")
   assert(tostring(err):find("decide_create and decide_open are not defined", 1, true), tostring(err))
+end
+for _, case in ipairs({
+  { build = tools.basic_actor_spec, opts = { gate = "tool-gate", binary = "/bin/basic-tools", max_read_bytes = 1 } },
+  { build = tools.git_worktree_actor_spec, opts = { gate = "tool-gate", binary = "/bin/git-worktree" } },
+}) do
+  for _, value in ipairs({ false, "not a callback" }) do
+    case.opts.on_capability_lost = value or nil
+    local spec, err = case.build(case.opts)
+    eq(spec, nil, "required loss callback returns no spec")
+    eq(err.code, "invalid_setting")
+    assert(err.message:find("on_capability_lost", 1, true))
+  end
 end
 eq(basic.name, "basic-tools", "actor keeps the basic-tools source name")
 eq(table.concat(basic.command, " "), "/bin/basic-tools --read-file-max-bytes 12345",
   "binary receives the read cap and no gate flag")
 same(hello(basic), read_fixture("basic-tools-advertisement.json"))
 local worktree = tools.git_worktree_actor_spec {
-  gate = "tool-gate", binary = "/bin/git-worktree",
+  gate = "tool-gate", binary = "/bin/git-worktree", on_capability_lost = function() end,
   decide_create = { "unsure", "it creates a Git worktree and a branch" },
   decide_open = "safe",
 }

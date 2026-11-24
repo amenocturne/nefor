@@ -42,7 +42,7 @@ fn starter_chatgpt_command_has_no_web_search_bypass_and_compositor_advertises_ro
         local spec = require("libs.compositors.provider").spawn_spec(
           "chatgpt", { "/bin/true" }, {
             translator = require("chatgpt-provider").translator, tool_gate = "selected-gate",
-            agentic_loop = {}, conversations = { context = function() return { messages = {} } end },
+            conversations = { context = function() return { messages = {} } end },
           })
         spec.to_plugin({{ type = "event", from = "selected-gate", body = {
           kind = "selected-gate.hello",
@@ -172,7 +172,7 @@ fn provider_adapter_owns_universal_compaction_lifecycle() {
         r#"
         local op = require("libs.compositors.provider")
         local spec = op.spawn_spec("chatgpt", { "/bin/true" }, {
-          agentic_loop = {}, translator = require("chatgpt-provider").translator, tool_gate = "tool-gate",
+          translator = require("chatgpt-provider").translator, tool_gate = "tool-gate",
           conversations = {
             context = function(_, conversation_id)
               assert(conversation_id == "lead")
@@ -247,7 +247,7 @@ fn provider_adapter_normalizes_structured_compaction_errors() {
         end
         local op = require("libs.compositors.provider")
         local spec = op.spawn_spec("broken", { "/bin/true" }, {
-          agentic_loop = {}, translator = require("throwing-provider").translator,
+          translator = require("throwing-provider").translator,
           conversations = { context = function()
             return { messages = {{ role = "user", content = "context" }} }
           end },
@@ -293,7 +293,7 @@ fn provider_adapter_recovers_the_concrete_missing_model_failure() {
           end }
         end
         local spec = require("libs.compositors.provider").spawn_spec("returned", { "/bin/true" }, {
-          agentic_loop = {}, translator = require("returning-provider").translator,
+          translator = require("returning-provider").translator,
           conversations = { context = function()
             return { messages = {{ role = "user", content = "context" }} }
           end },
@@ -325,7 +325,6 @@ fn unsupported_provider_returns_universal_compaction_failure() {
         local op = require("libs.compositors.provider")
         local spec = op.spawn_spec("ollama", { "/bin/true" }, {
           translator = require("openai-provider").translator,
-          agentic_loop = {},
           conversations = {
             context = function()
               return { messages = {{ role = "user", content = "context" }}, watermark = 3 }
@@ -373,7 +372,6 @@ fn provider_adapter_keeps_expanded_requests_private_and_reports_generic_events()
         }]])
         local spec = op.spawn_spec("ollama", { "/bin/true" }, {
           translator = require("openai-provider").translator,
-          agentic_loop = {},
           request_additions = { usage = { include = true } },
           conversations = {
             context = function(_, conversation_id)
@@ -469,7 +467,6 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         local function options()
           return {
             translator = require("openai-provider").translator,
-            agentic_loop = {},
             conversations = { context = function() return { messages = {} } end,
               watermark = function() return 0 end },
             usage = {
@@ -673,7 +670,6 @@ fn provider_adapter_keeps_newer_model_selection_pending_after_a_stale_ack() {
         local spec = require("libs.compositors.provider").spawn_spec(
           "openrouter", { "/bin/true" }, {
             translator = require("openai-provider").translator,
-            agentic_loop = {},
             conversations = { context = function() return { messages = {} } end },
           })
         spec.to_plugin({{ type = "event", from = "chat", body = {
@@ -713,7 +709,6 @@ fn provider_adapter_cancels_private_request_without_publishing_native_control() 
         local op = require("libs.compositors.provider")
         local spec = op.spawn_spec("ollama", { "/bin/true" }, {
           translator = require("openai-provider").translator,
-          agentic_loop = {},
           conversations = {
             context = function()
               return { messages = {{ role = "user", content = "hello" }}, watermark = 1 }
@@ -962,7 +957,7 @@ fn provider_output_errors_and_capability_loss_release_exact_requests_once() {
     lua.load(r#"
       local spec = require("libs.compositors.provider").spawn_spec("owner", {"/bin/true"}, {
         translator = require("openai-provider").translator,
-        agentic_loop = {}, conversations = {
+        conversations = {
           context = function() return {messages = {}, watermark = 1} end,
           watermark = function() return 1 end,
         },
@@ -1025,7 +1020,7 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
       local actor, ncp = require("core.actor"), require("core.ncp")
       actor.install()
       local spec = require("libs.compositors.provider").spawn_spec("owner", {"/bin/true"}, {
-        translator=require("chatgpt-provider").translator, tool_gate="tool-gate", agentic_loop={}, conversations={
+        translator=require("chatgpt-provider").translator, tool_gate="tool-gate", conversations={
           context=function() return {messages={{role="user", content="context"}}, watermark=1} end,
           watermark=function() return 1 end,
         },
@@ -1133,7 +1128,7 @@ fn replaceable_compaction_uses_frozen_prefix_and_settles_before_cleanup() {
         end}
       end
       local spec=require("libs.compositors.provider").spawn_spec("alternate",{"/bin/true"},{
-        translator=require("alternate-compactor").translator,agentic_loop={},conversations={
+        translator=require("alternate-compactor").translator,conversations={
           context=function() error("must not reread mutable head") end}})
       local input={request={request_id="r",conversation_id="lead",provider="alternate",model="m",
         epoch_id="epoch",history_id={1},trigger="self"},context={messages={{role="user",content="frozen prefix"}}}}
@@ -1167,7 +1162,7 @@ fn compaction_cancellation_releases_only_correlated_resource_and_late_terminal_i
     set_package_path(&lua).expect("set package.path");
     lua.load(r#"
       local spec=require("libs.compositors.provider").spawn_spec("chatgpt",{"/bin/true"},{
-        translator=require("chatgpt-provider").translator,tool_gate="gate",agentic_loop={},conversations={context=function() error("no reread") end}})
+        translator=require("chatgpt-provider").translator,tool_gate="gate",conversations={context=function() error("no reread") end}})
       local env={type="event",from="conversation-manager",body={kind="conversation.projection.delta",conversation_id="lead",
         change={kind="context_compaction_pending",input={request={request_id="cancel",conversation_id="lead",provider="chatgpt",model="m"},
           context={messages={{role="user",content="prefix"}}}}}}}
@@ -1198,7 +1193,7 @@ fn adapter_preparation_waits_for_observed_regular_capacity_without_polling() {
     set_package_path(&lua).expect("set package.path");
     lua.load(r#"
       local op=require("libs.compositors.provider")
-      local opts={translator=require("chatgpt-provider").translator,tool_gate="gate",agentic_loop={},conversations={context=function() return {} end}}
+      local opts={translator=require("chatgpt-provider").translator,tool_gate="gate",conversations={context=function() return {} end}}
       local spec=op.spawn_spec("chatgpt",{"/bin/true"},opts)
       local input={provider="chatgpt",model="m",policy={soft_percent=60,step_percent=10,hard_percent=90}}
       local first=spec.compaction.prepare(input)
@@ -1216,7 +1211,7 @@ fn adapter_preparation_waits_for_observed_regular_capacity_without_polling() {
       input.model="bad"
       assert(spec.compaction.prepare(input).error.code=="compaction_capacity_missing")
       assert(#_test.delivered()==0)
-      local unsupported=op.spawn_spec("openai",{"/bin/true"},{translator=require("openai-provider").translator,agentic_loop={},conversations={context=function() return {} end}})
+      local unsupported=op.spawn_spec("openai",{"/bin/true"},{translator=require("openai-provider").translator,conversations={context=function() return {} end}})
       input.provider="openai"
       assert(unsupported.compaction.prepare(input).error.code=="compaction_unsupported")
       input.policy=nil
@@ -1295,7 +1290,7 @@ fn canonical_retry_preserves_progress_and_toasts_only_pending_current_requests()
         r#"
       local spec = require("libs.compositors.provider").spawn_spec("native", {"/bin/true"}, {
         translator = require("openai-provider").translator,
-        agentic_loop = {}, conversations = {context = function()
+        conversations = {context = function()
           return {messages={{role="user",content="hello"}},watermark=1}
         end},
       })

@@ -574,6 +574,8 @@ end
 
 local agentic_loop_mod = assert(require("libs.agentic-loop").new({
   current_session_id = function() return nil end,
+  sessions_root = "/unused/sessions",
+  cancel_workflow_request = function() end,
   provider = "ollama", tool_gate = "tool-gate",
   login_message = "Sign in to the configured provider before retrying.",
   lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead-turn.mag" },
@@ -584,7 +586,7 @@ local openai_provider  = require("libs.compositors.provider")
 local function build_provider_chain(name, opts)
   opts = opts or {}
   opts.translator = require("openai-provider").translator
-  opts.agentic_loop = agentic_loop_mod
+  opts.selected_provider = function() return agentic_loop_mod.model_snapshot().provider end
   opts.conversations = opts.conversations or {
     context = function()
       return { messages = {}, watermark = 0 }
@@ -660,6 +662,35 @@ local function test_openai_adapter_no_static_token_skips_injection()
       "no static_token → no injection"
     )
   end
+end
+
+local function test_providerless_effort_follows_current_provider_without_mutating_broadcast()
+  reset()
+  reset_loop()
+  local ollama = build_provider_chain("ollama")
+  local alternate = build_provider_chain("alternate")
+  local function expect_route(body, target, replay)
+    _test.calls_clear()
+    local env = { type = "event", from = "nefor-tui", body = body, replay = replay }
+    local original_provider = body.provider
+    ollama.to_plugin({ env })
+    alternate.to_plugin({ env })
+    assert_eq(body.provider, original_provider, "provider routing must not mutate the shared event")
+    local calls = _test.calls()
+    assert_eq(#calls, target and 1 or 0, "effort delivery count")
+    if target then
+      assert_eq(calls[1].target, target, "effort recipient")
+      local delivered = json.decode(calls[1].payload).body
+      assert_eq(delivered.kind, target .. ".reasoning.set")
+      assert_eq(delivered.effort, body.effort)
+    end
+  end
+  local implicit = { kind = "chat.reasoning.set", effort = "high" }
+  expect_route(implicit, "ollama")
+  agentic_loop_mod.set_model("alternate", "new-model")
+  expect_route(implicit, "alternate")
+  expect_route({ kind = "chat.reasoning.set", effort = "low", provider = "ollama" }, "ollama")
+  expect_route(implicit, nil, true)
 end
 
 local function test_openai_followup_history_json_encodes_canonical_tool_arguments()
@@ -1216,6 +1247,7 @@ local function test_typed_admission_failures_are_not_enqueue_failures()
 end
 
 local tests = {
+  { name = "providerless_effort_follows_current_provider_without_mutating_broadcast", fn = test_providerless_effort_follows_current_provider_without_mutating_broadcast },
   { name = "typed_admission_failures_are_not_enqueue_failures", fn = test_typed_admission_failures_are_not_enqueue_failures },
   { name = "delivery_failures_are_bounded_local_and_not_replayed", fn = test_delivery_failures_are_bounded_local_and_not_replayed },
   { name = "ready_triggers_ready_ok_reply", fn = test_ready_triggers_ready_ok_reply },

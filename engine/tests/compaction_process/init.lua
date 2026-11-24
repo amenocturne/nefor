@@ -14,7 +14,7 @@ actor.spawn(require("libs.conversation-manager.runtime").build{service=service,e
   if body.kind=="conversation.context.notice.accepted" or body.kind=="conversation.context.snapshot" then nefor.engine.send(payload) end
   if held_ack and body.kind=="conversation.fact.recorded" and body.event.sequence==2 then nefor.engine.send(held_ack); held_ack=nil end
 end})
-actor.spawn(require("libs.compositors.provider").spawn_spec("gpt",{BIN.."/mock-plugin","--script",DIR.."/provider.lua","--lua-root",ROOT.."/lua"},{translator=require(CASE=="unsupported" and "openai-provider" or "chatgpt-provider").translator,tool_gate="tool-gate",agentic_loop={config=function() return {provider="gpt"} end},conversations=service:reader()}))
+actor.spawn(require("libs.compositors.provider").spawn_spec("gpt",{BIN.."/mock-plugin","--script",DIR.."/provider.lua","--lua-root",ROOT.."/lua"},{translator=require(CASE=="unsupported" and "openai-provider" or "chatgpt-provider").translator,tool_gate="tool-gate",conversations=service:reader()}))
 local tool=require("libs.tool")
 actor.spawn(tool.actor{gate="tool-gate",source=tool.source{name="test-tools",tools={tool.define{approval={ReadOnly={decide="safe",describe=tool.nothing},Default={decide="safe",describe=tool.nothing}},prepare=tool.nothing,name="echo",description="Deterministic sibling",parameters={type="object",properties={},additionalProperties=false},display={compact={label="echo"},expanded={label="echo",fields=nefor.json.mark_array({})},result={kind="content",fields=nefor.json.mark_array({})}},execute=function(args,call) call.ok("sibling done") end}}}})
 actor.spawn(actor.identity_spec("tool-gate",{BIN.."/tool-gate"}))

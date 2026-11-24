@@ -10,6 +10,7 @@ local sessions_root = nefor.fs.data_root() .. "/sessions"
 local sessions = assert(require("libs.sessions").new({ root = sessions_root }, true))
 local agentic_loop = assert(require("libs.agentic-loop").new({
   current_session_id = sessions.current_id,
+  sessions_root = sessions_root,
   cancel_workflow_request = function(id, err) return lw.cancel_request(id, err) end,
   provider = "ollama", tool_gate = "tool-gate",
   login_message = "Sign in to the configured provider before retrying.",
@@ -63,6 +64,14 @@ do
   assert_eq(actor, nil)
   assert_eq(err.code, "invalid_lead_workflow_config")
   assert_true(err.message:find("resolve_model_snapshot", 1, true))
+  for _, value in ipairs({ false, "", 42 }) do
+    opts = workflow_options()
+    opts.sessions_root = value or nil
+    actor, err = workflow_factory.new(opts)
+    assert_eq(actor, nil)
+    assert_eq(err.code, "invalid_lead_workflow_config")
+    assert_true(err.message:find("sessions_root", 1, true))
+  end
   local first = assert(workflow_factory.new(workflow_options(), true))
   local second = assert(workflow_factory.new(workflow_options(), true))
   assert_true(first._internals.run_registry ~= second._internals.run_registry)
@@ -70,6 +79,10 @@ do
 end
 
 do
+  local missing, err = mag_workspace.new {}
+  assert_eq(missing, nil)
+  assert_eq(err.code, "invalid_mag_workspace_config")
+  assert_true(err.message:find("sessions_root", 1, true))
   local first_options = { sessions_root = "/first" }
   local first = mag_workspace.new(first_options)
   first_options.sessions_root = "/second"
@@ -2865,6 +2878,32 @@ for _, kind in ipairs({ "ncp.delivery_failed", "engine.plugin_transport_failed",
   assert_eq(completed.body.error.code, "capability_lost")
   assert_eq(completed.body.error.authority, "tool-gate")
   assert_eq(completed.body.error.outcome, "unknown")
+end
+
+-- A failure report's origin and the failed delivery destination are distinct.
+-- A provider or frontend failure does not invalidate the tool workflow.
+for _, body in ipairs({
+  { kind = "ncp.delivery_failed", peer = "unrelated-provider", extent = "none",
+    correlations = {{ kind = "unrelated-provider.tool.invoke", id = "unrelated-call" }} },
+  { kind = "ncp.delivery_failed", peer = "unrelated-provider", extent = "unknown" },
+  { kind = "engine.plugin_transport_failed", plugin = "nefor-tui" },
+  { kind = "engine.plugin_delivery_lost", plugin = "nefor-tui" },
+}) do
+  fresh()
+  local registry = lw._internals.run_registry
+  local run_id = registry:mint_run_id()
+  lw._internals.register_active_run(run_id, {}, "terminal", "surviving-dispatch",
+    "surviving-run", sessions.current_id())
+  feed("mag", { kind = "mag.run_started", run_id = run_id })
+  invoke_tool("surviving-waiter", "mag-await", { run_id = run_id })
+  _test.calls_clear()
+  feed(body.kind == "ncp.delivery_failed" and "tool-gate" or "engine", body)
+  assert_eq(#decode_calls(), 0, "unrelated destination must not settle calls or interrupt runs")
+  assert_eq(registry:get(run_id).status, "running")
+  feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed",
+    result = { text = "survived" } })
+  local completed = assert(tool_result("surviving-waiter"))
+  assert_eq(completed.body.output.result.text, "survived", "MAG still completes the workflow")
 end
 
 -- The live capability observation, not process exit timing, reconciles unknown

@@ -269,7 +269,6 @@ end
 --     runs/<key>/<node>/.../<node>/     one workspace per calling node
 --     runs/<run id>/<actor>.output      written by the runtime
 local function session_dir(root, session_id)
-  if not root then return nil end
   return root .. "/" .. session_id .. "/mag"
 end
 
@@ -553,7 +552,10 @@ M.template_actor_address = template_actor_address
 
 -- Each consumer gets its own workspace operations over the supplied root.
 function M.new(options)
-  local root = options.sessions_root
+  local root = type(options) == "table" and options.sessions_root
+  if type(root) ~= "string" or root == "" then
+    return nil, { code = "invalid_mag_workspace_config", message = "mag-workspace: sessions_root must be a non-empty string" }
+  end
   return {
     resolve_file = function(workspace, file)
       return resolve_file(root, workspace, file)
