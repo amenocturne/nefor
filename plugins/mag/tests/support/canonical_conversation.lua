@@ -13,7 +13,7 @@ nefor.engine = {
 local function provider(name, translator)
   if not providers[name] then
     providers[name]=require("libs.compositors.provider").spawn_spec(name, {}, {
-      translator_lib=translator or "openai-provider", tool_gate="tool-gate",
+      translator=require(translator or "openai-provider").translator, tool_gate="tool-gate",
       agentic_loop={config=function() return {provider=name} end},
       conversations=service:reader(),
     })

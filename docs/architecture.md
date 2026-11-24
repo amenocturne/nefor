@@ -43,7 +43,9 @@ inputs and review vocabulary are local nominal types; no library `Task` or
 compiler evidence, and generic records render as structured values.
 
 A model that authors MAG sees only the modules its configuration declares
-public. `libs.mag-context` takes `public_modules`, an ordered list of MAG source
+public. `libs.mag-context` takes the composition’s `reasoner_intro` text, placed
+after the authored system prompt and before the guides. It also takes
+`public_modules`, an ordered list of MAG source
 paths: a plain path is embedded verbatim in the `# MAG references` part of the
 prompt, and `{ path = ..., embed = false }` is listed with its path only, to be
 read when a task needs it. Each path must be a `.mag` or `.magl` file inside

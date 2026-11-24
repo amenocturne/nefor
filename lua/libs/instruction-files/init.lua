@@ -24,17 +24,11 @@ local function bucket(tbl, principal, create)
   return b
 end
 
-local function cwd()
-  local pwd = os.getenv("PWD")
-  if type(pwd) == "string" and pwd ~= "" then return pwd end
-  return "."
-end
-
 local function to_absolute(p, base)
   if type(p) ~= "string" or p == "" then return "" end
   if p:sub(1, 1) == "/" then return p end
-  local root = (type(base) == "string" and base ~= "") and base or cwd()
-  return root .. "/" .. p
+  assert(type(base) == "string" and base ~= "", "instruction-files: relative path needs a base directory")
+  return base .. "/" .. p
 end
 
 local function normalise(p)
@@ -75,15 +69,15 @@ local function is_instruction_file(path)
   return false
 end
 
-local function folder_for_path(path)
-  local abs = normalise(to_absolute(path))
+local function folder_for_path(path, base)
+  local abs = normalise(to_absolute(path, base))
   if abs == "" then return "" end
   if is_directory(abs) then return abs end
   return parent_dir(abs)
 end
 
-local function git_root(path)
-  local folder = folder_for_path(path)
+local function git_root(path, base)
+  local folder = folder_for_path(path, base)
   if folder == "" then return nil end
   local cmd = "git -C " .. shell_quote(folder) ..
               " rev-parse --show-toplevel 2>/dev/null"
@@ -132,12 +126,12 @@ local function nearest_ancestor_with_instructions(folder, max_up)
   return nil
 end
 
-local function resolve_scope(path, scope)
+local function resolve_scope(path, scope, base)
   local requested = scope == "subfolders" and "subfolders" or "auto"
-  local folder = folder_for_path(path)
-  if folder == "" then folder = normalise(to_absolute(path or ".")) end
+  local folder = folder_for_path(path, base)
+  if folder == "" then folder = normalise(to_absolute(path or ".", base)) end
   if requested == "auto" then
-    local root = git_root(folder)
+    local root = git_root(folder, base)
     if root then
       return root, "git_repo", nil
     end
@@ -221,7 +215,9 @@ local function resolve_arg_path(args, spec, action_cwd)
   local cwd_arg = spec.cwd_arg or "cwd"
   local base = type(args[cwd_arg]) == "string" and args[cwd_arg] or nil
   if action_cwd then
-    base = base and to_absolute(base, action_cwd) or action_cwd
+    base = base and base ~= "" and to_absolute(base, action_cwd) or action_cwd
+  elseif base == "" then
+    base = nil
   end
   return normalise(to_absolute(raw, base))
 end
@@ -232,9 +228,9 @@ function M.new()
   local tool_contexts = {}
   local S = {}
 
-  function S.mark_read(principal, path)
+  function S.mark_read(principal, path, base)
     if type(path) ~= "string" or path == "" then return end
-    local abs = normalise(to_absolute(path))
+    local abs = normalise(to_absolute(path, base))
     if not is_instruction_file(abs) then return end
     local reads = bucket(read_files, principal)
     if reads then reads[abs] = true end
@@ -247,7 +243,7 @@ function M.new()
 
   function S.discover(path, opts)
     opts = opts or {}
-    local root, resolved_scope, max_depth = resolve_scope(path or ".", opts.scope)
+    local root, resolved_scope, max_depth = resolve_scope(path or ".", opts.scope, opts.cwd)
     local files, total = find_instruction_files(root, max_depth)
     local result_files = {}
     for _, path in ipairs(files) do
@@ -321,26 +317,26 @@ function M.new()
     return folders
   end
 
-  function S.mark_read_for_tool_call(principal, tool_name, args)
+  function S.mark_read_for_tool_call(principal, tool_name, args, cwd)
     if tool_name ~= "read_file" or type(args) ~= "table" then return end
-    local path = resolve_arg_path(args, { arg = "path", cwd_arg = "cwd" })
-    if path then S.mark_read(principal, path) end
+    local path = resolve_arg_path(args, { arg = "path", cwd_arg = "cwd" }, cwd)
+    if path then S.mark_read(principal, path, cwd) end
   end
 
-  function S.emit_reminders_for_tool_call(tool_name, args, emitter)
+  function S.emit_reminders_for_tool_call(tool_name, args, emitter, cwd)
     if type(emitter) ~= "table" or emitter.valid() ~= true then return 0 end
     local principal = emitter.principal_key()
     if type(principal) ~= "string" or principal == "" then return 0 end
-    S.mark_read_for_tool_call(principal, tool_name, args)
+    S.mark_read_for_tool_call(principal, tool_name, args, cwd)
 
-    local folders = S.folders_for_tool_call(tool_name, args)
+    local folders = S.folders_for_tool_call(tool_name, args, cwd)
     if #folders == 0 then return 0 end
 
     local reminders = bucket(reminded_scopes, principal)
     if not reminders then return 0 end
     local count = 0
     for _, folder in ipairs(folders) do
-      local result = S.discover(folder, { scope = "auto", principal = principal })
+      local result = S.discover(folder, { scope = "auto", principal = principal, cwd = cwd })
       if result.total and result.total > 0 then
         local key = result.resolved_scope .. ":" .. result.root
         if not reminders[key] then

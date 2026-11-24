@@ -40,7 +40,7 @@ local function invoke(spec, name, args)
   return assert(replies[id], "every invocation settles its tool result")
 end
 
-local remaining = rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", include = { "discover_instruction_files", "skill" } }
+local remaining = rot.build { gate = "tool-gate", instruction_cwd = READ_ONLY_TEST_WORKSPACE, skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", include = { "discover_instruction_files", "skill" } }
 local names = advertise(remaining)
 assert_true(names.discover_instruction_files and names.skill, "remaining tools are advertised")
 for _, name in ipairs(removed) do
@@ -54,7 +54,7 @@ local skill = invoke(remaining, "skill", { name = "example" })
 assert_true(skill.output == "Ordinary workflow skill.\n" and skill.error == nil,
   "ordinary skill loading retains its complete configured content")
 local discovery = invoke(remaining, "discover_instruction_files", {
-  path = READ_ONLY_TEST_WORKSPACE, scope = "subfolders",
+  scope = "subfolders",
 })
 assert_true(discovery.error == nil and discovery.output:find("AGENTS.md", 1, true)
   and discovery.output:find("nested/CLAUDE.md", 1, true), "repository instruction discovery remains callable")
@@ -63,7 +63,7 @@ assert_true(not discovery.output:find("Root repository guidance", 1, true),
 
 -- The actual starter source advertises a surviving capability and can satisfy
 -- a readiness barrier without any deleted base tool.
-local starter = require("read-only-tools").build({}, "tool-gate")
+local starter = require("read-only-tools").build({}, "tool-gate", READ_ONLY_TEST_WORKSPACE)
 local starter_names = advertise(starter)
 assert_true(starter_names.discover_instruction_files, "starter advertises repository discovery")
 for _, name in ipairs(removed) do
@@ -78,7 +78,7 @@ local barrier = require("libs.startup-readiness")._new {
 barrier.observe({ kind = "tool.register", tools = captured }, "tool-gate")
 assert_true(ready, "surviving starter advertisement satisfies readiness")
 assert_true(invoke(starter, "discover_instruction_files", {
-  path = READ_ONLY_TEST_WORKSPACE, scope = "subfolders",
+  path = "nested", scope = "subfolders",
 }).error == nil, "starter dispatches the surviving capability")
 
 assert_true(next(advertise(rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills" })) == nil, "base tools remain opt-in")

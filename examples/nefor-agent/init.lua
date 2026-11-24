@@ -102,7 +102,8 @@ end
 sessions.configure { root = sessions_root }
 local skills_folders = tool_settings.skills_folders
 local skill_tools    = require("read-only-tools")
-local project_skills = skill_tools.project_notice(skills_folders, nefor.fs.getcwd())
+local instruction_cwd = nefor.fs.getcwd() or "."
+local project_skills = skill_tools.project_notice(skills_folders, instruction_cwd)
 local prompts        = require("config.prompts").load(STARTER_ROOT)
 
 function dispatch(current_log)
@@ -166,6 +167,14 @@ local function build_runtime_context()
 end
 
 local mag_docs = require("libs.mag-context").new {
+  reasoner_intro = [[# Reasoner mental model
+
+A reasoner has the typed shape `Context -> Context`. Agents, deterministic
+commands, human decisions, and complete workflows can all be reasoners. A graph
+of reasoners is itself a reasoner: package a complicated subgraph behind typed
+inputs and outputs, bind it once, and compose it as a node in a larger graph. In
+Nefor, nodes can represent reasoners; MAG itself only manipulates values defined
+by libraries and knows neither concept.]],
   guides = {
     {
       title = "MAG in Five Minutes",
@@ -339,6 +348,7 @@ for _, p in ipairs(cfg.providers or {}) do
         "--lua-root", LUA_ROOT,
       },
       {
+        translator = require("openai-provider").translator,
         agentic_loop = agentic_loop,
         conversations = conversation_reader,
         project_skill_notice = project_skills,
@@ -351,6 +361,7 @@ for _, p in ipairs(cfg.providers or {}) do
       p.name,
       provider_command,
       {
+        translator = require("openai-provider").translator,
         static_token = p.static_token,
         agentic_loop = agentic_loop,
         conversations = conversation_reader,
@@ -368,7 +379,7 @@ for _, p in ipairs(cfg.providers or {}) do
       p.name,
       provider_command,
       {
-        translator_lib = "chatgpt-provider",
+        translator = require("chatgpt-provider").translator,
         tool_gate = tool_settings.gate,
         agentic_loop = agentic_loop,
         conversations = conversation_reader,
@@ -403,9 +414,10 @@ actor.spawn(actor.identity_spec("mag", {
 
 lead_workflow.install()
 actor.spawn(lead_workflow)
-actor.spawn(skill_tools.build(skills_folders, tool_settings.gate))
+actor.spawn(skill_tools.build(skills_folders, tool_settings.gate, instruction_cwd))
 actor.spawn(tool_validator)
 actor.spawn(tools.gate_spec(tool_settings.gate, tool_gate_argv, {
+  instruction_cwd = instruction_cwd,
   publish_action_scope = project_skills ~= nil,
 }))
 actor.spawn(git_worktree_tools)

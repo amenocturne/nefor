@@ -414,6 +414,7 @@ local function fresh_loop()
   run_model_snapshot_resolutions = 0
   local mag_root = _starter_dir .. "/../../mag"
   local context = require("libs.mag-context").new {
+    reasoner_intro = "# Reasoner mental model\n\nFixture introduction.",
     guides = {
       { title = "MAG in Five Minutes", path = mag_root .. "/book/01. core/00. MAG in Five Minutes.md" },
       { title = "Nefor MAG in Five Minutes", path = mag_root .. "/book/02. nefor/00. Nefor MAG in Five Minutes.md" },

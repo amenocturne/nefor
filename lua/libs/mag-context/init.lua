@@ -5,6 +5,7 @@
 -- selection once and composes it after an agent-authored system prompt. Tool
 -- schemas remain provider-native data.
 --
+--   reasoner_intro    prose section before the guides
 --   guides            { { title, path }, ... } embedded whole, in order
 --   book_path         path named as the full reference
 --   module_roots      { { name, path }, ... } the roots the compiler searches;
@@ -26,15 +27,6 @@ local M = {}
 local Context = {}
 Context.__index = Context
 
-local REASONER_MENTAL_MODEL = [[# Reasoner mental model
-
-A reasoner has the typed shape `Context -> Context`. Agents, deterministic
-commands, human decisions, and complete workflows can all be reasoners. A graph
-of reasoners is itself a reasoner: package a complicated subgraph behind typed
-inputs and outputs, bind it once, and compose it as a node in a larger graph. In
-Nefor, nodes can represent reasoners; MAG itself only manipulates values defined
-by libraries and knows neither concept.]]
-
 local WORKSPACE_RULES = [[This workspace is yours alone. The MAG source tools take paths relative to
 it and reach no other workspace, and it is created by your first write.
 Source modules you write here are importable by programs in this workspace
@@ -53,6 +45,17 @@ local function dense_list(value, label)
     if value[index] == nil then error(label .. " must be a dense list", 3) end
   end
   return value
+end
+
+local function first_unknown_field(record, first, second)
+  local unknown
+  for key in pairs(record) do
+    if key ~= first and key ~= second then
+      local field = tostring(key)
+      if not unknown or field < unknown then unknown = field end
+    end
+  end
+  return unknown
 end
 
 local approval = require("libs.tool.approval")
@@ -139,11 +142,8 @@ local function public_modules(entries, roots)
         error(here .. ".embed must be a boolean", 3)
       end
       embed = entry.embed ~= false
-      for key in pairs(entry) do
-        if key ~= "path" and key ~= "embed" then
-          error(here .. " has unknown field " .. tostring(key), 3)
-        end
-      end
+      local unknown = first_unknown_field(entry, "path", "embed")
+      if unknown then error(here .. " has unknown field " .. unknown, 3) end
     end
     nonempty(path, type(entry) == "table" and here .. ".path" or here)
     local name = module_name(path, roots)
@@ -226,10 +226,9 @@ local function toolsets(opts)
     if type(set) ~= "table" or #set > 0 then
       error(where .. " must be an object with `policy` and `tools`", 3)
     end
-    for field in pairs(set) do
-      if field ~= "policy" and field ~= "tools" then
-        error(where .. " has unknown key `" .. tostring(field) .. "`; a toolset has exactly `policy` and `tools`", 3)
-      end
+    local unknown = first_unknown_field(set, "policy", "tools")
+    if unknown then
+      error(where .. " has unknown key `" .. unknown .. "`; a toolset has exactly `policy` and `tools`", 3)
     end
     if set.policy == nil then
       error(where .. " does not state its approval policy (`policy`: "
@@ -292,7 +291,7 @@ function Context:compose(base_system, opts)
   if type(opts) ~= "table" then error("mag-context compose options must be a table", 2) end
   local parts = {}
   append_nonempty(parts, base_system)
-  parts[#parts + 1] = REASONER_MENTAL_MODEL
+  parts[#parts + 1] = self.reasoner_intro
 
   for _, guide in ipairs(self.guides) do
     parts[#parts + 1] = headed_guide(guide)
@@ -350,6 +349,7 @@ function M.new(opts)
 
   local roots = validated_roots(opts.module_roots, "mag-context module_roots")
   return setmetatable({
+    reasoner_intro = nonempty(opts.reasoner_intro, "mag-context reasoner_intro"),
     guides = guides,
     book_path = nonempty(opts.book_path, "mag-context book_path"),
     public_modules = render_public_modules(public_modules(opts.public_modules, roots)),

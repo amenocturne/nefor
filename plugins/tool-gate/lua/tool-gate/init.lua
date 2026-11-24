@@ -179,12 +179,12 @@ end
 ---@param env table
 ---@param emitter table  -- instruction notice emitter
 ---@return integer count
-function M.agents_md_emit_for_invoke(translator, env, emitter)
+function M.agents_md_emit_for_invoke(translator, env, emitter, cwd)
   if not translator.is_outbound_tool_invoke(env) then return 0 end
   local body = env.body
   local ok, count_or_err = pcall(
     agents_md.emit_reminders_for_tool_call,
-    body.name, body.args, emitter
+    body.name, body.args, emitter, cwd
   )
   if not ok then
     nefor.log.warn("tool-gate: agents_md.emit_reminders_for_tool_call errored", {

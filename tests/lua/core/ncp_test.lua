@@ -578,6 +578,7 @@ local openai_provider  = require("libs.compositors.provider")
 
 local function build_provider_chain(name, opts)
   opts = opts or {}
+  opts.translator = require("openai-provider").translator
   opts.agentic_loop = agentic_loop_mod
   opts.conversations = opts.conversations or {
     context = function()

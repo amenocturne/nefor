@@ -60,6 +60,16 @@ write_file(ROOT .. "/other.txt", "not an instruction file\n")
 -- Pruned dir: an instruction file here must NOT be discovered.
 write_file(ROOT .. "/node_modules/pkg/AGENTS.md", "# should be pruned\n")
 
+do
+  local S = IF.new()
+  local result = S.discover("sub", { scope = "subfolders", cwd = ROOT })
+  assert_eq(result.root, ROOT .. "/sub", "relative discovery uses caller cwd")
+  assert_eq(result.files[1].relative_path, "CLAUDE.md", "relative scope finds the nested file")
+  S.mark_read_for_tool_call("lead:fixture", "read_file", { path = "CLAUDE.md", cwd = "sub" }, ROOT)
+  local after_read = S.discover("sub", { scope = "subfolders", cwd = ROOT, principal = "lead:fixture" })
+  assert_eq(after_read.files[1].status, "read", "relative tool cwd and discovery agree")
+end
+
 -- ── discover: subfolders scope ────────────────────────────────────────
 do
   local S = IF.new()
@@ -155,7 +165,7 @@ do
     end,
   }
 
-  local first = S.emit_reminders_for_tool_call("list_dir", { path = ROOT }, emitter)
+  local first = S.emit_reminders_for_tool_call("list_dir", { path = "." }, emitter, ROOT)
   assert_eq(first, 1, "first folder-touching call emits one reminder")
   assert_eq(#emitted, 1, "emitter.notice called exactly once")
   assert_true(emitted[1].text:match("^Local instruction files available"),

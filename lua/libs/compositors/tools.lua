@@ -1,7 +1,7 @@
 -- lua/libs/compositors/tools.lua — engine-side actors for the tools domain.
 -- Exposes two spawn specs:
 --
---   tools.gate_spec(gate_name, command)
+--   tools.gate_spec(gate_name, command, { instruction_cwd = ... })
 --     Wraps the tool-gate Rust binary. Threads the plugin lib's
 --     translation primitives with the dump-to-file swap and AGENTS.md
 --     emission ordering.
@@ -63,6 +63,7 @@ function M.gate_spec(gate_name, command, opts)
     error("tools.gate_spec: command must be a table, got " .. type(command))
   end
 
+  local instruction_cwd = opts.instruction_cwd
   local translator = gate_lib.translator(gate_name)
   local run_bindings = mag_run_bindings.new()
 
@@ -90,8 +91,8 @@ function M.gate_spec(gate_name, command, opts)
     if opts.publish_action_scope and type(body.kind) == "string"
         and body.kind:match("%.tool%.invoke$") and invocation and invocation.conversation_id then
       local seen = {}
-      for _, folder in ipairs(instruction_files.folders_for_tool_call(body.name, body.args, nefor.fs.getcwd())) do
-        local root = instruction_files.resolve_scope(folder)
+      for _, folder in ipairs(instruction_files.folders_for_tool_call(body.name, body.args, instruction_cwd)) do
+        local root = instruction_files.resolve_scope(folder, nil, instruction_cwd)
         if not seen[root] then
           seen[root] = true
           translator.publish({
@@ -144,7 +145,7 @@ function M.gate_spec(gate_name, command, opts)
             reason = emitter.validation_error(),
           })
         end
-        gate_lib.agents_md_emit_for_invoke(translator, env, emitter)
+        gate_lib.agents_md_emit_for_invoke(translator, env, emitter, instruction_cwd)
         nefor.engine.deliver(gate_name, json.encode({
           type = env.type,
           from = env.from,

@@ -40,8 +40,9 @@ local function emit_result(body)
   if not fallback then error({ kind = "tool_output_unavailable", error = err }, 0) end
 end
 
-local function discover_instruction_files(args, call)
+local function discover_instruction_files(cwd, args, call)
   local result = instruction_files.discover(args.path or ".", {
+    cwd = cwd,
     scope = args.scope or "auto",
     unread_only = args.unread_only == true,
   })
@@ -84,7 +85,7 @@ local function skill(skills_dir, args, call)
   call.ok(table.concat(parts, "\n\n"))
 end
 
-local function base_tools(skills_dir)
+local function base_tools(skills_dir, cwd)
   return {
     tool.define {
       name = "discover_instruction_files",
@@ -118,7 +119,7 @@ local function base_tools(skills_dir)
         Default = { decide = "safe", describe = tool.nothing },
       },
       prepare = tool.nothing,
-      execute = discover_instruction_files,
+      execute = function(args, call) discover_instruction_files(cwd, args, call) end,
     },
     skills_dir and tool.define {
       name = "skill",
@@ -152,7 +153,7 @@ local function base_tools(skills_dir)
 end
 
 -- build{ include = { "skill", ... }, extra_tools = { tool.define { ... } } }
---   -> actor spec.
+--   -> actor spec. Supply instruction_cwd for omitted or relative discovery paths.
 --
 -- Base tools are OPT-IN: only the names listed in `include` are registered and
 -- advertised. Adding a new base tool to this lib therefore cannot leak into any
@@ -164,7 +165,7 @@ local function build(opts)
   local extra_tools = opts.extra_tools or {}
 
   local base_by_name = {}
-  for _, definition in ipairs(base_tools(opts.skills_dir)) do
+  for _, definition in ipairs(base_tools(opts.skills_dir, opts.instruction_cwd)) do
     base_by_name[definition.name] = definition
   end
 

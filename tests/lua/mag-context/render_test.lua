@@ -36,12 +36,13 @@ local manifest = write("config/mag/lib/nefor/toolsets.json",
   .. ' "none": {"policy": "ReadOnly", "tools": []},'
   .. ' "bare": ["read_file"], "no_policy": {"tools": ["read_file"]},'
   .. ' "odd_policy": {"policy": "Yolo", "tools": []},'
-  .. ' "extra": {"policy": "Default", "tools": [], "gate": "auto"},'
+  .. ' "extra": {"policy": "Default", "tools": [], "zebra": true, "gate": "auto"},'
   .. ' "broken": {"policy": "Default", "tools": {"read_file": true}},'
   .. ' "mixed": {"policy": "Default", "tools": ["read_file", 7]}}')
 
 local function context(overrides)
   local opts = {
+    reasoner_intro = "# Selected intro",
     guides = { { title = "Guide", path = guide } },
     book_path = "/book/README.md",
     module_roots = {
@@ -53,10 +54,13 @@ local function context(overrides)
   return mag_context.new(opts)
 end
 
+expect_error("mag-context reasoner_intro", function() context { reasoner_intro = false } end)
+
 -- No public modules and no toolsets: the references name the book only.
 do
   local text = context():compose("BASE", { workspace = "/session/mag" })
   assert(text:find("Full MAG Book: `/book/README.md`", 1, true))
+  assert(text:find("BASE\n\n---\n\n# Selected intro\n\n---\n\n# Guide", 1, true))
   assert(not text:find("Public modules", 1, true), "nothing is advertised by default")
   assert(not text:find("Toolsets", 1, true))
   assert(not text:find("nefor.graph", 1, true), "modules under the roots are not inventoried")

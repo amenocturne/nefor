@@ -70,10 +70,8 @@ local tool = require("libs.tool")
 -- writes a wire-shape event envelope to the bus so callers don't need
 -- to know the framing.
 --
---   translator_lib (optional) — Lua module name to require for the
---     translator. Defaults to "openai-provider". Set to your provider's
---     lua dir name when the binary emits the same wire kinds but lives
---     under a different require path (e.g. "chatgpt-provider").
+--   translator (required) — selected provider translator factory
+--     (name, { tool_gate }) -> translator.
 --
 --   agentic_loop (required) — the agentic-loop module table, injected
 --     by the caller. Eliminates the require-time cycle between this
@@ -112,9 +110,12 @@ function M.spawn_spec(name, command, opts)
     return specs
   end
 
-  local provider_lib = require(opts.translator_lib or "openai-provider")
+  local make_translator = opts.translator
+  if type(make_translator) ~= "function" then
+    error("provider.spawn_spec: opts.translator factory is required")
+  end
   local tool_gate = opts.tool_gate
-  local translator = provider_lib.translator(name, { tool_gate = tool_gate })
+  local translator = make_translator(name, { tool_gate = tool_gate })
   -- Provider-owned tools are a `libs.tool` source built by the translator.
   local provider_tools = translator.tool_source
   if provider_tools ~= nil and (type(tool_gate) ~= "string" or tool_gate == "") then

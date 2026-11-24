@@ -38,7 +38,7 @@ function M.project_notice(folders, startup_cwd)
     if folder:sub(1, 1) ~= "/" then relative[#relative + 1] = folder end
   end
   if #relative == 0 then return nil end
-  local startup_root = require("libs.instruction-files").resolve_scope(startup_cwd)
+  local startup_root = require("libs.instruction-files").resolve_scope(startup_cwd, nil, startup_cwd)
   return function(root)
     if root == startup_root then return nil end
     local names = skill_names(relative, root)
@@ -48,11 +48,12 @@ function M.project_notice(folders, startup_cwd)
   end
 end
 
-function M.build(folders, gate)
+function M.build(folders, gate, instruction_cwd)
   local skill_folders = {}
   for i, folder in ipairs(folders) do skill_folders[i] = folder end
   return require("libs.read-only-tools").build {
     gate = gate,
+    instruction_cwd = instruction_cwd,
     include = { "discover_instruction_files" },
     extra_tools = { tool.define {
       name = "skill",

@@ -77,7 +77,7 @@ local agentic_loop = {{ config = function() return {{ provider = "chatgpt" }} en
 actor.spawn(provider.spawn_spec("chatgpt", {{
   "{provider_binary}", "--name", "chatgpt", "--base-url", "{endpoint}",
 }}, {{
-  translator_lib = "chatgpt-provider",
+  translator = require("chatgpt-provider").translator,
   tool_gate = "tool-gate",
   static_token = "synthetic-test-token",
   agentic_loop = agentic_loop,
