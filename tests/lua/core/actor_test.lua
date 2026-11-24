@@ -177,6 +177,12 @@ end
 -- that threw cannot handle the report itself.
 do
   _test.calls_clear()
+  local record_send = nefor.engine.send
+  nefor.engine.try_send = function(payload, target)
+    record_send(payload, target)
+    return true
+  end
+  nefor.engine.send = function() error("actor reports must use try_send", 0) end
   local dispatch
   nefor.bus = { on_event = function(_, callback) dispatch = callback end }
   local logs = {}
@@ -190,9 +196,10 @@ do
   actor.spawn { name = "observer", receive_msg = function(entry)
     received[#received + 1] = assert(event.decode(entry)).kind
   end }
-  local function dispatch_kind(kind)
-    dispatch { payload = json.encode({ type = "event", body = { kind = kind } }) }
+  local function dispatch_body(body)
+    dispatch { payload = json.encode({ type = "event", from = "engine", body = body }) }
   end
+  local function dispatch_kind(kind) dispatch_body { kind = kind } end
 
   dispatch_kind("test.input")
   assert_eq(received[1], "test.input", "sibling receives the original input")
@@ -207,8 +214,14 @@ do
   assert_eq(report.body.kind, "actor.handler_failed")
   assert_eq(report.body.actor, "throwing")
   assert_eq(report.body.message, reason)
+  assert_eq(report.type, "event")
+  assert_eq(report.ts, nefor.engine.now())
   dispatch(sent[1])
-  dispatch_kind("ncp.delivery_failed")
+  local report_correlation = { kind = "actor.handler_failed" }
+  local function failed_delivery(count, correlations)
+    dispatch_body { kind = "ncp.delivery_failed", count = count, correlations = correlations }
+  end
+  failed_delivery(1, { report_correlation })
   assert_eq(#_test.calls(), 1, "no recursive reports")
   assert_eq(#logs, 3, "exceptions on diagnostics are still logged")
   assert_eq(received[2], "actor.handler_failed")
@@ -244,8 +257,37 @@ do
   assert_eq(clipped, string.rep("x", 2047) .. "… (see engine log)")
   assert_eq(logs[4].error, reason, "log retains unclipped error")
 
-  nefor.engine.send = function() error("report send rejected", 0) end
+  reason = "bad byte: " .. string.char(255)
+  dispatch_kind("test.input")
+  assert_eq(json.decode(_test.calls()[4].payload).body.message, "bad byte: … (see engine log)")
+  assert_eq(logs[5].error, reason)
+
+  failed_delivery(2, { report_correlation, report_correlation })
+  assert_eq(#_test.calls(), 4, "a complete batch of reports is log-only")
+  local unrelated = { kind = "tool.invoke" }
+  for _, case in ipairs({
+    { count = 1, correlations = { unrelated }, label = "unrelated" },
+    { count = 2, correlations = { report_correlation, unrelated }, label = "mixed" },
+    { count = 17, correlations = { report_correlation }, label = "incomplete" },
+    { label = "uncorrelated" },
+  }) do
+    reason = case.label
+    local before = #_test.calls()
+    failed_delivery(case.count, case.correlations)
+    local calls = _test.calls()
+    assert_eq(#calls, before + 1, case.label .. " delivery failure still reports actor errors")
+    local body = json.decode(calls[#calls].payload).body
+    assert_eq(body.kind, "actor.handler_failed")
+    assert_eq(body.message, case.label)
+  end
+
+  nefor.engine.try_send = function()
+    return nil, { code = "frame_too_large", message = "report admission rejected" }
+  end
+  local before = #_test.calls()
   dispatch_kind("test.later_input")
-  assert_eq(received[5], "test.later_input", "report rejection does not stop dispatch")
-  assert_eq(logs[6].summary, "actor: handler failure report could not be published")
+  assert_eq(#_test.calls(), before, "admission rejection does not publish")
+  assert_eq(received[#received], "test.later_input", "report rejection does not stop dispatch")
+  assert_eq(logs[#logs].summary, "actor: handler failure report could not be published")
+  assert_eq(logs[#logs].error, "report admission rejected")
 end

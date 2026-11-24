@@ -11,7 +11,12 @@ local loop = {
 package.loaded["core.replay_window"] = { active = function() return false end }
 nefor.bus.on_event = function(pattern, callback) subscriptions[#subscriptions + 1] = { pattern, callback } end
 nefor.process = { spawn = function(spec) timers[#timers + 1] = spec; return #timers end }
-nefor.engine.send = function(payload) sent[#sent + 1] = nefor.json.decode(payload) end
+local function record_send(payload) sent[#sent + 1] = nefor.json.decode(payload) end
+nefor.engine.send = record_send
+nefor.engine.try_send = function(payload)
+  record_send(payload)
+  return true
+end
 nefor.engine.shutdown = function(spec) exits[#exits + 1] = spec end
 nefor.io.read_line = function() error("headless must never read stdin") end
 local old_out, old_err = io.stdout, io.stderr

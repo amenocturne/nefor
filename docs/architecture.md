@@ -566,8 +566,11 @@ and a bounded `message`. This is an observation, not a request outcome: the
 runtime cannot know which work was affected or which effects already happened.
 The chat frontend renders an error entry without changing turn state; the CLI
 writes to stderr without changing its correlated result or JSON output.
-Exceptions while handling this report or `ncp.delivery_failed` are logged only
-so failures in reporting cannot start another diagnostic cycle.
+If broker admission rejects the report, the runtime logs the returned error.
+Exceptions while handling `actor.handler_failed` are log-only, as are exceptions
+while handling an engine `ncp.delivery_failed` whose complete correlations name
+only these reports. Unrelated, mixed, or incompletely correlated delivery
+failures still produce a report if an actor raises while handling them.
 
 ## Owner-local delivery failure settlement
 

@@ -152,6 +152,22 @@ end
 
 local report_kind = "actor.handler_failed"
 
+local function is_report_feedback(event)
+  if not event then return false end
+  if event.kind == report_kind then return true end
+  if event.kind ~= "ncp.delivery_failed" or event.decoded.from ~= "engine" then return false end
+
+  -- An egress failure can describe an entire batch. Only a complete batch
+  -- made up of reports is known to be feedback rather than unrelated work.
+  local correlations = event.body.correlations
+  if type(correlations) ~= "table" or #correlations == 0
+      or #correlations ~= event.body.count then return false end
+  for _, item in ipairs(correlations) do
+    if type(item) ~= "table" or item.kind ~= report_kind then return false end
+  end
+  return true
+end
+
 local function diagnostic_text(text)
   -- An exception can carry arbitrarily many bytes; the report must itself fit
   -- on the wire and be valid UTF-8. Keep the original detail in the log.
@@ -171,16 +187,15 @@ local function dispatch_one(envelope)
       if nefor.log and nefor.log.error then
         nefor.log.error("actor: receive_msg raised", { actor = a.name, error = message })
       end
-      local event = require("core.event").decode(envelope)
-      -- Diagnostic handling can fail too. In particular a failed report delivery
-      -- can produce ncp.delivery_failed; neither diagnostic starts another chain.
-      if not event or (event.kind ~= report_kind and event.kind ~= "ncp.delivery_failed") then
-        local sent, failure = require("core.envelope").checked_emit(nil, {
-          kind = report_kind, actor = diagnostic_text(a.name), message = diagnostic_text(message),
+      if not is_report_feedback(require("core.event").decode(envelope)) then
+        local payload = nefor.json.encode({
+          type = "event", from = "engine", ts = nefor.engine.now(),
+          body = { kind = report_kind, actor = diagnostic_text(a.name), message = diagnostic_text(message) },
         })
+        local sent, failure = nefor.engine.try_send(payload)
         if not sent and nefor.log and nefor.log.error then
           nefor.log.error("actor: handler failure report could not be published", {
-            actor = a.name, error = tostring(failure),
+            actor = a.name, error = failure.message,
           })
         end
       end
