@@ -68,7 +68,7 @@ declarations as `factory_approvals`.
   command's text, unsure;
 - an agent node whose approval policy is wider than the caller's is a denial;
   the agent is not silently narrowed;
-- routing, typing, model, waiting and human-approval nodes are declared safe
+- routing, typing, model and waiting nodes are declared safe
   by their factories.
 
 A kind of node the runtime did not describe, a capability no tool defines, a
@@ -95,9 +95,6 @@ Once a workflow runs, its own nodes are not asked about again. The
 composition supplies the capability meanings with
 `configure_approval { decide_capability = require("libs.tool").decision { sources } }`;
 without it a workflow with a capability node cannot be assessed.
-
-The `nefor.human.approval_gate` node is separate: its human decision is part
-of the workflow itself, not authorization to run it.
 
 ## Runs
 

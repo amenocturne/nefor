@@ -69,36 +69,6 @@ local function enqueue_permission_popup(state, popup)
   return shallow_merge(state, { popup = popup })
 end
 
-local function is_mag_approval(popup, run_id, correlation)
-  return is_permission_popup(popup)
-      and popup.permission_kind == "mag_approval"
-      and popup.run_id == run_id
-      and (correlation == nil or popup.correlation == correlation)
-end
-
-local function retract_mag_approvals(state, run_id, correlation)
-  local current_matches = is_mag_approval(state.popup, run_id, correlation)
-  local queue = {}
-  for _, popup in ipairs(state.popup_queue or {}) do
-    if not is_mag_approval(popup, run_id, correlation) then
-      queue[#queue + 1] = popup
-    end
-  end
-
-  local patch = {}
-  if current_matches then
-    local remaining = shallow_merge(state, {
-      popup_queue = #queue > 0 and queue or NIL_SENTINEL,
-    })
-    patch = pop_next_popup(remaining)
-  elseif #queue ~= #(state.popup_queue or {}) then
-    patch.popup_queue = #queue > 0 and queue or NIL_SENTINEL
-  else
-    return state
-  end
-  return shallow_merge(state, patch)
-end
-
 -- Per-model context window sizes reported by the provider's model list.
 -- Populated by chat.models.listed events; keyed by model id.
 local model_context_windows = {}
@@ -730,42 +700,6 @@ local function handle_escape_timeout(msg, state)
 end
 
 local function permission_response(popup, approved)
-  if popup.permission_kind == "mag_approval" then
-    local reply = {
-      kind = "mag.ApprovalReply",
-      approved = approved,
-      content = "",
-      reason = approved and "" or "Denied by user",
-    }
-    return {
-      kind = "send_to", target = "mag",
-      body = {
-        kind = "mag.apply",
-        run_id = popup.run_id,
-        source = "chat.human_approval",
-        artifact = {
-          format = "nefor.mag", version = 4, kind = "delta",
-          delta = {
-            types = { [popup.reply_type_id] = popup.reply_type },
-            actors = {}, routes = {},
-            messages = { {
-              transforms = {},
-              to = {
-                endpoint = { constructor = "ActorEndpoint", value = { id = popup.gate_id } },
-                type = popup.reply_type, type_id = popup.reply_type_id,
-                wire = "mag.ApprovalReply",
-              },
-
-              semantic_type = popup.reply_type,
-              semantic_type_id = popup.reply_type_id,
-              content = { ["$mag"] = "packed-value", value = reply },
-            } },
-            kills = {}, nodes = {},
-          },
-        },
-      },
-    }
-  end
   return {
     kind = "send_to", target = "engine",
     body = {
@@ -1374,45 +1308,6 @@ local function handle_tool_popup_request(msg, state)
   return enqueue_permission_popup(state, new_popup), {}
 end
 
-local function handle_mag_approval_request(msg, state)
-  if state.replay_mode then return state, {} end
-  if type(msg.run_id) ~= "string" or msg.run_id == ""
-      or type(msg.from) ~= "string" or msg.from == ""
-      or type(msg.correlation) ~= "string" or msg.correlation == ""
-      or type(msg.reply_type) ~= "table"
-      or type(msg.reply_type_id) ~= "string" or msg.reply_type_id == "" then
-    return state, {}
-  end
-  local subject = msg.subject
-  local body = msg.prompt
-  if type(body) ~= "string" or body == "" then
-    if type(subject) == "table" then body = format_args(subject)
-    elseif subject ~= nil then body = tostring(subject)
-    else body = "Approval requested"
-    end
-  end
-  return enqueue_permission_popup(state, {
-    variant = "tool_permission",
-    permission_kind = "mag_approval",
-    tool = msg.prompt or "Human approval",
-    body = body,
-    id = msg.correlation,
-    correlation = msg.correlation,
-    run_id = msg.run_id,
-    gate_id = msg.from,
-    subject = msg.subject,
-    reply_type = msg.reply_type,
-    reply_type_id = msg.reply_type_id,
-  }), {}
-end
-
-local function handle_mag_approval_cancel(msg, state)
-  if type(msg.run_id) ~= "string" or type(msg.correlation) ~= "string" then
-    return state, {}
-  end
-  return retract_mag_approvals(state, msg.run_id, msg.correlation), {}
-end
-
 local function handle_gate_mode_changed(msg, state)
   local mode = msg.mode
   if mode == "normal" then mode = "safe" end
@@ -1555,7 +1450,7 @@ local function handle_mag_run_complete(msg, state)
   if type(run_id) ~= "string" then return state, {} end
   local now = tui.now_ms()
   local next = preview_state.finish_run(run_panel.mag_run_complete(state, run_id, "success", now), run_id, "done", now)
-  return retract_mag_approvals(next, run_id), {}
+  return next, {}
 end
 
 -- A run that ended on an unhandled failure. Same linger→prune bookkeeping as
@@ -1567,12 +1462,7 @@ local function handle_mag_run_failed(msg, state)
   if type(run_id) ~= "string" then return state, {} end
   local now = tui.now_ms()
   local next = preview_state.finish_run(run_panel.mag_run_failed(state, run_id, "failed", now), run_id, "failed", now)
-  return retract_mag_approvals(next, run_id), {}
-end
-
-local function handle_mag_run_result(msg, state)
-  if type(msg.run_id) ~= "string" then return state, {} end
-  return retract_mag_approvals(state, msg.run_id), {}
+  return next, {}
 end
 
 -- The tool gate broadcasts `tool-gate.tool.invoke { id, from, name, args }`
@@ -1909,8 +1799,6 @@ local handlers = {
   ["tool-gate.mode_changed"]      = handle_gate_mode_changed,
   ["mag.run_started"]             = handle_mag_run_started,
   ["mag.nodes_declared"]          = handle_mag_nodes_declared,
-  ["mag.approval_request"]        = handle_mag_approval_request,
-  ["mag.approval_cancel"]         = handle_mag_approval_cancel,
   ["mag.arrival"]                 = handle_mag_arrival,
   ["mag.firing"]                  = handle_mag_firing,
   ["mag.diagnostic"]              = handle_mag_diagnostic,
@@ -1923,7 +1811,6 @@ local handlers = {
   ["mag.modification_noop"]       = handle_mag_modification_noop,
   ["mag.run_complete"]            = handle_mag_run_complete,
   ["mag.run_failed"]              = handle_mag_run_failed,
-  ["mag.run_result"]              = handle_mag_run_result,
   ["mouse.selection"]             = handle_mouse_selection,
 }
 

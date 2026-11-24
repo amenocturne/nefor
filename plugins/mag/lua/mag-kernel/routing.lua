@@ -83,15 +83,6 @@ local FAILED = kinds.failed
 -- here so it reaches the control plane as a lifecycle event rather than routing
 -- nowhere (the sink declares no outputs).
 local RUN_COMPLETE = kinds.RunComplete
--- The human gate's control-plane-bound approval request/cancel
--- (factories/human.lua). Intercepted like RunComplete: neither is a declared
--- output (there is no downstream actor to route to — the consumer is the
--- control plane), so letting them fall through to route_output would drop
--- them silently and no notification would ever surface. Surfaced as run_id-
--- stamped control-plane events (kinds.lua, the approval boundary).
-local APPROVAL_REQUEST = kinds.ApprovalRequest
-local APPROVAL_CANCEL = kinds.ApprovalCancel
-
 -- Lifecycle event kinds emitted from the delivery layer. actor_ready mirrors
 -- observer.lua's canonical set (kept literal to avoid a routing → observer
 -- dependency); run_complete is shared through kinds.lua because it drifted
@@ -116,13 +107,6 @@ local EVT_ACTOR_IDLE = "mag.actor_idle"
 local EVT_ARRIVAL = "mag.arrival"
 local EVT_FIRING = "mag.firing"
 local EVT_EMISSION_IGNORED = "mag.emission_ignored"
--- The approval boundary's control-plane events (kinds.lua): the intercepted
--- ApprovalRequest / ApprovalCancel emits surface under these kinds, run_id-
--- stamped by the injected events sink like every other control-plane event —
--- the reply (`mag.apply`) needs the run_id to address the right run.
-local EVT_APPROVAL_REQUEST = kinds.approval_request
-local EVT_APPROVAL_CANCEL = kinds.approval_cancel
-
 local DYNAMIC_LIST = "nefor.dynamic.DynamicList"
 
 local function dynamic_item_type(descriptor)
@@ -275,10 +259,8 @@ function M:on_emit(id, message, generation)
   local dead = not actor or actor.state ~= "alive"
   local signal_bus_envelope = self.signaling[id] and kind ~= READY
     and kind ~= CAP_INVOKE and kind ~= COMPLETE and kind ~= FAILED
-    and kind ~= RUN_COMPLETE and kind ~= APPROVAL_REQUEST
-    and kind ~= APPROVAL_CANCEL
+    and kind ~= RUN_COMPLETE
   local terminal_control_signal = kind == RUN_COMPLETE
-    or (self.signaling[id] and kind == APPROVAL_CANCEL)
   if generation ~= nil and not terminal_control_signal
       and (generation ~= current_generation or (dead and not signal_bus_envelope)) then
     self.events({
@@ -301,29 +283,6 @@ function M:on_emit(id, message, generation)
     self:apply_completion(id, { status = "failed", failure = message.failure, value = message.value })
   elseif kind == RUN_COMPLETE then
     self:on_run_complete(id, message)
-  elseif kind == APPROVAL_REQUEST then
-    -- The human gate raised an approval request (factories/human.lua). Its
-    -- consumer is the control plane, not a routed actor: surface it as the
-    -- run_id-stamped `mag.approval_request` event. Not persisted as a node
-    -- output — the gate's output is the eventual Approved/Rejected exit.
-    self.events({
-      kind = EVT_APPROVAL_REQUEST,
-      from = id,
-      correlation = message.correlation,
-      prompt = message.prompt,
-      subject = message.subject,
-      reply_type = message.reply_type,
-      reply_type_id = message.reply_type_id,
-    })
-  elseif kind == APPROVAL_CANCEL then
-    -- The gate retracted an outstanding request (drain). Intercepted before
-    -- the signaling branch so it reaches the control plane as a run_id-stamped
-    -- event (the raw bus path would lose the run attribution).
-    self.events({
-      kind = EVT_APPROVAL_CANCEL,
-      from = id,
-      correlation = message.correlation,
-    })
   elseif self.signaling[id] then
     -- Final non-reserved envelopes from a signal handler are capability-bus
     -- traffic, not declared graph outputs. Bypass route_output while the
@@ -629,20 +588,6 @@ function M:deliver_initial(dest_id, from, message)
   local descriptor = message.semantic_type or dest.input.type or
     { kind = "named", name = "legacy." .. tostring(type_id), arguments = {} }
   local content = message.content
-  if type(content) == "table" and content.kind == kinds.ApprovalReply then
-    return self:deliver(dest_id, typed_value.initial({
-      arrival_id = self:next_arrival_id(),
-      from = from,
-      type_id = type_id,
-      type = descriptor,
-      declared_type_id = type_id,
-      declared_type = descriptor,
-      constructor_id = type_id,
-      protocol_wire = kinds.ApprovalReply,
-      product_position = -1,
-      payload = content,
-    }))
-  end
   local host = nefor and nefor.semantic_type
   if dest.input.type_id and (type(host) ~= "table"
       or type(host.accepts) ~= "function"
@@ -674,21 +619,6 @@ function M:deliver_initial(dest_id, from, message)
     payload = content,
   }))
 end
-
--- Tags delivered by tag, past the declared ports (actor-model.md, The
--- approval boundary): the control plane injects an approval reply at the gate
--- it addresses — replies originate at the chat surface, not upstream actors,
--- so no factory declares an input port for them and no sender edge exists for
--- a firing slot to bind to. A bypass tag reaches a CONSTRUCTED instance
--- directly (a gate with an outstanding request necessarily constructed) and
--- never triggers construction — constructing on a reply would falsely signal
--- "began work" for an actor that was never activated. The unconstructed case
--- is rejected upstream at apply (inventory.lua, validate: a reply can only
--- answer an outstanding request); the warn-drop below is the defensive
--- backstop for direct router use.
-local PORT_BYPASS_TAGS = {
-  [kinds.ApprovalReply] = true,
-}
 
 -- Feed one arrival to the destination's firing machine (the port whose input
 -- contract accepts the tag) and dispatch every activation it assembles.
@@ -735,26 +665,6 @@ function M:fire(dest_id, arrival, legacy_tag, legacy_message)
       end
       return
     end
-  end
-  if PORT_BYPASS_TAGS[arrival.protocol_wire] then
-    local instance = self.instances[dest_id]
-    if instance and type(instance.deliver) == "function" then
-      local completion = instance.deliver({
-        shape = "single",
-        messages = { {
-          from = arrival.from,
-          tag = arrival.protocol_wire,
-          message = arrival.payload,
-          arrival = arrival,
-        } },
-      })
-      self:apply_completion(dest_id, completion)
-    else
-      self.log.warn(string.format(
-        "'%s' dropped: actor '%s' is not constructed (nothing awaits a reply)",
-        tostring(arrival.protocol_wire), tostring(dest_id)))
-    end
-    return
   end
   local detail = string.format(
     "actor '%s' has no input port accepting tag '%s' (sent from '%s'); failing the run",
@@ -1074,14 +984,6 @@ function M:is_ready(id)
   return self.ready[id] == true
 end
 
--- Read-only construction probe: does a bound instance exist for this id?
--- The fold's apply-time validation consults this for control-plane reply
--- injection (inventory.lua: a `mag.ApprovalReply` message can only answer an
--- outstanding request, and an outstanding request implies a constructed gate).
-function M:is_constructed(id)
-  return self.instances[id] ~= nil
-end
-
 -- Cancel every open capability owned by a dying actor, then let its instance
 -- clear local state. Correlation owns generated request ids; factories retain
 -- only opaque refs and never emit provider/tool cancellation wires.
@@ -1102,7 +1004,7 @@ function M:dispatch_kill(id)
 end
 
 -- Graceful drain calls the instance's local handler where declared. Reserved
--- completion and approval-cancel signals keep their control-plane paths;
+-- completion signals keep their control-plane paths;
 -- non-reserved signal traffic reaches the bus directly.
 function M:drain(id)
   local instance = self.instances[id]

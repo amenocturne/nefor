@@ -58,7 +58,7 @@ Nefor's own library follows the same cut. Its public modules hold the real
 declarations authors write against: `nefor.contracts` (the data agents and
 commands exchange), `nefor.workflow` (nodes, combinators, the Result channel),
 `nefor.shell`, `nefor.process`, `nefor.path`, `nefor.worktree`,
-`nefor.collections`, `nefor.retry`, `nefor.human`, and `nefor.actors` (agent
+`nefor.collections`, `nefor.retry`, and `nefor.actors` (agent
 construction for a configuration's agent module). The `nefor` facade only
 re-exports their names for `import nefor.{...}`. Graph construction, lowering,
 and actor wiring are private: `nefor.graph`, `nefor.node`, `nefor.result`,
@@ -82,9 +82,8 @@ writes for each manifest key, and the tool names are rendered from the file.
 `nefor.contracts.ProviderInput` and `TextAnswer` are deliberately different:
 their exact nominal identities select provider-context input and terminal-text
 output codecs. Failure and process-result contracts describe runtime facts.
-`nefor.human` owns human workflow approval and its nominal decisions, while tool
-authorization belongs to tool-gate/tool-validator and prelaunch write-plan
-review belongs to lead-workflow. These are three independent boundaries.
+Tool authorization belongs to tool-gate/tool-validator, and prelaunch
+write-plan review belongs to lead-workflow. These are independent boundaries.
 
 ## Tool approval
 
@@ -166,7 +165,7 @@ artifact that was assessed. What a kind of node means is declared by the
 kernel factory that defines it (`declaration.approval`, checked when the
 factory is registered and published as `factory_approvals` on `mag.hello` and
 `mag.loaded`; see `plugins/mag/lua/mag-kernel/node-approval.lua`): a fixed
-decision per policy for routing, model, waiting and human-approval nodes; for
+decision per policy for routing, model and waiting nodes; for
 a command or worktree node, the tool that owns its capability, the params
 that are its arguments, and what each param means when a dynamic workflow
 binds it at run time; for an agent's `run-tool` node, that a policy wider

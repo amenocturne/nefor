@@ -80,7 +80,6 @@ local function harness(factories)
     settle_result=function() return true end,
   })
   inv.set_on_kill(function(id) router:dispatch_kill(id); router:forget(id) end)
-  inv.set_is_constructed(function(id) return router:is_constructed(id) end)
   router:set_construct(function(record)
     return reg:construct(record.factory, record.id, record.params, router:emitter(record.id), {})
   end)

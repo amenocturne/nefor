@@ -69,7 +69,7 @@ do
   local process = require("factories.process")
   local declarations = { process.script.declaration, process.exec.declaration }
   for _, name in ipairs({ "adapter", "llm", "structured-output", "run-tool", "sink", "source", "stub",
-      "tool-result", "worktree-create", "worktree-open", "human", "retry-gate",
+      "tool-result", "worktree-create", "worktree-open", "retry-gate",
       "dynamic-each", "dynamic-index", "dynamic-output", "dynamic-all" }) do
     declarations[#declarations + 1] = require("factories." .. name).declaration
   end
@@ -3442,7 +3442,7 @@ do
   end
 
   local APPROVAL_FACTORIES = { "adapter", "llm", "run-tool", "sink", "stub", "tool-result",
-    "shell-script", "process-exec", "worktree-create", "worktree-open", "human" }
+    "shell-script", "process-exec", "worktree-create", "worktree-open" }
   local sequence = 0
   -- Apply `artifact` as a caller with `policy`; returns the gate's view.
   local function apply(artifact, policy, options)
@@ -3690,13 +3690,12 @@ do
       params = { repository = "/r", path = "/r/.worktrees/x", branch = "b", base = "main" } }
     local open = { id = "wt-open", factory = "worktree-open",
       params = { repository = "/r", path = "/r/.worktrees/x", branch = "b" } }
-    local human = { id = "ask.human", factory = "human", params = { prompt = "ok?" } }
-    local read_only = apply(program({ create, open, human }), "ReadOnly", { verdict = function() return false end })
+    local read_only = apply(program({ create, open }), "ReadOnly", { verdict = function() return false end })
     assert_eq(read_only.prepared.decision, "denied", "creating a worktree is not read-only")
     assert_eq(read_only.prepared.reason,
       "the workflow declares 1 node not shown to be allowed under the ReadOnly approval policy:\n"
       .. "- node `wt` (worktree creation) `/r/.worktrees/x`: it creates a Git worktree and a branch",
-      "the worktree node gives the tool's own reason; opening one and asking a human are read-only")
+      "the worktree node gives the tool's own reason; opening one is read-only")
     configured()
     local default = apply(program({ create }), "Default", { verdict = function() return false end })
     assert_eq(default.prepared.decision, "unsure", "under Default the node means what the configuration chose for its tool")

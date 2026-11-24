@@ -30,7 +30,6 @@ local Topology = require("topology")
 local stub = require("factories.stub")
 local sink = require("factories.sink")
 local source = require("factories.source")
-local human = require("factories.human")
 local llm = require("factories.llm")
 local structured_output = require("factories.structured-output")
 local dynamic_each = require("factories.dynamic-each")
@@ -84,7 +83,6 @@ local function build_registry()
   seed(stub)
   seed(sink)
   seed(source)
-  seed(human)
   seed(llm)
   seed(structured_output)
   seed(dynamic_each)
@@ -473,17 +471,11 @@ local function new_run_context(meta)
   -- a dying actor's provider-cancel reaches the bus while it is still bound. A
   -- kill before construction finds no instance: the spec drops, no courtesy
   -- delivery. The deliver hook routes live-target sends into routing's firing
-  -- machines. The construction probe lets the fold's validate reject a
-  -- control-plane `mag.ApprovalReply` at an unconstructed target (a reply can
-  -- only answer an outstanding request — actor-model.md, The approval
-  -- boundary).
+  -- machines.
   inv.set_on_kill(function(id)
     router:dispatch_kill(id)
     if ctx.compaction then ctx.compaction.detach_owner(id) end
     router:forget(id)
-  end)
-  inv.set_is_constructed(function(id)
-    return router:is_constructed(id)
   end)
 
   -- Lazy-construction hook (routing.lua construct_instance): builds the
@@ -797,17 +789,6 @@ apply_with_logical_nodes = function(ctx, modification, opts)
       modification or {}, ctx.observer:snapshot(modification or {}), rejected, opts)
   end
   local topology_modification = plain_data.copy(modification)
-  local approval_messages, topology_messages = {}, {}
-  for _, message in ipairs(modification.messages or {}) do
-    if type(message.content) == "table" and message.content.kind == "mag.ApprovalReply" then
-      local approval = plain_data.copy(message)
-      approval.to = message.to.endpoint.value.id
-      approval_messages[#approval_messages + 1] = approval
-    else
-      topology_messages[#topology_messages + 1] = message
-    end
-  end
-  topology_modification.messages = topology_messages
   local prospective, topology_error = ctx.topology:preflight(topology_modification)
   if not prospective then
     local rejected = {ok=false,error=topology_error}
@@ -816,7 +797,7 @@ apply_with_logical_nodes = function(ctx, modification, opts)
   local snapshot = ctx.topology:snapshot()
   ctx.topology:install(topology_modification, prospective)
   local actor_modification = plain_data.copy(modification)
-  actor_modification.routes, actor_modification.messages = nil, approval_messages
+  actor_modification.routes, actor_modification.messages = nil, nil
   local apply_opts = {}
   for key, value in pairs(opts or {}) do apply_opts[key] = value end
   apply_opts.before_execute = function()
@@ -825,7 +806,7 @@ apply_with_logical_nodes = function(ctx, modification, opts)
   end
   local result = ctx.observer:apply(actor_modification, apply_opts)
   if not result.ok then ctx.topology:restore(snapshot); return result end
-  for _, message in ipairs(topology_messages) do ctx.topology:initial(message) end
+  for _, message in ipairs(topology_modification.messages or {}) do ctx.topology:initial(message) end
   for _, node in ipairs(modification.nodes or {}) do
     ctx.logical_paths[logical_path_key(node.path)] = true
     for _, actor_id in ipairs(node.members or {}) do ctx.logical_actors[actor_id] = node.path end
@@ -859,19 +840,6 @@ apply_typed_delta = function(ctx, mod)
     if not declared(message.semantic_type, message.semantic_type_id)
         or not declared(message.to and message.to.type, message.to and message.to.type_id) then
       return {ok=false,error="message requires delta semantic declarations"}
-    end
-    if type(message.content) == "table" and message.content.kind == "mag.ApprovalReply" then
-      if type(message.semantic_type) ~= "table"
-          or type(message.semantic_type_id) ~= "string"
-          or mod.types[message.semantic_type_id] == nil then
-        return { ok = false, error = "mag.ApprovalReply requires delta semantic declarations" }
-      end
-      local validation = type(semantic_host) == "table"
-          and type(semantic_host.validate_value) == "function"
-          and semantic_host.validate_value(message.semantic_type, message.content)
-      if type(validation) ~= "table" or validation.ok ~= true then
-        return { ok = false, error = "mag.ApprovalReply has a malformed typed payload" }
-      end
     end
   end
   local prepared = plain_data.copy(mod)

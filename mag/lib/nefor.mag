@@ -5,7 +5,6 @@ import nefor.actors.{}
 import nefor.artifact.{}
 import nefor.collections.{}
 import nefor.contracts.{}
-import nefor.human.{}
 import nefor.graph.{}
 import nefor.path.{}
 import nefor.process.{}
@@ -80,15 +79,10 @@ type DynamicList<T> = nefor.collections.DynamicList<T>
 let traverse = nefor.collections.traverse
 let context = nefor.collections.context
 
-// nefor.retry and nefor.human: retry loops and human decisions.
+// nefor.retry: retry loops.
 type RetryGateConfig = nefor.retry.RetryGateConfig
 type RetryDecision<T> = nefor.retry.RetryDecision<T>
 let retry_gate = nefor.retry.retry_gate
-type ApprovalConfig = nefor.human.ApprovalConfig
-type HumanWorkflowApproval = nefor.human.HumanWorkflowApproval
-type HumanWorkflowRejection = nefor.human.HumanWorkflowRejection
-type HumanWorkflowDecision = nefor.human.HumanWorkflowDecision
-let approval_gate = nefor.human.approval_gate
 
 // nefor.toolsets: the configuration's ready-made toolsets, each a Toolset
 // (its tools together with its approval policy).

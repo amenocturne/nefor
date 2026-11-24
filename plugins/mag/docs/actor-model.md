@@ -131,10 +131,8 @@ the completion status. Reserved emit kinds the kernel intercepts: `mag.ready`
 (the readiness confirm — emitted inside `construct`, which lazy construction
 places at the first activation, so it coincides with beginning work),
 `capability.invoke` (a correlated request), `mag.complete` / `mag.failed`
-(the async completion of a deferred activation), and `mag.ApprovalRequest` /
-`mag.ApprovalCancel` (the human gate's control-plane-bound request/cancel,
-surfaced as the run_id-stamped `mag.approval_request` / `mag.approval_cancel`
-events — see The approval boundary). Kernel-synthesized status
+(the async completion of a deferred activation), and `mag.RunComplete` (the
+terminal result). Kernel-synthesized status
 tags (`mag.Unit` on success, the failure tag) are emitted by the kernel, never
 returned by a factory and never declared as outputs — a factory does not know
 a dependency edge exists.
@@ -308,55 +306,11 @@ reads exactly this — no alias fallbacks, no shape sniffing.
 | ----------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `generic-tool.ToolCalls`      | llm → run-tool                | `calls = { { id, name, args }, … }`, plus `request_local_tools = { name, … }` when the request offered request-local tools        |
 | `generic-tool.ToolHandle`     | run-tool → tool-result        | `results = { { id, name, output, error }, … }` (index-ordered to the calls)                                                       |
-| `generic-provider.TextAnswer` | llm → result boundary / human | `result` (raw provider result); `text?`, `text_answer?` (lifted when result is a table)                                           |
-| `mag.ApprovalRequest`         | human → control plane         | intercepted emit, surfaced as `mag.approval_request`: `correlation = <id>`, `prompt?`, `subject`, `reply_type`, `reply_type_id`   |
-| `mag.ApprovalReply`           | control plane → human         | typed `mag.apply` message using the request's reply metadata; payload `{ approved, content, kind = "mag.ApprovalReply", reason }` |
-| `mag.ApprovalCancel`          | human (drain) → control plane | intercepted emit, surfaced as the `mag.approval_cancel` event: `correlation = <id>`                                               |
-| `human.Approved`              | human → downstream            | `subject`, `content`                                                                                                              |
-| `human.Rejected`              | human → downstream            | `subject`, `reason`                                                                                                               |
+| `generic-provider.TextAnswer` | llm → result boundary         | `result` (raw provider result); `text?`, `text_answer?` (lifted when result is a table)                                           |
 
 The llm factory is the provider boundary: it normalizes the provider's native
 tool-call shape (`name`/`arguments`, or a nested `function`) into the pinned
 `{ id, name, args }` once, so `run-tool` reads `id`/`name`/`args` directly.
-
-### The approval boundary
-
-The human factory is the approval/input boundary, and its two message
-directions travel two different channels — neither is graph routing:
-
-- **Request out.** A subject firing the gate's declared input records it as
-  pending and emits `mag.ApprovalRequest`. The kernel intercepts the emit
-  (there is no downstream actor — the consumer is the control plane) and
-  surfaces it as the `mag.approval_request` control-plane event, run_id-stamped
-  like every lifecycle event, carrying `from` (the gate's actor id),
-  `correlation`, `prompt?`, `subject`, and the kernel-owned `reply_type` plus
-  `reply_type_id`. The chat surface renders it; the gate's activation defers
-  (`pending`).
-- **Reply in.** The reply originates at the chat surface, not an upstream
-  actor: it has no sender edge for a firing slot to bind to, so no factory
-  declares an input port for it. The control plane reflects the request's
-  semantic metadata into a canonical typed `mag.apply` delta message addressed
-  to the gate's id. Its payload is
-  `{ kind = "mag.ApprovalReply", approved, content, reason }`; unused strings
-  are empty rather than omitted. The kernel validates that payload and delivers
-  it by tag past the
-  declared ports, directly to the CONSTRUCTED instance (the port bypass). The
-  resolved gate emits its typed exit (`human.Approved` / `human.Rejected`,
-  ordinary routed outputs) and acks with `mag.complete`.
-
-Pinned edge semantics:
-
-- **A reply at an unconstructed gate rejects the modification.** A reply can
-  only answer an outstanding request, and a request is emitted inside the
-  gate's first activation — so an outstanding request implies a constructed
-  instance. Apply-time validation rejects the injection (the `mag.applied`
-  ack carries the error) rather than parking it: a parked reply could resolve
-  a FUTURE request the human never saw. Nothing is lost — the gate's own
-  pending subject lives in the constructed instance and buffers indefinitely.
-- **A reply at a dead gate is a race artifact**: it passes validation and
-  drops at delivery as a logged no-op, like any send to a dead target.
-- **A late or duplicate reply at a constructed gate with nothing pending is
-  ignored** — it is not an activation.
 
 ### llm params
 

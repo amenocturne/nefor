@@ -184,7 +184,6 @@ fn template_factory_contract_is_closed_to_single_result_workers() {
           require("factories.dynamic-all").declaration,
           require("factories.dynamic-each").declaration,
           require("factories.dynamic-output").declaration,
-          require("factories.human").declaration,
           require("factories.retry-gate").declaration,
           require("factories.sink").declaration,
         }

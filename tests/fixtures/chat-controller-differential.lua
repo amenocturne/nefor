@@ -240,7 +240,6 @@ sequence("mag lifecycle approval sidebar", {
   { kind = "mag.actor_spawned", run_id = "run-1", id = "actor-1", factory = "agent" },
   { kind = "mag.actor_ready", run_id = "run-1", id = "actor-1" },
   { kind = "mag.actor_busy", run_id = "run-1", id = "actor-1" },
-  { kind = "mag.approval_request", run_id = "run-1", from = "gate-1", correlation = "approval-1", prompt = "Proceed?" },
   { kind = "key.a" },
   { kind = "key.tab" },
   { kind = "key.down" },

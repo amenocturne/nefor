@@ -1,5 +1,5 @@
 -- tests/lua/mag-kernel/flow_test.lua — factory-level unit tests for the
--- flow-control primitives: sink, human.
+-- sink factory.
 --
 -- Driven from `engine/tests/starter_mag_kernel_test.rs` (same harness as
 -- factory_test.lua): a bare Lua VM with a stub `nefor.log` and package.path
@@ -11,7 +11,6 @@
 
 local Registry = require("registry")
 local sink     = require("factories.sink")
-local human    = require("factories.human")
 
 -- ------------------------------------------------------------------
 -- helpers
@@ -42,43 +41,27 @@ local function find_kind(msgs, kind)
   return nil
 end
 
-local function count_kind(msgs, kind)
-  local n = 0
-  for _, m in ipairs(msgs) do
-    if m.kind == kind then n = n + 1 end
-  end
-  return n
-end
-
 -- Build a single-input graph activation (routing.lua, the kernel⇄factory
--- contract): one delivered { from, tag, message } triple. The factories under
--- test are single-input, so this is the activation shape they see.
+-- contract): one delivered { from, tag, message } triple. The sink
+-- has a single input.
 local function single(from, tag, message)
   return { shape = "single", messages = { { from = from, tag = tag, message = message } } }
 end
 
 -- ==================================================================
--- both factories declare well-formed contracts and register
+-- the sink declares a well-formed contract and registers
 -- ==================================================================
 
 do
   local reg = Registry.new()
-  for _, mod in ipairs({ sink, human }) do
-    local decl, err = reg:register({ declaration = mod.declaration, construct = mod.construct })
-    assert_true(decl ~= nil and err == nil,
-      "factory " .. tostring(mod.declaration.name) .. " registers cleanly: " .. tostring(err))
-  end
+  local decl, err = reg:register({ declaration = sink.declaration, construct = sink.construct })
+  assert_true(decl ~= nil and err == nil,
+    "factory " .. tostring(sink.declaration.name) .. " registers cleanly: " .. tostring(err))
 
   -- The sink's only declared output is the kernel completion wire; it emits no
   -- routable data output.
   assert_eq(#reg:declaration("sink").outputs, 1, "sink declares one completion output")
   assert_eq(reg:declaration("sink").outputs[1], "mag.Unit", "sink completion output")
-
-  -- human emits one specialized nominal decision and declares the drain signal.
-  local hd = reg:declaration("human")
-  assert_eq(#hd.outputs, 1, "human declares one decision output")
-  assert_eq(hd.outputs[1], "human.Decision", "human decision output")
-  assert_eq(hd.signals[1], "drain", "human declares the drain signal")
 end
 
 -- ==================================================================
@@ -176,115 +159,4 @@ do
   assert_true(done ~= nil, "sink still signals completion without a writer")
   assert_eq(done.persisted, false, "run-complete flags persisted=false when no writer wired")
 end
-
--- ==================================================================
--- human: request out, reply in — approval round-trip
--- ==================================================================
-
-do
-  local msgs, emit = capture()
-  local inst = human.construct("gate", { prompt = "Approve the plan?" }, emit)
-  local ready = find_kind(msgs, "mag.ready")
-  assert_true(ready ~= nil and ready.from == "gate", "human emits an id-signed ready")
-
-  -- A subject arrives → an approval request goes out; completion is deferred.
-  local pending = inst.deliver(single("up", "generic-provider.TextAnswer", { text = "proposed plan" }))
-  assert_eq(pending.status, "pending", "an async gate defers completion on the subject")
-  local req = find_kind(msgs, "mag.ApprovalRequest")
-  assert_true(req ~= nil, "human emits an approval request for the subject")
-  assert_eq(req.from, "gate", "request is id-signed")
-  assert_eq(req.correlation, "gate", "request carries a correlation handle")
-  assert_eq(req.prompt, "Approve the plan?", "request carries the configured prompt")
-  assert_eq(req.subject.text, "proposed plan", "request carries the subject")
-  assert_true(find_kind(msgs, "human.Decision") == nil, "no output before the reply")
-
-  -- The reply arrives (stubbed chat surface) as a second graph delivery tagged
-  -- mag.ApprovalReply → the gate resolves to Approved and signals async success.
-  local resolved = inst.deliver(single("chat", "mag.ApprovalReply", { approved = true, content = "plan ok", reason = "" }))
-  assert_true(resolved == nil, "the reply delivery returns nil — completion arrives via mag.complete")
-  local approved = find_kind(msgs, "human.Decision")
-  assert_true(approved ~= nil and approved.value.constructor == "Approved",
-    "reply resolves the gate to an approved decision")
-  assert_eq(approved.from, "gate", "approved output is id-signed")
-  assert_eq(approved.value.value.content, "plan ok", "approved output carries the human's content")
-  assert_eq(approved.value.value.subject, nil, "typed decision payload excludes the approval subject")
-  assert_eq(approved.subject.text, "proposed plan", "envelope metadata retains the subject")
-  local complete = find_kind(msgs, "mag.complete")
-  assert_true(complete ~= nil and complete.from == "gate",
-    "the resolved gate signals async success with an id-signed mag.complete")
-end
-
--- ==================================================================
--- human: a rejecting reply resolves to the human.Rejected exit
--- ==================================================================
-
-do
-  local msgs, emit = capture()
-  local inst = human.construct("gate", {}, emit)
-  inst.deliver(single("up", "generic-provider.TextAnswer", { text = "risky plan" }))
-  inst.deliver(single("chat", "mag.ApprovalReply", { approved = false, content = "", reason = "too risky" }))
-  local rejected = find_kind(msgs, "human.Decision")
-  assert_true(rejected ~= nil and rejected.value.constructor == "Rejected",
-    "a non-approving reply selects Rejected")
-  assert_eq(rejected.value.value.reason, "too risky", "rejected output carries the reason")
-  assert_true(find_kind(msgs, "mag.complete") ~= nil,
-    "a resolved rejection still signals async completion (the gate finished its work)")
-end
-
--- ==================================================================
--- human: a reply with no request outstanding is ignored (not an activation)
--- ==================================================================
-
-do
-  local msgs, emit = capture()
-  local inst = human.construct("gate", {}, emit)
-  inst.deliver(single("chat", "mag.ApprovalReply", { approved = true, content = "stray" }))
-  assert_true(find_kind(msgs, "human.Decision") == nil,
-    "a stray reply with no pending request emits nothing")
-end
-
--- ==================================================================
--- human: drain cancels an outstanding request, then completes
--- ==================================================================
-
-do
-  local msgs, emit = capture()
-  local inst = human.construct("gate", {}, emit)
-  inst.deliver(single("up", "generic-provider.TextAnswer", { text = "awaiting" }))
-
-  inst.handle_drain()
-  local cancel = find_kind(msgs, "mag.ApprovalCancel")
-  assert_true(cancel ~= nil, "drain cancels the outstanding approval request")
-  assert_eq(cancel.correlation, "gate", "cancel carries the correlation handle")
-  assert_true(find_kind(msgs, "mag.complete") ~= nil, "drain ends with a signed completion")
-
-  -- After drain the pending request is gone: a late reply resolves nothing.
-  local before = count_kind(msgs, "human.Approved")
-  inst.deliver(single("chat", "mag.ApprovalReply", { approved = true, content = "late" }))
-  assert_eq(count_kind(msgs, "human.Approved"), before,
-    "a reply after drain-cancel produces no output")
-end
-
-
--- ==================================================================
--- human: pending requests latch their subject and malformed replies fail
--- ==================================================================
-
-do
-  local msgs, emit = capture()
-  local inst = human.construct("gate", {}, emit)
-  inst.deliver(single("up", "generic-provider.TextAnswer", { text = "first subject" }))
-  local duplicate = inst.deliver(single("up", "generic-provider.TextAnswer", { text = "second subject" }))
-  assert_eq(duplicate.status, "failed", "a second subject cannot replace the pending request")
-  assert_eq(duplicate.value.kind, "approval_already_pending", "duplicate subject failure is specific")
-  assert_eq(count_kind(msgs, "mag.ApprovalRequest"), 1, "only one approval prompt is emitted")
-
-  local malformed = inst.deliver(single("chat", "mag.ApprovalReply",
-    { approved = "false", content = "", reason = "wrong boolean type" }))
-  assert_eq(malformed.status, "failed", "a malformed approval reply fails")
-  assert_eq(malformed.value.kind, "malformed_approval_reply", "malformed reply failure is specific")
-  assert_true(find_kind(msgs, "human.Decision") == nil,
-    "malformed reply cannot authorize the pending subject")
-end
-
 print("mag-kernel flow_test: all assertions passed")

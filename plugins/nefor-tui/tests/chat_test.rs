@@ -64,21 +64,6 @@ fn dispatch_event(engine: &mut Engine, body: JsonValue) {
     chat_harness::dispatch_event(engine, body);
 }
 
-fn approval_reply_type() -> JsonValue {
-    json!({
-        "kind": "named", "name": "mag.ApprovalReply", "arguments": [], "body": {
-            "kind": "record", "fields": [
-                {"name": "approved", "type": {"kind": "primitive", "name": "Bool"}},
-                {"name": "content", "type": {"kind": "primitive", "name": "String"}},
-                {"name": "kind", "type": {"kind": "primitive", "name": "String"}},
-                {"name": "reason", "type": {"kind": "primitive", "name": "String"}}
-            ]
-        }
-    })
-}
-
-const APPROVAL_REPLY_TYPE_ID: &str = "sha256:approval-reply-test";
-
 fn activate_conversation(engine: &mut Engine, conversation_id: &str) {
     chat_harness::activate_conversation(engine, conversation_id);
 }
@@ -5206,137 +5191,6 @@ fn statusline_shows_current_permission_mode() {
 }
 
 #[test]
-fn mag_human_approval_is_run_addressed_and_cancel_safe() {
-    let mut engine = Engine::new(80, 24).expect("engine");
-    load_chat_scenario(&mut engine);
-    let _ = render_str(&mut engine);
-
-    dispatch_event(
-        &mut engine,
-        json!({
-            "kind": "mag.approval_request", "run_id": "run-dead", "from": "gate-a",
-            "correlation": "approval-a", "prompt": "Ship it?", "subject": { "plan": "A" },
-            "reply_type": approval_reply_type(), "reply_type_id": APPROVAL_REPLY_TYPE_ID
-        }),
-    );
-    assert!(render_str(&mut engine).contains("Ship it?"));
-
-    // The kernel emits this for hard kill, terminate, and run teardown. Once
-    // retracted, a key intended for the stale popup cannot reach the dead run.
-    dispatch_event(
-        &mut engine,
-        json!({
-            "kind": "mag.approval_cancel", "run_id": "run-dead", "from": "gate-a",
-            "correlation": "approval-a"
-        }),
-    );
-    let _ = engine.take_emit_queue();
-    engine.handle_key(key("a")).expect("late approval key");
-    assert!(
-        engine.take_emit_queue().is_empty(),
-        "late approval must emit no mag.apply"
-    );
-
-    // A future request still works and carries both run and gate addressing.
-    dispatch_event(
-        &mut engine,
-        json!({
-            "kind": "mag.approval_request", "run_id": "run-live", "from": "gate-b",
-            "correlation": "approval-b", "prompt": "Continue?", "subject": { "plan": "B" },
-            "reply_type": approval_reply_type(), "reply_type_id": APPROVAL_REPLY_TYPE_ID
-        }),
-    );
-    engine.handle_key(key("a")).expect("approve");
-    let emits = engine.take_emit_queue();
-    assert_eq!(emits.len(), 1);
-    let body = serde_json::Value::Object(emits[0].1.clone());
-    assert_eq!(body.get("kind").and_then(|v| v.as_str()), Some("mag.apply"));
-    assert_eq!(
-        body.get("run_id").and_then(|v| v.as_str()),
-        Some("run-live")
-    );
-    assert_eq!(
-        body.pointer("/artifact/version").and_then(|v| v.as_u64()),
-        Some(4)
-    );
-    assert_eq!(
-        body.pointer("/artifact/delta/messages/0/to/endpoint/value/id")
-            .and_then(|v| v.as_str()),
-        Some("gate-b")
-    );
-    assert_eq!(
-        body.pointer("/artifact/delta/messages/0/semantic_type_id")
-            .and_then(|v| v.as_str()),
-        Some(APPROVAL_REPLY_TYPE_ID)
-    );
-    assert_eq!(
-        body.pointer("/artifact/delta/types/sha256:approval-reply-test"),
-        Some(&approval_reply_type())
-    );
-    assert_eq!(
-        body.pointer("/artifact/delta/messages/0/content/$mag")
-            .and_then(|v| v.as_str()),
-        Some("packed-value")
-    );
-    assert_eq!(
-        body.pointer("/artifact/delta/messages/0/content/value/kind")
-            .and_then(|v| v.as_str()),
-        Some("mag.ApprovalReply")
-    );
-    assert_eq!(
-        body.pointer("/artifact/delta/messages/0/content/value/approved")
-            .and_then(|v| v.as_bool()),
-        Some(true)
-    );
-}
-
-#[test]
-fn mag_approval_cancel_only_retracts_its_correlated_popup() {
-    let mut engine = Engine::new(80, 24).expect("engine");
-    load_chat_scenario(&mut engine);
-    let _ = render_str(&mut engine);
-
-    for (run, gate, correlation, prompt) in [
-        ("run-a", "gate-a", "approval-a", "First approval"),
-        ("run-b", "gate-b", "approval-b", "Unrelated approval"),
-    ] {
-        dispatch_event(
-            &mut engine,
-            json!({
-                "kind": "mag.approval_request", "run_id": run, "from": gate,
-                "correlation": correlation, "prompt": prompt, "subject": {},
-                "reply_type": approval_reply_type(), "reply_type_id": APPROVAL_REPLY_TYPE_ID
-            }),
-        );
-    }
-    dispatch_event(
-        &mut engine,
-        json!({
-            "kind": "mag.approval_cancel", "run_id": "run-a", "from": "gate-a",
-            "correlation": "approval-a"
-        }),
-    );
-    let out = render_str(&mut engine);
-    assert!(
-        out.contains("Unrelated approval"),
-        "queued unrelated approval must advance: {out:?}"
-    );
-    engine.handle_key(key("d")).expect("deny unrelated");
-    let emits = engine.take_emit_queue();
-    assert_eq!(emits.len(), 1);
-    assert_eq!(
-        emits[0].1.get("run_id").and_then(|v| v.as_str()),
-        Some("run-b")
-    );
-    let body = serde_json::Value::Object(emits[0].1.clone());
-    assert_eq!(
-        body.pointer("/artifact/delta/messages/0/content/value/approved")
-            .and_then(|v| v.as_bool()),
-        Some(false)
-    );
-}
-
-#[test]
 fn completed_short_turn_renders_once_in_tall_viewport() {
     let mut engine = Engine::new(160, 120).expect("engine");
     load_chat_scenario(&mut engine);
@@ -5543,41 +5397,6 @@ fn mag_terminal_results_do_not_close_the_lead_placeholder() {
         json!({ "kind": "mag.run_result", "run_id": "lead-run", "status": "killed" }),
     );
     assert!(render_snapshot(&mut engine).contains("[thinking"));
-}
-
-#[test]
-fn terminal_run_and_session_cleanup_retract_mag_approvals() {
-    let mut engine = Engine::new(80, 24).expect("engine");
-    load_chat_scenario(&mut engine);
-    let _ = render_str(&mut engine);
-    dispatch_event(
-        &mut engine,
-        json!({
-            "kind": "mag.approval_request", "run_id": "run-terminal", "from": "gate",
-            "correlation": "approval", "prompt": "Stale", "subject": {},
-            "reply_type": approval_reply_type(), "reply_type_id": APPROVAL_REPLY_TYPE_ID
-        }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({
-            "kind": "mag.run_result", "run_id": "run-terminal", "status": "killed"
-        }),
-    );
-    assert!(!render_str(&mut engine).contains("Stale"));
-
-    dispatch_event(
-        &mut engine,
-        json!({
-            "kind": "mag.approval_request", "run_id": "run-session", "from": "gate",
-            "correlation": "approval-session", "prompt": "Session stale", "subject": {},
-            "reply_type": approval_reply_type(), "reply_type_id": APPROVAL_REPLY_TYPE_ID
-        }),
-    );
-    dispatch_event(&mut engine, json!({ "kind": "sessions.session_end" }));
-    assert!(!render_str(&mut engine).contains("Session stale"));
-    engine.handle_key(key("a")).expect("late session approval");
-    assert!(engine.take_emit_queue().is_empty());
 }
 
 #[test]

@@ -1085,7 +1085,6 @@ fn core_nefor_api_uses_inferred_evidence_explicit_ids_and_unit_sequences() {
 import core.map.{}
 import core.types.{}
 import nefor.actors.{}
-import nefor.human.{}
 import nefor.contracts.{}
 import nefor.dynamic.{}
 import nefor.graph.{}
@@ -1133,7 +1132,6 @@ let no_policy = nefor.contracts.ToolApprovalPolicy.Default
 let resolve_model: fn(String) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "test", model: model, reasoning_effort: nefor.actors.no_reasoning_effort})
 let agent = nefor.actors.agent<String, Input, Output>("agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: policy, tools: []}})
 let dynamic_agent = nefor.actors.agent<String, Input, nefor.dynamic.DynamicList<Output>>("dynamic-agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: no_policy, tools: []}})
-let approval = nefor.human.approval_gate("approval", nefor.human.ApprovalConfig {prompt: "Approve?"})
 let retry = nefor.retry.retry_gate<Input>("retry", nefor.retry.RetryGateConfig {max_retries: 2})
 let agent_actors: List<nefor.graph.Actor> = get(agent, "actors")
 let run_tool_actor = first(filter(((|candidate| => (=)(get(candidate, "id"), "agent.run-tool")): fn(nefor.graph.Actor) -> Bool), agent_actors))
@@ -1148,7 +1146,7 @@ artifact {
   sequence_ids: [get(nonempty_sequence, "id"), get(repeated_sequence, "id"), get(reordered_sequence, "id"), get(collision_sequence_left, "id"), get(collision_sequence_right, "id")],
   result_ids: [get(lifted, "id"), get(mapped, "id"), get(mapped_error, "id"), get(bound, "id"), get(operator_bound, "id")],
   map_error_output_matches: (=)(canonical(type_id(type_evidence(get(get(mapped_error, "output"), "type")))), canonical(type_id(type_evidence(type_tag<core.types.Result<Unit, Int>>())))),
-  actor_ids: [get(agent, "id"), get(dynamic_agent, "id"), get(approval, "id"), get(retry, "id")],
+  actor_ids: [get(agent, "id"), get(dynamic_agent, "id"), get(retry, "id")],
   run_tool_params: get(run_tool_actor, "params"),
   policy: policy
 }
@@ -1179,7 +1177,7 @@ artifact {
     assert_eq!(artifact["map_error_output_matches"], json!(true));
     assert_eq!(
         artifact["actor_ids"],
-        json!(["agent", "dynamic-agent", "approval", "retry"])
+        json!(["agent", "dynamic-agent", "retry"])
     );
     assert_eq!(
         artifact["policy"],
@@ -1230,7 +1228,6 @@ fn agent_output_contract_recognizes_only_nefor_dynamic_list_and_preserves_other_
         r#"
 import core.types.{}
 import nefor.actors.{}
-import nefor.human.{}
 import nefor.contracts.{}
 import nefor.dynamic.{}
 import nefor.graph.{}
@@ -1303,7 +1300,6 @@ fn traverse_converts_ordinary_node_compositions_into_closed_templates() {
         "traverse-ordinary-compositions",
         r#"
 import nefor.actors.{}
-import nefor.human.{}
 import nefor.contracts.{}
 import nefor.dynamic.{}
 import nefor.graph.{}
@@ -1466,7 +1462,6 @@ fn traverse_rejects_workers_outside_the_closed_ordinary_subset() {
             "retry-gate",
             r#"
 import nefor.actors.{}
-import nefor.human.{}
 import nefor.dynamic.{}
 import nefor.retry.{}
 artifact(nefor.dynamic.traverse("bad", nefor.retry.retry_gate<String>("worker", nefor.retry.RetryGateConfig {max_retries: 2})))
@@ -1474,20 +1469,9 @@ artifact(nefor.dynamic.traverse("bad", nefor.retry.retry_gate<String>("worker", 
             "retry gates retain cross-activation state",
         ),
         (
-            "approval-gate",
-            r#"
-import nefor.actors.{}
-import nefor.human.{}
-import nefor.dynamic.{}
-artifact(nefor.dynamic.traverse("bad", nefor.human.approval_gate("worker", nefor.human.ApprovalConfig {prompt: "Approve?"})))
-"#,
-            "human approval requires interactive lifecycle",
-        ),
-        (
             "dynamic-producer",
             r#"
 import nefor.actors.{}
-import nefor.human.{}
 import nefor.contracts.{}
 import nefor.dynamic.{}
 let resolve: fn(String) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ModelProfile(nefor.actors.model_profile(model))
@@ -1525,7 +1509,6 @@ artifact(nefor.dynamic.traverse("bad", nefor.graph.with_operation(worker, operat
             "external-reference",
             r#"
 import nefor.actors.{}
-import nefor.human.{}
 import nefor.contracts.{}
 import nefor.dynamic.{}
 import nefor.graph.{}
@@ -1557,7 +1540,6 @@ artifact(nefor.dynamic.traverse("bad", worker))
             "malformed-relocations",
             r#"
 import nefor.actors.{}
-import nefor.human.{}
 import nefor.contracts.{}
 import nefor.dynamic.{}
 import nefor.graph.{}
@@ -1758,31 +1740,6 @@ artifact {configs: configs, actors: map(((|node| => get(node, "actors")): fn(Nod
 }
 
 #[test]
-fn human_workflow_has_purpose_owned_nominal_decisions() {
-    let result = run(
-        "human-workflow-decision",
-        r#"
-import nefor
-let gate = approval_gate("review", ApprovalConfig {prompt: "Accept this workflow result?"})
-artifact {gate: gate, approved: HumanWorkflowDecision.Approved(HumanWorkflowApproval {content: "accepted"}), rejected: HumanWorkflowDecision.Rejected(HumanWorkflowRejection {reason: "revise"})}
-"#,
-        json!({}),
-    );
-    assert_eq!(
-        result["gate"]["output"]["type"]["name"],
-        "nefor.human.HumanWorkflowDecision"
-    );
-    assert_eq!(
-        result["approved"],
-        json!({"constructor": "Approved", "value": {"content": "accepted"}})
-    );
-    assert_eq!(
-        result["rejected"],
-        json!({"constructor": "Rejected", "value": {"reason": "revise"}})
-    );
-}
-
-#[test]
 fn nefor_facade_exports_exact_authoring_allowlist() {
     let source = fs::read_to_string(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib/nefor.mag"),
@@ -1802,7 +1759,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
             Some(name.to_owned())
         })
         .collect();
-    let expected: std::collections::BTreeSet<_> = "Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity compile_graph Into AgentConfig agent AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ProviderInput TextAnswer ProviderError AgentErrorReason AgentError ApprovalConfig approval_gate HumanWorkflowApproval HumanWorkflowRejection HumanWorkflowDecision RetryGateConfig retry_gate RetryDecision node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** choose +++ sequence lift and_then >=> result_map_named result_map map_error_named map_error DynamicList traverse context Timeout ProcessExecParams exec ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
+    let expected: std::collections::BTreeSet<_> = "Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity compile_graph Into AgentConfig agent AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ProviderInput TextAnswer ProviderError AgentErrorReason AgentError RetryGateConfig retry_gate RetryDecision node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** choose +++ sequence lift and_then >=> result_map_named result_map map_error_named map_error DynamicList traverse context Timeout ProcessExecParams exec ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
     assert_eq!(actual, expected);
     for name in [
         "Task",
@@ -1873,7 +1830,6 @@ fn nefor_facade_imports_specialize_and_construct() {
     source.push_str(r#"
 let timeout = Timeout.Seconds(1)
 let policy = ToolApprovalPolicy.Default
-let decision = HumanWorkflowDecision.Approved(HumanWorkflowApproval {content: "yes"})
 let retry = RetryDecision<Int>.Continue(1)
 let process = exec("process", ProcessExecParams {argv: ["true"], cwd: ".", timeout: timeout})
 let shell = script("shell", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Unlimited})

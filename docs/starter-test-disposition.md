@@ -25,8 +25,7 @@ informational; no code change is needed for that path. Paths are repo-relative.
   and assembled lead and worker prompts for known personal markers and home paths.
 - `lead_turn`: the removed requirement to advertise `write-review` has no
   replacement flow; the shared plan gate itself was removed, along with its
-  plan-only tests. The independent human-decision node is outside the preservation
-  baseline and its implementation is separate cleanup.
+  plan-only tests.
 - `structured_output_test.lua`: a disabled-compaction worker no longer
   advertises `self_compact`. No replacement flow. Retain the typed draft,
   validation, submit, and admission checks.
