@@ -12,8 +12,10 @@ mock.serve {pace_ms = 0, respond = function(request)
     if last.content == 'Verify refused workflow did not write' then
       return mock.tool_call('read_file', {path = 'approval-deny.txt'})
     end
-    local variant = last.content:match('^Review workflow (%a+)$')
-    if variant == 'deny' or variant == 'allow' or variant == 'failure' then
+    local variant = last.content:match('^Review workflow ([%a%-]+)$')
+    local assessment = variant and variant:match('^%a+%-(%a+)$')
+    if variant == 'deny' or variant == 'allow' or variant == 'failure'
+        or assessment == 'allowed' or assessment == 'uncertain' or assessment == 'denied' then
       local marker = 'approval-' .. variant .. '.txt'
       return mock.tool_call('mag-apply', {file = variant .. '.mag', content = program:format(marker, marker)})
     end
