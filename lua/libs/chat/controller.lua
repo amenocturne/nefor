@@ -3,6 +3,7 @@
 -- routes onto the bus. Pure update except for `tui.now_ms` reads and
 -- `tui.scroll_*` / `tui.copy_to_clipboard` side-effect bindings.
 
+local approval_protocol = require("nefor.approval_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local tui_lib = require("nefor-tui")
@@ -450,8 +451,7 @@ end
 local function permission_response(popup, approved)
   return {
     kind = "send_to", target = "engine",
-    body = {
-      kind = "tool.permission_response",
+    body = approval_protocol.permission_decided {
       id = popup.id,
       decision = approved and "approve" or "deny",
     },
@@ -1783,7 +1783,7 @@ local default_handlers = {
   [session_protocol.reasoning_selection_ack.kind]      = handle_reasoning_set_ack,
   ["chat.models.listed"]          = handle_models_listed,
   ["chat.auth.status"]            = handle_auth_status,
-  ["chat.tool.popup_request"]     = handle_tool_popup_request,
+  [approval_protocol.permission_requested.kind] = handle_tool_popup_request,
   ["tool-gate.mode_changed"]      = handle_gate_mode_changed,
   ["mag.run_started"]             = handle_mag_run_started,
   ["mag.nodes_declared"]          = handle_mag_nodes_declared,

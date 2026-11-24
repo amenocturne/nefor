@@ -58,6 +58,7 @@
 --     A downstream config passes its narrow approvals here instead of forking
 --     this file; a configuration without any passes `{}`.
 
+local approval_protocol = require("nefor.approval_protocol")
 local envelope     = require("core.envelope")
 local event        = require("core.event")
 local replay_window = require("core.replay_window")
@@ -214,8 +215,7 @@ local function build(opts)
     if type(id) ~= "string" or #id == 0 then return end
     local tool = body.tool or body.name
     if type(tool) ~= "string" or #tool == 0 then return end
-    emit(nil, {
-      kind = "chat.tool.popup_request",
+    emit(nil, approval_protocol.permission_requested {
       id   = id,
       tool = tool,
       args = body.args,
@@ -235,7 +235,7 @@ local function build(opts)
     local evt = event.decode(entry)
     if evt == nil then return end
     local body = evt.body
-    if evt.kind ~= "chat.tool.permission_request" then return end
+    if evt.kind ~= approval_protocol.gate_permission_requested.kind then return end
     handle_permission_request(body)
   end
 

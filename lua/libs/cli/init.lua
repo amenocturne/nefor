@@ -1,5 +1,6 @@
 -- A noninteractive frontend over the shared session and request lifecycle.
 -- It never interprets tool names, graph activity, or turn terminals as completion.
+local approval_protocol = require("nefor.approval_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
@@ -116,9 +117,9 @@ function M.start(opts)
         or (kind == "sessions.persistence_failed"
           and (phase ~= "flushing" or body.request_id == request_id)) then
       fail("session_failure", body.message)
-    elseif phase == "submitted" and kind == "chat.tool.popup_request" then
-      envelope.emit_as("cli", nil, {
-        kind = "tool.permission_response", id = body.id, decision = "deny",
+    elseif phase == "submitted" and kind == approval_protocol.permission_requested.kind then
+      envelope.emit_as("cli", nil, approval_protocol.permission_decided {
+        id = body.id, decision = "deny",
         reason = "Noninteractive frontend requires explicit approval",
       })
       fail("approval_required", "Tool requires interactive approval; no approval was granted")
