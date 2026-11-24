@@ -7,14 +7,13 @@ if [[ ${1:-} == --version ]]; then
 fi
 command=$(cat)
 for probe in safe-allowed auto-allowed yolo-allowed auto-uncertain yolo-uncertain \
-             safe-denied auto-denied yolo-denied allow deny failure; do
+             safe-denied auto-denied yolo-denied; do
   marker="approval-$probe.txt"
   if [[ $command == "printf '%s\n' amber > $marker; cat $marker" ]]; then
     case $probe in
       *-allowed) exit 0 ;;
-      *-uncertain|allow|deny) exit 1 ;;
+      *-uncertain) exit 1 ;;
       *-denied) exit 2 ;;
-      failure) printf 'approval fixture classifier failure\n' >&2; exit 70 ;;
     esac
   fi
 done

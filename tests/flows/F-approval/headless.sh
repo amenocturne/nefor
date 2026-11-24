@@ -41,6 +41,8 @@ auto denied    refuse F-approval-05
 yolo denied    run    F-approval-06
 TABLE
 
+install -m 755 "$NEFOR_FLOW_DIR/failing-da.sh" "$NEFOR_FLOW_WORKSPACE/failing-da"
+ln -sf "$NEFOR_FLOW_WORKSPACE/failing-da" "$NEFOR_FLOW_DA_LINK"
 run_review yolo failure
 flow_assert F-approval-16 jq -e '.answer | contains("command could not be classified") and contains("approval fixture classifier failure")' "$NEFOR_FLOW_DATA/failure.json"
 flow_assert F-approval-16 test ! -e "$NEFOR_FLOW_WORKSPACE/approval-failure.txt"
