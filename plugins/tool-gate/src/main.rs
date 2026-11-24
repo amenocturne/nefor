@@ -1911,8 +1911,20 @@ mod tests {
         let lua = production_lua();
         lua.load(
             r#"
-            local lead = require("libs.lead-workflow")
-            lead.configure { tool_gate = "tool-gate" }
+            local lead_workflow = require("libs.lead-workflow")
+            local loop = {}
+            for _, name in ipairs({
+              "capability_lost", "acquire_request_obligation", "settle_request_obligation",
+              "record_request_outcome", "relay_run_completion", "fail_request", "interrupt_request",
+              "lead_scoped_id", "current_request_ids", "mag_authority_lost",
+            }) do loop[name] = function() end end
+            local lead = assert(lead_workflow.new({
+              tool_gate = "tool-gate",
+              current_session_id = function() return "test-session" end,
+              agentic_loop = loop,
+              resolve_model_snapshot = function() return {} end,
+              decide_capability = function() return nil, "fixture only" end,
+            }, true))
             lead.receive_msg({
               origin = "tool-gate",
               payload = nefor.json.encode({ body = { kind = "tool-gate.hello" } }),
