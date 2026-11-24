@@ -10,18 +10,16 @@ compile_graph(exec("%s", ProcessExecParams {argv: %s, cwd: ".", timeout: Timeout
 ]=]
 local list_program = [=[
 import core.types.{Either}
-import nefor.{Into, ProcessExecParams, ProcessResult, Timeout, edge_into, exec, subgraph, whole_input, whole_output}
-import nefor.artifact as a
-import nefor.graph as g
+import nefor.{Graph, Into, ProcessExecParams, ProcessResult, Timeout, add_edges, compile_topology, edge_into, exec, output, subgraph, whole_input, whole_output}
 
 let listing = exec("%s", ProcessExecParams {argv: %s, cwd: ".", timeout: Timeout.Seconds(20)})
-let result = g.output<Either<Bool, ProcessResult>>("result")
+let result = output<Either<Bool, ProcessResult>>("result")
 let sender = subgraph(listing, [], [whole_output("listing", listing)])
 let receiver = subgraph(result, [whole_input("report", result)], [])
 
-a.compile((|graph| => g.add_edges(graph, [
+compile_topology((|graph| => add_edges(graph, [
   edge_into(sender, "listing", receiver, "report", Into.Right),
-])): fn(g.Graph) -> g.Graph)
+])): fn(Graph) -> Graph)
 ]=]
 local function decoded(text)
   if type(text) == 'table' then return text end

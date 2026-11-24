@@ -18,7 +18,6 @@ M.declaration = {
     inputs={
       {wire="generic-provider.TextAnswer",type={kind="variable",name="T"}},
       {wire="mag.Text",type={kind="variable",name="T"}},
-      {wire="human.Approved",type={kind="variable",name="T"}},
     },
     outputs={{wire=kinds.Unit,type={kind="primitive",name="Unit"}}},
   },
@@ -27,7 +26,7 @@ M.declaration = {
   params = {},
 
   inputs = {
-    final = { "generic-provider.TextAnswer", "mag.Text", "human.Approved" },
+    final = { "generic-provider.TextAnswer", "mag.Text" },
   },
 
   -- Completion is kernel-synthesized; the sink itself emits no data output.
