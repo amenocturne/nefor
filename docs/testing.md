@@ -50,7 +50,10 @@ native-mock processes with the shipped canonical manager and provider compositor
 Its retained traces cover delayed/out-of-order write receipts, notice delivery,
 coalesced selves and gated siblings, hard/Disabled/unsupported/missing-capacity
 outcomes, successful native evidence without later usage, structured and dynamic
-workers, cancellation with late native results, and effects-free replay. These
+workers, cancellation with late native results, and effects-free replay. The
+oversized lead context case checks that the 16 MiB admission failure settles
+the turn visibly before a model call, then exercises manual compaction and a
+new turn in the same conversation. These
 process witnesses complement the focused boundary/manager tests; an isolated
 synchronous facet fixture is not evidence for that transport claim.
 

@@ -16,6 +16,10 @@ nefor.on("gpt.completion.request",function(body)
   count=count+1
   witness("request",{count=count,request=body})
   local id=body.request_id
+  if CASE == "oversized" then
+    event(id,"completed",{result={text="mock answer",finish_reason="stop"}})
+    return
+  end
   if count==1 then
     event(id,"usage",{latest_response_usage={kind="completed_response",total_tokens=CASE=="hard" and 95 or 65,response_id="round1"}})
     event(id,"response_completed",{response_id="round1"})

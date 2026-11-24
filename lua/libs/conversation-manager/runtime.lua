@@ -28,14 +28,16 @@ function M.build(options)
   local usage_queries = {}
   local usage_subscriptions = {}
 
-  local function send(body)
-    emit(json.encode({
+  local function encode(body)
+    return json.encode({
       type = "event",
       from = "conversation-manager",
       ts = now(),
       body = body,
-    }))
+    })
   end
+
+  local function send(body) emit(encode(body)) end
 
   local function reject(fact, e)
     send({
@@ -198,13 +200,32 @@ function M.build(options)
         code = "conversation_watermark_stale" })
       return
     end
-    send({
+    if context then
+      if body.view == "history" then
+        context.tail_messages = nil
+      elseif body.view == "model" and context.compaction then
+        -- Do not send the compacted prefix back across the process boundary.
+        -- The compositor reads history locally.
+        context.messages = nil
+      end
+    end
+    local payload = encode({
       kind = "conversation.context.snapshot",
       request_id = body.request_id,
       conversation_id = conversation_id,
       found = context ~= nil,
       context = context,
       last_generation = last_generation,
+    })
+    local sent, err = pcall(emit, payload)
+    if sent then return end
+    if nefor.engine.error_kind(err) ~= "frame_too_large" then error(err, 0) end
+    send({
+      kind = "conversation.query.rejected",
+      request_id = body.request_id,
+      conversation_id = conversation_id,
+      code = "conversation_context_too_large",
+      message = "The conversation is too large to send. Try /compact or start a new session.",
     })
   end
 

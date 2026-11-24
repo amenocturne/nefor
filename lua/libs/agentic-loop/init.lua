@@ -284,6 +284,7 @@ local function new(opts, test_hooks)
       kind = "conversation.context.request",
       request_id = request_id,
       scope = resume and "active_lead" or nil,
+      view = "history",
       conversation_id = state.conversation_id,
     })
     return true
@@ -1436,7 +1437,11 @@ local function new(opts, test_hooks)
     end
 
     -- failed (and anything else terminal we don't recognize).
-    local display = error_display(tostring(body.error or body.status or "unknown error"))
+    local failure = turn.context_failure or {
+      code = tostring(body.status or "failed"),
+      message = tostring(body.error or "agent run failed"),
+    }
+    local display = error_display(failure.message)
     emit("nefor-tui", {
       kind = "chat.error.append",
       title = display.title,
@@ -1446,13 +1451,10 @@ local function new(opts, test_hooks)
     -- Durable failed-turn context was committed by conversation-manager before
     -- this local settlement path became eligible.
     nefor.log.warn("agentic-loop: lead turn failed", {
-      run_id = run_id, error = body.error, status = body.status,
+      run_id = run_id, error = failure.message, status = body.status,
       history_len = #conversation_history(),
     })
-    request_lifecycle:set_terminal(request_ids, "error", "", {
-      code = tostring(body.status or "failed"),
-      message = tostring(body.error or "agent run failed"),
-    })
+    request_lifecycle:set_terminal(request_ids, "error", "", failure)
     request_lifecycle:release_all(request_ids, turn_obligation)
     flush_deferred()
     flush_pending_user_inputs()
@@ -1500,7 +1502,7 @@ local function new(opts, test_hooks)
     if turn.terminal_query == nil then
       turn.terminal_query = "lead-terminal-" .. envelope.uuid_lite()
       emit("conversation-manager", { kind = "conversation.context.request",
-        request_id = turn.terminal_query, conversation_id = state.conversation_id })
+        request_id = turn.terminal_query, conversation_id = state.conversation_id, view = "history" })
     end
   end
 
@@ -1595,6 +1597,11 @@ local function new(opts, test_hooks)
       local turn = state.current_turn
       if turn ~= nil and change.run_id == turn.run_id
           and change.turn_id == turn.turn_id then
+        local detail = change.terminal and change.terminal.error
+        if change.kind == "turn_failed" and type(detail) == "table"
+            and detail.code == "conversation_context_too_large" then
+          turn.context_failure = error_value.normalize(detail)
+        end
         turn.manager_terminal = true
         if turn.result_body ~= nil then finish_mag_run_result(turn.result_body) end
       end
@@ -1747,7 +1754,7 @@ local function new(opts, test_hooks)
       state.pending_compaction = nil
       compaction_failure(tostring(body.code or "conversation context query rejected"), compaction)
     end
-    state.context_error = tostring(body.code or "conversation context query rejected")
+    state.context_error = body.message or tostring(body.code or "conversation context query rejected")
     fail_open_requests({ code = "context_unavailable", message = state.context_error })
     emit("nefor-tui", {
       kind = "chat.error.append",

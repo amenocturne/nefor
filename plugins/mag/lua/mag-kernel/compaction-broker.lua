@@ -13,8 +13,8 @@ local function copy(t)
   local out = {}; for k, v in pairs(t or {}) do out[k] = v end; return out
 end
 local function ok(value) return { kind = "Ok", value = value } end
-local function failure(code, context)
-  return { kind = "Error", error = { code = code, context = context } }
+local function failure(code, context, message)
+  return { kind = "Error", error = { code = code, context = context, message = message } }
 end
 local function equal(a, b)
   if type(a) ~= type(b) then return false end
@@ -201,7 +201,7 @@ function M.new(opts)
       if body.outcome.kind == "Ready" then settle(id, ok(body.outcome))
       elseif body.outcome.kind == "Error" then settle(id, body.outcome) end
     elseif source ~= "conversation-manager" then return false
-    elseif kind == "conversation.query.rejected" then settle(id, failure(body.code, body.context))
+    elseif kind == "conversation.query.rejected" then settle(id, failure(body.code, body.context, body.message))
     elseif kind == "conversation.context.snapshot" and p.op == "read" then
       if not body.found or type(body.context) ~= "table" then settle(id, failure("conversation_not_found"))
       elseif (body.context.watermark or 0) < (p.args.min_watermark or 0) then settle(id, failure("conversation_watermark_stale"))

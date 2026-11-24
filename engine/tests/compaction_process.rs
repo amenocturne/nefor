@@ -383,3 +383,17 @@ fn production_compaction_process() {
         }
     }
 }
+
+#[test]
+fn oversized_lead_context_fails_visibly_and_manual_compaction_allows_continuation() {
+    let (_, result, native) = run_case("oversized");
+    assert_eq!(result["request_id"], "continued");
+    let effects: Vec<_> = native
+        .iter()
+        .filter_map(|row| match row["kind"].as_str() {
+            kind @ Some("request" | "compact") => kind,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(effects, ["request", "compact", "request"]);
+}

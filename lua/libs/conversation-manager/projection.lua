@@ -309,10 +309,8 @@ function M.change(after, event)
           "history_cutoff", "provider", "model", "provider_options", "trigger", "tool_call_id" }) do
         request[field] = domain.copy(compaction[field])
       end
-      change.context = context
-      change.input = { request = request, context = domain.copy(context) }
-    else
-      change.context = M.context(after)
+      if not context.compaction then context.tail_messages = nil end
+      change.input = { request = request, context = context }
     end
     change.request_id = event.request_id
   elseif kind:sub(1, #"context_notice_") == "context_notice_" then
