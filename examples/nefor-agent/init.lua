@@ -56,7 +56,7 @@ local options, parse_err = {}, nil
 if not (#argv == 1 and argv[1] == "--prepare-packages") then
   options, parse_err = startup_args.parse(argv)
 end
-local function stop_startup(err)
+local function stop_startup(err, status)
   local message = err.message
   if err.code ~= "invalid_startup_arguments" then
     message = err.code .. ": " .. message
@@ -66,7 +66,7 @@ local function stop_startup(err)
   io.stderr:write("nefor: " .. message .. "\n")
   io.stderr:flush()
   -- The broker's shutdown sink is installed only after init returns.
-  os.exit(2)
+  os.exit(status or 2)
 end
 if parse_err then return stop_startup(parse_err) end
 startup = options
@@ -415,7 +415,10 @@ for _, p in ipairs(cfg.providers or {}) do
     if err then return stop_startup(err) end
     actor.spawn(spec)
   else
-    error("examples/nefor-agent/init.lua: unknown provider kind: " .. tostring(p.kind))
+    return stop_startup({
+      code = "unknown_provider_kind",
+      message = "examples/nefor-agent/init.lua: unknown provider kind: " .. tostring(p.kind),
+    }, 1)
   end
 end
 
