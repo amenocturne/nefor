@@ -43,6 +43,7 @@ local translator = {
 package.preload["operation-test-adapter"] = function() return { translator = function() return translator end } end
 local context = { messages = {}, watermark = 7, history_id = {1} }
 local spec = require("libs.compositors.provider").spawn_spec("p", {"unused"}, {
+  selected_provider = function() return "p" end,
   translator = require("operation-test-adapter").translator, conversations = {
     context = function() return context end } })
 local function pending(id)

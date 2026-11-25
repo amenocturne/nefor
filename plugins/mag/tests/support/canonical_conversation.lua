@@ -14,7 +14,7 @@ local function provider(name, translator)
   if not providers[name] then
     providers[name]=require("libs.compositors.provider").spawn_spec(name, {}, {
       translator=require(translator or "openai-provider").translator, tool_gate="tool-gate",
-      agentic_loop={config=function() return {provider=name} end},
+      selected_provider=function() return name end,
       conversations=service:reader(),
     })
   end

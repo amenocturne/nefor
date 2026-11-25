@@ -14,6 +14,7 @@ local translator = {
 }
 package.preload["bridge-test-translator"]=function()return {translator=function()return translator end}end
 local spec = require("libs.compositors.provider").spawn_spec("p",{"unused"},{
+  selected_provider = function() return "p" end,
   conversations={context=function()return context end},translator=require("bridge-test-translator").translator})
 local function request(id,policy,options)
   spec.to_plugin({{from="mag",body={kind="conversation.compaction.prepare.request",request_id=id,provider="p",model="m",policy=policy,provider_options=options}}})

@@ -76,6 +76,7 @@ local conversations = {{
 actor.spawn(provider.spawn_spec("chatgpt", {{
   "{provider_binary}", "--name", "chatgpt", "--base-url", "{endpoint}",
 }}, {{
+  selected_provider = function() return "chatgpt" end,
   translator = require("chatgpt-provider").translator,
   tool_gate = "tool-gate",
   static_token = "synthetic-test-token",

@@ -73,8 +73,8 @@ local tool = require("libs.tool")
 --   translator (required) — selected provider translator factory
 --     (name, { tool_gate }) -> translator.
 --
---   selected_provider — if the composition sends providerless effort
---     changes, a function returning the currently selected provider name.
+--   selected_provider (required) — a function returning the currently
+--     selected provider name for providerless effort changes.
 --
 --   conversations (required) — conversation-manager's runtime read facet.
 --     context(conversation_id) supplies provider-neutral history and
@@ -90,7 +90,7 @@ function M.spawn_spec(name, command, opts)
   opts = opts or {}
   local hooks = opts.hooks or {}
   local selected_provider = opts.selected_provider
-  if selected_provider ~= nil and type(selected_provider) ~= "function" then
+  if type(selected_provider) ~= "function" then
     return nil, require("core.settings").invalid("provider.spawn_spec: opts.selected_provider must be a function")
   end
   local conversations = opts.conversations
@@ -1236,7 +1236,7 @@ function M.spawn_spec(name, command, opts)
           goto continue
         end
         if kind == session_protocol.reasoning_selected.kind and body.provider == nil
-            and selected_provider and selected_provider() == name then
+            and selected_provider() == name then
           env = clone_table(env)
           env.body = clone_table(body)
           env.body.provider = name

@@ -4,6 +4,8 @@
   config, local model precedence, help, invalid mode, and both headless
   safe-mode outcomes. The CLI overhaul will replace `12`–`13` with an earlier
   safe-mode refusal.
+- The headless flow also removes the mock provider's selection callback from
+  the staged starter init and checks the startup diagnostic and exit code.
 - `F-startup-10`–`11`: initial and resumed TUI prompts generate answers without
   keyboard submission. The resumed answer depends on restored history.
 
