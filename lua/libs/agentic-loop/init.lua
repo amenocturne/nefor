@@ -2048,6 +2048,7 @@ local function new(opts, test_hooks)
     [chat_protocol.interrupt_all] = function() cancel_all() end,
     [session_protocol.model_selected] = handle_chat_model_set,
     [session_protocol.model_selection_ack] = handle_chat_model_set_ack,
+    [session_protocol.model_selection_failed] = handle_chat_model_set_failed,
     [session_protocol.reasoning_selected] = handle_chat_reasoning_set,
   }
 
@@ -2106,7 +2107,6 @@ local function new(opts, test_hooks)
 
     local handle_input = input_handler(kind)
     if handle_input then handle_input(body); return end
-    if kind == "chat.model.set_failed" then handle_chat_model_set_failed(body); return end
     if kind == "chat.compaction.request" then handle_chat_compaction_request(body); return end
 
     if kind == "ncp.delivery_failed" and body.peer == "mag" and body.extent == "none" then

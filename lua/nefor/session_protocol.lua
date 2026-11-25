@@ -10,6 +10,7 @@ return {
   flush_done = message("sessions.flush_done"),
   model_selected = message("chat.model.set"),
   model_selection_ack = message("chat.model.set_ack"),
+  model_selection_failed = message("chat.model.set_failed"),
   reasoning_selected = message("chat.reasoning.set"),
   reasoning_selection_ack = message("chat.reasoning.set_ack"),
 }

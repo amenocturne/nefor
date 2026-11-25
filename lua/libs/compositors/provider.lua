@@ -933,8 +933,7 @@ function M.spawn_spec(name, command, opts)
           and pending_model_set ~= nil then
         local refused = pending_model_set
         pending_model_set = nil
-        emit_synthetic(name, {
-          kind = "chat.model.set_failed",
+        emit_synthetic(name, session_protocol.model_selection_failed {
           provider = name,
           model = refused.model,
           error = tostring(env.body.message or env.body.error or "provider error"),
@@ -1117,7 +1116,8 @@ function M.spawn_spec(name, command, opts)
           if model and pending_model_set then
             local pending = pending_model_set
             pending_model_set = nil
-            emit_synthetic(name, { kind = "chat.model.set_failed", provider = name,
+            emit_synthetic(name, session_protocol.model_selection_failed {
+              provider = name,
               model = pending.model, outcome = unknown and "unknown" or "rejected",
               error = "Provider model selection delivery failed" })
           end
