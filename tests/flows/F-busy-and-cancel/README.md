@@ -1,7 +1,10 @@
 # Busy input and interruption
 
 TUI only: the CLI accepts one prompt and does not expose the live composer,
-queued row, or Esc gestures.
+queued row, or Esc gestures. The mock uses `yolo` so the scripted PTY-polling
+workflows start without a permission popup. The test needs those workflows
+running at their gates when it sends Esc; approval behavior is covered by
+`F-approval`.
 
 - F-busy-and-cancel-01 and F-busy-and-cancel-09: the follow-up moves from the
   queued row to the editable composer after double Esc.
@@ -51,6 +54,10 @@ steering, not the exact threshold.
   separate idle triple Esc stops the named workflow at its unreleased gate.
 - F-busy-and-cancel-14: interrupt after the first visible text chunk, before
   the delayed tail; the next mock request must contain only the answer prefix.
+- F-busy-and-cancel-15: the first visible reasoning chunk proves the provider
+  request started. Double Esc while the rest of the reasoning and all answer
+  text are still held. The mock checks that the next request has an assistant
+  message containing exactly `[interrupted by user]` between the two prompts.
 
 Double and triple Esc use adjacent, self-delimiting CSI-u Escape sequences:
 no screen wait separates presses. Bare Esc bytes arriving together can be

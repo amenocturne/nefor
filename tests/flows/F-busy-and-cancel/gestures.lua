@@ -67,6 +67,24 @@ function M.respond(messages)
   if last.role == 'user' then
     local workflow = workflows[last.content]
     if workflow then return apply(workflow) end
+    if last.content == 'Interrupt before answer text' then
+      -- The first reasoning chunk proves the request started. Mock pacing
+      -- holds the second reasoning chunk and all answer text.
+      return mock.text('Delayed text for the empty-answer probe', {
+        reasoning = {'Thinking before the held answer', 'The second reasoning chunk'},
+      })
+    end
+    if last.content == 'Check empty interruption history' then
+      local interrupted = messages[#messages - 1]
+      if user_text(messages[#messages - 2]) == 'Interrupt before answer text'
+          and interrupted.role == 'assistant' and interrupted.content == '[interrupted by user]' then
+        return mock.text('Next request carried the empty interruption marker')
+      end
+      if user_text(interrupted) == 'Interrupt before answer text' then
+        return mock.text('Next request placed the two user prompts next to each other')
+      end
+      return mock.text('Next request had unexpected preceding history')
+    end
     if last.content == 'Stream then interrupt' then
       return mock.text(partial .. 'This tail must never arrive')
     end
