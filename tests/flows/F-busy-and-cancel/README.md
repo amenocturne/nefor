@@ -44,12 +44,12 @@ steering, not the exact threshold.
 - F-busy-and-cancel-12: triple Esc during a lead turn stops both detached
   workflows at their held nodes. Neither fixture is released.
 - F-busy-and-cancel-16: idle double Esc opens rewind. A fresh pair closes
-  the picker without reopening it or stopping the held workflow. The driver
-  uses the visible `rewind-target` run clock between gestures: observe the
-  picker open by `03s`, wait for `05s`–`06s`, then close it by `07s` and
-  check both outcomes at `09s` or later. The clock rounds down, so the two
-  gaps each allow at least one second for the 600 ms Esc window to expire.
-  Screen idleness is not a clock: the held workflow keeps redrawing.
+  the picker without reopening it or stopping the held workflow. After
+  observing each picker transition, the driver resizes the PTY to start the
+  next fixture node. It waits until that active node displays at least one
+  elapsed second, past the 600 ms Esc window, before the next gesture or
+  assertion. This uses time since the observed transition, not the age of
+  the run or screen idleness. The final `resize-gate` is left unreleased.
 - F-busy-and-cancel-13: from that closed-picker, still-running state, a
   separate idle triple Esc stops the named workflow at its unreleased gate.
 - F-busy-and-cancel-14: interrupt after the first visible text chunk, before

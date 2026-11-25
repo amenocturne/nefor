@@ -17,18 +17,27 @@ local collection_phase
 local function apply(spec)
   local tty = assert(os.getenv('NEFOR_BUSY_TTY'))
   assert(tty:match('^/dev/[%w/]+$'), 'expected fixture PTY path')
-  local poll = ('until test "$(stty size < %s | awk \'{print $2}\')" = %d; do sleep 0.05; done')
-    :format(tty, spec.width)
+  local function resize_gate(name, width)
+    local poll = ('until test "$(stty size < %s | awk \'{print $2}\')" = %d; do sleep 0.05; done')
+      :format(tty, width)
+    return ('let %s = script("%s", ShellScriptParams {script: %s, cwd: ".", timeout: Timeout.Seconds(60)})\n')
+      :format(name:gsub('-', '_'), name, nefor.json.encode(poll))
+  end
+  local gates = resize_gate('resize-gate', spec.width)
+  local chain = 'resize_gate'
+  if spec.name == 'rewind-target' then
+    -- Each resize starts a fresh visible node clock after the driver sees
+    -- the gesture outcome. The final gate is never released by this probe.
+    gates = resize_gate('await-picker-open', 186) .. resize_gate('await-picker-close', 187) .. gates
+    chain = 'await_picker_open *> await_picker_close *> ' .. chain
+  end
   return mock.tool_call('mag-apply', {file = spec.name .. '.mag', content = ([=[
 import nefor.{*>, ShellScriptParams, Timeout, compile_graph, script}
-let gate = script("resize-gate", ShellScriptParams {
-  script: %s, cwd: ".", timeout: Timeout.Seconds(60),
-})
-let finish = script("report-result", ShellScriptParams {
+%slet finish = script("report-result", ShellScriptParams {
   script: "printf '%s-result-from-second-node'", cwd: ".", timeout: Timeout.Seconds(5),
 })
-compile_graph(gate *> finish)
-]=]):format(nefor.json.encode(poll), spec.name)})
+compile_graph(%s *> finish)
+]=]):format(gates, spec.name, chain)})
 end
 
 local function user_text(message)
