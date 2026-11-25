@@ -1383,7 +1383,7 @@ fn provider_retry_wire_events_log_failure_diagnostics_without_changing_toasts() 
       local provider = require("libs.compositors.provider")
       local function exercise(lib, name, canonical, legacy, expected_kind, toast_count)
         local spec = provider.spawn_spec(name, { "/bin/true" }, {
-          translator = require(lib).translator, tool_gate = "gate", conversations = {
+          translator = require(lib).translator, tool_gate = "gate", selected_provider = function() return name end, conversations = {
             context = function() return { messages = {}, watermark = 1 } end,
             watermark = function() return 1 end,
           },
