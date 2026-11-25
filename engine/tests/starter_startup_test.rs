@@ -103,6 +103,17 @@ async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
 }
 
 #[tokio::test]
+async fn starter_reports_git_worktree_and_lead_workflow_capability_loss() {
+    let output = run_starter("capability-loss", &[]).await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"fixture: both capability losses reported\n");
+}
+
+#[tokio::test]
 async fn prepare_packages_loads_config_and_exits_without_composing_actors() {
     let output = run_starter("prepare", &["--prepare-packages"]).await;
     assert_eq!(output.status.code(), Some(0), "{output:?}");
