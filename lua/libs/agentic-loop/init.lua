@@ -45,6 +45,7 @@
 --   * `conversation.context.snapshot`    — restore/query universal model context
 --   * `sessions.session_end`             — teardown
 
+local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
@@ -181,8 +182,7 @@ local function new(opts, test_hooks)
   })
 
   local function append_conversation_fact(fact)
-    emit("conversation-manager", {
-      kind = "conversation.fact.append",
+    emit("conversation-manager", conversation_protocol.fact_append {
       fact = fact,
     })
   end
@@ -280,8 +280,7 @@ local function new(opts, test_hooks)
     state.ready_announced = false
     state.context_error = nil
     state.pending_context_request = { id = request_id, reason = reason }
-    emit("conversation-manager", {
-      kind = "conversation.context.request",
+    emit("conversation-manager", conversation_protocol.context_request {
       request_id = request_id,
       scope = resume and "active_lead" or nil,
       view = "history",
@@ -1003,8 +1002,7 @@ local function new(opts, test_hooks)
       return
     end
     state.pending_compaction = pending
-    local request = {
-      kind = "conversation.context.compact.request",
+    local request = conversation_protocol.context_compact_request {
       request_id = request_id,
       conversation_id = state.conversation_id,
       provider = state.config.provider,
@@ -1501,7 +1499,7 @@ local function new(opts, test_hooks)
     -- and delayed projections without guessing from kernel status.
     if turn.terminal_query == nil then
       turn.terminal_query = "lead-terminal-" .. envelope.uuid_lite()
-      emit("conversation-manager", { kind = "conversation.context.request",
+      emit("conversation-manager", conversation_protocol.context_request {
         request_id = turn.terminal_query, conversation_id = state.conversation_id, view = "history" })
     end
   end
@@ -1557,8 +1555,7 @@ local function new(opts, test_hooks)
     if change.kind == "conversation_created" then
       state.conversation_id = body.conversation_id
       state.pending_conversation_create = nil
-      emit("conversation-manager", {
-        kind = "conversation.active.set",
+      emit("conversation-manager", conversation_protocol.active_set {
         request_id = "conversation-active-" .. envelope.uuid_lite(),
         conversation_id = body.conversation_id,
       })
@@ -2067,21 +2064,21 @@ local function new(opts, test_hooks)
     -- Engine shutdown — sessions handles persistence; nothing for us.
     if kind == "engine.shutdown" then return end
 
-    if kind == "conversation.projection.delta" then
+    if kind == conversation_protocol.projection_delta.kind then
       handle_conversation_projection_delta(body)
       return
     end
-    if kind == "conversation.context.snapshot" then
+    if kind == conversation_protocol.context_snapshot.kind then
       local turn = state.current_turn
       if turn and body.request_id == turn.terminal_query then handle_terminal_snapshot(body); return end
       handle_conversation_context_snapshot(body)
       return
     end
-    if kind == "conversation.fact.rejected" then
+    if kind == conversation_protocol.fact_rejected.kind then
       handle_conversation_rejection(body)
       return
     end
-    if kind == "conversation.query.rejected" then
+    if kind == conversation_protocol.query_rejected.kind then
       handle_conversation_query_rejection(body)
       return
     end

@@ -1,3 +1,4 @@
+local conversation_protocol = require("nefor.conversation_protocol")
 local tui_lib = require("nefor-tui")
 local W = tui_lib.widget
 local chat_protocol = require("nefor.chat_protocol")
@@ -91,7 +92,7 @@ return function(msg, state)
       },
     }), {
       { kind = "send_to", target = "engine",
-        body = { kind = "conversation.usage.query", request_id = request_id,
+        body = conversation_protocol.usage_query { request_id = request_id,
           usage_ids = ids } },
     }
   end

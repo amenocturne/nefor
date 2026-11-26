@@ -1,3 +1,4 @@
+local conversation_protocol = require("nefor.conversation_protocol")
 local chat_text = require("nefor.chat_text")
 
 local M = {}
@@ -244,7 +245,7 @@ function M.reduce(previous, body)
   previous = previous or M.new()
   if type(body) ~= "table" then return previous, {} end
 
-  if body.kind == "conversation.active.changed" then
+  if body.kind == conversation_protocol.active_changed.kind then
     if type(body.conversation_id) ~= "string" or body.conversation_id == "" then
       return initial(nil), { { kind = "active_cleared" } }
     end
@@ -269,13 +270,13 @@ function M.reduce(previous, body)
   for index, prompt in ipairs(previous.user_prompts or {}) do state.user_prompts[index] = prompt end
   local actions = {}
 
-  if body.kind == "conversation.snapshot" then
+  if body.kind == conversation_protocol.snapshot.kind then
     if body.found == true and type(body.projection) == "table" then
       snapshot_actions(state, body.projection, actions)
     end
     return state, actions
   end
-  if body.kind ~= "conversation.projection.delta" or type(body.change) ~= "table" then
+  if body.kind ~= conversation_protocol.projection_delta.kind or type(body.change) ~= "table" then
     return previous, {}
   end
 

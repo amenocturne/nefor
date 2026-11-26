@@ -41,6 +41,7 @@
 -- options; this actor reads the manager-owned conversation view and delivers the
 -- expanded native request directly to its process.
 
+local conversation_protocol = require("nefor.conversation_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
@@ -183,8 +184,7 @@ function M.spawn_spec(name, command, opts)
 
   local function publish_usage_values(subscription_id, values)
     if #values == 0 then return end
-    emit_synthetic(name, {
-      kind = "conversation.usage.update.reported",
+    emit_synthetic(name, conversation_protocol.usage_update_reported {
       subscription_id = subscription_id,
       values = values,
     })
@@ -238,7 +238,7 @@ function M.spawn_spec(name, command, opts)
 
   local project_skills = opts.project_skill_notice
     and require("libs.compositors.project-skill-context").new(conversations, opts.project_skill_notice,
-      function(fact) emit_synthetic(name, { kind = "conversation.fact.append", fact = fact }) end)
+      function(fact) emit_synthetic(name, conversation_protocol.fact_append { fact = fact }) end)
 
   local function report(body)
     local reported = provider_protocol.event_reported(clone_table(body or {}))
@@ -268,8 +268,8 @@ function M.spawn_spec(name, command, opts)
     if not measured then return end
     body.latest_response_usage = measured
     body.model = body.model or pending.model
-    emit_synthetic(name, {
-      kind = "conversation.provider.context_usage", provider = name,
+    emit_synthetic(name, provider_protocol.context_usage {
+      provider = name,
       request_id = body.request_id, conversation_id = pending.conversation_id,
       model = body.model, latest_response_usage = measured,
     })
@@ -376,7 +376,7 @@ function M.spawn_spec(name, command, opts)
       request_usage_versions[body.request_id][rule.usage_id] = usage_value_versions[rule.usage_id] or 0
     end
     if body.notice_id ~= nil then
-      emit_synthetic(name, { kind = "conversation.provider.context_included", provider = name,
+      emit_synthetic(name, provider_protocol.context_included { provider = name,
         request_id = body.request_id, conversation_id = body.conversation_id, model = body.model,
         context_watermark = context.watermark, history_id = clone_table(context.history_id),
         notice_id = body.notice_id, epoch_id = body.epoch_id })
@@ -487,7 +487,7 @@ function M.spawn_spec(name, command, opts)
         if query[rule.usage_id] then
           query.values[#query.values + 1] = { usage_id = rule.usage_id,
             usage = copy_usage(usage_values[rule.usage_id]) }
-          emit_synthetic(name, { kind = "conversation.usage.snapshot.reported",
+          emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
             request_id = request_id, values = query.values })
           usage_queries[request_id] = nil
         end
@@ -502,7 +502,7 @@ function M.spawn_spec(name, command, opts)
         if query[rule.usage_id] then
           query.values[#query.values + 1] = { usage_id = rule.usage_id,
             usage = copy_usage(unknown) }
-          emit_synthetic(name, { kind = "conversation.usage.snapshot.reported",
+          emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
             request_id = request_id, values = query.values })
           usage_queries[request_id] = nil
         end
@@ -639,7 +639,7 @@ function M.spawn_spec(name, command, opts)
   end
   local function cleanup_failed(pending, failure)
     cleanup_resources[pending.plan.chat_id] = nil
-    emit_synthetic(name, { kind = "conversation.context.compact.cleanup_failed",
+    emit_synthetic(name, conversation_protocol.context_compact_cleanup_failed {
       request_id = pending.request.request_id, conversation_id = pending.request.conversation_id,
       resource_id = pending.plan.chat_id,
       error = error_value.normalize(failure, "compaction_cleanup_failed",
@@ -648,8 +648,7 @@ function M.spawn_spec(name, command, opts)
   local function publish_compaction_failed(request, failure)
     local normalized = error_value.normalize(failure, "provider_compaction_failed", "context compaction failed")
     if type(failure) == "table" then normalized.outcome = failure.outcome end
-    emit_synthetic(name, {
-      kind = "conversation.context.compact.failed",
+    emit_synthetic(name, conversation_protocol.context_compact_failed {
       request_id = request.request_id, conversation_id = request.conversation_id,
       epoch_id = request.epoch_id, history_id = clone_table(request.history_id),
       provider = request.provider, model = request.model,
@@ -777,8 +776,7 @@ function M.spawn_spec(name, command, opts)
     outcome.epoch_id = pending.request.epoch_id
     outcome.history_id = clone_table(pending.request.history_id)
     outcome.provider, outcome.model = pending.request.provider, pending.request.model
-    outcome.kind = "conversation.context.compact.complete"
-    emit_synthetic(name, outcome)
+    emit_synthetic(name, conversation_protocol.context_compact_complete(outcome))
     -- Canonical settlement is emitted first; resource cleanup cannot turn a
     -- completed checkpoint into failure or hide it behind a delivery exception.
     release_compaction(pending, false)
@@ -827,7 +825,7 @@ function M.spawn_spec(name, command, opts)
     local waiting = preparation_waiters
     preparation_waiters = {}
     for _, waiter in pairs(waiting) do
-      emit_synthetic(name, { kind = "conversation.compaction.prepared", provider = name,
+      emit_synthetic(name, conversation_protocol.compaction_prepared { provider = name,
         request_id = waiter.request_id, outcome = { kind = "Error",
           error = error_value.normalize(failure, "compaction_catalog_failed", "Catalog preparation failed") } })
     end
@@ -843,12 +841,12 @@ function M.spawn_spec(name, command, opts)
       local capability, failure = adapter_capability(name, model)
       capabilities[model] = capability or { kind = "Error", error = failure }
     end
-    emit_synthetic(name, { kind = "conversation.compaction.catalog", provider = name,
+    emit_synthetic(name, conversation_protocol.compaction_catalog { provider = name,
       context_windows = clone_table(catalog), capabilities = capabilities })
     local waiting = preparation_waiters
     preparation_waiters = {}
     for _, waiter in pairs(waiting) do
-      emit_synthetic(name, { kind = "conversation.compaction.prepared", provider = name,
+      emit_synthetic(name, conversation_protocol.compaction_prepared { provider = name,
         request_id = waiter.request_id, outcome = prepare_compaction(waiter.input) })
     end
   end
@@ -862,10 +860,10 @@ function M.spawn_spec(name, command, opts)
       translator.maybe_inject_static_token(env, opts)
       if pending_usage_exposure and type(env.body) == "table"
           and env.body.kind == kinds.ready then
-        emit_synthetic(name, { kind = "conversation.usage.expose",
+        emit_synthetic(name, conversation_protocol.usage_expose {
           usage_ids = pending_usage_exposure })
         if usage_config and usage_config.subscribe then
-          emit_synthetic("chat-surface", { kind = "conversation.usage.subscribe",
+          emit_synthetic("chat-surface", conversation_protocol.usage_subscribe {
             subscription_id = usage_config.subscribe.subscription_id,
             usage_ids = usage_config.subscribe.usage_ids })
         end
@@ -1060,10 +1058,10 @@ function M.spawn_spec(name, command, opts)
           if body.invocation.provider == name then project_skills(body.invocation.conversation_id, body.root) end
           goto continue
         end
-        if kind == "conversation.compaction.prepare.request" and body.provider == name then
+        if kind == conversation_protocol.compaction_prepare_request.kind and body.provider == name then
           local outcome = prepare_compaction(body)
           if outcome.kind ~= "Waiting" then
-            emit_synthetic(name, { kind = "conversation.compaction.prepared", provider = name,
+            emit_synthetic(name, conversation_protocol.compaction_prepared { provider = name,
               request_id = body.request_id, outcome = outcome })
           end
           goto continue
@@ -1161,7 +1159,7 @@ function M.spawn_spec(name, command, opts)
             goto continue
           end
         end
-        if type(env.body) == "table" and env.body.kind == "conversation.usage.query.forwarded"
+        if type(env.body) == "table" and env.body.kind == conversation_protocol.usage_query_forwarded.kind
             and env.body.owner == name then
           local values, waits_for_native = {}, {}
           local native_id = usage_config and usage_config.subscription
@@ -1179,7 +1177,7 @@ function M.spawn_spec(name, command, opts)
               values[#values + 1] = { usage_id = native_id,
                 usage = extract_subscription(usage_config.subscription,
                   latest_subscription_snapshot) }
-              emit_synthetic(name, { kind = "conversation.usage.snapshot.reported",
+              emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
                 request_id = env.body.request_id, values = values })
             else
               waits_for_native.values = values
@@ -1187,12 +1185,12 @@ function M.spawn_spec(name, command, opts)
               request_native_usage()
             end
           elseif #values > 0 then
-            emit_synthetic(name, { kind = "conversation.usage.snapshot.reported",
+            emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
               request_id = env.body.request_id, values = values })
           end
           goto continue
         end
-        if type(env.body) == "table" and env.body.kind == "conversation.usage.subscribe.forwarded"
+        if type(env.body) == "table" and env.body.kind == conversation_protocol.usage_subscribe_forwarded.kind
             and env.body.owner == name then
           local wanted = usage_subscriptions[env.body.subscription_id] or {}
           usage_subscriptions[env.body.subscription_id] = wanted
@@ -1206,8 +1204,8 @@ function M.spawn_spec(name, command, opts)
           request_native_usage()
           goto continue
         end
-        if type(body) == "table" and (body.kind == "conversation.context.compact.cancelled"
-            or (body.kind == "conversation.projection.delta" and type(body.change) == "table"
+        if type(body) == "table" and (body.kind == conversation_protocol.context_compact_cancelled.kind
+            or (body.kind == conversation_protocol.projection_delta.kind and type(body.change) == "table"
               and body.change.kind == "context_compaction_failed")) then
           local request_id = body.request_id or body.change.request_id
           for chat_id, pending in pairs(pending_compactions) do
@@ -1220,7 +1218,7 @@ function M.spawn_spec(name, command, opts)
           end
           goto continue
         end
-        if type(body) == "table" and body.kind == "conversation.context.compact.cancel" then
+        if type(body) == "table" and body.kind == conversation_protocol.context_compact_cancel.kind then
           for chat_id, pending in pairs(pending_compactions) do
             if pending.request.request_id == body.request_id
                 and pending.request.conversation_id == body.conversation_id then
@@ -1243,7 +1241,7 @@ function M.spawn_spec(name, command, opts)
         end
 
         if type(env.body) == "table"
-            and env.body.kind == "conversation.projection.delta"
+            and env.body.kind == conversation_protocol.projection_delta.kind
             and type(env.body.change) == "table"
             and env.body.change.kind == "context_compaction_pending" then
           local change = clone_table(env.body.change)

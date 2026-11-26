@@ -1,3 +1,4 @@
+local conversation_protocol = require("nefor.conversation_protocol")
 local json_decode = require("core.json_decode")
 local provider_protocol = require("nefor.provider_protocol")
 local manager = require("libs.conversation-manager")
@@ -58,8 +59,7 @@ function M.build(options)
   local function send(body) emit(encode(body)) end
 
   local function reject(fact, e)
-    send({
-      kind = "conversation.fact.rejected",
+    send(conversation_protocol.fact_rejected {
       event_id = type(fact) == "table" and fact.event_id or nil,
       conversation_id = type(fact) == "table" and fact.conversation_id or nil,
       request_id = type(fact) == "table" and fact.request_id or nil,
@@ -88,15 +88,13 @@ function M.build(options)
   end
 
   local function publish_recorded(event, duplicate, conversation)
-    send({
-      kind = "conversation.fact.recorded",
+    send(conversation_protocol.fact_recorded {
       event = event,
       duplicate = duplicate,
       session_id = session_id,
     })
     if not duplicate then
-      local delta = {
-        kind = "conversation.projection.delta",
+      local delta = conversation_protocol.projection_delta {
         conversation_id = event.conversation_id,
         sequence = event.sequence,
         change = projection.change(conversation, event),
@@ -138,8 +136,7 @@ function M.build(options)
     local conversation, e, duplicate = store:apply_recorded(event)
     if e then diagnose(body.event, e) end
     if conversation and not duplicate and replay_active() and event.kind ~= "context_compaction_requested" then
-      send({
-        kind = "conversation.projection.delta",
+      send(conversation_protocol.projection_delta {
         session_id = session_id,
         conversation_id = event.conversation_id,
         sequence = event.sequence,
@@ -149,8 +146,7 @@ function M.build(options)
     end
     if conversation and not duplicate and event.kind == "active_selected" then
       active_conversation_id = event.conversation_id
-      send({
-        kind = "conversation.active.changed",
+      send(conversation_protocol.active_changed {
         session_id = session_id,
         conversation_id = active_conversation_id,
         sequence = event.sequence,
@@ -163,16 +159,14 @@ function M.build(options)
     if replay_active() then return end
     local valid = nonempty(body.request_id) and nonempty(body.conversation_id)
     if not valid then
-      send({
-        kind = "conversation.query.rejected",
+      send(conversation_protocol.query_rejected {
         request_id = body.request_id,
         code = "invalid_get_request",
       })
       return
     end
     local conversation = reader:conversation(body.conversation_id)
-    send({
-      kind = "conversation.snapshot",
+    send(conversation_protocol.snapshot {
       request_id = body.request_id,
       conversation_id = body.conversation_id,
       found = conversation ~= nil,
@@ -183,15 +177,13 @@ function M.build(options)
   local function handle_list(body)
     if replay_active() then return end
     if not nonempty(body.request_id) then
-      send({
-        kind = "conversation.query.rejected",
+      send(conversation_protocol.query_rejected {
         request_id = body.request_id,
         code = "invalid_list_request",
       })
       return
     end
-    send({
-      kind = "conversation.list",
+    send(conversation_protocol.list {
       request_id = body.request_id,
       conversations = (function()
         local out = {}
@@ -205,7 +197,7 @@ function M.build(options)
     if replay_active() then return end
     local active_lead = body.scope == "active_lead"
     if not nonempty(body.request_id) or (not active_lead and not nonempty(body.conversation_id)) then
-      send({ kind = "conversation.query.rejected", request_id = body.request_id, code = "invalid_context_request" })
+      send(conversation_protocol.query_rejected { request_id = body.request_id, code = "invalid_context_request" })
       return
     end
     local conversation_id, last_generation
@@ -231,7 +223,7 @@ function M.build(options)
     local context = conversation_id and reader:context(conversation_id,
       last_generation or { provider = body.provider, model = body.model }) or nil
     if context and type(body.min_watermark) == "number" and context.watermark < body.min_watermark then
-      send({ kind = "conversation.query.rejected", request_id = body.request_id,
+      send(conversation_protocol.query_rejected { request_id = body.request_id,
         code = "conversation_watermark_stale" })
       return
     end
@@ -244,8 +236,7 @@ function M.build(options)
         context.messages, context.tail_messages = nil, nil
       end
     end
-    local payload = encode({
-      kind = "conversation.context.snapshot",
+    local payload = encode(conversation_protocol.context_snapshot {
       request_id = body.request_id,
       conversation_id = conversation_id,
       found = context ~= nil,
@@ -255,8 +246,7 @@ function M.build(options)
     local sent, err = try_emit(payload)
     if sent then return end
     local failure = admission_failure(err, body.view ~= "history")
-    send({
-      kind = "conversation.query.rejected",
+    send(conversation_protocol.query_rejected {
       request_id = body.request_id,
       conversation_id = conversation_id,
       code = failure.code,
@@ -268,12 +258,12 @@ function M.build(options)
     if replay_active() then return end
     if not nonempty(body.request_id) or not nonempty(body.conversation_id)
         or type(body.target_history_id) ~= "table" or type(body.expected_head) ~= "table" then
-      send({ kind = "conversation.rewind.rejected", request_id = body.request_id,
+      send(conversation_protocol.rewind_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = "invalid_rewind_request" })
       return
     end
     if body.conversation_id ~= active_conversation_id then
-      send({ kind = "conversation.rewind.rejected", request_id = body.request_id,
+      send(conversation_protocol.rewind_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = "inactive_conversation" })
       return
     end
@@ -286,13 +276,13 @@ function M.build(options)
       expected_head = domain.copy(body.expected_head),
     })
     if not conversation then
-      send({ kind = "conversation.rewind.rejected", request_id = body.request_id,
+      send(conversation_protocol.rewind_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = e.code,
         context = domain.copy(e.context) })
       return
     end
     publish_recorded(event, duplicate, conversation)
-    send({ kind = "conversation.rewind.committed", request_id = body.request_id,
+    send(conversation_protocol.rewind_committed { request_id = body.request_id,
       conversation_id = body.conversation_id,
       sequence = event.sequence, duplicate = duplicate })
   end
@@ -300,14 +290,14 @@ function M.build(options)
   local function handle_compaction_request(body)
     if replay_active() then return nil, { code = "replay_active" } end
     if not nonempty(body.request_id) or not nonempty(body.conversation_id) or not nonempty(body.provider) then
-      send({ kind = "conversation.query.rejected", request_id = body.request_id, code = "invalid_compaction_request" })
+      send(conversation_protocol.query_rejected { request_id = body.request_id, code = "invalid_compaction_request" })
       return nil, { code = "invalid_compaction_request" }
     end
     local conversation = store:owned(body.conversation_id)
     if not conversation then
       reject({ event_id = "compaction:" .. body.request_id .. ":requested", conversation_id = body.conversation_id },
         { code = "conversation_not_found", context = { request_id = body.request_id } })
-      send({ kind = "conversation.context.compact.rejected", request_id = body.request_id,
+      send(conversation_protocol.context_compact_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = "conversation_not_found" })
       return nil, { code = "conversation_not_found" }
     end
@@ -325,11 +315,11 @@ function M.build(options)
     })
     if publication_error then return nil, publication_error end
     if accepted then
-      send({ kind = "conversation.context.compact.accepted", request_id = body.request_id,
+      send(conversation_protocol.context_compact_accepted { request_id = body.request_id,
         conversation_id = body.conversation_id, sequence = event.sequence, duplicate = duplicate })
       return { kind = "Accepted", request_id = body.request_id }
     end
-    send({ kind = "conversation.context.compact.rejected", request_id = body.request_id,
+    send(conversation_protocol.context_compact_rejected { request_id = body.request_id,
       conversation_id = body.conversation_id, code = failure.code, context = domain.copy(failure.context) })
     return nil, failure
   end
@@ -337,7 +327,7 @@ function M.build(options)
   local function handle_compaction_terminal(body, kind)
     if replay_active() then return end
     if not nonempty(body.request_id) or not nonempty(body.conversation_id) then
-      send({ kind = "conversation.query.rejected", request_id = body.request_id, code = "invalid_compaction_terminal" })
+      send(conversation_protocol.query_rejected { request_id = body.request_id, code = "invalid_compaction_terminal" })
       return
     end
     local accepted, _, _, failure = append_fact({
@@ -381,7 +371,7 @@ function M.build(options)
     end
     local c = store:owned(conversation_id)
     if not c then
-      send({ kind = "conversation.context.notice.rejected", command_id = body.command_id, request_id = body.request_id,
+      send(conversation_protocol.context_notice_rejected { command_id = body.command_id, request_id = body.request_id,
         notice_id = body.notice_id, conversation_id = conversation_id, code = "conversation_not_found" })
       return nil, { code = "conversation_not_found" }
     end
@@ -406,14 +396,14 @@ function M.build(options)
     local after, e, duplicate, event = store:append(fact)
     if not after then
       reject(fact, e)
-      send({ kind = "conversation.context.notice.rejected", command_id = body.command_id, request_id = body.request_id,
+      send(conversation_protocol.context_notice_rejected { command_id = body.command_id, request_id = body.request_id,
         notice_id = fact.notice_id, conversation_id = body.conversation_id, code = e.code })
       return nil, e
     end
     publish_recorded(event, duplicate, after)
     local receipt = { kind = "Accepted", notice_id = fact.notice_id, message_id = fact.message_id,
       epoch_id = fact.epoch_id, watermark = event.sequence }
-    send({ kind = "conversation.context.notice.accepted", command_id = body.command_id, request_id = body.request_id,
+    send(conversation_protocol.context_notice_accepted { command_id = body.command_id, request_id = body.request_id,
       conversation_id = conversation_id, expected_watermark = body.expected_watermark, operation = kind, receipt = receipt, duplicate = duplicate })
     return receipt
   end
@@ -423,7 +413,7 @@ function M.build(options)
     local c = store:owned(body.conversation_id)
     local op = c and c.compaction_by_id[body.request_id]
     if not op or op.status ~= "pending" then
-      send({ kind = "conversation.context.compact.rejected", request_id = body.request_id,
+      send(conversation_protocol.context_compact_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = "compaction_request_not_pending" })
       return nil, { code = "compaction_request_not_pending" }
     end
@@ -434,11 +424,11 @@ function M.build(options)
       error = { code = "compaction_interrupted", message = body.reason or "Compaction interrupted" },
     })
     if not after then
-      send({ kind = "conversation.context.compact.rejected", request_id = body.request_id,
+      send(conversation_protocol.context_compact_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = "compaction_rejected" })
       return nil, { code = "compaction_rejected" }
     end
-    send({ kind = "conversation.context.compact.cancelled", conversation_id = body.conversation_id,
+    send(conversation_protocol.context_compact_cancelled { conversation_id = body.conversation_id,
       request_id = body.request_id, sequence = event.sequence, duplicate = duplicate })
     return { kind = "Accepted", request_id = body.request_id }
   end
@@ -446,11 +436,11 @@ function M.build(options)
   local function handle_active_set(body)
     if replay_active() then return end
     if not nonempty(body.request_id) or not nonempty(body.conversation_id) then
-      send({ kind = "conversation.query.rejected", request_id = body.request_id, code = "invalid_active_request" })
+      send(conversation_protocol.query_rejected { request_id = body.request_id, code = "invalid_active_request" })
       return
     end
     if not store:owned(body.conversation_id) then
-      send({ kind = "conversation.query.rejected", request_id = body.request_id, code = "conversation_not_found" })
+      send(conversation_protocol.query_rejected { request_id = body.request_id, code = "conversation_not_found" })
       return
     end
     local _, duplicate, event = append_fact({
@@ -460,8 +450,7 @@ function M.build(options)
     })
     if event and not duplicate then
       active_conversation_id = body.conversation_id
-      send({
-        kind = "conversation.active.changed",
+      send(conversation_protocol.active_changed {
         request_id = body.request_id,
         session_id = session_id,
         conversation_id = active_conversation_id,
@@ -639,7 +628,7 @@ function M.build(options)
     return out
   end
 
-  local function route_usage(kind, correlation_id, requester, ids)
+  local function route_usage(message, correlation_id, requester, ids)
     local by_owner = {}
     for _, id in ipairs(ids) do
       local owner = usage_owners[id]
@@ -654,10 +643,9 @@ function M.build(options)
     for _, owner in ipairs(owners) do
       local owned = by_owner[owner]
       table.sort(owned)
-      send({
-        kind = "conversation.usage." .. kind .. ".forwarded",
-        request_id = kind == "query" and correlation_id or nil,
-        subscription_id = kind == "subscribe" and correlation_id or nil,
+      send(message {
+        request_id = message == conversation_protocol.usage_query_forwarded and correlation_id or nil,
+        subscription_id = message == conversation_protocol.usage_subscribe_forwarded and correlation_id or nil,
         requester = requester,
         owner = owner,
         usage_ids = owned,
@@ -670,19 +658,19 @@ function M.build(options)
     if replay_active() or owner == "conversation-manager" then return end
     local ids = usage_ids(body.usage_ids)
     if not nonempty(owner) or not ids or #ids == 0 then
-      send({ kind = "conversation.usage.exposure.rejected", owner = owner,
+      send(conversation_protocol.usage_exposure_rejected { owner = owner,
         code = "invalid_usage_exposure" })
       return
     end
     for _, id in ipairs(ids) do
       if id:sub(1, #owner + 1) ~= owner .. "/" then
-        send({ kind = "conversation.usage.exposure.rejected", owner = owner,
+        send(conversation_protocol.usage_exposure_rejected { owner = owner,
           usage_id = id, code = "usage_id_namespace_mismatch" })
         return
       end
       local existing = usage_owners[id]
       if existing and existing ~= owner then
-        send({ kind = "conversation.usage.exposure.rejected", owner = owner,
+        send(conversation_protocol.usage_exposure_rejected { owner = owner,
           usage_id = id, existing_owner = existing, code = "usage_id_collision" })
         return
       end
@@ -693,7 +681,7 @@ function M.build(options)
       if not usage_owners[id] then newly_exposed[#newly_exposed + 1] = id end
       usage_owners[id] = owner
     end
-    send({ kind = "conversation.usage.exposed", owner = owner, usage_ids = ids })
+    send(conversation_protocol.usage_exposed { owner = owner, usage_ids = ids })
     if #newly_exposed > 0 then
       local subscription_ids = {}
       for subscription_id in pairs(usage_subscriptions) do
@@ -708,7 +696,7 @@ function M.build(options)
           if subscription.usage_ids[id] then requested[#requested + 1] = id end
         end
         if #requested > 0 then
-          route_usage("subscribe", subscription_id, subscription.requester, requested)
+          route_usage(conversation_protocol.usage_subscribe_forwarded, subscription_id, subscription.requester, requested)
         end
       end
     end
@@ -728,15 +716,15 @@ function M.build(options)
 
   local function handle_usage_query(body, requester)
     if replay_active() or requester == "conversation-manager"
-        or body.kind ~= "conversation.usage.query" then return end
+        or body.kind ~= conversation_protocol.usage_query.kind then return end
     if nonempty(body.request_id) and usage_queries[body.request_id] then
-      send({ kind = "conversation.usage.query.rejected", request_id = body.request_id,
+      send(conversation_protocol.usage_query_rejected { request_id = body.request_id,
         code = "usage_request_id_conflict" })
       return
     end
     local ids = usage_ids(body.usage_ids)
     if not nonempty(body.request_id) or not nonempty(requester) or not ids or #ids == 0 then
-      send({ kind = "conversation.usage.query.rejected", request_id = body.request_id,
+      send(conversation_protocol.usage_query_rejected { request_id = body.request_id,
         code = "invalid_usage_query" })
       return
     end
@@ -746,11 +734,11 @@ function M.build(options)
     if #exposed < #ids then
       local missing = {}
       for _, id in ipairs(ids) do if not usage_owners[id] then missing[#missing + 1] = id end end
-      send({ kind = "conversation.usage.query.unavailable", request_id = body.request_id,
+      send(conversation_protocol.usage_query_unavailable { request_id = body.request_id,
         requester = requester, usage_ids = missing, reason = "usage_id_not_exposed" })
     end
     if #exposed == 0 then return end
-    route_usage("query", body.request_id, requester, exposed)
+    route_usage(conversation_protocol.usage_query_forwarded, body.request_id, requester, exposed)
     usage_queries[body.request_id] = {
       requester = requester,
       requested = requested_by_owner(exposed),
@@ -759,17 +747,17 @@ function M.build(options)
 
   local function handle_usage_subscribe(body, requester)
     if replay_active() or requester == "conversation-manager"
-        or body.kind ~= "conversation.usage.subscribe" then return end
+        or body.kind ~= conversation_protocol.usage_subscribe.kind then return end
     local existing = nonempty(body.subscription_id)
       and usage_subscriptions[body.subscription_id] or nil
     if existing and existing.requester ~= requester then
-      send({ kind = "conversation.usage.subscription.rejected",
+      send(conversation_protocol.usage_subscription_rejected {
         subscription_id = body.subscription_id, code = "usage_subscription_id_conflict" })
       return
     end
     local ids = usage_ids(body.usage_ids)
     if not nonempty(body.subscription_id) or not nonempty(requester) or not ids or #ids == 0 then
-      send({ kind = "conversation.usage.subscription.rejected",
+      send(conversation_protocol.usage_subscription_rejected {
         subscription_id = body.subscription_id, code = "invalid_usage_subscription" })
       return
     end
@@ -780,7 +768,7 @@ function M.build(options)
     end
     for _, id in ipairs(ids) do wanted[id] = true end
     usage_subscriptions[body.subscription_id] = { requester = requester, usage_ids = wanted }
-    route_usage("subscribe", body.subscription_id, requester, ids)
+    route_usage(conversation_protocol.usage_subscribe_forwarded, body.subscription_id, requester, ids)
   end
 
   local valid_usage_kinds = { subscription = true, monetary = true, free = true, unknown = true }
@@ -811,14 +799,14 @@ function M.build(options)
     local requested = query and query.requested[owner] or nil
     local values = requested and published_values(body, owner) or nil
     if not values then
-      send({ kind = "conversation.usage.publish.rejected", request_id = body.request_id,
+      send(conversation_protocol.usage_publish_rejected { request_id = body.request_id,
         owner = owner, code = "usage_snapshot_mismatch" })
       return
     end
     local seen = {}
     for _, value in ipairs(values or {}) do
       if not requested[value.usage_id] or seen[value.usage_id] then
-        send({ kind = "conversation.usage.publish.rejected", request_id = body.request_id,
+        send(conversation_protocol.usage_publish_rejected { request_id = body.request_id,
           owner = owner, code = "usage_snapshot_id_mismatch" })
         return
       end
@@ -826,13 +814,13 @@ function M.build(options)
     end
     for id in pairs(requested or {}) do
       if not seen[id] then
-        send({ kind = "conversation.usage.publish.rejected", request_id = body.request_id,
+        send(conversation_protocol.usage_publish_rejected { request_id = body.request_id,
           owner = owner, code = "incomplete_usage_snapshot" })
         return
       end
     end
     query.requested[owner] = nil
-    send({ kind = "conversation.usage.snapshot", request_id = body.request_id,
+    send(conversation_protocol.usage_snapshot { request_id = body.request_id,
       requester = query.requester, values = values })
     if next(query.requested) == nil then usage_queries[body.request_id] = nil end
   end
@@ -843,26 +831,26 @@ function M.build(options)
       and usage_subscriptions[body.subscription_id] or nil
     local values = subscription and published_values(body, owner) or nil
     if not values then
-      send({ kind = "conversation.usage.publish.rejected",
+      send(conversation_protocol.usage_publish_rejected {
         subscription_id = body.subscription_id, owner = owner,
         code = "usage_update_mismatch" })
       return
     end
     if #values == 0 then
-      send({ kind = "conversation.usage.publish.rejected",
+      send(conversation_protocol.usage_publish_rejected {
         subscription_id = body.subscription_id, owner = owner,
         code = "empty_usage_update" })
       return
     end
     for _, value in ipairs(values) do
       if not subscription.usage_ids[value.usage_id] then
-        send({ kind = "conversation.usage.publish.rejected",
+        send(conversation_protocol.usage_publish_rejected {
           subscription_id = body.subscription_id, owner = owner,
           code = "usage_update_not_subscribed", usage_id = value.usage_id })
         return
       end
     end
-    send({ kind = "conversation.usage.update", subscription_id = body.subscription_id,
+    send(conversation_protocol.usage_update { subscription_id = body.subscription_id,
       requester = subscription.requester, values = values })
   end
 
@@ -870,6 +858,38 @@ function M.build(options)
     [provider_protocol.invoke_requested] = handle_provider_invoke,
     [provider_protocol.cancel_requested] = handle_provider_cancel,
     [provider_protocol.event_reported] = handle_provider_event,
+  }
+
+  local conversation_handler = require("nefor.message_type").receiver {
+    [conversation_protocol.fact_append] = handle_append,
+    [conversation_protocol.fact_recorded] = function(body, source)
+      if source ~= "conversation-manager" then
+        diagnose(body.event, {
+          code = "recorded_fact_source_mismatch",
+          context = { expected = "conversation-manager", actual = source },
+        })
+        return
+      end
+      handle_recorded(body)
+    end,
+    [conversation_protocol.get_request] = handle_get,
+    [conversation_protocol.list_request] = handle_list,
+    [conversation_protocol.context_request] = handle_context,
+    [conversation_protocol.active_set] = handle_active_set,
+    [conversation_protocol.rewind_request] = handle_rewind_request,
+    [conversation_protocol.context_notice_append] = function(body) handle_notice(body, "context_notice_appended") end,
+    [conversation_protocol.context_notice_bind] = function(body) handle_notice(body, "context_notice_included") end,
+    [conversation_protocol.context_notice_acknowledge] = function(body) handle_notice(body, "context_notice_delivered") end,
+    [conversation_protocol.context_compact_cancel] = handle_compaction_cancel,
+    [conversation_protocol.context_compact_recover] = handle_compaction_cancel,
+    [conversation_protocol.context_compact_request] = handle_compaction_request,
+    [conversation_protocol.context_compact_complete] = function(body) handle_compaction_terminal(body, "context_compaction_completed") end,
+    [conversation_protocol.context_compact_failed] = function(body) handle_compaction_terminal(body, "context_compaction_failed") end,
+    [conversation_protocol.usage_expose] = handle_usage_expose,
+    [conversation_protocol.usage_query] = handle_usage_query,
+    [conversation_protocol.usage_subscribe] = handle_usage_subscribe,
+    [conversation_protocol.usage_snapshot_reported] = handle_usage_snapshot,
+    [conversation_protocol.usage_update_reported] = handle_usage_update,
   }
 
   local function receive_msg(entry)
@@ -888,7 +908,7 @@ function M.build(options)
       table.sort(subscription_ids)
       for _, subscription_id in ipairs(subscription_ids) do
         local subscription = usage_subscriptions[subscription_id]
-        route_usage("subscribe", subscription_id, subscription.requester,
+        route_usage(conversation_protocol.usage_subscribe_forwarded, subscription_id, subscription.requester,
           (function()
             local ids = {}
             for id in pairs(subscription.usage_ids) do ids[#ids + 1] = id end
@@ -898,43 +918,10 @@ function M.build(options)
       end
       return
     end
-    if body.kind == "conversation.fact.append" then handle_append(body); return end
-    if body.kind == "conversation.fact.recorded" then
-      if decoded.from ~= "conversation-manager" then
-        diagnose(body.event, {
-          code = "recorded_fact_source_mismatch",
-          context = { expected = "conversation-manager", actual = decoded.from },
-        })
-        return
-      end
-      handle_recorded(body)
-      return
-    end
-    if body.kind == "conversation.get.request" then handle_get(body); return end
-    if body.kind == "conversation.list.request" then handle_list(body); return end
-    if body.kind == "conversation.context.request" then handle_context(body); return end
-    if body.kind == "conversation.active.set" then handle_active_set(body); return end
-    if body.kind == "conversation.rewind.request" then handle_rewind_request(body); return end
-    if body.kind == "conversation.context.notice.append" then handle_notice(body, "context_notice_appended"); return end
-    if body.kind == "conversation.context.notice.bind" then handle_notice(body, "context_notice_included"); return end
-    if body.kind == "conversation.context.notice.acknowledge" then handle_notice(body, "context_notice_delivered"); return end
-    if body.kind == "conversation.context.compact.cancel" or body.kind == "conversation.context.compact.recover" then
-      handle_compaction_cancel(body); return
-    end
-    if body.kind == "conversation.context.compact.request" then handle_compaction_request(body); return end
-    if body.kind == "conversation.context.compact.complete" then
-      handle_compaction_terminal(body, "context_compaction_completed"); return
-    end
-    if body.kind == "conversation.context.compact.failed" then
-      handle_compaction_terminal(body, "context_compaction_failed"); return
-    end
+    local handle_conversation = conversation_handler(body.kind)
+    if handle_conversation then handle_conversation(body, decoded.from); return end
     local handle_provider = provider_handler(body.kind)
     if handle_provider then handle_provider(body); return end
-    if body.kind == "conversation.usage.expose" then handle_usage_expose(body, decoded.from); return end
-    if body.kind == "conversation.usage.query" then handle_usage_query(body, decoded.from); return end
-    if body.kind == "conversation.usage.subscribe" then handle_usage_subscribe(body, decoded.from); return end
-    if body.kind == "conversation.usage.snapshot.reported" then handle_usage_snapshot(body, decoded.from); return end
-    if body.kind == "conversation.usage.update.reported" then handle_usage_update(body, decoded.from); return end
   end
 
   return {

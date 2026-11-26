@@ -40,6 +40,7 @@
 -- The composition supplies the selected root to `new` before
 -- activating the returned actor. Path: `<sessions-root>/<id>.jsonl`.
 
+local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
@@ -262,7 +263,7 @@ local function new(options, test_hooks)
       -- gate process does not hold.
       if kind == "tool-gate.set_mode" or kind == "tool-gate.mode_changed" then return end
       if type(kind) == "string" and kind:sub(1, 13) == "conversation." then
-        local canonical = kind == "conversation.fact.recorded"
+        local canonical = kind == conversation_protocol.fact_recorded.kind
           and decoded.from == "conversation-manager"
           and decoded.body.duplicate ~= true
         if not canonical then return end

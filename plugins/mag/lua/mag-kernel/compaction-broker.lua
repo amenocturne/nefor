@@ -1,13 +1,14 @@
 -- Cross-process command ownership only. The manager remains the sole memory owner.
+local conversation_protocol = require("nefor.conversation_protocol")
 local M = {}
 local commands = {
-  prepare = "conversation.compaction.prepare.request",
-  read = "conversation.context.request",
-  append_notice = "conversation.context.notice.append",
-  bind_notice = "conversation.context.notice.bind",
-  acknowledge_notice = "conversation.context.notice.acknowledge",
-  request_compaction = "conversation.context.compact.request",
-  cancel_compaction = "conversation.context.compact.cancel",
+  prepare = conversation_protocol.compaction_prepare_request,
+  read = conversation_protocol.context_request,
+  append_notice = conversation_protocol.context_notice_append,
+  bind_notice = conversation_protocol.context_notice_bind,
+  acknowledge_notice = conversation_protocol.context_notice_acknowledge,
+  request_compaction = conversation_protocol.context_compact_request,
+  cancel_compaction = conversation_protocol.context_compact_cancel,
 }
 local function copy(t)
   local out = {}; for k, v in pairs(t or {}) do out[k] = v end; return out
@@ -64,7 +65,7 @@ function M.new(opts)
   function broker.emit(fact)
     assert(type(fact.event_id) == "string", "canonical write needs event_id")
     writes[fact.event_id] = writes[fact.event_id] or { conversation_id = fact.conversation_id, status = "pending" }
-    opts.emit({ kind = "conversation.fact.append", fact = fact })
+    opts.emit(conversation_protocol.fact_append { fact = fact })
   end
   function broker.facet(owner)
     local facet = {}
@@ -94,10 +95,9 @@ function M.new(opts)
         pending[id].captured = captured
         check_barriers()
       else
-        input.kind = commands[op]
         if op == "append_notice" or op == "bind_notice" or op == "acknowledge_notice" then input.command_id = id
         elseif op ~= "cancel_compaction" then input.request_id = id end
-        opts.emit(input)
+        opts.emit(commands[op](input))
       end
       return { id = id }
     end
@@ -122,7 +122,7 @@ function M.new(opts)
           cancellations[p.args.request_id] = nil
         end
         if p.op == "request_compaction" then
-          opts.emit({ kind = "conversation.context.compact.cancel", request_id = id,
+          opts.emit(conversation_protocol.context_compact_cancel { request_id = id,
             conversation_id = p.args.conversation_id, reason = "Consumer detached" })
         end
       end
@@ -136,7 +136,7 @@ function M.new(opts)
     for _, id in ipairs(ids) do
       local p = pending[id]
       if p and p.op == "request_compaction" then
-        opts.emit({ kind = "conversation.context.compact.cancel", request_id = id,
+        opts.emit(conversation_protocol.context_compact_cancel { request_id = id,
           conversation_id = p.args.conversation_id, reason = reason })
       end
       if p then settle(id, failure("compaction_interrupted", { reason = reason })) end
@@ -154,19 +154,19 @@ function M.new(opts)
   function broker.event(source, body)
     if body.replay then return false end
     local kind = body.kind
-    if source ~= "conversation-manager" and kind ~= "conversation.compaction.prepared" then return false end
+    if source ~= "conversation-manager" and kind ~= conversation_protocol.compaction_prepared.kind then return false end
     local event = body.event
-    if kind == "conversation.fact.recorded" or kind == "conversation.fact.rejected" then
+    if kind == conversation_protocol.fact_recorded.kind or kind == conversation_protocol.fact_rejected.kind then
       local event_id = event and event.event_id or body.event_id
       local w = writes[event_id]
       if w and w.status == "pending" and w.conversation_id == (event and event.conversation_id or body.conversation_id) then
-        if kind == "conversation.fact.recorded" then
+        if kind == conversation_protocol.fact_recorded.kind then
           w.status = "accepted"
           watermarks[w.conversation_id] = math.max(watermarks[w.conversation_id] or 0, event.sequence or 0)
         else w.status = "rejected"; w.error = body end
         check_barriers()
       end
-      if kind == "conversation.fact.rejected" then return w ~= nil end
+      if kind == conversation_protocol.fact_rejected.kind then return w ~= nil end
       if not event or (event.kind ~= "context_compaction_completed" and event.kind ~= "context_compaction_failed") then return w ~= nil end
       local p = pending[event.request_id]
       if not p or (p.op ~= "request_compaction" and p.op ~= "cancel_compaction") then return false end
@@ -181,41 +181,41 @@ function M.new(opts)
       return true
     end
     local id = body.command_id or body.request_id
-    if kind == "conversation.context.compact.cancelled" or kind == "conversation.context.compact.rejected" then
+    if kind == conversation_protocol.context_compact_cancelled.kind or kind == conversation_protocol.context_compact_rejected.kind then
       id = cancellations[body.request_id] or id
     end
     local p = pending[id]
     if not p then return false end
     if body.conversation_id and body.conversation_id ~= p.args.conversation_id then return false end
     if body.command_id and p.args.request_id and body.request_id ~= p.args.request_id then return false end
-    if kind == "conversation.context.snapshot" and body.conversation_id ~= p.args.conversation_id then return false end
-    if kind == "conversation.context.notice.accepted" then
+    if kind == conversation_protocol.context_snapshot.kind and body.conversation_id ~= p.args.conversation_id then return false end
+    if kind == conversation_protocol.context_notice_accepted.kind then
       if body.conversation_id ~= p.args.conversation_id or type(body.receipt) ~= "table" then return false end
       for _, field in ipairs({ "notice_id", "epoch_id" }) do
         if p.args[field] ~= nil and p.args[field] ~= body.receipt[field] then return false end
       end
     end
-    if kind == "conversation.compaction.prepared" then
+    if kind == conversation_protocol.compaction_prepared.kind then
       if p.op ~= "prepare" or source ~= p.args.provider or body.provider ~= p.args.provider
           or type(body.outcome) ~= "table" then return false end
       if body.outcome.kind == "Ready" then settle(id, ok(body.outcome))
       elseif body.outcome.kind == "Error" then settle(id, body.outcome) end
     elseif source ~= "conversation-manager" then return false
-    elseif kind == "conversation.query.rejected" then settle(id, failure(body.code, body.context, body.message))
-    elseif kind == "conversation.context.snapshot" and p.op == "read" then
+    elseif kind == conversation_protocol.query_rejected.kind then settle(id, failure(body.code, body.context, body.message))
+    elseif kind == conversation_protocol.context_snapshot.kind and p.op == "read" then
       if not body.found or type(body.context) ~= "table" then settle(id, failure("conversation_not_found"))
       elseif (body.context.watermark or 0) < (p.args.min_watermark or 0) then settle(id, failure("conversation_watermark_stale"))
       else
         local view = copy(body.context); view.context = body.context
         settle(id, ok(view))
       end
-    elseif kind == "conversation.context.notice.accepted" and p.op:match("notice$") then
+    elseif kind == conversation_protocol.context_notice_accepted.kind and p.op:match("notice$") then
       local operations = { append_notice = "context_notice_appended", bind_notice = "context_notice_included", acknowledge_notice = "context_notice_delivered" }
       if body.operation == operations[p.op] then settle(id, ok(body.receipt)) end
-    elseif kind == "conversation.context.notice.rejected" and p.op:match("notice$") then settle(id, failure(body.code))
-    elseif kind == "conversation.context.compact.rejected" and (p.op == "request_compaction" or p.op == "cancel_compaction") then settle(id, failure(body.code, body.context))
-    elseif kind == "conversation.context.compact.cancelled" and p.op == "cancel_compaction" then settle(id, ok(body))
-    elseif kind ~= "conversation.context.compact.accepted" then return false end
+    elseif kind == conversation_protocol.context_notice_rejected.kind and p.op:match("notice$") then settle(id, failure(body.code))
+    elseif kind == conversation_protocol.context_compact_rejected.kind and (p.op == "request_compaction" or p.op == "cancel_compaction") then settle(id, failure(body.code, body.context))
+    elseif kind == conversation_protocol.context_compact_cancelled.kind and p.op == "cancel_compaction" then settle(id, ok(body))
+    elseif kind ~= conversation_protocol.context_compact_accepted.kind then return false end
     return true
   end
   return broker

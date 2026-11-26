@@ -3,6 +3,8 @@
 -- routes onto the bus. Pure update except for `tui.now_ms` reads and
 -- `tui.scroll_*` / `tui.copy_to_clipboard` side-effect bindings.
 
+local provider_protocol = require("nefor.provider_protocol")
+local conversation_protocol = require("nefor.conversation_protocol")
 local approval_protocol = require("nefor.approval_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
@@ -1771,16 +1773,16 @@ local default_handlers = {
   ["chat.queue.steered"]          = handle_queue_steered,
   ["chat.instruction.notice"]     = handle_instruction_notice,
   [chat_protocol.submitted.kind]           = handle_chat_submit,
-  ["conversation.active.changed"] = handle_conversation_event,
-  ["conversation.projection.delta"] = handle_conversation_event,
-  ["conversation.snapshot"]       = handle_conversation_event,
-  ["conversation.rewind.rejected"] = handle_rewind_rejected,
-  ["conversation.provider.context_usage"] = handle_context_usage,
-  ["conversation.usage.snapshot"] = handle_usage_values,
-  ["conversation.usage.update"]   = handle_usage_values,
-  ["conversation.usage.query.unavailable"] = handle_usage_unavailable,
-  ["conversation.usage.query.rejected"] = handle_usage_error,
-  ["conversation.usage.publish.rejected"] = handle_usage_error,
+  [conversation_protocol.active_changed.kind] = handle_conversation_event,
+  [conversation_protocol.projection_delta.kind] = handle_conversation_event,
+  [conversation_protocol.snapshot.kind]       = handle_conversation_event,
+  [conversation_protocol.rewind_rejected.kind] = handle_rewind_rejected,
+  [provider_protocol.context_usage.kind] = handle_context_usage,
+  [conversation_protocol.usage_snapshot.kind] = handle_usage_values,
+  [conversation_protocol.usage_update.kind]   = handle_usage_values,
+  [conversation_protocol.usage_query_unavailable.kind] = handle_usage_unavailable,
+  [conversation_protocol.usage_query_rejected.kind] = handle_usage_error,
+  [conversation_protocol.usage_publish_rejected.kind] = handle_usage_error,
   ["tool.register"]               = handle_tool_register,
   ["chat.graph_result.append"]    = handle_graph_result_append,
   ["chat.popup"]                  = handle_popup,
@@ -1879,8 +1881,7 @@ local function route_keys_and_popups(msg, state)
         pending_rewind = { request_id = request_id, conversation_id = state.conversation_id },
         rewind_notice = "Rewinding…",
       }), {
-        { kind = "send_to", target = "engine", body = {
-          kind = "conversation.rewind.request",
+        { kind = "send_to", target = "engine", body = conversation_protocol.rewind_request {
           request_id = request_id,
           conversation_id = state.conversation_id,
           target_history_id = selected.history_id,
