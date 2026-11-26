@@ -152,24 +152,48 @@ fn two_agent_program() -> Value {
             "body":{"kind":"record","fields":fields.into_iter().map(|(name, r#type)| json!({"name":name,"type":r#type})).collect::<Vec<_>>()}
         })
     }
+    fn option(item: Value) -> Value {
+        json!({
+            "kind": "adt", "name": "core.types.Option", "arguments": [item],
+            "constructors": [
+                {"name": "None", "payload": primitive("Unit")},
+                {"name": "Some", "payload": item},
+            ],
+        })
+    }
     fn named(name: &str) -> Value {
         match name {
             "nefor.contracts.ProviderInput" => {
                 record(name, vec![("content", primitive("JsonValue"))])
             }
+            "nefor.wire.SettledToolResult" => record(
+                name,
+                vec![
+                    ("output", primitive("JsonValue")),
+                    ("output_path", option(primitive("String"))),
+                ],
+            ),
             "nefor.wire.ToolCall" => record(
                 name,
                 vec![
-                    ("arguments", primitive("JsonValue")),
+                    ("args", primitive("JsonValue")),
+                    ("id", primitive("String")),
                     ("name", primitive("String")),
+                    ("settled", option(named("nefor.wire.SettledToolResult"))),
                 ],
             ),
             "nefor.wire.ToolCalls" => record(
                 name,
-                vec![(
-                    "calls",
-                    json!({"kind":"list","item":named("nefor.wire.ToolCall")}),
-                )],
+                vec![
+                    (
+                        "calls",
+                        json!({"kind":"list","item":named("nefor.wire.ToolCall")}),
+                    ),
+                    (
+                        "request_local_tools",
+                        json!({"kind":"list","item":primitive("String")}),
+                    ),
+                ],
             ),
             "nefor.wire.ToolHandle" => record(name, vec![("results", primitive("JsonValue"))]),
             "nefor.contracts.TextAnswer" => {
@@ -1231,4 +1255,138 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
         child.kill().await.unwrap();
         child.wait().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn authored_tools_waits_for_out_of_order_gate_replies() {
+    let temp = tempfile::tempdir().expect("create test directory");
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).expect("create MAG project");
+    for (name, content) in [
+        ("mag.toml", "version = 1\n"),
+        ("batch.mag", include_str!("fixtures/tools-node/batch.mag")),
+        ("first.json", include_str!("fixtures/tools-node/first.json")),
+        (
+            "second.json",
+            include_str!("fixtures/tools-node/second.json"),
+        ),
+        ("third.json", include_str!("fixtures/tools-node/third.json")),
+    ] {
+        std::fs::write(project.join(name), content).expect("write MAG input");
+    }
+    let mut child = spawn_mag(temp.path()).await;
+    let (mut stdin, mut reader) =
+        regression_conversation_process::attach(&mut child, PROVIDER, None);
+    let ready = read_outgoing(&mut reader, "system ready").await;
+    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
+    write_env(
+        &mut stdin,
+        Envelope::system(
+            PluginName::engine(),
+            Timestamp::now(),
+            SystemBody::ReadyOk {
+                engine_version: "test".into(),
+            },
+        ),
+    )
+    .await;
+    let object = |v: Value| v.as_object().expect("event object").clone();
+    send_event(
+        &mut stdin,
+        object(json!({
+            "kind": "mag.build", "id": "build-tools", "project_root": project,
+            "cache_dir": temp.path().join("cache"), "entry": "batch.mag",
+            "module_roots": [
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent/mag/lib"),
+        ],
+        })),
+    )
+    .await;
+    let loaded = loop {
+        let outgoing = read_outgoing(&mut reader, "mag.loaded").await;
+        let body = event_body(&outgoing).expect("build event");
+        if body_kind(body) == Some("mag.hello") {
+            continue;
+        }
+        assert_eq!(body_kind(body), Some("mag.loaded"), "{body:?}");
+        break body["artifact"].clone();
+    };
+    send_event(
+        &mut stdin,
+        object(json!({
+            "kind": "mag.execute", "id": "exec-tools", "session_id": SESSION_ID,
+            "run_id": "standalone-tools", "artifact": loaded,
+        })),
+    )
+    .await;
+
+    let mut ids = std::collections::BTreeMap::new();
+    while ids.len() < 3 {
+        let outgoing = read_outgoing(&mut reader, "tool invocation").await;
+        let body = event_body(&outgoing).expect("runtime event");
+        match body_kind(body).expect("event kind") {
+            k if k == format!("{GATE}.tool.invoke") => {
+                assert_eq!(body["name"], "echo");
+                assert_eq!(body["allowlist"], json!(["echo"]));
+                assert_eq!(body["approval_policy"], "ReadOnly");
+                assert_eq!(body["request_local_tools"], json!(["draft"]));
+                assert!(!body.contains_key("workflow_node"));
+                let slot = body["args"]["slot"].as_u64().expect("authored args");
+                assert!(ids
+                    .insert(slot, body["id"].as_str().expect("gate id").to_owned())
+                    .is_none());
+            }
+            "mag.run_result" | "mag.run_failed" | "conversation.provider.invoke.request" => {
+                panic!("unexpected event before gate replies: {body:?}");
+            }
+            _ => {}
+        }
+    }
+    for slot in [3, 2, 1] {
+        let mut reply = tool_result(&ids[&slot], json!(format!("reply-{slot}")));
+        if slot == 2 {
+            reply.remove("output");
+            reply.insert("error".into(), json!("gate rejected slot 2"));
+        }
+        write_env(
+            &mut stdin,
+            Envelope::event(
+                PluginName::new(GATE).expect("gate name"),
+                Timestamp::now(),
+                reply,
+            ),
+        )
+        .await;
+        // Pong is an input-processing barrier: a premature handle/result would
+        // appear before it, without relying on a timeout for absence.
+        let ping = format!("after-slot-{slot}");
+        send_event(&mut stdin, object(json!({"kind":"mag.ping", "id": ping}))).await;
+        loop {
+            let outgoing = read_outgoing(&mut reader, "batch result or pong").await;
+            let body = event_body(&outgoing).expect("runtime event");
+            match body_kind(body).expect("event kind") {
+                "mag.run_failed" => panic!("tools run failed: {body:?}"),
+                "mag.pong" => {
+                    assert_ne!(slot, 1, "final reply did not settle the batch");
+                    break;
+                }
+                "mag.run_result" => {
+                    assert_eq!(slot, 1, "result escaped before all slots settled");
+                    assert_eq!(body["status"], "completed");
+                    assert_eq!(
+                        body["result"]["value"]["results"],
+                        json!([
+                            {"id": "call-a", "name": "echo", "output": "reply-1"},
+                            {"id": "call-b", "name": "echo", "error": "gate rejected slot 2"},
+                            {"id": "call-c", "name": "echo", "output": "reply-3"},
+                        ])
+                    );
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+    unreachable!("last reply must produce a result");
 }

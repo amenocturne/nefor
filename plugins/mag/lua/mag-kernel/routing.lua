@@ -430,10 +430,9 @@ function M:factory_arrival(id, wire, payload)
       kind = wire,
       value = routed_value,
     }
-    -- Provider turns and tool-call handles carry correlation data which is not
-    -- part of their semantic value but is required by the next runtime actor.
+    -- Keep provider turns and dynamic delivery metadata outside the value.
     -- Keep those explicit channels while dropping raw result metadata.
-    for _, field in ipairs({ "messages", "calls", "request_local_tools", "dynamic" }) do
+    for _, field in ipairs({ "messages", "dynamic" }) do
       if payload[field] ~= nil then routed_payload[field] = payload[field] end
     end
     if payload.semantic_value ~= nil then

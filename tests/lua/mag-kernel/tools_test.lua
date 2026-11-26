@@ -24,6 +24,14 @@ local policy = require("libs.model-context-policy")
 -- helpers
 -- ------------------------------------------------------------------
 
+local function test_batch(batch)
+  batch.request_local_tools = batch.request_local_tools or {}
+  for _, call in ipairs(batch.calls) do
+    call.settled = call.settled or { constructor = "None", value = nefor.json.decode("null") }
+  end
+  return { value = batch }
+end
+
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
     error(string.format(
@@ -139,9 +147,9 @@ do
     return run_tool.construct(id, { tool_approval_policy = { constructor = "ReadOnly" } }, router:emitter(id))
   end)
   for _, call_id in ipairs({ "first", "second" }) do
-    router:deliver(id, "model", calls_wire, {
+    router:deliver(id, "model", calls_wire, test_batch({
       calls = { { id = call_id, name = "fs/read", args = { path = call_id .. ".txt" } } },
-    })
+    }))
   end
   local requests = collect_kind(bus, "tool.invoke")
   assert_eq(#requests, 2, "both batches invoke before either receives a reply")
@@ -178,13 +186,13 @@ do
   local inst = run_tool.construct("typed", {
     tool_approval_policy = { constructor = "Default" }, allowlist = { "grep" },
   }, emit)
-  inst.deliver(single("llm", "generic-tool.ToolCalls", {
+  inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = {
       { id = "call-1", name = "bash", args = {} },
-      { id = "call-2", name = "write_output", args = {}, runtime_result = { saved = true } },
+      { id = "call-2", name = "write_output", args = {}, settled = { constructor = "Some", value = { output = { saved = true }, output_path = { constructor = "None", value = nefor.json.decode("null") } } } },
     },
     request_local_tools = request_local,
-  }))
+  })))
   local invokes = collect_kind(msgs, "capability.invoke")
   assert_eq(#invokes, 1, "a call the provider actor settled itself is not invoked")
   assert_eq(invokes[1].capability, "bash", "an unlisted name still goes to the tool surface")
@@ -205,12 +213,12 @@ do
     tool_approval_policy = { constructor = "ReadOnly" }, allowlist = allowlist,
   }, emit)
 
-  local pending = inst.deliver(single("llm", "generic-tool.ToolCalls", {
+  local pending = inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = {
       { id = "call-1", name = "grep", args = { pattern = "foo" } },
       { id = "call-2", name = "fs/read", args = { path = "a.txt" } },
     },
-  }))
+  })))
   assert_eq(pending.status, "pending", "run-tool defers completion while calls are in flight")
 
   local invokes = collect_kind(msgs, "capability.invoke")
@@ -290,9 +298,9 @@ end
 for _, name in ipairs({ "ReadOnly", "Default" }) do
   local msgs, emit = capture()
   local inst = assert(run_tool.construct("rt", {tool_approval_policy = {constructor = name}}, emit))
-  inst.deliver(single("llm", "generic-tool.ToolCalls", {
+  inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = { { id = "call-1", name = "grep", args = {} } },
-  }))
+  })))
   assert_eq(find_kind(msgs, "capability.invoke").request.approval_policy, name,
     "each declared policy travels by its name")
 end
@@ -304,9 +312,9 @@ end
 do
   local msgs, emit = capture()
   local inst = run_tool.construct("rt", {tool_approval_policy = { constructor = "Default" }}, emit)
-  inst.deliver(single("llm", "generic-tool.ToolCalls", {
+  inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = { { id = "c1", name = "shell.script", args = { script = "false", cwd = ".", timeout = { present = false, milliseconds = 0 } } } },
-  }))
+  })))
   local inv = find_kind(msgs, "capability.invoke")
 
   -- an errored answer (routing.lua bus_response delivers error, not result)
@@ -325,7 +333,7 @@ end
 do
   local msgs, emit = capture()
   local inst = run_tool.construct("rt", {tool_approval_policy = { constructor = "Default" }}, emit)
-  local c = inst.deliver(single("llm", "generic-tool.ToolCalls", { calls = {} }))
+  local c = inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({ calls = {} })))
   assert_eq(c.status, "ok", "an empty batch completes synchronously, not pending")
   local handle = find_kind(msgs, "generic-tool.ToolHandle")
   assert_true(handle ~= nil and #handle.results == 0, "an empty batch emits an empty handle")
@@ -340,9 +348,9 @@ end
 do
   local msgs, emit = capture()
   local inst = run_tool.construct("rt", {tool_approval_policy = { constructor = "Default" }}, emit)
-  inst.deliver(single("llm", "generic-tool.ToolCalls", {
+  inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = { { id = "c1", name = "shell.script", args = { script = "sleep 1", cwd = ".", timeout = { present = false, milliseconds = 0 } } } },
-  }))
+  })))
   local inv = find_kind(msgs, "capability.invoke")
 
   inst.handle_kill()
@@ -567,9 +575,9 @@ do
   local null = nefor.json.decode("null")
   local run_msgs, run_emit = capture()
   local run = run_tool.construct("rt", {tool_approval_policy = { constructor = "Default" }}, run_emit)
-  run.deliver(single("llm", "generic-tool.ToolCalls", {
+  run.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = { { id = "null-1", name = "nullable", args = {} } },
-  }))
+  })))
   local invoke = find_kind(run_msgs, "capability.invoke")
   run.deliver(reply(invoke.ref, { content = null }))
   local handle = find_kind(run_msgs, "generic-tool.ToolHandle")
@@ -587,7 +595,7 @@ end
 
 -- ==================================================================
 -- pinned ToolCalls payload round-trips llm → run-tool
--- (llm emits the canonical { calls = { { id, name, args } } }; run-tool reads
+-- (llm emits the canonical batch in value; run-tool reads
 -- it with no alias fallbacks and fans out one invoke per call)
 -- ==================================================================
 
@@ -621,10 +629,10 @@ do
 
   local toolcalls = find_kind(lm, "generic-tool.ToolCalls")
   assert_true(toolcalls ~= nil, "llm emits a generic-tool.ToolCalls")
-  assert_eq(#toolcalls.calls, 2, "the canonical payload carries one entry per provider call")
-  assert_eq(toolcalls.calls[1].id, "tc-1", "canonical call keeps the model's id")
-  assert_eq(toolcalls.calls[1].name, "grep", "canonical call carries the tool name")
-  assert_eq(toolcalls.calls[1].args.pattern, "foo", "canonical call normalizes arguments to .args")
+  assert_eq(#toolcalls.value.calls, 2, "the canonical payload carries one entry per provider call")
+  assert_eq(toolcalls.value.calls[1].id, "tc-1", "canonical call keeps the model's id")
+  assert_eq(toolcalls.value.calls[1].name, "grep", "canonical call carries the tool name")
+  assert_eq(toolcalls.value.calls[1].args.pattern, "foo", "canonical call normalizes arguments to .args")
 
   -- Feed exactly that payload into run-tool: it must fan out per call, reading
   -- id/name/args directly (no name/tool or args/arguments fallbacks).

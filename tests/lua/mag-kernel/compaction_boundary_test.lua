@@ -147,7 +147,7 @@ do
   local t = make(thresholds, 60, nil, {{ name = "ordinary" }})
   t.start(); t.include(); t.reply(calls("self_compact", "ordinary"))
   local emitted = last(t.out, "generic-tool.ToolCalls")
-  eq(table.concat(emitted.request_local_tools, ","), "ordinary,self_compact")
+  eq(table.concat(emitted.value.request_local_tools, ","), "ordinary,self_compact")
   local tools = {}
   local runner = assert(run_tool.construct("local-tools", { tools = {},
     tool_approval_policy = { constructor = "Default" } }, function(m) tools[#tools + 1] = m end))
@@ -229,7 +229,7 @@ do
   local t = make(thresholds, 60); t.start(); t.include()
   local prefix = t.view.context.history_length
   t.reply(calls("self_compact", "ordinary", "self_compact"))
-  local external = last(t.out, "generic-tool.ToolCalls").calls; eq(#external, 1); eq(external[1].name, "ordinary")
+  local external = last(t.out, "generic-tool.ToolCalls").value.calls; eq(#external, 1); eq(external[1].name, "ordinary")
   continue_batch(t); eq(t.op().history_cutoff, prefix)
   eq(count(t.out, "capability.invoke"), 1)
   local sibling, compact

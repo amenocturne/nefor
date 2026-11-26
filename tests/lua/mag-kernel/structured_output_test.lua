@@ -59,9 +59,9 @@ local function make(dynamic, bound_schema, synchronous, compaction_fixture)
     out[#out + 1] = v
     if synchronous and v.kind == "generic-tool.ToolCalls" then
       local messages = {}
-      for _, c in ipairs(v.calls) do
+      for _, c in ipairs(v.value.calls) do
         messages[#messages + 1] = {role = "tool", tool_call_id = c.id, name = c.name,
-          content = nefor.json.encode(c.runtime_result)}
+          content = nefor.json.encode(c.settled.value.output)}
       end
       actor.deliver({messages = {{message = {messages = messages}}}})
     end
@@ -84,7 +84,7 @@ local function call(name, args, id) return { id = id or name, name = name, args 
 local function continue(actor, calls)
   local messages = {}
   for _, c in ipairs(calls) do messages[#messages + 1] = {
-    role = "tool", tool_call_id = c.id, name = c.name, content = nefor.json.encode(c.runtime_result or {}) } end
+    role = "tool", tool_call_id = c.id, name = c.name, content = nefor.json.encode(c.settled.constructor == "Some" and c.settled.value.output or {}) } end
   actor.deliver({ messages = {{ message = { messages = messages } }} })
 end
 local actor, out, facts = make()
@@ -109,20 +109,20 @@ actor.deliver({kind = "reply", ref = original_request, result = {text = "duplica
 assert(last(out, "capability.invoke").ref == current_request and count(out, "capability.invoke") == request_count)
 local before = validations
 reply(actor, out, {call("write_output", {new_string = "{"})})
-local calls = last(out, "generic-tool.ToolCalls").calls
-local receipt = calls[1].runtime_result
+local calls = last(out, "generic-tool.ToolCalls").value.calls
+local receipt = calls[1].settled.value.output
 local draft = receipt.draft
 assert(receipt.write == "saved" and receipt.validation.status == "not_requested" and validations == before)
-assert(files[draft] == "{" and files[calls[1].runtime_output_path] ~= nil)
+assert(files[draft] == "{" and files[calls[1].settled.value.output_path.value] ~= nil)
 continue(actor, calls)
 reply(actor, out, {call("write_output", {new_string = "{", validate = true})})
-calls = last(out, "generic-tool.ToolCalls").calls
-assert(calls[1].runtime_result.write == "saved" and calls[1].runtime_result.validation.status == "invalid")
+calls = last(out, "generic-tool.ToolCalls").value.calls
+assert(calls[1].settled.value.output.write == "saved" and calls[1].settled.value.output.validation.status == "invalid")
 assert(files[draft] == "{" and count(out, "nefor.agent.Result") == 0)
 continue(actor, calls)
 reply(actor, out, {call("write_output", {new_string = '{"content":"kept"}', validate = true})})
-calls = last(out, "generic-tool.ToolCalls").calls
-assert(calls[1].runtime_result.validation.status == "valid" and count(out, "nefor.agent.Result") == 0)
+calls = last(out, "generic-tool.ToolCalls").value.calls
+assert(calls[1].settled.value.output.validation.status == "valid" and count(out, "nefor.agent.Result") == 0)
 continue(actor, calls)
 for _, args in ipairs({
   {old_string = "missing", new_string = "replacement", validate = true},
@@ -131,8 +131,8 @@ for _, args in ipairs({
 }) do
   before = validations
   reply(actor, out, {call("write_output", args)})
-  calls = last(out, "generic-tool.ToolCalls").calls
-  assert(calls[1].runtime_result.write == "failed" and files[draft] == '{"content":"kept"}')
+  calls = last(out, "generic-tool.ToolCalls").value.calls
+  assert(calls[1].settled.value.output.write == "failed" and files[draft] == '{"content":"kept"}')
   assert(validations == before)
   continue(actor, calls)
 end
@@ -141,9 +141,9 @@ for _, mixed in ipairs({
   {call("submit_output"), call("write_output", {old_string = "updated", new_string = "kept"})},
 }) do
   reply(actor, out, mixed)
-  calls = last(out, "generic-tool.ToolCalls").calls
+  calls = last(out, "generic-tool.ToolCalls").value.calls
   local rejected
-  for _, c in ipairs(calls) do if c.name == "submit_output" then rejected = c.runtime_result end end
+  for _, c in ipairs(calls) do if c.name == "submit_output" then rejected = c.settled.value.output end end
   assert(rejected.submission == "rejected" and rejected.validation.error.code == "standalone_submission_required")
   assert(count(out, "nefor.agent.Result") == 0)
   local emitted = {}
@@ -152,7 +152,7 @@ for _, mixed in ipairs({
   -- The actor names its request-local result tools beside the calls, and the
   -- executor hands them to the tool surface with its allowlist.
   local tool_calls = last(out, "generic-tool.ToolCalls")
-  assert(table.concat(tool_calls.request_local_tools, ",") == "write_output,submit_output")
+  assert(table.concat(tool_calls.value.request_local_tools, ",") == "write_output,submit_output")
   executor.deliver({messages = {{message = tool_calls}}})
   if #calls == 3 then
     assert(count(emitted, "capability.invoke") == 1)
@@ -166,11 +166,11 @@ for _, mixed in ipairs({
   continue(actor, calls)
 end
 reply(actor, out, {call("write_output", {new_string = '{"content":"aaa"}'})})
-calls = last(out, "generic-tool.ToolCalls").calls; continue(actor, calls)
+calls = last(out, "generic-tool.ToolCalls").value.calls; continue(actor, calls)
 before = validations
 reply(actor, out, {call("write_output", {old_string = "aa", new_string = "b", validate = true})})
-calls = last(out, "generic-tool.ToolCalls").calls
-assert(calls[1].runtime_result.error.code == "non_unique_match" and files[draft] == '{"content":"aaa"}' and validations == before)
+calls = last(out, "generic-tool.ToolCalls").value.calls
+assert(calls[1].settled.value.output.error.code == "non_unique_match" and files[draft] == '{"content":"aaa"}' and validations == before)
 continue(actor, calls)
 -- Repeated final prose produces one reminder per stop and preserves prose.
 for i = 1, 5 do reply(actor, out, nil, "investigation " .. i) end
@@ -187,8 +187,8 @@ assert(reminders == 5 and investigations == 5)
 -- Fresh validation reads the current draft, not a cached previous valid value.
 files[draft] = "{}"
 reply(actor, out, {call("submit_output")})
-calls = last(out, "generic-tool.ToolCalls").calls
-assert(calls[1].runtime_result.submission == "rejected" and calls[1].runtime_result.validation.status == "invalid" and count(out, "nefor.agent.Result") == 0)
+calls = last(out, "generic-tool.ToolCalls").value.calls
+assert(calls[1].settled.value.output.submission == "rejected" and calls[1].settled.value.output.validation.status == "invalid" and count(out, "nefor.agent.Result") == 0)
 continue(actor, calls)
 files[draft] = '{"content":"accepted"}'
 local requests = count(out, "capability.invoke")
@@ -200,13 +200,13 @@ assert(last(out, "nefor.agent.Result").value.value.content == "accepted")
 -- A later firing has a fresh private draft.
 actor.deliver({messages = {{message = {text = "next assignment"}}}})
 reply(actor, out, {call("submit_output")})
-calls = last(out, "generic-tool.ToolCalls").calls
-assert(calls[1].runtime_result.draft ~= draft and calls[1].runtime_result.submission == "rejected" and calls[1].runtime_result.validation.status == "operational_error")
+calls = last(out, "generic-tool.ToolCalls").value.calls
+assert(calls[1].settled.value.output.draft ~= draft and calls[1].settled.value.output.submission == "rejected" and calls[1].settled.value.output.validation.status == "operational_error")
 -- Dynamic values emit only after complete collection validation.
 for _, value in ipairs({'[]', '[{"content":"first"},{"content":"second"}]'}) do
   local dynamic, dynamic_out = make(true)
   reply(dynamic, dynamic_out, {call("write_output", {new_string = value})})
-  local writing = last(dynamic_out, "generic-tool.ToolCalls").calls
+  local writing = last(dynamic_out, "generic-tool.ToolCalls").value.calls
   continue(dynamic, writing)
   reply(dynamic, dynamic_out, {call("submit_output")})
   local outputs = {}; for _, v in ipairs(dynamic_out) do if v.kind == "nefor.agent.Result" then outputs[#outputs + 1] = v end end
@@ -226,8 +226,8 @@ if real_validate then
   }) do
     local a, o = make(false, {version = 2, root = candidate.root})
     reply(a, o, {call("write_output", {new_string = candidate.text, validate = true})})
-    local c = last(o, "generic-tool.ToolCalls").calls
-    assert(c[1].runtime_result.validation.status == "valid")
+    local c = last(o, "generic-tool.ToolCalls").value.calls
+    assert(c[1].settled.value.output.validation.status == "valid")
     continue(a, c); reply(a, o, {call("submit_output")})
     assert(nefor.json.encode(last(o, "nefor.agent.Result").value.value) == candidate.text)
   end
@@ -254,9 +254,9 @@ end
 do
   local a, o = make(false, nil, true)
   reply(a, o, {call("write_output", {new_string = "{"})})
-  local original_draft = last(o, "generic-tool.ToolCalls").calls[1].runtime_result.draft
+  local original_draft = last(o, "generic-tool.ToolCalls").value.calls[1].settled.value.output.draft
   reply(a, o, {call("write_output", {old_string = "{", new_string = '{"content":"synchronous"}', validate = true})})
-  local result = last(o, "generic-tool.ToolCalls").calls[1].runtime_result
+  local result = last(o, "generic-tool.ToolCalls").value.calls[1].settled.value.output
   assert(result.draft == original_draft and result.write == "saved" and result.validation.status == "valid")
   reply(a, o, {call("submit_output")})
   assert(count(o, "capability.invoke") == 3 and last(o, "nefor.agent.Result").value.value.content == "synchronous")

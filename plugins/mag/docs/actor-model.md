@@ -304,13 +304,14 @@ reads exactly this — no alias fallbacks, no shape sniffing.
 
 | Kind                          | Emitter → consumer            | Payload (beyond `kind`, `from`)                                                                                                   |
 | ----------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `generic-tool.ToolCalls`      | llm → run-tool                | `calls = { { id, name, args }, … }`, plus `request_local_tools = { name, … }` when the request offered request-local tools        |
+| `generic-tool.ToolCalls`      | llm → run-tool                | `value = { calls = { { id, name, args, settled }, … }, request_local_tools = { name, … } }` |
 | `generic-tool.ToolHandle`     | run-tool → tool-result        | `results = { { id, name, output, error }, … }` (index-ordered to the calls)                                                       |
 | `generic-provider.TextAnswer` | llm → result boundary         | `result` (raw provider result); `text?`, `text_answer?` (lifted when result is a table)                                           |
 
 The llm factory is the provider boundary: it normalizes the provider's native
 tool-call shape (`name`/`arguments`, or a nested `function`) into the pinned
-`{ id, name, args }` once, so `run-tool` reads `id`/`name`/`args` directly.
+typed `ToolCalls` value once. `settled` carries an intrinsic result (and its
+optional persisted path) without sending the call to the gate a second time.
 
 ### llm params
 

@@ -3,7 +3,6 @@
 -- emits one handle for the batch so the next turn sees all answers together.
 
 local kinds = require("kinds")
-local node_approval = require("node-approval")
 local approval = require("libs.tool.approval")
 
 local M = {}
@@ -119,7 +118,8 @@ function M.construct(id, params, emit, deps)
 
   -- Fan a ToolCalls batch out to parallel capability.invokes; defer completion.
   local function handle_calls(message)
-    local calls = message.calls or {}
+    local calls = message.calls
+    local local_tools = message.request_local_tools
 
     -- A degenerate empty batch has nothing to await: emit an empty handle and
     -- complete synchronously rather than deferring on zero outstanding calls
@@ -135,13 +135,12 @@ function M.construct(id, params, emit, deps)
     batches[bid] = { expected = #calls, received = 0, results = {} }
 
     for i, call in ipairs(calls) do
-      -- Canonical ToolCalls entries (actor-model.md, Canonical payloads):
-      -- { id, name, args }. llm emits exactly this shape, so read it directly —
-      -- no name/tool or args/arguments alias fallbacks.
       local call_name = call.name
-      local call_args = call.args or {}
-      if call.runtime_result ~= nil then
-        batches[bid].results[i] = { id = call.id, name = call_name, output = call.runtime_result, output_path = call.runtime_output_path }
+      if call.settled.constructor == "Some" then
+        local settled = call.settled.value
+        local path = settled.output_path
+        batches[bid].results[i] = { id = call.id, name = call_name, output = settled.output,
+          output_path = path.constructor == "Some" and path.value or nil }
         batches[bid].received = batches[bid].received + 1
       else
         emit(sign({
@@ -153,9 +152,9 @@ function M.construct(id, params, emit, deps)
           -- payload, carrying the per-node gating alongside the tool name/args.
           request = {
             name = call_name,
-            args = call_args,
+            args = call.args,
             allowlist = allowlist,
-            request_local_tools = message.request_local_tools,
+            request_local_tools = #local_tools > 0 and local_tools or nil,
             approval_policy = approval_policy,
           },
           -- Opaque correlation ref, echoed back on the reply: which batch + slot,
@@ -177,8 +176,7 @@ function M.construct(id, params, emit, deps)
     if activation.kind == "reply" then
       return handle_reply(activation)
     end
-    local message = ((activation.messages or {})[1] or {}).message or {}
-    return handle_calls(message)
+    return handle_calls(activation.messages[1].message.value)
   end
 
   -- Routing cancels in-flight tool requests before this handler drops batches.

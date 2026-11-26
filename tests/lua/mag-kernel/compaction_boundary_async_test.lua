@@ -45,7 +45,7 @@ return function(make, thresholds, calls, eq, count, last)
     bind.done({ kind = "Ok", value = { kind = "Accepted" } }) -- duplicate callback cannot resume
     eq(t.transport.queue[1], ack)
     t.transport.pump(); eq(count(t.out, "generic-tool.ToolCalls"), 1)
-    eq(#last(t.out, "generic-tool.ToolCalls").calls, 1)
+    eq(#last(t.out, "generic-tool.ToolCalls").value.calls, 1)
     local prefix = t.view.context.history_length - 1
     t.transport.raw.deliver({ messages = {{ message = { messages = {
       { role = "tool", tool_call_id = "2", name = "ordinary", content = "sibling result" },

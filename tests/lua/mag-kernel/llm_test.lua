@@ -360,10 +360,10 @@ do
   local calls = find_kind(msgs, "generic-tool.ToolCalls")
   assert_true(calls ~= nil, "a reply with tool calls emits generic-tool.ToolCalls")
   assert_eq(calls.from, "code-writer.llm", "ToolCalls is id-signed")
-  -- Canonical ToolCalls payload: { kind, from, calls = { { id, name, args } } }.
+  -- Canonical ToolCalls payload: { kind, from, value = { calls, request_local_tools } }.
   -- The provider boundary normalizes the native shape (name/arguments) here.
-  assert_eq(calls.calls[1].name, "fs/read", "ToolCalls carries a canonical call name")
-  assert_eq(calls.calls[1].args.path, "x", "the provider arguments are normalized to .args")
+  assert_eq(calls.value.calls[1].name, "fs/read", "ToolCalls carries a canonical call name")
+  assert_eq(calls.value.calls[1].args.path, "x", "the provider arguments are normalized to .args")
   assert_true(calls.tool_calls == nil, "the raw provider tool_calls field is not surfaced")
   assert_true(find_kind(msgs, "mag.complete") ~= nil, "deferred success signalled with mag.complete")
   assert_true(find_kind(msgs, "nefor.agent.Result") == nil,
@@ -428,8 +428,8 @@ do
       { id = "required-object", name = "read", arguments = '{"path":"x"}' },
     } } })
   local calls = find_kind(msgs, "generic-tool.ToolCalls")
-  assert_true(calls ~= nil and #calls.calls == 2, "JSON objects proceed to normal tool handling")
-  assert_eq(calls.calls[2].args.path, "x", "object strings decode before tool execution")
+  assert_true(calls ~= nil and #calls.value.calls == 2, "JSON objects proceed to normal tool handling")
+  assert_eq(calls.value.calls[2].args.path, "x", "object strings decode before tool execution")
   local history = conversation_messages(facts)
   assert_eq(history[#history].tool_calls[1].arguments ~= nil, true,
     "valid calls remain canonical and replayable")

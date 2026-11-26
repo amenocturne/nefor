@@ -10,6 +10,7 @@ import nefor.path.{}
 import nefor.process.{}
 import nefor.retry.{}
 import nefor.shell.{}
+import nefor.tools.{}
 import nefor.toolsets.{}
 import nefor.workflow.{}
 import nefor.worktree.{}
@@ -83,6 +84,13 @@ let context = nefor.collections.context
 type RetryGateConfig = nefor.retry.RetryGateConfig
 type RetryDecision<T> = nefor.retry.RetryDecision<T>
 let retry_gate = nefor.retry.retry_gate
+
+// nefor.tools: execute a batch without a model turn.
+type ToolCall = nefor.tools.ToolCall
+type ToolCalls = nefor.tools.ToolCalls
+type ToolHandle = nefor.tools.ToolHandle
+let tool_call = nefor.tools.tool_call
+let tools = nefor.tools.tools
 
 // nefor.toolsets: the configuration's ready-made toolsets, each a Toolset
 // (its tools together with its approval policy).

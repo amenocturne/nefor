@@ -1,13 +1,8 @@
-// Internal: the tool-call values exchanged between an agent's actors and the
-// runtime records lowered from authored selections. Not part of the authoring
-// surface; factory identities and actor parameter records live with their
-// constructors.
-import nefor.contracts.{}
+// Runtime values shared by the standalone tools node and built-in agents.
+import core.types.{}
 
-type ToolCall {name: String, arguments: JsonValue}
-
-type ToolCalls {calls: List<ToolCall>}
-
+type SettledToolResult {output: JsonValue, output_path: core.types.Option<String>}
+type ToolCall {id: String, name: String, args: JsonValue, settled: core.types.Option<SettledToolResult>}
+type ToolCalls {calls: List<ToolCall>, request_local_tools: List<String>}
 type ToolHandle {results: JsonValue}
-
 type ProcessFailure {operation: String, error: String}

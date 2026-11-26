@@ -776,8 +776,8 @@ do
   assert_eq(#received, 1, "provider input routes once")
   assert_true(rawequal(received[1].messages, turn_messages),
     "provider-native turn messages survive semantic routing")
-  assert_true(rawequal(received[1].calls, tool_calls),
-    "tool-call correlation handles survive semantic routing")
+  assert_eq(received[1].calls, nil,
+    "out-of-band tool calls stay off the routed provider input")
   assert_eq(received[1].transcript_delta, nil,
     "transcript metadata stays off the routed provider input")
   assert_eq(received[1].result, nil,

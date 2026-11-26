@@ -679,24 +679,24 @@ function M.construct(id, params, emit, options)
       tool_calls = wire_calls })
   end
 
-  local function emit_tool_calls(result, calls)
-    state:record_calls(result, calls)
-    local semantic_calls = {}
-    for i, call in ipairs(calls) do
-      semantic_calls[i] = { name = call.name, arguments = call.args }
-    end
+  local function emit_tool_calls(calls)
     awaiting_continuation = true
-    -- The request-local tools this actor offered its model are its own: the
-    -- tool surface never sees them, so name them beside the calls for it to
-    -- include when it tells the model which tools it can call.
-    local request_local_tools = nil
-    for _, spec in ipairs(params.tool_specs or {}) do
-      request_local_tools = request_local_tools or {}
-      request_local_tools[#request_local_tools + 1] = spec.name
+    local batch = { calls = nefor.json.mark_array({}), request_local_tools = nefor.json.mark_array({}) }
+    local none = { constructor = "None", value = nefor.json.decode("null") }
+    for i, call in ipairs(calls) do
+      local settled = none
+      if call.runtime_result ~= nil then
+        local path = call.runtime_output_path
+        settled = { constructor = "Some", value = { output = call.runtime_result,
+          output_path = path and { constructor = "Some", value = path } or none } }
+      end
+      batch.calls[i] = { id = call.id, name = call.name, args = call.args, settled = settled }
     end
-    state:emit({ kind = "generic-tool.ToolCalls",
-      value = { calls = semantic_calls }, calls = calls,
-      request_local_tools = request_local_tools })
+    -- The gate includes request-local names when it reports available tools.
+    for _, spec in ipairs(params.tool_specs or {}) do
+      batch.request_local_tools[#batch.request_local_tools + 1] = spec.name
+    end
+    state:emit({ kind = "generic-tool.ToolCalls", value = batch })
     state:emit({ kind = kinds.complete })
   end
 
@@ -841,16 +841,7 @@ function M.construct(id, params, emit, options)
               held_batch = { calls = calls, external = external, valid = valid, errors = errors,
                 cutoff = view and view.context.history_length }
               state:record_calls(result, calls)
-              awaiting_continuation = true
-              local semantic = nefor.json.mark_array({})
-              for i, call in ipairs(external) do semantic[i] = { name = call.name, arguments = call.args } end
-              local request_local_tools = {}
-              for _, spec in ipairs(params.tool_specs) do
-                request_local_tools[#request_local_tools + 1] = spec.name
-              end
-              state:emit({ kind = "generic-tool.ToolCalls", value = { calls = semantic }, calls = external,
-                request_local_tools = request_local_tools })
-              state:emit({ kind = kinds.complete })
+              emit_tool_calls(external)
             end)
             return nil
           end
@@ -865,7 +856,8 @@ function M.construct(id, params, emit, options)
             state:fail("actor drained before tool continuation")
             return nil
           end
-          emit_tool_calls(result, calls)
+          state:record_calls(result, calls)
+          emit_tool_calls(calls)
           return nil
         end
         if options.steerable and #steered_messages > 0 then
