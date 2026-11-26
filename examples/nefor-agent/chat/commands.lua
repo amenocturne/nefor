@@ -86,7 +86,7 @@ return function(msg, state)
       popup = {
         variant = "info",
         title = "usage",
-        body = #cached > 0 and usage_view.markdown(cached, os.time(), os.date) or "Fetching usage…",
+        body = #cached > 0 and usage_view.markdown(cached, os.time, os.date) or "Fetching usage…",
         usage_request_id = request_id,
       },
     }), {

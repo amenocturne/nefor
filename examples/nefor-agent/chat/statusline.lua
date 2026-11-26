@@ -47,7 +47,7 @@ local function build_segments(state)
 
   local function add_usage(usage_id)
     local value = type(state.usage) == "table" and state.usage[usage_id] or nil
-    local usage_text, available = usage_view.footer(value, os.time(), os.date)
+    local usage_text, available = usage_view.footer(value, os.time, os.date)
     if usage_text == nil then return end
     local fg = C.system
     if available ~= nil and available <= 10 then fg = C.status_danger

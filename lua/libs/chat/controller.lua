@@ -854,7 +854,7 @@ local function handle_usage_values(msg, state)
       end
     end
     table.sort(values, function(a, b) return a.usage_id < b.usage_id end)
-    local body = usage_view.markdown(values, os.time(), os.date)
+    local body = usage_view.markdown(values, os.time, os.date)
     local unavailable = popup.usage_unavailable or {}
     if #unavailable > 0 then
       body = body .. "\n\nUnavailable: `" .. table.concat(unavailable, "`, `") .. "`."

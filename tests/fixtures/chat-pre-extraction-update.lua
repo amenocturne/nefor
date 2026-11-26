@@ -318,7 +318,7 @@ local function handle_input_submit(msg, state)
       popup = {
         variant = "info",
         title = "usage",
-        body = cached and usage_view.markdown(cached, os.time(), os.date) or "Fetching usage…",
+        body = cached and usage_view.markdown(cached, os.time, os.date) or "Fetching usage…",
         usage_provider = provider,
       },
     }), {
@@ -1035,7 +1035,7 @@ local function handle_usage_updated(msg, state)
     popup = {
       variant = "info",
       title = "usage",
-      body = usage_view.markdown(snapshot, os.time(), os.date),
+      body = usage_view.markdown(snapshot, os.time, os.date),
       usage_provider = provider,
     }
   end
