@@ -29,6 +29,7 @@ fn main() {
         emit_git_watch(&symbolic_head);
     }
     println!("cargo:rerun-if-env-changed=NEFOR_VERSION_OVERRIDE");
+    println!("cargo:rerun-if-env-changed=NEFOR_BUILD_REVISION");
 
     let version = if let Ok(v) = std::env::var("NEFOR_VERSION_OVERRIDE") {
         // Workflow escape hatch: lets a release job stamp an exact
@@ -40,10 +41,14 @@ fn main() {
 
     println!("cargo:rustc-env=NEFOR_VERSION={version}");
 
-    // Keep the version label intact; it is also consumed on its own. Release
-    // packaging already supplies a version ending in the full commit.
-    let full_version = match git_output(&["rev-parse", "--verify", "HEAD"]) {
-        Some(commit) if !version.ends_with(&format!("-g{commit}")) => {
+    // A clean flake supplies its revision because the build source has no .git.
+    let commit = std::env::var("NEFOR_BUILD_REVISION")
+        .ok()
+        .filter(|rev| matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit()))
+        .or_else(|| git_output(&["rev-parse", "--verify", "HEAD"]));
+    // Keep labels that already identify this exact commit intact.
+    let full_version = match commit {
+        Some(commit) if version != commit && !version.ends_with(&format!("-g{commit}")) => {
             format!("{version} commit-g{commit}")
         }
         _ => version,

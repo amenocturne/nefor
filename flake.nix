@@ -97,6 +97,7 @@
             // {
               inherit cargoArtifacts;
               doCheck = false;
+              NEFOR_BUILD_REVISION = self.rev or "";
 
               postInstall = ''
                 mkdir -p $out/share/nefor/plugins

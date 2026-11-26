@@ -85,9 +85,20 @@ assert_version 1.1.0
 NEFOR_VERSION_OVERRIDE=release-test build "$repo" >/dev/null
 assert_version release-test
 assert_full_version "release-test commit-g$(git -C "$repo" rev-parse HEAD)"
-release="1.1.0-0-g$(git -C "$repo" rev-parse HEAD)"
+head=$(git -C "$repo" rev-parse HEAD)
+release="1.1.0-0-g$head"
 NEFOR_VERSION_OVERRIDE="$release" build "$repo" >/dev/null
+assert_version "$release"
 assert_full_version "$release"
+NEFOR_VERSION_OVERRIDE="$head" build "$repo" >/dev/null
+assert_version "$head"
+assert_full_version "$head"
+short=$(git -C "$repo" rev-parse --short HEAD)
+for label in "$short" "1.1.0-0-g$short"; do
+  NEFOR_VERSION_OVERRIDE="$label" build "$repo" >/dev/null
+  assert_version "$label"
+  assert_full_version "$label commit-g$head"
+done
 build "$repo" >/dev/null
 assert_version 1.1.0
 
@@ -105,5 +116,20 @@ grep -q 'Fresh build-version-fixture' <<<"$linked_noop" || {
 git -C "$linked" commit --allow-empty -qm move-linked-head
 build "$linked" >/dev/null
 assert_full_version "$(version) commit-g$(git -C "$linked" rev-parse HEAD)"
+
+# Model the flake source: no Git metadata, with the label and revision supplied separately.
+snapshot="$tmp/snapshot"
+mkdir -p "$snapshot"
+cp -R "$repo/engine" "$snapshot/engine"
+export GIT_CEILING_DIRECTORIES="$tmp"
+NEFOR_VERSION_OVERRIDE="$short" build "$snapshot" >/dev/null
+assert_version "$short"
+assert_full_version "$short"
+NEFOR_VERSION_OVERRIDE="$short" NEFOR_BUILD_REVISION="$head" build "$snapshot" >/dev/null
+assert_version "$short"
+assert_full_version "$short commit-g$head"
+NEFOR_VERSION_OVERRIDE="$short" NEFOR_BUILD_REVISION="$short" build "$snapshot" >/dev/null
+assert_version "$short"
+assert_full_version "$short"
 
 printf 'build-version invalidation: ok\n'

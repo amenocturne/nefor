@@ -220,7 +220,7 @@ fn run_plugin_list(plugins: SharedPluginRegistry) -> anyhow::Result<()> {
             .map(|n| n.as_str().to_owned())
             .collect()
     };
-    println!("nefor {}", env!("NEFOR_FULL_VERSION"));
+    println!("nefor {}", env!("NEFOR_VERSION"));
     if names.is_empty() {
         println!("(no plugins with a `cli` field registered)");
     } else {
