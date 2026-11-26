@@ -1759,7 +1759,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
             Some(name.to_owned())
         })
         .collect();
-    let expected: std::collections::BTreeSet<_> = "Graph output add_edges compile_topology Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity compile_graph Into AgentConfig agent AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ProviderInput TextAnswer ProviderError AgentErrorReason AgentError RetryGateConfig retry_gate RetryDecision node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** choose +++ sequence lift and_then >=> result_map_named result_map map_error_named map_error DynamicList traverse context Timeout ProcessExecParams exec ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
+    let expected: std::collections::BTreeSet<_> = "Graph output add_edges compile_topology Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity compile_graph Into AgentConfig agent AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ToolCall ToolCalls ToolHandle tool_call tools ProviderInput TextAnswer ProviderError AgentErrorReason AgentError RetryGateConfig retry_gate RetryDecision node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** choose +++ sequence lift and_then >=> result_map_named result_map map_error_named map_error DynamicList traverse context Timeout ProcessExecParams exec ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
     assert_eq!(actual, expected);
     for name in [
         "Task",
@@ -1768,6 +1768,9 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
         "Approved",
         "ApprovalDecision",
         "RunToolParams",
+        "SettledToolResult",
+        "ToolsParams",
+        "batch_node",
         "RuntimeTimeout",
         "ToolApprovalRuntimeRules",
         "OptionalIdentifier",

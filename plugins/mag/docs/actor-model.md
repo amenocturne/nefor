@@ -304,7 +304,8 @@ reads exactly this — no alias fallbacks, no shape sniffing.
 
 | Kind                          | Emitter → consumer            | Payload (beyond `kind`, `from`)                                                                                                   |
 | ----------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `generic-tool.ToolCalls`      | llm → run-tool                | `value = { calls = { { id, name, args, settled }, … }, request_local_tools = { name, … } }` |
+| `nefor.tools.ToolCalls`       | graph → standalone tools      | `value = { calls = { { id, name, args }, … } }` |
+| `generic-tool.ToolCalls`      | provider actor → run-tool                | `value = { calls = { { id, name, args, settled }, … }, request_local_tools = { name, … } }` |
 | `generic-tool.ToolHandle`     | run-tool → tool-result        | `results = { { id, name, output, error }, … }` (index-ordered to the calls)                                                       |
 | `generic-provider.TextAnswer` | llm → result boundary         | `result` (raw provider result); `text?`, `text_answer?` (lifted when result is a table)                                           |
 

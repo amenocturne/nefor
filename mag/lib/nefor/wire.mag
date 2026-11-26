@@ -1,4 +1,4 @@
-// Runtime values shared by the standalone tools node and built-in agents.
+// Internal runtime wires. Only provider batches carry settled calls and request-local names.
 import core.types.{}
 
 type SettledToolResult {output: JsonValue, output_path: core.types.Option<String>}

@@ -144,7 +144,7 @@ do
     end,
   })
   router:set_construct(function()
-    return run_tool.construct(id, { tool_approval_policy = { constructor = "ReadOnly" } }, router:emitter(id))
+    return run_tool.construct(id, { tools = {}, tool_approval_policy = { constructor = "ReadOnly" } }, router:emitter(id))
   end)
   for _, call_id in ipairs({ "first", "second" }) do
     router:deliver(id, "model", calls_wire, test_batch({
@@ -168,7 +168,7 @@ end
 
 do
   local msgs, emit = capture()
-  local inst = run_tool.construct("docs-explorer.run-tool", {tool_approval_policy = { constructor = "Default" }}, emit)
+  local inst = run_tool.construct("docs-explorer.run-tool", {tools = {}, tool_approval_policy = { constructor = "Default" }}, emit)
   assert_true(inst ~= nil, "run-tool constructs")
   local ready = find_kind(msgs, "mag.ready")
   assert_true(ready ~= nil, "run-tool emits ready")
@@ -184,7 +184,7 @@ do
   local msgs, emit = capture()
   local request_local = { "write_output", "submit_output" }
   local inst = run_tool.construct("typed", {
-    tool_approval_policy = { constructor = "Default" }, allowlist = { "grep" },
+    tool_approval_policy = { constructor = "Default" }, tools = { "grep" },
   }, emit)
   inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = {
@@ -210,7 +210,7 @@ do
   local msgs, emit = capture()
   local allowlist = { "fs/read", "grep" }
   local inst = run_tool.construct("rt", {
-    tool_approval_policy = { constructor = "ReadOnly" }, allowlist = allowlist,
+    tool_approval_policy = { constructor = "ReadOnly" }, tools = allowlist,
   }, emit)
 
   local pending = inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
@@ -297,7 +297,7 @@ end
 
 for _, name in ipairs({ "ReadOnly", "Default" }) do
   local msgs, emit = capture()
-  local inst = assert(run_tool.construct("rt", {tool_approval_policy = {constructor = name}}, emit))
+  local inst = assert(run_tool.construct("rt", {tools = {}, tool_approval_policy = {constructor = name}}, emit))
   inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = { { id = "call-1", name = "grep", args = {} } },
   })))
@@ -311,7 +311,7 @@ end
 
 do
   local msgs, emit = capture()
-  local inst = run_tool.construct("rt", {tool_approval_policy = { constructor = "Default" }}, emit)
+  local inst = run_tool.construct("rt", {tools = {}, tool_approval_policy = { constructor = "Default" }}, emit)
   inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = { { id = "c1", name = "shell.script", args = { script = "false", cwd = ".", timeout = { present = false, milliseconds = 0 } } } },
   })))
@@ -332,7 +332,7 @@ end
 
 do
   local msgs, emit = capture()
-  local inst = run_tool.construct("rt", {tool_approval_policy = { constructor = "Default" }}, emit)
+  local inst = run_tool.construct("rt", {tools = {}, tool_approval_policy = { constructor = "Default" }}, emit)
   local c = inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({ calls = {} })))
   assert_eq(c.status, "ok", "an empty batch completes synchronously, not pending")
   local handle = find_kind(msgs, "generic-tool.ToolHandle")
@@ -347,7 +347,7 @@ end
 
 do
   local msgs, emit = capture()
-  local inst = run_tool.construct("rt", {tool_approval_policy = { constructor = "Default" }}, emit)
+  local inst = run_tool.construct("rt", {tools = {}, tool_approval_policy = { constructor = "Default" }}, emit)
   inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = { { id = "c1", name = "shell.script", args = { script = "sleep 1", cwd = ".", timeout = { present = false, milliseconds = 0 } } } },
   })))
@@ -574,7 +574,7 @@ end
 do
   local null = nefor.json.decode("null")
   local run_msgs, run_emit = capture()
-  local run = run_tool.construct("rt", {tool_approval_policy = { constructor = "Default" }}, run_emit)
+  local run = run_tool.construct("rt", {tools = {}, tool_approval_policy = { constructor = "Default" }}, run_emit)
   run.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = { { id = "null-1", name = "nullable", args = {} } },
   })))
@@ -637,7 +637,7 @@ do
   -- Feed exactly that payload into run-tool: it must fan out per call, reading
   -- id/name/args directly (no name/tool or args/arguments fallbacks).
   local rm, remit = capture()
-  local rinst = run_tool.construct("dx.run-tool", {tool_approval_policy = { constructor = "Default" }}, remit)
+  local rinst = run_tool.construct("dx.run-tool", {tools = {}, tool_approval_policy = { constructor = "Default" }}, remit)
   local pending = rinst.deliver(single("dx.llm", "generic-tool.ToolCalls", toolcalls))
   assert_eq(pending.status, "pending", "run-tool defers on the round-tripped batch")
 

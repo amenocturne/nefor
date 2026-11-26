@@ -1,26 +1,20 @@
 // Execute a batch through the configured tool gate without a model turn.
-import core.types.{}
 import nefor.contracts.{}
 import nefor.graph.{}
 import nefor.wire.{}
 
-type ToolCall = nefor.wire.ToolCall
-type ToolCalls = nefor.wire.ToolCalls
+type ToolCall {id: String, name: String, args: JsonValue}
+type ToolCalls {calls: List<ToolCall>}
 type ToolHandle = nefor.wire.ToolHandle
-type ToolsParams {allowlist: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy}
+type ToolsParams {tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy}
 
-// Describe a call that still needs to go through the gate.
 let tool_call: fn(String, String, JsonValue) -> ToolCall = |id, name, args| =>
-  nefor.wire.ToolCall {id: id, name: name, args: args, settled: core.types.Option<nefor.wire.SettledToolResult>.None}
+  ToolCall {id: id, name: name, args: args}
 
-// The built-in agent supplies its existing model parameters and peer relocation
-// here. A standalone node has neither a model peer nor anything to relocate.
-let batch_node<P>: fn(String, P, nefor.graph.Templateability) -> nefor.graph.Node<ToolCalls, ToolHandle> = |id, params, templateability| => {
-  let input = nefor.graph.port(id, type_tag<ToolCalls>(), "generic-tool.ToolCalls")
+let tools: fn(String, nefor.contracts.Toolset) -> nefor.graph.Node<ToolCalls, ToolHandle> = |id, toolset| => {
+  let input = nefor.graph.port(id, type_tag<ToolCalls>(), "nefor.tools.ToolCalls")
   let output = nefor.graph.port(id, type_tag<ToolHandle>(), "generic-tool.ToolHandle")
-  let actor = nefor.graph.with_templateability(nefor.graph.actor(id, "nefor.factory.run-tool", [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output)]), templateability)
+  let params = ToolsParams {tools: get(toolset, "tools"), tool_approval_policy: get(toolset, "policy")}
+  let actor = nefor.graph.with_templateability(nefor.graph.actor(id, "nefor.factory.run-tool", [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output)]), nefor.graph.Templateability.Unsupported("standalone tools has no conversation peer to relocate"))
   nefor.graph.node(id, "ordinary", [actor], [], [], input, output)
 }
-
-let tools: fn(String, nefor.contracts.Toolset) -> nefor.graph.Node<ToolCalls, ToolHandle> = |id, toolset| =>
-  batch_node(id, ToolsParams {allowlist: get(toolset, "tools"), tool_approval_policy: get(toolset, "policy")}, nefor.graph.Templateability.Unsupported("standalone tools has no conversation peer to relocate"))

@@ -6,6 +6,8 @@ local kinds = require("kinds")
 local approval = require("libs.tool.approval")
 
 local M = {}
+local PROVIDER_CALLS = "generic-tool.ToolCalls"
+local PENDING_CALLS = "nefor.tools.ToolCalls"
 
 M.declaration = {
   name = "run-tool",
@@ -19,13 +21,16 @@ M.declaration = {
   semantic = {
     input={kind="named",name="nefor.wire.ToolCalls",arguments={}},
     output={kind="named",name="nefor.wire.ToolHandle",arguments={}},
-    inputs={{wire="generic-tool.ToolCalls",type={kind="named",name="nefor.wire.ToolCalls",arguments={}}}},
+    inputs={
+      {wire=PROVIDER_CALLS,type={kind="named",name="nefor.wire.ToolCalls",arguments={}}},
+      {wire=PENDING_CALLS,type={kind="named",name="nefor.tools.ToolCalls",arguments={}}},
+    },
     outputs={{wire="generic-tool.ToolHandle",type={kind="named",name="nefor.wire.ToolHandle",arguments={}}}},
   },
 
   params = {
     model = "string?", provider = "string?", conversation_peer = "string?",
-    allowlist = "table?",  -- tool-name allowlist for this node (lowered from :tools)
+    tools = "table", -- required tool scope; an empty list allows no configured tools
     tool_approval_policy = "table", -- the agent's ToolApprovalPolicy; its name travels as `approval_policy`
   },
   template = { relocations = {
@@ -33,7 +38,8 @@ M.declaration = {
   } },
 
   inputs = {
-    calls = "generic-tool.ToolCalls",
+    calls = PROVIDER_CALLS,
+    pending_calls = PENDING_CALLS,
   },
 
   outputs = {
@@ -54,10 +60,7 @@ function M.construct(id, params, emit, deps)
   if not approval_policy then
     return nil, "run-tool actor params.tool_approval_policy: " .. policy_error
   end
-  local allowlist = params.allowlist
-  if allowlist == nil then
-    allowlist = params.tools
-  end
+  local allowlist = params.tools
   local provider = params.provider
   local model = params.model
 
@@ -117,9 +120,9 @@ function M.construct(id, params, emit, deps)
   end
 
   -- Fan a ToolCalls batch out to parallel capability.invokes; defer completion.
-  local function handle_calls(message)
+  local function handle_calls(message, provider_batch)
     local calls = message.calls
-    local local_tools = message.request_local_tools
+    local local_tools = provider_batch and message.request_local_tools
 
     -- A degenerate empty batch has nothing to await: emit an empty handle and
     -- complete synchronously rather than deferring on zero outstanding calls
@@ -136,7 +139,7 @@ function M.construct(id, params, emit, deps)
 
     for i, call in ipairs(calls) do
       local call_name = call.name
-      if call.settled.constructor == "Some" then
+      if provider_batch and call.settled.constructor == "Some" then
         local settled = call.settled.value
         local path = settled.output_path
         batches[bid].results[i] = { id = call.id, name = call_name, output = settled.output,
@@ -154,7 +157,7 @@ function M.construct(id, params, emit, deps)
             name = call_name,
             args = call.args,
             allowlist = allowlist,
-            request_local_tools = #local_tools > 0 and local_tools or nil,
+            request_local_tools = local_tools and #local_tools > 0 and local_tools or nil,
             approval_policy = approval_policy,
           },
           -- Opaque correlation ref, echoed back on the reply: which batch + slot,
@@ -176,7 +179,8 @@ function M.construct(id, params, emit, deps)
     if activation.kind == "reply" then
       return handle_reply(activation)
     end
-    return handle_calls(activation.messages[1].message.value)
+    local input = activation.messages[1]
+    return handle_calls(input.message.value, input.tag == PROVIDER_CALLS)
   end
 
   -- Routing cancels in-flight tool requests before this handler drops batches.

@@ -6,7 +6,6 @@ let batch = ToolCalls {
     tool_call("call-b", "echo", read_json("second.json")),
     tool_call("call-c", "echo", read_json("third.json")),
   ],
-  request_local_tools: ["draft"],
 }
 let toolset = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["echo"]}
 compile_graph(source("batch", batch) >>> tools("execute", toolset))

@@ -1259,12 +1259,27 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
 
 #[tokio::test]
 async fn authored_tools_waits_for_out_of_order_gate_replies() {
+    check_authored_tools(false).await;
+}
+
+#[tokio::test]
+async fn authored_tools_sends_an_explicit_empty_scope() {
+    check_authored_tools(true).await;
+}
+
+async fn check_authored_tools(empty_scope: bool) {
+    let batch = include_str!("fixtures/tools-node/batch.mag");
+    let batch = if empty_scope {
+        batch.replace("tools: [\"echo\"]", "tools: []")
+    } else {
+        batch.to_owned()
+    };
     let temp = tempfile::tempdir().expect("create test directory");
     let project = temp.path().join("project");
     std::fs::create_dir(&project).expect("create MAG project");
     for (name, content) in [
         ("mag.toml", "version = 1\n"),
-        ("batch.mag", include_str!("fixtures/tools-node/batch.mag")),
+        ("batch.mag", batch.as_str()),
         ("first.json", include_str!("fixtures/tools-node/first.json")),
         (
             "second.json",
@@ -1328,9 +1343,16 @@ async fn authored_tools_waits_for_out_of_order_gate_replies() {
         match body_kind(body).expect("event kind") {
             k if k == format!("{GATE}.tool.invoke") => {
                 assert_eq!(body["name"], "echo");
-                assert_eq!(body["allowlist"], json!(["echo"]));
+                assert_eq!(
+                    body["allowlist"],
+                    if empty_scope {
+                        json!([])
+                    } else {
+                        json!(["echo"])
+                    }
+                );
                 assert_eq!(body["approval_policy"], "ReadOnly");
-                assert_eq!(body["request_local_tools"], json!(["draft"]));
+                assert!(!body.contains_key("request_local_tools"));
                 assert!(!body.contains_key("workflow_node"));
                 let slot = body["args"]["slot"].as_u64().expect("authored args");
                 assert!(ids
@@ -1345,7 +1367,10 @@ async fn authored_tools_waits_for_out_of_order_gate_replies() {
     }
     for slot in [3, 2, 1] {
         let mut reply = tool_result(&ids[&slot], json!(format!("reply-{slot}")));
-        if slot == 2 {
+        if empty_scope {
+            reply.remove("output");
+            reply.insert("error".into(), json!("echo is outside the tool scope"));
+        } else if slot == 2 {
             reply.remove("output");
             reply.insert("error".into(), json!("gate rejected slot 2"));
         }
@@ -1376,11 +1401,19 @@ async fn authored_tools_waits_for_out_of_order_gate_replies() {
                     assert_eq!(body["status"], "completed");
                     assert_eq!(
                         body["result"]["value"]["results"],
-                        json!([
-                            {"id": "call-a", "name": "echo", "output": "reply-1"},
-                            {"id": "call-b", "name": "echo", "error": "gate rejected slot 2"},
-                            {"id": "call-c", "name": "echo", "output": "reply-3"},
-                        ])
+                        if empty_scope {
+                            json!([
+                                {"id": "call-a", "name": "echo", "error": "echo is outside the tool scope"},
+                                {"id": "call-b", "name": "echo", "error": "echo is outside the tool scope"},
+                                {"id": "call-c", "name": "echo", "error": "echo is outside the tool scope"},
+                            ])
+                        } else {
+                            json!([
+                                {"id": "call-a", "name": "echo", "output": "reply-1"},
+                                {"id": "call-b", "name": "echo", "error": "gate rejected slot 2"},
+                                {"id": "call-c", "name": "echo", "output": "reply-3"},
+                            ])
+                        }
                     );
                     return;
                 }

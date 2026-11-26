@@ -153,7 +153,7 @@ for _, mixed in ipairs({
   -- executor hands them to the tool surface with its allowlist.
   local tool_calls = last(out, "generic-tool.ToolCalls")
   assert(table.concat(tool_calls.value.request_local_tools, ",") == "write_output,submit_output")
-  executor.deliver({messages = {{message = tool_calls}}})
+  executor.deliver({messages = {{tag = "generic-tool.ToolCalls", message = tool_calls}}})
   if #calls == 3 then
     assert(count(emitted, "capability.invoke") == 1)
     local invoked = last(emitted, "capability.invoke")
