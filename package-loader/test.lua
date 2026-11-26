@@ -1,0 +1,109 @@
+return function(load, host, scratch)
+  local run = host.run
+  local function command(cwd, ...)
+    local result = assert(run({ ... }, cwd))
+    assert(result.code == 0, result.stderr)
+    return (result.stdout:gsub("\n$", ""))
+  end
+  local function write(path, text)
+    local file = assert(io.open(path, "w"))
+    assert(file:write(text))
+    assert(file:close())
+  end
+  local function read(path)
+    local file = assert(io.open(path))
+    local content = assert(file:read("*a"))
+    assert(file:close())
+    return content
+  end
+  local repo = scratch .. "/source repo"
+  command(nil, "git", "init", "-b", "fixture", repo)
+  command(repo, "git", "config", "user.name", "Fixture")
+  command(repo, "git", "config", "user.email", "fixture@example.invalid")
+  command(repo, "mkdir", "lua", "mag")
+  write(repo .. "/lua/example.lua", "return 'first'\n")
+  write(repo .. "/mag/example.mag", "artifact(1)\n")
+  write(repo .. "/build.sh", [[set -eu
+mkdir bin
+printf '#!/bin/sh\nprintf built' > bin/example
+chmod +x bin/example
+]])
+  write(repo .. "/fail.sh", [[mkdir bin
+printf 'partial build\n' >&2
+exit 23
+]])
+  command(repo, "git", "add", ".")
+  command(repo, "git", "commit", "-m", "First")
+  local commit = command(repo, "git", "rev-parse", "HEAD")
+  command(repo, "git", "tag", "-a", "release/V1", "-m", "Pinned release")
+  write(repo .. "/lua/example.lua", "return 'newer'\n")
+  command(repo, "git", "commit", "-am", "Newer branch tip")
+  command(repo, "git", "branch", "release/V1")
+  command(repo, "git", "branch", "branch-only")
+  write(repo .. "/lua/example.lua", "return 'dirty dev'\n")
+  write(repo .. "/bin", "not a directory\n")
+  local before = command(repo, "git", "status", "--porcelain")
+
+  local root = scratch .. "/installs"
+  local progress, calls = {}, 0
+  host.progress = function(line) progress[#progress + 1] = line end
+  host.run = function(argv, cwd)
+    calls = calls + 1
+    return run(argv, cwd)
+  end
+  local commit_spec = { name = "commit", repo = repo, pin = { kind = "commit", value = commit },
+    build = { "sh", "./build.sh" } }
+  local tag_spec = { name = "tag", repo = repo, pin = { kind = "tag", value = "release/V1" } }
+  local dev_spec = { name = "dev", dev = repo, build = function() error("dev must not build") end }
+  local specs = { commit_spec, tag_spec, dev_spec }
+  local packages, err = load(root, specs, host)
+  assert(packages, err and (err.operation .. ": " .. tostring(type(err.detail) == "table" and err.detail.stderr or err.detail)))
+  local built, tagged, dev = table.unpack(packages)
+  assert(built.name == "commit" and tagged.name == "tag" and dev.name == "dev")
+  for _, pkg in ipairs({ built, tagged }) do
+    assert(command(pkg.path, "git", "rev-parse", "HEAD") == commit)
+    assert(pkg.roots.lua == pkg.path .. "/lua" and pkg.roots.mag == pkg.path .. "/mag")
+    assert(assert(loadfile(pkg.roots.lua .. "/example.lua"))() == "first")
+  end
+  assert(built.roots.bin == built.path .. "/bin")
+  assert(command(nil, built.roots.bin .. "/example") == "built")
+  assert(read(tagged.roots.mag .. "/example.mag") == "artifact(1)\n")
+  assert(tagged.roots.bin == nil)
+  assert(dev.path == repo and dev.roots.lua == repo .. "/lua" and dev.roots.bin == nil)
+  assert(assert(loadfile(dev.roots.lua .. "/example.lua"))() == "dirty dev")
+  assert(command(repo, "git", "status", "--porcelain") == before)
+  assert(table.concat(progress, "\n") ==
+    "Installing commit\nBuilding commit\nInstalling tag\nUsing dev checkout for dev")
+
+  command(repo, "git", "tag", "-f", "release/V1", "HEAD")
+  calls, progress = 0, {}
+  local again = assert(load(root, specs, host))
+  assert(calls == 0 and again[1].path == built.path and again[2].path == tagged.path and again[3].path == repo)
+  assert(command(again[2].path, "git", "rev-parse", "HEAD") == commit)
+  assert(table.concat(progress, "\n") ==
+    "Using installed commit\nUsing installed tag\nUsing dev checkout for dev")
+
+  local function fails(spec, kind, operation)
+    progress = {}
+    local value, failure = load(root, { spec }, host)
+    assert(value == nil and failure.package == spec.name and failure.kind == kind and failure.operation == operation)
+    assert(failure.cleanup == nil)
+    assert(command(root .. "/" .. spec.name, "ls", "-A") == "")
+    return failure.detail
+  end
+  local missing_repo = { name = "missing-repo", repo = scratch .. "/missing", pin = commit_spec.pin }
+  local git_error = fails(missing_repo, "git", "clone")
+  assert(git_error.code ~= 0 and git_error.stderr:find("missing", 1, true))
+  assert(table.concat(progress, "\n") == "Installing missing-repo")
+  local missing_tag = { name = "missing-tag", repo = repo, pin = { kind = "tag", value = "branch-only" } }
+  assert(fails(missing_tag, "git", "find tag").code ~= 0)
+
+  local bad_build = { name = "retry", repo = repo, pin = commit_spec.pin, build = { "sh", "./fail.sh" } }
+  local build_error = fails(bad_build, "build", "command")
+  assert(build_error.code == 23 and build_error.stderr == "partial build\n")
+  assert(table.concat(progress, "\n") == "Installing retry\nBuilding retry")
+  bad_build.build = function() return nil, "callback failed" end
+  assert(fails(bad_build, "build", "callback") == "callback failed")
+  bad_build.build = commit_spec.build
+  assert(assert(load(root, { bad_build }, host))[1].roots.bin)
+end
