@@ -3,6 +3,8 @@
 -- This library has no runtime side effects on its own. Callers choose when
 -- to discover files, track reads, format reminders, and emit messages.
 
+local instruction_display = require("nefor.instruction_display")
+
 local M = {}
 
 M.RESULT_LIMIT = 50
@@ -196,15 +198,6 @@ local function status_for(total, shown)
   return "truncated results, shown first " .. shown .. " out of " .. total
 end
 
-local function append_group(lines, title, files)
-  if #files == 0 then return end
-  lines[#lines + 1] = ""
-  lines[#lines + 1] = title
-  for _, file in ipairs(files) do
-    lines[#lines + 1] = "- " .. file.relative_path
-  end
-end
-
 local function resolve_arg_path(args, spec, action_cwd)
   local arg_name = spec.arg or "path"
   local raw = args[arg_name]
@@ -340,7 +333,7 @@ function M.new()
       if result.total and result.total > 0 then
         local key = result.resolved_scope .. ":" .. result.root
         if not reminders[key] then
-          local text = S.format_reminder(result)
+          local text = instruction_display.format_reminder(result)
           if text then
             local notice_id = principal .. ":" .. key
             if emitter.notice(text, {
@@ -375,8 +368,6 @@ function M.new()
     }
   end
 
-  S.format_discovery = M.format_discovery
-  S.format_reminder = M.format_reminder
   S._normalise = normalise
   S._parent_dir = parent_dir
   S._to_absolute = to_absolute
@@ -384,46 +375,6 @@ function M.new()
   S._git_root = git_root
 
   return S
-end
-
-function M.format_discovery(result)
-  if type(result) ~= "table" then return "No instruction files found." end
-  if type(result.files) ~= "table" or #result.files == 0 then
-    return "No instruction files found for " .. tostring(result.root or ".") .. "."
-  end
-
-  local unread = {}
-  local read = {}
-  for _, file in ipairs(result.files) do
-    if file.status == "read" then
-      read[#read + 1] = file
-    else
-      unread[#unread + 1] = file
-    end
-  end
-
-  local lines = {
-    "Instruction files for " .. tostring(result.root),
-    "status: " .. tostring(result.status),
-  }
-  append_group(lines, "unread", unread)
-  append_group(lines, "read", read)
-  if result.status and result.status:match("^truncated results") then
-    lines[#lines + 1] = ""
-    lines[#lines + 1] =
-      "Hint: call again with scope=\"subfolders\" on a narrower path."
-  end
-  return table.concat(lines, "\n")
-end
-
-function M.format_reminder(result)
-  if type(result) ~= "table" or type(result.files) ~= "table" or #result.files == 0 then
-    return nil
-  end
-  return "Local instruction files available for " .. tostring(result.root) ..
-         "\n" .. "status: " .. tostring(result.status) ..
-         "\n\n" .. M.format_discovery(result):gsub("^Instruction files for [^\n]+\nstatus: [^\n]+\n\n?", "") ..
-         "\n\nContents are not loaded automatically. Read any that seem relevant."
 end
 
 local default = M.new()

@@ -7,6 +7,7 @@ local tui_lib = require("nefor-tui")
 local W       = tui_lib.widget
 
 local common        = require("libs.chat.common")
+local chat_format = require("nefor.chat_format")
 local preview_state = require("libs.chat.preview_state")
 local slash        = require("chat.slash")
 local sessions     = require("libs.chat.sessions")
@@ -16,7 +17,7 @@ local run_panel    = require("libs.chat.run_panel")
 local transcript   = require("libs.chat.transcript")
 local conversation_projection = require("libs.chat.conversation_projection")
 local popups       = require("libs.chat.popups")
-local usage_view   = require("libs.chat.usage")
+local usage_view   = require("nefor.usage_view")
 local Entry        = require("libs.chat.entry")
 local log          = require("libs.chat.log")
 local tool_display = require("nefor.tool_display")
@@ -28,7 +29,7 @@ local mag_run_bindings = require("libs.mag-run-bindings")
 
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL
-local format_args   = common.format_args
+local format_args   = chat_format.format_args
 
 local M = {}
 local run_bindings = mag_run_bindings.new()
@@ -317,7 +318,7 @@ local function handle_input_submit(msg, state)
       popup = {
         variant = "info",
         title = "usage",
-        body = cached and usage_view.markdown(cached) or "Fetching usage…",
+        body = cached and usage_view.markdown(cached, os.time(), os.date) or "Fetching usage…",
         usage_provider = provider,
       },
     }), {
@@ -1034,7 +1035,7 @@ local function handle_usage_updated(msg, state)
     popup = {
       variant = "info",
       title = "usage",
-      body = usage_view.markdown(snapshot),
+      body = usage_view.markdown(snapshot, os.time(), os.date),
       usage_provider = provider,
     }
   end

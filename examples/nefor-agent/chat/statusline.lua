@@ -6,7 +6,7 @@ local common = require("libs.chat.common")
 local C       = common.C
 local STYLE   = common.STYLE
 local context_bar = require("chat.context_bar")
-local usage_view = require("libs.chat.usage")
+local usage_view = require("nefor.usage_view")
 local quota_policy = require("libs.chat.quota_policy")
 local ok_config, config = pcall(require, "config")
 local usage_config = ok_config and config.active and config.active.usage or {
@@ -47,7 +47,7 @@ local function build_segments(state)
 
   local function add_usage(usage_id)
     local value = type(state.usage) == "table" and state.usage[usage_id] or nil
-    local usage_text, available = usage_view.footer(value)
+    local usage_text, available = usage_view.footer(value, os.time(), os.date)
     if usage_text == nil then return end
     local fg = C.system
     if available ~= nil and available <= 10 then fg = C.status_danger

@@ -10,7 +10,7 @@ local sessions = require("libs.chat.sessions")
 local at_path = require("libs.chat.at_path")
 local history = require("libs.chat.history")
 local transcript = require("libs.chat.transcript")
-local usage_view = require("libs.chat.usage")
+local usage_view = require("nefor.usage_view")
 local quota_policy = require("libs.chat.quota_policy")
 local ok_config, config = pcall(require, "config")
 local usage_config = ok_config and config.active and config.active.usage or {
@@ -86,7 +86,7 @@ return function(msg, state)
       popup = {
         variant = "info",
         title = "usage",
-        body = #cached > 0 and usage_view.markdown(cached) or "Fetching usage…",
+        body = #cached > 0 and usage_view.markdown(cached, os.time(), os.date) or "Fetching usage…",
         usage_request_id = request_id,
       },
     }), {

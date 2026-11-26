@@ -6,6 +6,8 @@
 
 local common = require("libs.chat.common")
 
+local codec = require("nefor.input_history_codec")
+
 local M = {}
 
 M.INPUT_HISTORY_MAX = 50
@@ -14,50 +16,6 @@ local function history_path()
   local root = common.data_root()
   if root == nil then return nil end
   return root .. "/input-history"
-end
-
--- One-line escaping: `\` → `\\`, real `\n` → `\n` literal (two chars),
--- real `\r` → `\r`. Decode reverses. Together this guarantees every
--- entry fits on a single physical line regardless of newlines / tabs /
--- backslashes the user pasted. Cheaper than pulling in a JSON parser
--- (the TUI Lua VM doesn't expose nefor.json) and the format is
--- self-describing — a developer reading the file sees the obvious
--- shape.
-local function encode_line(text)
-  if text == nil then return "" end
-  local s = tostring(text)
-  s = s:gsub("\\", "\\\\")
-  s = s:gsub("\n", "\\n")
-  s = s:gsub("\r", "\\r")
-  return s
-end
-
-local function decode_line(line)
-  if line == nil then return nil end
-  local out = {}
-  local i = 1
-  local n = #line
-  while i <= n do
-    local c = line:sub(i, i)
-    if c == "\\" and i < n then
-      local nxt = line:sub(i + 1, i + 1)
-      if nxt == "n" then
-        out[#out + 1] = "\n"; i = i + 2
-      elseif nxt == "r" then
-        out[#out + 1] = "\r"; i = i + 2
-      elseif nxt == "\\" then
-        out[#out + 1] = "\\"; i = i + 2
-      else
-        -- Unknown escape — keep verbatim. Future-proof against new
-        -- escape kinds added by readers without breaking existing
-        -- files.
-        out[#out + 1] = c; i = i + 1
-      end
-    else
-      out[#out + 1] = c; i = i + 1
-    end
-  end
-  return table.concat(out)
 end
 
 -- Best-effort `mkdir -p` so the writer can drop the file even on a
@@ -85,7 +43,7 @@ function M.load()
   local out = {}
   for line in f:lines() do
     if #line > 0 then
-      out[#out + 1] = decode_line(line)
+      out[#out + 1] = codec.decode_line(line)
       if #out >= M.INPUT_HISTORY_MAX then break end
     end
   end
@@ -106,7 +64,7 @@ function M.persist(history)
   local f = io.open(path, "w")
   if f == nil then return end
   for i = 1, math.min(#history, M.INPUT_HISTORY_MAX) do
-    f:write(encode_line(history[i]))
+    f:write(codec.encode_line(history[i]))
     f:write("\n")
   end
   f:close()

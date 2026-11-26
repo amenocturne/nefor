@@ -10,13 +10,14 @@ local tui_lib = require("nefor-tui")
 local W       = tui_lib.widget
 
 local common        = require("libs.chat.common")
+local chat_format = require("nefor.chat_format")
 local preview_state = require("libs.chat.preview_state")
 local sessions     = require("libs.chat.sessions")
 local run_panel    = require("libs.chat.run_panel")
 local transcript   = require("libs.chat.transcript")
 local conversation_projection = require("libs.chat.conversation_projection")
 local popups       = require("libs.chat.popups")
-local usage_view   = require("libs.chat.usage")
+local usage_view   = require("nefor.usage_view")
 local context_usage = require("nefor.context_usage")
 local Entry        = require("libs.chat.entry")
 local log          = require("libs.chat.log")
@@ -32,7 +33,7 @@ local raw_selector = require("libs.chat.raw_selector")
 
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL
-local format_args   = common.format_args
+local format_args   = chat_format.format_args
 
 local M = {}
 local run_bindings = mag_run_bindings.new()
@@ -853,7 +854,7 @@ local function handle_usage_values(msg, state)
       end
     end
     table.sort(values, function(a, b) return a.usage_id < b.usage_id end)
-    local body = usage_view.markdown(values)
+    local body = usage_view.markdown(values, os.time(), os.date)
     local unavailable = popup.usage_unavailable or {}
     if #unavailable > 0 then
       body = body .. "\n\nUnavailable: `" .. table.concat(unavailable, "`, `") .. "`."

@@ -12,6 +12,7 @@
 
 local tool = require("libs.tool")
 local envelope = require("core.envelope")
+local instruction_display = require("nefor.instruction_display")
 local instruction_files = require("libs.instruction-files")
 local tool_display = require("nefor.tool_display")
 
@@ -47,7 +48,7 @@ local function discover_instruction_files(cwd, args, call)
     scope = args.scope or "auto",
     unread_only = args.unread_only == true,
   })
-  call.ok(instruction_files.format_discovery(result))
+  call.ok(instruction_display.format_discovery(result))
 end
 
 local function read_one_skill(skills_dir, raw_name)

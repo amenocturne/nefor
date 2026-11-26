@@ -7,6 +7,7 @@
 -- built under `mktemp -d` (outside any git repo, so discovery is
 -- deterministic and never sees the checkout's own AGENTS.md/CLAUDE.md).
 
+local display = require("nefor.instruction_display")
 local IF = require("libs.instruction-files")
 
 local function assert_eq(actual, expected, msg)
@@ -113,19 +114,19 @@ do
   local S = IF.new()
   local result = S.discover(ROOT, { scope = "subfolders" })
 
-  local discovery = IF.format_discovery(result)
+  local discovery = display.format_discovery(result)
   assert_true(contains(discovery, "Instruction files for " .. ROOT),
     "format_discovery names the root")
   assert_true(contains(discovery, "unread"), "format_discovery groups unread files")
   assert_true(contains(discovery, "AGENTS.md"), "format_discovery lists a file")
 
-  local reminder = IF.format_reminder(result)
+  local reminder = display.format_reminder(result)
   assert_true(reminder:match("^Local instruction files available"),
     "format_reminder uses the reminder header the chat reducer matches on")
   assert_true(contains(reminder, "Contents are not loaded automatically"),
     "format_reminder tells the agent contents are not auto-loaded")
 
-  assert_eq(IF.format_reminder({ files = {} }), nil,
+  assert_eq(display.format_reminder({ files = {} }), nil,
     "format_reminder returns nil when there is nothing to remind about")
 end
 

@@ -40,7 +40,7 @@ local wall_clock_durations = {
   { 86400000 + 3 * 3600000 + 10 * 60000 + 15000, "01d 03h 10m 15s" },
 }
 for _, case in ipairs(wall_clock_durations) do
-  eq(require("libs.chat.common").format_wall_clock_duration_ms(case[1]), case[2],
+  eq(require("nefor.chat_format").format_wall_clock_duration_ms(case[1]), case[2],
     "detailed wall-clock duration")
 end
 

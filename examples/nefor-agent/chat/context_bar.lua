@@ -1,5 +1,6 @@
 -- Starter opinion: token regions are backgrounds, not block-glyph progress.
 local common = require("libs.chat.common")
+local chat_format = require("nefor.chat_format")
 local M = {}
 
 local COLORS = {
@@ -14,7 +15,7 @@ local function integer(n, minimum)
 end
 
 local function count(n)
-  return common.humanize_tokens(n)
+  return chat_format.humanize_tokens(n)
 end
 
 local function regions(regular, maximum)

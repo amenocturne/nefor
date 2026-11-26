@@ -26,10 +26,10 @@ end
 
 local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
 
-function M.reset_time(window, now)
+local function reset_time(window, now, local_date)
   local timestamp = type(window) == "table" and tonumber(window.reset_at) or nil
   if timestamp == nil or timestamp <= 0 then return nil end
-  local reset, current = os.date("*t", timestamp), os.date("*t", tonumber(now) or os.time())
+  local reset, current = local_date("*t", timestamp), local_date("*t", now)
   local time = string.format("%02d:%02d", reset.hour, reset.min)
   if reset.year == current.year and reset.yday == current.yday then return time end
   local date = string.format("%s %d", MONTHS[reset.month], reset.day)
@@ -44,7 +44,7 @@ function M.primary(snapshot)
   return type(limit) == "table" and limit.primary_window or nil
 end
 
-function M.footer(snapshot)
+function M.footer(snapshot, now, local_date)
   if type(snapshot) ~= "table" then return nil end
   if snapshot.kind == "monetary" and type(snapshot.amount) == "string"
       and snapshot.amount:match("^%d+%.?%d*$") then
@@ -56,7 +56,7 @@ function M.footer(snapshot)
   local available = M.available_percent(M.primary(snapshot))
   if available == nil then return nil end
   local text = string.format("%s %d%%", M.gauge(available), available)
-  local reset = M.reset_time(M.primary(snapshot))
+  local reset = reset_time(M.primary(snapshot), now, local_date)
   if reset then text = text .. " until " .. reset end
   return text, available
 end
@@ -69,22 +69,22 @@ local function window_title(window, fallback)
   return fallback
 end
 
-local function window_markdown(window, fallback)
+local function window_markdown(window, fallback, now, local_date)
   local used, available = clamp_percent(window and window.used_percent), M.available_percent(window)
   if used == nil or available == nil then return nil end
   local lines = { "**" .. window_title(window, fallback) .. "**",
     string.format("%d%% used · %d%% available", used, available) }
-  local reset = M.reset_time(window)
+  local reset = reset_time(window, now, local_date)
   if reset then lines[#lines + 1] = "Resets at " .. reset end
   return table.concat(lines, "\n")
 end
 
 -- Provider constants are rendered independently; this module never folds
 -- providers or currencies.
-function M.markdown_value(value)
+function M.markdown_value(value, now, local_date)
   if type(value) ~= "table" then return "Usage data is unavailable." end
   if value.kind == "monetary" then
-    local text = select(1, M.footer(value))
+    local text = select(1, M.footer(value, now, local_date))
     return text and ("**Cost**\n" .. text) or "Usage data is unavailable."
   elseif value.kind == "free" then return "**Free**"
   elseif value.kind == "unknown" then return "Usage data is unavailable."
@@ -95,7 +95,7 @@ function M.markdown_value(value)
     value.rate_limit and value.rate_limit.secondary_window,
   }
   for index, window in ipairs(windows or {}) do
-    local section = window_markdown(window, index == 1 and "Primary window" or "Secondary window")
+    local section = window_markdown(window, index == 1 and "Primary window" or "Secondary window", now, local_date)
     if section then sections[#sections + 1] = section end
   end
   local plan = value.plan or value.plan_type
@@ -104,19 +104,19 @@ function M.markdown_value(value)
   return table.concat(sections, "\n\n")
 end
 
-function M.markdown(snapshot)
+function M.markdown(snapshot, now, local_date)
   if type(snapshot) ~= "table" then return "Usage data is unavailable." end
-  if snapshot.usage_id then return M.markdown_value(snapshot.usage) end
+  if snapshot.usage_id then return M.markdown_value(snapshot.usage, now, local_date) end
   local sections = {}
   for _, value in ipairs(snapshot) do
     if type(value) == "table" and type(value.usage) == "table"
         and value.usage.kind ~= "unknown" then
-      sections[#sections + 1] = "### " .. value.usage_id .. "\n\n" .. M.markdown_value(value.usage)
+      sections[#sections + 1] = "### " .. value.usage_id .. "\n\n" .. M.markdown_value(value.usage, now, local_date)
     end
   end
   if #sections > 0 then return table.concat(sections, "\n\n") end
   if #snapshot > 0 then return "Usage data is unavailable." end
-  return M.markdown_value(snapshot)
+  return M.markdown_value(snapshot, now, local_date)
 end
 
 return M

@@ -436,7 +436,7 @@ fn discover_subfolders_lists_instruction_files_without_contents() {
             local d = require("tool-gate.agents_md")
             d._reset()
             local result = d.discover("{root}", {{ scope = "subfolders" }})
-            return d.format_discovery(result)
+            return require("nefor.instruction_display").format_discovery(result)
             "#,
             root = root.display(),
         ))
@@ -470,7 +470,7 @@ fn instruction_files_lib_can_be_used_directly_without_tool_gate() {
             local instructions = require("libs.instruction-files")
             local state = instructions.new()
             local result = state.discover("{root}", {{ scope = "subfolders" }})
-            return instructions.format_discovery(result)
+            return require("nefor.instruction_display").format_discovery(result)
             "#,
             root = root.display(),
         ))

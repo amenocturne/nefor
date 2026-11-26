@@ -1,5 +1,5 @@
 local domain = require("libs.conversation-manager.domain")
-local authored_prompt = require("libs.conversation-manager.authored_prompt")
+local chat_text = require("nefor.chat_text")
 local history_path = require("nefor.history_path")
 
 local M = {}
@@ -48,9 +48,9 @@ local function projected_message(conversation, message, include_provider_context
     text = table.concat(text),
     structured = structured,
   }
-  local display_text = authored_prompt.display_text(presentation)
+  local display_text = chat_text.display_text(presentation, type(nefor) == "table" and nefor.json or nil)
   local projected_content = include_provider_context
-      and authored_prompt.provider_content(presentation, content) or content
+      and chat_text.provider_content(presentation, content) or content
   local projected = {
     id = message.id,
     history_id = domain.copy(message.history_id),

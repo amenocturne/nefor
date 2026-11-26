@@ -1,4 +1,4 @@
-local authored_prompt = require("libs.conversation-manager.authored_prompt")
+local chat_text = require("nefor.chat_text")
 
 local M = {}
 
@@ -78,7 +78,7 @@ end
 
 local function visible_text(message)
   if type(message) ~= "table" then return "" end
-  local text = authored_prompt.display_text(message)
+  local text = chat_text.display_text(message, type(nefor) == "table" and nefor.json or nil)
   if text ~= "" then return text end
   if type(message.display_text) == "string" then return message.display_text end
   return ""
@@ -95,7 +95,7 @@ end
 local function remember_user_prompt(state, message)
   if type(message.history_id) ~= "table" or message.status ~= "completed"
       or (message.visibility or "transcript") ~= "transcript" then return end
-  local text = authored_prompt.text(message)
+  local text = chat_text.text(message)
   if text == nil then return end
   state.user_prompts[#state.user_prompts + 1] = {
     history_id = message.history_id,
@@ -309,9 +309,9 @@ function M.reduce(previous, body)
         and chunk.kind == "structured" and message.display_text == nil then
       message = copy_map(message)
       state.messages[change.message_id] = message
-      message.display_text = authored_prompt.display_text({
+      message.display_text = chat_text.display_text({
         role = "user", authored_prompt = message.authored_prompt, structured = { chunk.data },
-      })
+      }, type(nefor) == "table" and nefor.json or nil)
     elseif message and message.role == "assistant" and type(chunk) == "table"
         and type(chunk.data) == "string" and chunk.data ~= "" then
       message = copy_map(message)

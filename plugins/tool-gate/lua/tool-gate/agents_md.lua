@@ -12,8 +12,6 @@ M.INSTRUCTION_FILENAMES = instruction_files.INSTRUCTION_FILENAMES
 
 function M.mark_read(...) return instruction_files.mark_read(...) end
 function M.discover(...) return instruction_files.discover(...) end
-function M.format_discovery(...) return instruction_files.format_discovery(...) end
-function M.format_reminder(...) return instruction_files.format_reminder(...) end
 function M.record_tool_contexts_from_advertise(...)
   return instruction_files.record_tool_contexts_from_advertise(...)
 end

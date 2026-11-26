@@ -157,6 +157,11 @@ fn provider_quota_presentation_policy() {
 }
 
 #[test]
+fn input_history_line_format_contract() {
+    run_pure_chat_fixture("input_history_codec_test.lua");
+}
+
+#[test]
 fn usage_reset_display_contract() {
     run_pure_chat_fixture("usage_test.lua");
 }

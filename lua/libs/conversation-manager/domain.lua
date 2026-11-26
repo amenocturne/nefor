@@ -1,6 +1,6 @@
 local M = {}
 local json_data = require("nefor.json_copy")
-local authored_prompt = require("libs.conversation-manager.authored_prompt")
+local chat_text = require("nefor.chat_text")
 local history_path = require("nefor.history_path")
 
 -- Within this domain, the fold is the sole transcript authority: events are
@@ -419,7 +419,7 @@ handlers.rewind_committed = function(c, event)
       or message.status ~= "completed" or not history_path.is_prefix(message.history_id, c.head) then
     return err("invalid_rewind_target", { target_history_id = copy(event.target_history_id) })
   end
-  local prompt = authored_prompt.text(message)
+  local prompt = chat_text.text(message)
   if prompt == nil then
     return err("invalid_rewind_target", { target_history_id = copy(event.target_history_id) })
   end

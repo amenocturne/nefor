@@ -8,6 +8,7 @@ local tui_lib = require("nefor-tui")
 local W       = tui_lib.widget
 
 local common      = require("libs.chat.common")
+local chat_format = require("nefor.chat_format")
 local entries_mod = require("libs.chat.entries")
 local queued_input = require("libs.chat.queued_input")
 local run_panel   = require("libs.chat.run_panel")
@@ -31,7 +32,7 @@ local function thinking_widget(state)
   if not state.pending then return nil end
   if state.in_flight ~= nil then return nil end
   local elapsed_ms = state.turn_started_at and (tui.now_ms() - state.turn_started_at) or 0
-  local duration = common.humanize_duration_ms(elapsed_ms)
+  local duration = chat_format.humanize_duration_ms(elapsed_ms)
   local body = elapsed_ms >= 1000
     and string.format("[thinking... %s]", duration)
     or  "[thinking...]"

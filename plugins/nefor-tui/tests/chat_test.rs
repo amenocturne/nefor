@@ -12203,7 +12203,7 @@ fn compact_duration_formatter_covers_unit_boundaries() {
         let actual: String = engine
             .lua()
             .load(format!(
-                "return require('libs.chat.common').humanize_duration_ms({milliseconds})"
+                "return require('nefor.chat_format').humanize_duration_ms({milliseconds})"
             ))
             .eval()
             .expect("format duration");
