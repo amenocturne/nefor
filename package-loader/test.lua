@@ -37,6 +37,9 @@ exit 23
   local commit = command(repo, "git", "rev-parse", "HEAD")
   command(repo, "git", "tag", "-a", "release/V1", "-m", "Pinned release")
   write(repo .. "/lua/example.lua", "return 'newer'\n")
+  command(repo, "git", "commit", "-am", "Second revision")
+  local newer_commit = command(repo, "git", "rev-parse", "HEAD")
+  write(repo .. "/lua/example.lua", "return 'branch tip'\n")
   command(repo, "git", "commit", "-am", "Newer branch tip")
   command(repo, "git", "branch", "release/V1")
   command(repo, "git", "branch", "branch-only")
@@ -51,7 +54,8 @@ exit 23
     calls = calls + 1
     return run(argv, cwd)
   end
-  local commit_spec = { name = "commit", repo = repo, pin = { kind = "commit", value = commit },
+  local name = "Example-Package"
+  local commit_spec = { name = name, repo = repo, pin = { kind = "commit", value = commit },
     build = { "sh", "./build.sh" } }
   local tag_spec = { name = "tag", repo = repo, pin = { kind = "tag", value = "release/V1" } }
   local dev_spec = { name = "dev", dev = repo, build = function() error("dev must not build") end }
@@ -59,7 +63,7 @@ exit 23
   local packages, err = load(root, specs, host)
   assert(packages, err and (err.operation .. ": " .. tostring(type(err.detail) == "table" and err.detail.stderr or err.detail)))
   local built, tagged, dev = table.unpack(packages)
-  assert(built.name == "commit" and tagged.name == "tag" and dev.name == "dev")
+  assert(built.name == name and tagged.name == "tag" and dev.name == "dev")
   for _, pkg in ipairs({ built, tagged }) do
     assert(command(pkg.path, "git", "rev-parse", "HEAD") == commit)
     assert(pkg.roots.lua == pkg.path .. "/lua" and pkg.roots.mag == pkg.path .. "/mag")
@@ -73,7 +77,7 @@ exit 23
   assert(assert(loadfile(dev.roots.lua .. "/example.lua"))() == "dirty dev")
   assert(command(repo, "git", "status", "--porcelain") == before)
   assert(table.concat(progress, "\n") ==
-    "Installing commit\nBuilding commit\nInstalling tag\nUsing dev checkout for dev")
+    "Installing " .. name .. "\nBuilding " .. name .. "\nInstalling tag\nUsing dev checkout for dev")
 
   command(repo, "git", "tag", "-f", "release/V1", "HEAD")
   calls, progress = 0, {}
@@ -81,7 +85,20 @@ exit 23
   assert(calls == 0 and again[1].path == built.path and again[2].path == tagged.path and again[3].path == repo)
   assert(command(again[2].path, "git", "rev-parse", "HEAD") == commit)
   assert(table.concat(progress, "\n") ==
-    "Using installed commit\nUsing installed tag\nUsing dev checkout for dev")
+    "Using installed " .. name .. "\nUsing installed tag\nUsing dev checkout for dev")
+
+  commit_spec.pin.value = newer_commit
+  local repinned = assert(load(root, { commit_spec }, host))[1]
+  assert(repinned.name == name and repinned.path ~= built.path)
+  assert(command(repinned.path, "git", "rev-parse", "HEAD") == newer_commit)
+  assert(assert(loadfile(repinned.roots.lua .. "/example.lua"))() == "newer")
+
+  commit_spec.pin.value = commit
+  calls = 0
+  local restored = assert(load(root, { commit_spec }, host))[1]
+  assert(calls == 0 and restored.path == built.path)
+  assert(command(restored.path, "git", "rev-parse", "HEAD") == commit)
+  assert(assert(loadfile(restored.roots.lua .. "/example.lua"))() == "first")
 
   local function fails(spec, kind, operation)
     progress = {}

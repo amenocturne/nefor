@@ -106,9 +106,6 @@ end
 return function(root, specs, host)
   local packages = {}
   for _, spec in ipairs(specs) do
-    if not spec.name:match("^[a-z0-9][a-z0-9_.-]*$") then
-      return nil, failure(spec, "spec", "select package", "expected a lowercase package name")
-    end
     local path, err = select_checkout(root, host, spec)
     if not path then return nil, err end
     local roots = {}

@@ -7,12 +7,14 @@ old path together. There is no compatibility API.
 The caller chooses an absolute install root, supplies an ordered list of specs,
 and resolves any development preference to an absolute checkout path (`dev`).
 A selected development directory is used as-is, without Git or a build. A Git
-spec uses a lowercase package `name` (stable for that repository), `repo`, and
+spec uses a package `name` (stable for that repository), `repo`, and
 `pin = { kind = "commit" | "tag", value = ... }`. Commits must be full object
 IDs; tags resolve in `refs/tags/` only. A commit must be available in a normal
-clone of the repository. The installed directory is keyed by name and pin;
-changing the pin installs into a new directory, and moving a tag does not
-update an existing install. Install roots are caller-owned; concurrent changes
+clone of the repository. Specs are trusted: the caller chooses a name suitable
+for use as a directory under the install root. The installed directory is keyed
+by name and pin; changing the pin selects a different directory, and returning
+to an installed pin reuses it without updating. Moving a tag does not update an
+existing install. Install roots are caller-owned; concurrent changes
 to the same install are not coordinated here.
 
 An optional `build` is either argv (for example, to execute a file shipped by
