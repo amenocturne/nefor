@@ -103,3 +103,8 @@ arrays registered by Lua. The engine exports resolved `NEFOR_CONFIG_DIR` and
 ## Version output
 
 `nefor --version` reports the build version without starting the composition.
+When building in a Git checkout, the version ends in `-g<full commit>`;
+` commit-g<full commit>` is appended if the version label does not already
+end in that suffix. Builds without Git metadata use the existing version label.
+In Lua, `nefor.engine.version()` returns the same full version without the
+`nefor ` prefix; `nefor.version` is the version label alone.

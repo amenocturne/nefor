@@ -1,7 +1,7 @@
-//! Embed a richer build version into the binary so `nefor --version`
-//! reports e.g. `0.1.5` for a tagged build, `0.1.5-12-gabcdef` for a
-//! nightly between tags, or `0.1.5-12-gabcdef-dirty` for a build with
-//! uncommitted changes.
+//! Embed the version label and full build version. The label is e.g. `0.1.5`
+//! for a tagged build, `0.1.5-12-gabcdef` for a nightly between tags, or
+//! `0.1.5-12-gabcdef-dirty` for a build with uncommitted changes. The full
+//! version exposed by `nefor --version` also identifies the Git commit.
 //!
 //! Falls back to `CARGO_PKG_VERSION` when `git describe` fails (no git
 //! on the build machine, no tags reachable, building from a tarball
@@ -39,6 +39,16 @@ fn main() {
     };
 
     println!("cargo:rustc-env=NEFOR_VERSION={version}");
+
+    // Keep the version label intact; it is also consumed on its own. Release
+    // packaging already supplies a version ending in the full commit.
+    let full_version = match git_output(&["rev-parse", "--verify", "HEAD"]) {
+        Some(commit) if !version.ends_with(&format!("-g{commit}")) => {
+            format!("{version} commit-g{commit}")
+        }
+        _ => version,
+    };
+    println!("cargo:rustc-env=NEFOR_FULL_VERSION={full_version}");
 }
 
 fn emit_git_watch(path: &str) {

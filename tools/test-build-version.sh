@@ -21,7 +21,10 @@ name = "nefor"
 path = "src/main.rs"
 EOF
 cat > "$repo/engine/src/main.rs" <<'EOF'
-fn main() { println!("{}", env!("NEFOR_VERSION")); }
+fn main() {
+    println!("{}", env!("NEFOR_VERSION"));
+    println!("{}", env!("NEFOR_FULL_VERSION"));
+}
 EOF
 cat > "$repo/README.md" <<'EOF'
 fixture
@@ -39,7 +42,7 @@ build() {
   cargo build --color never --manifest-path "$1/engine/Cargo.toml" --target-dir "$target" -v 2>&1
 }
 version() {
-  "$target/debug/nefor"
+  "$target/debug/nefor" | sed -n 1p
 }
 assert_version() {
   local expected=$1 actual
@@ -50,8 +53,18 @@ assert_version() {
   fi
 }
 
+assert_full_version() {
+  local expected=$1 actual
+  actual=$("$target/debug/nefor" | sed -n 2p)
+  if [[ "$actual" != "$expected" ]]; then
+    echo "expected full version: $expected; got: $actual" >&2
+    exit 1
+  fi
+}
+
 build "$repo" >/dev/null
 assert_version 1.0.0
+assert_full_version "1.0.0 commit-g$(git -C "$repo" rev-parse HEAD)"
 noop=$(build "$repo")
 grep -q 'Fresh build-version-fixture' <<<"$noop" || {
   echo "unchanged normal checkout was not fresh" >&2
@@ -59,11 +72,10 @@ grep -q 'Fresh build-version-fixture' <<<"$noop" || {
   exit 1
 }
 
-printf 'committed\n' >> "$repo/README.md"
-git -C "$repo" add README.md
-git -C "$repo" commit -qm move-head
+git -C "$repo" commit --allow-empty -qm move-head
 build "$repo" >/dev/null
 [[ $(version) == 1.0.0-1-g* ]] || { echo "HEAD movement did not update the version" >&2; exit 1; }
+assert_full_version "$(version) commit-g$(git -C "$repo" rev-parse HEAD)"
 
 git -C "$repo" tag v1.1.0
 git -C "$repo" pack-refs --all --prune
@@ -72,6 +84,10 @@ assert_version 1.1.0
 
 NEFOR_VERSION_OVERRIDE=release-test build "$repo" >/dev/null
 assert_version release-test
+assert_full_version "release-test commit-g$(git -C "$repo" rev-parse HEAD)"
+release="1.1.0-0-g$(git -C "$repo" rev-parse HEAD)"
+NEFOR_VERSION_OVERRIDE="$release" build "$repo" >/dev/null
+assert_full_version "$release"
 build "$repo" >/dev/null
 assert_version 1.1.0
 
@@ -85,5 +101,9 @@ grep -q 'Fresh build-version-fixture' <<<"$linked_noop" || {
   echo "$linked_noop" >&2
   exit 1
 }
+
+git -C "$linked" commit --allow-empty -qm move-linked-head
+build "$linked" >/dev/null
+assert_full_version "$(version) commit-g$(git -C "$linked" rev-parse HEAD)"
 
 printf 'build-version invalidation: ok\n'
