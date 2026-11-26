@@ -204,11 +204,18 @@ impl LuaHost {
     /// via `--lua-root` argv; `None` falls back to the search in
     /// [`set_kernel_path`].
     ///
+    /// `sessions_root` is selected by the caller and exposed to the kernel via
+    /// `nefor.fs.sessions_root()`; fixtures without persistence pass `None`.
+    ///
     /// The chunk is expected to return a table (the kernel). Anything else is
     /// a [`MagError::KernelNotTable`]. The kernel may call `nefor.log(msg)`
     /// during load; those messages route to the plugin's tracing subscriber
     /// (stderr), never stdout — stdout is the NCP wire.
-    pub fn load_kernel(path: &Path, lua_root: Option<&Path>) -> Result<Self, MagError> {
+    pub fn load_kernel(
+        path: &Path,
+        lua_root: Option<&Path>,
+        sessions_root: Option<String>,
+    ) -> Result<Self, MagError> {
         let source = std::fs::read_to_string(path).map_err(|source| MagError::KernelRead {
             path: path.display().to_string(),
             source,
@@ -216,7 +223,6 @@ impl LuaHost {
 
         let lua = Lua::new();
         let data_root = resolve_data_root();
-        let sessions_root = resolve_sessions_root(&data_root);
         install_nefor(&lua, data_root.clone(), sessions_root)?;
         if let Some(dir) = path.parent() {
             set_kernel_path(&lua, dir, lua_root, &data_root)?;
@@ -596,8 +602,8 @@ fn kernel_name(kernel: &Table) -> Option<String> {
 
 /// Resolve the data root the same way the ecosystem does: `NEFOR_DATA_DIR`,
 /// then `XDG_DATA_HOME/nefor`, then `~/.local/share/nefor`. Used for the plugin
-/// VM's `nefor.fs.data_root()` and `nefor.fs.sessions_root()` bindings.
-fn resolve_data_root() -> String {
+/// VM's `nefor.fs.data_root()` binding, search paths, and standalone path selection.
+pub fn resolve_data_root() -> String {
     if let Some(d) = std::env::var_os("NEFOR_DATA_DIR") {
         if !d.is_empty() {
             return d.to_string_lossy().into_owned();
@@ -612,13 +618,6 @@ fn resolve_data_root() -> String {
         return format!("{}/.local/share/nefor", home.to_string_lossy());
     }
     String::from("/tmp/nefor")
-}
-
-fn resolve_sessions_root(data_root: &str) -> String {
-    std::env::var_os("NEFOR_SESSIONS_DIR")
-        .filter(|value| !value.is_empty())
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| format!("{data_root}/sessions"))
 }
 
 /// Point `package.path` at the kernel file's directory (so the entry chunk can
@@ -684,7 +683,11 @@ fn set_kernel_path(
 
 /// Install the `nefor` global the kernel needs: `log`, `json`, `fs`, a
 /// millisecond clock, and the bus-emit queue.
-fn install_nefor(lua: &Lua, data_root: String, sessions_root: String) -> Result<(), MagError> {
+fn install_nefor(
+    lua: &Lua,
+    data_root: String,
+    sessions_root: Option<String>,
+) -> Result<(), MagError> {
     let nefor = lua.create_table()?;
 
     let log = lua.create_function(|_, msg: String| {
@@ -935,7 +938,7 @@ fn install_fs(
     lua: &Lua,
     nefor_tbl: &Table,
     data_root: String,
-    sessions_root: String,
+    sessions_root: Option<String>,
 ) -> Result<(), MagError> {
     let fs_tbl = lua.create_table()?;
 

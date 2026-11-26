@@ -76,18 +76,21 @@ const GATE: &str = "tool-gate";
 const SESSION_ID: &str = "acceptance-session";
 const RUN_NAME: &str = "acceptance-run";
 
-async fn spawn_mag(data_dir: &std::path::Path) -> Child {
+async fn spawn_mag(data_dir: &std::path::Path, sessions_root: Option<&std::path::Path>) -> Child {
     let mut cmd = tokio::process::Command::new(binary_path());
     cmd.arg("--kernel")
         .arg(kernel_path())
         .arg("--tool-gate")
         .arg(GATE)
         .env("NEFOR_DATA_DIR", data_dir)
-        .env("NEFOR_SESSIONS_DIR", data_dir.join("sessions"))
+        .env("NEFOR_SESSIONS_DIR", data_dir.join("inherited sessions"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(root) = sessions_root {
+        cmd.arg("--sessions-root").arg(root);
+    }
     cmd.spawn().expect("spawn mag-plugin")
 }
 
@@ -402,20 +405,31 @@ fn completed(request_id: &str, fields: Value) -> Map<String, Value> {
 
 #[tokio::test]
 async fn two_agents_one_killed_mid_flight_the_other_completes() {
-    let data_dir = std::env::temp_dir().join(format!("mag-acceptance-{}", std::process::id()));
-    std::fs::remove_dir_all(&data_dir).ok();
-    std::fs::create_dir_all(&data_dir).expect("mkdir data dir");
+    assert_persisted_survivor(true).await;
+}
 
+#[tokio::test]
+async fn standalone_mag_persists_to_the_environment_selected_root() {
+    assert_persisted_survivor(false).await;
+}
+
+async fn assert_persisted_survivor(explicit_root: bool) {
+    let scratch = tempfile::tempdir().expect("temp data dir");
+    let data_dir = scratch.path();
+    let sessions_root = data_dir.join(if explicit_root {
+        "custom sessions"
+    } else {
+        "inherited sessions"
+    });
     let node_output = |node: &str| {
-        data_dir
-            .join("sessions")
+        sessions_root
             .join(SESSION_ID)
             .join("mag/runs")
             .join(RUN_NAME)
             .join(format!("{node}.output"))
     };
 
-    let mut child = spawn_mag(&data_dir).await;
+    let mut child = spawn_mag(data_dir, explicit_root.then_some(sessions_root.as_path())).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
 
@@ -818,6 +832,12 @@ async fn two_agents_one_killed_mid_flight_the_other_completes() {
         .get("output_path")
         .and_then(Value::as_str)
         .expect("run_result carries the result actor output PATH");
+    assert_eq!(run_result.get("persisted"), Some(&Value::Bool(true)));
+    assert!(std::path::Path::new(result_path).starts_with(&sessions_root));
+    assert!(!data_dir.join("sessions").exists());
+    if explicit_root {
+        assert!(!data_dir.join("inherited sessions").exists());
+    }
     let result_output =
         std::fs::read_to_string(result_path).expect("read persisted result actor output");
     assert!(
@@ -852,7 +872,6 @@ async fn two_agents_one_killed_mid_flight_the_other_completes() {
     .await;
     drop(stdin);
     let _ = timeout(Duration::from_secs(10), child.wait()).await;
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 fn git<const N: usize>(cwd: &std::path::Path, args: [&str; N]) -> String {
@@ -1034,7 +1053,7 @@ async fn worktree_create_persists_opens_and_rejects_implicit_reuse() {
     )
     .expect("open program");
 
-    let mut child = spawn_mag(&data_dir).await;
+    let mut child = spawn_mag(&data_dir, None).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
     let ready = read_outgoing(&mut reader, "system ready").await;
@@ -1160,7 +1179,7 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
     let mut previous = None;
     for status in ["miss", "hit"] {
         let data = tempfile::tempdir().unwrap();
-        let mut child = spawn_mag(data.path()).await;
+        let mut child = spawn_mag(data.path(), None).await;
         let (mut stdin, mut reader) =
             regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
         assert!(matches!(

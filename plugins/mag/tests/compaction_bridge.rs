@@ -11,6 +11,7 @@ mod kernel {
         let host = LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
             Some(&root.join("../../lua")),
+            None,
         )
         .unwrap();
         // Default regression exercises the consumer shape; the opt-in path reads the real source config.
@@ -141,6 +142,7 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
         let host = LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
             Some(&root.join("../../lua")),
+            None,
         )
         .expect("shipped kernel");
         let source = std::fs::read_to_string(path).expect("fixture");

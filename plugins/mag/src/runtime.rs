@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 
 use crate::bridge::CapabilityBridge;
 use crate::error::MagError;
-use crate::kernel::{ExecutionModelSnapshot, LuaHost, RunCompletion, TeardownReason};
+use crate::kernel::{resolve_data_root, ExecutionModelSnapshot, LuaHost, RunCompletion, TeardownReason};
 
 /// A run driven asynchronously to completion: the execute reply is deferred
 /// until that run signals `mag.run_complete` or `mag.run_failed` (via inbound
@@ -177,7 +177,8 @@ async fn run() -> Result<(), MagError> {
     let lua_root = arg_value("--lua-root").map(PathBuf::from);
     let kernel_path = resolve_kernel_path(lua_root.as_deref())?;
     tracing::info!(path = %kernel_path.display(), "loading mag kernel");
-    let host = LuaHost::load_kernel(&kernel_path, lua_root.as_deref())?;
+    let sessions_root = arg_value("--sessions-root").unwrap_or_else(|| standalone_sessions_root());
+    let host = LuaHost::load_kernel(&kernel_path, lua_root.as_deref(), Some(sessions_root))?;
 
     // Advertise the registry's factory names on hello so the control plane has
     // a validation snapshot from plugin startup — the source of truth for
@@ -206,6 +207,14 @@ async fn run() -> Result<(), MagError> {
         tracing::warn!(%error, "goodbye admission failed during teardown");
     }
     Ok(())
+}
+
+/// Direct MAG launches without a composition still select their existing sessions root here.
+fn standalone_sessions_root() -> String {
+    std::env::var_os("NEFOR_SESSIONS_DIR")
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("{}/sessions", resolve_data_root()))
 }
 
 /// Resolve where the kernel entry Lua lives, highest precedence first:

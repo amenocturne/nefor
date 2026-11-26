@@ -444,6 +444,7 @@ actor.spawn(actor.identity_spec("mag", {
   config.bin("mag-plugin"),
   "--tool-gate", tool_settings.gate,
   "--lua-root", LUA_ROOT,
+  "--sessions-root", sessions_root,
 }))
 
 lead_workflow.install()

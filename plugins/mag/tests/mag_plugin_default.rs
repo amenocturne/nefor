@@ -1197,6 +1197,7 @@ mod project_build_tests {
         LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
             Some(&root.join("../../lua")),
+            None,
         )
         .unwrap()
     }
@@ -1329,7 +1330,7 @@ let n0 = 0
         "return {preflight_program = function() return {ok=true} end}",
     )
     .unwrap();
-    let accepted = LuaHost::load_kernel(&kernel, None).unwrap();
+    let accepted = LuaHost::load_kernel(&kernel, None, None).unwrap();
     let request = serde_json::json!({"project_root":project.path(), "entry":"main.mag", "cache_dir":cache.path()});
     let mut hash = None;
     for status in ["miss", "hit"] {
@@ -1350,7 +1351,7 @@ let n0 = 0
         assert!(serde_json::from_slice::<Value>(&bytes).is_err());
     }
     std::fs::write(&kernel, "return {preflight_program = function() return {ok=false,error='current kernel rejection'} end}").unwrap();
-    let rejected = LuaHost::load_kernel(&kernel, None).unwrap();
+    let rejected = LuaHost::load_kernel(&kernel, None, None).unwrap();
     let (tx, mut rx) = mpsc::channel(4);
     handle_build(&tx, request.as_object().unwrap(), Some("deep"), &rejected)
         .await
@@ -1372,6 +1373,7 @@ mod output_admission_tests {
         LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
             Some(&root.join("../../lua")),
+            None,
         )
         .unwrap()
     }
