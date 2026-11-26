@@ -52,7 +52,7 @@ return function(msg, state)
       { kind = "send_to", target = "engine",
         body = chat_protocol.interrupt_all {} },
       { kind = "send_to", target = "engine",
-        body = { kind = "sessions.new_request", request_id = request_id } },
+        body = session_protocol.new_requested { request_id = request_id } },
     }
   end
   if cmd == "help" then
@@ -196,7 +196,7 @@ return function(msg, state)
     for _, prov in ipairs(providers) do
       effects[#effects + 1] = {
         kind = "send_to", target = "engine",
-        body = { kind = "chat.model.list_requested", provider = prov.name },
+        body = chat_protocol.model_list_requested { provider = prov.name },
       }
     end
     return shallow_merge(state, {
@@ -230,8 +230,7 @@ return function(msg, state)
     }
   end
   if cmd == "compact" then
-    local body = {
-      kind     = "chat.compaction.request",
+    local body = chat_protocol.compaction_requested {
       trigger  = "manual",
     }
     local next_state = transcript.push_entry(

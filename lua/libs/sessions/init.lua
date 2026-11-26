@@ -214,25 +214,12 @@ local function new(options, test_hooks)
     }))
   end
 
-  -- send_msg — translate plugin-internal output to wire envelope, emit.
-  ---@param internal table
-  local function send_msg(internal)
-    if internal.kind == "control" then
-      local body = { kind = internal.event }
-      if internal.extra then
-        for k, v in pairs(internal.extra) do body[k] = v end
-      end
-      send_control(body)
-    elseif internal.kind == "replay_envelope" then
-      nefor.engine.send(internal.payload, internal.target)
-    end
-  end
-
   persistence_failed = function(message)
     if persistence_error then return end
     persistence_error = { code = "persistence_failed", message = tostring(message) }
-    send_msg({ kind = "control", event = "sessions.persistence_failed",
-      extra = { session_id = state.current_session_id, message = tostring(message) } })
+    send_control(session_protocol.persistence_failed {
+      session_id = state.current_session_id, message = tostring(message),
+    })
   end
 
   -- Persistence keeps semantic facts and provenance, never a frontend catalog.
@@ -407,8 +394,7 @@ local function new(options, test_hooks)
         count = total,
       })
       for _, decoded in ipairs(replay_entries) do
-        send_msg({ kind = "replay_envelope", payload = decoded.payload,
-                   target = decoded.target })
+        nefor.engine.send(decoded.payload, decoded.target)
         delivered = delivered + 1
       end
       send_control(session_protocol.replay_end {
@@ -417,9 +403,10 @@ local function new(options, test_hooks)
       replay_window.set(false)
 
       if progress_due then
-        send_msg({ kind = "control", event = "sessions.replay.progress",
-                   extra = { session_id = session_id, request_id = request_id,
-                             replayed = replayed, total = total } })
+        send_control(session_protocol.replay_progress {
+          session_id = session_id, request_id = request_id,
+          replayed = replayed, total = total,
+        })
         next_progress = replayed + progress_step
       end
 
@@ -461,12 +448,12 @@ local function new(options, test_hooks)
   end
 
   transition_failed = function(operation, request_id, session_id, message)
-    send_msg({ kind = "control", event = "sessions.transition_failed", extra = {
+    send_control(session_protocol.transition_failed {
       operation = operation,
       request_id = request_id,
       session_id = session_id,
       message = message or "Failed to acquire the requested session.",
-    } })
+    })
   end
 
   ---@param target_session_id string
@@ -508,8 +495,7 @@ local function new(options, test_hooks)
     end
     cancel_replay()
     if state.current_session_id then
-      send_msg({ kind = "control", event = "sessions.session_end",
-                 extra = { session_id = state.current_session_id } })
+      send_control(session_protocol.session_end { session_id = state.current_session_id })
     end
     close_and_prune_if_empty()
     state.current_session_id = target_session_id
@@ -517,12 +503,11 @@ local function new(options, test_hooks)
     state.current_session_file = fh
     state.should_prune_session = not had_content
 
-    send_msg({ kind = "control", event = "sessions.session_start",
-               extra = { session_id = target_session_id, from_resume = true,
-                         request_id = request_id } })
+    send_control(session_protocol.session_start {
+      session_id = target_session_id, from_resume = true, request_id = request_id,
+    })
     if show_loading then
-      send_msg({ kind = "control", event = "sessions.resume_loading",
-                 extra = { session_id = target_session_id, request_id = request_id } })
+      send_control(session_protocol.resume_loading { session_id = target_session_id, request_id = request_id })
     end
     local generation = state.replay_generation
     begin_replay(reader, total, target_session_id, request_id, show_loading, generation, function(replayed)
@@ -545,21 +530,19 @@ local function new(options, test_hooks)
     end
     cancel_replay()
     if state.current_session_id then
-      send_msg({ kind = "control", event = "sessions.session_end", extra = { session_id = state.current_session_id } })
+      send_control(session_protocol.session_end { session_id = state.current_session_id })
     end
     close_and_prune_if_empty()
     state.current_session_id = id
     state.current_session_path = acquired.path
-    send_msg({ kind = "control", event = "sessions.session_start",
-               extra = { session_id = id, request_id = request_id } })
+    send_control(session_protocol.session_start { session_id = id, request_id = request_id })
     return id
   end
 
   local function do_shutdown()
     cancel_replay()
     state.in_replay_window = false
-    send_msg({ kind = "control", event = "sessions.session_end",
-               extra = { session_id = state.current_session_id } })
+    send_control(session_protocol.session_end { session_id = state.current_session_id })
     close_and_prune_if_empty()
   end
 
@@ -592,7 +575,7 @@ local function new(options, test_hooks)
     state.current_session_path = acquired.path
     state.current_session_file = nil
     state.should_prune_session = true
-    send_msg({ kind = "control", event = "sessions.session_start", extra = { session_id = id } })
+    send_control(session_protocol.session_start { session_id = id })
     if nefor.log then nefor.log.info("sessions.init: session opened", { session_id = id, path = acquired.path }) end
     return id
   end
@@ -614,7 +597,7 @@ local function new(options, test_hooks)
     end
 
     -- Resume to a specific session id.
-    if kind == "sessions.resume_request" then
+    if kind == session_protocol.resume_requested.kind then
       local target = decoded.body.session_id
       if type(target) == "string" and target ~= "" then
         do_resume(target, nil, decoded.body.request_id)
@@ -623,13 +606,13 @@ local function new(options, test_hooks)
     end
 
     -- Mint a fresh session.
-    if kind == "sessions.new_request" then
+    if kind == session_protocol.new_requested.kind then
       do_new(decoded.body.request_id)
       return
     end
 
     -- Replay-window markers — flip the persistence-skip flag. The
-    -- marker emissions are sessions's own (via send_msg in do_resume);
+    -- marker emissions are sessions's own (via send_control in do_resume);
     -- they round-trip through the bus and arrive here on a later tick,
     -- which is exactly when the persistence handler needs the flag set
     -- to drop derived emissions from pure-Lua actors processing the
@@ -669,7 +652,6 @@ local function new(options, test_hooks)
     -- actor contract
     name        = "sessions",
     receive_msg = receive_msg,
-    send_msg    = send_msg,
 
     -- public Lua API
     init             = do_init,

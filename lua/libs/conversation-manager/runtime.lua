@@ -1,4 +1,5 @@
 local conversation_protocol = require("nefor.conversation_protocol")
+local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local provider_protocol = require("nefor.provider_protocol")
 local manager = require("libs.conversation-manager")
@@ -898,8 +899,8 @@ function M.build(options)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
 
-    if body.kind == "sessions.session_end" then reset(nil); return end
-    if body.kind == "sessions.session_start" then
+    if body.kind == session_protocol.session_end.kind then reset(nil); return end
+    if body.kind == session_protocol.session_start.kind then
       reset(body.session_id)
       local subscription_ids = {}
       for subscription_id in pairs(usage_subscriptions) do

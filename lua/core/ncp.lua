@@ -96,6 +96,7 @@
 -- publishing in one callback would conflate "translate the shape" with
 -- "decide whether to publish" and obscure the replay/persistence path.
 
+local chat_protocol = require("nefor.chat_protocol")
 local json = nefor.json
 local session_protocol = require("nefor.session_protocol")
 local json_data = require("nefor.json_copy")
@@ -458,8 +459,7 @@ local function handle_engine_envelope(decoded)
       end
       if chat_present then
         local detail = outcome.reason or outcome.code or outcome.signal or outcome.kind or "unknown"
-        local popup = engine_envelope({
-          kind    = "chat.popup",
+        local popup = engine_envelope(chat_protocol.popup {
           level   = "error",
           title   = "plugin stopped",
           message = string.format("%s stopped (%s)", tostring(body.plugin or "<unknown>"), tostring(detail)),

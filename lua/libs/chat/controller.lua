@@ -217,8 +217,8 @@ local function prepare_transition_effects(state, effects, request_id)
   for _, effect in ipairs(effects or {}) do
     if effect.kind == "send_to" and effect.target == "engine"
         and type(effect.body) == "table"
-        and (effect.body.kind == "sessions.new_request"
-          or effect.body.kind == "sessions.resume_request") then
+        and (effect.body.kind == session_protocol.new_requested.kind
+          or effect.body.kind == session_protocol.resume_requested.kind) then
       immediate[#immediate + 1] = shallow_merge(effect, {
         body = shallow_merge(effect.body, { request_id = request_id }),
       })
@@ -305,7 +305,7 @@ local function handle_ctrl_c(_msg, state)
     if decision.kind == "schedule_exit_timeout" then
       effects[#effects + 1] = {
         kind = "dispatch_after", delay_ms = decision.delay_ms,
-        body = { kind = "chat.exit_timeout", token = decision.token },
+        body = chat_protocol.exit_timeout { token = decision.token },
       }
     elseif decision.kind == "exit" then
       return exit_effects(next_state)
@@ -409,7 +409,7 @@ local function apply_control_decisions(state, decisions, metadata)
     if decision.kind == "schedule_escape_timeout" then
       effects[#effects + 1] = {
         kind = "dispatch_after", delay_ms = decision.delay_ms,
-        body = { kind = "chat.escape_timeout", token = decision.token },
+        body = chat_protocol.escape_timeout { token = decision.token },
       }
     elseif decision.kind == "steer_queued" then
       effects[#effects + 1] = {
@@ -424,7 +424,7 @@ local function apply_control_decisions(state, decisions, metadata)
     elseif decision.kind == "terminate_all_workflows" then
       effects[#effects + 1] = {
         kind = "send_to", target = "engine",
-        body = { kind = "chat.workflows.terminate_requested", scope = "all" },
+        body = chat_protocol.workflows_terminate_requested { scope = "all" },
       }
       effects[#effects + 1] = {
         kind = "send_to", target = "mag", body = { kind = "mag.kill_all_runs" },
@@ -432,8 +432,7 @@ local function apply_control_decisions(state, decisions, metadata)
     elseif decision.kind == "terminate_workflow" then
       effects[#effects + 1] = {
         kind = "send_to", target = "engine",
-        body = {
-          kind = "chat.workflows.terminate_requested",
+        body = chat_protocol.workflows_terminate_requested {
           scope = "one",
           run_id = decision.run_id,
         },
@@ -1749,7 +1748,7 @@ end
 local default_handlers = {
   ["input.changed"]               = handle_input_changed,
   ["key.ctrl_c"]                  = handle_ctrl_c,
-  ["chat.exit_timeout"]           = handle_exit_timeout,
+  [chat_protocol.exit_timeout.kind] = handle_exit_timeout,
   ["key.ctrl_d"]                  = exit_effects,
   ["key.ctrl_b"]                  = handle_toggle_sidebar,
   ["key.tab"]                     = handle_focus_cycle,
@@ -1759,19 +1758,19 @@ local default_handlers = {
   ["key.?"]                       = handle_help_key,
   ["key.shift_?"]                 = handle_help_key,
   ["key.escape"]                  = handle_escape,
-  ["chat.escape_timeout"]         = handle_escape_timeout,
-  ["sessions.session_end"]        = handle_session_end,
-  ["sessions.session_start"]      = handle_session_start,
-  ["sessions.transition_failed"]  = handle_transition_failed,
-  ["sessions.resume_loading"]     = handle_resume_loading,
-  [session_protocol.replay_start.kind]       = handle_replay_start,
-  ["sessions.replay.progress"]    = handle_replay_progress,
-  [session_protocol.replay_end.kind]         = handle_replay_end,
-  [session_protocol.resume_ended.kind]        = handle_resume_done,
-  ["chat.error.append"]           = handle_error_append,
+  [chat_protocol.escape_timeout.kind] = handle_escape_timeout,
+  [session_protocol.session_end.kind] = handle_session_end,
+  [session_protocol.session_start.kind] = handle_session_start,
+  [session_protocol.transition_failed.kind] = handle_transition_failed,
+  [session_protocol.resume_loading.kind] = handle_resume_loading,
+  [session_protocol.replay_start.kind] = handle_replay_start,
+  [session_protocol.replay_progress.kind] = handle_replay_progress,
+  [session_protocol.replay_end.kind] = handle_replay_end,
+  [session_protocol.resume_ended.kind] = handle_resume_done,
+  [chat_protocol.error_appended.kind] = handle_error_append,
   ["actor.handler_failed"]        = handle_actor_failure,
-  ["chat.queue.steered"]          = handle_queue_steered,
-  ["chat.instruction.notice"]     = handle_instruction_notice,
+  [chat_protocol.queue_steered.kind]          = handle_queue_steered,
+  [chat_protocol.instruction_notice.kind]     = handle_instruction_notice,
   [chat_protocol.submitted.kind]           = handle_chat_submit,
   [conversation_protocol.active_changed.kind] = handle_conversation_event,
   [conversation_protocol.projection_delta.kind] = handle_conversation_event,
@@ -1784,14 +1783,14 @@ local default_handlers = {
   [conversation_protocol.usage_query_rejected.kind] = handle_usage_error,
   [conversation_protocol.usage_publish_rejected.kind] = handle_usage_error,
   ["tool.register"]               = handle_tool_register,
-  ["chat.graph_result.append"]    = handle_graph_result_append,
-  ["chat.popup"]                  = handle_popup,
-  ["chat.toast"]                  = handle_toast,
-  [session_protocol.model_selection_ack.kind]          = handle_model_set_ack,
-  [session_protocol.model_selection_failed.kind]       = handle_model_set_failed,
-  [session_protocol.reasoning_selection_ack.kind]      = handle_reasoning_set_ack,
-  ["chat.models.listed"]          = handle_models_listed,
-  ["chat.auth.status"]            = handle_auth_status,
+  [chat_protocol.graph_result_appended.kind] = handle_graph_result_append,
+  [chat_protocol.popup.kind] = handle_popup,
+  [chat_protocol.toast.kind] = handle_toast,
+  [session_protocol.model_selection_ack.kind] = handle_model_set_ack,
+  [session_protocol.model_selection_failed.kind] = handle_model_set_failed,
+  [session_protocol.reasoning_selection_ack.kind] = handle_reasoning_set_ack,
+  [chat_protocol.models_listed.kind] = handle_models_listed,
+  [chat_protocol.auth_status.kind] = handle_auth_status,
   [approval_protocol.permission_requested.kind] = handle_tool_popup_request,
   ["tool-gate.mode_changed"]      = handle_gate_mode_changed,
   ["mag.run_started"]             = handle_mag_run_started,

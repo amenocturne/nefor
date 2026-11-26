@@ -21,6 +21,7 @@
 -- active, emits one `mag.kill_run { run_id }` per run and archives each as
 -- canceled.
 
+local session_protocol = require("nefor.session_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local json_decode = require("core.json_decode")
 local json = nefor.json
@@ -865,8 +866,7 @@ local function new(opts, test_hooks)
   -- would double-render it. `run` is read after the registry's canonical
   -- transition and node finalization, exactly the state the block should show.
   local function emit_mag_result_block(run, status, output_path, err)
-    local block = {
-      kind     = "chat.graph_result.append",
+    local block = chat_protocol.graph_result_appended {
       run_id   = run.run_id,
       run_name = run.run_name,
       status   = status,
@@ -2161,7 +2161,7 @@ local function new(opts, test_hooks)
       return
     end
 
-    if kind == "chat.workflows.terminate_requested" then
+    if kind == chat_protocol.workflows_terminate_requested.kind then
       if replay_window.active() or decoded.from ~= "nefor-tui" then return end
       mark_user_terminated_runs(body)
       return
@@ -2366,7 +2366,7 @@ local function new(opts, test_hooks)
   local function install()
     if installed or not (nefor.bus and nefor.bus.on_event) then return end
     installed = true
-    nefor.bus.on_event("sessions.session_end", function(entry)
+    nefor.bus.on_event(session_protocol.session_end.kind, function(entry)
       local session_id
       if type(entry) == "table" and type(entry.payload) == "string" then
         local ok, decoded = pcall(json_decode.owned, entry.payload)

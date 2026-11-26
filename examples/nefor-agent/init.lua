@@ -95,6 +95,8 @@ local MAG_MODULE_ROOTS = {
   STARTER_ROOT .. "/mag/lib",
 }
 
+local chat_protocol = require("nefor.chat_protocol")
+local session_protocol = require("nefor.session_protocol")
 local ncp            = require("core.ncp")
 local actor          = require("core.actor")
 local replay_window = require("core.replay_window")
@@ -498,7 +500,6 @@ end
 -- resume may synchronously emit its first chunk during init.
 local boot_prompt = startup.frontend == "tui" and startup.prompt or nil
 local function submit_boot_prompt()
-  local chat_protocol = require("nefor.chat_protocol")
   if boot_prompt == nil then return end
   local envelope = require("core.envelope")
   local text = boot_prompt
@@ -523,13 +524,13 @@ if startup.frontend == "tui" and startup.session_id ~= nil then
   local envelope = require("core.envelope")
   startup_request_id = "startup-resume-" .. envelope.uuid_lite()
   -- Pre-activation failures have no session_start to correlate in the TUI.
-  nefor.bus.on_event("sessions.transition_failed", function(entry)
+  nefor.bus.on_event(session_protocol.transition_failed.kind, function(entry)
     local env = require("core.json_decode").owned(entry.payload)
     local body = env.body
     if env.from ~= "sessions" or body.request_id ~= startup_request_id
         or body.session_id ~= startup.session_id or sessions.current_id() ~= nil then return end
-    envelope.emit_as("startup", "nefor-tui", {
-      kind = "chat.popup", level = "error", title = "Startup resume failed", message = body.message,
+    envelope.emit_as("startup", "nefor-tui", chat_protocol.popup {
+      level = "error", title = "Startup resume failed", message = body.message,
     })
   end)
 end

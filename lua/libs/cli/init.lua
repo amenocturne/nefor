@@ -110,7 +110,7 @@ function M.start(opts)
     local kind = body.kind
     if kind == "actor.handler_failed" then
       stderr("nefor: Lua actor failed: " .. body.actor .. ": " .. body.message .. "\n")
-    elseif kind == "sessions.session_start" and not body.from_resume
+    elseif kind == session_protocol.session_start.kind and not body.from_resume
         or kind == session_protocol.resume_ended.kind then
       if session_id ~= body.session_id then
         session_id = body.session_id
@@ -120,8 +120,8 @@ function M.start(opts)
       interrupt()
     elseif kind == "engine.plugin_process_terminated" and required_plugin(body.plugin) then
       fail("plugin_terminated", "Required runtime process terminated: " .. tostring(body.plugin))
-    elseif (kind == "sessions.transition_failed" and body.request_id == request_id)
-        or (kind == "sessions.persistence_failed"
+    elseif (kind == session_protocol.transition_failed.kind and body.request_id == request_id)
+        or (kind == session_protocol.persistence_failed.kind
           and (phase ~= "flushing" or body.request_id == request_id)) then
       fail("session_failure", body.message)
     elseif phase == "submitted" and kind == approval_protocol.permission_requested.kind then
@@ -136,7 +136,7 @@ function M.start(opts)
     elseif phase == "flushing" and kind == session_protocol.flush_done.kind and body.request_id == request_id then
       if body.error then result.status = "error"; result.error = body.error end
       finish(result)
-    elseif kind == "chat.error.append" and phase == "starting" then
+    elseif kind == chat_protocol.error_appended.kind and phase == "starting" then
       fail("startup_failure", body.message or body.title)
     end
   end)

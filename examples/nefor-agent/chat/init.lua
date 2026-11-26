@@ -179,6 +179,7 @@ local function active_config()
   return {}
 end
 
+local chat_protocol = require("nefor.chat_protocol")
 local history = require("libs.chat.history")
 local raw_selector = require("libs.chat.raw_selector")
 local statusline = require("chat.statusline")
@@ -299,4 +300,4 @@ tui.start {
 
 -- Startup prompts must wait until this process has loaded the composition;
 -- the NCP ready handshake only establishes transport readiness.
-tui.emit { kind = "chat.surface.ready" }
+tui.emit(chat_protocol.surface_ready {})

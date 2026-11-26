@@ -83,35 +83,34 @@ function M.translator(name)
       body.kind = kinds.completion_event
       return body
     elseif k == kinds.stream_delta then
-      body.kind = "chat.stream.delta"
+      body.kind = chat_protocol.stream_delta.kind
       return body
     elseif k == kinds.stream_reasoning_delta then
-      body.kind = "chat.stream.reasoning_delta"
+      body.kind = chat_protocol.stream_reasoning_delta.kind
       return body
     elseif k == kinds.stream_reasoning_end then
-      body.kind = "chat.stream.reasoning_end"
+      body.kind = chat_protocol.stream_reasoning_end.kind
       return body
     elseif k == kinds.stream_retry then
-      return {
-        kind   = "chat.toast",
+      return chat_protocol.toast {
         id     = body.id,
         text   = body.message or "retrying provider request",
         level  = "warn",
         ttl_ms = (body.delay_ms or 2000) + 1500,
       }
     elseif k == kinds.stream_end then
-      body.kind = "chat.stream.end"
+      body.kind = chat_protocol.stream_end.kind
       body.finish_reason = nil
       return body
     elseif k == kinds.session_stats then
-      body.kind = "chat.session.stats"
+      body.kind = chat_protocol.session_stats.kind
       return body
     elseif k == kinds.auth_status then
-      body.kind = "chat.auth.status"
+      body.kind = chat_protocol.auth_status.kind
       body.provider = name
       return body
     elseif k == kinds.models_listed then
-      body.kind = "chat.models.listed"
+      body.kind = chat_protocol.models_listed.kind
       body.provider = name
       return body
     elseif k == kinds.model_set_ack then
@@ -123,7 +122,7 @@ function M.translator(name)
       body.provider = name
       return body
     elseif k == kinds.chat_compaction_commit then
-      body.kind = "chat.compaction.commit"
+      body.kind = chat_protocol.compaction_commit.kind
       body.provider = name
       return body
     elseif k == kinds.turn_error then
@@ -132,14 +131,12 @@ function M.translator(name)
       -- propagating "nil".
       local msg = tostring(body.message or "(unknown)")
       if msg == "interrupted" then
-        return {
-          kind = "chat.message.append",
+        return chat_protocol.message_appended {
           role = "system",
           text = "[interrupted]",
         }
       end
-      return {
-        kind = "chat.message.append",
+      return chat_protocol.message_appended {
         role = "system",
         text = "Error: " .. msg,
       }
@@ -199,16 +196,16 @@ function M.translator(name)
     elseif k == chat_protocol.cancel_requested.kind then
       body.kind = kinds.interrupt
       return body
-    elseif k == "chat.auth.set" then
+    elseif k == chat_protocol.auth_set.kind then
       if body.provider ~= name then return nil end
       return { kind = kinds.auth_set, token = body.token }
-    elseif k == "chat.login_requested" then
+    elseif k == chat_protocol.login_requested.kind then
       if body.provider ~= name then return nil end
       return { kind = kinds.login_requested }
-    elseif k == "chat.logout_requested" then
+    elseif k == chat_protocol.logout_requested.kind then
       if body.provider ~= name then return nil end
       return { kind = kinds.logout_requested }
-    elseif k == "chat.model.list_requested" then
+    elseif k == chat_protocol.model_list_requested.kind then
       if body.provider ~= name then return nil end
       return { kind = kinds.models_list_requested }
     elseif k == session_protocol.model_selected.kind then
@@ -225,7 +222,7 @@ function M.translator(name)
         kind   = kinds.reasoning_set,
         effort = body.effort or body.reasoning_effort,
       }
-    elseif k == "chat.compaction.request" then
+    elseif k == chat_protocol.compaction_requested.kind then
       -- Universal compaction is routed from conversation-manager
       -- projection deltas by the compositor.
       return nil

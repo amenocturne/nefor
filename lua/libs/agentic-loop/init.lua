@@ -513,8 +513,8 @@ local function new(opts, test_hooks)
         code = "lead_program_unavailable",
         message = tostring(decode_error or "Lead program has no executable data"),
       })
-      emit("nefor-tui", {
-        kind = "chat.error.append", title = "Lead program unavailable",
+      emit("nefor-tui", chat_protocol.error_appended {
+        title = "Lead program unavailable",
         message = tostring(decode_error or "mag.loaded did not carry a program envelope"),
         retryable = true,
       })
@@ -523,8 +523,8 @@ local function new(opts, test_hooks)
     local seams, err = derive_program_seams(decoded.modification)
     if not seams then
       fail_open_requests({ code = "lead_program_invalid", message = tostring(err) })
-      emit("nefor-tui", {
-        kind = "chat.error.append", title = "Lead program invalid",
+      emit("nefor-tui", chat_protocol.error_appended {
+        title = "Lead program invalid",
         message = tostring(err), retryable = false,
       })
       return
@@ -546,8 +546,7 @@ local function new(opts, test_hooks)
     local p = state.lead_program
     if p.load_id == nil or body.in_reply_to ~= p.load_id then return end
     p.load_id = nil
-    emit("nefor-tui", {
-      kind = "chat.error.append",
+    emit("nefor-tui", chat_protocol.error_appended {
       title = "Lead program failed to compile",
       message = tostring(body.message),
       retryable = true,
@@ -568,7 +567,7 @@ local function new(opts, test_hooks)
       fail_open_requests({ code = "provider_unavailable", message = readiness.message })
       state.deferred_queue = {}
       if had_waiting_input then
-        emit("nefor-tui", { kind = "chat.error.append", title = "Selected provider unavailable",
+        emit("nefor-tui", chat_protocol.error_appended { title = "Selected provider unavailable",
           message = readiness.message, retryable = false })
       end
       emit_idle_state("provider-unavailable")
@@ -606,8 +605,7 @@ local function new(opts, test_hooks)
     end
     local run_model_snapshot, snapshot_error = resolve_run_model_snapshot()
     if snapshot_error ~= nil then
-      emit("nefor-tui", {
-        kind = "chat.error.append",
+      emit("nefor-tui", chat_protocol.error_appended {
         title = "Lead model unavailable",
         message = snapshot_error,
         retryable = true,
@@ -912,7 +910,7 @@ local function new(opts, test_hooks)
     if not groups or not groups[1] or groups[1].delivery_id ~= message.delivery_id then return end
     local group = table.remove(groups, 1)
     if group.kind == "human" then
-      emit("nefor-tui", { kind = "chat.queue.steered", submission_ids = group.request_ids, text = group.text })
+      emit("nefor-tui", chat_protocol.queue_steered { submission_ids = group.request_ids, text = group.text })
     end
     if #groups == 0 then turn.intake = nil end
   end
@@ -932,7 +930,7 @@ local function new(opts, test_hooks)
         request_lifecycle:release_all(obligation.request_ids, obligation.id)
       end
       if group.kind == "human" then
-        emit("nefor-tui", { kind = "chat.queue.steered", submission_ids = group.request_ids, text = group.text })
+        emit("nefor-tui", chat_protocol.queue_steered { submission_ids = group.request_ids, text = group.text })
       end
     end
     if #pending.groups == 0 and not pending.awaiting_ack then state.pending_steer = nil end
@@ -966,8 +964,7 @@ local function new(opts, test_hooks)
 
   local function compaction_failure(message, pending)
     pending = pending or {}
-    emit("nefor-tui", {
-      kind = "chat.compaction.failed",
+    emit("nefor-tui", chat_protocol.compaction_failed {
       provider = pending.provider or state.config.provider,
       model = pending.model or state.config.model,
       trigger = pending.trigger or "manual",
@@ -1382,8 +1379,7 @@ local function new(opts, test_hooks)
           message = "The agent run returned malformed typed terminal data.",
           retryable = false,
         }
-        emit("nefor-tui", {
-          kind = "chat.error.append",
+        emit("nefor-tui", chat_protocol.error_appended {
           title = display.title,
           message = display.message,
           retryable = display.retryable,
@@ -1440,8 +1436,7 @@ local function new(opts, test_hooks)
       message = tostring(body.error or "agent run failed"),
     }
     local display = error_display(failure.message)
-    emit("nefor-tui", {
-      kind = "chat.error.append",
+    emit("nefor-tui", chat_protocol.error_appended {
       title = display.title,
       message = display.message,
       retryable = display.retryable,
@@ -1476,7 +1471,7 @@ local function new(opts, test_hooks)
     state.current_turn = nil
     settle_pending_steer(turn)
     local message = tostring(body.message or "Lead execution was rejected before starting")
-    emit("nefor-tui", { kind = "chat.error.append", title = "Lead execution rejected",
+    emit("nefor-tui", chat_protocol.error_appended { title = "Lead execution rejected",
       message = message, retryable = true })
     request_lifecycle:set_terminal(request_ids, "error", "", {
       code = "execute_rejected", message = message,
@@ -1611,8 +1606,7 @@ local function new(opts, test_hooks)
     if type(pending) == "table" and change_request_id == pending.request_id then
       if change.kind == "context_compaction_completed" then
         state.pending_compaction = nil
-        emit("nefor-tui", {
-          kind = "chat.compaction.commit",
+        emit("nefor-tui", chat_protocol.compaction_commit {
           request_id = change_request_id,
           provider = state.config.provider,
           model = state.config.model,
@@ -1676,8 +1670,7 @@ local function new(opts, test_hooks)
       end
       state.context_error = "conversation context unavailable"
       fail_open_requests({ code = "context_unavailable", message = state.context_error })
-      emit("nefor-tui", {
-        kind = "chat.error.append",
+      emit("nefor-tui", chat_protocol.error_appended {
         title = "Conversation context unavailable",
         message = "Conversation manager returned no matching context.",
         retryable = true,
@@ -1705,8 +1698,7 @@ local function new(opts, test_hooks)
       state.pending_conversation_create = nil
       state.conversation_id = nil
       fail_open_requests({ code = "conversation_rejected", message = tostring(body.code) })
-      emit("nefor-tui", {
-        kind = "chat.error.append",
+      emit("nefor-tui", chat_protocol.error_appended {
         title = "Conversation unavailable",
         message = tostring(body.code or "conversation manager rejected creation"),
         retryable = true,
@@ -1718,8 +1710,7 @@ local function new(opts, test_hooks)
         and body.event_id == pending_system.completed_event_id then
       state.pending_system_seed = nil
       fail_open_requests({ code = "conversation_rejected", message = tostring(body.code) })
-      emit("nefor-tui", {
-        kind = "chat.error.append",
+      emit("nefor-tui", chat_protocol.error_appended {
         title = "Conversation unavailable",
         message = tostring(body.code or "conversation manager rejected the system prompt"),
         retryable = true,
@@ -1742,7 +1733,7 @@ local function new(opts, test_hooks)
     if turn and body.request_id == turn.terminal_query then
       if body.conversation_id and body.conversation_id ~= state.conversation_id then return end
       if body.code == "conversation_context_too_large" then
-        emit("nefor-tui", { kind = "chat.error.append", title = "Conversation context unavailable",
+        emit("nefor-tui", chat_protocol.error_appended { title = "Conversation context unavailable",
           message = body.message, retryable = false })
         M.mag_authority_lost({ code = body.code, message = body.message })
         emit_idle_if_idle(turn.run_id)
@@ -1764,8 +1755,7 @@ local function new(opts, test_hooks)
     state.context_error = message
     fail_open_requests({ code = body.code == "conversation_context_too_large" and body.code or "context_unavailable",
       message = message })
-    emit("nefor-tui", {
-      kind = "chat.error.append",
+    emit("nefor-tui", chat_protocol.error_appended {
       title = "Conversation context unavailable",
       message = state.context_error,
       retryable = true,
@@ -2094,7 +2084,7 @@ local function new(opts, test_hooks)
           or kind == chat_protocol.interrupt_all.kind
           or kind == session_protocol.model_selected.kind
           or kind == session_protocol.reasoning_selected.kind
-          or kind == "chat.compaction.request" then
+          or kind == chat_protocol.compaction_requested.kind then
         return
       end
       -- Everything else during replay: kernel/turn lifecycle events are
@@ -2104,7 +2094,7 @@ local function new(opts, test_hooks)
 
     local handle_input = input_handler(kind)
     if handle_input then handle_input(body); return end
-    if kind == "chat.compaction.request" then handle_chat_compaction_request(body); return end
+    if kind == chat_protocol.compaction_requested.kind then handle_chat_compaction_request(body); return end
 
     if kind == "ncp.delivery_failed" and body.peer == "mag" and body.extent == "none" then
       for _, correlation in ipairs(body.correlations or {}) do
@@ -2221,7 +2211,7 @@ local function new(opts, test_hooks)
   function M.install()
     if installed or not (nefor.bus and nefor.bus.on_event) then return end
     installed = true
-    nefor.bus.on_event("sessions.session_end", function(_entry)
+    nefor.bus.on_event(session_protocol.session_end.kind, function(_entry)
       state.prepare_requested = false
       state.ready_announced = false
       teardown_for_session_end()

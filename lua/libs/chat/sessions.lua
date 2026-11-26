@@ -7,6 +7,7 @@
 -- replay jsonl → resume_done). No process exit, no sidechannel file —
 -- the TUI stays alive across the whole flip.
 
+local session_protocol = require("nefor.session_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local common = require("libs.chat.common")
 
@@ -176,7 +177,7 @@ function M.emit_resume_request(id)
   return {
     kind   = "send_to",
     target = "engine",
-    body   = { kind = "sessions.resume_request", session_id = id },
+    body   = session_protocol.resume_requested { session_id = id },
   }
 end
 

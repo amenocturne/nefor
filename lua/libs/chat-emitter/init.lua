@@ -4,6 +4,7 @@
 -- are observability metadata, not canonical/model-facing conversation. The
 -- caller supplies provenance stamped by the authoritative MAG run context.
 
+local chat_protocol = require("nefor.chat_protocol")
 local M = {}
 
 local REQUIRED = {
@@ -76,8 +77,7 @@ function M.instruction(invocation, emit_fn)
         or not nonempty_string(opts.dir) then
       return false
     end
-    emit_fn({
-      kind = "chat.instruction.notice",
+    emit_fn(chat_protocol.instruction_notice {
       notice_id = opts.notice_id,
       text = text,
       path = opts.path,

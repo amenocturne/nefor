@@ -979,7 +979,7 @@ local function test_replay_window_suppresses_replayed_tool_invoke_in_same_batch(
   -- Bypass invoke_from_plugin's "must be a ready peer" check by
   -- pushing the entries directly onto the test bus log via
   -- `nefor.engine.send`. Each entry rides as a step-origin emission
-  -- the way sessions's send_msg + replay_envelope path produces them.
+  -- the way sessions sends original envelopes during replay.
   local function send_step(from, body)
     nefor.engine.send(json.encode({
       type = "event",

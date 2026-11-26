@@ -42,6 +42,7 @@
 -- expanded native request directly to its process.
 
 local conversation_protocol = require("nefor.conversation_protocol")
+local chat_protocol = require("nefor.chat_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
@@ -993,8 +994,7 @@ function M.spawn_spec(name, command, opts)
             -- safe message. Other providers keep their own progress vocabulary.
             if translated.event == "retry"
                 and (translated.phase == "attempt" or translated.phase == "round") then
-              emit_synthetic(name, {
-                kind = "chat.toast",
+              emit_synthetic(name, chat_protocol.toast {
                 id = request_id,
                 request_id = request_id,
                 provider = name,
@@ -1134,7 +1134,7 @@ function M.spawn_spec(name, command, opts)
             and env.body.kind == tool_gate .. ".hello" then
           provider_tools.advertise(tool_gate)
         end
-        if type(env.body) == "table" and env.body.kind == "sessions.session_start" then
+        if type(env.body) == "table" and env.body.kind == session_protocol.session_start.kind then
           fail_preparation({ code = "compaction_session_changed", message = "Session changed during preparation" })
           local chats = {}
           for chat_id in pairs(pending_compactions) do chats[#chats + 1] = chat_id end

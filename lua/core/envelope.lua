@@ -10,6 +10,7 @@
 -- output for collision resistance. ids.lua reads/bumps it via
 -- `next_seq()`.
 
+local chat_protocol = require("nefor.chat_protocol")
 local M = {}
 
 local json = nefor.json
@@ -95,8 +96,7 @@ local function emit_as(from, target, body, checked)
       type = "event",
       from = "engine",
       ts   = nefor.engine.now(),
-      body = {
-        kind  = "chat.popup",
+      body = chat_protocol.popup {
         level = "error",
         text  = "internal error: failed to encode bus event (kind="
                 .. kind .. "); see engine log",
