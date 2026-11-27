@@ -45,11 +45,11 @@ Private advertisements may carry internal `context.folders` metadata. The Rust
 gate strips private context from the public registry and enforces the transport
 policy; it does not load instruction files or synthesize reminders.
 
-The shipped starter Lua composition wraps the gate with
-`lua/libs/instruction-files` and `plugins/tool-gate/lua/tool-gate/agents_md.lua`.
-That wrapper consumes `context.folders` before forwarding outbound tool invokes
-and emits path-only, one-shot reminders for nearby `AGENTS.md` / `CLAUDE.md`
-files. Reminders are de-duped per chat/scope. File contents are not loaded
+Each Lua gate wrapper creates its own `libs.instruction-files` instance. The
+wrapper records `context.folders` from live advertisements and uses that same
+instance to resolve paths on source dispatch and to emit path-only reminders
+for nearby `AGENTS.md` / `CLAUDE.md` before forwarding an invoke to the gate.
+Reminders are deduplicated per principal and scope within that wrapper. File contents are not loaded
 automatically; agents must read the referenced files explicitly when relevant.
 
 ## What happens to a call

@@ -708,11 +708,11 @@ fn agents_md_emit_for_invoke_no_ops_on_non_outbound_invoke_envelopes() {
             local lib = require("tool-gate")
             local chat_emitter = require("libs.chat-emitter")
             local t = lib.translator("tool-gate")
-            require("tool-gate.agents_md")._reset()
+            local instructions = require("libs.instruction-files").new()
             local emitted = {}
             local emitter = chat_emitter.instruction(nil, function(body) emitted[#emitted + 1] = body end)
             local n = lib.agents_md_emit_for_invoke(
-              t,
+              instructions, t,
               { type = "event", from = "agentic-loop",
                 body = { kind = "chat.input.submit" } },
               emitter
@@ -743,9 +743,8 @@ fn agents_md_emit_for_invoke_emits_for_folder_touching_outbound_invoke() {
             local lib = require("tool-gate")
             local chat_emitter = require("libs.chat-emitter")
             local t = lib.translator("tool-gate")
-            local agents_md = require("tool-gate.agents_md")
-            agents_md._reset()
-            agents_md.record_tool_contexts_from_advertise({{
+            local instructions = require("libs.instruction-files").new()
+            instructions.record_tool_contexts_from_advertise({{
               tools = {{
                 {{ name = "read_file",
                    context = {{ folders = {{ {{ from = "file_path", arg = "path" }} }} }} }}
@@ -757,7 +756,7 @@ fn agents_md_emit_for_invoke_emits_for_folder_touching_outbound_invoke() {
               actor_id = "scout.run-tool", capability_id = "r2/cap-1", principal = "subagent",
             }}, function(body) emitted[#emitted + 1] = body end)
             local n = lib.agents_md_emit_for_invoke(
-              t,
+              instructions, t,
               {{ type = "event", from = "agentic-loop",
                 body = {{ kind = "tool-gate.tool.invoke",
                           id = "i1", name = "read_file",
@@ -797,7 +796,7 @@ fn agents_md_emit_for_invoke_emits_for_folder_touching_outbound_invoke() {
 
 #[test]
 fn agents_md_emit_for_invoke_swallows_underlying_errors_returns_zero() {
-    // pcall-guard contract: a bug in `agents_md.emit_reminders_for_tool_call`
+    // pcall-guard contract: a bug in `instructions.emit_reminders_for_tool_call`
     // must not crash the wrapper. We monkey-patch the lib to error,
     // then verify the helper returns 0 instead of propagating.
     let lua = Lua::new();
@@ -810,14 +809,12 @@ fn agents_md_emit_for_invoke_swallows_underlying_errors_returns_zero() {
             local lib = require("tool-gate")
             local chat_emitter = require("libs.chat-emitter")
             local t = lib.translator("tool-gate")
-            local agents_md = require("tool-gate.agents_md")
-            agents_md._reset()
-            local prev = agents_md.emit_reminders_for_tool_call
-            agents_md.emit_reminders_for_tool_call = function() error("boom") end
+            local instructions = require("libs.instruction-files").new()
+            instructions.emit_reminders_for_tool_call = function() error("boom") end
 
             local emitter = chat_emitter.instruction(nil, function(_) end)
             local n = lib.agents_md_emit_for_invoke(
-              t,
+              instructions, t,
               { type = "event", from = "agentic-loop",
                 body = { kind = "tool-gate.tool.invoke",
                          id = "i1", name = "read_file",
@@ -825,7 +822,6 @@ fn agents_md_emit_for_invoke_swallows_underlying_errors_returns_zero() {
               emitter
             )
 
-            agents_md.emit_reminders_for_tool_call = prev
             return n
             "#,
         )

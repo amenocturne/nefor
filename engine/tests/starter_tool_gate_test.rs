@@ -433,8 +433,7 @@ fn discover_subfolders_lists_instruction_files_without_contents() {
     let out: String = lua
         .load(format!(
             r#"
-            local d = require("tool-gate.agents_md")
-            d._reset()
+            local d = require("libs.instruction-files").new()
             local result = d.discover("{root}", {{ scope = "subfolders" }})
             return require("nefor.instruction_display").format_discovery(result)
             "#,
@@ -512,8 +511,7 @@ fn discover_auto_uses_git_repo_scope_when_available() {
     let result: Table = lua
         .load(format!(
             r#"
-            local d = require("tool-gate.agents_md")
-            d._reset()
+            local d = require("libs.instruction-files").new()
             return d.discover("{nested}", {{ scope = "auto" }})
             "#,
             nested = nested.display(),
@@ -548,9 +546,8 @@ fn reminder_uses_declared_context_and_dedupes_by_scope() {
     let result: Table = lua
         .load(format!(
             r#"
-            local d = require("tool-gate.agents_md")
+            local d = require("libs.instruction-files").new()
             local chat_emitter = require("libs.chat-emitter")
-            d._reset()
             d.record_tool_contexts_from_advertise({{
               tools = {{
                 {{ name = "read_file",
@@ -604,9 +601,8 @@ fn reminder_is_silent_for_empty_results_and_does_not_mark_scope() {
     let result: Table = lua
         .load(format!(
             r#"
-            local d = require("tool-gate.agents_md")
+            local d = require("libs.instruction-files").new()
             local chat_emitter = require("libs.chat-emitter")
-            d._reset()
             d.record_tool_contexts_from_advertise({{
               tools = {{
                 {{ name = "list_dir",
@@ -656,8 +652,7 @@ fn ordinary_read_file_marks_instruction_file_as_read() {
     let status: String = lua
         .load(format!(
             r#"
-            local d = require("tool-gate.agents_md")
-            d._reset()
+            local d = require("libs.instruction-files").new()
             d.mark_read_for_tool_call("lead:session-1", "read_file", {{ path = "{agents}" }})
             local result = d.discover("{dir}", {{ scope = "subfolders", principal = "lead:session-1" }})
             return result.files[1].status
@@ -695,7 +690,6 @@ fn tool_gate_wrapper_emits_instruction_reminder_on_outbound_folder_touching_invo
     let touched_str = touched.display().to_string();
     lua.load(format!(
         r#"
-        require("tool-gate.agents_md")._reset()
         local tools = require("libs.compositors.tools")
         local spec = tools.gate_spec("tool-gate", {{ "fake-binary" }}, {{ instruction_cwd = ".", agentic_loop = require("libs.agentic-loop") }})
         spec.to_plugin({{
@@ -803,6 +797,110 @@ fn tool_gate_wrapper_emits_instruction_reminder_on_outbound_folder_touching_invo
         agents_payload.contains(&dir_str),
         "AGENTS.md envelope must reference the dir that triggered it: {agents_payload}"
     );
+}
+
+#[test]
+fn gate_wrappers_isolate_instruction_context_and_history_in_one_vm() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("project");
+    std::fs::write(dir.path().join("AGENTS.md"), "PROJECT-RULES\n").expect("write");
+
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("stub");
+    set_package_path(&lua).expect("set package.path");
+    lua.globals()
+        .set("project", dir.path().to_str().expect("UTF-8 path"))
+        .expect("set fixture path");
+    lua.load(
+        r#"
+        local trace = {}
+        nefor.engine.send = function(payload)
+          trace[#trace + 1] = nefor.json.decode(payload).body
+        end
+        nefor.engine.deliver = function(peer, payload)
+          trace[#trace + 1] = { peer = peer, body = nefor.json.decode(payload).body }
+        end
+
+        local tools = require("libs.compositors.tools")
+        local function gate(name)
+          local spec = assert(tools.gate_spec(name, { "fake-binary" }, {
+            instruction_cwd = project, publish_action_scope = true,
+          }))
+          spec.to_plugin({{ type = "event", from = "mag", body = {
+            kind = "mag.run_started", run_id = "lead-run", run_name = "lead",
+            session_id = "session-1", scope = "r1", principal = "lead",
+          } }})
+          return spec
+        end
+        local a, b = gate("gate-a"), gate("gate-b")
+        local function advertise(spec, arg, replay)
+          spec.to_plugin({{ type = "event", from = "basic-tools", replay = replay, body = {
+            kind = spec.name .. ".tools.advertise", source = "basic-tools",
+            tools = {{ name = "read_file", context = { folders = {{ from = "file_path", arg = arg }} } }},
+          } }})
+        end
+        local function source_dispatch(spec, args, expected_root)
+          trace = {}
+          spec.from_plugin({{ type = "event", body = {
+            kind = "basic-tools.tool.invoke", name = "read_file", args = args,
+            invocation = { conversation_id = "conversation-1" },
+          } }})
+          if expected_root then
+            assert(#trace == 2 and trace[1].kind == "tool.action_scope_entered"
+              and trace[1].root == expected_root, spec.name .. " must resolve its own advertised context")
+          else
+            assert(#trace == 1, spec.name .. " must not use another gate's or a replayed advertisement")
+          end
+          assert(trace[#trace].kind == "basic-tools.tool.invoke", "forward the source dispatch last")
+        end
+        local function invoke(spec, id, args, expected_status, replay)
+          trace = {}
+          spec.to_plugin({{ type = "event", from = "mag", replay = replay, body = {
+            kind = spec.name .. ".tool.invoke", name = "read_file", args = args,
+            id = id, from = "lead.run-tool",
+            invocation = { session_id = "session-1", run_id = "lead-run", run_scope = "r1",
+              actor_id = "lead.run-tool", capability_id = id, principal = "lead" },
+          } }})
+          if replay then
+            assert(#trace == 0, "replayed invoke must not emit or deliver")
+            return
+          end
+          if expected_status then
+            assert(#trace == 2 and trace[1].kind == "chat.instruction.notice",
+              spec.name .. " must emit its own first notice before native delivery")
+            assert(trace[1].path == project and trace[1].invocation.capability_id == id)
+            assert(trace[1].text:find("\n" .. expected_status .. "\n- AGENTS.md", 1, true),
+              spec.name .. " must report only its own read history")
+          else
+            assert(#trace == 1, spec.name .. " must deduplicate its own notice")
+          end
+          local delivery = trace[#trace]
+          assert(delivery.peer == spec.name and delivery.body.id == id, "invoke must reach the native gate")
+        end
+
+        local instructions = { path = project .. "/AGENTS.md" }
+        local ordinary = { other_path = project .. "/file.txt" }
+        advertise(a, "path")
+        source_dispatch(b, instructions)
+        trace = {}
+        advertise(b, "other_path", true)
+        assert(#trace == 0, "replayed advertisement must not be delivered")
+        source_dispatch(b, ordinary)
+        advertise(b, "other_path")
+        source_dispatch(a, instructions, project)
+        source_dispatch(a, ordinary)
+        source_dispatch(b, ordinary, project)
+
+        -- No source dispatch or gate approval is needed for these notices.
+        invoke(a, "r1/cap-replay", instructions, nil, true)
+        invoke(a, "r1/cap-a1", instructions, "read")
+        invoke(b, "r1/cap-b1", ordinary, "unread")
+        invoke(a, "r1/cap-a2", instructions)
+        invoke(b, "r1/cap-b2", ordinary)
+        "#,
+    )
+    .exec()
+    .expect("drive two gate wrappers in one Lua VM");
 }
 
 #[test]

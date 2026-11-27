@@ -55,7 +55,7 @@ local M = {}
 --   * On private `<gate>.tools.advertise`: record internal tool context
 --     metadata before forwarding it to the binary.
 --   * On outbound `<gate>.tool.invoke`: derive normalized folders via
---     the plugin lib's context registry and emit any not-yet-shown
+--     this wrapper's context registry and emit any not-yet-shown
 --     dedicated instruction notices before forwarding. Authoritative
 --     structured MAG provenance is mandatory; invalid scope logs a
 --     non-content warning and suppresses only the notice.
@@ -70,6 +70,7 @@ function M.gate_spec(gate_name, command, opts)
 
   local instruction_cwd, cwd_err = required_string(opts.instruction_cwd, "tools.gate_spec instruction_cwd")
   if cwd_err then return nil, cwd_err end
+  local instructions = instruction_files.new()
   local translator = gate_lib.translator(gate_name)
   local run_bindings = mag_run_bindings.new()
 
@@ -97,7 +98,7 @@ function M.gate_spec(gate_name, command, opts)
     if opts.publish_action_scope and type(body.kind) == "string"
         and tool_protocol.has_addressed_kind(body.kind, tool_protocol.invoke) and invocation and invocation.conversation_id then
       local seen = {}
-      for _, folder in ipairs(instruction_files.folders_for_tool_call(body.name, body.args, nefor.fs.getcwd())) do
+      for _, folder in ipairs(instructions.folders_for_tool_call(body.name, body.args, nefor.fs.getcwd())) do
         local root = instruction_files.resolve_scope(folder, nil, instruction_cwd)
         if not seen[root] then
           seen[root] = true
@@ -130,7 +131,7 @@ function M.gate_spec(gate_name, command, opts)
         end
         if type(env.body) == "table"
             and env.body.kind == translator.kinds.tool_advertise then
-          gate_lib.record_tool_contexts_from_advertise(env.body)
+          gate_lib.record_tool_contexts_from_advertise(instructions, env.body)
         end
         local invocation = type(env.body) == "table" and env.body.invocation or nil
         if env.from ~= "mag" or (type(invocation) == "table" and (
@@ -150,7 +151,7 @@ function M.gate_spec(gate_name, command, opts)
             reason = emitter.validation_error(),
           })
         end
-        gate_lib.agents_md_emit_for_invoke(translator, env, emitter, instruction_cwd)
+        gate_lib.agents_md_emit_for_invoke(instructions, translator, env, emitter, instruction_cwd)
         nefor.engine.deliver(gate_name, json.encode({
           type = env.type,
           from = env.from,

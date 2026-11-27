@@ -43,8 +43,8 @@ local function emit_result(body)
   if not fallback then error({ kind = "tool_output_unavailable", error = err }, 0) end
 end
 
-local function discover_instruction_files(cwd, args, call)
-  local result = instruction_files.discover(args.path or ".", {
+local function discover_instruction_files(instructions, cwd, args, call)
+  local result = instructions.discover(args.path or ".", {
     cwd = cwd,
     scope = args.scope or "auto",
     unread_only = args.unread_only == true,
@@ -88,7 +88,7 @@ local function skill(skills_dir, args, call)
   call.ok(table.concat(parts, "\n\n"))
 end
 
-local function base_tools(skills_dir, cwd)
+local function base_tools(skills_dir, cwd, instructions)
   return {
     tool.define {
       name = "discover_instruction_files",
@@ -122,7 +122,7 @@ local function base_tools(skills_dir, cwd)
         Default = { decide = "safe", describe = tool.nothing },
       },
       prepare = tool.nothing,
-      execute = function(args, call) discover_instruction_files(cwd, args, call) end,
+      execute = function(args, call) discover_instruction_files(instructions, cwd, args, call) end,
     },
     skills_dir and tool.define {
       name = "skill",
@@ -180,8 +180,9 @@ local function build(opts)
       if err then return nil, err end
     end
   end
+  local instructions = instruction_files.new()
   local base_by_name = {}
-  for _, definition in ipairs(base_tools(skills_dir, opts.instruction_cwd)) do
+  for _, definition in ipairs(base_tools(skills_dir, opts.instruction_cwd, instructions)) do
     base_by_name[definition.name] = definition
   end
 

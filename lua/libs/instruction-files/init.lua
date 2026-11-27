@@ -377,21 +377,6 @@ function M.new()
   return S
 end
 
-local default = M.new()
-
-function M.mark_read(...) return default.mark_read(...) end
-function M.discover(...) return default.discover(...) end
-function M.record_tool_contexts_from_advertise(...)
-  return default.record_tool_contexts_from_advertise(...)
-end
-function M.folders_for_tool_call(...) return default.folders_for_tool_call(...) end
-function M.mark_read_for_tool_call(...) return default.mark_read_for_tool_call(...) end
-function M.emit_reminders_for_tool_call(...)
-  return default.emit_reminders_for_tool_call(...)
-end
-function M._reset() return default._reset() end
-function M._state(...) return default._state(...) end
-
 M.resolve_scope = resolve_scope
 M._normalise = normalise
 M._parent_dir = parent_dir
