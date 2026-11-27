@@ -29,6 +29,7 @@ printf '#!/bin/sh\nprintf built' > bin/example
 chmod +x bin/example
 ]])
   write(repo .. "/fail.sh", [[mkdir bin
+printf 'build output\n'
 printf 'partial build\n' >&2
 exit 23
 ]])
@@ -61,7 +62,7 @@ exit 23
   local dev_spec = { name = "dev", dev = repo, build = function() error("dev must not build") end }
   local specs = { commit_spec, tag_spec, dev_spec }
   local packages, err = load(root, specs, host)
-  assert(packages, err and (err.operation .. ": " .. tostring(type(err.detail) == "table" and err.detail.stderr or err.detail)))
+  assert(packages, err and err.message)
   local built, tagged, dev = table.unpack(packages)
   assert(built.name == name and tagged.name == "tag" and dev.name == "dev")
   for _, pkg in ipairs({ built, tagged }) do
@@ -77,15 +78,14 @@ exit 23
   assert(assert(loadfile(dev.roots.lua .. "/example.lua"))() == "dirty dev")
   assert(command(repo, "git", "status", "--porcelain") == before)
   assert(table.concat(progress, "\n") ==
-    "Installing " .. name .. "\nBuilding " .. name .. "\nInstalling tag\nUsing dev checkout for dev")
+    "Installing " .. name .. "\nBuilding " .. name .. "\nInstalling tag")
 
   command(repo, "git", "tag", "-f", "release/V1", "HEAD")
   calls, progress = 0, {}
   local again = assert(load(root, specs, host))
   assert(calls == 0 and again[1].path == built.path and again[2].path == tagged.path and again[3].path == repo)
   assert(command(again[2].path, "git", "rev-parse", "HEAD") == commit)
-  assert(table.concat(progress, "\n") ==
-    "Using installed " .. name .. "\nUsing installed tag\nUsing dev checkout for dev")
+  assert(#progress == 0)
 
   commit_spec.pin.value = newer_commit
   local repinned = assert(load(root, { commit_spec }, host))[1]
@@ -94,33 +94,45 @@ exit 23
   assert(assert(loadfile(repinned.roots.lua .. "/example.lua"))() == "newer")
 
   commit_spec.pin.value = commit
-  calls = 0
+  calls, progress = 0, {}
   local restored = assert(load(root, { commit_spec }, host))[1]
-  assert(calls == 0 and restored.path == built.path)
+  assert(calls == 0 and #progress == 0 and restored.path == built.path)
   assert(command(restored.path, "git", "rev-parse", "HEAD") == commit)
   assert(assert(loadfile(restored.roots.lua .. "/example.lua"))() == "first")
 
-  local function fails(spec, kind, operation)
-    progress = {}
+  local function fails(spec, code, ...)
+    calls, progress = 0, {}
     local value, failure = load(root, { spec }, host)
-    assert(value == nil and failure.package == spec.name and failure.kind == kind and failure.operation == operation)
-    assert(failure.cleanup == nil)
+    assert(value == nil and type(failure) == "table")
+    assert(failure.code == code and type(failure.message) == "string")
+    for key in pairs(failure) do assert(key == "code" or key == "message", key) end
+    for _, detail in ipairs({ ... }) do
+      assert(failure.message:find(detail, 1, true), failure.message)
+    end
+  end
+
+  fails({ repo = repo, pin = commit_spec.pin }, "spec", "non-empty name")
+  assert(calls == 0 and #progress == 0)
+  fails({ name = "no-pin", repo = repo }, "spec", "no-pin", "full commit ID or an exact tag name")
+  assert(calls == 0 and #progress == 0 and host.fs.kind(root .. "/no-pin") == "missing")
+  fails({ name = "no-pin-value", repo = repo, pin = { kind = "commit" } }, "spec", "no-pin-value", "pin")
+  assert(calls == 0 and #progress == 0)
+
+  local function install_fails(spec, code, ...)
+    fails(spec, code, spec.name, ...)
     assert(command(root .. "/" .. spec.name, "ls", "-A") == "")
-    return failure.detail
   end
   local missing_repo = { name = "missing-repo", repo = scratch .. "/missing", pin = commit_spec.pin }
-  local git_error = fails(missing_repo, "git", "clone")
-  assert(git_error.code ~= 0 and git_error.stderr:find("missing", 1, true))
+  install_fails(missing_repo, "git", "clone", "exit code", "fatal:", missing_repo.repo)
   assert(table.concat(progress, "\n") == "Installing missing-repo")
   local missing_tag = { name = "missing-tag", repo = repo, pin = { kind = "tag", value = "branch-only" } }
-  assert(fails(missing_tag, "git", "find tag").code ~= 0)
+  install_fails(missing_tag, "git", "find tag refs/tags/branch-only", "exit code", "fatal:")
 
   local bad_build = { name = "retry", repo = repo, pin = commit_spec.pin, build = { "sh", "./fail.sh" } }
-  local build_error = fails(bad_build, "build", "command")
-  assert(build_error.code == 23 and build_error.stderr == "partial build\n")
+  install_fails(bad_build, "build", "build command", "exit code 23", "partial build", "build output")
   assert(table.concat(progress, "\n") == "Installing retry\nBuilding retry")
   bad_build.build = function() return nil, "callback failed" end
-  assert(fails(bad_build, "build", "callback") == "callback failed")
+  install_fails(bad_build, "build", "build callback", "callback failed")
   bad_build.build = commit_spec.build
   assert(assert(load(root, { bad_build }, host))[1].roots.bin)
 end

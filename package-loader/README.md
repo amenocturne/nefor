@@ -6,8 +6,9 @@ old path together. There is no compatibility API.
 
 The caller chooses an absolute install root, supplies an ordered list of specs,
 and resolves any development preference to an absolute checkout path (`dev`).
-A selected development directory is used as-is, without Git or a build. A Git
-spec uses a package `name` (stable for that repository), `repo`, and
+Every spec requires a non-empty `name` stable for that package. A selected
+development directory is used as-is, without Git, a pin, or a build. A Git
+spec also requires `repo` and
 `pin = { kind = "commit" | "tag", value = ... }`. Commits must be full object
 IDs; tags resolve in `refs/tags/` only. A commit must be available in a normal
 clone of the repository. Specs are trusted: the caller chooses a name suitable
@@ -28,7 +29,11 @@ cwd)` returns a captured process result with `code`, `stdout`, and `stderr`, or
 `missing`, or `other`; `stage(parent)` creates the parent as needed and returns
 an empty temporary sibling of the install destination. `rename` and
 `remove_tree` return `true` on success. Filesystem errors return `nil, cause`.
-`host.progress(line)` decides where plain lines go. Successful loads return the
-selected paths and existing `lua`, `bin`, and `mag` directories in spec order;
-the caller decides how to use them. Failures return `nil, error` with the
-package, operation, and underlying detail.
+`host.progress(line)` receives plain lines only when an install or build starts.
+Cached installs and development directories are quiet. Successful loads return
+the selected paths and existing `lua`, `bin`, and `mag` directories in spec
+order; the caller decides how to use them. Failures return
+`nil, { code, message }`. The code identifies the failure category (`spec`,
+`dev`, `filesystem`, `git`, or `build`); the message includes the package when
+known, the failed operation, and the cause, including any captured command
+output. A missing name or Git pin returns a `spec` error without raising.

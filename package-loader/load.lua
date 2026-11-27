@@ -1,11 +1,24 @@
-local function failure(spec, kind, operation, detail)
-  return { package = spec.name, kind = kind, operation = operation, detail = detail }
+local function describe_cause(cause)
+  if type(cause) == "table" and type(cause.stdout) == "string" and type(cause.stderr) == "string" then
+    local lines = { cause.code and ("exit code " .. cause.code) or "process did not exit normally" }
+    for _, output in ipairs({ cause.stderr, cause.stdout }) do
+      if output ~= "" then lines[#lines + 1] = output:gsub("\n$", "") end
+    end
+    return table.concat(lines, "\n")
+  end
+  return cause ~= nil and tostring(cause) or "no detail reported"
 end
 
-local function run(host, spec, kind, operation, argv, cwd)
+local function failure(spec, code, operation, cause)
+  local name = type(spec.name) == "string" and spec.name ~= "" and spec.name
+  local subject = name and ("Package %q"):format(name) or "Package spec"
+  return { code = code, message = subject .. ": " .. operation .. ": " .. describe_cause(cause) }
+end
+
+local function run(host, spec, code, operation, argv, cwd)
   local result, err = host.run(argv, cwd)
   if not result or result.code ~= 0 then
-    return nil, failure(spec, kind, operation, result or err)
+    return nil, failure(spec, code, operation, result or err)
   end
   return result
 end
@@ -19,8 +32,9 @@ local function install(host, spec, stage)
   local pin = spec.pin
   local object = pin.value
   if pin.kind == "tag" then
-    ok, err = run(host, spec, "git", "find tag", {
-      "git", "show-ref", "--verify", "--hash", "--", "refs/tags/" .. object,
+    local ref = "refs/tags/" .. object
+    ok, err = run(host, spec, "git", "find tag " .. ref, {
+      "git", "show-ref", "--verify", "--hash", "--", ref,
     }, stage)
     if not ok then return nil, err end
     object = ok.stdout:gsub("\n$", "")
@@ -40,9 +54,9 @@ local function install(host, spec, stage)
     host.progress("Building " .. spec.name)
     if type(spec.build) == "function" then
       ok, err = spec.build(stage, host.run)
-      if not ok then return nil, failure(spec, "build", "callback", err) end
+      if not ok then return nil, failure(spec, "build", "build callback", err) end
     else
-      ok, err = run(host, spec, "build", "command", spec.build, stage)
+      ok, err = run(host, spec, "build", "build command", spec.build, stage)
       if not ok then return nil, err end
     end
   end
@@ -51,6 +65,9 @@ end
 
 local function cache_path(root, spec)
   local pin = spec.pin
+  if type(pin) ~= "table" or type(pin.value) ~= "string" then
+    return nil, failure(spec, "spec", "select pin", "expected a pin with a full commit ID or an exact tag name")
+  end
   if pin.kind == "commit" and (#pin.value == 40 or #pin.value == 64) and pin.value:match("^%x+$") then
     return root .. "/" .. spec.name .. "/commit-" .. pin.value:lower()
   end
@@ -69,7 +86,6 @@ local function select_checkout(root, host, spec)
     if kind ~= "directory" then
       return nil, failure(spec, "dev", "select checkout", "not a directory: " .. spec.dev)
     end
-    host.progress("Using dev checkout for " .. spec.name)
     return spec.dev
   end
 
@@ -79,17 +95,16 @@ local function select_checkout(root, host, spec)
   kind, err = host.fs.kind(path)
   if not kind then return nil, failure(spec, "filesystem", "inspect install", err) end
   if kind == "directory" then
-    host.progress("Using installed " .. spec.name)
     return path
   end
   if kind ~= "missing" then
     return nil, failure(spec, "filesystem", "inspect install", "not a directory: " .. path)
   end
 
-  host.progress("Installing " .. spec.name)
   local stage
   stage, err = host.fs.stage(root .. "/" .. spec.name)
   if not stage then return nil, failure(spec, "filesystem", "create staging directory", err) end
+  host.progress("Installing " .. spec.name)
   -- A checkout becomes a cache hit only after its build succeeds.
   local ok
   ok, err = install(host, spec, stage)
@@ -99,13 +114,18 @@ local function select_checkout(root, host, spec)
     err = failure(spec, "filesystem", "place install", err)
   end
   local removed, cleanup_err = host.fs.remove_tree(stage)
-  if not removed then err.cleanup = cleanup_err end
+  if not removed then
+    err.message = err.message .. "\nCould not remove staging directory " .. stage .. ": " .. describe_cause(cleanup_err)
+  end
   return nil, err
 end
 
 return function(root, specs, host)
   local packages = {}
   for _, spec in ipairs(specs) do
+    if type(spec.name) ~= "string" or spec.name == "" then
+      return nil, failure(spec, "spec", "validate name", "expected a non-empty name")
+    end
     local path, err = select_checkout(root, host, spec)
     if not path then return nil, err end
     local roots = {}
