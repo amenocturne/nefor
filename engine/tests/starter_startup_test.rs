@@ -57,6 +57,18 @@ async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
 
     let root = repo_root();
     let scratch = tempfile::tempdir().expect("startup scratch");
+    let target = scratch.path().join("fixture-target");
+    std::fs::create_dir_all(target.join("bin")).expect("classifier layout");
+    std::fs::create_dir_all(target.join("debug")).expect("plugin layout");
+    for plugin in [
+        "tool-gate",
+        "git-worktree",
+        "basic-tools",
+        "mag-plugin",
+        "nefor-tui",
+    ] {
+        std::fs::write(target.join("debug").join(plugin), "").expect("placeholder plugin");
+    }
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"));
     command
         .kill_on_drop(true)
@@ -65,6 +77,20 @@ async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
         .current_dir(scratch.path())
         .env("HOME", scratch.path())
         .env("NEFOR_DEV_DIR", &root)
+        .env("PATH", std::env::var_os("PATH").expect("Git on PATH"))
+        .env("CARGO_TARGET_DIR", &target)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env(
+            "GIT_CONFIG_KEY_0",
+            format!("url.{}.insteadOf", root.display()),
+        )
+        .env(
+            "GIT_CONFIG_VALUE_0",
+            "https://github.com/amenocturne/nefor.git",
+        )
         .env("NEFOR_STARTUP_FIXTURE", fixture)
         .arg("--config")
         .arg(root.join("engine/tests/starter_startup"))
@@ -72,9 +98,6 @@ async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
         .arg(scratch.path().join("data"))
         .arg("run")
         .args(args);
-    if let Some(tree) = std::env::var_os("NEFOR_LUA_DEPENDENCIES_ROOT") {
-        command.env("NEFOR_LUA_DEPENDENCIES_ROOT", tree);
-    }
     tokio::time::timeout(Duration::from_secs(10), command.output())
         .await
         .expect("startup should terminate promptly")
@@ -91,7 +114,11 @@ async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         let stderr = std::str::from_utf8(&output.stderr).expect("UTF-8 diagnostic");
-        let location = stderr
+        let (_, diagnostic) = stderr
+            .split_once('\n')
+            .expect("clone progress and diagnostic");
+        assert!(stderr.starts_with("Installing package loader at "));
+        let location = diagnostic
             .strip_prefix("nefor: ")
             .and_then(|s| s.strip_suffix(message))
             .and_then(|s| s.strip_suffix(": "))
@@ -114,16 +141,16 @@ async fn starter_reports_git_worktree_and_lead_workflow_capability_loss() {
 }
 
 #[tokio::test]
-async fn prepare_packages_loads_config_and_exits_without_composing_actors() {
+async fn prepare_packages_exits_without_loading_local_config_or_composing_actors() {
     let output = run_starter("prepare", &["--prepare-packages"]).await;
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(output.stdout, b"fixture: prepared packages\n");
-    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("Installing package loader at "));
 }
 
 #[tokio::test]
-async fn bad_config_prevents_package_preparation() {
-    let output = run_starter("bad-config", &["--prepare-packages"]).await;
+async fn bad_config_prevents_composition() {
+    let output = run_starter("bad-config", &[]).await;
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(

@@ -1,8 +1,8 @@
 # Git package loader (unpublished)
 
-The starter still uses the old loader. This directory is not bundled as
-runtime Lua; the next integration step should wire this loader and remove the
-old path together. There is no compatibility API.
+The starter bootstraps this loader from an exact nefor repository commit.
+It checks the package commit against the engine before doing any installation.
+The loader has no engine version policy or native Lua dependencies.
 
 The caller chooses an absolute install root, supplies an ordered list of specs,
 and resolves any development preference to an absolute checkout path (`dev`).

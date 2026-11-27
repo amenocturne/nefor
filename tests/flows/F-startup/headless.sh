@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$NEFOR_FLOW_ASSERTIONS"
+bash "$NEFOR_FLOW_DIR/packages.sh"
 
 flow_assert F-startup-08 "$NEFOR_FLOW_BIN" run --help > help.txt
 flow_assert F-startup-08 grep -Fq -- 'Usage: nefor run' help.txt

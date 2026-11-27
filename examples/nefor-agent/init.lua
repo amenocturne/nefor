@@ -1,61 +1,8 @@
 local startup
 local lead_workflow
 -- init.lua — starter composition.
---
--- Runtime source and plugin commands are selected by the distribution helper.
--- Installed launchers provide immutable roots; NEFOR_DEV_DIR is an explicit
--- source-checkout override used by `just run`.
-
 local STARTER_ROOT = NEFOR_CONFIG_DIR or "."
-package.path = table.concat({
-  STARTER_ROOT .. "/?.lua",
-  STARTER_ROOT .. "/?/init.lua",
-  package.path,
-}, ";")
 
-local distribution = require("config.distribution")
-local NEFOR_ROOT = distribution.runtime_root()
-distribution.load_lua_dependencies()
-
-local LUA_ROOT = NEFOR_ROOT .. "/lua"
-
-package.path = table.concat({
-  STARTER_ROOT .. "/?.lua",
-  STARTER_ROOT .. "/?/init.lua",
-  LUA_ROOT .. "/?.lua",
-  LUA_ROOT .. "/?/init.lua",
-  package.path,
-}, ";")
-
--- nefor-pm registers the core primitives, generic libs, and every plugin
--- lib from the already-selected source root. Registration is read-only: an
--- installed immutable generation must not create links or lockfiles below its
--- writable data root merely to make modules require-able.
-local pm = require("nefor-pm")
-pm.register({
-  { name = "core", dir = NEFOR_ROOT .. "/lua/core" },
-  { name = "libs", dir = NEFOR_ROOT .. "/lua/libs" },
-  { name = "openai-provider", dir = NEFOR_ROOT .. "/plugins/openai-provider/lua/openai-provider" },
-  { name = "chatgpt-provider", dir = NEFOR_ROOT .. "/plugins/chatgpt-provider/lua/chatgpt-provider" },
-  { name = "tool-gate", dir = NEFOR_ROOT .. "/plugins/tool-gate/lua/tool-gate" },
-  { name = "nefor-tui", dir = NEFOR_ROOT .. "/plugins/nefor-tui/lua" },
-  { name = "nefor-mag", dir = NEFOR_ROOT .. "/mag" },
-})
-
-local config = require("config")
-local cfg = config.active
-
--- External executable dependencies use nefor-pm's writable package lifecycle;
--- the selected immutable Nefor runtime tree above remains read-only.
-local da_package = require("libs.tool-validator.da")
-local packages = require("config.packages")
-local DA_VERSION = packages.classifier_version
-local argv = (nefor.runtime and nefor.runtime.argv) or {}
-local startup_args = require("libs.startup")
-local options, parse_err = {}, nil
-if not (#argv == 1 and argv[1] == "--prepare-packages") then
-  options, parse_err = startup_args.parse(argv)
-end
 local function stop_startup(err, status)
   local message = err.message
   if err.code ~= "invalid_startup_arguments" then
@@ -68,10 +15,62 @@ local function stop_startup(err, status)
   -- The broker's shutdown sink is installed only after init returns.
   os.exit(status or 2)
 end
+
+local host = dofile(STARTER_ROOT .. "/config/package_host.lua")
+local specs = dofile(STARTER_ROOT .. "/config/packages.lua")
+local dev = os.getenv("NEFOR_DEV_DIR")
+if dev == "" then dev = nil end
+specs.nefor.dev = dev
+
+local commit = specs.nefor.pin.value
+local advice = "Install the matching engine and starter together."
+if dev then
+  local head = host.run({ "git", "rev-parse", "--verify", "HEAD" }, dev)
+  if head.code ~= 0 then
+    return stop_startup { code = "dev_checkout", message = dev .. ": " .. host.detail(head) }
+  end
+  commit, advice = head.stdout:gsub("%s+$", ""), "Rebuild the engine from " .. dev .. "."
+elseif not commit then
+  return stop_startup { code = "package_pin_missing", message = "Set NEFOR_DEV_DIR to the checkout or install a stamped starter." }
+end
+local version = nefor.engine.version()
+local built_at = version:match("%-g(%x+)$") or version:match("^(%x+)$")
+if not built_at or (#built_at ~= 40 and #built_at ~= 64) then
+  return stop_startup { code = "engine_commit_missing",
+    message = ("Engine %s has no exact build commit; nefor package commit %s. %s"):format(version, commit,
+      dev and ("Rebuild the engine from the Git checkout at " .. dev .. " to stamp its commit.")
+        or "Install a commit-stamped engine and its matching starter together.") }
+end
+if built_at ~= commit then
+  return stop_startup { code = "engine_and_package_differ",
+    message = ("Engine %s; nefor package commit %s. %s"):format(version, commit, advice) }
+end
+
+local data = nefor.fs.data_root()
+local loader, load_err = host.bootstrap(data .. "/package-loader", specs.nefor.repo,
+  "69a1f9cd8d7ac9f095d04a3a2f2443ed7f0b7d39")
+if not loader then return stop_startup { code = "package_bootstrap", message = load_err } end
+local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da }, host)
+if package_err then return stop_startup(package_err) end
+
+local argv = nefor.runtime.argv
+if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
+local runtime, classifier = table.unpack(packages)
+host.expose(STARTER_ROOT, runtime)
+local startup_args = require("libs.startup")
+local options, parse_err = startup_args.parse(argv)
 if parse_err then return stop_startup(parse_err) end
 startup = options
-pm.install(packages.external(), { on_progress = pm.stderr_progress })
-if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
+local config = require("config")
+local cfg = config.active
+local NEFOR_ROOT, LUA_ROOT = runtime.path, runtime.roots.lua
+local function bin(name)
+  local target = os.getenv("CARGO_TARGET_DIR")
+  local root = dev and (target and target ~= "" and target or dev .. "/target") .. "/debug" or runtime.roots.bin
+  local path = root .. "/" .. name
+  assert(nefor.fs.exists(path), "missing nefor executable " .. path .. "; build the workspace and retry")
+  return path
+end
 local tool_settings = {
   gate = "tool-gate",
   gate_binary = "tool-gate",
@@ -87,9 +86,9 @@ local lead_settings = {
   source_dir = STARTER_ROOT,
   entry = "agentic-loop/lead-turn.mag",
 }
-local SHELL_CLASSIFIER = pm.bin("da", "da")
+local SHELL_CLASSIFIER = classifier.roots.bin .. "/da"
 
-local MAG_PACKAGE_ROOT = pm.root("nefor-mag")
+local MAG_PACKAGE_ROOT = runtime.roots.mag
 local MAG_MODULE_ROOTS = {
   MAG_PACKAGE_ROOT .. "/lib",
   STARTER_ROOT .. "/mag/lib",
@@ -276,7 +275,7 @@ local model_context_policy = require("libs.model-context-policy")
 -- each tool, below where the tools are built; the gate has no per-tool
 -- settings except `--deny <tool>`, an explicit restriction this starter does
 -- not use.
-local tool_gate_argv = { config.bin(tool_settings.gate_binary) }
+local tool_gate_argv = { bin(tool_settings.gate_binary) }
 
 -- Tool-validator owns command classification: what running a command means
 -- under each approval policy, answered by `da` with that policy's flags (this
@@ -286,10 +285,10 @@ local tool_gate_argv = { config.bin(tool_settings.gate_binary) }
 -- chat.tool.popup_request, so it must be spawned BEFORE tool-gate.
 local tool_validator = require("tool-validator").build {
   classifier = SHELL_CLASSIFIER,
-  classifier_check = function(path) return da_package.verify_version(path, DA_VERSION) end,
+  classifier_check = function(path) return require("libs.tool-validator.da").verify_version(path, specs.classifier_version) end,
 }
 local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
-  binary = config.bin(tool_settings.git_worktree),
+  binary = bin(tool_settings.git_worktree),
   gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
   decide_create = { "unsure", "it creates a Git worktree and a branch" },
@@ -297,7 +296,7 @@ local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
 }
 if git_worktree_err then return stop_startup(git_worktree_err) end
 local basic_tools, basic_tools_err = tools.basic_actor_spec {
-  binary = config.bin(tool_settings.basic_tools),
+  binary = bin(tool_settings.basic_tools),
   gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
   max_read_bytes = model_context_policy.item_limit,
@@ -366,7 +365,7 @@ for _, p in ipairs(cfg.providers or {}) do
     local spec, err = provider.spawn_spec(
       p.name,
       {
-        config.bin("mock-plugin"),
+        bin("mock-plugin"),
         "--script", mock_script,
         "--lua-root", LUA_ROOT,
       },
@@ -381,7 +380,7 @@ for _, p in ipairs(cfg.providers or {}) do
     actor.spawn(spec)
   elseif p.kind == "openai" then
     local provider_command = require("config.provider_command").openai(
-      config.bin("openai-provider"), p)
+      bin("openai-provider"), p)
     local spec, err = provider.spawn_spec(
       p.name,
       provider_command,
@@ -401,7 +400,7 @@ for _, p in ipairs(cfg.providers or {}) do
     -- No `--model` flag: chatgpt-provider fetches its model list from
     -- the backend at runtime; the user picks via `/model` in chat.
     local provider_command = require("config.provider_command").chatgpt(
-      config.bin("chatgpt-provider"), p)
+      bin("chatgpt-provider"), p)
     local spec, err = provider.spawn_spec(
       p.name,
       provider_command,
@@ -441,7 +440,7 @@ end
 -- tree and the shared libs (`output-persistence`) regardless of where the
 -- config dir lives — installed configs carry no `lua/` tree of their own.
 actor.spawn(actor.identity_spec("mag", {
-  config.bin("mag-plugin"),
+  bin("mag-plugin"),
   "--tool-gate", tool_settings.gate,
   "--lua-root", LUA_ROOT,
   "--sessions-root", sessions_root,
@@ -456,7 +455,7 @@ actor.spawn(git_worktree_tools)
 actor.spawn(basic_tools)
 if startup.frontend == "tui" then
 actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({
-  config.bin("nefor-tui"),
+  bin("nefor-tui"),
   "--script", STARTER_ROOT .. "/chat/init.lua",
   -- Thread the composition's resolved lua/ tree explicitly (same contract
   -- as mag's --lua-root). The chat script's env-based fallbacks can

@@ -8,7 +8,7 @@ run:
     export RUST_LOG=debug
     export NEFOR_DEV_DIR="{{justfile_directory()}}"
     export NEFOR_CONFIG_DIR="{{justfile_directory()}}/examples/nefor-agent"
-    export NEFOR_LUA_DEPENDENCIES_ROOT="${NEFOR_LUA_DEPENDENCIES_ROOT:-{{justfile_directory()}}/target/lua-dependencies}"
+    cargo build --workspace --locked
     cargo run --bin nefor
 
 # Launch this checkout's example with separate data and sessions.
@@ -20,7 +20,7 @@ run-example *args:
     export NEFOR_CONFIG_DIR="$NEFOR_DEV_DIR/examples/nefor-agent"
     export NEFOR_DATA_DIR="${HOME:?HOME must be set}/.local/share/nefor-example"
     export NEFOR_SESSIONS_DIR="$NEFOR_DATA_DIR/sessions"
-    export NEFOR_LUA_DEPENDENCIES_ROOT="$NEFOR_DEV_DIR/target/lua-dependencies"
+    export CARGO_TARGET_DIR="$NEFOR_DEV_DIR/target"
     unset NEFOR_RUNTIME_ROOT NEFOR_EXECUTABLE_ROOT NEFOR_LOG_FILE NEFOR_LOG_STDERR
     # Optional shared ChatGPT login: manually symlink $NEFOR_DATA_DIR/chatgpt-auth.json
     # to the existing distribution's auth file once. The launcher never creates the link.
@@ -201,20 +201,18 @@ test-tui-scenarios prepared="false":
     if [ -n "${NEFOR_TEST_DA_BINARY:-}" ]; then
       bun tools/stage-tui-local-package.ts "$repo" "$suite_dir" "$NEFOR_TEST_DA_BINARY"
       config_dir="$suite_dir/config"
-    else
-      # External packages are prepared once, outside the UI readiness deadline.
-      NEFOR_TEST_STARTER_CONFIG="$config_dir" NEFOR_DEV_DIR="$repo" \
-        NEFOR_DATA_DIR="$suite_dir/prepared" "$target/debug/nefor" \
-        --config "$repo/tests/tui/prepare-dependencies"
+      export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$repo.insteadOf"
+      export GIT_CONFIG_VALUE_0="https://github.com/amenocturne/nefor.git" GIT_ALLOW_PROTOCOL=file
     fi
+    # Prepare once using the same startup as the scenarios.
+    NEFOR_DEV_DIR="$repo" NEFOR_CONFIG_DIR="$config_dir" NEFOR_DATA_DIR="$suite_dir/prepared" \
+      "$target/debug/nefor" run --prepare-packages
     for scenario in "${scenarios[@]}"; do
       scenario_name="$(basename "$scenario" .json)"
       if [ -f "$suite_dir/$scenario_name.json" ]; then scenario="$suite_dir/$scenario_name.json"; fi
       data_dir="$suite_dir/$scenario_name"
       mkdir -p "$data_dir"
-      if [ -z "${NEFOR_TEST_DA_BINARY:-}" ]; then
-        cp -R "$suite_dir/prepared/plugins" "$data_dir/plugins"
-      fi
+      cp -R "$suite_dir/prepared/." "$data_dir/"
       fast_mock=1
       if [ "$scenario_name" = "starter-interrupt-recovery" ]; then fast_mock=0; fi
       tui-driver run-script "$scenario" \
@@ -226,7 +224,6 @@ test-tui-scenarios prepared="false":
         --env "CARGO_TARGET_DIR=$target" \
         --env "NEFOR_PREPARED_TESTS={{prepared}}" \
         --env "NEFOR_SESSIONS_DIR=$data_dir/sessions" \
-        --env "NEFOR_EXECUTABLE_ROOT=$target/debug" \
         --env NEFOR_DEFAULT_PROVIDER=mock-plugin \
         --env NEFOR_DEFAULT_MODEL=mock-model \
         --env NEFOR_ENABLE_CHATGPT=0 \

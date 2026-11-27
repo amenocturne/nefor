@@ -63,10 +63,12 @@ for plugin_lua in "$source_root"/plugins/*/lua; do
   mkdir -p "$runtime_root/plugins/$plugin_name"
   cp -R "$plugin_lua" "$runtime_root/plugins/$plugin_name/lua"
 done
+example="$dist_dir/share/nefor/examples/nefor-agent"
+cp -R "$source_root/examples/nefor-agent/." "$example/"
+commit=$(git -C "$source_root" rev-parse --verify HEAD)
+"$repo_root/tools/stamp-starter-packages.sh" "$example/config/packages.lua" "$commit"
 mkdir -p "$runtime_root/examples/nefor-agent"
-cp -R "$source_root/examples/nefor-agent/." "$runtime_root/examples/nefor-agent/"
-
-cp -R "$source_root/examples/nefor-agent/." "$dist_dir/share/nefor/examples/nefor-agent/"
+cp -R "$example/." "$runtime_root/examples/nefor-agent/"
 cp "$source_root/LICENSE" "$source_root/README.md" "$dist_dir/share/nefor/"
 if [ -f "$source_root/CHANGELOG.md" ]; then
   cp "$source_root/CHANGELOG.md" "$dist_dir/share/nefor/"

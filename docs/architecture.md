@@ -227,36 +227,20 @@ Pure Lua modules need only a composition-selected `package.path`; native modules
 also need a compatible binary in `package.cpath`. The debug library is available as part of the trusted Lua runtime; external
 modules may use its introspection facilities.
 
-## Distribution Lua dependencies
+## Starter packages
 
-The starter's package manager declares its Lua dependencies in
-`lua/nefor-pm/nefor-pm-dev-1.rockspec`. Its resolved artifact closure is pinned by
-version and SHA-256 in `lua/nefor-pm/dependencies.lock`. Distribution preparation
-uses LuaRocks to build a private platform-specific tree before runtime startup;
-the engine does not execute or discover this preparation. The tree contains only
-the locked closure. Preparation fails, without resolving new versions, when that
-closure does not satisfy the rockspec or one of the locked rocks.
+The starter compares the engine's full build commit with the exact nefor pin
+stamped into the installed config, or with checkout HEAD under `NEFOR_DEV_DIR`.
+An unstamped engine or a commit mismatch stops startup before cloning.
+It then clones the pinned Git loader if missing and loads one nefor package
+(Lua, plugin executables and MAG) plus `da`. Builds are declared in the starter's
+`config/packages.lua`. Nothing updates on startup and no lockfile is written.
+`nefor run --prepare-packages` uses the same path but exits before actors start.
+Clone and build progress goes to stderr; cached and development checkouts are quiet.
 
-Source installers and release bundles carry that tree as `lua-dependencies`
-under the immutable runtime root. The starter adds its ordinary Lua 5.4 search
-paths through `config.distribution`; `NEFOR_LUA_DEPENDENCIES_ROOT` explicitly
-selects another prepared tree for development or an alternate launcher. A
-separate composition may select different dependencies and a different manager.
-
-See [source-install prerequisites](source-install.md) for canonical program/version
-requirements, native discovery, overrides and isolated acceptance.
-`just prepare-distribution-lua-dependencies [tree]` prepares the private tree.
-Linux runtime modules
-require the system OpenSSL 3 libraries and CA certificates. On macOS preparation
-copies non-system dylib dependencies into the tree, rewrites their loader paths,
-and signs the modified files; release CI prepares each target separately.
-The copied OpenSSL keeps the certificate store compiled into its build; for
-Homebrew this is `/opt/homebrew/etc/openssl@3/cert.pem`. On a Mac without that
-file, HTTPS downloads fail certificate verification unless `SSL_CERT_FILE`
-names a store such as the system `/etc/ssl/cert.pem`.
-A generated native tree must not be reused across operating systems or CPU
-architectures. Preparation downloads explicit hash-locked HTTPS archives with curl;
-the installed package manager's HTTP path does not depend on those tools.
+The previous `lua/nefor-pm` loader and its native Lua tree remain for other
+compositions and existing distribution tooling; the starter no longer loads
+that tree. See [distribution tooling](source-install.md).
 
 ## What belongs in Lua
 

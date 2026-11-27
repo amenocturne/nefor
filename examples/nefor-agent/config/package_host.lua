@@ -1,0 +1,90 @@
+-- Adapter from the starter's engine bindings to the Git loader's host contract.
+local fs = nefor.fs
+local M = {}
+
+function M.run(argv, cwd)
+  return nefor.process.run { cmd = argv[1], args = { table.unpack(argv, 2) }, cwd = cwd }
+end
+
+function M.detail(result)
+  if type(result) ~= "table" then return tostring(result) end
+  return ("exit %s\n%s%s"):format(result.code, result.stdout, result.stderr):gsub("%s+$", "")
+end
+
+function M.progress(line)
+  io.stderr:write(line, "\n")
+  io.stderr:flush()
+end
+
+local function outcome(result)
+  if result.ok then return true end
+  return nil, result.error
+end
+
+M.fs = {
+  kind = function(path)
+    if fs.is_dir(path) then return "directory" end
+    if fs.exists(path) or fs.is_symlink(path) then return "other" end
+    return "missing"
+  end,
+  stage = function(parent)
+    local token, err = os.tmpname()
+    if not token then return nil, err end
+    os.remove(token)
+    local dir = parent .. "/.stage-" .. token:match("[^/]+$")
+    local ok
+    ok, err = outcome(fs.mkdir_p(dir))
+    if not ok then return nil, err end
+    return dir
+  end,
+  rename = os.rename,
+  remove_tree = function(path) return outcome(fs.remove_dir_all(path)) end,
+}
+
+function M.bootstrap(root, repo, pin)
+  local path = root .. "/commit-" .. pin
+  local kind = M.fs.kind(path)
+  if kind == "missing" then
+    M.progress("Installing package loader at " .. pin)
+    local stage, err = M.fs.stage(root)
+    if not stage then return nil, err end
+    local result = M.run { "git", "clone", "--no-local", "--no-checkout", "--", repo, stage }
+    if result.code == 0 then
+      result = M.run({ "git", "checkout", "--detach", pin, "--" }, stage)
+    end
+    if result.code ~= 0 then
+      M.fs.remove_tree(stage)
+      return nil, M.detail(result)
+    end
+    local ok
+    ok, err = os.rename(stage, path)
+    if not ok then
+      M.fs.remove_tree(stage)
+      return nil, err
+    end
+  elseif kind ~= "directory" then
+    return nil, "not a directory: " .. path
+  end
+  local loader, err = loadfile(path .. "/package-loader/load.lua")
+  if not loader then return nil, err end
+  return loader()
+end
+
+function M.expose(config, selected)
+  local roots = { config, selected.roots.lua, selected.roots.lua .. "/libs" }
+  -- The upstream checkout keeps plugin Lua beside the plugin sources.
+  local entries = assert(fs.list_dir(selected.path .. "/plugins"))
+  table.sort(entries, function(a, b) return a.name < b.name end)
+  for _, entry in ipairs(entries) do
+    local dir = selected.path .. "/plugins/" .. entry.name .. "/lua"
+    if entry.is_dir and fs.is_dir(dir) then roots[#roots + 1] = dir end
+  end
+  local paths = {}
+  for _, root in ipairs(roots) do
+    paths[#paths + 1] = root .. "/?.lua"
+    paths[#paths + 1] = root .. "/?/init.lua"
+  end
+  package.path = table.concat(paths, ";") .. ";" .. package.path
+end
+
+return M

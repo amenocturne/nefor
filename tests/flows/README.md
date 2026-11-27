@@ -7,9 +7,6 @@ or download dependencies. Prepare these beforehand:
 - The checkout's debug binaries (`cargo build --workspace --locked`; add
   `--offline` if Cargo's cache is ready). `CARGO_TARGET_DIR` can select a
   different build directory.
-- A native Lua dependency tree (`just prepare-distribution-lua-dependencies`),
-  at `target/lua-dependencies` by default (under `CARGO_TARGET_DIR` if set).
-  Set `NEFOR_LUA_DEPENDENCIES_ROOT` to use another prepared tree.
 - A local `da` executable at `NEFOR_TEST_DA_BINARY`, plus Bun, Bash, and Git on
   `PATH`. TUI flows also need the environment's `tui-driver` on `PATH`.
 

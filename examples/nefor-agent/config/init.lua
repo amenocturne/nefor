@@ -39,10 +39,6 @@ local function env_truthy(name)
   return v == "1" or v == "true" or v == "TRUE" or v == "yes" or v == "YES"
 end
 
-local distribution = require("config.distribution")
-
-M.bin = distribution.binary
-
 local DEFAULT_PROVIDER = local_options.provider or os.getenv("NEFOR_DEFAULT_PROVIDER") or "mock-plugin"
 local DEFAULT_MODEL    = local_options.model or os.getenv("NEFOR_DEFAULT_MODEL")
   or (DEFAULT_PROVIDER == "chatgpt" and "gpt-5.6-sol") or "mock-model"

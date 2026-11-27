@@ -41,6 +41,11 @@ fi
 test -x "$dist_dir/bin/nefor"
 test -x "$dist_dir/bin/mag"
 test -f "$dist_dir/share/nefor/examples/nefor-agent/init.lua"
+commit=$(git -C "$repo_root" rev-parse --verify HEAD)
+grep -Fxq "local nefor_commit = \"$commit\" -- installed nefor commit" \
+  "$dist_dir/share/nefor/examples/nefor-agent/config/packages.lua"
+cmp "$dist_dir/share/nefor/examples/nefor-agent/config/packages.lua" \
+    "$dist_dir/share/nefor/runtime/examples/nefor-agent/config/packages.lua"
 
 test -f "$dist_dir/share/nefor/runtime/lua/nefor-pm/init.lua"
 test -f "$dist_dir/share/nefor/runtime/lua-dependencies/dependencies.lock"

@@ -1,3 +1,4 @@
+import { localLoaderGit, useLocalClassifier } from "../../tools/starter-package-fixtures";
 import {
   accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
   readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
@@ -90,23 +91,7 @@ function stageStarter(config: string, files: string[], localDa: string) {
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(source, dest);
   }
-  // Same local classifier package override as tools/stage-tui-local-package.ts,
-  // but only in the tracked starter copy. No release archive can be selected.
-  const path = join(config, "config/packages.lua");
-  const source = readFileSync(path, "utf8");
-  const marker = 'local da_package = require("libs.tool-validator.da")';
-  if (source.split(marker).length !== 2) throw new Error("local da package fixture seam missing");
-  writeFileSync(path, source.replace(marker, `${marker}
-local release_package = da_package.release_package
-local da_package = {
-  release_package = function(opts)
-    local package = release_package(opts)
-    package.archive = nil
-    package.dir = ${JSON.stringify(localDa)}
-    return package
-  end,
-}
-`));
+  useLocalClassifier(config, localDa);
 }
 
 function runTui(flow: Flow, root: string, env: Record<string, string>, driver: string) {
@@ -189,16 +174,13 @@ function main() {
 
   const target = resolve(repo, process.env.CARGO_TARGET_DIR || "target");
   const bin = executable(join(target, "debug/nefor"), "run cargo build --workspace --locked first");
-  const dependencies = resolve(repo, process.env.NEFOR_LUA_DEPENDENCIES_ROOT || join(target, "lua-dependencies"));
-  if (!existsSync(join(dependencies, "lib/lua/5.4")) || !existsSync(join(dependencies, "share/lua/5.4"))) {
-    throw new Error(`${dependencies}: prepared native Lua tree required; see tests/flows/README.md`);
-  }
   const classifier = process.env.NEFOR_TEST_DA_BINARY;
   if (!classifier) throw new Error("set NEFOR_TEST_DA_BINARY to a prepared local da executable");
   const da = executable(resolve(repo, classifier), "set NEFOR_TEST_DA_BINARY to a prepared local da executable");
   const files = trackedStarterFiles();
   mkdirSync(join(repo, "tmp"), { recursive: true });
   const suite = mkdtempSync(join(repo, "tmp/check-flows."));
+  const git = localLoaderGit(repo);
   let failed = 0;
   for (const flow of selected) {
     for (const frontend of ["tui", "headless"] as const) {
@@ -225,14 +207,12 @@ function main() {
           XDG_DATA_HOME: join(home, ".local/share"),
           XDG_CACHE_HOME: join(home, ".cache"),
           XDG_STATE_HOME: join(home, ".local/state"),
-          GIT_CONFIG_NOSYSTEM: "1",
+          ...git,
           NEFOR_DEV_DIR: repo,
           CARGO_TARGET_DIR: target,
           NEFOR_CONFIG_DIR: config,
           NEFOR_DATA_DIR: data,
           NEFOR_SESSIONS_DIR: sessions,
-          NEFOR_EXECUTABLE_ROOT: join(target, "debug"),
-          NEFOR_LUA_DEPENDENCIES_ROOT: dependencies,
           NEFOR_DEFAULT_PROVIDER: "mock-plugin",
           NEFOR_DEFAULT_MODEL: "mock-model",
           NEFOR_MOCK_PROVIDER_SCRIPT: mock,

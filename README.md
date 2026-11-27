@@ -48,17 +48,9 @@ strip it down, or use it as a reference for your own distribution.
 
 ## Install
 
-From source:
-
-```sh
-git clone https://github.com/amenocturne/nefor
-cd nefor
-just install
-```
-
-Source installation also prepares the starter’s Lua dependencies. See the canonical
-[source-install prerequisites](docs/source-install.md) for installed programs,
-version-aware Lua/OpenSSL discovery, preflight and declared network inputs.
+Run the repository example in development mode with `just run-example`.
+This builds the engine and plugins from the checkout and uses that checkout's
+HEAD for the starter's commit check.
 
 ### Build a release archive
 
@@ -69,29 +61,17 @@ with a supported host target and a new output directory:
 just package aarch64-apple-darwin tmp/package
 ```
 
-This creates `tmp/package/nefor-aarch64-apple-darwin.tar.gz` and its SHA-256
-sidecar. The command builds the complete runtime and dependencies; official
-releases use the same command, pinned to the release commit. See the
+The archive's `share/nefor/examples/nefor-agent` contains the installed
+starter, with the exact nefor commit stamped into `config/packages.lua`.
+Use it with the archive's engine. `nefor run --prepare-packages` clones the
+pinned loader and packages and builds missing executables before the first
+run. The package builds require Cargo and the platform build prerequisites,
+and curl, tar and a SHA-256 utility for the classifier. See the
 [packaging prerequisites and details](docs/source-install.md#pinned-native-runtime-packaging).
 
-`just install` builds the engine and plugin binaries, then copies the starter
-composition to `~/.config/nefor`. Use lower-level targets when needed:
-
-```sh
-just install-nefor source     # source | latest | nightly
-just install-example safe     # safe | force
-```
-
-`install-example` refuses to overwrite an existing config unless you pass
-`force`.
-
-Or install the engine with brew:
-
-```sh
-brew install amenocturne/tap/nefor
-mkdir -p ~/.config/nefor
-cp -r $(brew --prefix)/share/nefor/examples/nefor-agent/* ~/.config/nefor/
-```
+This cutover is not published yet. The Git commits must be available to the
+public clone before an ordinary installed run works. The legacy `just install`
+config copy, Nix/Home Manager and Homebrew are not migrated here.
 
 The example ships with a deterministic offline mock provider, plus
 `openai-provider` for OpenAI-compatible APIs and `chatgpt-provider` for the

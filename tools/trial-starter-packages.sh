@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Owner-only acceptance check. Builds local artifacts; never pushes or publishes.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$repo"
+pin=$(git rev-parse --verify HEAD)
+loader=69a1f9cd8d7ac9f095d04a3a2f2443ed7f0b7d39
+# --no-local clone needs the objects reachable from an advertised ref.
+git merge-base --is-ancestor "$loader" "$pin"
+if [[ -z $(git for-each-ref --contains "$pin" --format='%(refname)' refs/heads) ]]; then
+  echo 'Check out a local branch containing the trial commit before running.' >&2
+  exit 2
+fi
+case "$(uname -s)/$(uname -m)" in
+  Darwin/arm64) target=aarch64-apple-darwin ;;
+  Linux/aarch64) target=aarch64-unknown-linux-gnu ;;
+  Linux/x86_64) target=x86_64-unknown-linux-gnu ;;
+  *) echo 'Unsupported native package host.' >&2; exit 2 ;;
+esac
+limit=$(command -v gtimeout || command -v timeout) || {
+  echo 'Install GNU timeout (timeout or gtimeout) before running.' >&2; exit 2;
+}
+mkdir -p "$repo/tmp"
+trial=$(mktemp -d "$repo/tmp/starter-trial.XXXXXX")
+echo "Trial files and logs: $trial"
+trap 'rc=$?; if (( rc != 0 )); then echo "Trial failed ($rc); inspect $trial" >&2; fi' EXIT
+unset NEFOR_VERSION_OVERRIDE NEFOR_BUILD_REVISION
+CARGO_TARGET_DIR="$trial/cargo-target" "$limit" -k 30s 45m \
+  just package "$target" "$trial/package" "$pin" > "$trial/package.log" 2>&1
+bundle="$trial/package/nefor-$target"
+engine="$bundle/bin/nefor"
+test -x "$engine"
+cp -R "$bundle/share/nefor/examples/nefor-agent" "$trial/match"
+cp -R "$trial/match" "$trial/mismatch"
+grep -Fxq "local nefor_commit = \"$pin\" -- installed nefor commit" "$trial/match/config/packages.lua"
+wrong="${pin%?}0"
+if [[ $wrong == "$pin" ]]; then wrong="${pin%?}1"; fi
+# The stamping script takes an unstamped input. Use it on this copy only.
+cp "$repo/examples/nefor-agent/config/packages.lua" "$trial/mismatch/config/packages.lua"
+"$repo/tools/stamp-starter-packages.sh" "$trial/mismatch/config/packages.lua" "$wrong"
+
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+export HOME="$trial/home" TMPDIR="$trial/temp"
+export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache" XDG_STATE_HOME="$HOME/state"
+mkdir -p "$HOME" "$TMPDIR"
+unset NEFOR_DEV_DIR NEFOR_LOG_STDERR GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=1 GIT_TERMINAL_PROMPT=0
+# Real clone/checkout through upload-pack; does NOT verify the public Nefor fetch.
+export GIT_CONFIG_KEY_0="url.$repo.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/amenocturne/nefor.git
+export GIT_ALLOW_PROTOCOL=file:https
+prepare() {
+  NEFOR_SESSIONS_DIR="$trial/$1-sessions" GIT_TRACE="$trial/$1-git.log" \
+    "$limit" -k 30s "$2" "$engine" --config "$trial/$1" --data-dir "$trial/$1-data" \
+      --log-file "$trial/$1-engine.log" run --prepare-packages > "$trial/$1.out" 2> "$trial/$1.err"
+}
+status=0
+prepare mismatch 30s || status=$?
+test "$status" -eq 2
+test ! -e "$trial/mismatch-data/package-loader"
+test ! -s "$trial/mismatch-git.log"
+grep -F 'nefor: engine_and_package_differ:' "$trial/mismatch.err" | grep -F "$pin" | \
+  grep -F "nefor package commit $wrong. Install the matching engine and starter together."
+
+prepare match 45m
+data="$trial/match-data"
+grep -Fx "Installing package loader at $loader" "$trial/match.err"
+grep -Fx 'Building nefor' "$trial/match.err"
+test "$(git -C "$data/package-loader/commit-$loader" rev-parse HEAD)" = "$loader"
+package="$data/packages/nefor/commit-$pin"
+test "$(git -C "$package" rev-parse HEAD)" = "$pin"
+test "$(readlink "$package/bin")" = target/release
+test -x "$package/bin/nefor"
+test -x "$data/packages/da/tag-v0%2e3%2e0/bin/da"
+test ! -e "$trial/match-sessions"
+echo 'PASS: match installed real packages; mismatch stopped before Git.'

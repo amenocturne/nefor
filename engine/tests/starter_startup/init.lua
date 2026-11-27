@@ -1,27 +1,20 @@
--- Exercise the shipped init, but never install packages, load config.local,
--- or give the broker an executable path for any actor.
+-- Exercise the shipped init and pinned loader without downloading packages
+-- or starting any peers.
 local root = assert(os.getenv("NEFOR_DEV_DIR"))
 local fixture = assert(os.getenv("NEFOR_STARTUP_FIXTURE"))
 NEFOR_CONFIG_DIR = root .. "/examples/nefor-agent"
-package.preload.config = function()
-  if fixture == "bad-config" then error("fixture: malformed config", 0) end
-  local function bin(name) return NEFOR_CONFIG_DIR .. "/nonexistent-fixture-bin/" .. name end
-  return {
-    active = { providers = fixture == "capability-loss" and {} or { { kind = "fixture-unknown" } }, bin = bin },
-    bin = bin,
-  }
-end
-local load_pm = assert(loadfile(root .. "/lua/nefor-pm/init.lua"))
-package.preload["nefor-pm"] = function()
-  local pm = load_pm()
-  pm.install = function()
-    assert(fixture == "unknown-provider" or fixture == "prepare" or fixture == "capability-loss",
-      "unexpected package installation")
-    assert(package.loaded.config, "package installation ran before config loading")
-    if fixture == "prepare" then print("fixture: prepared packages") end
+local read = dofile
+function dofile(path)
+  local value = read(path)
+  if path == NEFOR_CONFIG_DIR .. "/config/packages.lua" then
+    value.da.dev = assert(os.getenv("CARGO_TARGET_DIR"))
   end
-  pm.bin = function() return NEFOR_CONFIG_DIR .. "/nonexistent-fixture-bin/da" end
-  return pm
+  return value
+end
+package.preload.config = function()
+  assert(fixture ~= "prepare", "preparation must not compose actors")
+  if fixture == "bad-config" then error("fixture: malformed config", 0) end
+  return { active = { providers = fixture == "capability-loss" and {} or { { kind = "fixture-unknown" } } } }
 end
 if fixture == "capability-loss" then
   local session_id = "fixture-session"
