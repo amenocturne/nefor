@@ -34,7 +34,7 @@ local RunRegistry    = require("libs.lead-workflow.run-registry")
 local chat_emitter   = require("libs.chat-emitter")
 local envelope       = require("core.envelope")
 local replay_window  = require("core.replay_window")
-local results_lib    = require("libs.agentic-loop.results")
+local result_text    = require("nefor.mag_result_text")
 local tool_display   = require("nefor.tool_display")
 local tool           = require("libs.tool")
 local approval       = require("libs.tool.approval")
@@ -856,7 +856,7 @@ local function new(opts, test_hooks)
       conversation_id = owner.conversation_id,
       message = {
         role = "user",
-        content = results_lib.format_deferred(completion),
+        content = result_text.format_deferred(completion),
         input_cause = "internal_async_completion",
       },
     })

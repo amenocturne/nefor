@@ -49,6 +49,18 @@ fn starter_agentic_workflow_for_chat_model_switch() {
     }
 }
 
+#[test]
+fn deferred_mag_result_text() {
+    let lua = Lua::new();
+    set_package_path(&lua).expect("set package.path");
+    lua.load(include_str!(
+        "../../tests/lua/nefor/mag_result_text_test.lua"
+    ))
+    .set_name("tests/lua/nefor/mag_result_text_test.lua")
+    .exec()
+    .expect("deferred result text must match exactly");
+}
+
 fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
 

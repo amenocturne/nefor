@@ -55,7 +55,7 @@ local json = nefor.json
 
 local envelope        = require("core.envelope")
 local ids             = require("core.ids")
-local results_lib     = require("libs.agentic-loop.results")
+local result_text     = require("nefor.mag_result_text")
 local error_value     = require("nefor.error")
 local replay_window   = require("core.replay_window")
 local conversation_projection = require("libs.agentic-loop.conversation_projection")
@@ -162,7 +162,7 @@ local function new(opts, test_hooks)
 
   local emit           = envelope.emit
 
-  local format_deferred = results_lib.format_deferred
+  local format_deferred = result_text.format_deferred
   local request_lifecycle
   local fail_open_requests
 

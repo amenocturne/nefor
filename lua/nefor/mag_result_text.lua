@@ -1,4 +1,4 @@
--- lua/libs/agentic-loop/results.lua — result-payload formatting helpers.
+-- Pure text formatting for deferred MAG run completions.
 --
 -- Pure helpers; no module-level state. Safe to require from anywhere.
 
