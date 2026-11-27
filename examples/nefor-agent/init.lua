@@ -23,6 +23,17 @@ if dev == "" then dev = nil end
 specs.nefor.dev = dev
 
 local commit = specs.nefor.pin.value
+if not dev and not commit then
+  return stop_startup { code = "package_pin_missing", message = "Set NEFOR_DEV_DIR to the checkout or install a stamped starter." }
+end
+local version = nefor.engine.version()
+local built_at = version:match("%-g(%x+)$") or version:match("^(%x+)$")
+if not built_at or (#built_at ~= 40 and #built_at ~= 64) then
+  local detail = dev and (". Rebuild the engine from the Git checkout at " .. dev .. " to stamp its commit.")
+    or ("; nefor package commit " .. commit .. ". Install a commit-stamped engine and its matching starter together.")
+  return stop_startup { code = "engine_commit_missing", message = "Engine " .. version .. " has no exact build commit" .. detail }
+end
+
 local advice = "Install the matching engine and starter together."
 if dev then
   local head = host.run({ "git", "rev-parse", "--verify", "HEAD" }, dev)
@@ -30,16 +41,6 @@ if dev then
     return stop_startup { code = "dev_checkout", message = dev .. ": " .. host.detail(head) }
   end
   commit, advice = head.stdout:gsub("%s+$", ""), "Rebuild the engine from " .. dev .. "."
-elseif not commit then
-  return stop_startup { code = "package_pin_missing", message = "Set NEFOR_DEV_DIR to the checkout or install a stamped starter." }
-end
-local version = nefor.engine.version()
-local built_at = version:match("%-g(%x+)$") or version:match("^(%x+)$")
-if not built_at or (#built_at ~= 40 and #built_at ~= 64) then
-  return stop_startup { code = "engine_commit_missing",
-    message = ("Engine %s has no exact build commit; nefor package commit %s. %s"):format(version, commit,
-      dev and ("Rebuild the engine from the Git checkout at " .. dev .. " to stamp its commit.")
-        or "Install a commit-stamped engine and its matching starter together.") }
 end
 if built_at ~= commit then
   return stop_startup { code = "engine_and_package_differ",

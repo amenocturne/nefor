@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
 # Owner-only acceptance check. Builds local artifacts; never pushes or publishes.
 set -euo pipefail
+if [[ $# != 1 || ! $1 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+  echo "usage: $0 <full nefor commit>" >&2
+  exit 2
+fi
+pin=$1
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$repo"
-pin=$(git rev-parse --verify HEAD)
+head=$(git rev-parse --verify HEAD)
+if [[ $head != "$pin" ]]; then
+  echo "Trial revision $pin does not match HEAD $head." >&2
+  exit 2
+fi
+changes=$(git status --porcelain --untracked-files=all)
+if [[ -n $changes ]]; then
+  echo 'Run the trial from a clean checkout (including untracked files).' >&2
+  exit 2
+fi
 loader=69a1f9cd8d7ac9f095d04a3a2f2443ed7f0b7d39
 # --no-local clone needs the objects reachable from an advertised ref.
 git merge-base --is-ancestor "$loader" "$pin"
@@ -32,12 +46,16 @@ engine="$bundle/bin/nefor"
 test -x "$engine"
 cp -R "$bundle/share/nefor/examples/nefor-agent" "$trial/match"
 cp -R "$trial/match" "$trial/mismatch"
-grep -Fxq "local nefor_commit = \"$pin\" -- installed nefor commit" "$trial/match/config/packages.lua"
+marker="local nefor_commit = \"$pin\" -- installed nefor commit"
+packages="$trial/mismatch/config/packages.lua"
+if [[ $(grep -Fxc "$marker" "$packages") != 1 ]]; then
+  echo "Missing or duplicate bundled starter commit marker in $packages" >&2
+  exit 1
+fi
 wrong="${pin%?}0"
 if [[ $wrong == "$pin" ]]; then wrong="${pin%?}1"; fi
-# The stamping script takes an unstamped input. Use it on this copy only.
-cp "$repo/examples/nefor-agent/config/packages.lua" "$trial/mismatch/config/packages.lua"
-"$repo/tools/stamp-starter-packages.sh" "$trial/mismatch/config/packages.lua" "$wrong"
+sed "s/^$marker\$/local nefor_commit = \"$wrong\" -- installed nefor commit/" "$packages" > "$packages.changed"
+mv "$packages.changed" "$packages"
 
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export HOME="$trial/home" TMPDIR="$trial/temp"

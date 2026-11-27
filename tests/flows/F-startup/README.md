@@ -15,13 +15,27 @@ network download (`04`) is tested separately. `14`–`15` and `17` are source-on
 in the spec; `16` needs live login.
 
 For the opt-in native acceptance trial, the owner can run
-`bash tools/trial-starter-packages.sh` from the clean cutover branch on a
-supported native host with the [packaging prerequisites](../../../docs/source-install.md)
-and GNU `timeout`. The trial uses `just package`, then makes two disposable
-copies of the packaged starter. Expect the mismatching copy to exit 2 with
-both commits and install guidance, before Git runs; expect the matching copy
-to clone the pinned manager, build the real nefor package, and install `da`
-without starting a provider. Artifacts and logs remain under `tmp/`.
-The process-local Git URL rewrite makes unpublished Nefor commits available
-without a push. It does not verify the public Nefor fetch; public dependencies
-(including `da`) still use the network. No remote release is created.
+`bash tools/trial-starter-packages.sh FULL_REVISION` on a supported native host
+with the [packaging prerequisites](../../../docs/source-install.md#pinned-native-runtime-packaging)
+and GNU `timeout`. Pass the full commit ID for the clean checkout's HEAD. The
+commit must be reachable from a local branch for the trial's Git clone.
+
+Run from an environment where native Cargo builds work both for `just package`
+and for the starter's plain `cargo build --release --workspace --bins --locked`
+in the cloned package. Keep Cargo, Rust, the native compiler/linker, and their
+host-specific environment available (for example, the macOS SDK or a Nix
+build shell's compiler and linker settings). The trial switches to a disposable
+HOME and XDG roots for startup but preserves `CARGO_HOME` and `RUSTUP_HOME`;
+use absolute paths if overriding them. Packaging's Lua/OpenSSL prefix overrides
+are not a substitute for the native Cargo build environment.
+
+The trial makes two disposable copies of the packaged starter and changes only
+the stamped pin in the mismatch copy. Expect that copy to exit 2 with both
+commits and install guidance before Git runs; expect the matching copy to clone
+the pinned loader, build the real Nefor package, and install `da` without
+starting a provider. Artifacts and logs remain under `tmp/`.
+
+Both Nefor Git clones (loader and package) use a process-local URL rewrite to
+the local checkout. There is no public Nefor fetch, so this does not validate
+public availability of the pins. Other dependencies (including `da`) can still
+use the network. The trial does not push or publish.

@@ -28,16 +28,18 @@ NEFOR_DEV_DIR="$fixture/other" flow_assert F-startup-05 reject
 flow_assert F-startup-05 grep -Fq "nefor package commit $other. Rebuild the engine from $fixture/other" "$fixture/stderr"
 flow_assert F-startup-05 grep -Fq "$pin" "$fixture/stderr"
 
-# Override only the version binding in a disposable copy; no extra engine build
-# or production bypass. An abbreviated Git suffix is not an exact stamp.
+# Missing and abbreviated stamps must give rebuild guidance even when the dev
+# path cannot be queried. Override only the version binding in a disposable copy.
 cp -R "$NEFOR_CONFIG_DIR" "$fixture/unstamped"
-{
-  printf '%s\n' 'nefor.engine.version = function() return "0.0.0-1-gabcdef" end'
-  cat "$NEFOR_CONFIG_DIR/init.lua"
-} > "$fixture/unstamped/init.lua"
 export NEFOR_DATA_DIR="$fixture/unstamped-data"
-NEFOR_CONFIG_DIR="$fixture/unstamped" flow_assert F-startup-05 reject
-flow_assert F-startup-05 grep -Fxq "nefor: engine_commit_missing: Engine 0.0.0-1-gabcdef has no exact build commit; nefor package commit $pin. Rebuild the engine from the Git checkout at $repo to stamp its commit." "$fixture/stderr"
+for version in 0.0.0 0.0.0-1-gabcdef; do
+  {
+    printf 'nefor.engine.version = function() return "%s" end\n' "$version"
+    cat "$NEFOR_CONFIG_DIR/init.lua"
+  } > "$fixture/unstamped/init.lua"
+  NEFOR_DEV_DIR="$fixture/missing" NEFOR_CONFIG_DIR="$fixture/unstamped" flow_assert F-startup-05 reject
+  flow_assert F-startup-05 grep -Fxq "nefor: engine_commit_missing: Engine $version has no exact build commit. Rebuild the engine from the Git checkout at $fixture/missing to stamp its commit." "$fixture/stderr"
+done
 
 export NEFOR_DATA_DIR="$fixture/clone-failure"
 status=0
