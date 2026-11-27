@@ -40,6 +40,7 @@
 -- The composition supplies the selected root to `new` before
 -- activating the returned actor. Path: `<sessions-root>/<id>.jsonl`.
 
+local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
@@ -238,8 +239,8 @@ local function new(options, test_hooks)
     local ok, decoded = pcall(json_decode.owned, entry.payload)
     if ok and type(decoded) == "table" and type(decoded.body) == "table" then
       local kind = decoded.body.kind
-      if kind == "tool.register" or (type(kind) == "string" and kind:match("%.tool%.register$")) then return end
-      if kind == "tools.advertise" or (type(kind) == "string" and kind:match("%.tools%.advertise$")) then
+      if kind == tool_protocol.registered.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.registered)) then return end
+      if kind == tool_protocol.advertise.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.advertise)) then
         for _, schema in ipairs(decoded.body.tools or {}) do schema.display = nil end
         entry = { ts = entry.ts, origin = entry.origin, target = entry.target, payload = json.encode(decoded) }
       end
@@ -248,7 +249,7 @@ local function new(options, test_hooks)
       -- conversation history. Persisting either the request or the gate's UI
       -- announcement lets a later replay project stale authority that the fresh
       -- gate process does not hold.
-      if kind == "tool-gate.set_mode" or kind == "tool-gate.mode_changed" then return end
+      if kind == tool_protocol.set_mode.kind or kind == tool_protocol.mode_changed.kind then return end
       if type(kind) == "string" and kind:sub(1, 13) == "conversation." then
         local canonical = kind == conversation_protocol.fact_recorded.kind
           and decoded.body.duplicate ~= true

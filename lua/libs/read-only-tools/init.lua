@@ -10,6 +10,7 @@
 -- call.ok(text) or call.err(message). Included tools and extras share
 -- advertisement and dispatch on every live gate hello.
 
+local tool_protocol = require("nefor.tool_protocol")
 local tool = require("libs.tool")
 local envelope = require("core.envelope")
 local instruction_display = require("nefor.instruction_display")
@@ -37,7 +38,7 @@ local SOURCE_NAME = "read-only-tools"
 local function emit_result(body)
   local admitted = envelope.checked_emit_as(SOURCE_NAME, nil, body)
   if admitted then return end
-  local fallback, err = envelope.checked_emit_as(SOURCE_NAME, nil, { kind = "tool.result", id = body.id,
+  local fallback, err = envelope.checked_emit_as(SOURCE_NAME, nil, tool_protocol.result { id = body.id,
     error = "read-only-tools: response could not be published", error_code = "output_rejected" })
   if not fallback then error({ kind = "tool_output_unavailable", error = err }, 0) end
 end

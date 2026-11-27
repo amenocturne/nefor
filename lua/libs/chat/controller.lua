@@ -4,6 +4,7 @@
 -- `tui.scroll_*` / `tui.copy_to_clipboard` side-effect bindings.
 
 local graph_protocol = require("nefor.graph_protocol")
+local tool_protocol = require("nefor.tool_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local approval_protocol = require("nefor.approval_protocol")
@@ -1783,7 +1784,7 @@ local default_handlers = {
   [conversation_protocol.usage_query_unavailable.kind] = handle_usage_unavailable,
   [conversation_protocol.usage_query_rejected.kind] = handle_usage_error,
   [conversation_protocol.usage_publish_rejected.kind] = handle_usage_error,
-  ["tool.register"]               = handle_tool_register,
+  [tool_protocol.registered.kind]               = handle_tool_register,
   [chat_protocol.graph_result_appended.kind] = handle_graph_result_append,
   [chat_protocol.popup.kind] = handle_popup,
   [chat_protocol.toast.kind] = handle_toast,
@@ -1793,7 +1794,7 @@ local default_handlers = {
   [chat_protocol.models_listed.kind] = handle_models_listed,
   [chat_protocol.auth_status.kind] = handle_auth_status,
   [approval_protocol.permission_requested.kind] = handle_tool_popup_request,
-  ["tool-gate.mode_changed"]      = handle_gate_mode_changed,
+  [tool_protocol.mode_changed.kind]      = handle_gate_mode_changed,
   [graph_protocol.run_started.kind] = handle_mag_run_started,
   [graph_protocol.nodes_declared.kind] = handle_mag_nodes_declared,
   [graph_protocol.arrival.kind] = handle_mag_arrival,

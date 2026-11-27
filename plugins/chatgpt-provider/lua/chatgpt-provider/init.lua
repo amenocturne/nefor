@@ -1,3 +1,4 @@
+local tool_protocol = require("nefor.tool_protocol")
 local oa = require("openai-provider")
 local json_data = require("nefor.json_copy")
 local tool = require("libs.tool")
@@ -222,6 +223,9 @@ end
 local function translator(name, options)
   local t = oa.translator(name)
   local prefix = name .. "."
+  local prepare_kind = tool_protocol.addressed(name, tool_protocol.prepare).kind
+  local invoke_kind = tool_protocol.addressed(name, tool_protocol.invoke).kind
+  local cancel_kind = tool_protocol.addressed(name, tool_protocol.cancel).kind
   local base_outbound = t.outbound
   local base_inbound = t.inbound
   options = options or {}
@@ -385,12 +389,12 @@ local function translator(name, options)
       if body.kind == t.kinds.completion_request or body.kind == "ProviderRequest" then return nil end
       -- The gate asks what a web read means before deciding to run it; the
       -- answer is published by the tool source, nothing reaches the provider.
-      if body.kind == prefix .. "tool.prepare" then
+      if body.kind == prepare_kind then
         if not nonempty(trusted_tool_gate) or env.from ~= trusted_tool_gate then return nil end
         t.tool_source.prepare(body)
         return nil
       end
-      if body.kind == prefix .. "tool.invoke" then
+      if body.kind == invoke_kind then
         if not nonempty(trusted_tool_gate) or env.from ~= trusted_tool_gate then return nil end
         lowered = nil
         t.tool_source.invoke(body)
@@ -398,7 +402,7 @@ local function translator(name, options)
         lowered = nil
         return request
       end
-      if body.kind == prefix .. "tool.cancel" and nonempty(body.id) then
+      if body.kind == cancel_kind and nonempty(body.id) then
         if not nonempty(trusted_tool_gate) or env.from ~= trusted_tool_gate then return nil end
         local call = t.tool_source.cancel(body)
         local request = call and call.request

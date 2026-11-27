@@ -113,6 +113,7 @@
 -- is answered exactly like a tool that does not exist. The tool gate words the
 -- same message over the whole registry.
 
+local tool_protocol = require("nefor.tool_protocol")
 local json_decode = require("core.json_decode")
 local json_data = require("nefor.json_copy")
 local envelope = require("core.envelope")
@@ -358,6 +359,9 @@ function M.source(opts)
     ordered[#ordered + 1] = definition
   end
 
+  local prepare_kind = tool_protocol.addressed(name, tool_protocol.prepare).kind
+  local invoke_kind = tool_protocol.addressed(name, tool_protocol.invoke).kind
+  local cancel_kind = tool_protocol.addressed(name, tool_protocol.cancel).kind
   local pending = {}
   local source = { name = name, tools = ordered }
 
@@ -366,8 +370,7 @@ function M.source(opts)
   function source.advertisement(gate)
     local tools = {}
     for index, definition in ipairs(ordered) do tools[index] = definition.spec() end
-    return {
-      kind = gate .. ".tools.advertise",
+    return tool_protocol.addressed(gate, tool_protocol.advertise) {
       source = name,
       tools = mark_array(tools),
     }
@@ -384,7 +387,7 @@ function M.source(opts)
   -- onto the envelope: `output` or `error`, plus any result metadata.
   function source.result(id, fields)
     pending[id] = nil
-    emit(copy_fields(fields, { kind = "tool.result", id = id }))
+    emit(copy_fields(fields, tool_protocol.result { id = id }))
   end
 
   -- One call of one tool. `call.phase` is "prepare" until the tool has
@@ -415,7 +418,7 @@ function M.source(opts)
       source.result(id, result)
     end
     function call.stream(stream, text, fields)
-      emit(copy_fields(fields, { kind = "tool.stream", id = id, stream = stream, text = text }))
+      emit(copy_fields(fields, tool_protocol.stream { id = id, stream = stream, text = text }))
     end
     function call.settled() return pending[id] ~= call end
     -- Answer the decision a deferred `decide` promised.
@@ -428,7 +431,7 @@ function M.source(opts)
         return
       end
       call.phase = "prepared"
-      emit({ kind = "tool.prepared", id = id, decision = result, reason = reason })
+      emit(tool_protocol.prepared { id = id, decision = result, reason = reason })
     end
     return call
   end
@@ -565,9 +568,9 @@ function M.source(opts)
   -- Dispatch a decoded bus body addressed to this source.
   function source.receive(body)
     local kind = type(body) == "table" and body.kind or nil
-    if kind == name .. ".tool.prepare" then return source.prepare(body) end
-    if kind == name .. ".tool.invoke" then return source.invoke(body) end
-    if kind == name .. ".tool.cancel" then return source.cancel(body) ~= nil end
+    if kind == prepare_kind then return source.prepare(body) end
+    if kind == invoke_kind then return source.invoke(body) end
+    if kind == cancel_kind then return source.cancel(body) ~= nil end
     return false
   end
 

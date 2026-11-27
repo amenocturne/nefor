@@ -41,6 +41,7 @@
 -- options; this actor reads the manager-owned conversation view and delivers the
 -- expanded native request directly to its process.
 
+local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local provider_protocol = require("nefor.provider_protocol")
@@ -1030,7 +1031,7 @@ function M.spawn_spec(name, command, opts)
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
       -- The gate's public registry: kept for the per-policy tool descriptions.
-      if not env.replay and type(env.body) == "table" and env.body.kind == "tool.register"
+      if not env.replay and type(env.body) == "table" and env.body.kind == tool_protocol.registered.kind
           and type(env.body.tools) == "table" then
         registered_tools = {}
         for _, spec in ipairs(env.body.tools) do
@@ -1054,7 +1055,7 @@ function M.spawn_spec(name, command, opts)
         end
       else
         local body = env.body
-        if kind == "tool.action_scope_entered" and project_skills then
+        if kind == tool_protocol.action_scope_entered.kind and project_skills then
           if body.invocation.provider == name then project_skills(body.invocation.conversation_id, body.root) end
           goto continue
         end

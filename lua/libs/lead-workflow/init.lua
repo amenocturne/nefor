@@ -22,6 +22,7 @@
 -- canceled.
 
 local graph_protocol = require("nefor.graph_protocol")
+local tool_protocol = require("nefor.tool_protocol")
 local session_protocol = require("nefor.session_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local json_decode = require("core.json_decode")
@@ -222,11 +223,14 @@ local function new(opts, test_hooks)
   }
 
   local SOURCE_NAME = "lead-workflow"
+  local invoke_kind = tool_protocol.addressed(SOURCE_NAME, tool_protocol.invoke).kind
+  local prepare_kind = tool_protocol.addressed(SOURCE_NAME, tool_protocol.prepare).kind
+  local cancel_kind = tool_protocol.addressed(SOURCE_NAME, tool_protocol.cancel).kind
   local tool_delivery_invocations = {
-    [tool_gate] = tool_gate .. ".tool.invoke",
-    [SOURCE_NAME] = SOURCE_NAME .. ".tool.invoke",
-    ["basic-tools"] = "basic-tools.capability.invoke",
-    ["git-worktree"] = "git-worktree.capability.invoke",
+    [tool_gate] = tool_protocol.addressed(tool_gate, tool_protocol.invoke).kind,
+    [SOURCE_NAME] = invoke_kind,
+    ["basic-tools"] = tool_protocol.addressed("basic-tools", tool_protocol.capability_invoke).kind,
+    ["git-worktree"] = tool_protocol.addressed("git-worktree", tool_protocol.capability_invoke).kind,
   }
 
   local register_active_run
@@ -249,13 +253,13 @@ local function new(opts, test_hooks)
   local tool_source
 
   local function emit_tool_result(body)
-    if body.kind == "tool.result" and current_invocation and current_invocation.id == body.id then
+    if body.kind == tool_protocol.result.kind and current_invocation and current_invocation.id == body.id then
       if current_invocation.settled then return end
       current_invocation.settled = true
     end
     local admitted = envelope.checked_emit_as(SOURCE_NAME, nil, body)
     if admitted then return end
-    local fallback = envelope.checked_emit_as(SOURCE_NAME, nil, { kind = "tool.result", id = body.id,
+    local fallback = envelope.checked_emit_as(SOURCE_NAME, nil, tool_protocol.result { id = body.id,
       error = "lead-workflow: response could not be published; prior effects are unknown",
       error_code = "output_rejected" })
     if not fallback then
@@ -2148,14 +2152,14 @@ local function new(opts, test_hooks)
     -- Tool invocations from the gate. Live path only — during replay the
     -- gate doesn't re-issue invokes (replay_window suppresses to_plugin
     -- delivery on the gate wrapper), but we guard explicitly to be safe.
-    if kind == "lead-workflow.tool.invoke" then
+    if kind == invoke_kind then
       if replay_window.active() then return end
       handle_tool_invoke(body)
       return
     end
 
     -- The gate asks what a call means before it decides whether to run it.
-    if kind == "lead-workflow.tool.prepare" then
+    if kind == prepare_kind then
       if replay_window.active() then return end
       tool_source.prepare(body)
       return
@@ -2177,7 +2181,7 @@ local function new(opts, test_hooks)
     end
 
     -- Gate-forwarded cancel addresses the source's inner firing id.
-    if kind == "lead-workflow.tool.cancel" then
+    if kind == cancel_kind then
       if replay_window.active() then return end
       tool_source.cancel(body)
       if run_registry:detach_waiter(body.id) then return end
@@ -2231,7 +2235,7 @@ local function new(opts, test_hooks)
           if correlation.kind == invoke_kind
               and type(correlation.id) == "string" then
             identified = true
-            emit_as(peer, nil, { kind = "tool.result", id = correlation.id,
+            emit_as(peer, nil, tool_protocol.result { id = correlation.id,
               error = "Invocation was not delivered; earlier effects are unknown" })
           end
         end

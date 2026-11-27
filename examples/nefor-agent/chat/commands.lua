@@ -1,3 +1,4 @@
+local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local tui_lib = require("nefor-tui")
 local W = tui_lib.widget
@@ -100,7 +101,7 @@ return function(msg, state)
     local s = shallow_merge(state, { input_value = "", completion = NIL_SENTINEL })
     return s, {
       { kind = "send_to", target = "engine",
-        body = { kind = "tool-gate.set_mode", mode = cmd } },
+        body = tool_protocol.set_mode { mode = cmd } },
     }
   end
   if cmd == "raw" then

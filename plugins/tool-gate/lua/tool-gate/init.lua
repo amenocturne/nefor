@@ -1,6 +1,7 @@
 -- Plugin lib for the tool-gate binary. Translation primitives + two
 -- side-effect bridges (huge-output dump-to-file, instruction reminders).
 
+local tool_protocol = require("nefor.tool_protocol")
 local envelope         = require("core.envelope")
 local tool_output_dump = require("tool-gate.tool_output_dump")
 local agents_md        = require("tool-gate.agents_md")
@@ -10,7 +11,7 @@ local M = {}
 ---@param body table|nil
 ---@return boolean
 local function is_tool_result(body)
-  return type(body) == "table" and body.kind == "tool.result"
+  return type(body) == "table" and body.kind == tool_protocol.result.kind
 end
 
 -- Build a translator scoped to a particular gate name.
@@ -21,15 +22,15 @@ function M.translator(gate_name)
     "tool-gate.translator: gate_name required")
 
   local hello_kind  = gate_name .. ".hello"
-  local outbound_invoke_kind = gate_name .. ".tool.invoke"
+  local outbound_invoke_kind = tool_protocol.addressed(gate_name, tool_protocol.invoke).kind
 
   local t = {
     gate_name = gate_name,
     kinds = {
       hello                  = hello_kind,
       outbound_tool_invoke   = outbound_invoke_kind,
-      tool_result            = "tool.result",
-      tool_advertise         = gate_name .. ".tools.advertise",
+      tool_result            = tool_protocol.result.kind,
+      tool_advertise         = tool_protocol.addressed(gate_name, tool_protocol.advertise).kind,
     },
   }
 

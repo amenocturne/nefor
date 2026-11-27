@@ -1,0 +1,33 @@
+-- Tool source, gate, and native capability messages keep their wire spellings.
+local message = require("nefor.message_type").new
+
+local M = {
+  advertise = message("tools.advertise"),
+  registered = message("tool.register"),
+  prepare = message("tool.prepare"),
+  prepared = message("tool.prepared"),
+  invoke = message("tool.invoke"),
+  cancel = message("tool.cancel"),
+  result = message("tool.result"),
+  stream = message("tool.stream"),
+  action_scope_entered = message("tool.action_scope_entered"),
+  set_mode = message("tool-gate.set_mode"),
+  mode_changed = message("tool-gate.mode_changed"),
+  capability_invoke = message("capability.invoke"),
+  capability_cancel = message("capability.cancel"),
+  capability_result = message("capability.result"),
+  capability_stream = message("capability.stream"),
+}
+
+function M.addressed(peer, value)
+  return message(peer .. "." .. value.kind)
+end
+
+-- Observers that already accept any peer-qualified kind need only the suffix.
+-- Receivers with a known peer should compare its addressed kind instead.
+function M.has_addressed_kind(kind, value)
+  local suffix = "." .. value.kind
+  return kind:sub(-#suffix) == suffix
+end
+
+return M

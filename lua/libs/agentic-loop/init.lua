@@ -46,6 +46,7 @@
 --   * `sessions.session_end`             — teardown
 
 local graph_protocol = require("nefor.graph_protocol")
+local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
@@ -1075,8 +1076,7 @@ local function new(opts, test_hooks)
   local function set_mode(mode)
     if mode == "normal" then mode = "safe" end
     if mode ~= "safe" and mode ~= "auto" and mode ~= "yolo" then return end
-    emit(state.config.tool_gate, {
-      kind = "tool-gate.set_mode",
+    emit(state.config.tool_gate, tool_protocol.set_mode {
       mode = mode,
     })
     nefor.log.info("agentic-loop.set_mode: tool-gate mode requested", { mode = mode })
@@ -2122,8 +2122,8 @@ local function new(opts, test_hooks)
 
     -- Lead-scoped tool + stream observation.
     if type(kind) == "string" then
-      if kind:match("%.tool%.invoke$") then handle_gate_invoke(body); return end
-      if kind == "tool.result" then handle_gate_result(body); return end
+      if tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) then handle_gate_invoke(body); return end
+      if kind == tool_protocol.result.kind then handle_gate_result(body); return end
     end
   end
 

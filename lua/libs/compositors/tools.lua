@@ -26,6 +26,7 @@
 local json = nefor.json
 
 local graph_protocol = require("nefor.graph_protocol")
+local tool_protocol = require("nefor.tool_protocol")
 local actor        = require("core.actor")
 local envelope     = require("core.envelope")
 local gate_lib         = require("tool-gate")
@@ -94,14 +95,13 @@ function M.gate_spec(gate_name, command, opts)
     local body = env.body
     local invocation = body.invocation
     if opts.publish_action_scope and type(body.kind) == "string"
-        and body.kind:match("%.tool%.invoke$") and invocation and invocation.conversation_id then
+        and tool_protocol.has_addressed_kind(body.kind, tool_protocol.invoke) and invocation and invocation.conversation_id then
       local seen = {}
       for _, folder in ipairs(instruction_files.folders_for_tool_call(body.name, body.args, nefor.fs.getcwd())) do
         local root = instruction_files.resolve_scope(folder, nil, instruction_cwd)
         if not seen[root] then
           seen[root] = true
-          translator.publish({
-            kind = "tool.action_scope_entered",
+          translator.publish(tool_protocol.action_scope_entered {
             root = root,
             invocation = invocation,
           }, nil)
@@ -206,11 +206,13 @@ function M.capability_tools_spec(opts)
       type = "event", from = name, ts = nefor.engine.now(), body = body,
     }))
   end
+  local invoke_capability = tool_protocol.addressed(name, tool_protocol.capability_invoke)
+  local cancel_capability = tool_protocol.addressed(name, tool_protocol.capability_cancel)
   local capability = {}
   function capability.invoke(call, capability_name, args)
     pending[call.id] = call
     local encoded, payload = pcall(json.encode, { type = "event", from = name,
-      ts = nefor.engine.now(), body = { kind = name .. ".capability.invoke",
+      ts = nefor.engine.now(), body = invoke_capability {
         id = call.id, capability = capability_name, args = args } })
     local admitted, fault
     if encoded then admitted, fault = pcall(nefor.engine.deliver, name, payload) end
@@ -220,7 +222,7 @@ function M.capability_tools_spec(opts)
     call.err("Capability invocation publication failed; prior effects are unknown")
   end
   function capability.cancel(call)
-    local admitted, fault = pcall(deliver, { kind = name .. ".capability.cancel", id = call.id })
+    local admitted, fault = pcall(deliver, cancel_capability { id = call.id })
     if not admitted then
       if not (nefor.engine.error_kind and nefor.engine.error_kind(fault)) then error(fault, 0) end
       -- A rejected cancel cannot prove that the native operation stopped.
@@ -236,16 +238,16 @@ function M.capability_tools_spec(opts)
     local admitted = envelope.checked_emit_as(name, nil, body)
     if admitted then return end
     local call = pending[body.id]
-    if call and body.kind == "tool.stream" then capability.cancel(call) end
+    if call and body.kind == tool_protocol.stream.kind then capability.cancel(call) end
     pending[body.id] = nil
-    if body.kind == "tool.stream" then
+    if body.kind == tool_protocol.stream.kind then
       source.result(body.id, { error_code = "output_rejected",
         error = "Capability stream publication failed; prior effects are unknown" })
       return
     end
-    if body.kind ~= "tool.result" then error({ kind = "tool_output_unavailable" }, 0) end
-    local fallback = envelope.checked_emit_as(name, nil, {
-      kind = "tool.result", id = body.id, error_code = "output_rejected",
+    if body.kind ~= tool_protocol.result.kind then error({ kind = "tool_output_unavailable" }, 0) end
+    local fallback = envelope.checked_emit_as(name, nil, tool_protocol.result {
+      id = body.id, error_code = "output_rejected",
       error = "Capability response publication failed; prior effects are unknown",
     })
     if not fallback then
@@ -258,13 +260,13 @@ function M.capability_tools_spec(opts)
   local function from_plugin(envs)
     for _, env in ipairs(envs) do
       local body = env.body
-      if type(body) == "table" and body.kind == "capability.result" then
+      if type(body) == "table" and body.kind == tool_protocol.capability_result.kind then
         local call = pending[body.id]
         pending[body.id] = nil
         if call then
           if body.error ~= nil then call.err(body.error) else call.ok(body.output) end
         end
-      elseif type(body) == "table" and body.kind == "capability.stream" then
+      elseif type(body) == "table" and body.kind == tool_protocol.capability_stream.kind then
         local call = pending[body.id]
         if call then call.stream(body.stream, body.text, { skipped_bytes = body.skipped_bytes }) end
       elseif type(body) == "table" then

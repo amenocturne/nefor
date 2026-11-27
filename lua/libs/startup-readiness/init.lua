@@ -4,6 +4,7 @@
 -- explicit liveness from every actor the first turn needs and the complete
 -- public tool catalog assembled by tool-gate.
 
+local tool_protocol = require("nefor.tool_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local M = {}
 
@@ -99,7 +100,7 @@ local function new_barrier(opts)
     if plugin then live_plugins[plugin] = true end
     if kind == chat_protocol.surface_ready.kind then live_plugins["chat-surface"] = true end
 
-    if kind == "tool.register" then
+    if kind == tool_protocol.registered.kind then
       local replacement = {}
       for _, schema in ipairs(body.tools or {}) do
         if type(schema) == "table" and type(schema.name) == "string" then
