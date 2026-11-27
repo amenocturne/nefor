@@ -30,6 +30,7 @@ pub mod kernel {
             let host = LuaHost::load_kernel(
                 &manifest.join("lua/mag-kernel/init.lua"),
                 Some(&manifest.join("../../lua")),
+                manifest.display().to_string(),
                 None,
             )
             .expect("load shipped kernel");
@@ -1619,7 +1620,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             let dir = std::env::temp_dir().join(format!("mag-kernel-{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("mkdir");
             let path = write_kernel(&dir, "nefor.log(\"hi\")\nreturn { name = \"k\" }");
-            let host = LuaHost::load_kernel(&path, None, None).expect("load");
+            let host = LuaHost::load_kernel(&path, None, ".".into(), None).expect("load");
             assert_eq!(host.kernel_name().as_deref(), Some("k"));
             std::fs::remove_dir_all(&dir).ok();
         }
@@ -1629,7 +1630,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             let dir = std::env::temp_dir().join(format!("mag-kernel-nt-{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("mkdir");
             let path = write_kernel(&dir, "return 42");
-            let err = match LuaHost::load_kernel(&path, None, None) {
+            let err = match LuaHost::load_kernel(&path, None, ".".into(), None) {
                 Ok(_) => panic!("expected KernelNotTable error"),
                 Err(e) => e,
             };
@@ -1642,6 +1643,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             let err = match LuaHost::load_kernel(
                 std::path::Path::new("/nonexistent/mag/kernel.lua"),
                 None,
+                ".".into(),
                 None,
             ) {
                 Ok(_) => panic!("expected KernelRead error"),
@@ -1666,7 +1668,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                 return { name = "bindings" }
                 "#,
             );
-            let host = LuaHost::load_kernel(&path, None, None).expect("load");
+            let host = LuaHost::load_kernel(&path, None, ".".into(), None).expect("load");
             let drained = host.drain_emits().expect("drain");
             assert_eq!(drained.len(), 1, "one queued emit");
             assert_eq!(
@@ -1703,7 +1705,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                 }
                 "#,
             );
-            let host = LuaHost::load_kernel(&path, None, None).expect("load");
+            let host = LuaHost::load_kernel(&path, None, ".".into(), None).expect("load");
             let contracts = host.registry_contracts().expect("contracts");
             assert_eq!(contracts[0]["identity"], "nefor.factory.example");
             assert_eq!(contracts[0]["type_scheme"]["variables"][0], "T");
@@ -2211,6 +2213,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         let host = LuaHost::load_kernel(
             &manifest.join("lua/mag-kernel/init.lua"),
             Some(&manifest.join("../../lua")),
+            manifest.display().to_string(),
             None,
         )
         .expect("kernel");

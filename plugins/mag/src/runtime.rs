@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 
 use crate::bridge::CapabilityBridge;
 use crate::error::MagError;
-use crate::kernel::{resolve_data_root, ExecutionModelSnapshot, LuaHost, RunCompletion, TeardownReason};
+use crate::kernel::{ExecutionModelSnapshot, LuaHost, RunCompletion, TeardownReason};
 
 /// A run driven asynchronously to completion: the execute reply is deferred
 /// until that run signals `mag.run_complete` or `mag.run_failed` (via inbound
@@ -177,8 +177,17 @@ async fn run() -> Result<(), MagError> {
     let lua_root = arg_value("--lua-root").map(PathBuf::from);
     let kernel_path = resolve_kernel_path(lua_root.as_deref())?;
     tracing::info!(path = %kernel_path.display(), "loading mag kernel");
-    let sessions_root = arg_value("--sessions-root").unwrap_or_else(|| standalone_sessions_root());
-    let host = LuaHost::load_kernel(&kernel_path, lua_root.as_deref(), Some(sessions_root))?;
+    let mut args = std::env::args().skip(1);
+    let data_root = if args.any(|arg| arg == "--data-root") {
+        args.next()
+            .filter(|root| !root.is_empty() && !root.starts_with('-'))
+            .ok_or(MagError::MissingDataRoot)?
+    } else {
+        standalone_data_root()
+    };
+    let sessions_root = arg_value("--sessions-root")
+        .unwrap_or_else(|| standalone_sessions_root(&data_root));
+    let host = LuaHost::load_kernel(&kernel_path, lua_root.as_deref(), data_root, Some(sessions_root))?;
 
     // Advertise the registry's factory names on hello so the control plane has
     // a validation snapshot from plugin startup — the source of truth for
@@ -209,12 +218,30 @@ async fn run() -> Result<(), MagError> {
     Ok(())
 }
 
+/// Direct launches without `--data-root` retain the executable defaults.
+fn standalone_data_root() -> String {
+    if let Some(d) = std::env::var_os("NEFOR_DATA_DIR") {
+        if !d.is_empty() {
+            return d.to_string_lossy().into_owned();
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        if !xdg.is_empty() {
+            return format!("{}/nefor", xdg.to_string_lossy());
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return format!("{}/.local/share/nefor", home.to_string_lossy());
+    }
+    String::from("/tmp/nefor")
+}
+
 /// Direct MAG launches without a composition still select their existing sessions root here.
-fn standalone_sessions_root() -> String {
+fn standalone_sessions_root(data_root: &str) -> String {
     std::env::var_os("NEFOR_SESSIONS_DIR")
         .filter(|value| !value.is_empty())
         .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| format!("{}/sessions", resolve_data_root()))
+        .unwrap_or_else(|| format!("{data_root}/sessions"))
 }
 
 /// Resolve where the kernel entry Lua lives, highest precedence first:

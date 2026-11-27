@@ -204,6 +204,7 @@ impl LuaHost {
     /// via `--lua-root` argv; `None` falls back to the search in
     /// [`set_kernel_path`].
     ///
+    /// `data_root` supplies `nefor.fs.data_root()` and the shared Lua fallback.
     /// `sessions_root` is selected by the caller and exposed to the kernel via
     /// `nefor.fs.sessions_root()`; fixtures without persistence pass `None`.
     ///
@@ -214,6 +215,7 @@ impl LuaHost {
     pub fn load_kernel(
         path: &Path,
         lua_root: Option<&Path>,
+        data_root: String,
         sessions_root: Option<String>,
     ) -> Result<Self, MagError> {
         let source = std::fs::read_to_string(path).map_err(|source| MagError::KernelRead {
@@ -222,7 +224,6 @@ impl LuaHost {
         })?;
 
         let lua = Lua::new();
-        let data_root = resolve_data_root();
         install_nefor(&lua, data_root.clone(), sessions_root)?;
         if let Some(dir) = path.parent() {
             set_kernel_path(&lua, dir, lua_root, &data_root)?;
@@ -598,26 +599,6 @@ fn apply_outcome(res: &Table) -> Result<ApplyOutcome, MagError> {
 /// non-string value.
 fn kernel_name(kernel: &Table) -> Option<String> {
     kernel.get::<Option<String>>("name").ok().flatten()
-}
-
-/// Resolve the data root the same way the ecosystem does: `NEFOR_DATA_DIR`,
-/// then `XDG_DATA_HOME/nefor`, then `~/.local/share/nefor`. Used for the plugin
-/// VM's `nefor.fs.data_root()` binding, search paths, and standalone path selection.
-pub fn resolve_data_root() -> String {
-    if let Some(d) = std::env::var_os("NEFOR_DATA_DIR") {
-        if !d.is_empty() {
-            return d.to_string_lossy().into_owned();
-        }
-    }
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
-            return format!("{}/nefor", xdg.to_string_lossy());
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        return format!("{}/.local/share/nefor", home.to_string_lossy());
-    }
-    String::from("/tmp/nefor")
 }
 
 /// Point `package.path` at the kernel file's directory (so the entry chunk can

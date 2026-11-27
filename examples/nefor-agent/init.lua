@@ -502,6 +502,7 @@ actor.spawn(actor.identity_spec("mag", {
   executables["mag-plugin"],
   "--tool-gate", tool_settings.gate,
   "--lua-root", LUA_ROOT,
+  "--data-root", nefor.fs.data_root(),
   "--sessions-root", sessions_root,
 }))
 

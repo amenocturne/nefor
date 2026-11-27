@@ -1197,6 +1197,7 @@ mod project_build_tests {
         LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
             Some(&root.join("../../lua")),
+            root.display().to_string(),
             None,
         )
         .unwrap()
@@ -1330,7 +1331,7 @@ let n0 = 0
         "return {preflight_program = function() return {ok=true} end}",
     )
     .unwrap();
-    let accepted = LuaHost::load_kernel(&kernel, None, None).unwrap();
+    let accepted = LuaHost::load_kernel(&kernel, None, ".".into(), None).unwrap();
     let request = serde_json::json!({"project_root":project.path(), "entry":"main.mag", "cache_dir":cache.path()});
     let mut hash = None;
     for status in ["miss", "hit"] {
@@ -1351,7 +1352,7 @@ let n0 = 0
         assert!(serde_json::from_slice::<Value>(&bytes).is_err());
     }
     std::fs::write(&kernel, "return {preflight_program = function() return {ok=false,error='current kernel rejection'} end}").unwrap();
-    let rejected = LuaHost::load_kernel(&kernel, None, None).unwrap();
+    let rejected = LuaHost::load_kernel(&kernel, None, ".".into(), None).unwrap();
     let (tx, mut rx) = mpsc::channel(4);
     handle_build(&tx, request.as_object().unwrap(), Some("deep"), &rejected)
         .await
@@ -1373,6 +1374,7 @@ mod output_admission_tests {
         LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
             Some(&root.join("../../lua")),
+            root.display().to_string(),
             None,
         )
         .unwrap()
@@ -1668,5 +1670,164 @@ compile_graph(left &&& right)"#,
             assert!(outcome.is_err());
             assert!(host.run_ids().unwrap().is_empty());
         }
+    }
+}
+
+#[tokio::test]
+async fn mag_data_root_precedence() {
+    use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody, Timestamp};
+    use std::{fs, path::Path, process::Stdio, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::process::Command;
+    use tokio::time::timeout;
+
+    let temp = tempfile::tempdir().unwrap();
+    let kernel = temp.path().join("kernel.lua");
+    fs::write(
+        &kernel,
+        r#"
+        return {
+            name = nefor.json.encode({
+                data = nefor.fs.data_root(),
+                sessions = nefor.fs.sessions_root(),
+                module = require("data_root_probe"),
+            }),
+            registry_approvals = function() return {} end,
+        }
+    "#,
+    )
+    .unwrap();
+    let explicit = temp.path().join("explicit data");
+    let inherited = temp.path().join("inherited");
+    let xdg = temp.path().join("xdg");
+    let home = temp.path().join("home");
+    let lua = temp.path().join("shared lua");
+    let sessions = temp.path().join("separate sessions");
+    let inherited_sessions = temp.path().join("inherited sessions");
+    for (tree, marker) in [
+        (explicit.join("nefor/lua"), "explicit"),
+        (inherited.join("nefor/lua"), "inherited"),
+        (xdg.join("nefor/nefor/lua"), "xdg"),
+        (home.join(".local/share/nefor/nefor/lua"), "home"),
+        (lua.clone(), "shared"),
+    ] {
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(
+            tree.join("data_root_probe.lua"),
+            format!("return '{marker}'"),
+        )
+        .unwrap();
+    }
+
+    let observe = |args: &[&Path], data_env: &Path, xdg_env: &Path, session_env: &Path| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mag-plugin"))
+            .arg("--kernel")
+            .arg(&kernel)
+            .args(args)
+            .env("NEFOR_DATA_DIR", data_env)
+            .env("XDG_DATA_HOME", xdg_env)
+            .env("HOME", &home)
+            .env("NEFOR_SESSIONS_DIR", session_env)
+            .env_remove("NEFOR_DEV_DIR")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        async move {
+            timeout(Duration::from_secs(10), async {
+                let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+                let Some(line) = stdout.next_line().await.unwrap() else {
+                    panic!("MAG exited before ready: {}", child.wait().await.unwrap());
+                };
+                let ready = PluginOutgoing::parse_line(&line).unwrap();
+                assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
+                let ready_ok = Envelope::system(
+                    PluginName::engine(),
+                    Timestamp::now(),
+                    SystemBody::ReadyOk {
+                        engine_version: "test".into(),
+                    },
+                );
+                child
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(format!("{}\n", ready_ok.to_line()).as_bytes())
+                    .await
+                    .unwrap();
+                let hello = PluginOutgoing::parse_line(&stdout.next_line().await.unwrap().unwrap())
+                    .unwrap();
+                let Body::Event(hello) = hello.body else {
+                    panic!("expected mag.hello")
+                };
+                assert_eq!(hello["kind"], "mag.hello");
+                serde_json::from_str::<serde_json::Value>(hello["kernel"].as_str().unwrap())
+                    .unwrap()
+            })
+            .await
+            .expect("MAG startup timed out")
+        }
+    };
+    let empty = Path::new("");
+    for (args, data_env, xdg_env, session_env, data, session, marker) in [
+        (
+            vec![Path::new("--data-root"), &explicit],
+            inherited.as_path(),
+            xdg.as_path(),
+            empty,
+            explicit.clone(),
+            explicit.join("sessions"),
+            "explicit",
+        ),
+        (
+            vec![
+                Path::new("--data-root"),
+                &explicit,
+                Path::new("--lua-root"),
+                &lua,
+                Path::new("--sessions-root"),
+                &sessions,
+            ],
+            inherited.as_path(),
+            xdg.as_path(),
+            inherited_sessions.as_path(),
+            explicit.clone(),
+            sessions.clone(),
+            "shared",
+        ),
+        (
+            vec![],
+            inherited.as_path(),
+            xdg.as_path(),
+            inherited_sessions.as_path(),
+            inherited.clone(),
+            inherited_sessions.clone(),
+            "inherited",
+        ),
+        (
+            vec![],
+            empty,
+            xdg.as_path(),
+            empty,
+            xdg.join("nefor"),
+            xdg.join("nefor/sessions"),
+            "xdg",
+        ),
+        (
+            vec![],
+            empty,
+            empty,
+            empty,
+            home.join(".local/share/nefor"),
+            home.join(".local/share/nefor/sessions"),
+            "home",
+        ),
+    ] {
+        let observed = observe(&args, data_env, xdg_env, session_env).await;
+        assert_eq!(
+            observed,
+            serde_json::json!({"data": data, "sessions": session, "module": marker})
+        );
     }
 }

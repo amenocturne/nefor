@@ -33,6 +33,10 @@ pub enum MagError {
         got: String,
     },
 
+    /// An explicit data root was requested without a usable path.
+    #[error("--data-root requires a non-empty path")]
+    MissingDataRoot,
+
     /// No kernel path could be resolved from argv or the environment.
     #[error(
         "no kernel path: pass --kernel <path>, thread --lua-root so \

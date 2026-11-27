@@ -46,6 +46,14 @@ carry a kernel copy. Resolution order, highest precedence first:
 3. `NEFOR_DEV_DIR/plugins/mag/lua/mag-kernel/init.lua` — in-checkout dev
    fallback when no `--lua-root` is passed.
 
+The starter passes the engine-resolved data directory as `--data-root <path>`.
+MAG uses it for structured-output drafts and the existing `<data-root>/nefor/lua`
+fallback for shared Lua modules, not to locate the kernel itself. Standalone
+launches without the flag still select `NEFOR_DATA_DIR`, then
+`$XDG_DATA_HOME/nefor`, then `~/.local/share/nefor` (or `/tmp/nefor` when
+`HOME` is unset). Sessions are selected separately: `--sessions-root`, then
+`NEFOR_SESSIONS_DIR`, then `<data-root>/sessions`.
+
 ## Docs
 
 - [MAG inside Nefor](<../../mag/book/02. nefor/README.md>) — MAG as applied inside Nefor

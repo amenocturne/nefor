@@ -11,6 +11,7 @@ mod kernel {
         let host = LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
             Some(&root.join("../../lua")),
+            root.display().to_string(),
             None,
         )
         .unwrap();
@@ -142,6 +143,7 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
         let host = LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
             Some(&root.join("../../lua")),
+            root.display().to_string(),
             None,
         )
         .expect("shipped kernel");
