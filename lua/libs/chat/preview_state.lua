@@ -1,6 +1,7 @@
 -- TUI-local projection of generic MAG and capability facts.
 -- MAG owns canonical actor/arrival/firing data; this consumer chooses aliases,
 -- transcript groupings, and display-oriented state without emitting anything.
+local graph_protocol = require("nefor.graph_protocol")
 local common = require("libs.chat.common")
 local shallow_merge = common.shallow_merge
 
@@ -348,7 +349,7 @@ function M.run_failure(state, run_id, msg, now_ms)
       from = actor_id,
       failure = msg.failure,
       at_ms = now_ms,
-      provenance = "mag.run_failed",
+      provenance = graph_protocol.run_failed.kind,
     }
     return node
   end)

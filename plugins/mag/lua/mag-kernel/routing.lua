@@ -64,6 +64,7 @@
 local firing = require("firing")
 local correlation = require("correlation")
 local kinds = require("kinds")
+local graph_protocol = require("nefor.graph_protocol")
 local typed_value = require("typed-value")
 local plain_data = require("plain-data")
 
@@ -83,30 +84,7 @@ local FAILED = kinds.failed
 -- here so it reaches the control plane as a lifecycle event rather than routing
 -- nowhere (the sink declares no outputs).
 local RUN_COMPLETE = kinds.RunComplete
--- Lifecycle event kinds emitted from the delivery layer. actor_ready mirrors
--- observer.lua's canonical set (kept literal to avoid a routing → observer
--- dependency); run_complete is shared through kinds.lua because it drifted
--- against the RunComplete message kind and both must stay in lockstep;
--- run_failed is the unhandled-failure escalation (apply_completion).
-local EVT_ACTOR_READY = "mag.actor_ready"
-local EVT_RUN_COMPLETE = kinds.run_complete
-local EVT_RUN_FAILED = kinds.run_failed
--- Per-actor activity transitions (mirrored in observer.lua's canonical set,
--- kept literal for the same reason as actor_ready). mag.actor_busy fires at
--- activation delivery (after construct, before deliver); mag.actor_idle fires
--- when that activation's completion settles — sync return, async
--- mag.complete / mag.failed, or a capability reply resolving a pending
--- completion — failed settles included, carrying the window's busy_ms.
--- Alternation is strict per actor: an overlapping activation extends the one
--- open window (no nested busy), and a settle with no open window is a no-op.
--- Cost: two control-plane events per activation — acceptable; the session
--- log already carries per-round provider traffic, and activity-honest panel
--- ticking needs exactly these transitions.
-local EVT_ACTOR_BUSY = "mag.actor_busy"
-local EVT_ACTOR_IDLE = "mag.actor_idle"
-local EVT_ARRIVAL = "mag.arrival"
-local EVT_FIRING = "mag.firing"
-local EVT_EMISSION_IGNORED = "mag.emission_ignored"
+
 local DYNAMIC_LIST = "nefor.dynamic.DynamicList"
 
 local function dynamic_item_type(descriptor)
@@ -143,8 +121,7 @@ function M.new(opts)
     transform_route = opts.transform_route,
     output_port = opts.output_port,
     settle_result = opts.settle_result or function(id, result, persist_result, persisted)
-      (opts.events or noop)({
-        kind = EVT_RUN_COMPLETE,
+      (opts.events or noop)(graph_protocol.run_complete {
         from = id,
         result = result,
         persisted = persisted == true or persist_result ~= nil,
@@ -215,8 +192,7 @@ end
 function M:publish_arrival(arrival)
   if self.published_arrivals[arrival.arrival_id] then return end
   self.published_arrivals[arrival.arrival_id] = true
-  self.events({
-    kind = EVT_ARRIVAL,
+  self.events(graph_protocol.arrival {
     arrival_id = arrival.arrival_id,
     from = arrival.from,
     edge_id = arrival.edge_id,
@@ -240,8 +216,7 @@ function M:publish_firing(id, activation)
       }
     end
   end
-  self.events({
-    kind = EVT_FIRING,
+  self.events(graph_protocol.firing {
     id = id,
     port = activation.observed_port,
     shape = activation.shape,
@@ -263,8 +238,7 @@ function M:on_emit(id, message, generation)
   local terminal_control_signal = kind == RUN_COMPLETE
   if generation ~= nil and not terminal_control_signal
       and (generation ~= current_generation or (dead and not signal_bus_envelope)) then
-    self.events({
-      kind = EVT_EMISSION_IGNORED,
+    self.events(graph_protocol.emission_ignored {
       from = id,
       message_kind = kind,
       reason = generation ~= current_generation and "stale_generation" or "actor_dead",
@@ -296,8 +270,7 @@ function M:on_emit(id, message, generation)
     local arrival, arrival_error = self:factory_arrival(id, kind, message)
     if not arrival then
       self.log.error(arrival_error)
-      self.events({
-        kind = EVT_RUN_FAILED,
+      self.events(graph_protocol.run_failed {
         from = id,
         failure = "typed-output",
         error = arrival_error,
@@ -595,7 +568,7 @@ function M:deliver_initial(dest_id, from, message)
     local detail = string.format(
       "initial message for '%s' has incompatible semantic type id '%s', expected '%s'",
       tostring(dest_id), tostring(type_id), tostring(dest.input.type_id))
-    self.events({ kind = EVT_RUN_FAILED, from = dest_id, failure = "typed-input", error = detail })
+    self.events(graph_protocol.run_failed { from = dest_id, failure = "typed-input", error = detail })
     return
   end
   local constructor_id = nil
@@ -670,8 +643,7 @@ function M:fire(dest_id, arrival, legacy_tag, legacy_message)
     "actor '%s' has no input port accepting tag '%s' (sent from '%s'); failing the run",
     tostring(dest_id), tostring(arrival.protocol_wire), tostring(arrival.from))
   self.log.error(detail)
-  self.events({
-    kind = EVT_RUN_FAILED,
+  self.events(graph_protocol.run_failed {
     from = dest_id,
     failure = "no-input-port",
     error = detail,
@@ -767,7 +739,7 @@ function M:mark_busy(id)
     return
   end
   self.busy[id] = self.now_ms()
-  self.events({ kind = EVT_ACTOR_BUSY, id = id })
+  self.events(graph_protocol.actor_busy { id = id })
 end
 
 -- Settle the actor's busy window (mag.actor_idle, carrying the window's
@@ -779,7 +751,7 @@ function M:mark_idle(id)
     return
   end
   self.busy[id] = nil
-  self.events({ kind = EVT_ACTOR_IDLE, id = id, busy_ms = self.now_ms() - since })
+  self.events(graph_protocol.actor_idle { id = id, busy_ms = self.now_ms() - since })
 end
 
 -- Construct the instance for a registered spec via the injected hook — the
@@ -802,7 +774,7 @@ function M:construct_instance(id)
     local detail = string.format("construct failed for '%s' (factory '%s'): %s",
       tostring(id), tostring(record.factory), tostring(err))
     self.log.error(detail)
-    self.events({ kind = EVT_RUN_FAILED, from = id, failure = "construct", error = detail })
+    self.events(graph_protocol.run_failed { from = id, failure = "construct", error = detail })
     return nil
   end
   self:bind(id, instance)
@@ -848,8 +820,7 @@ function M:apply_completion(id, completion)
       else
         detail = string.format("actor '%s' failed with %s", tostring(id), tostring(completion.failure))
       end
-      self.events({
-        kind = EVT_RUN_FAILED,
+      self.events(graph_protocol.run_failed {
         from = id,
         failure = completion.failure,
         error = detail,
@@ -975,7 +946,7 @@ function M:on_ready(id)
     return
   end
   self.ready[id] = true
-  self.events({ kind = EVT_ACTOR_READY, id = id })
+  self.events(graph_protocol.actor_ready { id = id })
 end
 
 -- Read-only readiness probe: has this id constructed and confirmed? True only

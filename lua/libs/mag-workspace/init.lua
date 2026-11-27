@@ -12,6 +12,8 @@
 -- (examples/nefor-agent/lead-workflow/init.lua). The `mag` CLI binary remains a dev
 -- tool for humans; nothing here shells out to it.
 
+local graph_protocol = require("nefor.graph_protocol")
+
 local M = {}
 
 -- Explicit per-consumer opt-in; the composition owns storage selection.
@@ -31,17 +33,16 @@ function M.project_build_options(options)
 end
 
 function M.compile_request(id, project_root, entry, module_roots, project_build)
-  local request = { id = id, entry = entry, module_roots = module_roots }
   if project_build then
-    request.kind = "mag.build"
-    request.project_root = project_root
-    request.cache_dir = project_build.cache_dir
-    request.no_cache = project_build.no_cache
-  else
-    request.kind = "mag.load"
-    request.source_dir = project_root
+    return graph_protocol.build {
+      id = id, entry = entry, module_roots = module_roots,
+      project_root = project_root, cache_dir = project_build.cache_dir,
+      no_cache = project_build.no_cache,
+    }
   end
-  return request
+  return graph_protocol.load {
+    id = id, entry = entry, module_roots = module_roots, source_dir = project_root,
+  }
 end
 
 local sh_quote = require("nefor.shell").quote

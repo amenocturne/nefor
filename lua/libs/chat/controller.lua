@@ -3,6 +3,7 @@
 -- routes onto the bus. Pure update except for `tui.now_ms` reads and
 -- `tui.scroll_*` / `tui.copy_to_clipboard` side-effect bindings.
 
+local graph_protocol = require("nefor.graph_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local approval_protocol = require("nefor.approval_protocol")
@@ -427,7 +428,7 @@ local function apply_control_decisions(state, decisions, metadata)
         body = chat_protocol.workflows_terminate_requested { scope = "all" },
       }
       effects[#effects + 1] = {
-        kind = "send_to", target = "mag", body = { kind = "mag.kill_all_runs" },
+        kind = "send_to", target = "mag", body = graph_protocol.kill_all_runs {},
       }
     elseif decision.kind == "terminate_workflow" then
       effects[#effects + 1] = {
@@ -439,7 +440,7 @@ local function apply_control_decisions(state, decisions, metadata)
       }
       effects[#effects + 1] = {
         kind = "send_to", target = "mag",
-        body = { kind = "mag.kill_run", run_id = decision.run_id },
+        body = graph_protocol.kill_run { run_id = decision.run_id },
       }
     end
   end
@@ -1793,20 +1794,20 @@ local default_handlers = {
   [chat_protocol.auth_status.kind] = handle_auth_status,
   [approval_protocol.permission_requested.kind] = handle_tool_popup_request,
   ["tool-gate.mode_changed"]      = handle_gate_mode_changed,
-  ["mag.run_started"]             = handle_mag_run_started,
-  ["mag.nodes_declared"]          = handle_mag_nodes_declared,
-  ["mag.arrival"]                 = handle_mag_arrival,
-  ["mag.firing"]                  = handle_mag_firing,
-  ["mag.diagnostic"]              = handle_mag_diagnostic,
-  ["mag.actor_spawned"]           = handle_mag_actor_spawned,
-  ["mag.actor_ready"]             = handle_mag_actor_ready,
-  ["mag.actor_busy"]              = handle_mag_actor_busy,
-  ["mag.actor_idle"]              = handle_mag_actor_idle,
-  ["mag.actor_killed"]            = handle_mag_actor_killed,
-  ["mag.modification_rejected"]   = handle_mag_modification_rejected,
-  ["mag.modification_noop"]       = handle_mag_modification_noop,
-  ["mag.run_complete"]            = handle_mag_run_complete,
-  ["mag.run_failed"]              = handle_mag_run_failed,
+  [graph_protocol.run_started.kind] = handle_mag_run_started,
+  [graph_protocol.nodes_declared.kind] = handle_mag_nodes_declared,
+  [graph_protocol.arrival.kind] = handle_mag_arrival,
+  [graph_protocol.firing.kind] = handle_mag_firing,
+  [graph_protocol.diagnostic.kind] = handle_mag_diagnostic,
+  [graph_protocol.actor_spawned.kind] = handle_mag_actor_spawned,
+  [graph_protocol.actor_ready.kind] = handle_mag_actor_ready,
+  [graph_protocol.actor_busy.kind] = handle_mag_actor_busy,
+  [graph_protocol.actor_idle.kind] = handle_mag_actor_idle,
+  [graph_protocol.actor_killed.kind] = handle_mag_actor_killed,
+  [graph_protocol.modification_rejected.kind] = handle_mag_modification_rejected,
+  [graph_protocol.modification_noop.kind] = handle_mag_modification_noop,
+  [graph_protocol.run_complete.kind] = handle_mag_run_complete,
+  [graph_protocol.run_failed.kind] = handle_mag_run_failed,
   ["mouse.selection"]             = handle_mouse_selection,
 }
 

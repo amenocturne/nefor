@@ -1,3 +1,4 @@
+local graph_protocol = require("nefor.graph_protocol")
 local compaction_broker = require("compaction-broker")
 local compaction_policy = require("nefor.compaction_policy")
 -- plugins/mag/lua/mag-kernel/init.lua — MAG actor-kernel entry.
@@ -241,8 +242,7 @@ local function new_run_context(meta)
     logical_actors = {},
   }
 
-  -- Injected lifecycle-event sink (observer.lua's EVENTS set, plus routing's
-  -- ready/run-complete). Every lifecycle event is broadcast on the NCP bus as
+  -- Every graph lifecycle event is broadcast on the NCP bus as
   -- a Body::Event (via the host's nefor.emit queue, drained by the plugin
   -- after each kernel call) and stamped with this run's id — every
   -- kernel→control-plane event carries run_id, so consumers key overlapping
@@ -257,7 +257,7 @@ local function new_run_context(meta)
     ctx.observation_seq = ctx.observation_seq + 1
     event.observation_seq = ctx.observation_seq
     event.at_ms = type(nefor.now_ms) == "function" and nefor.now_ms() or nil
-    if event.kind == observer.EVENTS.run_complete then
+    if event.kind == graph_protocol.run_complete.kind then
       -- Attach the path the sink's writer persisted this run (recorded by
       -- persist_output below) and stash the signal — result included — for
       -- take_run_complete. The sink's own `persisted` flag only says a writer
@@ -268,7 +268,7 @@ local function new_run_context(meta)
       event.persisted = ctx.last_output_path ~= nil
       -- Terminal acceptance is owned by settle_result below; event
       -- publication cannot replace or repopulate the accepted value.
-    elseif event.kind == observer.EVENTS.run_failed then
+    elseif event.kind == graph_protocol.run_failed.kind then
       -- An unhandled actor failure (routing.lua apply_completion). Stash it
       -- for take_run_failed so the host fails the run with the detail
       -- surfaced.
@@ -320,8 +320,7 @@ local function new_run_context(meta)
     settlement.completion = completion
     ctx.terminal_settlement = settlement
     ctx.run_complete = completion
-    emit_event({
-      kind = observer.EVENTS.run_complete,
+    emit_event(graph_protocol.run_complete {
       from = settlement.from,
       result = completion.result,
       persisted = completion.persisted,
@@ -332,8 +331,7 @@ local function new_run_context(meta)
     if ctx.operation_error or ctx.operation_failed then return false end
     local accepted = ctx.terminal_settlement or ctx.pending_completion
     if accepted then
-      emit_event({
-        kind = "mag.terminal_settlement_ignored",
+      emit_event(graph_protocol.terminal_settlement_ignored {
         from = node_id,
         accepted_from = accepted.from,
         reason = "already_settled",
@@ -592,8 +590,7 @@ local function new_run_context(meta)
           log.warn("diagnostic dropped: " .. tostring(diagnostic_error))
           return false
         end
-        emit_event({
-          kind = "mag.diagnostic",
+        emit_event(graph_protocol.diagnostic {
           from = record.id,
           diagnostic = owned,
         })
@@ -620,7 +617,7 @@ local function new_run_context(meta)
     local ok, err = topo:drain()
     if not ok then
       ctx.pending_completion, ctx.run_complete = nil, nil
-      emit_event({kind="mag.run_failed",failure="topology",error=tostring(err),from="mag.topology"})
+      emit_event(graph_protocol.run_failed { failure = "topology", error = tostring(err), from = "mag.topology" })
     end
     return ok, err
   end
@@ -1031,8 +1028,7 @@ return {
     ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology()
     -- Observable interrupt marker for the panel/transcript (run_id-stamped by
     -- the sink). Not a kill: no actor_killed, the run continues.
-    ctx.emit_event({
-      kind = "mag.run_interrupted",
+    ctx.emit_event(graph_protocol.run_interrupted {
       interrupted = settled,
     })
     return { ok = true, interrupted = settled }

@@ -45,6 +45,7 @@
 --   * `conversation.context.snapshot`    — restore/query universal model context
 --   * `sessions.session_end`             — teardown
 
+local graph_protocol = require("nefor.graph_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
@@ -637,8 +638,7 @@ local function new(opts, test_hooks)
     end
     emit_runtime_state("agentic_loop.run_start", { run_id = run_id })
 
-    local execute = {
-      kind           = "mag.execute",
+    local execute = graph_protocol.execute {
       id             = run_id,
       run_id         = run_id,
       turn_id        = run_id,
@@ -782,7 +782,7 @@ local function new(opts, test_hooks)
   -- here, so a duplicate Esc is a kernel-side no-op.
   local function kill_active_lead_run()
     if state.current_run_id == nil then return false end
-    emit("mag", { kind = "mag.kill_run", run_id = state.current_run_id })
+    emit("mag", graph_protocol.kill_run { run_id = state.current_run_id })
     nefor.log.info("agentic-loop: kill requested for active lead run", {
       run_id = state.current_run_id,
     })
@@ -811,7 +811,7 @@ local function new(opts, test_hooks)
         "detached dispatched runs are interrupted by lead-workflow", {})
       return false
     end
-    emit("mag", { kind = "mag.interrupt_run", run_id = state.current_run_id })
+    emit("mag", graph_protocol.interrupt_run { run_id = state.current_run_id })
     nefor.log.info("agentic-loop: graceful interrupt requested for active lead run", {
       run_id = state.current_run_id,
     })
@@ -868,8 +868,8 @@ local function new(opts, test_hooks)
       pending.groups[#pending.groups + 1] = group
     end
     state.pending_steer = pending
-    emit("mag", {
-      kind = "mag.steer_run", id = pending.id, run_id = pending.run_id,
+    emit("mag", graph_protocol.steer_run {
+      id = pending.id, run_id = pending.run_id,
       actor_id = state.lead_program.llm_actor,
       message = #messages == 1 and messages[1] or { messages = messages },
     })
@@ -2099,9 +2099,9 @@ local function new(opts, test_hooks)
     if kind == "ncp.delivery_failed" and body.peer == "mag" and body.extent == "none" then
       for _, correlation in ipairs(body.correlations or {}) do
         local rejection = { in_reply_to = correlation.id, message = body.message }
-        if correlation.kind == "mag.execute" then
+        if correlation.kind == graph_protocol.execute.kind then
           handle_execute_rejection(rejection)
-        elseif correlation.kind == "mag.load" or correlation.kind == "mag.build" then
+        elseif correlation.kind == graph_protocol.load.kind or correlation.kind == graph_protocol.build.kind then
           handle_lead_program_error(rejection)
         end
       end
@@ -2109,16 +2109,16 @@ local function new(opts, test_hooks)
     end
 
     -- Turn-program load handshake.
-    if kind == "mag.loaded" then handle_lead_program_loaded(body); return end
-    if kind == "mag.error" then
+    if kind == graph_protocol.loaded.kind then handle_lead_program_loaded(body); return end
+    if kind == graph_protocol.error.kind then
       if not handle_execute_rejection(body) then handle_lead_program_error(body) end
       return
     end
 
     -- Turn lifecycle.
-    if kind == "mag.run_started" then handle_mag_run_started(body); return end
-    if kind == "mag.run_steered" then handle_run_steered(body); return end
-    if kind == "mag.run_result"  then handle_mag_run_result(body); return end
+    if kind == graph_protocol.run_started.kind then handle_mag_run_started(body); return end
+    if kind == graph_protocol.run_steered.kind then handle_run_steered(body); return end
+    if kind == graph_protocol.run_result.kind  then handle_mag_run_result(body); return end
 
     -- Lead-scoped tool + stream observation.
     if type(kind) == "string" then

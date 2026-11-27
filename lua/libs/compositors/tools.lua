@@ -25,6 +25,7 @@
 
 local json = nefor.json
 
+local graph_protocol = require("nefor.graph_protocol")
 local actor        = require("core.actor")
 local envelope     = require("core.envelope")
 local gate_lib         = require("tool-gate")
@@ -124,7 +125,7 @@ function M.gate_spec(gate_name, command, opts)
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
       if not env.replay and env.from ~= gate_name then
-        if type(env.body) == "table" and env.body.kind == "mag.run_started" then
+        if type(env.body) == "table" and env.body.kind == graph_protocol.run_started.kind then
           run_bindings.bind(env.body, env.from)
         end
         if type(env.body) == "table"

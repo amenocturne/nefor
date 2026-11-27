@@ -41,32 +41,10 @@
 --   mag.run_complete           the sink signaled terminal completion (routing)
 --   mag.run_failed             an unhandled actor failure ended the run (routing)
 
-local kinds = require("kinds")
-
+local graph_protocol = require("nefor.graph_protocol")
 local plain_data = require("plain-data")
 local M = {}
 M.__index = M
-
-M.EVENTS = {
-  run_started = "mag.run_started",
-  nodes_declared = "mag.nodes_declared",
-  actor_spawned = "mag.actor_spawned",
-  actor_ready = "mag.actor_ready",
-  actor_busy = "mag.actor_busy",
-  actor_idle = "mag.actor_idle",
-  actor_killed = "mag.actor_killed",
-  modification_applied = "mag.modification_applied",
-  modification_rejected = "mag.modification_rejected",
-  modification_noop = "mag.modification_noop",
-  -- Shared with routing.lua through kinds.lua: the run-complete event kind
-  -- drifted against the RunComplete message kind, so both are sourced here.
-  run_complete = kinds.run_complete,
-  -- Shared with routing.lua through kinds.lua: the unhandled-failure
-  -- escalation the delivery layer emits (apply_completion).
-  run_failed = kinds.run_failed,
-}
-
-local EVENTS = M.EVENTS
 
 local function noop() end
 
@@ -88,8 +66,7 @@ function M.new(opts)
     modlog = opts.modlog,
   }, M)
   self.inventory.set_on_spawn(function(record)
-    self.emit_event({
-      kind = EVENTS.actor_spawned,
+    self.emit_event(graph_protocol.actor_spawned {
       id = record.id,
       factory = record.factory,
       spec = plain_data.copy(record.spec),
@@ -109,8 +86,7 @@ end
 -- opaque id.
 function M:run_started(meta)
   meta = meta or {}
-  self.emit_event({
-    kind = EVENTS.run_started,
+  self.emit_event(graph_protocol.run_started {
     run_id = meta.run_id,
     run_name = meta.run_name,
     session_id = meta.session_id,
@@ -121,7 +97,7 @@ end
 
 function M:nodes_declared(nodes)
   if type(nodes) ~= "table" or #nodes == 0 then return end
-  self.emit_event({ kind = EVENTS.nodes_declared, nodes = plain_data.copy(nodes) })
+  self.emit_event(graph_protocol.nodes_declared { nodes = plain_data.copy(nodes) })
 end
 
 -- Apply one modification through the fold, deriving lifecycle events and one
@@ -160,8 +136,7 @@ end
 function M:observe(modification, pre, result, opts)
   local kill_reason = (opts and opts.kill_reason) or "modification"
   if not result.ok then
-    self.emit_event({
-      kind = EVENTS.modification_rejected,
+    self.emit_event(graph_protocol.modification_rejected {
       modification = modification,
       error = result.error,
     })
@@ -196,7 +171,7 @@ function M:observe(modification, pre, result, opts)
     if type(id) == "string" then
       if pre[id] == "alive" and self.inventory.state_of(id) == "dead" then
         killed[#killed + 1] = id
-        self.emit_event({ kind = EVENTS.actor_killed, id = id, reason = kill_reason })
+        self.emit_event(graph_protocol.actor_killed { id = id, reason = kill_reason })
       else
         noops[#noops + 1] = {
           op = "kill",
@@ -221,15 +196,13 @@ function M:observe(modification, pre, result, opts)
   end
 
   if #spawned > 0 or #killed > 0 or delivered then
-    self.emit_event({
-      kind = EVENTS.modification_applied,
+    self.emit_event(graph_protocol.modification_applied {
       spawned = spawned,
       killed = killed,
     })
     self:record(modification, "applied", { spawned = spawned, killed = killed, noops = noops })
   else
-    self.emit_event({
-      kind = EVENTS.modification_noop,
+    self.emit_event(graph_protocol.modification_noop {
       noops = noops,
     })
     self:record(modification, "noop", { noops = noops })

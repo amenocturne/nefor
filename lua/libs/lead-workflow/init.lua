@@ -21,6 +21,7 @@
 -- active, emits one `mag.kill_run { run_id }` per run and archives each as
 -- canceled.
 
+local graph_protocol = require("nefor.graph_protocol")
 local session_protocol = require("nefor.session_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local json_decode = require("core.json_decode")
@@ -845,8 +846,7 @@ local function new(opts, test_hooks)
         or type(owner.actor_id) ~= "string" then
       return false
     end
-    emit_as(SOURCE_NAME, "mag", {
-      kind = "mag.resume_actor",
+    emit_as(SOURCE_NAME, "mag", graph_protocol.resume_actor {
       run_id = owner.run_id,
       actor_id = owner.actor_id,
       conversation_id = owner.conversation_id,
@@ -1071,7 +1071,7 @@ local function new(opts, test_hooks)
     table.sort(ids)
     for _, run_id in ipairs(ids) do
       run_registry:mark_terminating(run_id, "interrupt-all")
-      emit_as(SOURCE_NAME, "mag", { kind = "mag.interrupt_run", run_id = run_id, terminate = true })
+      emit_as(SOURCE_NAME, "mag", graph_protocol.interrupt_run { run_id = run_id, terminate = true })
     end
     nefor.log.info("lead-workflow: interrupt_all — terminated active dispatched runs", {
       count = #ids,
@@ -1088,7 +1088,7 @@ local function new(opts, test_hooks)
     for run_id, run in pairs(state.active_runs) do
       if run.dispatch_firing_id == firing_id then
         run_registry:mark_terminating(run_id, "dispatch-canceled")
-        emit_as(SOURCE_NAME, "mag", { kind = "mag.interrupt_run", run_id = run_id, terminate = true })
+        emit_as(SOURCE_NAME, "mag", graph_protocol.interrupt_run { run_id = run_id, terminate = true })
         hit = true
       end
     end
@@ -1245,7 +1245,7 @@ local function new(opts, test_hooks)
     local first_request = run.phase ~= "terminating"
     run_registry:mark_terminating(run_id, "mag-terminate")
     if first_request then
-      emit_as(SOURCE_NAME, "mag", { kind = "mag.kill_run", run_id = run_id })
+      emit_as(SOURCE_NAME, "mag", graph_protocol.kill_run { run_id = run_id })
     end
     local waiter = { firing_id = firing_id }
     local waiters = state.termination_waiters[run_id] or {}
@@ -1433,7 +1433,7 @@ local function new(opts, test_hooks)
       emit_await_outcome(settlement.firing_id, settlement.outcome)
     end
     for _, run_id in ipairs(ended.active_run_ids) do
-      emit_as(SOURCE_NAME, "mag", { kind = "mag.kill_run", run_id = run_id })
+      emit_as(SOURCE_NAME, "mag", graph_protocol.kill_run { run_id = run_id })
       nefor.log.info("lead-workflow: graph terminated on session-end", { run_id = run_id })
     end
   end
@@ -1754,8 +1754,8 @@ local function new(opts, test_hooks)
     if snapshot == nil then return reject(error_prefix .. ": invalid model snapshot: " .. tostring(snapshot_error)) end
     local overlay = compose_agent_params(inventory, pending.session_id, pending.run_id,
       modification.nodes)
-    local exec = {
-      kind = "mag.execute", id = pending.run_id, run_id = pending.run_id,
+    local exec = graph_protocol.execute {
+      id = pending.run_id, run_id = pending.run_id,
       run_name = pending.run_name, session_id = pending.session_id,
       principal = "subagent", invocation_kind = pending.invocation_kind,
       invocation_label = pending.invocation_label, conversation_id = pending.conversation_id,
@@ -2200,18 +2200,18 @@ local function new(opts, test_hooks)
     if replay_window.active() then return end
 
     -- Refresh the registry before file-load validation consumes a loaded artifact.
-    if kind == "mag.loaded" then capture_kernel_factories(body) end
+    if kind == graph_protocol.loaded.kind then capture_kernel_factories(body) end
 
     -- MAG kernel path.
     -- mag.hello advertises the factory registry at plugin startup — the startup
     -- validation snapshot.
-    if kind == "mag.hello" then
+    if kind == graph_protocol.hello.kind then
       capture_kernel_factories(body)
       return
     end
     -- mag.loaded is the load-reply half of the synchronous handshake: refresh
     -- the registry, then finish the pending preview or assessment.
-    if kind == "mag.loaded" then
+    if kind == graph_protocol.loaded.kind then
       resume_pending_load(body)
       return
     end
@@ -2250,12 +2250,12 @@ local function new(opts, test_hooks)
         local identified = false
         for _, correlation in ipairs(body.correlations or {}) do
           local rejection = { in_reply_to = correlation.id, message = body.message }
-          if type(correlation.id) == "string" and (correlation.kind == "mag.apply"
-              or correlation.kind == "mag.execute" or correlation.kind == "mag.load"
-              or correlation.kind == "mag.build") then identified = true end
-          if correlation.kind == "mag.execute" then
+          if type(correlation.id) == "string" and (correlation.kind == graph_protocol.apply.kind
+              or correlation.kind == graph_protocol.execute.kind or correlation.kind == graph_protocol.load.kind
+              or correlation.kind == graph_protocol.build.kind) then identified = true end
+          if correlation.kind == graph_protocol.execute.kind then
             handle_mag_pre_start_error(rejection)
-          elseif correlation.kind == "mag.load" or correlation.kind == "mag.build" then
+          elseif correlation.kind == graph_protocol.load.kind or correlation.kind == graph_protocol.build.kind then
             fail_pending_load(rejection)
           end
         end
@@ -2279,16 +2279,16 @@ local function new(opts, test_hooks)
     -- before begin_run. The load owners consume their correlations first; a
     -- queued registry entry retains an admission rejection, not an invented
     -- executor result; its grace timer cannot emit a false executing acknowledgment.
-    if kind == "mag.error" then
+    if kind == graph_protocol.error.kind then
       if handle_mag_pre_start_error(body) then return end
       fail_pending_load(body)
       return
     end
-    if kind == "mag.run_result" then
+    if kind == graph_protocol.run_result.kind then
       handle_mag_run_result(body)
       return
     end
-    if kind == "mag.actor_resumed" then
+    if kind == graph_protocol.actor_resumed.kind then
       local owner = run_registry:get(body.run_id)
       for _, delivered in ipairs(owner and owner.owner_delivery_from or {}) do
         if not delivered.owner_delivery_acked and delivered.owner_resume.actor_id == body.actor_id then
@@ -2312,36 +2312,36 @@ local function new(opts, test_hooks)
     -- Kernel actor lifecycle: keep the tracked run's node statuses at the same
     -- truth the chat surface's live panel tracks, so mag-status and the
     -- run-result block report done/killed rather than dispatch-time pending.
-    if kind == "mag.run_started" then
+    if kind == graph_protocol.run_started.kind then
       mark_mag_run_started(body)
       return
     end
     -- The same declarations the sidebar folds: a run's logical nodes grow as
     -- templates materialize, and a workspace follows its node's path.
-    if kind == "mag.nodes_declared" then
+    if kind == graph_protocol.nodes_declared.kind then
       local run = mag_event_run(body)
       if run and type(body.nodes) == "table" then
         run.logical_nodes = run_projection.merge_declared(run.logical_nodes, body.nodes)
       end
       return
     end
-    if kind == "mag.actor_spawned" then
+    if kind == graph_protocol.actor_spawned.kind then
       mark_mag_actor(body, "pending")
       return
     end
-    if kind == "mag.actor_ready" then
+    if kind == graph_protocol.actor_ready.kind then
       mark_mag_actor(body, "ready")
       return
     end
-    if kind == "mag.actor_busy" then
+    if kind == graph_protocol.actor_busy.kind then
       mark_mag_actor(body, "running")
       return
     end
-    if kind == "mag.actor_idle" then
+    if kind == graph_protocol.actor_idle.kind then
       mark_mag_actor(body, "done")
       return
     end
-    if kind == "mag.actor_killed" then
+    if kind == graph_protocol.actor_killed.kind then
       -- Teardown after a successful completion (reason "run_complete") is
       -- bookkeeping, not death: mag-status/result blocks report done. All
       -- other reasons (mid-run kill, run_failed, kill_run, session reap)
@@ -2349,7 +2349,7 @@ local function new(opts, test_hooks)
       mark_mag_actor(body, body.reason == "run_complete" and "done" or "killed")
       return
     end
-    if kind == "mag.run_complete" then
+    if kind == graph_protocol.run_complete.kind then
       mark_mag_run_complete(body)
       return
     end
@@ -2393,8 +2393,7 @@ local function new(opts, test_hooks)
       for _, owned_request_id in ipairs(run.request_ids or {}) do
         if owned_request_id == request_id then
           run_registry:mark_terminating(run_id, "request-failed")
-          emit_as(SOURCE_NAME, "mag", {
-            kind = "mag.interrupt_run",
+          emit_as(SOURCE_NAME, "mag", graph_protocol.interrupt_run {
             run_id = run_id,
             terminate = true,
           })
