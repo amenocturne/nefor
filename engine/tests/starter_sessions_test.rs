@@ -131,8 +131,7 @@ fn jsonl_excludes_session_control_events() {
         sessions_test._persist_envelope(entry("tool-gate", { kind = "tool-gate.mode_changed", mode = "yolo" }))
         -- Another normal entry.
         sessions_test._persist_envelope(entry("ollama", { kind = "chat.message.append", role = "user", text = "hi" }))
-        -- Conversation-manager uses a single event-sourcing boundary. Commands,
-        -- projections, and forged records are ephemeral; only its canonical fact persists.
+        -- Only nonduplicate recorded conversation facts persist, regardless of sender.
         sessions_test._persist_envelope(entry("lead", { kind = "conversation.fact.append", fact = {} }))
         sessions_test._persist_envelope(entry("conversation-manager", { kind = "conversation.projection.delta", sequence = 1 }))
         -- Provider coordination and streaming are runtime-only. Even a
@@ -168,9 +167,8 @@ fn jsonl_excludes_session_control_events() {
             usage_id = "openrouter/session-total", contribution_id = "completion-1",
             amount = "0.125", currency = "USD",
         }))
-        sessions_test._persist_envelope(entry("other", { kind = "conversation.fact.recorded", event = {} }))
-        sessions_test._persist_envelope(entry("conversation-manager", { kind = "conversation.fact.recorded", duplicate = true, event = {} }))
-        sessions_test._persist_envelope(entry("conversation-manager", { kind = "conversation.fact.recorded", event = { sequence = 1 } }))
+        sessions_test._persist_envelope(entry("recording-fixture", { kind = "conversation.fact.recorded", duplicate = true, event = {} }))
+        sessions_test._persist_envelope(entry("recording-fixture", { kind = "conversation.fact.recorded", event = { sequence = 1 } }))
         "#,
     )
     .exec()
@@ -211,7 +209,7 @@ fn jsonl_excludes_session_control_events() {
     );
     assert!(
         lines[4].contains("conversation.fact.recorded"),
-        "only the manager-authored canonical conversation fact should persist: {}",
+        "the nonduplicate recorded conversation fact should persist: {}",
         lines[4]
     );
     // Belt-and-braces: confirm no sessions.* string snuck through.

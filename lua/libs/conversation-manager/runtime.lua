@@ -863,16 +863,7 @@ function M.build(options)
 
   local conversation_handler = require("nefor.message_type").receiver {
     [conversation_protocol.fact_append] = handle_append,
-    [conversation_protocol.fact_recorded] = function(body, source)
-      if source ~= "conversation-manager" then
-        diagnose(body.event, {
-          code = "recorded_fact_source_mismatch",
-          context = { expected = "conversation-manager", actual = source },
-        })
-        return
-      end
-      handle_recorded(body)
-    end,
+    [conversation_protocol.fact_recorded] = handle_recorded,
     [conversation_protocol.get_request] = handle_get,
     [conversation_protocol.list_request] = handle_list,
     [conversation_protocol.context_request] = handle_context,

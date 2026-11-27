@@ -251,7 +251,6 @@ local function new(options, test_hooks)
       if kind == "tool-gate.set_mode" or kind == "tool-gate.mode_changed" then return end
       if type(kind) == "string" and kind:sub(1, 13) == "conversation." then
         local canonical = kind == conversation_protocol.fact_recorded.kind
-          and decoded.from == "conversation-manager"
           and decoded.body.duplicate ~= true
         if not canonical then return end
       end

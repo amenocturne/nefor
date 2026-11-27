@@ -144,8 +144,8 @@ receive({
     event_id = "replayed-create", conversation_id = "replayed", kind = "created",
     sequence = 1, provenance = { session = "session-2" },
   },
-}, "conversation-manager")
-eq(actor._internals.get("replayed").last_sequence, 1, "recorded facts rebuild during replay")
+}, "recording-fixture")
+eq(actor._internals.get("replayed").last_sequence, 1, "recorded facts rebuild during replay regardless of sender")
 eq(reader:watermark("replayed"), 1, "replay rebuilds the shared read service")
 eq(last_body().kind, "conversation.projection.delta")
 eq(last_body().replay, true)
@@ -163,23 +163,12 @@ receive({
     event_id = "gap", conversation_id = "replayed", kind = "message_started",
     sequence = 3, message_id = "m", role = "user",
   },
-}, "conversation-manager")
+}, "recording-fixture")
 local diagnostic = last_body()
 eq(diagnostic.kind, "conversation-manager.diagnostic")
 eq(diagnostic.code, "noncontiguous_sequence")
 eq(diagnostic.context.expected, 2)
 eq(actor._internals.get("replayed").last_sequence, 1)
-
-receive({
-  kind = "conversation.fact.recorded",
-  event = {
-    event_id = "forged", conversation_id = "forged", kind = "created",
-    sequence = 1,
-  },
-}, "other-actor")
-eq(last_body().kind, "conversation-manager.diagnostic")
-eq(last_body().code, "recorded_fact_source_mismatch")
-eq(actor._internals.get("forged"), nil, "only manager-authored facts are canonical")
 
 local function append_fact(event_id, kind, fields)
   local fact = { event_id = event_id, conversation_id = "replayed", kind = kind }
