@@ -63,7 +63,9 @@ function M.construct(id, params, emit, deps)
   end
   local allowlist = params.tools
   local scope_error = "run-tool actor params.tools: provide an explicit list of tool names (use [] for no tools)"
-  if type(allowlist) ~= "table" then return nil, scope_error end
+  if type(allowlist) ~= "table" or (next(allowlist) == nil and not json_data.is_array(allowlist)) then
+    return nil, scope_error
+  end
   local count = 0
   for key, name in pairs(allowlist) do
     if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or type(name) ~= "string" then

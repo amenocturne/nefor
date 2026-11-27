@@ -1,0 +1,12 @@
+import nefor.{>>>, compile_graph, source, tool_call, ToolCalls, ToolApprovalPolicy}
+import nefor.graph.{}
+import nefor.wire.{}
+
+type EmptyObject {}
+type ObjectScope {tools: EmptyObject, tool_approval_policy: ToolApprovalPolicy}
+let batch = ToolCalls {calls: [tool_call("call-a", "echo", read_json("first.json"))]}
+let input = nefor.graph.port("execute", type_tag<ToolCalls>(), "nefor.tools.ToolCalls")
+let output = nefor.graph.port("execute", type_tag<nefor.wire.ToolHandle>(), "generic-tool.ToolHandle")
+let actor = nefor.graph.actor("execute", "nefor.factory.run-tool", [], ObjectScope {tools: EmptyObject {}, tool_approval_policy: ToolApprovalPolicy.ReadOnly}, nefor.graph.store_port(input), [nefor.graph.store_port(output)])
+let raw = nefor.graph.node("execute", "ordinary", [actor], [], [], input, output)
+compile_graph(source("batch", batch) >>> raw)

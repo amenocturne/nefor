@@ -1271,6 +1271,16 @@ async fn raw_tools_without_scope_fails_before_dispatch() {
 }
 
 #[tokio::test]
+async fn raw_tools_with_empty_object_scope_fails_before_dispatch() {
+    run_authored_tools(
+        include_str!("fixtures/tools-node/object-scope.mag"),
+        false,
+        Some("provide an explicit list of tool names (use [] for no tools)"),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn authored_non_object_arguments_settle_without_dispatch() {
     run_authored_tools(
         include_str!("fixtures/tools-node/batch.mag"),
@@ -1306,7 +1316,7 @@ async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&s
             std::fs::write(project.join(file), contents).unwrap();
         }
     }
-    let mut child = spawn_mag(temp.path()).await;
+    let mut child = spawn_mag(temp.path(), None).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, PROVIDER, None);
     let ready = read_outgoing(&mut reader, "system ready").await;

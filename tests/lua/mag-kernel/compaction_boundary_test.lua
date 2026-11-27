@@ -99,7 +99,7 @@ end
 local function continue_batch(t)
   local emitted = last(t.out, "generic-tool.ToolCalls")
   local tools = {}
-  local runner = assert(run_tool.construct("tools", { tools = {}, tool_approval_policy = { constructor = "Default" } },
+  local runner = assert(run_tool.construct("tools", { tools = nefor.json.mark_array({}), tool_approval_policy = { constructor = "Default" } },
     function(m) tools[#tools + 1] = m end))
   runner.deliver({ messages = { { tag = "generic-tool.ToolCalls", message = emitted } } })
   for _, m in ipairs(tools) do
@@ -149,7 +149,7 @@ do
   local emitted = last(t.out, "generic-tool.ToolCalls")
   eq(table.concat(emitted.value.request_local_tools, ","), "ordinary,self_compact")
   local tools = {}
-  local runner = assert(run_tool.construct("local-tools", { tools = {},
+  local runner = assert(run_tool.construct("local-tools", { tools = nefor.json.mark_array({}),
     tool_approval_policy = { constructor = "Default" } }, function(m) tools[#tools + 1] = m end))
   runner.deliver({ messages = {{ tag = "generic-tool.ToolCalls", message = emitted }} })
   local request = last(tools, "capability.invoke").request
