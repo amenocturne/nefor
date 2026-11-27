@@ -1,9 +1,10 @@
--- The tool gate decides approval for calls the provider has not already
--- settled. The factory forwards the agent's policy and tool scope, then
+-- The tool gate decides approval for pending calls.
+-- The factory forwards the agent's policy and tool scope, then
 -- emits one handle for the batch so the next turn sees all answers together.
 
 local kinds = require("kinds")
 local approval = require("libs.tool.approval")
+local json_data = require("nefor.json_copy")
 
 local M = {}
 local PROVIDER_CALLS = "generic-tool.ToolCalls"
@@ -61,6 +62,19 @@ function M.construct(id, params, emit, deps)
     return nil, "run-tool actor params.tool_approval_policy: " .. policy_error
   end
   local allowlist = params.tools
+  local scope_error = "run-tool actor params.tools: provide an explicit list of tool names (use [] for no tools)"
+  if type(allowlist) ~= "table" then return nil, scope_error end
+  local count = 0
+  for key, name in pairs(allowlist) do
+    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or type(name) ~= "string" then
+      return nil, scope_error
+    end
+    count = count + 1
+  end
+  for i = 1, count do
+    if allowlist[i] == nil then return nil, scope_error end
+  end
+  nefor.json.mark_array(allowlist)
   local provider = params.provider
   local model = params.model
 
@@ -139,11 +153,9 @@ function M.construct(id, params, emit, deps)
 
     for i, call in ipairs(calls) do
       local call_name = call.name
-      if provider_batch and call.settled.constructor == "Some" then
-        local settled = call.settled.value
-        local path = settled.output_path
-        batches[bid].results[i] = { id = call.id, name = call_name, output = settled.output,
-          output_path = path.constructor == "Some" and path.value or nil }
+      if type(call.args) ~= "table" or json_data.is_array(call.args) then
+        batches[bid].results[i] = { id = call.id, name = call_name,
+          error = "Tool arguments must be a JSON object; pass {} for a tool with no arguments." }
         batches[bid].received = batches[bid].received + 1
       else
         emit(sign({

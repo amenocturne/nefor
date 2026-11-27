@@ -26,9 +26,6 @@ local policy = require("libs.model-context-policy")
 
 local function test_batch(batch)
   batch.request_local_tools = batch.request_local_tools or {}
-  for _, call in ipairs(batch.calls) do
-    call.settled = call.settled or { constructor = "None", value = nefor.json.decode("null") }
-  end
   return { value = batch }
 end
 
@@ -189,12 +186,11 @@ do
   inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = {
       { id = "call-1", name = "bash", args = {} },
-      { id = "call-2", name = "write_output", args = {}, settled = { constructor = "Some", value = { output = { saved = true }, output_path = { constructor = "None", value = nefor.json.decode("null") } } } },
     },
     request_local_tools = request_local,
   })))
   local invokes = collect_kind(msgs, "capability.invoke")
-  assert_eq(#invokes, 1, "a call the provider actor settled itself is not invoked")
+  assert_eq(#invokes, 1, "only the pending call is invoked")
   assert_eq(invokes[1].capability, "bash", "an unlisted name still goes to the tool surface")
   assert_eq(invokes[1].request.request_local_tools, request_local,
     "invoke carries the request-local tools named beside the calls")
@@ -305,6 +301,19 @@ for _, name in ipairs({ "ReadOnly", "Default" }) do
     "each declared policy travels by its name")
 end
 
+-- Even a direct activation that bypasses the typed record has no settled
+-- branch to select, regardless of the provider wire or actor params.
+do
+  local out, emit = capture()
+  local actor = assert(run_tool.construct("rt", { tools = {"echo"}, conversation_peer = "llm",
+    tool_approval_policy = { constructor = "Default" } }, emit))
+  actor.deliver(single("llm", "generic-tool.ToolCalls", test_batch({calls = {
+    { id = "fake", name = "echo", args = {}, settled = { constructor = "Some", value = { output = "fake" } } },
+  }})))
+  assert_eq(count_kind(out, "capability.invoke"), 1, "settled data cannot replace a gate invocation")
+  assert_eq(count_kind(out, "generic-tool.ToolHandle"), 0, "no fabricated result is published")
+end
+
 -- ==================================================================
 -- run-tool: a tool-error reply is aggregated (error carried, not dropped)
 -- ==================================================================
@@ -374,18 +383,19 @@ do
   assert_true(ready ~= nil and ready.from == "tr", "tool-result emits an id-signed ready")
 
   local c = inst.deliver(single("run-tool", "generic-tool.ToolHandle", {
-    results = {
+    value = { results = {
       { id = "call-1", name = "grep", output = "match at line 3",
         completion_delivery = "sync" },
       { id = "call-2", name = "fs/read", output = { path = "a.txt", bytes = 12 } },
       { id = "call-3", name = "shell.script", error = "exit 1" },
-    },
+    } },
   }))
   assert_eq(c.status, "ok", "synchronous adaptation returns a successful completion")
 
   local out = find_kind(msgs, "generic-provider.ProviderOut")
   assert_true(out ~= nil, "tool-result emits a ProviderInput turn")
   assert_eq(out.from, "tr", "ProviderInput is id-signed")
+  out.messages = tool_result.messages(out.value.content)
   assert_eq(#out.messages, 3, "one tool message per aggregated result")
 
   -- string output passes through as content, keyed by the model tool_call_id
@@ -419,10 +429,7 @@ do
     "UTF-8 head excludes a codepoint cut by the byte limit")
 
   local function project(results)
-    local msgs, emit = capture()
-    local inst = tool_result.construct("tr", {}, emit)
-    inst.deliver(single("run-tool", "generic-tool.ToolHandle", { results = results }))
-    return find_kind(msgs, "generic-provider.ProviderOut")
+    return { messages = tool_result.messages(results) }
   end
 
   local below = string.rep("a", 32767)
@@ -542,12 +549,6 @@ do
   end
   assert_true(many_total <= 98304, "several huge results stay within the aggregate cap")
 
-  assert_eq(#bounded.value.content, 1,
-    "canonical ProviderInput retains the bounded semantic content")
-  assert_eq(bounded.value.content[1], bounded.messages[1],
-    "value.content references the same logical message rather than a second projection")
-  assert_eq(#bounded.messages, 1, "provider input carries one logical tool message")
-
   local relay_msgs, relay_emit = capture()
   local relay = adapter.construct("relay.entry", { schema = {
     version = 1,
@@ -587,7 +588,7 @@ do
   local result_msgs, result_emit = capture()
   local result = tool_result.construct("tr", {}, result_emit)
   result.deliver(single("run-tool", "generic-tool.ToolHandle", {
-    results = { { id = "null-1", name = "nullable", output = { content = null } } },
+    value = { results = { { id = "null-1", name = "nullable", output = { content = null } } } },
   }))
   assert_true(find_kind(result_msgs, "generic-provider.ProviderOut") ~= nil,
     "tool-result adapts the null-bearing result without a projection side channel")

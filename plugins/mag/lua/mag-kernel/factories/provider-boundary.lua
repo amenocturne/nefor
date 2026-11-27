@@ -22,6 +22,8 @@ local function bounded(value)
   return value:sub(1, boundary - 1) .. "…"
 end
 
+local tool_result = require("factories.tool-result")
+
 local function argument_diagnostic(arguments)
   if type(arguments) == "table" then
     if json_data.is_array(arguments) then return "arguments decoded to a JSON array" end
@@ -203,7 +205,7 @@ function M.construct(id, params, emit, options)
 
   local draining = false
   local turn_active = false
-  local awaiting_continuation = false
+  local continuation_slots
   local steered_messages = {}
   local steering_deliveries = {}
   local streamed_message_id = nil
@@ -458,7 +460,7 @@ function M.construct(id, params, emit, options)
   function state:is_streaming() return streamed_message_id ~= nil end
   function state:finish(message, terminal_detail)
     turn_active = false
-    awaiting_continuation = false
+    continuation_slots = nil
     facts:complete_turn(merge_terminal(terminal_detail or {
       result = message.result,
       value = message.value,
@@ -469,7 +471,7 @@ function M.construct(id, params, emit, options)
   end
   function state:finish_many(messages, terminal_detail)
     turn_active = false
-    awaiting_continuation = false
+    continuation_slots = nil
     facts:complete_turn(merge_terminal(terminal_detail or {}))
     for _, message in ipairs(messages or {}) do self:emit(message) end
     self:emit({ kind = kinds.complete })
@@ -478,7 +480,7 @@ function M.construct(id, params, emit, options)
     settle_open_native(detail or "provider failed")
     interrupt_stream("provider_failed")
     turn_active = false
-    awaiting_continuation = false
+    continuation_slots = nil
     facts:fail_turn(merge_terminal({ error = detail }))
     self:emit({ kind = kinds.failed, failure = kinds.Failed, value = { error = detail } })
   end
@@ -680,17 +682,19 @@ function M.construct(id, params, emit, options)
   end
 
   local function emit_tool_calls(calls)
-    awaiting_continuation = true
+    local slots = {}
+    continuation_slots = slots
     local batch = { calls = nefor.json.mark_array({}), request_local_tools = nefor.json.mark_array({}) }
-    local none = { constructor = "None", value = nefor.json.decode("null") }
+    -- Only pending calls cross the graph. Already-known results live in this
+    -- instance until the matching batch returns, in the original model order.
     for i, call in ipairs(calls) do
-      local settled = none
       if call.runtime_result ~= nil then
-        local path = call.runtime_output_path
-        settled = { constructor = "Some", value = { output = call.runtime_result,
-          output_path = path and { constructor = "Some", value = path } or none } }
+        slots[i] = { id = call.id, name = call.name, output = call.runtime_result,
+          output_path = call.runtime_output_path }
+      else
+        slots[i] = false
+        batch.calls[#batch.calls + 1] = { id = call.id, name = call.name, args = call.args }
       end
-      batch.calls[i] = { id = call.id, name = call.name, args = call.args, settled = settled }
     end
     -- The gate includes request-local names when it reports available tools.
     for _, spec in ipairs(params.tool_specs or {}) do
@@ -885,11 +889,36 @@ function M.construct(id, params, emit, options)
     end
 
     if draining or boundary_wait or compact_wait or next(delivery_requests) ~= nil then return nil end
-    local continuation = awaiting_continuation
-    awaiting_continuation = false
-    if not continuation then start_firing() end
+    local slots = continuation_slots
+    continuation_slots = nil
+    if not slots then start_firing() end
     if not turn_active then turn_active = true end
     local input = ((activation.messages or {})[1] or {}).message
+    if slots then
+      local external = input and input.value and input.value.content
+      if type(external) ~= "table" then
+        state:fail("Expected the tool executor's result batch to continue the provider turn")
+        return { status = "pending" }
+      end
+      local results, index = {}, 0
+      for i, settled in ipairs(slots) do
+        if settled then
+          results[i] = settled
+        else
+          index = index + 1
+          results[i] = external[index]
+          if results[i] == nil then
+            state:fail("Tool result batch has fewer results than pending calls")
+            return { status = "pending" }
+          end
+        end
+      end
+      if index ~= #external then
+        state:fail("Tool result batch has more results than pending calls")
+        return { status = "pending" }
+      end
+      input = { messages = tool_result.messages(results) }
+    end
     if held_batch then
       local batch = held_batch
       active_batch = batch
@@ -944,7 +973,7 @@ function M.construct(id, params, emit, options)
       submission_identity_recorded = true
     else record_input(input) end
     append_steered_messages()
-    if not continuation and options.on_turn_start then options.on_turn_start(state) end
+    if not slots and options.on_turn_start then options.on_turn_start(state) end
     invoke_provider()
     return { status = "pending" }
   end
@@ -987,7 +1016,7 @@ function M.construct(id, params, emit, options)
     held_batch = nil
     pending = nil
     turn_active = false
-    awaiting_continuation = false
+    continuation_slots = nil
     interrupt_stream("actor_killed")
     if facts and was_active then facts:interrupt_turn({ reason = "actor_killed" }) end
   end
@@ -1000,7 +1029,7 @@ function M.construct(id, params, emit, options)
     held_batch = nil
     if pending == nil then
       local was_active = turn_active
-      awaiting_continuation = false
+      continuation_slots = nil
       turn_active = false
       interrupt_stream("actor_drained")
       if facts and was_active then facts:interrupt_turn({ reason = "actor_drained" }) end

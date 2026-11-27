@@ -63,6 +63,37 @@ local function to_message(r)
   }
 end
 
+function M.messages(results)
+  local contents, projectable, positions = {}, {}, {}
+  for i, r in ipairs(results) do
+    r = r or {}
+    local value
+    if type(r.error) == "string" and r.error ~= "" then
+      value = "[tool error] " .. r.error
+    elseif r.output ~= nil then
+      value = r.output
+    else
+      value = ""
+    end
+    if is_image_media(value) then
+      contents[i] = value
+    else
+      projectable[#projectable + 1] = { value = value, output_path = r.output_path }
+      positions[#positions + 1] = i
+    end
+  end
+  for index, content in ipairs(model_context.project(projectable)) do
+    contents[positions[index]] = content
+  end
+  local messages = {}
+  for i, r in ipairs(results) do
+    local message = to_message(r)
+    message.content = contents[i]
+    messages[i] = message
+  end
+  return messages
+end
+
 -- construct(id, params, emit, deps) -> instance
 function M.construct(id, params, emit, deps)
   params = params or {}
@@ -74,48 +105,12 @@ function M.construct(id, params, emit, deps)
   end
 
   local instance = { id = id }
-
-  -- deliver(activation) -> completion (routing.lua, the kernel⇄factory
-  -- contract). Single input: fires per ToolHandle. Synchronous — adapt the
-  -- aggregated results into a ProviderInput turn and return a successful
-  -- completion (the kernel then emits mag.Unit along any dependency edges).
   function instance.deliver(activation)
-    activation = activation or {}
-    local message = ((activation.messages or {})[1] or {}).message or {}
-    local value = type(message.value) == "table" and message.value or {}
-    local results = message.results or value.results or {}
-    local contents, projectable, positions = {}, {}, {}
-    for i, r in ipairs(results) do
-      r = r or {}
-      local value
-      if type(r.error) == "string" and r.error ~= "" then
-        value = "[tool error] " .. r.error
-      elseif r.output ~= nil then
-        value = r.output
-      else
-        value = ""
-      end
-      if is_image_media(value) then
-        contents[i] = value
-      else
-        projectable[#projectable + 1] = { value = value, output_path = r.output_path }
-        positions[#positions + 1] = i
-      end
-    end
-    for index, content in ipairs(model_context.project(projectable)) do
-      contents[positions[index]] = content
-    end
-    local messages = {}
-    for i, r in ipairs(results) do
-      local message = to_message(r)
-      message.content = contents[i]
-      messages[i] = message
-    end
-    -- Keep the canonical ProviderInput value and routing messages aligned. The
-    -- provider boundary consumes only `messages` when recording model context,
-    -- so this persisted transport envelope is not a second wire copy.
+    local message = activation.messages[1].message
+    -- The provider combines these with its private result slots before
+    -- projecting the whole batch against one context budget.
     emit(sign({ kind = "generic-provider.ProviderOut",
-      value = { content = messages }, messages = messages }))
+      value = { content = message.value.results } }))
     return { status = "ok" }
   end
 

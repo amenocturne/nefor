@@ -1,8 +1,5 @@
-// Internal runtime wires. Only provider batches carry settled calls and request-local names.
-import core.types.{}
-
-type SettledToolResult {output: JsonValue, output_path: core.types.Option<String>}
-type ToolCall {id: String, name: String, args: JsonValue, settled: core.types.Option<SettledToolResult>}
+// Internal runtime wires. Provider batches also carry request-local tool names for the gate.
+type ToolCall {id: String, name: String, args: JsonValue}
 type ToolCalls {calls: List<ToolCall>, request_local_tools: List<String>}
 type ToolHandle {results: JsonValue}
 type ProcessFailure {operation: String, error: String}

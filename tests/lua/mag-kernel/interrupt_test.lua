@@ -161,8 +161,7 @@ do
   -- (correlation opened, minted id on the bus), and defers.
   h.router:fire("rt", "llm", "generic-tool.ToolCalls", {
     value = { request_local_tools = {}, calls = { { id = "call-1", name = "shell.script",
-      args = { script = "sleep 10", cwd = ".", timeout = { present = false, milliseconds = 0 } },
-      settled = { constructor = "None", value = nefor.json.decode("null") } } } },
+      args = { script = "sleep 10", cwd = ".", timeout = { present = false, milliseconds = 0 } } } } },
   })
   local invoke = find_kind(h.bus, "tool.invoke")
   assert_true(invoke ~= nil, "run-tool put a tool.invoke on the bus")
@@ -182,6 +181,7 @@ do
   --    failed tool result the model can read.
   assert_eq(#h.provider_input, 1, "the interrupted result reached the sink as one ProviderInput turn")
   local turn = h.provider_input[1]
+  turn.messages = require("factories.tool-result").messages(turn.value.content)
   assert_eq(#turn.messages, 1, "one tool-role message for the interrupted call")
   assert_eq(turn.messages[1].role, "tool", "the interrupted result is a tool-role turn")
   assert_eq(turn.messages[1].content, "[tool error] interrupted by user",

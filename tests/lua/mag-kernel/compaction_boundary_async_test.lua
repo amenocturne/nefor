@@ -47,9 +47,7 @@ return function(make, thresholds, calls, eq, count, last)
     t.transport.pump(); eq(count(t.out, "generic-tool.ToolCalls"), 1)
     eq(#last(t.out, "generic-tool.ToolCalls").value.calls, 1)
     local prefix = t.view.context.history_length - 1
-    t.transport.raw.deliver({ messages = {{ message = { messages = {
-      { role = "tool", tool_call_id = "2", name = "ordinary", content = "sibling result" },
-    } } }} })
+    t.transport.raw.deliver({ messages = {{ message = { value = { content = {{ id = "2", name = "ordinary", output = "sibling result" }} } } }} })
     assert(not t.op()); eq(t.transport.queue[1].operation, "barrier")
     t.transport.pump("read"); assert(not t.op())
     t.transport.pump("request_compaction"); assert(t.op())
@@ -147,9 +145,7 @@ return function(make, thresholds, calls, eq, count, last)
   do
     local t = make(thresholds, 60); t.start(); t.include()
     t.reply(calls("self_compact", "ordinary", "self_compact"))
-    t.transport.raw.deliver({ messages = {{ message = { messages = {
-      { role = "tool", tool_call_id = "2", name = "ordinary", content = "sibling result" },
-    } } }} })
+    t.transport.raw.deliver({ messages = {{ message = { value = { content = {{ id = "2", name = "ordinary", output = "sibling result" }} } } }} })
     local stale = table.remove(t.transport.queue, 1)
     t.transport.raw.handle_kill()
     stale.done({ kind = "Ok", value = { watermark = t.view.watermark } })
@@ -166,7 +162,7 @@ return function(make, thresholds, calls, eq, count, last)
   -- Genuine supported capability under Disabled is not fabricated unsupported.
   do
     local t = make({ kind = "Disabled" }, nil, "supported"); t.start(); t.reply(calls("self_compact"))
-    t.actor.deliver({ messages = {{ message = { messages = {} } }} })
+    t.actor.deliver({ messages = {{ message = { value = { content = {} } } }} })
     assert(not t.op())
     local found = false
     for _, fact in ipairs(t.facts) do

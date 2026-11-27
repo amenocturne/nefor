@@ -111,7 +111,7 @@ local function continue_batch(t)
   end
   local input
   local adapter = assert(tool_result.construct("adapt", {}, function(m)
-    if m.kind == "generic-provider.ProviderOut" then input = { messages = m.messages } end
+    if m.kind == "generic-provider.ProviderOut" then input = m end
   end))
   adapter.deliver({ messages = { { message = last(tools, "generic-tool.ToolHandle") } } })
   t.actor.deliver({ messages = { { message = input } } })

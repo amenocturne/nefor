@@ -152,34 +152,17 @@ fn two_agent_program() -> Value {
             "body":{"kind":"record","fields":fields.into_iter().map(|(name, r#type)| json!({"name":name,"type":r#type})).collect::<Vec<_>>()}
         })
     }
-    fn option(item: Value) -> Value {
-        json!({
-            "kind": "adt", "name": "core.types.Option", "arguments": [item],
-            "constructors": [
-                {"name": "None", "payload": primitive("Unit")},
-                {"name": "Some", "payload": item},
-            ],
-        })
-    }
     fn named(name: &str) -> Value {
         match name {
             "nefor.contracts.ProviderInput" => {
                 record(name, vec![("content", primitive("JsonValue"))])
             }
-            "nefor.wire.SettledToolResult" => record(
-                name,
-                vec![
-                    ("output", primitive("JsonValue")),
-                    ("output_path", option(primitive("String"))),
-                ],
-            ),
             "nefor.wire.ToolCall" => record(
                 name,
                 vec![
                     ("args", primitive("JsonValue")),
                     ("id", primitive("String")),
                     ("name", primitive("String")),
-                    ("settled", option(named("nefor.wire.SettledToolResult"))),
                 ],
             ),
             "nefor.wire.ToolCalls" => record(
@@ -1274,12 +1257,36 @@ async fn check_authored_tools(empty_scope: bool) {
     } else {
         batch.to_owned()
     };
+    run_authored_tools(&batch, empty_scope, None).await;
+}
+
+#[tokio::test]
+async fn raw_tools_without_scope_fails_before_dispatch() {
+    run_authored_tools(
+        include_str!("fixtures/tools-node/missing-scope.mag"),
+        false,
+        Some("provide an explicit list of tool names"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn authored_non_object_arguments_settle_without_dispatch() {
+    run_authored_tools(
+        include_str!("fixtures/tools-node/batch.mag"),
+        false,
+        Some("Tool arguments must be a JSON object"),
+    )
+    .await;
+}
+
+async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&str>) {
     let temp = tempfile::tempdir().expect("create test directory");
     let project = temp.path().join("project");
     std::fs::create_dir(&project).expect("create MAG project");
     for (name, content) in [
         ("mag.toml", "version = 1\n"),
-        ("batch.mag", batch.as_str()),
+        ("batch.mag", batch),
         ("first.json", include_str!("fixtures/tools-node/first.json")),
         (
             "second.json",
@@ -1288,6 +1295,16 @@ async fn check_authored_tools(empty_scope: bool) {
         ("third.json", include_str!("fixtures/tools-node/third.json")),
     ] {
         std::fs::write(project.join(name), content).expect("write MAG input");
+    }
+    let invalid_args = rejection.is_some_and(|message| message.starts_with("Tool arguments"));
+    if invalid_args {
+        for (file, contents) in [
+            ("first.json", "[]"),
+            ("second.json", "7"),
+            ("third.json", "null"),
+        ] {
+            std::fs::write(project.join(file), contents).unwrap();
+        }
     }
     let mut child = spawn_mag(temp.path()).await;
     let (mut stdin, mut reader) =
@@ -1335,6 +1352,41 @@ async fn check_authored_tools(empty_scope: bool) {
         })),
     )
     .await;
+
+    if let Some(expected) = rejection {
+        loop {
+            let outgoing = read_outgoing(&mut reader, "tools error result").await;
+            let body = event_body(&outgoing).expect("runtime event");
+            let kind = body_kind(body).expect("event kind");
+            assert_ne!(
+                kind,
+                format!("{GATE}.tool.invoke"),
+                "invalid input dispatched: {body:?}"
+            );
+            match kind {
+                "mag.run_failed" => {
+                    assert!(
+                        !invalid_args && format!("{body:?}").contains(expected),
+                        "{body:?}"
+                    );
+                    return;
+                }
+                "mag.run_result" => {
+                    assert!(invalid_args, "missing scope succeeded: {body:?}");
+                    let slots = body["result"]["value"]["results"]
+                        .as_array()
+                        .expect("ordered slots");
+                    assert_eq!(slots.len(), 3);
+                    for (slot, id) in slots.iter().zip(["call-a", "call-b", "call-c"]) {
+                        assert_eq!(slot["id"], id);
+                        assert!(slot["error"].as_str().unwrap().contains(expected));
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
 
     let mut ids = std::collections::BTreeMap::new();
     while ids.len() < 3 {

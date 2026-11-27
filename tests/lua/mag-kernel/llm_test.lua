@@ -289,9 +289,7 @@ do
       tool_calls = { { id = "call-1", name = "read", args = {} } },
     },
   })
-  instance.deliver(turn({ messages = {
-    { role = "tool", tool_call_id = "call-1", name = "read", content = "result" },
-  } }))
+  instance.deliver(turn({ value = { content = {{ id = "call-1", name = "read", output = "result" }} } }))
 
   local second = find_last_kind(msgs, "capability.invoke")
   local history = conversation_messages(facts)
@@ -523,9 +521,7 @@ do
   })
 
   -- The tool result comes back as the next ProviderInput turn (tool-result.lua).
-  instance.deliver(turn({ messages = {
-    { role = "tool", tool_call_id = "call-1", name = "list_dir", content = "dir-listing" },
-  } }))
+  instance.deliver(turn({ value = { content = {{ id = "call-1", name = "list_dir", output = "dir-listing" }} } }))
   local r2
   for _, m in ipairs(msgs) do
     if m.kind == "capability.invoke" and m ~= r1 then r2 = m end
@@ -637,9 +633,7 @@ do
       tool_calls = { { id = "call-1", name = "list_dir", arguments = { path = "." } } },
     },
   })
-  instance.deliver(turn({ messages = {
-    { role = "tool", tool_call_id = "call-1", name = "list_dir", content = "dir-listing" },
-  } }))
+  instance.deliver(turn({ value = { content = {{ id = "call-1", name = "list_dir", output = "dir-listing" }} } }))
 
   local r2
   for _, m in ipairs(msgs) do
@@ -682,9 +676,7 @@ do
       tool_calls = { { id = "call-1", name = "list_dir", arguments = { path = "." } } },
     },
   })
-  instance.deliver(turn({ messages = {
-    { role = "tool", tool_call_id = "call-1", name = "list_dir", content = "dir-listing" },
-  } }))
+  instance.deliver(turn({ value = { content = {{ id = "call-1", name = "list_dir", output = "dir-listing" }} } }))
   local r2
   for _, m in ipairs(msgs) do
     if m.kind == "capability.invoke" and m ~= r1 then r2 = m end
@@ -1139,10 +1131,9 @@ do
   instance.deliver(turn({ messages = { { role = "user", content = "inspect" } } }))
   instance.deliver({ kind = "reply", ref = find_kind(msgs, "capability.invoke").ref,
     result = { tool_calls = { { id = "call-1", name = "inspect", args = {} } } } })
-  instance.deliver(turn({ messages = { {
-    role = "tool", tool_call_id = "call-1", name = "inspect",
-    content = { files = { "a.lua", "b.lua" }, count = 2 },
-  } } }))
+  instance.deliver(turn({ value = { content = {{ id = "call-1", name = "inspect",
+    output = { type = "media", media_type = "image/png", data = "aGVsbG8=" },
+  }} } }))
   local structured, exchange, completed_call, tool_message, recorded_result
   for _, fact in ipairs(facts) do
     if fact.kind == "content_chunk_appended" and fact.chunk.kind == "structured" then
@@ -1163,9 +1154,9 @@ do
   assert_eq(completed_call.tool_call_id, "call-1", "the completed call keeps raw correlation")
   assert_eq(tool_message.tool_call_id, "call-1", "the tool message names the call it answers")
   assert_eq(tool_message.name, "inspect", "the tool message keeps its universal tool name")
-  assert_eq(structured.count, 2, "structured universal content is preserved losslessly")
-  assert_eq(structured.files[2], "b.lua", "structured content keeps nested values")
-  assert_eq(recorded_result.count, 2, "the exchange result stays structured")
+  assert_eq(structured.media_type, "image/png", "structured media content is preserved")
+  assert_eq(structured.data, "aGVsbG8=", "structured media keeps the data")
+  assert_eq(recorded_result.data, "aGVsbG8=", "the exchange result stays structured")
 end
 
 do

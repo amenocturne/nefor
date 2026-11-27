@@ -305,14 +305,19 @@ reads exactly this — no alias fallbacks, no shape sniffing.
 | Kind                          | Emitter → consumer            | Payload (beyond `kind`, `from`)                                                                                                   |
 | ----------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `nefor.tools.ToolCalls`       | graph → standalone tools      | `value = { calls = { { id, name, args }, … } }` |
-| `generic-tool.ToolCalls`      | provider actor → run-tool                | `value = { calls = { { id, name, args, settled }, … }, request_local_tools = { name, … } }` |
+| `generic-tool.ToolCalls`      | provider actor → run-tool                | `value = { calls = { { id, name, args }, … }, request_local_tools = { name, … } }` |
 | `generic-tool.ToolHandle`     | run-tool → tool-result        | `results = { { id, name, output, error }, … }` (index-ordered to the calls)                                                       |
 | `generic-provider.TextAnswer` | llm → result boundary         | `result` (raw provider result); `text?`, `text_answer?` (lifted when result is a table)                                           |
 
 The llm factory is the provider boundary: it normalizes the provider's native
 tool-call shape (`name`/`arguments`, or a nested `function`) into the pinned
-typed `ToolCalls` value once. `settled` carries an intrinsic result (and its
-optional persisted path) without sending the call to the gate a second time.
+typed `ToolCalls` value once. Neither wire accepts already-settled calls. The
+provider instance retains intrinsic results (including persisted paths) in
+private slots. The tool-result actor returns pending-call results, which the
+provider merges into those slots in model order before applying the whole-batch
+context budget. The tools actor requires an explicit list of tool names; an
+empty list grants no tools. A non-object argument settles its slot with an
+error without calling the gate.
 
 ### llm params
 
