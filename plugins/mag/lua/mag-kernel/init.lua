@@ -85,6 +85,7 @@ local function build_registry()
   seed(sink)
   seed(source)
   seed(llm)
+  seed(llm.full_turn)
   seed(structured_output)
   seed(dynamic_each)
   seed(dynamic_index)
@@ -93,6 +94,7 @@ local function build_registry()
   seed(retry_gate)
   seed(run_tool)
   seed(tool_result)
+  seed(tool_result.prepared)
   seed(adapter)
   seed(process.exec)
   seed(process.script)
@@ -138,6 +140,7 @@ end
 
 local function has_model_context(factory)
   return factory == "nefor.factory.llm" or factory == "llm"
+      or factory == "nefor.factory.model-turn" or factory == "model-turn"
       or factory == "nefor.factory.structured-output" or factory == "structured-output"
       or factory == "nefor.factory.run-tool" or factory == "run-tool"
 end

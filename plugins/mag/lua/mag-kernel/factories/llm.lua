@@ -59,7 +59,7 @@ local function record_final_message(state, content)
   end
 end
 
-function M.construct(id, params, emit, deps)
+local function construct(id, params, emit, deps, full_turn)
   params = params or {}
   deps = deps or {}
   if type(params.output_type) ~= "string" or type(params.error_type) ~= "string"
@@ -72,6 +72,7 @@ function M.construct(id, params, emit, deps)
     diagnostic = deps.diagnostic,
     name = "llm",
     steerable = true,
+    full_turn = full_turn,
     on_steered_final = function(state, result)
       record_final_message(state, boundary.answer_text(result))
     end,
@@ -94,5 +95,34 @@ function M.construct(id, params, emit, deps)
     end,
   })
 end
+
+function M.construct(id, params, emit, deps)
+  return construct(id, params, emit, deps, false)
+end
+
+local prompt_type = {kind="primitive",name="String"}
+local results_type = require("factories.tool-result").prepared.declaration.semantic.output
+local turn_input = {kind="adt",name="core.types.Either",arguments={prompt_type, results_type},constructors={
+  {name="Left",payload=prompt_type}, {name="Right",payload=results_type},
+}}
+local pending_calls = {wire="nefor.tools.ToolCalls",type={kind="named",name="nefor.tools.ToolCalls",arguments={}}}
+M.full_turn = {
+  declaration = {
+    name = "model-turn",
+    approval = M.declaration.approval,
+    type_variables = M.declaration.type_variables,
+    semantic = {
+      input = turn_input, output = M.declaration.semantic.output,
+      inputs = {{wire="nefor.model.Input",type=turn_input}},
+      outputs = {pending_calls, M.declaration.semantic.outputs[2]},
+    },
+    params = M.declaration.params,
+    template = M.declaration.template,
+    inputs = { turn_input = "nefor.model.Input" },
+    outputs = { pending_calls.wire, RESULT },
+    signals = M.declaration.signals,
+  },
+  construct = function(id, params, emit, deps) return construct(id, params, emit, deps, true) end,
+}
 
 return M

@@ -100,10 +100,7 @@ function M.project(prepared)
 end
 
 -- construct(id, params, emit, deps) -> instance
-function M.construct(id, params, emit, deps)
-  params = params or {}
-  deps = deps or {}
-
+local function construct(id, emit, output_wire)
   local function sign(message)
     message.from = id
     return message
@@ -116,7 +113,7 @@ function M.construct(id, params, emit, deps)
     -- a second messages field. The provider finishes the shared allocation.
     local prepared = nefor.json.mark_array({})
     for i, result in ipairs(message.value.results) do prepared[i] = M.prepare(result) end
-    emit(sign({ kind = "generic-provider.ProviderOut",
+    emit(sign({ kind = output_wire,
       value = { content = prepared } }))
     return { status = "ok" }
   end
@@ -127,5 +124,26 @@ function M.construct(id, params, emit, deps)
 
   return instance
 end
+
+function M.construct(id, _, emit)
+  return construct(id, emit, "generic-provider.ProviderOut")
+end
+
+local prepared_wire = "nefor.model.PreparedToolResults"
+local prepared_type = {kind="named",name="nefor.wire.PreparedToolResults",arguments={}}
+M.prepared = {
+  declaration = {
+    name = "prepare-tool-results",
+    approval = M.declaration.approval,
+    semantic = {
+      input = M.declaration.semantic.input, output = prepared_type,
+      inputs = M.declaration.semantic.inputs,
+      outputs = {{wire=prepared_wire,type=prepared_type}},
+    },
+    params = {}, template = M.declaration.template,
+    inputs = M.declaration.inputs, outputs = { prepared_wire }, signals = {},
+  },
+  construct = function(id, _, emit) return construct(id, emit, prepared_wire) end,
+}
 
 return M

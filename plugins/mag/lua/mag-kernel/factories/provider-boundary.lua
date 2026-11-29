@@ -201,7 +201,9 @@ function M.construct(id, params, emit, options)
   local held_batch = nil
   local active_batch = nil
   local prepared = nil
-  local invoke_provider
+  local invoke_provider, advance_prompts
+  local full_turn = options.full_turn
+  local prompts, prompt_head, prompt_tail = {}, 1, 0
 
   local draining = false
   local turn_active = false
@@ -459,7 +461,7 @@ function M.construct(id, params, emit, options)
   -- the turn cannot reach a terminal fact.
   function state:is_streaming() return streamed_message_id ~= nil end
   function state:finish(message, terminal_detail)
-    turn_active = false
+    if not full_turn then turn_active = false end
     continuation_slots = nil
     facts:complete_turn(merge_terminal(terminal_detail or {
       result = message.result,
@@ -468,6 +470,10 @@ function M.construct(id, params, emit, options)
     }))
     self:emit(message)
     self:emit({ kind = kinds.complete })
+    if full_turn then
+      turn_active = false
+      advance_prompts()
+    end
   end
   function state:finish_many(messages, terminal_detail)
     turn_active = false
@@ -700,8 +706,12 @@ function M.construct(id, params, emit, options)
     for _, spec in ipairs(params.tool_specs or {}) do
       batch.request_local_tools[#batch.request_local_tools + 1] = spec.name
     end
-    state:emit({ kind = "generic-tool.ToolCalls", value = batch })
-    state:emit({ kind = kinds.complete })
+    if full_turn then
+      state:emit({ kind = "nefor.tools.ToolCalls", value = { calls = batch.calls } })
+    else
+      state:emit({ kind = "generic-tool.ToolCalls", value = batch })
+      state:emit({ kind = kinds.complete })
+    end
   end
 
   local function resume_delivery(request)
@@ -736,6 +746,8 @@ function M.construct(id, params, emit, options)
       resume()
     end
   end
+
+  local deliver_input
 
   function instance.deliver(activation)
     activation = activation or {}
@@ -888,12 +900,29 @@ function M.construct(id, params, emit, options)
       return nil
     end
 
+    if not full_turn then return deliver_input(((activation.messages or {})[1] or {}).message) end
+    if draining then return nil end
+    local input = activation.messages[1].message.value
+    if input.constructor == "Left" then
+      prompt_tail = prompt_tail + 1
+      prompts[prompt_tail] = input.value
+      advance_prompts()
+      return { status = "pending" }
+    end
+    if not continuation_slots then
+      -- There is no turn waiting for this batch. Don't mistake it for a prompt.
+      return { status = "failed", failure = kinds.Failed,
+        value = { error = "Unexpected tool results: the model is not waiting for a batch" } }
+    end
+    return deliver_input({ value = input.value })
+  end
+
+  deliver_input = function(input)
     if draining or boundary_wait or compact_wait or next(delivery_requests) ~= nil then return nil end
     local slots = continuation_slots
     continuation_slots = nil
     if not slots then start_firing() end
     if not turn_active then turn_active = true end
-    local input = ((activation.messages or {})[1] or {}).message
     if slots then
       local function reject_batch(detail)
         held_batch = nil
@@ -981,6 +1010,21 @@ function M.construct(id, params, emit, options)
     return { status = "pending" }
   end
 
+  -- Only fresh prompts wait here. The typed feedback edge advances the open
+  -- turn directly, even when this FIFO already contains the next prompt.
+  local pumping = false
+  advance_prompts = function()
+    if pumping then return end
+    pumping = true
+    while not draining and not turn_active and prompt_head <= prompt_tail do
+      local prompt = prompts[prompt_head]
+      prompts[prompt_head] = nil
+      prompt_head = prompt_head + 1
+      deliver_input(prompt)
+    end
+    pumping = false
+  end
+
   local function interrupt_held_batch(reason)
     local batch = held_batch or active_batch
     if not batch or batch.finished then return end
@@ -1014,6 +1058,7 @@ function M.construct(id, params, emit, options)
   function instance.handle_kill()
     local was_active = turn_active
     draining = true
+    prompts = {}
     interrupt_held_batch("compaction_interrupted")
     cancel_wait("actor_killed")
     held_batch = nil
@@ -1027,6 +1072,7 @@ function M.construct(id, params, emit, options)
   function instance.handle_drain()
     if draining then return end
     draining = true
+    prompts = {}
     interrupt_held_batch("compaction_interrupted")
     if pending == nil then cancel_wait("actor_drained") end
     held_batch = nil

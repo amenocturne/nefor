@@ -41,6 +41,15 @@ pub fn attach(
     translator: &'static str,
     root_conversation: Option<&'static str>,
 ) -> (DuplexStream, ProcessReader) {
+    attach_with_backend(child, translator, root_conversation, |_| {})
+}
+
+pub fn attach_with_backend(
+    child: &mut Child,
+    translator: &'static str,
+    root_conversation: Option<&'static str>,
+    mut observe_native: impl FnMut(&Map<String, Value>) + Send + 'static,
+) -> (DuplexStream, ProcessReader) {
     let mut stdin = child.stdin.take().expect("process stdin");
     let stdout = child.stdout.take().expect("process stdout");
     let (input, input_bus) = tokio::io::duplex(1024 * 1024);
@@ -82,6 +91,7 @@ pub fn attach(
                                 if body.get("kind").and_then(Value::as_str) == Some("conversation.provider.invoke.request") {
                                     let native = canonical.native_request.take().expect("canonical manager/compositor delivered a native invocation");
                                     assert_eq!(native.get("request_id"), body.get("request_id"), "native invocation correlates the thin request");
+                                    observe_native(&native);
                                     assert!(native.get("messages").and_then(Value::as_array).is_some_and(|messages| !messages.is_empty()), "native invocation uses canonical context");
                                 }
                             }

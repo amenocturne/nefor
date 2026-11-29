@@ -1505,3 +1505,243 @@ async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&s
     }
     unreachable!("last reply must produce a result");
 }
+
+const MODEL_NODE: &str = include_str!("fixtures/model-node/main.mag");
+
+#[tokio::test]
+async fn authored_model_rejects_a_prompt_wired_as_tool_results() {
+    check_authored_model(true).await;
+}
+
+#[tokio::test]
+async fn authored_model_finishes_two_tool_rounds_before_starting_queued_prompts() {
+    check_authored_model(false).await;
+}
+
+async fn check_authored_model(wrong_edge: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("mag.toml"), "version = 1\n").unwrap();
+    let program = if wrong_edge {
+        MODEL_NODE.replace(
+            "edge(prepared, \"results\", model, \"tool_results\")",
+            "edge(prompt(\"A\"), \"out\", model, \"tool_results\")",
+        )
+    } else {
+        MODEL_NODE.into()
+    };
+    std::fs::write(project.join("main.mag"), program).unwrap();
+    let mut child = spawn_mag(temp.path(), None).await;
+    let mut native_round = 0;
+    let (mut stdin, mut reader) = regression_conversation_process::attach_with_backend(
+        &mut child,
+        PROVIDER,
+        None,
+        move |request| {
+            let messages = request["messages"].as_array().unwrap();
+            let users: Vec<_> = messages
+                .iter()
+                .filter(|msg| msg["role"] == "user")
+                .map(|msg| msg["content"].as_str().unwrap())
+                .collect();
+            let tools: Vec<_> = messages
+                .iter()
+                .filter(|msg| msg["role"] == "tool")
+                .map(|msg| {
+                    (
+                        msg["tool_call_id"].as_str().unwrap(),
+                        msg["content"].as_str().unwrap(),
+                    )
+                })
+                .collect();
+            let expected_users: &[&str] = match native_round {
+                0..=2 => &["A"],
+                3 => &["A", "B"],
+                4 => &["A", "B", "C"],
+                _ => panic!("unexpected provider request: {request:?}"),
+            };
+            let expected_tools: &[(&str, &str)] = match native_round {
+                0 => &[],
+                1 => &[("first", "reply-1"), ("second", "reply-2")],
+                _ => &[
+                    ("first", "reply-1"),
+                    ("second", "reply-2"),
+                    ("third", "reply-3"),
+                ],
+            };
+            assert_eq!(users, expected_users, "provider round {native_round}");
+            assert_eq!(tools, expected_tools, "provider round {native_round}");
+            native_round += 1;
+        },
+    );
+    assert!(matches!(
+        read_outgoing(&mut reader, "ready").await.body,
+        Body::System(SystemBody::Ready { .. })
+    ));
+    write_env(
+        &mut stdin,
+        Envelope::system(
+            PluginName::engine(),
+            Timestamp::now(),
+            SystemBody::ReadyOk {
+                engine_version: "test".into(),
+            },
+        ),
+    )
+    .await;
+    let object = |v: Value| v.as_object().unwrap().clone();
+    send_event(&mut stdin, object(json!({
+        "kind":"mag.build", "id":"build-model", "project_root":project, "cache_dir":temp.path().join("cache"),
+        "entry":"main.mag", "module_roots":[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent/mag/lib")],
+    }))).await;
+    let artifact = loop {
+        let outgoing = read_outgoing(&mut reader, "compiled model").await;
+        let body = event_body(&outgoing).unwrap();
+        if body_kind(body) == Some("mag.hello") {
+            continue;
+        }
+        if wrong_edge {
+            assert_ne!(body_kind(body), Some("mag.loaded"));
+            let error = format!("{body:?}");
+            assert!(
+                error.contains("A.out -> model.tool_results: incompatible type"),
+                "{error}"
+            );
+            return;
+        }
+        assert_eq!(body_kind(body), Some("mag.loaded"), "{body:?}");
+        break body["artifact"].clone();
+    };
+    send_event(&mut stdin, object(json!({
+        "kind":"mag.execute", "id":"exec-model", "session_id":SESSION_ID, "run_id":"standalone-model", "artifact":artifact,
+    }))).await;
+
+    let mut requests = 0;
+    let mut accepted_prompts = 0;
+    let mut recorded = Vec::new();
+    let mut users = std::collections::BTreeSet::new();
+    let mut replies = std::collections::BTreeMap::new();
+    let mut answers = Vec::new();
+    loop {
+        let outgoing = read_outgoing(&mut reader, "standalone model event").await;
+        let body = event_body(&outgoing).unwrap();
+        match body_kind(body).unwrap() {
+            "mag.firing" if body["id"] == "model" && requests < 2 => accepted_prompts += 1,
+            "conversation.fact.append"
+                if body["fact"]["kind"] == "message_started" && body["fact"]["role"] == "user" =>
+            {
+                assert_eq!(
+                    answers.len(),
+                    recorded.len(),
+                    "started a user message before the prior answer"
+                );
+                users.insert(body["fact"]["message_id"].as_str().unwrap().to_owned());
+            }
+            "conversation.fact.append"
+                if body["fact"]["kind"] == "content_chunk_appended"
+                    && body["fact"]["message_id"]
+                        .as_str()
+                        .is_some_and(|id| users.contains(id)) =>
+            {
+                let user = body["fact"]["chunk"]["data"].as_str().unwrap();
+                assert_eq!(
+                    answers.len(),
+                    recorded.len(),
+                    "prompt {user} recorded before prior answer"
+                );
+                recorded.push(user.to_owned());
+            }
+            "conversation.provider.invoke.request" => {
+                assert_eq!(body["invocation"]["actor_id"], "model");
+                let request = body["request_id"].as_str().unwrap();
+                requests += 1;
+                if requests <= 3 {
+                    assert_eq!(recorded, ["A"]);
+                    assert!(answers.is_empty());
+                }
+                let calls: &[(&str, u64)] = match requests {
+                    1 => &[("first", 1), ("second", 2)],
+                    2 => &[("third", 3)],
+                    _ => &[],
+                };
+                for (id, slot) in calls {
+                    send_event(
+                        &mut stdin,
+                        completion_event(
+                            request,
+                            "tool_call",
+                            object(json!({
+                                "id":id, "name":"echo", "arguments":{"slot":slot},
+                            })),
+                        ),
+                    )
+                    .await;
+                }
+                let reply = match requests {
+                    1 | 2 => completed(request, json!({"finish_reason":"tool_calls"})),
+                    3 => completed(request, json!({"text":"A done","finish_reason":"stop"})),
+                    4 => completion_event(request, "failed", object(json!({"error":"B failed"}))),
+                    5 => completed(request, json!({"text":"C done","finish_reason":"stop"})),
+                    _ => panic!("extra provider request: {body:?}"),
+                };
+                send_event(&mut stdin, reply).await;
+            }
+            k if k == format!("{GATE}.tool.invoke") && body["name"] == "echo" => {
+                assert!(answers.is_empty());
+                assert_eq!(recorded, ["A"]);
+                assert_eq!(body["name"], "echo");
+                assert_eq!(body["allowlist"], json!(["echo"]));
+                let slot = body["args"]["slot"].as_u64().unwrap();
+                assert_eq!(requests, if slot == 3 { 2 } else { 1 });
+                assert!(replies
+                    .insert(slot, body["id"].as_str().unwrap().to_owned())
+                    .is_none());
+                let ready: &[u64] = match (requests, replies.len()) {
+                    (1, 2) => {
+                        assert_eq!(accepted_prompts, 3, "B and C arrived before any results");
+                        &[2, 1]
+                    }
+                    (2, 3) => &[3],
+                    _ => &[],
+                };
+                for slot in ready {
+                    write_env(
+                        &mut stdin,
+                        Envelope::event(
+                            PluginName::new(GATE).unwrap(),
+                            Timestamp::now(),
+                            tool_result(&replies[slot], json!(format!("reply-{slot}"))),
+                        ),
+                    )
+                    .await;
+                }
+            }
+            "mag.arrival" if body["from"] == "model" && body["wire"] == "nefor.agent.Result" => {
+                let answer = &body["value"]["value"];
+                match answers.len() {
+                    0 => assert_eq!(*answer, json!({"constructor":"Ok", "value":"A done"})),
+                    1 => {
+                        assert_eq!(answer["constructor"], "Error");
+                        assert_eq!(answer["value"]["reason"]["value"]["message"], "B failed");
+                    }
+                    2 => assert_eq!(*answer, json!({"constructor":"Ok", "value":"C done"})),
+                    _ => panic!("extra answer: {body:?}"),
+                }
+                answers.push(answer.clone());
+                if answers.len() == 3 {
+                    send_event(
+                        &mut stdin,
+                        object(json!({"kind":"mag.ping", "id":"after-C"})),
+                    )
+                    .await;
+                }
+            }
+            "mag.pong" if answers.len() == 3 => break,
+            "mag.run_result" | "mag.run_failed" => panic!("unexpected run settlement: {body:?}"),
+            _ => {}
+        }
+    }
+    assert_eq!(requests, 5);
+    assert_eq!(recorded, ["A", "B", "C"]);
+}

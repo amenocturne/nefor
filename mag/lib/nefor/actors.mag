@@ -8,6 +8,7 @@ import nefor.contracts.{}
 import nefor.graph.{}
 
 import nefor.llm.{}
+import nefor.graph.named.{}
 
 // A reasoning effort that may be absent; value is a provider-neutral name
 // such as "medium".
@@ -38,17 +39,12 @@ type AuthoredModel = ResolvedModel(ResolvedModel) | ModelProfile(ModelProfile)
 // the approval policy its calls are decided under (nefor.contracts.Toolset).
 type AgentConfig<M> {model: M, system: String, toolset: nefor.contracts.Toolset}
 
-// An agent node: it receives an I as its task and produces Ok(O), or
-// Error(AgentError) when it ends without a result. resolve_model turns the
-// configuration's model value into an AuthoredModel. With O = TextAnswer the
-// agent answers in plain text; with O = DynamicList<T> it emits items one by
-// one; with any other O it returns a value of that type.
-let agent<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, resolve_model, config| => {
+let resolve_agent_spec<M>: fn(fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.llm.AgentSpec = |resolve_model, config| => {
   let authored = resolve_model(get(config, "model"))
   let fixed = match authored { case ResolvedModel(value) => value, case ModelProfile(value) => ResolvedModel {compaction_policy: disabled_compaction, provider: "", model: "", reasoning_effort: no_reasoning_effort} }
   let profile = match authored { case ResolvedModel(value) => nefor.llm.no_model_profile, case ModelProfile(value) => nefor.llm.model_profile(get(value, "name")) }
   let effort = get(fixed, "reasoning_effort")
-  nefor.llm.agent<I, O>(id, nefor.llm.AgentSpec {
+  nefor.llm.AgentSpec {
     provider: get(fixed, "provider"),
     model: get(fixed, "model"),
     reasoning_effort: nefor.llm.OptionalReasoningEffort {present: get(effort, "present"), value: get(effort, "value")},
@@ -57,5 +53,18 @@ let agent<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.
     system: get(config, "system"),
     tools: get(get(config, "toolset"), "tools"),
     tool_approval_policy: get(get(config, "toolset"), "policy")
-  })
+  }
 }
+
+// An agent node: it receives an I as its task and produces Ok(O), or
+// Error(AgentError) when it ends without a result. resolve_model turns the
+// configuration's model value into an AuthoredModel. With O = TextAnswer the
+// agent answers in plain text; with O = DynamicList<T> it emits items one by
+// one; with any other O it returns a value of that type.
+let agent<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, resolve_model, config| =>
+  nefor.llm.agent<I, O>(id, resolve_agent_spec(resolve_model, config))
+
+// A direct-text model. The graph feeds fresh prompts and tool results on
+// separate ports and decides how to execute each emitted batch of calls.
+let llm<M>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.named.NamedNode = |id, resolve_model, config| =>
+  nefor.llm.llm(id, resolve_agent_spec(resolve_model, config))
