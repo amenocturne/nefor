@@ -2244,11 +2244,11 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             host.drain_emits().expect("kernel emits").is_empty(),
             "loading cannot emit mag.run_started"
         );
-        // Recorded by loading this same program against e17e5832, before the
-        // built-in agent's internal edges were rewritten with named ports.
+        // The artifact hash reflects the new shape of nefor.wire.ToolCall,
+        // which is shared by built-in agents and standalone tools.
         assert_eq!(
             body["hash"],
-            "sha256:669dfdfeb653410a810ebc030047db76763a48e541a0866f3512f10cacff137c"
+            "sha256:ebde04ad83e09e86eb2f157e0bc81271e377d66b413dc9efd0cd5faa9f4e73b4"
         );
         fs::remove_dir_all(root).ok();
     }
