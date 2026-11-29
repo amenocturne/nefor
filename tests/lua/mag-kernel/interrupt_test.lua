@@ -181,7 +181,7 @@ do
   --    failed tool result the model can read.
   assert_eq(#h.provider_input, 1, "the interrupted result reached the sink as one ProviderInput turn")
   local turn = h.provider_input[1]
-  turn.messages = require("factories.tool-result").messages(turn.value.content)
+  turn.messages = require("factories.tool-result").project(turn.value.content)
   assert_eq(#turn.messages, 1, "one tool-role message for the interrupted call")
   assert_eq(turn.messages[1].role, "tool", "the interrupted result is a tool-role turn")
   assert_eq(turn.messages[1].content, "[tool error] interrupted by user",

@@ -1,3 +1,4 @@
+local tool_result = require("factories.tool-result")
 -- Run with the semantic fixture from compaction_boundary_test. The raw actor
 -- bypasses its convenience pump, exposing actual suspension points.
 return function(make, thresholds, calls, eq, count, last)
@@ -47,7 +48,7 @@ return function(make, thresholds, calls, eq, count, last)
     t.transport.pump(); eq(count(t.out, "generic-tool.ToolCalls"), 1)
     eq(#last(t.out, "generic-tool.ToolCalls").value.calls, 1)
     local prefix = t.view.context.history_length - 1
-    t.transport.raw.deliver({ messages = {{ message = { value = { content = {{ id = "2", name = "ordinary", output = "sibling result" }} } } }} })
+    t.transport.raw.deliver({ messages = {{ message = { value = { content = { tool_result.prepare({ id = "2", name = "ordinary", output = "sibling result" }) } } } }} })
     assert(not t.op()); eq(t.transport.queue[1].operation, "barrier")
     t.transport.pump("read"); assert(not t.op())
     t.transport.pump("request_compaction"); assert(t.op())
@@ -145,7 +146,7 @@ return function(make, thresholds, calls, eq, count, last)
   do
     local t = make(thresholds, 60); t.start(); t.include()
     t.reply(calls("self_compact", "ordinary", "self_compact"))
-    t.transport.raw.deliver({ messages = {{ message = { value = { content = {{ id = "2", name = "ordinary", output = "sibling result" }} } } }} })
+    t.transport.raw.deliver({ messages = {{ message = { value = { content = { tool_result.prepare({ id = "2", name = "ordinary", output = "sibling result" }) } } } }} })
     local stale = table.remove(t.transport.queue, 1)
     t.transport.raw.handle_kill()
     stale.done({ kind = "Ok", value = { watermark = t.view.watermark } })

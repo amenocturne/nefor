@@ -1,3 +1,4 @@
+local tool_result = require("factories.tool-result")
 -- The intrinsic editor owns one draft per firing; only standalone submission
 -- accepts a validated snapshot. All rejected calls remain ordinary receipts.
 local factory = require("factories.structured-output")
@@ -77,7 +78,9 @@ local function reply(actor, out, calls, text)
 end
 local function call(name, args, id) return { id = id or name, name = name, args = args or {} } end
 local function continue(actor, results)
-  actor.deliver({ messages = {{ message = { value = { content = results or {} } } }} })
+  local prepared = {}
+  for i, result in ipairs(results or {}) do prepared[i] = tool_result.prepare(result) end
+  actor.deliver({ messages = {{ message = { value = { content = prepared } } }} })
 end
 local function receipts(actor, facts)
   local first = #facts + 1

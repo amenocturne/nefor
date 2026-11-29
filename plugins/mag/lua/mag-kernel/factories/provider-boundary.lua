@@ -689,8 +689,8 @@ function M.construct(id, params, emit, options)
     -- instance until the matching batch returns, in the original model order.
     for i, call in ipairs(calls) do
       if call.runtime_result ~= nil then
-        slots[i] = { id = call.id, name = call.name, output = call.runtime_result,
-          output_path = call.runtime_output_path }
+        slots[i] = tool_result.prepare({ id = call.id, name = call.name, output = call.runtime_result,
+          output_path = call.runtime_output_path })
       else
         slots[i] = false
         batch.calls[#batch.calls + 1] = { id = call.id, name = call.name, args = call.args }
@@ -917,7 +917,7 @@ function M.construct(id, params, emit, options)
         state:fail("Tool result batch has more results than pending calls")
         return { status = "pending" }
       end
-      input = { messages = tool_result.messages(results) }
+      input = { messages = tool_result.project(results) }
     end
     if held_batch then
       local batch = held_batch

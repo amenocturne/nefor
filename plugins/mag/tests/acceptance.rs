@@ -481,6 +481,7 @@ async fn assert_persisted_survivor(explicit_root: bool) {
 
     // Deterministic event loop. Every action is a reply to an observed event;
     // nothing is timed.
+    let mut saw_tool_arrival = false;
     let mut seen: Vec<String> = Vec::new();
     let mut ready_ids: Vec<String> = Vec::new();
     let mut provider_agents: std::collections::BTreeSet<String> = Default::default();
@@ -515,6 +516,13 @@ async fn assert_persisted_survivor(explicit_root: bool) {
                     Some("untrusted"),
                     "custom execute is explicitly ineligible for instruction notices"
                 );
+            }
+            "mag.arrival" if body["from"] == "a1.tool-result" => {
+                assert_eq!(body["wire"], "generic-provider.ProviderOut");
+                assert_eq!(body["value"]["value"]["content"][0]["content"], "echo-ran");
+                assert_eq!(body["value"].to_string().matches("echo-ran").count(), 1);
+                assert!(body["value"]["value"]["content"][0].get("output").is_none());
+                saw_tool_arrival = true;
             }
             "mag.actor_ready" => {
                 if let Some(id) = body.get("id").and_then(Value::as_str) {
@@ -755,6 +763,11 @@ async fn assert_persisted_survivor(explicit_root: bool) {
         "provider retry diagnostics stay out of assistant transcript content"
     );
 
+    assert!(
+        saw_tool_arrival,
+        "tool continuation publishes a persistable arrival"
+    );
+
     // The provider request remained open after the non-terminal diagnostic:
     // its following tool call and completion drove the agent to a final result.
     // ── SIX STEPS #1: two agents in one graph. ──────────────────────────────
@@ -790,6 +803,13 @@ async fn assert_persisted_survivor(explicit_root: bool) {
             node_output(node)
         );
     }
+
+    let tool_output = std::fs::read_to_string(node_output("a1.tool-result")).unwrap();
+    assert_eq!(tool_output.matches("echo-ran").count(), 1);
+    assert!(
+        !tool_output.contains("\"output\""),
+        "persisted ProviderOut has no raw result"
+    );
 
     // ── SIX STEPS #4: a2 killed mid-flight; cancellation correlated by the
     //    exact request_id; late terminal error voided (no a2 node output). ───

@@ -41,55 +41,47 @@ M.declaration = {
   signals = {},
 }
 
-local function to_message(r)
-  r = r or {}
-  local content
-  if type(r.error) == "string" and r.error ~= "" then
-    content = "[tool error] " .. r.error
-  elseif type(r.output) == "string" then
-    content = r.output
-  elseif r.output ~= nil then
-    content = r.output
-  else
-    content = ""
-  end
-  return {
-    role = "tool",
-    tool_call_id = r.id,
-    name = r.name,
-    content = content,
-    error = r.error,
-    completion_delivery = r.completion_delivery,
-  }
+local function has_error(message)
+  return type(message.error) == "string" and message.error ~= ""
 end
 
-function M.messages(results)
-  local contents, projectable, positions = {}, {}, {}
-  for i, r in ipairs(results) do
-    r = r or {}
-    local value
-    if type(r.error) == "string" and r.error ~= "" then
-      value = "[tool error] " .. r.error
-    elseif r.output ~= nil then
-      value = r.output
-    else
-      value = ""
+function M.prepare(r)
+  local message = {
+    role = "tool", tool_call_id = r.id, name = r.name,
+    error = r.error, completion_delivery = r.completion_delivery,
+  }
+  local output = r.output
+  if output == nil then output = "" end
+  if not has_error(message) and is_image_media(output) then
+    message.content = output
+  else
+    message.output_path = r.output_path
+    if not has_error(message) then
+      message.content, message.original_size = model_context.prepare_text(output)
     end
-    if is_image_media(value) then
-      contents[i] = value
-    else
-      projectable[#projectable + 1] = { value = value, output_path = r.output_path }
+  end
+  return message
+end
+
+function M.project(prepared)
+  local messages, projectable, positions = {}, {}, {}
+  for i, message in ipairs(prepared) do
+    local content = message.content
+    if has_error(message) then content = "[tool error] " .. message.error end
+    messages[i] = {
+      role = message.role, tool_call_id = message.tool_call_id, name = message.name,
+      error = message.error, completion_delivery = message.completion_delivery,
+      content = content,
+    }
+    if not is_image_media(content) then
+      projectable[#projectable + 1] = {
+        value = content, output_path = message.output_path, original_size = message.original_size,
+      }
       positions[#positions + 1] = i
     end
   end
   for index, content in ipairs(model_context.project(projectable)) do
-    contents[positions[index]] = content
-  end
-  local messages = {}
-  for i, r in ipairs(results) do
-    local message = to_message(r)
-    message.content = contents[i]
-    messages[i] = message
+    messages[positions[index]].content = content
   end
   return messages
 end
@@ -107,10 +99,12 @@ function M.construct(id, params, emit, deps)
   local instance = { id = id }
   function instance.deliver(activation)
     local message = activation.messages[1].message
-    -- The provider combines these with its private result slots before
-    -- projecting the whole batch against one context budget.
+    -- Persist one model-facing view, without the raw ToolHandle results or
+    -- a second messages field. The provider finishes the shared allocation.
+    local prepared = nefor.json.mark_array({})
+    for i, result in ipairs(message.value.results) do prepared[i] = M.prepare(result) end
     emit(sign({ kind = "generic-provider.ProviderOut",
-      value = { content = message.value.results } }))
+      value = { content = prepared } }))
     return { status = "ok" }
   end
 

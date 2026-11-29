@@ -382,12 +382,14 @@ do
   local ready = find_kind(msgs, "mag.ready")
   assert_true(ready ~= nil and ready.from == "tr", "tool-result emits an id-signed ready")
 
+  local large = string.rep("h", 30000) .. "OMITTED-CANONICAL-ONLY" .. string.rep("t", 12000)
   local c = inst.deliver(single("run-tool", "generic-tool.ToolHandle", {
     value = { results = {
       { id = "call-1", name = "grep", output = "match at line 3",
         completion_delivery = "sync" },
       { id = "call-2", name = "fs/read", output = { path = "a.txt", bytes = 12 } },
       { id = "call-3", name = "shell.script", error = "exit 1" },
+      { id = "call-4", name = "read", output = large, output_path = "/full/tool-output" },
     } },
   }))
   assert_eq(c.status, "ok", "synchronous adaptation returns a successful completion")
@@ -395,23 +397,29 @@ do
   local out = find_kind(msgs, "generic-provider.ProviderOut")
   assert_true(out ~= nil, "tool-result emits a ProviderInput turn")
   assert_eq(out.from, "tr", "ProviderInput is id-signed")
-  out.messages = tool_result.messages(out.value.content)
-  assert_eq(#out.messages, 3, "one tool message per aggregated result")
+  local encoded = nefor.json.encode(out)
+  assert_eq(select(2, encoded:gsub("match at line 3", "")), 1, "tool content is emitted once")
+  assert_true(not encoded:find("OMITTED-CANONICAL-ONLY", 1, true),
+    "ProviderOut does not carry the full raw output")
+  local messages = tool_result.project(nefor.json.decode(encoded).value.content)
+  assert_eq(#messages, 4, "one tool message per aggregated result")
 
   -- string output passes through as content, keyed by the model tool_call_id
-  assert_eq(out.messages[1].role, "tool", "adapted messages are tool-role")
-  assert_eq(out.messages[1].tool_call_id, "call-1", "message keeps the tool_call_id for provider pairing")
-  assert_eq(out.messages[1].content, "match at line 3", "string output passes through as content")
-  assert_eq(out.messages[1].completion_delivery, "sync",
+  assert_eq(messages[1].role, "tool", "adapted messages are tool-role")
+  assert_eq(messages[1].tool_call_id, "call-1", "message keeps the tool_call_id for provider pairing")
+  assert_eq(messages[1].content, "match at line 3", "string output passes through as content")
+  assert_eq(messages[1].completion_delivery, "sync",
     "tool-result preserves completion delivery for canonical recording")
 
   -- structured output is serialized only in the provider-facing projection.
-  local structured = nefor.json.decode(out.messages[2].content)
+  local structured = nefor.json.decode(messages[2].content)
   assert_eq(structured.bytes, 12, "structured output becomes bounded provider text")
 
   -- an errored result becomes readable content plus the raw error
-  assert_eq(out.messages[3].content, "[tool error] exit 1", "an error becomes readable content")
-  assert_eq(out.messages[3].error, "exit 1", "the raw error is preserved on the message")
+  assert_eq(messages[3].content, "[tool error] exit 1", "an error becomes readable content")
+  assert_eq(messages[3].error, "exit 1", "the raw error is preserved on the message")
+  assert_eq(messages[4].content, model_context.project({ { value = large, output_path = "/full/tool-output" } })[1],
+    "serializing the bounded view preserves the exact model projection")
 end
 
 -- ==================================================================
@@ -429,7 +437,9 @@ do
     "UTF-8 head excludes a codepoint cut by the byte limit")
 
   local function project(results)
-    return { messages = tool_result.messages(results) }
+    local prepared = {}
+    for i, result in ipairs(results) do prepared[i] = tool_result.prepare(result) end
+    return { messages = tool_result.project(prepared) }
   end
 
   local below = string.rep("a", 32767)

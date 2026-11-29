@@ -1,3 +1,4 @@
+local tool_result = require("factories.tool-result")
 -- tests/lua/mag-kernel/llm_test.lua — unit tests for the llm provider-boundary
 -- factory (plugins/mag/lua/mag-kernel/factories/llm.lua).
 --
@@ -289,7 +290,7 @@ do
       tool_calls = { { id = "call-1", name = "read", args = {} } },
     },
   })
-  instance.deliver(turn({ value = { content = {{ id = "call-1", name = "read", output = "result" }} } }))
+  instance.deliver(turn({ value = { content = { tool_result.prepare({ id = "call-1", name = "read", output = "result" }) } } }))
 
   local second = find_last_kind(msgs, "capability.invoke")
   local history = conversation_messages(facts)
@@ -521,7 +522,7 @@ do
   })
 
   -- The tool result comes back as the next ProviderInput turn (tool-result.lua).
-  instance.deliver(turn({ value = { content = {{ id = "call-1", name = "list_dir", output = "dir-listing" }} } }))
+  instance.deliver(turn({ value = { content = { tool_result.prepare({ id = "call-1", name = "list_dir", output = "dir-listing" }) } } }))
   local r2
   for _, m in ipairs(msgs) do
     if m.kind == "capability.invoke" and m ~= r1 then r2 = m end
@@ -633,7 +634,7 @@ do
       tool_calls = { { id = "call-1", name = "list_dir", arguments = { path = "." } } },
     },
   })
-  instance.deliver(turn({ value = { content = {{ id = "call-1", name = "list_dir", output = "dir-listing" }} } }))
+  instance.deliver(turn({ value = { content = { tool_result.prepare({ id = "call-1", name = "list_dir", output = "dir-listing" }) } } }))
 
   local r2
   for _, m in ipairs(msgs) do
@@ -676,7 +677,7 @@ do
       tool_calls = { { id = "call-1", name = "list_dir", arguments = { path = "." } } },
     },
   })
-  instance.deliver(turn({ value = { content = {{ id = "call-1", name = "list_dir", output = "dir-listing" }} } }))
+  instance.deliver(turn({ value = { content = { tool_result.prepare({ id = "call-1", name = "list_dir", output = "dir-listing" }) } } }))
   local r2
   for _, m in ipairs(msgs) do
     if m.kind == "capability.invoke" and m ~= r1 then r2 = m end
@@ -1131,9 +1132,9 @@ do
   instance.deliver(turn({ messages = { { role = "user", content = "inspect" } } }))
   instance.deliver({ kind = "reply", ref = find_kind(msgs, "capability.invoke").ref,
     result = { tool_calls = { { id = "call-1", name = "inspect", args = {} } } } })
-  instance.deliver(turn({ value = { content = {{ id = "call-1", name = "inspect",
+  instance.deliver(turn({ value = { content = { tool_result.prepare({ id = "call-1", name = "inspect",
     output = { type = "media", media_type = "image/png", data = "aGVsbG8=" },
-  }} } }))
+  }) } } }))
   local structured, exchange, completed_call, tool_message, recorded_result
   for _, fact in ipairs(facts) do
     if fact.kind == "content_chunk_appended" and fact.chunk.kind == "structured" then

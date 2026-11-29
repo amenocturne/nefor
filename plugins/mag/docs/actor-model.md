@@ -312,9 +312,11 @@ reads exactly this — no alias fallbacks, no shape sniffing.
 The llm factory is the provider boundary: it normalizes the provider's native
 tool-call shape (`name`/`arguments`, or a nested `function`) into the pinned
 typed `ToolCalls` value once. Neither wire accepts already-settled calls. The
-provider instance retains intrinsic results (including persisted paths) in
-private slots. The tool-result actor returns pending-call results, which the
-provider merges into those slots in model order before applying the whole-batch
+provider instance retains intrinsic settlements in private slots. The tool-result
+actor emits one model-facing view in ProviderOut's value, not a copy of the raw
+ToolHandle. This view retains image content and, for oversized text, only the
+usable ends, original byte count and persisted path. The provider merges these
+with its private settlements in model order before applying the whole-batch
 context budget. The tools actor requires an explicit list of tool names; an
 empty list grants no tools. A non-object argument settles its slot with an
 error without calling the gate.

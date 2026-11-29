@@ -1,3 +1,4 @@
+local tool_result = require("factories.tool-result")
 local llm = require("factories.llm")
 local transport = dofile(package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel/async_compaction_fixture.lua").disabled()
 
@@ -74,7 +75,7 @@ assert_eq(tool_completion.usage.output_tokens, 7, "tool-call completion normaliz
 assert_eq(tool_completion.provider_context.artifact.items[1].encrypted_content, "sealed",
   "tool-call completion keeps provider-native continuation state")
 
-instance.deliver(turn({ value = { content = {{ id = "call-footer", name = "read_file", output = "result" }} } }))
+instance.deliver(turn({ value = { content = { tool_result.prepare({ id = "call-footer", name = "read_file", output = "result" }) } } }))
 local second = find_last_kind(emitted, "capability.invoke")
 instance.deliver({ kind = "reply", ref = second.ref,
   result = { text = "done", finish_reason = "stop", usage = { total_tokens = 22 } } })

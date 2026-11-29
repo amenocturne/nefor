@@ -50,8 +50,8 @@ local function marker(original, omitted_start, omitted_end, path)
     original, omitted_end - omitted_start, omitted_start, omitted_end, location(path))
 end
 
-local function render(value, budget, path)
-  local original = #value
+local function render(value, budget, path, original_size)
+  local original = original_size or #value
   if original <= budget then return value end
   if budget <= 0 then return "" end
 
@@ -89,6 +89,14 @@ local function textual(value)
     if ok and type(encoded) == "string" then return encoded end
   end
   return tostring(value or "")
+end
+
+function M.prepare_text(value)
+  local text = textual(value)
+  if #text <= M.ITEM_LIMIT then return text end
+  -- The marker always leaves room for less than these two UTF-8-safe ends,
+  -- even after a later batch allocation. Retain the original byte offsets.
+  return utf8_head(text, M.HEAD_TARGET) .. utf8_tail(text, M.TAIL_TARGET), #text
 end
 
 -- Deterministic max-min allocation. Every entry first receives the same share;
@@ -131,16 +139,16 @@ function M.project(entries, preserve_under_limit)
   for index, entry in ipairs(entries or {}) do
     local text = textual(entry.value)
     texts[index] = text
-    sizes[index] = math.min(#text, M.ITEM_LIMIT)
+    sizes[index] = math.min(entry.original_size or #text, M.ITEM_LIMIT)
     total = total + sizes[index]
   end
   local budgets = total <= M.TURN_LIMIT and sizes or allocations(sizes, M.TURN_LIMIT)
   local projected = {}
   for index, entry in ipairs(entries or {}) do
-    if preserve_under_limit and #texts[index] <= budgets[index] then
+    if preserve_under_limit and (entry.original_size or #texts[index]) <= budgets[index] then
       projected[index] = entry.value
     else
-      projected[index] = render(texts[index], budgets[index], entry.output_path)
+      projected[index] = render(texts[index], budgets[index], entry.output_path, entry.original_size)
     end
   end
   return projected
