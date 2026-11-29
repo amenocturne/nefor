@@ -12,7 +12,7 @@ end
 local function count(out, kind)
   local n = 0; for _, m in ipairs(out) do if m.kind == kind then n = n + 1 end end; return n
 end
-local function make(policy, tokens, capability, local_specs, full_turn)
+local function make(policy, tokens, capability, local_specs, full_turn, prompt_only)
   local out, log, facts = {}, {}, {}
   local view = { context = { history_length = 2 }, watermark = 4, history_id = { "h" },
     policy_state = { epoch_id = "e", notices = {} } }
@@ -64,13 +64,13 @@ local function make(policy, tokens, capability, local_specs, full_turn)
         view.watermark = view.watermark + 1
         if f.kind == "message_completed" then view.context.history_length = view.context.history_length + 1 end
         if f.kind == "response_usage_recorded" then view.latest_response_usage = copy(f.latest_response_usage) end
-      end }, compaction = facet, steerable = true, full_turn = full_turn,
+      end }, compaction = facet, steerable = true, full_turn = full_turn, prompt_only = prompt_only,
       on_final = function(state, result) state:append({ role = "assistant", content = result.text or "" }); state:finish({ kind = "answer" }) end,
   })
   assert(actor, err)
   transport.wrap(actor)
   local function start()
-    local message = full_turn and { value = { constructor = "Left", value = "go" } } or { text = "go" }
+    local message = prompt_only and { value = "go" } or full_turn and { value = { constructor = "Left", value = "go" } } or { text = "go" }
     actor.deliver({ messages = { { message = message } } })
   end
   local function reply(result)
@@ -265,6 +265,28 @@ for _, shape in ipairs({ "{}", "[]" }) do
     eq(count(t.out, "answer"), 1)
     eq(count(t.out, "mag.failed"), 0)
   end
+end
+-- A prompt-only model resumes an intrinsic before servicing queued prompts.
+do
+  local t = make(thresholds, 60, nil, nil, true, true)
+  t.start(); t.include()
+  t.actor.deliver({ messages = { { message = { value = "queued" } } } })
+  t.reply(calls("self_compact"))
+  eq(count(t.out, "nefor.tools.ToolCalls"), 0)
+  eq(t.op().trigger, "self")
+  eq(count(t.out, "capability.invoke"), 1)
+  local function queued_recorded()
+    for _, fact in ipairs(t.facts) do
+      if fact.chunk and fact.chunk.data == "queued" then return true end
+    end
+    return false
+  end
+  t.commit(); eq(count(t.out, "capability.invoke"), 2)
+  assert(not queued_recorded())
+  eq(nefor.json.decode(last(t.facts, "tool_result_recorded").result).status, "compacted")
+  t.reply({ text = "first answer" })
+  assert(queued_recorded())
+  eq(count(t.out, "capability.invoke"), 3)
 end
 -- Coalesced self + ordinary: ordinary work finishes first, prefix excludes whole assistant batch,
 -- no self external slot, canonical commit precedes every self result and next request.

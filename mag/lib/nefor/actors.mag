@@ -64,7 +64,9 @@ let resolve_agent_spec<M>: fn(fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.l
 let agent<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, resolve_model, config| =>
   nefor.llm.agent<I, O>(id, resolve_agent_spec(resolve_model, config))
 
-// A direct-text model. The graph feeds fresh prompts and tool results on
-// separate ports and decides how to execute each emitted batch of calls.
-let llm<M>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.named.NamedNode = |id, resolve_model, config| =>
-  nefor.llm.llm(id, resolve_agent_spec(resolve_model, config))
+type ModelFeedback = nefor.llm.ModelFeedback
+
+// A direct-text model: prompt and answer remain graph ports. Tool feedback
+// is either absent or closed over the explicitly supplied executor.
+let llm<M>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>, ModelFeedback) -> nefor.graph.named.NamedNode = |id, resolve_model, config, feedback| =>
+  nefor.llm.llm(id, resolve_agent_spec(resolve_model, config), feedback)

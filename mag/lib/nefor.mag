@@ -110,6 +110,7 @@ type ResolvedModel = nefor.actors.ResolvedModel
 type AuthoredModel = nefor.actors.AuthoredModel
 type AgentConfig<M> = nefor.actors.AgentConfig<M>
 let agent = nefor.actors.agent
+type ModelFeedback = nefor.actors.ModelFeedback
 let llm = nefor.actors.llm
 
 // Named graph authoring. edge and edge_into take port names; they are not

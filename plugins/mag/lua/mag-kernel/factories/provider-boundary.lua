@@ -687,6 +687,8 @@ function M.construct(id, params, emit, options)
       tool_calls = wire_calls })
   end
 
+  local deliver_input
+
   local function emit_tool_calls(calls)
     local slots = {}
     continuation_slots = slots
@@ -706,7 +708,10 @@ function M.construct(id, params, emit, options)
     for _, spec in ipairs(params.tool_specs or {}) do
       batch.request_local_tools[#batch.request_local_tools + 1] = spec.name
     end
-    if full_turn then
+    if options.prompt_only then
+      -- Intrinsics resume this turn without opening a graph feedback wait.
+      deliver_input({ value = { results = batch.calls } })
+    elseif full_turn then
       state:emit({ kind = "nefor.tools.ToolCalls", value = { calls = batch.calls } })
     else
       state:emit({ kind = "generic-tool.ToolCalls", value = batch })
@@ -746,8 +751,6 @@ function M.construct(id, params, emit, options)
       resume()
     end
   end
-
-  local deliver_input
 
   function instance.deliver(activation)
     activation = activation or {}
@@ -794,6 +797,14 @@ function M.construct(id, params, emit, options)
         end
         if type(result) == "table" and type(result.tool_calls) == "table" and #result.tool_calls > 0 then
           local calls, invalid = inspect_tool_calls(result.tool_calls)
+          if options.prompt_only then
+            for _, call in ipairs(calls) do
+              if call.name ~= "self_compact" or policy.kind == "Disabled" then
+                state:fail("Prompt-only model requested unexpected external tool: " .. tostring(call.name))
+                return nil
+              end
+            end
+          end
           if #invalid > 0 then
             if streamed_message_id then
               interrupt_stream("invalid_tool_call")
@@ -903,9 +914,9 @@ function M.construct(id, params, emit, options)
     if not full_turn then return deliver_input(((activation.messages or {})[1] or {}).message) end
     if draining then return nil end
     local input = activation.messages[1].message.value
-    if input.constructor == "Left" then
+    if options.prompt_only or input.constructor == "Left" then
       prompt_tail = prompt_tail + 1
-      prompts[prompt_tail] = input.value
+      prompts[prompt_tail] = options.prompt_only and input or input.value
       advance_prompts()
       return { status = "pending" }
     end

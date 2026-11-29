@@ -1225,7 +1225,7 @@ fn apply_actor_patch(address: &str, actor: &mut Value, overlay: &Map<String, Val
             "model_profile", "schema", "output_type", "error_type",
             "provider_error_type",
         ],
-        Some("llm" | "nefor.factory.llm" | "model-turn" | "nefor.factory.model-turn") => &["model_profile"],
+        Some("llm" | "nefor.factory.llm" | "model-turn" | "nefor.factory.model-turn" | "model-prompt" | "nefor.factory.model-prompt") => &["model_profile"],
         _ => &[],
     };
     if let Some(param) = protected_params.iter().find(|param| patch.contains_key(**param)) {

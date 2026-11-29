@@ -1508,14 +1508,58 @@ async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&s
 
 const MODEL_NODE: &str = include_str!("fixtures/model-node/main.mag");
 
+enum ModelCase {
+    BuildError {
+        source: String,
+        expected: &'static str,
+    },
+    ToolRounds,
+    BadFeedback(Value, &'static str),
+    PromptOnly,
+    UnexpectedExternalTool,
+}
+
 #[tokio::test]
-async fn authored_model_rejects_a_prompt_wired_as_tool_results() {
-    check_authored_model(true, None).await;
+async fn authored_model_requires_feedback_when_external_tools_are_configured() {
+    check_authored_model(ModelCase::BuildError {
+        source: MODEL_NODE.replace(
+            "ModelFeedback.ToolFeedback(execute)",
+            "ModelFeedback.PromptOnly",
+        ),
+        expected: "model 'model' with external tools requires ToolFeedback",
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn authored_model_rejects_feedback_wired_to_another_model() {
+    // The closed model does not expose a tool_results address to misroute to.
+    let source = MODEL_NODE.replace("compile_topology((|topology| => add_edges(topology, [",
+        r#"let other = llm("other", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelFeedback.ToolFeedback(tools("other-executor", scope)))
+let handle = source("wrong-source", ToolHandle {results: read_json("results.json")})
+let raw_results = subgraph(handle, [], [whole_output("out", handle)])
+compile_topology((|topology| => add_edges(topology, [
+  edge(raw_results, "out", other, "tool_results"),"#);
+    check_authored_model(ModelCase::BuildError {
+        source,
+        expected: "other.tool_results",
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn authored_model_finishes_two_tool_rounds_before_starting_queued_prompts() {
-    check_authored_model(false, None).await;
+    check_authored_model(ModelCase::ToolRounds).await;
+}
+
+#[tokio::test]
+async fn authored_model_answers_without_a_dummy_executor() {
+    check_authored_model(ModelCase::PromptOnly).await;
+}
+
+#[tokio::test]
+async fn authored_model_fails_visibly_on_unexpected_external_call_in_prompt_only_mode() {
+    check_authored_model(ModelCase::UnexpectedExternalTool).await;
 }
 
 #[tokio::test]
@@ -1546,28 +1590,46 @@ async fn authored_model_rejects_bad_tool_feedback_before_recording_any_result() 
             "entry 1 does not match the pending call",
         ),
     ] {
-        check_authored_model(false, Some((batch, expected))).await;
+        check_authored_model(ModelCase::BadFeedback(batch, expected)).await;
     }
 }
 
-async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &str)>) {
+async fn check_authored_model(case: ModelCase) {
+    let prompt_only = matches!(
+        &case,
+        ModelCase::PromptOnly | ModelCase::UnexpectedExternalTool
+    );
+    let expected_failure = match &case {
+        ModelCase::BadFeedback(_, expected) => Some(*expected),
+        ModelCase::UnexpectedExternalTool => {
+            Some("Prompt-only model requested unexpected external tool: echo")
+        }
+        _ => None,
+    };
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
     std::fs::write(project.join("mag.toml"), "version = 1\n").unwrap();
-    let program = if wrong_edge {
-        MODEL_NODE.replace(
-            "edge(executor, \"handle\", model, \"tool_results\")",
-            "edge(prompt(\"A\"), \"out\", model, \"tool_results\")",
-        )
-    } else if let Some((batch, _)) = &bad_feedback {
-        std::fs::write(project.join("results.json"), batch.to_string()).unwrap();
-        MODEL_NODE.replace(
-            "let execute = tools(\"execute\", scope)",
-            r#"let execute = identity<ToolCalls>("wait-for-calls") *> source("execute", ToolHandle {results: read_json("results.json")})"#,
-        )
-    } else {
-        MODEL_NODE.into()
+    let program = match &case {
+        ModelCase::BuildError { source, .. } => {
+            std::fs::write(project.join("results.json"), "[]").unwrap();
+            source.clone()
+        }
+        ModelCase::BadFeedback(batch, _) => {
+            std::fs::write(project.join("results.json"), batch.to_string()).unwrap();
+            MODEL_NODE.replace(
+                "let execute = tools(\"execute\", scope)",
+                r#"let execute = identity<ToolCalls>("wait-for-calls") *> source("execute", ToolHandle {results: read_json("results.json")})"#,
+            )
+        }
+        ModelCase::PromptOnly | ModelCase::UnexpectedExternalTool => MODEL_NODE
+            .replace("tools: [\"echo\"]", "tools: []")
+            .replace("let execute = tools(\"execute\", scope)\n", "")
+            .replace(
+                "ModelFeedback.ToolFeedback(execute)",
+                "ModelFeedback.PromptOnly",
+            ),
+        ModelCase::ToolRounds => MODEL_NODE.into(),
     };
     std::fs::write(project.join("main.mag"), program).unwrap();
     let mut child = spawn_mag(temp.path(), None).await;
@@ -1592,14 +1654,14 @@ async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &st
                 .filter(|msg| msg["role"] == "tool")
                 .map(|msg| (msg["tool_call_id"].as_str().unwrap(), &msg["content"]))
                 .collect();
-            let expected_users: &[&str] = match native_round {
-                0..=2 => &["A"],
-                3 => &["A", "B"],
-                4 => &["A", "B", "C"],
+            let expected_users: &[&str] = match (prompt_only, native_round) {
+                (_, 0) | (false, 1..=2) => &["A"],
+                (true, 1) | (false, 3) => &["A", "B"],
+                (true, 2) | (false, 4) => &["A", "B", "C"],
                 _ => panic!("unexpected provider request: {request:?}"),
             };
             let expected_ids: &[&str] = match native_round {
-                0 => &[],
+                _ if prompt_only || native_round == 0 => &[],
                 1 => &["first", "second"],
                 _ => &["first", "second", "third"],
             };
@@ -1608,7 +1670,7 @@ async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &st
                 tools.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
                 expected_ids
             );
-            if native_round > 0 {
+            if !prompt_only && native_round > 0 {
                 let text = tools[0]
                     .1
                     .as_str()
@@ -1619,7 +1681,7 @@ async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &st
                 );
                 assert_eq!(*tools[1].1, provider_image);
             }
-            if native_round > 1 {
+            if !prompt_only && native_round > 1 {
                 assert_eq!(*tools[2].1, "[tool error] tool failed");
             }
             native_round += 1;
@@ -1651,13 +1713,10 @@ async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &st
         if body_kind(body) == Some("mag.hello") {
             continue;
         }
-        if wrong_edge {
-            assert_ne!(body_kind(body), Some("mag.loaded"));
+        if let ModelCase::BuildError { expected, .. } = &case {
+            assert_eq!(body_kind(body), Some("mag.error"), "{body:?}");
             let error = format!("{body:?}");
-            assert!(
-                error.contains("A.out -> model.tool_results: incompatible type"),
-                "{error}"
-            );
+            assert!(error.contains(expected), "{error}");
             return;
         }
         assert_eq!(body_kind(body), Some("mag.loaded"), "{body:?}");
@@ -1704,14 +1763,14 @@ async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &st
                 );
                 recorded.push(user.to_owned());
             }
-            "conversation.fact.append" if bad_feedback.is_some() => {
+            "conversation.fact.append" if expected_failure.is_some() => {
                 let fact = &body["fact"];
                 match fact["kind"].as_str().unwrap() {
                     "tool_result_recorded" | "tool_error_recorded" => {
                         panic!("recorded part of an invalid batch: {fact:?}");
                     }
                     "turn_failed" => {
-                        let expected = bad_feedback.as_ref().unwrap().1;
+                        let expected = expected_failure.unwrap();
                         assert!(
                             fact["detail"]["error"].as_str().unwrap().contains(expected),
                             "{fact:?}"
@@ -1723,19 +1782,20 @@ async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &st
             }
             "conversation.provider.invoke.request" => {
                 assert!(
-                    bad_feedback.is_none() || requests == 0,
+                    expected_failure.is_none() || requests == 0,
                     "continued after invalid feedback"
                 );
                 assert_eq!(body["invocation"]["actor_id"], "model");
                 let request = body["request_id"].as_str().unwrap();
                 requests += 1;
-                if requests <= 3 {
+                if requests == 1 || (!prompt_only && requests <= 3) {
                     assert_eq!(recorded, ["A"]);
                     assert!(answers.is_empty());
                 }
-                let calls: &[(&str, u64)] = match requests {
-                    1 => &[("first", 1), ("second", 2)],
-                    2 => &[("third", 3)],
+                let calls: &[(&str, u64)] = match (&case, requests) {
+                    (ModelCase::UnexpectedExternalTool, 1) => &[("first", 1)],
+                    (_, 1) if !prompt_only => &[("first", 1), ("second", 2)],
+                    (_, 2) if !prompt_only => &[("third", 3)],
                     _ => &[],
                 };
                 for (id, slot) in calls {
@@ -1751,16 +1811,28 @@ async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &st
                     )
                     .await;
                 }
-                let reply = match requests {
-                    1 | 2 => completed(request, json!({"finish_reason":"tool_calls"})),
-                    3 => completed(request, json!({"text":"A done","finish_reason":"stop"})),
-                    4 => completion_event(request, "failed", object(json!({"error":"B failed"}))),
-                    5 => completed(request, json!({"text":"C done","finish_reason":"stop"})),
+                let reply = match (prompt_only, requests) {
+                    (_, _) if !calls.is_empty() => {
+                        completed(request, json!({"finish_reason":"tool_calls"}))
+                    }
+                    (true, 1) | (false, 3) => {
+                        completed(request, json!({"text":"A done","finish_reason":"stop"}))
+                    }
+                    (true, 2) | (false, 4) => {
+                        completion_event(request, "failed", object(json!({"error":"B failed"})))
+                    }
+                    (true, 3) | (false, 5) => {
+                        completed(request, json!({"text":"C done","finish_reason":"stop"}))
+                    }
                     _ => panic!("extra provider request: {body:?}"),
                 };
                 send_event(&mut stdin, reply).await;
             }
             k if k == format!("{GATE}.tool.invoke") && body["name"] == "echo" => {
+                assert!(
+                    !prompt_only,
+                    "prompt-only model must not dispatch an external tool"
+                );
                 assert!(answers.is_empty());
                 assert_eq!(recorded, ["A"]);
                 assert_eq!(body["name"], "echo");
@@ -1795,7 +1867,7 @@ async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &st
                     .await;
                 }
             }
-            "mag.arrival" if body["from"] == "execute" && bad_feedback.is_none() => {
+            "mag.arrival" if body["from"] == "execute" && expected_failure.is_none() => {
                 assert_eq!(body["wire"], "generic-tool.ToolHandle", "{body:?}");
                 let expected = match raw_batches {
                     0 => json!([
@@ -1835,8 +1907,8 @@ async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &st
                 }
             }
             "mag.pong" if answers.len() == 3 => break,
-            "mag.run_failed" if bad_feedback.is_some() => {
-                let expected = bad_feedback.as_ref().unwrap().1;
+            "mag.run_failed" if expected_failure.is_some() => {
+                let expected = expected_failure.unwrap();
                 assert!(format!("{body:?}").contains(expected), "{body:?}");
                 assert_eq!(turn_failed, 1);
                 assert_eq!(requests, 1);
@@ -1847,7 +1919,7 @@ async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &st
             _ => {}
         }
     }
-    assert_eq!(requests, 5);
-    assert_eq!(raw_batches, 2);
+    assert_eq!(requests, if prompt_only { 3 } else { 5 });
+    assert_eq!(raw_batches, if prompt_only { 0 } else { 2 });
     assert_eq!(recorded, ["A", "B", "C"]);
 }

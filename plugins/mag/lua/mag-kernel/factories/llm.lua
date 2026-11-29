@@ -59,7 +59,7 @@ local function record_final_message(state, content)
   end
 end
 
-local function construct(id, params, emit, deps, full_turn)
+local function construct(id, params, emit, deps, mode)
   params = params or {}
   deps = deps or {}
   if type(params.output_type) ~= "string" or type(params.error_type) ~= "string"
@@ -72,7 +72,8 @@ local function construct(id, params, emit, deps, full_turn)
     diagnostic = deps.diagnostic,
     name = "llm",
     steerable = true,
-    full_turn = full_turn,
+    full_turn = mode ~= "round",
+    prompt_only = mode == "prompt",
     on_steered_final = function(state, result)
       record_final_message(state, boundary.answer_text(result))
     end,
@@ -97,7 +98,7 @@ local function construct(id, params, emit, deps, full_turn)
 end
 
 function M.construct(id, params, emit, deps)
-  return construct(id, params, emit, deps, false)
+  return construct(id, params, emit, deps, "round")
 end
 
 local prompt_type = {kind="primitive",name="String"}
@@ -122,7 +123,26 @@ M.full_turn = {
     outputs = { pending_calls.wire, RESULT },
     signals = M.declaration.signals,
   },
-  construct = function(id, params, emit, deps) return construct(id, params, emit, deps, true) end,
+  construct = function(id, params, emit, deps) return construct(id, params, emit, deps, "tools") end,
+}
+
+M.prompt_only = {
+  declaration = {
+    name = "model-prompt",
+    approval = M.declaration.approval,
+    type_variables = M.declaration.type_variables,
+    semantic = {
+      input = prompt_type, output = M.declaration.semantic.output,
+      inputs = {{wire="nefor.model.Prompt",type=prompt_type}},
+      outputs = {M.declaration.semantic.outputs[2]},
+    },
+    params = M.declaration.params,
+    template = M.declaration.template,
+    inputs = { prompt = "nefor.model.Prompt" },
+    outputs = { RESULT },
+    signals = M.declaration.signals,
+  },
+  construct = function(id, params, emit, deps) return construct(id, params, emit, deps, "prompt") end,
 }
 
 return M
