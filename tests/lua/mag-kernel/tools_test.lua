@@ -204,10 +204,11 @@ end
 
 do
   local msgs, emit = capture()
-  local allowlist = { "fs/read", "grep" }
-  local inst = run_tool.construct("rt", {
-    tool_approval_policy = { constructor = "ReadOnly" }, tools = allowlist,
-  }, emit)
+  local params = { tool_approval_policy = { constructor = "ReadOnly" }, tools = { "fs/read", "grep" } }
+  local tools = params.tools
+  local inst = assert(run_tool.construct("rt", params, emit))
+  assert_eq(params.tools, tools, "construction does not replace the caller's tool scope")
+  assert_true(not nefor.json.is_array(tools), "construction does not mark the caller's tool scope")
 
   local pending = inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = {
@@ -226,7 +227,10 @@ do
     assert_true(inv.request ~= nil, "invoke carries a request payload")
     assert_eq(inv.request.approval_policy, "ReadOnly", "invoke carries the agent's approval policy by name")
     assert_true(inv.request["da-policy"] == nil, "the wire names no approval mechanism")
-    assert_eq(inv.request.allowlist, allowlist, "invoke carries the node allowlist from params")
+    assert_true(inv.request.allowlist ~= tools, "invoke carries a copy of the tool scope")
+    assert_true(nefor.json.is_array(inv.request.allowlist), "invoke carries a marked allowlist")
+    assert_eq(nefor.json.encode(inv.request.allowlist), '["fs/read","grep"]',
+      "invoke preserves the tool scope's names and order")
     assert_true(inv.request.request_local_tools == nil, "no request-local tools unless the calls name them")
   end
   assert_eq(invokes[1].capability, "grep", "first invoke targets the first tool")

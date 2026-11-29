@@ -61,20 +61,23 @@ function M.construct(id, params, emit, deps)
   if not approval_policy then
     return nil, "run-tool actor params.tool_approval_policy: " .. policy_error
   end
-  local allowlist = params.tools
+  local tools = params.tools
   local scope_error = "run-tool actor params.tools: provide an explicit list of tool names (use [] for no tools)"
-  if type(allowlist) ~= "table" or (next(allowlist) == nil and not json_data.is_array(allowlist)) then
+  if type(tools) ~= "table" or (next(tools) == nil and not json_data.is_array(tools)) then
     return nil, scope_error
   end
   local count = 0
-  for key, name in pairs(allowlist) do
+  for key, name in pairs(tools) do
     if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or type(name) ~= "string" then
       return nil, scope_error
     end
     count = count + 1
   end
+  local allowlist = {}
   for i = 1, count do
-    if allowlist[i] == nil then return nil, scope_error end
+    local name = tools[i]
+    if name == nil then return nil, scope_error end
+    allowlist[i] = name
   end
   nefor.json.mark_array(allowlist)
   local provider = params.provider
