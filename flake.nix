@@ -92,12 +92,14 @@
             '') pluginNames
           );
 
+          buildRevision = self.rev or "";
+
           nefor = craneLib.buildPackage (
             commonArgs
             // {
               inherit cargoArtifacts;
               doCheck = false;
-              NEFOR_BUILD_REVISION = self.rev or "";
+              NEFOR_BUILD_REVISION = buildRevision;
 
               postInstall = ''
                 mkdir -p $out/share/nefor/plugins
@@ -131,9 +133,15 @@
             )}
           '';
 
-          nefor-agent = pkgs.runCommandLocal "nefor-agent" { } ''
-            cp -r ${./examples/nefor-agent} $out
-          '';
+          nefor-agent =
+            if builtins.match "[0-9a-f]{40}|[0-9a-f]{64}" buildRevision == null then
+              throw "The Nix starter needs a clean Git flake with a full revision. Use a clean checkout or run just run-example for development."
+            else
+              pkgs.runCommandLocal "nefor-agent" { } ''
+                cp -r ${./examples/nefor-agent} "$out"
+                chmod u+w "$out/config"
+                ${pkgs.bash}/bin/bash ${./tools/stamp-starter-packages.sh} "$out/config/packages.lua" ${buildRevision}
+              '';
         in
         {
           inherit

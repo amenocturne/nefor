@@ -31,7 +31,12 @@ Rust, Cargo, and Git LFS.
 
 The repository includes a Nix flake and Home Manager module, but this route is
 **experimental**: it is not part of the release artifact matrix or the primary
-installation checks.
+installation checks. Build `.#nefor` and `.#nefor-agent` from the same clean
+Git flake revision. A dirty or revision-less flake cannot build the installed
+starter; use a clean Git checkout or use `just run-example` for development.
+Home Manager pairs the bundled starter with its default engine. To use a
+different engine, disable `programs.nefor.starter.enable` and supply a matching
+config yourself.
 
 ## Source checkout
 
@@ -43,8 +48,9 @@ cd nefor
 just install
 ```
 
-The default `source` channel compiles the current checkout. You can select an
-artifact channel while still using the checkout's installer:
+The default `source` channel compiles the current checkout and stamps its
+exact revision into the installed starter. Artifact channels use the starter
+shipped with the selected engine, not the installer checkout:
 
 ```sh
 just install latest   # Homebrew when available, otherwise latest stable tarball
@@ -58,7 +64,9 @@ just install source safe   # default: preserve an existing config
 just install source force  # delete and recopy ~/.config/nefor
 ```
 
-`force` is destructive. Back up or version-control your config first.
+`force` is destructive. Back up or version-control your config first. Older
+artifacts without a matching full-revision starter are rejected; use
+`just install source` or a matching engine and starter from `just package`.
 
 If `${PREFIX:-$HOME/.local}/bin` is not already on `PATH`, add it in your shell
 configuration:
@@ -75,15 +83,18 @@ Install the stable engine and bundled plugins:
 brew install amenocturne/tap/nefor
 ```
 
-Homebrew ships the starter as shared data but does not create your user config.
-Scaffold it explicitly:
+Homebrew does not create your user config. From a checkout containing this
+installer, scaffold it from that formula's own keg:
 
 ```sh
-mkdir -p ~/.config/nefor
-cp -R "$(brew --prefix)/share/nefor/examples/nefor-agent/." ~/.config/nefor/
+keg=$(brew --prefix amenocturne/tap/nefor)
+just install-example safe "$keg/bin/nefor" "$keg/share/nefor/examples/nefor-agent"
 ```
 
-Do not copy over an edited config unless replacement is intentional.
+For a versioned formula use its formula name in `brew --prefix` and run that
+keg's engine. The recipe checks the full revision before copying. If the keg
+has no matching starter (for example, an older release), use `just install
+source` or the matching files from `just package` instead.
 
 ## Start
 
@@ -131,9 +142,11 @@ under the resolved data directory.
 - **Stable/nightly artifact channel:** rerun `just install-nefor latest` or
   `just install-nefor nightly` from a checkout containing the installer.
 
-Starter updates are intentionally separate. Compare your config with the new
-checkout's `examples/nefor-agent/`, or use `just install-example force` only when deleting
-and recopying the whole config is acceptable.
+Starter updates are intentionally separate. After changing engine revisions,
+update your config from the matching installed starter and preserve your own
+edits. `just install-example force` replaces the whole config with the checked
+starter for the engine under `${PREFIX:-$HOME/.local}`. For Homebrew, pass the
+keg paths shown above.
 
 Homebrew installations can be removed with `brew uninstall nefor`. The source
 installer has no uninstall recipe; its printed install paths are the authority

@@ -377,12 +377,19 @@ test-session-inspector:
 version:
     @cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="nefor") | .version'
 
-# Composite: install-nefor + install-example. End-to-end first-time setup. `channel` (source|latest|nightly) forwards to install-nefor; `mode` (safe|force) forwards to install-example.
-install channel="source" mode="safe": (install-nefor channel) (install-example mode)
-    @echo
-    @echo "Installed -> ~/.local/share/nefor/bin (plugins), ${PREFIX:-$HOME/.local}/bin/nefor (CLI entry)"
-    @echo "Make sure your shell has:"
-    @echo "  export PATH=\"${PREFIX:-$HOME/.local}/bin:\$PATH\""
+# Install a matching engine and starter; safe preserves an existing config.
+[positional-arguments]
+install channel="source" mode="safe":
+    #!/usr/bin/env bash
+    set -eu
+    just install-nefor "$1"
+    if [[ "$1" == latest ]] && command -v brew >/dev/null 2>&1; then
+      keg=$(brew --prefix amenocturne/tap/nefor)
+      just install-example "$2" "$keg/bin/nefor" "$keg/share/nefor/examples/nefor-agent"
+    else
+      just install-example "$2"
+      echo "Make sure ${PREFIX:-$HOME/.local}/bin is on PATH."
+    fi
 
 # Install nefor for `channel`: source (cargo build) | latest (brew if available, else stable tarball) | nightly (rolling tarball). Plugins land in ~/.local/share/nefor/bin; only `nefor` goes on PATH (or wherever brew puts it). Cleans up binaries left by older install layouts.
 install-nefor channel="source":
@@ -391,6 +398,7 @@ install-nefor channel="source":
     PREFIX="${PREFIX:-$HOME/.local}"
     LIBEXEC_ROOT="$HOME/.local/share/nefor"
     LIBEXEC_BIN="$LIBEXEC_ROOT/bin"
+    repo="{{justfile_directory()}}"
 
     # Pre-libexec installs put every plugin next to `nefor` in $PREFIX/bin.
     # A leftover nefor-tui there makes the engine's plugin-root resolver
@@ -424,8 +432,6 @@ install-nefor channel="source":
     }
 
     if [ "{{channel}}" = source ]; then just preflight-source-install; fi
-    remove_old_layout_bins
-
     install_tarball() {
       # Args: $1 = release tag (e.g. v0.1.5 or "nightly")
       local tag="$1"
@@ -442,11 +448,17 @@ install-nefor channel="source":
       esac
       target="${arch}-${os}"
       local url="https://github.com/amenocturne/nefor/releases/download/${tag}/nefor-${target}.tar.gz"
-      local tmp="$(mktemp -d)"
-      trap "rm -rf '$tmp'" EXIT
+      mkdir -p "$repo/tmp"
+      local tmp
+      tmp=$(mktemp -d "$repo/tmp/artifact-install.XXXXXX")
+      trap "rm -rf -- $(printf '%q' "$tmp")" EXIT
+      local bundle="$tmp/nefor-$target"
       echo "Downloading $url..."
       curl -fsSL "$url" -o "$tmp/nefor.tar.gz"
       tar -xzf "$tmp/nefor.tar.gz" -C "$tmp"
+      "$repo/tools/stamp-starter-packages.sh" --check \
+        "$bundle/share/nefor/runtime/examples/nefor-agent/config/packages.lua" "$bundle/bin/nefor"
+      remove_old_layout_bins
       mkdir -p "$PREFIX/bin" "$LIBEXEC_BIN"
       install -m 0755 "$tmp/nefor-${target}/bin/nefor" "$PREFIX/bin/nefor"
       install -m 0755 "$tmp/nefor-${target}/bin/mag" "$PREFIX/bin/mag"
@@ -466,9 +478,17 @@ install-nefor channel="source":
     case "{{channel}}" in
       source)
         just prepare-distribution-lua-dependencies "target/lua-dependencies"
-        cargo build --workspace --release --locked
+        cd "$repo"
+        revision=$(git rev-parse --verify HEAD)
+        NEFOR_BUILD_REVISION="$revision" cargo build --workspace --release --locked --target-dir target
+        mkdir -p "$repo/tmp"
+        stage=$(mktemp -d "$repo/tmp/source-install.XXXXXX")
+        trap 'rm -rf "$stage"' EXIT
+        cp -R examples/nefor-agent "$stage/nefor-agent"
+        tools/stamp-starter-packages.sh "$stage/nefor-agent/config/packages.lua" "$revision"
+        tools/stamp-starter-packages.sh --check "$stage/nefor-agent/config/packages.lua" target/release/nefor
+        remove_old_layout_bins
         mkdir -p "$PREFIX/bin" "$LIBEXEC_BIN"
-        cd "{{justfile_directory()}}"
         install -m 0755 "target/release/nefor" "$PREFIX/bin/nefor"
         install -m 0755 "target/release/mag" "$PREFIX/bin/mag"
         echo "  $PREFIX/bin/nefor"
@@ -478,7 +498,9 @@ install-nefor channel="source":
         # runtime directory is `mag`, while its binary is `mag-plugin`.
         rm -rf "$LIBEXEC_ROOT/runtime"
         mkdir -p "$LIBEXEC_ROOT/runtime"
-        cp -R lua plugins examples "$LIBEXEC_ROOT/runtime/"
+        cp -R lua plugins "$LIBEXEC_ROOT/runtime/"
+        mkdir -p "$LIBEXEC_ROOT/runtime/examples"
+        cp -R "$stage/nefor-agent" "$LIBEXEC_ROOT/runtime/examples/"
         cp -R "target/lua-dependencies" "$LIBEXEC_ROOT/runtime/lua-dependencies"
         plugins=$(tools/plugin-binaries.sh)
         for name in $plugins; do
@@ -511,24 +533,28 @@ install-nefor channel="source":
         ;;
     esac
 
-# Copy examples/nefor-agent/ to ~/.config/nefor. Refuses if the dir exists; pass `force` to wipe and re-copy.
-install-example mode="safe":
+# Copy a stamped starter from the installed distribution, never the checkout.
+[positional-arguments]
+install-example mode="safe" engine="" starter="":
     #!/usr/bin/env bash
     set -eu
-    DEST=~/.config/nefor
-    if [ -e "$DEST" ]; then
-      if [ "{{mode}}" = "force" ]; then
-        rm -rf "$DEST"
-        echo "  removed $DEST (force)"
-      else
-        echo "  $DEST already exists; leaving it alone."
-        echo "  (To wipe and re-copy: just install-example force)"
-        exit 0
-      fi
+    DEST="${XDG_CONFIG_HOME:-$HOME/.config}/nefor"
+    engine="${2:-${PREFIX:-$HOME/.local}/bin/nefor}"
+    starter="${3:-$HOME/.local/share/nefor/runtime/examples/nefor-agent}"
+    case "$1" in
+      safe|force) ;;
+      *) echo 'Expected safe or force.' >&2; exit 2 ;;
+    esac
+    if [[ -e "$DEST" || -L "$DEST" ]] && [[ "$1" = safe ]]; then
+      echo "  $DEST already exists; leaving it alone."
+      exit 0
     fi
+    test -f "$starter/init.lua" || { echo "Missing installed starter at $starter. Run 'just install source' or use a matching release bundle." >&2; exit 1; }
+    "{{justfile_directory()}}/tools/stamp-starter-packages.sh" --check "$starter/config/packages.lua" "$engine"
+    if [[ "$1" = force ]]; then rm -rf "$DEST"; fi
     mkdir -p "$DEST"
-    cp -R "{{justfile_directory()}}/examples/nefor-agent/." "$DEST/"
-    echo "  $DEST (copied from {{justfile_directory()}}/examples/nefor-agent)"
+    cp -R "$starter/." "$DEST/"
+    echo "  $DEST (copied from $starter)"
 
 # Remove the entire target/ directory. Next build is a full cold compile.
 clean:

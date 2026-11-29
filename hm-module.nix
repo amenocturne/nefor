@@ -41,7 +41,9 @@ in
     };
 
     xdg.configFile."nefor" = lib.mkIf cfg.starter.enable {
-      source = neforPkgs.nefor-agent;
+      source =
+        if cfg.package.outPath == neforPkgs.nefor.outPath then neforPkgs.nefor-agent
+        else throw "The bundled Nefor starter requires this flake's engine. Use the default programs.nefor.package or disable programs.nefor.starter.enable and provide a matching config.";
       recursive = true;
     };
   };

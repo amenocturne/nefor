@@ -67,6 +67,7 @@ example="$dist_dir/share/nefor/examples/nefor-agent"
 cp -R "$source_root/examples/nefor-agent/." "$example/"
 commit=$(git -C "$source_root" rev-parse --verify HEAD)
 "$repo_root/tools/stamp-starter-packages.sh" "$example/config/packages.lua" "$commit"
+"$repo_root/tools/stamp-starter-packages.sh" --check "$example/config/packages.lua" "$dist_dir/bin/nefor"
 mkdir -p "$runtime_root/examples/nefor-agent"
 cp -R "$example/." "$runtime_root/examples/nefor-agent/"
 cp "$source_root/LICENSE" "$source_root/README.md" "$dist_dir/share/nefor/"

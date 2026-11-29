@@ -267,6 +267,16 @@ jobs:
               src, n = pat.subn(rf'\1"{url}"\2"{sha}"', src, count=1)
               if n != 1:
                   raise SystemExit(f"slot {slot} not found in Formula/nefor.rb (need '# slot: {slot}' marker)")
+          # The tap may still contain caveats that copy an unchecked starter.
+          src = re.sub(
+              r'\n  def caveats\n.*?\n  end\n',
+              '\n  def caveats\n    <<~EOS\n'
+              '      From a Nefor checkout, run `just install latest` to install a matching starter.\n'
+              '    EOS\n  end\n',
+              src,
+              count=1,
+              flags=re.DOTALL,
+          )
           path.write_text(src)
 
           class_suffix = re.sub(r"\D", "", version)
@@ -315,9 +325,8 @@ jobs:
                   '      This is a keg-only versioned formula. To use it without linking:\n'
                   '        #{opt_bin}/nefor\n'
                   '\n'
-                  '      To scaffold a config for this version:\n'
-                  '        mkdir -p ~/.config/nefor\n'
-                  '        cp -R #{share}/nefor/examples/nefor-agent/. ~/.config/nefor/\n'
+                  '      To scaffold a config for this version, from a Nefor checkout run:\n'
+                  '        just install-example safe "#{opt_bin}/nefor" "#{share}/nefor/examples/nefor-agent"\n'
                   '    EOS\n'
                   '  end\n'
               ),

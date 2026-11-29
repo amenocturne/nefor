@@ -224,6 +224,7 @@ def package(target, output, revision="HEAD"):
             added = True
             env["NEFOR_RELEASE_SOURCE_ROOT"] = str(source)
             env["NEFOR_VERSION_OVERRIDE"] = source_version(source, pin)
+            env["NEFOR_BUILD_REVISION"] = pin
             subprocess.run([str(repo / "tools/prepare-lua-dependencies.sh"),
                             str(source / "lua/nefor-pm/nefor-pm-dev-1.rockspec"),
                             str(source / "lua/nefor-pm/dependencies.lock"),

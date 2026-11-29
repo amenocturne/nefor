@@ -70,8 +70,9 @@ and curl, tar and a SHA-256 utility for the classifier. See the
 [packaging prerequisites and details](docs/source-install.md#pinned-native-runtime-packaging).
 
 This cutover is not published yet. The Git commits must be available to the
-public clone before an ordinary installed run works. The legacy `just install`
-config copy, Nix/Home Manager and Homebrew are not migrated here.
+public clone before an ordinary installed run works. See the
+[installation guide](examples/nefor-agent/docs/installation.md) for source,
+artifact, Homebrew and Nix routes.
 
 The example ships with a deterministic offline mock provider, plus
 `openai-provider` for OpenAI-compatible APIs and `chatgpt-provider` for the

@@ -127,7 +127,7 @@ class ProducerTests(unittest.TestCase):
             source = root / "source"
             source.mkdir()
             # A distinct source revision tests the prepared-input override used locally.
-            for name in ("tools", "lua/nefor-pm", "mag", "plugins/example/lua", "examples/nefor-agent"):
+            for name in ("tools", "lua/nefor-pm", "mag", "plugins/example/lua", "examples/nefor-agent/config"):
                 (source / name).mkdir(parents=True)
             plugins = subprocess.check_output([str(repo / "tools/plugin-binaries.sh")], text=True).splitlines()
             script = source / "tools/plugin-binaries.sh"
@@ -135,6 +135,8 @@ class ProducerTests(unittest.TestCase):
             script.chmod(0o755)
             for name in ("LICENSE", "README.md", "lua/nefor-pm/init.lua", "examples/nefor-agent/init.lua"):
                 (source / name).write_text("fixture\n")
+            (source / "examples/nefor-agent/config/packages.lua").write_text(
+                'local nefor_commit = nil -- installed nefor commit\n')
             (source / "lua/nefor-pm/dependencies.lock").write_text("a 1-1 all hash https://fixture/a.rock\n")
             subprocess.run(["git", "init", "-q", str(source)], check=True)
             subprocess.run(["git", "-C", str(source), "add", "."], check=True)
@@ -149,7 +151,7 @@ class ProducerTests(unittest.TestCase):
             native_target = next(target for target, host in producer.PLATFORMS.items()
                                  if host == (producer.platform.system(), producer.platform.machine()))
             c_source = root / "fixture.c"
-            c_source.write_text('#include <stdio.h>\nint main(void) { puts("nefor fixture-' + pin + '"); }\n')
+            c_source.write_text('#include <stdio.h>\nint main(void) { puts("nefor fixture-g' + pin + '"); }\n')
             for name in ["nefor", "mag", *plugins]:
                 binary = binaries / name
                 subprocess.run(["cc", str(c_source), "-o", str(binary)], check=True)
