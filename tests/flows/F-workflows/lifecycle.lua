@@ -36,6 +36,14 @@ let finish = script("child-finish", ShellScriptParams {
 compile_graph(gate *> finish)
 ]=]
 
+local await_marker = [=[
+import nefor.{ShellScriptParams, Timeout, compile_graph, script}
+compile_graph(script("await-marker", ShellScriptParams {
+  script: "touch parent-awaiting-child",
+  cwd: ".", timeout: Timeout.Seconds(5),
+}))
+]=]
+
 local parent = [=[
 import agents.{}
 import nefor.{>>>, TextAnswer, ToolApprovalPolicy, Toolset, compile_graph, source}
@@ -49,7 +57,7 @@ compile_graph(source("task", "Start the gated child and await it.") >>> worker)
 local probe = [=[
 import nefor.{ShellScriptParams, Timeout, compile_graph, script}
 compile_graph(script("child-probe", ShellScriptParams {
-  script: "until test -f %s; do sleep 0.05; done; printf '%s'",
+  script: "until %s; do sleep 0.05; done; printf '%s'",
   cwd: ".", timeout: %s,
 }))
 ]=]
@@ -83,11 +91,13 @@ local function child_result(result, prefix)
   return mock.text(prefix .. value.stdout)
 end
 
--- The driver waits for the child-ready answer. Do not race its wait with a
+-- The driver waits for both markers. Do not race its wait with a
 -- separate short timeout in the probe that produces the answer.
 local probes = {
-  ['check child started'] = {timeout = 'Timeout.Unlimited', run = 'lifecycle-ready', marker = 'child-ready', text = 'child ready', prefix = 'Before termination: '},
-  ['check surviving child'] = {timeout = 'Timeout.Seconds(8)', run = 'lifecycle-probe', marker = 'child-finished', text = 'child finished', prefix = 'After termination: '},
+  ['check parent awaiting child'] = {timeout = 'Timeout.Unlimited', run = 'lifecycle-ready',
+    condition = 'test -f child-ready && test -f parent-awaiting-child',
+    text = 'child ready and parent awaiting', prefix = 'Before termination: '},
+  ['check surviving child'] = {timeout = 'Timeout.Seconds(8)', run = 'lifecycle-probe', condition = 'test -f child-finished', text = 'child finished', prefix = 'After termination: '},
 }
 
 local function probe_for_run(run)
@@ -108,7 +118,13 @@ function M.respond(request, decoded)
   if system:find('FLOW_PARENT_WORKER', 1, true) then
     if last.role == 'user' then return apply('lifecycle-child', child) end
     if last.name == 'mag-apply' and receipt and receipt.status == 'executing' then
-      return mock.tool_call('mag-await', {run_id = receipt.run_id})
+      -- The gate prepares the batch in order at the same tool source. The
+      -- synchronous await assessment returns before the marker apply's compile
+      -- and assessment, so await registers before that apply can run.
+      return mock.tool_calls({
+        {name = 'mag-await', arguments = {run_id = receipt.run_id}},
+        {name = 'mag-apply', arguments = {file = 'lifecycle-await-marker.mag', content = await_marker}},
+      })
     end
     return mock.error('Parent worker did not remain pending on its child: ' .. nefor.json.encode(last))
   end
@@ -149,13 +165,14 @@ function M.respond(request, decoded)
     elseif last.content == 'start parent workflow' then
       return apply('lifecycle-parent', parent)
     elseif last.content == 'terminate parent workflow' then
-      if not parent_id or not exists('child-ready') or exists('child-release') or exists('child-finished') then
-        return mock.error('Expected a started child still waiting for release')
+      if not parent_id or not exists('child-ready') or not exists('parent-awaiting-child')
+          or exists('child-release') or exists('child-finished') then
+        return mock.error('Expected a parent awaiting a started, unreleased child')
       end
       return mock.tool_call('mag-terminate', {run_id = parent_id})
     elseif probes[last.content] then
       local spec = probes[last.content]
-      return apply(spec.run, probe:format(spec.marker, spec.text, spec.timeout))
+      return apply(spec.run, probe:format(spec.condition, spec.text, spec.timeout))
     elseif last.content == 'retry typed workflow' then
       return apply('lifecycle-retry', retry)
     end

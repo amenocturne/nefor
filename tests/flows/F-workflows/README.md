@@ -21,10 +21,13 @@ The TUI also keeps the session open to check three lifecycle cases:
   in its provider requests. The detached result is a positive control for
   the notification path, not a fixed observation sleep.
 - **F-workflows-09:** A worker starts a child graph. The child writes a ready
-  marker and waits for a release file. The mock writes the release only after
-  `mag-terminate` confirms that the parent stopped. A second child node must
-  then write the finished marker, so a shell left running after cancellation
-  cannot satisfy the check by itself.
+  marker and waits for a release file. Before terminating, the driver waits
+  for both that marker and one from a second `mag-apply` ordered after
+  the worker's `mag-await` at the same tool source. Child readiness alone
+  can occur while the first `mag-apply` is still pending. The mock releases
+  the child only after `mag-terminate` confirms that the parent stopped. A
+  second child node must then write the finished marker, so a shell left
+  running after cancellation cannot satisfy the check by itself.
 - **F-workflows-13:** A worker drafts a valid JSON record with the wrong field
   type, gets a validation rejection, edits the draft, and submits it. The lead
   renders the corrected integer from the workflow result.
