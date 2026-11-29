@@ -63,7 +63,8 @@ unset NEFOR_DEV_DIR NEFOR_LOG_STDERR GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=1 GIT_TERMINAL_PROMPT=0
 # Real clone/checkout through upload-pack; does NOT verify the public Nefor fetch.
 export GIT_CONFIG_KEY_0="url.$repo.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/amenocturne/nefor.git
-export GIT_ALLOW_PROTOCOL=file
+# The nefor rewrite is local; the pinned da package still clones over HTTPS.
+export GIT_ALLOW_PROTOCOL=file:https
 prepare() {
   NEFOR_SESSIONS_DIR="$trial/$1-sessions" GIT_TRACE="$trial/$1-git.log" \
     "$limit" -k 30s "$2" "$engine" --config "$trial/$1" --data-dir "$trial/$1-data" \
