@@ -73,6 +73,28 @@ return function(make, thresholds, calls, eq, count, last)
     eq(count(t.out, "capability.invoke"), 2)
   end
 
+  -- A count-correct raw result must fail before projection or any sibling write.
+  do
+    local t = make(thresholds, 60); t.start(); t.include()
+    t.reply(calls("self_compact", "ordinary"))
+    eq(#last(t.out, "generic-tool.ToolCalls").value.calls, 1)
+    t.transport.raw.deliver({ messages = {{ message = { value = { content = {
+      { id = "2", name = "ordinary", output = "raw sibling payload" },
+    } } } }} })
+    t.transport.pump()
+    eq(count(t.out, "mag.failed"), 1)
+    local detail = last(t.out, "mag.failed").value.error
+    eq(detail, "Tool result batch entry 1 is not a prepared tool message")
+    eq(last(t.facts, "turn_failed").detail.error, detail)
+    eq(count(t.out, "capability.invoke"), 1)
+    eq(#t.transport.queue, 0)
+    assert(not t.op())
+    -- Teardown must not record the rejected batch after the turn has failed.
+    t.transport.raw.handle_kill()
+    eq(count(t.facts, "tool_result_recorded"), 0)
+    eq(count(t.facts, "tool_error_recorded"), 0)
+  end
+
   -- Native success survives later enclosing failure. Neither success telemetry
   -- nor bind enqueue alone writes delivered eligibility.
   do

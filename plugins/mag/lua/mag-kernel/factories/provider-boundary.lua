@@ -911,6 +911,11 @@ function M.construct(id, params, emit, options)
             state:fail("Tool result batch has fewer results than pending calls")
             return { status = "pending" }
           end
+          if not tool_result.is_prepared(results[i]) then
+            held_batch = nil
+            state:fail(string.format("Tool result batch entry %d is not a prepared tool message", index))
+            return { status = "pending" }
+          end
         end
       end
       if index ~= #external then

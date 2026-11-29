@@ -63,6 +63,19 @@ function M.prepare(r)
   return message
 end
 
+function M.is_prepared(message)
+  if type(message) ~= "table" or message.role ~= "tool"
+      or type(message.tool_call_id) ~= "string" or message.tool_call_id == ""
+      or type(message.name) ~= "string" or message.name == "" then
+    return false
+  end
+  local size = message.original_size
+  if size ~= nil and (type(size) ~= "number" or size <= 0 or size % 1 ~= 0) then
+    return false
+  end
+  return has_error(message) or type(message.content) == "string" or is_image_media(message.content)
+end
+
 function M.project(prepared)
   local messages, projectable, positions = {}, {}, {}
   for i, message in ipairs(prepared) do
