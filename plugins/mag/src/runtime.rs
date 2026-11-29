@@ -160,6 +160,7 @@ async fn main() {
 }
 
 async fn run() -> Result<(), MagError> {
+    let data_root = resolve_data_root()?;
     let (out_tx, _writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
     let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
     let _reader_handle = spawn_stdin_reader(in_tx);
@@ -177,14 +178,6 @@ async fn run() -> Result<(), MagError> {
     let lua_root = arg_value("--lua-root").map(PathBuf::from);
     let kernel_path = resolve_kernel_path(lua_root.as_deref())?;
     tracing::info!(path = %kernel_path.display(), "loading mag kernel");
-    let mut args = std::env::args().skip(1);
-    let data_root = if args.any(|arg| arg == "--data-root") {
-        args.next()
-            .filter(|root| !root.is_empty() && !root.starts_with('-'))
-            .ok_or(MagError::MissingDataRoot)?
-    } else {
-        standalone_data_root()
-    };
     let sessions_root = arg_value("--sessions-root")
         .unwrap_or_else(|| standalone_sessions_root(&data_root));
     let host = LuaHost::load_kernel(&kernel_path, lua_root.as_deref(), data_root, Some(sessions_root))?;
@@ -216,6 +209,28 @@ async fn run() -> Result<(), MagError> {
         tracing::warn!(%error, "goodbye admission failed during teardown");
     }
     Ok(())
+}
+
+fn resolve_data_root() -> Result<String, MagError> {
+    let mut root = None;
+    let mut paired_value = false;
+    for arg in std::env::args_os().skip(1) {
+        let arg = arg.to_str().ok_or(MagError::InvalidLaunchArgument)?;
+        if paired_value {
+            paired_value = false;
+            continue;
+        }
+        paired_value = matches!(arg, "--kernel" | "-k" | "--lua-root" | "--sessions-root" | "--tool-gate");
+        match arg.strip_prefix("--data-root=") {
+            Some("") => return Err(MagError::MissingDataRoot),
+            Some(path) => {
+                root.get_or_insert_with(|| path.to_owned());
+            }
+            None if arg == "--data-root" => return Err(MagError::MissingDataRoot),
+            None => {}
+        }
+    }
+    Ok(root.unwrap_or_else(standalone_data_root))
 }
 
 /// Direct launches without `--data-root` retain the executable defaults.

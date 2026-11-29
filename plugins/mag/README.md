@@ -46,7 +46,10 @@ carry a kernel copy. Resolution order, highest precedence first:
 3. `NEFOR_DEV_DIR/plugins/mag/lua/mag-kernel/init.lua` — in-checkout dev
    fallback when no `--lua-root` is passed.
 
-The starter passes the engine-resolved data directory as `--data-root <path>`.
+Use `--data-root=<path>` to pass an explicit data directory to `mag-plugin`.
+The starter uses this same form so a relative path like `-state` is passed
+as a value, not a separate option. The path must be non-empty and valid UTF-8;
+a bare `--data-root` is also an error.
 MAG uses it for structured-output drafts and the existing `<data-root>/nefor/lua`
 fallback for shared Lua modules, not to locate the kernel itself. Standalone
 launches without the flag still select `NEFOR_DATA_DIR`, then

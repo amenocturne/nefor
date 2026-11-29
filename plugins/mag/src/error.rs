@@ -34,8 +34,12 @@ pub enum MagError {
     },
 
     /// An explicit data root was requested without a usable path.
-    #[error("--data-root requires a non-empty path")]
+    #[error("--data-root requires a non-empty path in the form --data-root=<path>")]
     MissingDataRoot,
+
+    /// Launch arguments must be representable in the host's string settings.
+    #[error("launch arguments must be valid UTF-8")]
+    InvalidLaunchArgument,
 
     /// No kernel path could be resolved from argv or the environment.
     #[error(

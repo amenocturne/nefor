@@ -1697,7 +1697,8 @@ async fn mag_data_root_precedence() {
     "#,
     )
     .unwrap();
-    let explicit = temp.path().join("explicit data");
+    let explicit = temp.path().join("explicit data=local");
+    let relative = Path::new("-state");
     let inherited = temp.path().join("inherited");
     let xdg = temp.path().join("xdg");
     let home = temp.path().join("home");
@@ -1705,7 +1706,7 @@ async fn mag_data_root_precedence() {
     let sessions = temp.path().join("separate sessions");
     let inherited_sessions = temp.path().join("inherited sessions");
     for (tree, marker) in [
-        (explicit.join("nefor/lua"), "explicit"),
+        (temp.path().join(relative).join("nefor/lua"), "relative"),
         (inherited.join("nefor/lua"), "inherited"),
         (xdg.join("nefor/nefor/lua"), "xdg"),
         (home.join(".local/share/nefor/nefor/lua"), "home"),
@@ -1723,6 +1724,7 @@ async fn mag_data_root_precedence() {
         let mut child = Command::new(env!("CARGO_BIN_EXE_mag-plugin"))
             .arg("--kernel")
             .arg(&kernel)
+            .current_dir(temp.path())
             .args(args)
             .env("NEFOR_DATA_DIR", data_env)
             .env("XDG_DATA_HOME", xdg_env)
@@ -1770,20 +1772,20 @@ async fn mag_data_root_precedence() {
         }
     };
     let empty = Path::new("");
+    let explicit_arg = format!("--data-root={}", explicit.display());
     for (args, data_env, xdg_env, session_env, data, session, marker) in [
         (
-            vec![Path::new("--data-root"), &explicit],
+            vec![Path::new("--data-root=-state")],
             inherited.as_path(),
             xdg.as_path(),
             empty,
-            explicit.clone(),
-            explicit.join("sessions"),
-            "explicit",
+            relative.to_owned(),
+            relative.join("sessions"),
+            "relative",
         ),
         (
             vec![
-                Path::new("--data-root"),
-                &explicit,
+                Path::new(&explicit_arg),
                 Path::new("--lua-root"),
                 &lua,
                 Path::new("--sessions-root"),
@@ -1803,6 +1805,15 @@ async fn mag_data_root_precedence() {
             inherited_sessions.as_path(),
             inherited.clone(),
             inherited_sessions.clone(),
+            "inherited",
+        ),
+        (
+            vec![Path::new("--sessions-root"), Path::new("--data-root=other")],
+            inherited.as_path(),
+            xdg.as_path(),
+            inherited_sessions.as_path(),
+            inherited.clone(),
+            Path::new("--data-root=other").to_owned(),
             "inherited",
         ),
         (
@@ -1829,5 +1840,45 @@ async fn mag_data_root_precedence() {
             observed,
             serde_json::json!({"data": data, "sessions": session, "module": marker})
         );
+    }
+}
+
+#[tokio::test]
+async fn mag_data_root_invalid_value_is_reported_before_handshake() {
+    use std::ffi::OsStr;
+    use std::process::Stdio;
+    use std::time::Duration;
+    use tokio::{process::Command, time::timeout};
+
+    let missing = "--data-root requires a non-empty path in the form --data-root=<path>";
+    let cases = [
+        (OsStr::new("--data-root"), missing),
+        (OsStr::new("--data-root="), missing),
+        #[cfg(unix)]
+        (
+            {
+                use std::os::unix::ffi::OsStrExt;
+                OsStr::from_bytes(b"--data-root=\xFF")
+            },
+            "launch arguments must be valid UTF-8",
+        ),
+    ];
+    for (arg, message) in cases {
+        let output = timeout(
+            Duration::from_secs(10),
+            Command::new(env!("CARGO_BIN_EXE_mag-plugin"))
+                .arg(arg)
+                .env("RUST_LOG", "off")
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("MAG did not reject the argument promptly")
+        .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(message), "{arg:?}: {stderr}");
     }
 }
