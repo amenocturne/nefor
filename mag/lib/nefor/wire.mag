@@ -3,4 +3,3 @@ type ToolCall {id: String, name: String, args: JsonValue}
 type ToolCalls {calls: List<ToolCall>, request_local_tools: List<String>}
 type ToolHandle {results: JsonValue}
 type ProcessFailure {operation: String, error: String}
-type PreparedToolResults {content: JsonValue}

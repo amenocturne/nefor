@@ -929,10 +929,24 @@ function M.construct(id, params, emit, options)
         state:fail(detail)
         return { status = "pending" }
       end
-      local external = input and input.value and input.value.content
+      -- Standalone feedback carries the original handle. Only the built-in
+      -- agent's private tool-result actor supplies already-prepared entries.
+      local handle = input and input.value
+      local external
+      if type(handle) == "table" then
+        if full_turn then external = handle.results else external = handle.content end
+      end
       if type(external) ~= "table" then
         return reject_batch("Expected the tool executor's result batch to continue the provider turn")
       end
+      local count, length = 0, #external
+      for key in pairs(external) do
+        if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > length then
+          return reject_batch("Tool result batch must be an ordered array")
+        end
+        count = count + 1
+      end
+      if count ~= length then return reject_batch("Tool result batch must be an ordered array") end
       local results, index = {}, 0
       for i, slot in ipairs(slots) do
         if slot.tool_call_id ~= nil then
@@ -943,6 +957,13 @@ function M.construct(id, params, emit, options)
           if message == nil then
             return reject_batch("Tool result batch has fewer results than pending calls")
           end
+          if full_turn then
+            local detail
+            message, detail = tool_result.prepare_raw(message)
+            if not message then
+              return reject_batch(string.format("Tool result batch entry %d %s", index, detail))
+            end
+          end
           if not tool_result.is_prepared(message) then
             return reject_batch(string.format("Tool result batch entry %d is not a prepared tool message", index))
           end
@@ -952,7 +973,7 @@ function M.construct(id, params, emit, options)
           results[i] = message
         end
       end
-      if index ~= #external then
+      if index ~= count then
         return reject_batch("Tool result batch has more results than pending calls")
       end
       input = { messages = tool_result.project(results) }

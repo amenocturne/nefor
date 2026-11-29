@@ -1,4 +1,4 @@
-import nefor.{*>, identity, AgentError, TextAnswer, NamedNode, AgentConfig, AuthoredModel, ResolvedModel, disabled_compaction, no_reasoning_effort, Toolset, ToolApprovalPolicy, source, subgraph, whole_output, whole_input, edge, Graph, llm, tools, prepare_tool_results, output, compile_topology, add_edges, script, ProcessResult, ShellScriptParams, Timeout}
+import nefor.{*>, identity, AgentError, TextAnswer, NamedNode, AgentConfig, AuthoredModel, ResolvedModel, disabled_compaction, no_reasoning_effort, Toolset, ToolApprovalPolicy, source, subgraph, whole_output, whole_input, edge, Graph, llm, tools, ToolCalls, ToolHandle, output, compile_topology, add_edges, script, ProcessResult, ShellScriptParams, Timeout}
 import core.types.{Result}
 
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
@@ -8,8 +8,6 @@ let scope = Toolset {policy: ToolApprovalPolicy.Default, tools: ["echo"]}
 let model = llm("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope})
 let execute = tools("execute", scope)
 let executor = subgraph(execute, [whole_input("calls", execute)], [whole_output("handle", execute)])
-let prepare = prepare_tool_results("prepare")
-let prepared = subgraph(prepare, [whole_input("handle", prepare)], [whole_output("results", prepare)])
 let prompt: fn(String) -> NamedNode = |name| => {
   let input = source(name, name)
   subgraph(input, [], [whole_output("out", input)])
@@ -25,8 +23,7 @@ compile_topology((|topology| => add_edges(topology, [
   edge(prompt("B"), "out", model, "prompt"),
   edge(prompt("C"), "out", model, "prompt"),
   edge(model, "tool_calls", executor, "calls"),
-  edge(executor, "handle", prepared, "handle"),
-  edge(prepared, "results", model, "tool_results"),
+  edge(executor, "handle", model, "tool_results"),
   edge(model, "answer", barrier, "in"),
   edge(barrier, "out", terminal, "in"),
 ])) : fn(Graph) -> Graph)

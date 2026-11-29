@@ -2,6 +2,7 @@
 -- media stays structured instead of going through text projection.
 
 local kinds = require("kinds")
+local json_data = require("nefor.json_copy")
 local node_approval = require("node-approval")
 local model_context = require("model-context")
 
@@ -63,6 +64,27 @@ function M.prepare(r)
   return message
 end
 
+-- ToolHandle intentionally leaves results as JsonValue. Validate the raw
+-- fields used in preparation without constraining or rewriting output itself.
+function M.prepare_raw(result)
+  if type(result) ~= "table" or json_data.is_array(result)
+      or type(result.id) ~= "string" or result.id == ""
+      or type(result.name) ~= "string" or result.name == "" then
+    return nil, "must be an object with a tool call id and name"
+  end
+  if result.error ~= nil and type(result.error) ~= "string" then
+    return nil, "has a non-string error"
+  end
+  if result.output_path ~= nil and type(result.output_path) ~= "string" then
+    return nil, "has a non-string output path"
+  end
+  local delivery = result.completion_delivery
+  if delivery ~= nil and delivery ~= "sync" and delivery ~= "async" then
+    return nil, "has an invalid completion delivery"
+  end
+  return M.prepare(result)
+end
+
 function M.is_prepared(message)
   if type(message) ~= "table" or message.role ~= "tool"
       or type(message.tool_call_id) ~= "string" or message.tool_call_id == ""
@@ -100,7 +122,7 @@ function M.project(prepared)
 end
 
 -- construct(id, params, emit, deps) -> instance
-local function construct(id, emit, output_wire)
+function M.construct(id, _, emit)
   local function sign(message)
     message.from = id
     return message
@@ -113,7 +135,7 @@ local function construct(id, emit, output_wire)
     -- a second messages field. The provider finishes the shared allocation.
     local prepared = nefor.json.mark_array({})
     for i, result in ipairs(message.value.results) do prepared[i] = M.prepare(result) end
-    emit(sign({ kind = output_wire,
+    emit(sign({ kind = "generic-provider.ProviderOut",
       value = { content = prepared } }))
     return { status = "ok" }
   end
@@ -124,26 +146,5 @@ local function construct(id, emit, output_wire)
 
   return instance
 end
-
-function M.construct(id, _, emit)
-  return construct(id, emit, "generic-provider.ProviderOut")
-end
-
-local prepared_wire = "nefor.model.PreparedToolResults"
-local prepared_type = {kind="named",name="nefor.wire.PreparedToolResults",arguments={}}
-M.prepared = {
-  declaration = {
-    name = "prepare-tool-results",
-    approval = M.declaration.approval,
-    semantic = {
-      input = M.declaration.semantic.input, output = prepared_type,
-      inputs = M.declaration.semantic.inputs,
-      outputs = {{wire=prepared_wire,type=prepared_type}},
-    },
-    params = {}, template = M.declaration.template,
-    inputs = M.declaration.inputs, outputs = { prepared_wire }, signals = {},
-  },
-  construct = function(id, _, emit) return construct(id, emit, prepared_wire) end,
-}
 
 return M

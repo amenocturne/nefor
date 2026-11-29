@@ -101,7 +101,7 @@ function M.construct(id, params, emit, deps)
 end
 
 local prompt_type = {kind="primitive",name="String"}
-local results_type = require("factories.tool-result").prepared.declaration.semantic.output
+local results_type = require("factories.tool-result").declaration.semantic.input
 local turn_input = {kind="adt",name="core.types.Either",arguments={prompt_type, results_type},constructors={
   {name="Left",payload=prompt_type}, {name="Right",payload=results_type},
 }}

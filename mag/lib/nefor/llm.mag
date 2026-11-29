@@ -67,7 +67,7 @@ let output_contract: fn(TypeDescriptor) -> OutputContract = |descriptor| => {
 let llm_params: fn(AgentSpec, TypeDescriptor) -> LlmParams = |config, output| =>
   LlmParams {compaction_policy: get(config, "compaction_policy"), model: get(config, "model"), provider: get(config, "provider"), reasoning_effort: get(config, "reasoning_effort"), model_profile: get(config, "model_profile"), system: get(config, "system"), tools: or(get(config, "tools"), ([]: List<String>)), tool_approval_policy: get(config, "tool_approval_policy"), output_type: type_id(output), error_type: type_id(type_evidence(type_tag<nefor.contracts.AgentError>())), provider_error_type: type_id(type_evidence(type_tag<nefor.contracts.ProviderError>()))}
 
-type ModelInput = core.types.Either<String, nefor.wire.PreparedToolResults>
+type ModelInput = core.types.Either<String, nefor.wire.ToolHandle>
 type ModelAnswer = core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>
 
 let llm: fn(String, AgentSpec) -> named.NamedNode = |id, config| => {

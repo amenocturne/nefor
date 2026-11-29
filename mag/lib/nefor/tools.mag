@@ -18,12 +18,3 @@ let tools: fn(String, nefor.contracts.Toolset) -> nefor.graph.Node<ToolCalls, To
   let actor = nefor.graph.with_templateability(nefor.graph.actor(id, "nefor.factory.run-tool", [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output)]), nefor.graph.Templateability.Unsupported("standalone tools has no conversation peer to relocate"))
   nefor.graph.node(id, "ordinary", [actor], [], [], input, output)
 }
-
-type PrepareToolResultsParams {}
-// Prepare the ordered batch for the model without copying the raw output.
-let prepare_tool_results: fn(String) -> nefor.graph.Node<ToolHandle, nefor.wire.PreparedToolResults> = |id| => {
-  let input = nefor.graph.port(id, type_tag<ToolHandle>(), "generic-tool.ToolHandle")
-  let output = nefor.graph.port(id, type_tag<nefor.wire.PreparedToolResults>(), "nefor.model.PreparedToolResults")
-  let actor = nefor.graph.closed_actor(id, "nefor.factory.prepare-tool-results", [], PrepareToolResultsParams {}, nefor.graph.store_port(input), [nefor.graph.store_port(output)], [])
-  nefor.graph.node(id, "ordinary", [actor], [], [], input, output)
-}

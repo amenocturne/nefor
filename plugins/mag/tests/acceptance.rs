@@ -1510,29 +1510,71 @@ const MODEL_NODE: &str = include_str!("fixtures/model-node/main.mag");
 
 #[tokio::test]
 async fn authored_model_rejects_a_prompt_wired_as_tool_results() {
-    check_authored_model(true).await;
+    check_authored_model(true, None).await;
 }
 
 #[tokio::test]
 async fn authored_model_finishes_two_tool_rounds_before_starting_queued_prompts() {
-    check_authored_model(false).await;
+    check_authored_model(false, None).await;
 }
 
-async fn check_authored_model(wrong_edge: bool) {
+#[tokio::test]
+async fn authored_model_rejects_bad_tool_feedback_before_recording_any_result() {
+    let first = json!({"id":"first", "name":"echo", "output":"valid first entry"});
+    let second = json!({"id":"second", "name":"echo", "output":"valid second entry"});
+    for (batch, expected) in [
+        (json!(false), "Expected the tool executor's result batch"),
+        (
+            json!({"first":first,"second":second}),
+            "must be an ordered array",
+        ),
+        (json!([first, null]), "entry 2 must be an object"),
+        (
+            json!([first, {"id":"second", "name":"echo", "error":{}}]),
+            "entry 2 has a non-string error",
+        ),
+        (
+            json!([first, {"id":"unexpected", "name":"echo"}]),
+            "entry 2 does not match the pending call",
+        ),
+        (
+            json!([first, {"id":"second", "name":"unexpected"}]),
+            "entry 2 does not match the pending call",
+        ),
+        (
+            json!([second, first]),
+            "entry 1 does not match the pending call",
+        ),
+    ] {
+        check_authored_model(false, Some((batch, expected))).await;
+    }
+}
+
+async fn check_authored_model(wrong_edge: bool, bad_feedback: Option<(Value, &str)>) {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
     std::fs::write(project.join("mag.toml"), "version = 1\n").unwrap();
     let program = if wrong_edge {
         MODEL_NODE.replace(
-            "edge(prepared, \"results\", model, \"tool_results\")",
+            "edge(executor, \"handle\", model, \"tool_results\")",
             "edge(prompt(\"A\"), \"out\", model, \"tool_results\")",
+        )
+    } else if let Some((batch, _)) = &bad_feedback {
+        std::fs::write(project.join("results.json"), batch.to_string()).unwrap();
+        MODEL_NODE.replace(
+            "let execute = tools(\"execute\", scope)",
+            r#"let execute = identity<ToolCalls>("wait-for-calls") *> source("execute", ToolHandle {results: read_json("results.json")})"#,
         )
     } else {
         MODEL_NODE.into()
     };
     std::fs::write(project.join("main.mag"), program).unwrap();
     let mut child = spawn_mag(temp.path(), None).await;
+    let structured = json!({"nested":[true,null,{"text":"reply-1"}]});
+    let image = json!({"type":"media","media_type":"image/png","data":"AA=="});
+    let provider_image = image.clone();
+    let provider_structured = structured.clone();
     let mut native_round = 0;
     let (mut stdin, mut reader) = regression_conversation_process::attach_with_backend(
         &mut child,
@@ -1548,12 +1590,7 @@ async fn check_authored_model(wrong_edge: bool) {
             let tools: Vec<_> = messages
                 .iter()
                 .filter(|msg| msg["role"] == "tool")
-                .map(|msg| {
-                    (
-                        msg["tool_call_id"].as_str().unwrap(),
-                        msg["content"].as_str().unwrap(),
-                    )
-                })
+                .map(|msg| (msg["tool_call_id"].as_str().unwrap(), &msg["content"]))
                 .collect();
             let expected_users: &[&str] = match native_round {
                 0..=2 => &["A"],
@@ -1561,17 +1598,30 @@ async fn check_authored_model(wrong_edge: bool) {
                 4 => &["A", "B", "C"],
                 _ => panic!("unexpected provider request: {request:?}"),
             };
-            let expected_tools: &[(&str, &str)] = match native_round {
+            let expected_ids: &[&str] = match native_round {
                 0 => &[],
-                1 => &[("first", "reply-1"), ("second", "reply-2")],
-                _ => &[
-                    ("first", "reply-1"),
-                    ("second", "reply-2"),
-                    ("third", "reply-3"),
-                ],
+                1 => &["first", "second"],
+                _ => &["first", "second", "third"],
             };
             assert_eq!(users, expected_users, "provider round {native_round}");
-            assert_eq!(tools, expected_tools, "provider round {native_round}");
+            assert_eq!(
+                tools.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                expected_ids
+            );
+            if native_round > 0 {
+                let text = tools[0]
+                    .1
+                    .as_str()
+                    .expect("structured result is projected as text");
+                assert_eq!(
+                    serde_json::from_str::<Value>(text).unwrap(),
+                    provider_structured
+                );
+                assert_eq!(*tools[1].1, provider_image);
+            }
+            if native_round > 1 {
+                assert_eq!(*tools[2].1, "[tool error] tool failed");
+            }
             native_round += 1;
         },
     );
@@ -1623,6 +1673,8 @@ async fn check_authored_model(wrong_edge: bool) {
     let mut users = std::collections::BTreeSet::new();
     let mut replies = std::collections::BTreeMap::new();
     let mut answers = Vec::new();
+    let mut turn_failed = 0;
+    let mut raw_batches = 0;
     loop {
         let outgoing = read_outgoing(&mut reader, "standalone model event").await;
         let body = event_body(&outgoing).unwrap();
@@ -1652,7 +1704,28 @@ async fn check_authored_model(wrong_edge: bool) {
                 );
                 recorded.push(user.to_owned());
             }
+            "conversation.fact.append" if bad_feedback.is_some() => {
+                let fact = &body["fact"];
+                match fact["kind"].as_str().unwrap() {
+                    "tool_result_recorded" | "tool_error_recorded" => {
+                        panic!("recorded part of an invalid batch: {fact:?}");
+                    }
+                    "turn_failed" => {
+                        let expected = bad_feedback.as_ref().unwrap().1;
+                        assert!(
+                            fact["detail"]["error"].as_str().unwrap().contains(expected),
+                            "{fact:?}"
+                        );
+                        turn_failed += 1;
+                    }
+                    _ => {}
+                }
+            }
             "conversation.provider.invoke.request" => {
+                assert!(
+                    bad_feedback.is_none() || requests == 0,
+                    "continued after invalid feedback"
+                );
                 assert_eq!(body["invocation"]["actor_id"], "model");
                 let request = body["request_id"].as_str().unwrap();
                 requests += 1;
@@ -1706,16 +1779,40 @@ async fn check_authored_model(wrong_edge: bool) {
                     _ => &[],
                 };
                 for slot in ready {
+                    let mut reply = match slot {
+                        1 => tool_result(&replies[slot], structured.clone()),
+                        2 => tool_result(&replies[slot], image.clone()),
+                        3 => object(
+                            json!({"kind":"tool.result", "id":replies[slot], "error":"tool failed"}),
+                        ),
+                        _ => unreachable!(),
+                    };
+                    reply.insert("completion_delivery".into(), json!("async"));
                     write_env(
                         &mut stdin,
-                        Envelope::event(
-                            PluginName::new(GATE).unwrap(),
-                            Timestamp::now(),
-                            tool_result(&replies[slot], json!(format!("reply-{slot}"))),
-                        ),
+                        Envelope::event(PluginName::new(GATE).unwrap(), Timestamp::now(), reply),
                     )
                     .await;
                 }
+            }
+            "mag.arrival" if body["from"] == "execute" && bad_feedback.is_none() => {
+                assert_eq!(body["wire"], "generic-tool.ToolHandle", "{body:?}");
+                let expected = match raw_batches {
+                    0 => json!([
+                        {"id":"first", "name":"echo", "output":structured, "completion_delivery":"async"},
+                        {"id":"second", "name":"echo", "output":image, "completion_delivery":"async"},
+                    ]),
+                    1 => json!([
+                        {"id":"third", "name":"echo", "error":"tool failed", "completion_delivery":"async"},
+                    ]),
+                    _ => panic!("extra raw batch: {body:?}"),
+                };
+                assert_eq!(body["value"]["value"], json!({"results":expected}));
+                assert!(
+                    body["value"].get("results").is_none(),
+                    "duplicate raw results: {body:?}"
+                );
+                raw_batches += 1;
             }
             "mag.arrival" if body["from"] == "model" && body["wire"] == "nefor.agent.Result" => {
                 let answer = &body["value"]["value"];
@@ -1738,10 +1835,19 @@ async fn check_authored_model(wrong_edge: bool) {
                 }
             }
             "mag.pong" if answers.len() == 3 => break,
+            "mag.run_failed" if bad_feedback.is_some() => {
+                let expected = bad_feedback.as_ref().unwrap().1;
+                assert!(format!("{body:?}").contains(expected), "{body:?}");
+                assert_eq!(turn_failed, 1);
+                assert_eq!(requests, 1);
+                assert_eq!(recorded, ["A"]);
+                return;
+            }
             "mag.run_result" | "mag.run_failed" => panic!("unexpected run settlement: {body:?}"),
             _ => {}
         }
     }
     assert_eq!(requests, 5);
+    assert_eq!(raw_batches, 2);
     assert_eq!(recorded, ["A", "B", "C"]);
 }

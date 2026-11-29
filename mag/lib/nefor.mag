@@ -91,7 +91,6 @@ type ToolCalls = nefor.tools.ToolCalls
 type ToolHandle = nefor.tools.ToolHandle
 let tool_call = nefor.tools.tool_call
 let tools = nefor.tools.tools
-let prepare_tool_results = nefor.tools.prepare_tool_results
 
 // nefor.toolsets: the configuration's ready-made toolsets, each a Toolset
 // (its tools together with its approval policy).
