@@ -73,26 +73,43 @@ return function(make, thresholds, calls, eq, count, last)
     eq(count(t.out, "capability.invoke"), 2)
   end
 
-  -- A count-correct raw result must fail before projection or any sibling write.
-  do
+  -- A bad second result rejects the whole continuation, even with a valid first result.
+  for _, case in ipairs({
+    { calls = calls("self_compact", "ordinary", "other"), first_id = "2",
+      result = { id = "3", name = "other", output = "raw sibling payload" },
+      detail = "Tool result batch entry 2 is not a prepared tool message" },
+    { calls = calls("ordinary", "other"), first_id = "1",
+      result = { role = "tool", tool_call_id = "2", name = "other",
+        content = "whole float outside the Lua integer domain", original_size = 2.0 ^ 63 },
+      detail = "Tool result batch entry 2 is not a prepared tool message" },
+    { calls = calls("self_compact", "ordinary", "other"), first_id = "2",
+      result = tool_result.prepare({ id = "4", name = "other", output = "wrong sibling ID" }),
+      detail = "Tool result batch entry 2 does not match the pending call" },
+    { calls = calls("self_compact", "ordinary", "other"), first_id = "2",
+      result = tool_result.prepare({ id = "3", name = "ordinary", output = "wrong sibling name" }),
+      detail = "Tool result batch entry 2 does not match the pending call" },
+    { calls = calls("ordinary", "other"), first_id = "2",
+      result = tool_result.prepare({ id = "1", name = "ordinary", output = "out of order" }),
+      first_name = "other", detail = "Tool result batch entry 1 does not match the pending call" },
+  }) do
     local t = make(thresholds, 60); t.start(); t.include()
-    t.reply(calls("self_compact", "ordinary"))
-    eq(#last(t.out, "generic-tool.ToolCalls").value.calls, 1)
+    t.reply(case.calls)
+    eq(#last(t.out, "generic-tool.ToolCalls").value.calls, 2)
+    local prior_facts = #t.facts
     t.transport.raw.deliver({ messages = {{ message = { value = { content = {
-      { id = "2", name = "ordinary", output = "raw sibling payload" },
+      tool_result.prepare({ id = case.first_id, name = case.first_name or "ordinary", output = "valid result" }),
+      case.result,
     } } } }} })
     t.transport.pump()
     eq(count(t.out, "mag.failed"), 1)
-    local detail = last(t.out, "mag.failed").value.error
-    eq(detail, "Tool result batch entry 1 is not a prepared tool message")
-    eq(last(t.facts, "turn_failed").detail.error, detail)
+    eq(last(t.out, "mag.failed").value.error, case.detail)
+    eq(last(t.facts, "turn_failed").detail.error, case.detail)
     eq(count(t.out, "capability.invoke"), 1)
     eq(#t.transport.queue, 0)
     assert(not t.op())
-    -- Teardown must not record the rejected batch after the turn has failed.
+    -- Only the visible failure is written, even on teardown.
     t.transport.raw.handle_kill()
-    eq(count(t.facts, "tool_result_recorded"), 0)
-    eq(count(t.facts, "tool_error_recorded"), 0)
+    eq(#t.facts, prior_facts + 1)
   end
 
   -- Native success survives later enclosing failure. Neither success telemetry

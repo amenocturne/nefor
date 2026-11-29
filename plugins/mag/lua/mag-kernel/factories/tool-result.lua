@@ -70,7 +70,7 @@ function M.is_prepared(message)
     return false
   end
   local size = message.original_size
-  if size ~= nil and (type(size) ~= "number" or size <= 0 or size % 1 ~= 0) then
+  if size ~= nil and (type(size) ~= "number" or size <= 0 or math.tointeger(size) == nil) then
     return false
   end
   return has_error(message) or type(message.content) == "string" or is_image_media(message.content)

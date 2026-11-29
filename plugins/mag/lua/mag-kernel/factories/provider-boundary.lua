@@ -692,7 +692,7 @@ function M.construct(id, params, emit, options)
         slots[i] = tool_result.prepare({ id = call.id, name = call.name, output = call.runtime_result,
           output_path = call.runtime_output_path })
       else
-        slots[i] = false
+        slots[i] = call
         batch.calls[#batch.calls + 1] = { id = call.id, name = call.name, args = call.args }
       end
     end
@@ -895,32 +895,36 @@ function M.construct(id, params, emit, options)
     if not turn_active then turn_active = true end
     local input = ((activation.messages or {})[1] or {}).message
     if slots then
-      local external = input and input.value and input.value.content
-      if type(external) ~= "table" then
-        state:fail("Expected the tool executor's result batch to continue the provider turn")
+      local function reject_batch(detail)
+        held_batch = nil
+        state:fail(detail)
         return { status = "pending" }
       end
+      local external = input and input.value and input.value.content
+      if type(external) ~= "table" then
+        return reject_batch("Expected the tool executor's result batch to continue the provider turn")
+      end
       local results, index = {}, 0
-      for i, settled in ipairs(slots) do
-        if settled then
-          results[i] = settled
+      for i, slot in ipairs(slots) do
+        if slot.tool_call_id ~= nil then
+          results[i] = slot
         else
           index = index + 1
-          results[i] = external[index]
-          if results[i] == nil then
-            state:fail("Tool result batch has fewer results than pending calls")
-            return { status = "pending" }
+          local message = external[index]
+          if message == nil then
+            return reject_batch("Tool result batch has fewer results than pending calls")
           end
-          if not tool_result.is_prepared(results[i]) then
-            held_batch = nil
-            state:fail(string.format("Tool result batch entry %d is not a prepared tool message", index))
-            return { status = "pending" }
+          if not tool_result.is_prepared(message) then
+            return reject_batch(string.format("Tool result batch entry %d is not a prepared tool message", index))
           end
+          if message.tool_call_id ~= slot.id or message.name ~= slot.name then
+            return reject_batch(string.format("Tool result batch entry %d does not match the pending call", index))
+          end
+          results[i] = message
         end
       end
       if index ~= #external then
-        state:fail("Tool result batch has more results than pending calls")
-        return { status = "pending" }
+        return reject_batch("Tool result batch has more results than pending calls")
       end
       input = { messages = tool_result.project(results) }
     end
@@ -930,10 +934,6 @@ function M.construct(id, params, emit, options)
       held_batch = nil
       local ordinary = {}
       for _, message in ipairs((input or {}).messages or {}) do ordinary[message.tool_call_id] = message end
-      local missing
-      for _, call in ipairs(batch.external) do
-        if ordinary[call.id] == nil then missing = "compaction_sibling_result_missing" end
-      end
       local function finish_batch(receipt, failure)
         if batch.finished then return end
         batch.finished = true
@@ -944,7 +944,6 @@ function M.construct(id, params, emit, options)
           local message = ordinary[call.id]
           if not message then
             local error = batch.errors[call.id] or failure
-            if call.name ~= "self_compact" then error = error or "compaction_sibling_result_missing" end
             message = { role = "tool", tool_call_id = call.id, name = call.name,
               content = error and ("[tool error] " .. tostring(error)) or nefor.json.encode(receipt), error = error }
           end
@@ -953,7 +952,6 @@ function M.construct(id, params, emit, options)
         append_steered_messages()
         if failure then state:fail(failure) else invoke_provider(receipt ~= nil) end
       end
-      if missing then finish_batch(nil, missing); return { status = "pending" } end
       if #batch.valid == 0 then finish_batch(nil, nil); return { status = "pending" } end
       -- Sibling results must be canonical before compaction, but the unfinished
       -- self exchange (and its whole assistant batch) stays outside the cutoff.
