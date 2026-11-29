@@ -1,12 +1,11 @@
-import nefor.{*>, identity, AgentError, TextAnswer, NamedNode, AgentConfig, AuthoredModel, ModelFeedback, ResolvedModel, disabled_compaction, no_reasoning_effort, Toolset, ToolApprovalPolicy, source, subgraph, whole_output, whole_input, edge, Graph, llm, tools, ToolCalls, ToolHandle, output, compile_topology, add_edges, script, ProcessResult, ShellScriptParams, Timeout}
+import nefor.{*>, identity, AgentError, TextAnswer, NamedNode, AgentConfig, AuthoredModel, ModelFeedback, ResolvedModel, disabled_compaction, no_reasoning_effort, Toolset, ToolApprovalPolicy, source, subgraph, whole_output, whole_input, edge, Graph, llm, tools, ToolHandle, output, compile_topology, add_edges, script, ProcessResult, ShellScriptParams, Timeout}
 import core.types.{Result}
 
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
   model: "opus", provider: "chatgpt-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
 })
-let scope = Toolset {policy: ToolApprovalPolicy.Default, tools: ["echo"]}
-let execute = tools("execute", scope)
-let model = llm("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelFeedback.ToolFeedback(execute))
+let scope = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["echo"]}
+let model = llm("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelFeedback.ToolFeedback("execute"))
 let prompt: fn(String) -> NamedNode = |name| => {
   let input = source(name, name)
   subgraph(input, [], [whole_output("out", input)])

@@ -51,8 +51,7 @@ let resolve_agent_spec<M>: fn(fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.l
     model_profile: profile,
     compaction_policy: get(fixed, "compaction_policy"),
     system: get(config, "system"),
-    tools: get(get(config, "toolset"), "tools"),
-    tool_approval_policy: get(get(config, "toolset"), "policy")
+    toolset: get(config, "toolset")
   }
 }
 
@@ -67,6 +66,6 @@ let agent<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.
 type ModelFeedback = nefor.llm.ModelFeedback
 
 // A direct-text model: prompt and answer remain graph ports. Tool feedback
-// is either absent or closed over the explicitly supplied executor.
+// is either absent or closed over a named stock executor using config.toolset.
 let llm<M>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>, ModelFeedback) -> nefor.graph.named.NamedNode = |id, resolve_model, config, feedback| =>
   nefor.llm.llm(id, resolve_agent_spec(resolve_model, config), feedback)

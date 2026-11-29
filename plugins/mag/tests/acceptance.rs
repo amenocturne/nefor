@@ -1524,7 +1524,7 @@ enum ModelCase {
 async fn authored_model_requires_feedback_when_external_tools_are_configured() {
     check_authored_model(ModelCase::BuildError {
         source: MODEL_NODE.replace(
-            "ModelFeedback.ToolFeedback(execute)",
+            r#"ModelFeedback.ToolFeedback("execute")"#,
             "ModelFeedback.PromptOnly",
         ),
         expected: "model 'model' with external tools requires ToolFeedback",
@@ -1536,7 +1536,7 @@ async fn authored_model_requires_feedback_when_external_tools_are_configured() {
 async fn authored_model_rejects_feedback_wired_to_another_model() {
     // The closed model does not expose a tool_results address to misroute to.
     let source = MODEL_NODE.replace("compile_topology((|topology| => add_edges(topology, [",
-        r#"let other = llm("other", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelFeedback.ToolFeedback(tools("other-executor", scope)))
+        r#"let other = llm("other", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelFeedback.ToolFeedback("other-executor"))
 let handle = source("wrong-source", ToolHandle {results: read_json("results.json")})
 let raw_results = subgraph(handle, [], [whole_output("out", handle)])
 compile_topology((|topology| => add_edges(topology, [
@@ -1548,14 +1548,30 @@ compile_topology((|topology| => add_edges(topology, [
     .await;
 }
 
+#[tokio::test]
+async fn authored_model_rejects_preconfigured_executors_before_dispatch() {
+    // These were both legal ToolFeedback arguments before the shared scope.
+    // Change one dimension at a time: names, then ReadOnly vs Default.
+    for executor_scope in [
+        r#"Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["other"]}"#,
+        r#"Toolset {policy: ToolApprovalPolicy.Default, tools: ["echo"]}"#,
+    ] {
+        let source = MODEL_NODE.replace(
+            r#"ModelFeedback.ToolFeedback("execute")"#,
+            &format!(r#"ModelFeedback.ToolFeedback(tools("execute", {executor_scope}))"#),
+        );
+        check_authored_model(ModelCase::BuildError {
+            source,
+            expected: "expected String",
+        })
+        .await;
+    }
+}
+
 fn two_models(shared: bool) -> String {
-    let executor = if shared {
-        "execute"
-    } else {
-        "tools(\"other-executor\", scope)"
-    };
+    let executor = if shared { "execute" } else { "other-executor" };
     MODEL_NODE
-        .replace("let prompt:", &format!(r#"let other = llm("other", pick, AgentConfig<Unit> {{model: nil, system: "Answer briefly.", toolset: scope}}, ModelFeedback.ToolFeedback({executor}))
+        .replace("let prompt:", &format!(r#"let other = llm("other", pick, AgentConfig<Unit> {{model: nil, system: "Answer briefly.", toolset: scope}}, ModelFeedback.ToolFeedback("{executor}"))
 let prompt:"#))
         .replace("  edge(prompt(\"B\"), \"out\", model, \"prompt\"),", "  edge(prompt(\"B\"), \"out\", other, \"prompt\"),")
         .replace("  edge(prompt(\"C\"), \"out\", model, \"prompt\"),\n", "")
@@ -1750,16 +1766,24 @@ async fn check_authored_model(case: ModelCase) {
         }
         ModelCase::BadFeedback(batch, _) => {
             std::fs::write(project.join("results.json"), batch.to_string()).unwrap();
-            MODEL_NODE.replace(
-                "let execute = tools(\"execute\", scope)",
-                r#"let execute = identity<ToolCalls>("wait-for-calls") *> source("execute", ToolHandle {results: read_json("results.json")})"#,
-            )
+            MODEL_NODE
+                .replace("let model = llm(", "let stock_model = llm(")
+                .replace(
+                    "let prompt:",
+                    "let model = bad_feedback(stock_model)\nlet prompt:",
+                )
+                .replace(
+                    "let pick:",
+                    &format!(
+                        "{}\nlet pick:",
+                        include_str!("fixtures/model-node/bad-feedback.mag")
+                    ),
+                )
         }
         ModelCase::PromptOnly | ModelCase::UnexpectedExternalTool => MODEL_NODE
             .replace("tools: [\"echo\"]", "tools: []")
-            .replace("let execute = tools(\"execute\", scope)\n", "")
             .replace(
-                "ModelFeedback.ToolFeedback(execute)",
+                r#"ModelFeedback.ToolFeedback("execute")"#,
                 "ModelFeedback.PromptOnly",
             ),
         ModelCase::ToolRounds => MODEL_NODE.into(),
@@ -1860,6 +1884,7 @@ async fn check_authored_model(case: ModelCase) {
         }
         if let ModelCase::BuildError { expected, .. } = &case {
             assert_eq!(body_kind(body), Some("mag.error"), "{body:?}");
+            assert!(body.get("artifact").is_none());
             let error = format!("{body:?}");
             assert!(error.contains(expected), "{error}");
             return;
@@ -1867,6 +1892,22 @@ async fn check_authored_model(case: ModelCase) {
         assert_eq!(body_kind(body), Some("mag.loaded"), "{body:?}");
         break body["artifact"].clone();
     };
+    if matches!(&case, ModelCase::ToolRounds) {
+        let actors = artifact["program"]["initial"]["actors"].as_array().unwrap();
+        for (id, factory) in [
+            ("model", "nefor.factory.model-turn"),
+            ("execute", "nefor.factory.run-tool"),
+        ] {
+            let actor = actors.iter().find(|actor| actor["id"] == id).unwrap();
+            assert_eq!(actor["factory"], factory);
+            let params = &actor["params"]["value"];
+            assert_eq!(params["tools"], json!(["echo"]), "{id}");
+            assert_eq!(
+                params["tool_approval_policy"]["constructor"], "ReadOnly",
+                "{id}"
+            );
+        }
+    }
     send_event(&mut stdin, object(json!({
         "kind":"mag.execute", "id":"exec-model", "session_id":SESSION_ID, "run_id":"standalone-model", "artifact":artifact,
     }))).await;
@@ -1987,6 +2028,7 @@ async fn check_authored_model(case: ModelCase) {
                 assert_eq!(recorded, ["A"]);
                 assert_eq!(body["name"], "echo");
                 assert_eq!(body["allowlist"], json!(["echo"]));
+                assert_eq!(body["approval_policy"], "ReadOnly");
                 let slot = body["args"]["slot"].as_u64().unwrap();
                 assert_eq!(requests, if slot == 3 { 2 } else { 1 });
                 assert!(replies
