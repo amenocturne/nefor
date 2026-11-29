@@ -1474,15 +1474,12 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         #[test]
         fn nefor_mag_single_command_guide_executes_without_agent() {
             let host = shipped_host();
-            let book = include_str!("../../../mag/book/02. nefor/06. Capability Nodes.md");
-            let (_, section) = book
-                .split_once("\n## Run one shell command\n")
-                .expect("Capability Nodes contains the single-command section");
-            let section = section.split("\n## ").next().unwrap();
-            let source = section
+            let guide =
+                include_str!("../../../mag/book/02. nefor/00. Nefor MAG in Five Minutes.md");
+            let source = guide
                 .split_once("\n```mag\n")
                 .and_then(|(_, rest)| rest.split_once("\n```\n").map(|(source, _)| source))
-                .expect("the single-command section contains a standalone MAG program");
+                .expect("Nefor MAG in Five Minutes opens with a standalone single-command program");
             let run_id = "guide-single-command";
             let modification = compile_mag_source(&host, run_id, source);
             assert!(host.begin_run(run_id, run_id, None).unwrap().ok);
