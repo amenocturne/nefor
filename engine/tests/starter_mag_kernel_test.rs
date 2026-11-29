@@ -298,3 +298,8 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
 fn starter_mag_kernel_compaction_boundary() {
     run_lua_test("tests/lua/mag-kernel/compaction_boundary_test.lua");
 }
+
+#[test]
+fn starter_mag_kernel_tool_truncation_parity() {
+    run_lua_test("tests/lua/mag-kernel/tool_truncation_parity_test.lua");
+}
