@@ -46,12 +46,16 @@ check-test-lanes:
 test-test-lanes-checker:
     tools/test-test-lanes-checker.sh
 
+# Verify source, artifact, and Brew starter routing with local stubs.
+test-install-routes:
+    bash tools/test-install-routes.sh
+
 # Verify distribution-owned native dependency relocation without platform tool side effects.
 test-lua-dylibs:
     tools/test-lua-dylibs.sh
 
 # Build once and execute every default deterministic target from prepared artifacts; bare Cargo exposes the same lane.
-test-default timeout="7200": test-source-prerequisites check-test-lanes test-test-lanes-checker test-lua-dylibs test-package-release test-docs test-session-inspector
+test-default timeout="7200": test-source-prerequisites check-test-lanes test-test-lanes-checker test-lua-dylibs test-install-routes test-package-release test-docs test-session-inspector
     @echo "=== TEST LANE: default deterministic ==="
     cargo run --quiet -p nefor-cargo-test-harness -- --lane default "{{timeout}}"
 
@@ -249,7 +253,7 @@ test-tui-chat:
     cargo test -p nefor-tui --features full-tests --test chat_test -- --test-threads=1
 
 # Build once, execute every deterministic target from prepared artifacts, then reuse the binaries for operational checks.
-test-full timeout="7200": test-source-prerequisites check-test-lanes test-test-lanes-checker test-lua-dylibs test-package-release
+test-full timeout="7200": test-source-prerequisites check-test-lanes test-test-lanes-checker test-lua-dylibs test-install-routes test-package-release
     #!/usr/bin/env bash
     set -euo pipefail
     repo="{{ justfile_directory() }}"

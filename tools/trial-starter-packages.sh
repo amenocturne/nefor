@@ -18,9 +18,7 @@ if [[ -n $changes ]]; then
   echo 'Run the trial from a clean checkout (including untracked files).' >&2
   exit 2
 fi
-loader=69a1f9cd8d7ac9f095d04a3a2f2443ed7f0b7d39
 # --no-local clone needs the objects reachable from an advertised ref.
-git merge-base --is-ancestor "$loader" "$pin"
 if [[ -z $(git for-each-ref --contains "$pin" --format='%(refname)' refs/heads) ]]; then
   echo 'Check out a local branch containing the trial commit before running.' >&2
   exit 2
@@ -65,7 +63,7 @@ unset NEFOR_DEV_DIR NEFOR_LOG_STDERR GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=1 GIT_TERMINAL_PROMPT=0
 # Real clone/checkout through upload-pack; does NOT verify the public Nefor fetch.
 export GIT_CONFIG_KEY_0="url.$repo.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/amenocturne/nefor.git
-export GIT_ALLOW_PROTOCOL=file:https
+export GIT_ALLOW_PROTOCOL=file
 prepare() {
   NEFOR_SESSIONS_DIR="$trial/$1-sessions" GIT_TRACE="$trial/$1-git.log" \
     "$limit" -k 30s "$2" "$engine" --config "$trial/$1" --data-dir "$trial/$1-data" \
@@ -81,13 +79,13 @@ grep -F 'nefor: engine_and_package_differ:' "$trial/mismatch.err" | grep -F "$pi
 
 prepare match 45m
 data="$trial/match-data"
-grep -Fx "Installing package loader at $loader" "$trial/match.err"
+grep -Fx "Installing package loader at $pin" "$trial/match.err"
 grep -Fx 'Building nefor' "$trial/match.err"
-test "$(git -C "$data/package-loader/commit-$loader" rev-parse HEAD)" = "$loader"
+test "$(git -C "$data/package-loader/commit-$pin" rev-parse HEAD)" = "$pin"
 package="$data/packages/nefor/commit-$pin"
 test "$(git -C "$package" rev-parse HEAD)" = "$pin"
 test "$(readlink "$package/bin")" = target/release
 test -x "$package/bin/nefor"
 test -x "$data/packages/da/tag-v0%2e3%2e0/bin/da"
 test ! -e "$trial/match-sessions"
-echo 'PASS: match installed real packages; mismatch stopped before Git.'
+echo "PASS: local Git manager and nefor package both checked out $pin; mismatch stopped before Git."

@@ -77,6 +77,11 @@ export PATH="${PREFIX:-$HOME/.local}/bin:$PATH"
 
 ## Homebrew
 
+Homebrew support is for stable artifacts only. Do not use `brew install --HEAD`
+or copy a starter from a HEAD keg by hand. For an unreleased checkout, use
+`just install source` for a matched engine and starter, or `just run-example`
+for development without replacing your user config.
+
 Install the stable engine and bundled plugins:
 
 ```sh

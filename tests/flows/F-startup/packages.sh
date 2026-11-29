@@ -3,7 +3,6 @@ set -euo pipefail
 source "$NEFOR_FLOW_ASSERTIONS"
 repo=$NEFOR_DEV_DIR
 pin=$(git -C "$repo" rev-parse HEAD)
-loader=69a1f9cd8d7ac9f095d04a3a2f2443ed7f0b7d39
 wrong="${pin%?}0"
 if [[ $wrong == "$pin" ]]; then wrong="${pin%?}1"; fi
 
@@ -46,10 +45,16 @@ status=0
 GIT_CONFIG_KEY_0="url.$fixture/missing.insteadOf" prepare > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
 flow_assert F-startup-05 test "$status" -eq 2
 flow_assert F-startup-05 test ! -s "$fixture/stdout"
-flow_assert F-startup-05 grep -Fxq "Installing package loader at $loader" "$fixture/stderr"
+flow_assert F-startup-05 grep -Fxq "Installing package loader at $pin" "$fixture/stderr"
 flow_assert F-startup-05 grep -Fq 'nefor: package_bootstrap: exit ' "$fixture/stderr"
 flow_assert F-startup-05 grep -Fq "fatal: '$fixture/missing'" "$fixture/stderr"
 flow_assert F-startup-05 test -z "$(ls -A "$NEFOR_DATA_DIR/package-loader")"
+
+export NEFOR_DATA_DIR="$fixture/dev-data"
+flow_assert F-startup-05 prepare > "$fixture/stdout" 2> "$fixture/stderr"
+flow_assert F-startup-05 test ! -s "$fixture/stdout"
+flow_assert F-startup-05 grep -Fxq "Installing package loader at $pin" "$fixture/stderr"
+flow_assert F-startup-05 test "$(git -C "$NEFOR_DATA_DIR/package-loader/commit-$pin" rev-parse HEAD)" = "$pin"
 
 cp -R "$NEFOR_CONFIG_DIR" "$fixture/installed"
 cp -R "$NEFOR_CONFIG_DIR" "$fixture/mismatch"
@@ -87,11 +92,11 @@ export NEFOR_DATA_DIR="$fixture/installed-data" NEFOR_CONFIG_DIR="$fixture/insta
 export NEFOR_SESSIONS_DIR="$fixture/installed-sessions"
 flow_assert F-startup-05 prepare > "$fixture/stdout" 2> "$fixture/stderr"
 flow_assert F-startup-05 test ! -s "$fixture/stdout"
-flow_assert F-startup-05 grep -Fxq "Installing package loader at $loader" "$fixture/stderr"
+flow_assert F-startup-05 grep -Fxq "Installing package loader at $pin" "$fixture/stderr"
 flow_assert F-startup-05 grep -Fxq 'Installing nefor' "$fixture/stderr"
 flow_assert F-startup-05 grep -Fxq 'Building nefor' "$fixture/stderr"
 flow_assert F-startup-05 test ! -e "$NEFOR_SESSIONS_DIR"
-flow_assert F-startup-05 test "$(git -C "$NEFOR_DATA_DIR/package-loader/commit-$loader" rev-parse HEAD)" = "$loader"
+flow_assert F-startup-05 test "$(git -C "$NEFOR_DATA_DIR/package-loader/commit-$pin" rev-parse HEAD)" = "$pin"
 flow_assert F-startup-05 test "$(git -C "$NEFOR_DATA_DIR/packages/nefor/commit-$pin" rev-parse HEAD)" = "$pin"
 
 # Invalidate the clone source: the next startup must use both cached checkouts.

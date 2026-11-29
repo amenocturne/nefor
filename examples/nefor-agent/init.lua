@@ -48,8 +48,7 @@ if built_at ~= commit then
 end
 
 local data = nefor.fs.data_root()
-local loader, load_err = host.bootstrap(data .. "/package-loader", specs.nefor.repo,
-  "69a1f9cd8d7ac9f095d04a3a2f2443ed7f0b7d39")
+local loader, load_err = host.bootstrap(data .. "/package-loader", specs.nefor.repo, commit)
 if not loader then return stop_startup { code = "package_bootstrap", message = load_err } end
 local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da }, host)
 if package_err then return stop_startup(package_err) end

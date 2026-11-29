@@ -64,9 +64,10 @@ just package aarch64-apple-darwin tmp/package
 The archive's `share/nefor/examples/nefor-agent` contains the installed
 starter, with the exact nefor commit stamped into `config/packages.lua`.
 Use it with the archive's engine. `nefor run --prepare-packages` clones the
-pinned loader and packages and builds missing executables before the first
-run. The package builds require Cargo and the platform build prerequisites,
-and curl, tar and a SHA-256 utility for the classifier. See the
+package loader and nefor package at that same commit and builds missing
+executables before the first run. The package builds require Cargo and the
+platform build prerequisites, and curl, tar and a SHA-256 utility for the
+classifier. See the
 [packaging prerequisites and details](docs/source-install.md#pinned-native-runtime-packaging).
 
 This cutover is not published yet. The Git commits must be available to the
