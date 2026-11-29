@@ -293,7 +293,7 @@ local function new_run_context(meta)
   -- stays readable). Consumers are unaffected — the control plane reads output
   -- paths off the wire, never reconstructs them.
   local sessions_root = nefor.fs and nefor.fs.sessions_root and nefor.fs.sessions_root()
-  local function persist_output(node_id, output, arrival_id)
+  local function persist_output(node_id, output, arrival_ordinal)
     if not persistence then
       return
     end
@@ -303,9 +303,8 @@ local function new_run_context(meta)
         run_name = ctx.run_id,
         session_id = ctx.session_id,
         node_id = node_id,
-        arrival_id = arrival_id,
       },
-      output)
+      output, arrival_ordinal)
     if type(persisted) == "table" and type(persisted.output_path) == "string" then
       ctx.last_output_path = persisted.output_path
       return persisted

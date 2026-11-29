@@ -44,7 +44,7 @@ local function copy_table(t)
   return out
 end
 
-function M.persist(root, body, output)
+function M.persist(root, body, output, arrival_ordinal)
   if type(body) ~= "table" or type(output) ~= "table" then return output end
   local run_id = body.run_id
   local node_id = body.node_id
@@ -57,10 +57,9 @@ function M.persist(root, body, output)
 
   local run_segment = safe_segment(body.run_name or run_id, safe_segment(run_id, "run"))
   local node_segment = safe_segment(node_id, "node")
-  if body.arrival_id ~= nil then
-    local seq = assert(body.arrival_id:match("^arrival:(%d+)$"), "invalid output arrival id")
+  if arrival_ordinal ~= nil then
     -- Actor segments cannot contain @, so terminal and legacy writes cannot collide.
-    node_segment = "@arrival-" .. seq
+    node_segment = "@arrival-" .. tostring(arrival_ordinal)
   end
   local relpath = "runs/" .. run_segment .. "/" .. node_segment .. ".output"
   local dir = root .. "/" .. session_id .. "/mag/runs/" .. run_segment

@@ -267,8 +267,8 @@ function M:on_emit(id, message, generation)
     -- plane reads outputs by path) before routing it downstream. Kernel-
     -- synthesized status types (mag.Unit / failures) go out via apply_completion,
     -- not here, so only real actor outputs are persisted.
-    local arrival, arrival_error = self:factory_arrival(id, kind, message)
-    if not arrival then
+    local fields, arrival_error = self:factory_output_fields(id, kind, message)
+    if not fields then
       self.log.error(arrival_error)
       self.events(graph_protocol.run_failed {
         from = id,
@@ -277,16 +277,16 @@ function M:on_emit(id, message, generation)
       })
       return
     end
-    self:route_output(id, kind, arrival.payload, arrival)
+    self:route_output(id, kind, message, fields)
   end
 end
 
 function M:next_arrival_id()
   self.arrival_seq = self.arrival_seq + 1
-  return "arrival:" .. tostring(self.arrival_seq)
+  return "arrival:" .. tostring(self.arrival_seq), self.arrival_seq
 end
 
-function M:factory_arrival(id, wire, payload)
+function M:factory_output_fields(id, wire, payload)
   local actor = self.inventory.get(id)
   local endpoint = nil
   for _, output in ipairs((actor and actor.outputs) or {}) do
@@ -439,9 +439,7 @@ function M:factory_arrival(id, wire, payload)
       routed_payload.semantic_value = payload.semantic_value
     end
   end
-  local arrival_id = self:next_arrival_id()
-  return typed_value.factory({
-    arrival_id = arrival_id,
+  return {
     from = id,
     edge_id = "factory:" .. tostring(id) .. ":" .. tostring(wire),
     type_id = actual_type_id,
@@ -452,7 +450,7 @@ function M:factory_arrival(id, wire, payload)
     protocol_wire = wire,
     product_position = -1,
     payload = routed_payload,
-  })
+  }
 end
 
 -- The sink's terminal completion signal (factories/sink.lua). It carries the
@@ -473,16 +471,14 @@ local function uses_output_occurrences(actor)
 end
 
 -- Declared and kernel-synthesized outputs share observation and topology routing.
-function M:route_output(sender_id, tag, message, source_arrival)
+function M:route_output(sender_id, tag, message, fields)
   local sender = self.inventory.get(sender_id)
   if not sender then return end
-  local source = source_arrival
-  if not source then
+  if not fields then
     local port = self.output_port and self.output_port(sender_id, tag)
     if not port then return end
     local descriptor, type_id = port.type, port.type_id
-    source = typed_value.factory({
-      arrival_id = self:next_arrival_id(),
+    fields = {
       from = sender_id,
       edge_id = "kernel:" .. tostring(sender_id) .. ":" .. tostring(tag),
       type_id = type_id,
@@ -491,8 +487,11 @@ function M:route_output(sender_id, tag, message, source_arrival)
       protocol_wire = tag,
       product_position = -1,
       payload = message,
-    })
+    }
   end
+  local arrival_id, arrival_ordinal = self:next_arrival_id()
+  fields.arrival_id = arrival_id
+  local source = typed_value.factory(fields)
   local observed = {}
   for key, value in pairs(source.payload) do observed[key] = value end
   observed.semantic_type = source.type
@@ -502,8 +501,8 @@ function M:route_output(sender_id, tag, message, source_arrival)
   local accepted, terminal = self.observe_output(sender_id, tag, observed, source)
   if accepted == false then return false end
   if not terminal then
-    local arrival_id = uses_output_occurrences(sender) and source.arrival_id or nil
-    local persisted = self.persist_output(sender_id, observed, arrival_id)
+    local occurrence = uses_output_occurrences(sender) and arrival_ordinal or nil
+    local persisted = self.persist_output(sender_id, observed, occurrence)
     if type(persisted) == "table" and type(persisted.output_path) == "string" then
       -- Persistence owns the canonical location. Carry that authority as
       -- transport metadata to any downstream model-context projection; the
