@@ -498,6 +498,83 @@ do
     "an empty tool_calls array classifies as a terminal result")
 end
 
+-- Byte parity for the model's tool continuation, not the prepared arrival.
+do
+  local function result(id, lines)
+    local rows = {}
+    for i = 1, lines do
+      rows[i] = string.format("%05d %s café € 🙂 %03d\n", i, id, i * 37 % 997)
+    end
+    return { id = id, name = "read", output = table.concat(rows),
+      output_path = "/sessions/parity/mag/runs/run-1/read-" .. id .. ".output" }
+  end
+
+  -- Recorded with Lua loading every required module via `git show 5515ef56:<path>`
+  -- under plugins/mag/lua/mag-kernel and lua. Deliver each results list as a
+  -- ToolHandle to that revision's factories.tool-result and capture ProviderOut.messages.
+  -- Store the literal marker and the two byte offsets at its edges in the input.
+  -- Rejoining the input slices and marker was checked against the entire capture.
+  local large = result("a", 1600)
+  local cases = {
+    { label = "single", results = { large }, golden = {
+      { 24448, 35050, "[output truncated: original 43200 bytes; omitted 10602 bytes at zero-based half-open range [24448, 35050). Full output: /sessions/parity/mag/runs/run-1/read-a.output]" },
+    } },
+    -- Four large results exceed the shared budget even after per-item caps;
+    -- the short sibling leaves a remainder when the rest is shared four ways.
+    { label = "batch", results = { large, result("bb", 1700),
+      { id = "small", name = "read", output = "small sibling" },
+      result("ccc", 1050), result("dddd", 1900) }, golden = {
+      { 18302, 37099, "[output truncated: original 43200 bytes; omitted 18797 bytes at zero-based half-open range [18302, 37099). Full output: /sessions/parity/mag/runs/run-1/read-a.output]" },
+      { 18299, 41499, "[output truncated: original 47600 bytes; omitted 23200 bytes at zero-based half-open range [18299, 41499). Full output: /sessions/parity/mag/runs/run-1/read-bb.output]" },
+      "small sibling",
+      { 18301, 24350, "[output truncated: original 30450 bytes; omitted 6049 bytes at zero-based half-open range [18301, 24350). Full output: /sessions/parity/mag/runs/run-1/read-ccc.output]" },
+      { 18299, 50900, "[output truncated: original 57000 bytes; omitted 32601 bytes at zero-based half-open range [18299, 50900). Full output: /sessions/parity/mag/runs/run-1/read-dddd.output]" },
+    } },
+  }
+
+  for _, case in ipairs(cases) do
+    local instance, msgs, facts = make("parity.llm", { provider = "p" }, true)
+    instance.deliver(turn({ messages = { { role = "user", content = "read" } } }))
+    local first = find_kind(msgs, "capability.invoke")
+    local calls = {}
+    for i, r in ipairs(case.results) do
+      calls[i] = { id = r.id, name = r.name, arguments = { path = r.id } }
+    end
+    instance.deliver({ kind = "reply", ref = first.ref, result = { tool_calls = calls } })
+
+    local emitted, emit = capture(true)
+    local adapter = tool_result.construct("parity.tool-result", {}, emit)
+    adapter.deliver({ messages = {{ message = { value = { results = case.results } } }} })
+    local prepared = find_kind(emitted, "generic-provider.ProviderOut")
+    instance.deliver(turn(nefor.json.decode(nefor.json.encode(prepared))))
+    assert_true(find_last_kind(msgs, "capability.invoke") ~= first, case.label .. " starts a continuation")
+
+    local replay = conversation_messages(facts)
+    assert_eq(#replay, #case.results + 2, case.label .. " continuation message count")
+    for i, r in ipairs(case.results) do
+      local message, golden = replay[i + 2], case.golden[i]
+      local label = case.label .. " / " .. r.id
+      assert_eq(message.role, "tool", label .. " role")
+      assert_eq(message.tool_call_id, r.id, label .. " call id")
+      local expected = golden
+      if type(golden) == "table" then
+        expected = r.output:sub(1, golden[1]) .. "\n\n" .. golden[3] .. "\n\n" .. r.output:sub(golden[2] + 1)
+      end
+      local actual = message.content
+      assert_eq(type(actual), "string", label .. " content type")
+      if actual ~= expected then
+        local pos = 1
+        while pos <= #expected and expected:byte(pos) == actual:byte(pos) do pos = pos + 1 end
+        error(string.format("%s differs from 5515ef56 at byte offset %d (expected %d bytes, got %d)"
+          .. "\n  expected bytes: %q\n  actual bytes:   %q\n  expected marker: %s\n  actual marker:   %s",
+          label, pos - 1, #expected, #actual, expected:sub(pos, pos + 23), actual:sub(pos, pos + 23),
+          expected:match("%[output truncated:.-%]") or "(none)",
+          actual:match("%[output truncated:.-%]") or "(none)"))
+      end
+    end
+  end
+end
+
 -- ==================================================================
 -- per-round transcript replay: round 2 carries the whole conversation, and the
 -- round counter increments by one per activation
