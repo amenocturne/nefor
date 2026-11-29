@@ -68,9 +68,14 @@ if not packages then
   return stop_startup { code = "package_bootstrap", message = "Package loader returned no packages or error." }
 end
 
+local runtime, classifier = table.unpack(packages)
+if not runtime or not classifier then
+  local missing = not runtime and "nefor" or "da"
+  return stop_startup { code = "package_bootstrap", message = "Required starter package missing: " .. missing }
+end
+
 local argv = nefor.runtime.argv
 if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
-local runtime, classifier = table.unpack(packages)
 local exposed, expose_err = host.expose(STARTER_ROOT, runtime)
 if not exposed then return stop_startup(expose_err) end
 local startup_args = require("libs.startup")
