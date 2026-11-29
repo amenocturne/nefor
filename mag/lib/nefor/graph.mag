@@ -583,13 +583,20 @@ let is_right_pack: fn(Bool, Transform) -> Bool = |_, step| => match step {
   case Assemble(value) => false, case EmptyList(value) => false,
 }
 
-let is_model_feedback: fn(StoredRoute) -> Bool = |route| =>
-  if (=)(get(get(route, "to"), "wire"), "nefor.model.Input") then fold(is_right_pack, false, get(route, "transforms")) else false
+let is_model_turn_input: fn(StoredPort) -> Bool = |input| => (=)(get(input, "wire"), "nefor.model.Input")
 
-// Compare concrete output addresses, not node ids or route ids: wrapping an
-// executor in another node does not give its result output a new address.
-let model_feedback_errors: fn(List<StoredRoute>) -> List<String> = |routes| => {
+let is_model_feedback: fn(StoredRoute) -> Bool = |route| =>
+  if is_model_turn_input(get(route, "to")) then fold(is_right_pack, false, get(route, "transforms")) else false
+
+let model_feedback_errors: fn(List<Actor>, List<StoredRoute>) -> List<String> = |actors, routes| => {
   let feedback = filter(is_model_feedback, routes)
+  let returned_to = fold(((|addresses, route| => core.set.insert(addresses, port_address_key(get(route, "to")))) : fn(Set<String>, StoredRoute) -> Set<String>), core.set.empty<String>(), feedback)
+  let check_missing: fn(Actor) -> List<String> = |actor| => {
+    let input = get(actor, "input")
+    let missing = if is_model_turn_input(input) then not(core.set.contains(returned_to, port_address_key(input))) else false
+    if missing then [str("model '", get(actor, "id"), "' is missing a tool feedback route; connect the executor's ToolHandle to this model's Right input")] else []
+  }
+  // Wrapping an executor in another node does not give its result output a new address.
   let by_output = group_by(((|route| => port_address_key(get(route, "from"))) : fn(StoredRoute) -> String), feedback)
   let check: fn(StoredRoute) -> List<String> = |route| => {
     let from = get(route, "from")
@@ -597,11 +604,11 @@ let model_feedback_errors: fn(List<StoredRoute>) -> List<String> = |routes| => {
     let models = ordered_strings(map(((|peer| => endpoint_id(get(get(peer, "to"), "endpoint"))) : fn(StoredRoute) -> String), peers))
     if not((=)(count(models), 1)) then [str("model feedback executor endpoint '", endpoint_id(get(from, "endpoint")), "' is shared by models ", canonical(models))] else []
   }
-  ordered_strings(flat_map(check, feedback))
+  ordered_strings(concat(flat_map(check_missing, actors), flat_map(check, feedback)))
 }
 
 let validate_routes_stage: fn(Graph, GraphAnalysis) -> core.validated.Validated<String, Graph> = |value, analysis| => {
-  let assembly_failures = concat(assembly_errors(analysis), model_feedback_errors(get(analysis, "routes")))
+  let assembly_failures = concat(assembly_errors(analysis), model_feedback_errors(get(analysis, "actors"), get(analysis, "routes")))
   let bad_messages = filter(((|candidate| => not(message_valid(analysis, candidate))) : fn(Message) -> Bool), get(analysis, "messages"))
   let bad_results = filter(((|candidate| => not(result_value_valid(get(candidate, "output")))) : fn(StoredNode) -> Bool), get(analysis, "outputs"))
   let bad_routes = filter(((|candidate| => not(route_valid(analysis, candidate))) : fn(StoredRoute) -> Bool), get(analysis, "routes"))

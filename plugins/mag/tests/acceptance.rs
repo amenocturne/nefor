@@ -1521,6 +1521,15 @@ enum ModelCase {
 }
 
 #[tokio::test]
+async fn raw_model_rejects_missing_feedback_even_when_both_outputs_are_covered() {
+    check_authored_model(ModelCase::BuildError {
+        source: include_str!("fixtures/model-node/missing-feedback.mag").to_owned(),
+        expected: "model 'model' is missing a tool feedback route",
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn authored_model_requires_feedback_when_external_tools_are_configured() {
     check_authored_model(ModelCase::BuildError {
         source: MODEL_NODE.replace(
