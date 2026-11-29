@@ -97,6 +97,12 @@ function M.construct(id, params, emit, deps)
 
   local instance = { id = id }
 
+  local function emit_results(results)
+    nefor.json.mark_array(results)
+    emit(sign({ kind = "generic-tool.ToolHandle",
+      value = { results = results }, results = results }))
+  end
+
   -- Assemble the ordered results of a complete batch into one ToolHandle,
   -- emit it, and signal deferred success. Slots are index-keyed so `results`
   -- matches the incoming call order regardless of answer arrival order.
@@ -106,8 +112,7 @@ function M.construct(id, params, emit, deps)
     for i = 1, batch.expected do
       results[i] = batch.results[i]
     end
-    emit(sign({ kind = "generic-tool.ToolHandle",
-      value = { results = results }, results = results }))
+    emit_results(results)
     -- Deferred completion resolves: async success so the kernel emits mag.Unit
     -- along dependency edges. The reply delivery returns nil.
     emit(sign({ kind = kinds.complete }))
@@ -147,8 +152,7 @@ function M.construct(id, params, emit, deps)
     -- complete synchronously rather than deferring on zero outstanding calls
     -- (which would never resolve).
     if #calls == 0 then
-      emit(sign({ kind = "generic-tool.ToolHandle",
-        value = { results = {} }, results = {} }))
+      emit_results({})
       return { status = "ok" }
     end
 

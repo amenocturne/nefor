@@ -12,7 +12,7 @@ end
 local function count(out, kind)
   local n = 0; for _, m in ipairs(out) do if m.kind == kind then n = n + 1 end end; return n
 end
-local function make(policy, tokens, capability, local_specs)
+local function make(policy, tokens, capability, local_specs, full_turn)
   local out, log, facts = {}, {}, {}
   local view = { context = { history_length = 2 }, watermark = 4, history_id = { "h" },
     policy_state = { epoch_id = "e", notices = {} } }
@@ -64,12 +64,15 @@ local function make(policy, tokens, capability, local_specs)
         view.watermark = view.watermark + 1
         if f.kind == "message_completed" then view.context.history_length = view.context.history_length + 1 end
         if f.kind == "response_usage_recorded" then view.latest_response_usage = copy(f.latest_response_usage) end
-      end }, compaction = facet, steerable = true,
+      end }, compaction = facet, steerable = true, full_turn = full_turn,
       on_final = function(state, result) state:append({ role = "assistant", content = result.text or "" }); state:finish({ kind = "answer" }) end,
   })
   assert(actor, err)
   transport.wrap(actor)
-  local function start() actor.deliver({ messages = { { message = { text = "go" } } } }) end
+  local function start()
+    local message = full_turn and { value = { constructor = "Left", value = "go" } } or { text = "go" }
+    actor.deliver({ messages = { { message = message } } })
+  end
   local function reply(result)
     actor.deliver({ kind = "reply", ref = last(out, "capability.invoke").ref, result = result })
   end
@@ -222,6 +225,46 @@ do
   assert(not t.op()); local error
   for _, f in ipairs(t.facts) do if f.kind == "tool_error_recorded" then error = f.error end end
   eq(error, "compaction_notification_required")
+end
+-- Direct feedback for self-only compaction requires a JSON array, even with no external calls.
+for _, shape in ipairs({ "{}", "[]" }) do
+  local t = make(thresholds, 60, nil, nil, true)
+  t.start(); t.include(); t.reply(calls("self_compact"))
+  local emitted = assert(last(t.out, "nefor.tools.ToolCalls"))
+  eq(nefor.json.encode(emitted.value.calls), "[]")
+  local facts_before = #t.facts
+  local handle
+  if shape == "[]" then
+    local tools = {}
+    local runner = assert(run_tool.construct("tools", { tools = nefor.json.mark_array({}),
+      tool_approval_policy = { constructor = "Default" } }, function(m) tools[#tools + 1] = m end))
+    local completion = runner.deliver({ messages = { { tag = emitted.kind, message = emitted } } })
+    eq(completion.status, "ok")
+    eq(count(tools, "capability.invoke"), 0)
+    local output = assert(last(tools, "generic-tool.ToolHandle"))
+    eq(nefor.json.encode(output.value.results), "[]")
+    handle = nefor.json.decode(nefor.json.encode(output.value))
+  else
+    handle = { results = nefor.json.decode(shape) }
+  end
+  t.actor.deliver({ messages = { { message = { value = { constructor = "Right", value = handle } } } } })
+  eq(count(t.out, "capability.invoke"), 1)
+  if shape == "{}" then
+    assert(not t.op())
+    eq(count(t.out, "mag.failed"), 1)
+    eq(last(t.out, "mag.failed").value.error, "Tool result batch must be an ordered array")
+    eq(#t.facts, facts_before + 1)
+    eq(t.facts[#t.facts].kind, "turn_failed")
+  else
+    eq(t.op().trigger, "self")
+    eq(#t.facts, facts_before)
+    t.commit(); eq(count(t.out, "capability.invoke"), 2)
+    local result = assert(last(t.facts, "tool_result_recorded"))
+    eq(nefor.json.decode(result.result).status, "compacted")
+    t.reply({ text = "done" })
+    eq(count(t.out, "answer"), 1)
+    eq(count(t.out, "mag.failed"), 0)
+  end
 end
 -- Coalesced self + ordinary: ordinary work finishes first, prefix excludes whole assistant batch,
 -- no self external slot, canonical commit precedes every self result and next request.

@@ -939,6 +939,9 @@ function M.construct(id, params, emit, options)
       if type(external) ~= "table" then
         return reject_batch("Expected the tool executor's result batch to continue the provider turn")
       end
+      if full_turn and not json_data.is_array(external) then
+        return reject_batch("Tool result batch must be an ordered array")
+      end
       local count, length = 0, #external
       for key in pairs(external) do
         if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > length then
