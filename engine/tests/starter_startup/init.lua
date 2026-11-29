@@ -1,4 +1,4 @@
--- Exercise the shipped init and pinned loader without downloading packages
+-- Exercise the shipped init and checkout loader without downloading packages
 -- or starting any peers.
 local root = assert(os.getenv("NEFOR_DEV_DIR"))
 local fixture = assert(os.getenv("NEFOR_STARTUP_FIXTURE"))

@@ -40,22 +40,6 @@ for version in 0.0.0 0.0.0-1-gabcdef; do
   flow_assert F-startup-05 grep -Fxq "nefor: engine_commit_missing: Engine $version has no exact build commit. Rebuild the engine from the Git checkout at $fixture/missing to stamp its commit." "$fixture/stderr"
 done
 
-export NEFOR_DATA_DIR="$fixture/clone-failure"
-status=0
-GIT_CONFIG_KEY_0="url.$fixture/missing.insteadOf" prepare > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
-flow_assert F-startup-05 test "$status" -eq 2
-flow_assert F-startup-05 test ! -s "$fixture/stdout"
-flow_assert F-startup-05 grep -Fxq "Installing package loader at $pin" "$fixture/stderr"
-flow_assert F-startup-05 grep -Fq 'nefor: package_bootstrap: exit ' "$fixture/stderr"
-flow_assert F-startup-05 grep -Fq "fatal: '$fixture/missing'" "$fixture/stderr"
-flow_assert F-startup-05 test -z "$(ls -A "$NEFOR_DATA_DIR/package-loader")"
-
-export NEFOR_DATA_DIR="$fixture/dev-data"
-flow_assert F-startup-05 prepare > "$fixture/stdout" 2> "$fixture/stderr"
-flow_assert F-startup-05 test ! -s "$fixture/stdout"
-flow_assert F-startup-05 grep -Fxq "Installing package loader at $pin" "$fixture/stderr"
-flow_assert F-startup-05 test "$(git -C "$NEFOR_DATA_DIR/package-loader/commit-$pin" rev-parse HEAD)" = "$pin"
-
 cp -R "$NEFOR_CONFIG_DIR" "$fixture/installed"
 cp -R "$NEFOR_CONFIG_DIR" "$fixture/mismatch"
 "$repo/tools/stamp-starter-packages.sh" "$fixture/installed/config/packages.lua" "$pin"
@@ -65,6 +49,16 @@ export NEFOR_DATA_DIR="$fixture/installed-mismatch" NEFOR_CONFIG_DIR="$fixture/m
 flow_assert F-startup-05 reject
 flow_assert F-startup-05 grep -Fq "nefor package commit $wrong. Install the matching engine and starter together." "$fixture/stderr"
 flow_assert F-startup-05 grep -Fq "$pin" "$fixture/stderr"
+
+export NEFOR_DATA_DIR="$fixture/clone-failure" NEFOR_CONFIG_DIR="$fixture/installed"
+status=0
+GIT_CONFIG_KEY_0="url.$fixture/missing.insteadOf" prepare > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
+flow_assert F-startup-05 test "$status" -eq 2
+flow_assert F-startup-05 test ! -s "$fixture/stdout"
+flow_assert F-startup-05 grep -Fxq "Installing package loader at $pin" "$fixture/stderr"
+flow_assert F-startup-05 grep -Fq 'nefor: package_bootstrap: exit ' "$fixture/stderr"
+flow_assert F-startup-05 grep -Fq "fatal: '$fixture/missing'" "$fixture/stderr"
+flow_assert F-startup-05 test -z "$(ls -A "$NEFOR_DATA_DIR/package-loader")"
 
 # Exercise the production stop with an error returned by the reviewed loader.
 export NEFOR_DATA_DIR="$fixture/loader-error" NEFOR_CONFIG_DIR="$fixture/installed"

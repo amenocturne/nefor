@@ -82,15 +82,6 @@ async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_ALLOW_PROTOCOL", "file")
-        .env("GIT_CONFIG_COUNT", "1")
-        .env(
-            "GIT_CONFIG_KEY_0",
-            format!("url.{}.insteadOf", root.display()),
-        )
-        .env(
-            "GIT_CONFIG_VALUE_0",
-            "https://github.com/amenocturne/nefor.git",
-        )
         .env("NEFOR_STARTUP_FIXTURE", fixture)
         .arg("--config")
         .arg(root.join("engine/tests/starter_startup"))
@@ -114,11 +105,7 @@ async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         let stderr = std::str::from_utf8(&output.stderr).expect("UTF-8 diagnostic");
-        let (_, diagnostic) = stderr
-            .split_once('\n')
-            .expect("clone progress and diagnostic");
-        assert!(stderr.starts_with("Installing package loader at "));
-        let location = diagnostic
+        let location = stderr
             .strip_prefix("nefor: ")
             .and_then(|s| s.strip_suffix(message))
             .and_then(|s| s.strip_suffix(": "))
@@ -145,7 +132,7 @@ async fn prepare_packages_exits_without_loading_local_config_or_composing_actors
     let output = run_starter("prepare", &["--prepare-packages"]).await;
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).starts_with("Installing package loader at "));
+    assert!(output.stderr.is_empty(), "{output:?}");
 }
 
 #[tokio::test]

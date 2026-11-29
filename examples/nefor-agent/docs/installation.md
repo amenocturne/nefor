@@ -131,7 +131,9 @@ nefor --config /path/to/config --data-dir /path/to/data \
 `NEFOR_LOG_STDERR` takes precedence over every file choice. Explicit file paths are used as selected, including relative paths; the engine creates their parent directories and does not relocate them under the data directory.
 
 `NEFOR_DEV_DIR` is a deliberate live-checkout override used by `just run`, not a
-normal installed-user setting. Installed distributions may set
+normal installed-user setting. Once the engine commit matches checkout HEAD,
+the starter loads `package-loader/load.lua` from that checkout without cloning
+Nefor. Installed distributions may set
 `NEFOR_RUNTIME_ROOT` to their immutable runtime checkout.
 
 The engine writes aggregate logs to `<data-dir>/logs/nefor.log` by default.

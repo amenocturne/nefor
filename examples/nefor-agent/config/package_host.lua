@@ -71,12 +71,18 @@ function M.bootstrap(root, repo, pin)
 end
 
 function M.expose(config, selected)
-  local roots = { config, selected.roots.lua, selected.roots.lua .. "/libs" }
+  local lua_root = selected.roots.lua
+  if not lua_root then
+    return nil, { code = "filesystem", message = "Missing Nefor Lua root: " .. selected.path .. "/lua" }
+  end
+  local roots = { config, lua_root, lua_root .. "/libs" }
   -- The upstream checkout keeps plugin Lua beside the plugin sources.
-  local entries = assert(fs.list_dir(selected.path .. "/plugins"))
+  local plugins = selected.path .. "/plugins"
+  local entries, err = fs.list_dir(plugins)
+  if not entries then return nil, { code = "filesystem", message = err } end
   table.sort(entries, function(a, b) return a.name < b.name end)
   for _, entry in ipairs(entries) do
-    local dir = selected.path .. "/plugins/" .. entry.name .. "/lua"
+    local dir = plugins .. "/" .. entry.name .. "/lua"
     if entry.is_dir and fs.is_dir(dir) then roots[#roots + 1] = dir end
   end
   local paths = {}
@@ -85,6 +91,7 @@ function M.expose(config, selected)
     paths[#paths + 1] = root .. "/?/init.lua"
   end
   package.path = table.concat(paths, ";") .. ";" .. package.path
+  return true
 end
 
 return M

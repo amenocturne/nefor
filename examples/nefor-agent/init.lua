@@ -48,15 +48,28 @@ if built_at ~= commit then
 end
 
 local data = nefor.fs.data_root()
-local loader, load_err = host.bootstrap(data .. "/package-loader", specs.nefor.repo, commit)
-if not loader then return stop_startup { code = "package_bootstrap", message = load_err } end
+local loader
+if dev then
+  local path = dev .. "/package-loader/load.lua"
+  local chunk, err = loadfile(path)
+  if not chunk then return stop_startup { code = "package_bootstrap", message = err } end
+  loader = chunk()
+  if type(loader) ~= "function" then
+    return stop_startup { code = "package_bootstrap", message = path .. ": expected the loader function" }
+  end
+else
+  local err
+  loader, err = host.bootstrap(data .. "/package-loader", specs.nefor.repo, commit)
+  if not loader then return stop_startup { code = "package_bootstrap", message = err } end
+end
 local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da }, host)
 if package_err then return stop_startup(package_err) end
 
 local argv = nefor.runtime.argv
 if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
 local runtime, classifier = table.unpack(packages)
-host.expose(STARTER_ROOT, runtime)
+local exposed, expose_err = host.expose(STARTER_ROOT, runtime)
+if not exposed then return stop_startup(expose_err) end
 local startup_args = require("libs.startup")
 local options, parse_err = startup_args.parse(argv)
 if parse_err then return stop_startup(parse_err) end

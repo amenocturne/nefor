@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$NEFOR_FLOW_ASSERTIONS"
+
+# The flow runner stages da separately. Do not redirect Nefor's URL, and
+# allow read-only Git queries during startup, but record any other attempt.
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+export GIT_ALLOW_PROTOCOL=
+real_git=$(command -v git)
+repo=$NEFOR_DEV_DIR
+checkout="$PWD/local-checkout"
+mkdir -p "$checkout" "$PWD/bin"
+git -C "$repo" archive HEAD lua mag plugins package-loader | tar -xf - -C "$checkout"
+git -C "$checkout" init -q
+git -C "$checkout" add .
+git -C "$checkout" -c user.name=fixture -c user.email=fixture@localhost commit -qm 'Local-only Nefor fixture'
+pin=$(git -C "$checkout" rev-parse HEAD)
+
+# The disposable commit was never sent anywhere. Match the already built
+# engine to it at the version binding, leaving the real HEAD check intact.
+{
+  printf 'nefor.engine.version = function() return "%s" end\n' "$pin"
+  cat "$NEFOR_CONFIG_DIR/init.lua"
+} > init.lua
+mv init.lua "$NEFOR_CONFIG_DIR/init.lua"
+export NEFOR_DEV_DIR="$checkout"
+export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/../provider.lua"
+export REAL_GIT="$real_git" GIT_CALLS="$PWD/git.calls" UNEXPECTED_GIT="$PWD/git.unexpected" PATH="$PWD/bin:$PATH"
+cat > bin/git <<'GIT'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GIT_CALLS"
+if [[ $# -eq 3 && $1 == rev-parse && $2 == --verify && $3 == HEAD ]]; then
+  exec "$REAL_GIT" "$@"
+fi
+if [[ $# -eq 4 && $1 == -C && $3 == rev-parse && $4 == --show-toplevel ]]; then
+  exec "$REAL_GIT" "$@"
+fi
+printf '%s\n' "$*" >> "$UNEXPECTED_GIT"
+cat "$UNEXPECTED_GIT" >&2
+exit 99
+GIT
+chmod +x bin/git
+
+start() {
+  "$NEFOR_FLOW_BIN" run --frontend cli --format json --prompt 'Start the example'
+}
+flow_assert F-startup-05 start > answer.json 2> startup.err
+flow_assert F-startup-05 jq -e '.answer == "Startup turn answered."' answer.json
+flow_assert F-startup-05 grep -Fxq 'rev-parse --verify HEAD' "$GIT_CALLS"
+flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/package-loader"
+flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/packages/nefor"
+
+reject() {
+  local status=0
+  start > rejected.out 2> rejected.err || status=$?
+  test "$status" -eq 2 && test ! -s rejected.out
+}
+mv "$checkout/package-loader/load.lua" "$checkout/load.lua.saved"
+flow_assert F-startup-05 reject
+flow_assert F-startup-05 grep -Fq "nefor: package_bootstrap: cannot open $checkout/package-loader/load.lua:" rejected.err
+printf 'return {}\n' > "$checkout/package-loader/load.lua"
+flow_assert F-startup-05 reject
+flow_assert F-startup-05 grep -Fxq "nefor: package_bootstrap: $checkout/package-loader/load.lua: expected the loader function" rejected.err
+mv "$checkout/load.lua.saved" "$checkout/package-loader/load.lua"
+
+mv "$checkout/lua" "$checkout/lua.saved"
+flow_assert F-startup-05 reject
+flow_assert F-startup-05 grep -Fxq "nefor: filesystem: Missing Nefor Lua root: $checkout/lua" rejected.err
+mv "$checkout/lua.saved" "$checkout/lua"
+mv "$checkout/plugins" "$checkout/plugins.saved"
+flow_assert F-startup-05 reject
+flow_assert F-startup-05 grep -Fq "nefor: filesystem: nefor.fs.list_dir(\"$checkout/plugins\"):" rejected.err
+flow_assert F-startup-05 test ! -e "$UNEXPECTED_GIT"

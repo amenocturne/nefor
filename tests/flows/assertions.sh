@@ -1,9 +1,9 @@
 # Source from headless.sh; each assertion must use its numbered flow-spec ID.
 flow_assert() {
-    local id=${1:-} status
-    if [[ $# -lt 2 || $id != "$NEFOR_FLOW_ID"-[0-9][0-9] ]]; then
+    local id=${1:-} flow=${NEFOR_FLOW_ID%%/*} status
+    if [[ $# -lt 2 || $id != "$flow"-[0-9][0-9] ]]; then
         printf 'invalid\n' >> "$NEFOR_FLOW_ASSERTION_LOG"
-        printf 'flow_assert: expected %s-NN followed by a command (got %q)\n' "$NEFOR_FLOW_ID" "$id" >&2
+        printf 'flow_assert: expected %s-NN followed by a command (got %q)\n' "$flow" "$id" >&2
         return 2
     fi
     shift

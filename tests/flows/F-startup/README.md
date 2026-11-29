@@ -4,6 +4,11 @@
   config, local model precedence, help, invalid mode, and both headless
   safe-mode outcomes. The CLI overhaul will replace `12`–`13` with an earlier
   safe-mode refusal.
+- `F-startup/dev-loader`: a CLI turn from a disposable, unpublished checkout
+  with only the engine version binding set to its commit. The runner stages
+  `da` separately; startup has no URL rewrite and allows read-only Git
+  queries but no clone. The scenario also checks diagnostics for a missing or invalid
+  loader and missing runtime paths.
 - The headless flow also removes the mock provider's selection callback from
   the staged starter init and checks the startup diagnostic and exit code.
 - `F-startup-10`–`11`: initial and resumed TUI prompts generate answers without
