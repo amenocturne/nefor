@@ -1514,6 +1514,7 @@ enum ModelCase {
         expected: &'static str,
     },
     ToolRounds,
+    TwoModels,
     BadFeedback(Value, &'static str),
     PromptOnly,
     UnexpectedExternalTool,
@@ -1545,6 +1546,34 @@ compile_topology((|topology| => add_edges(topology, [
         expected: "other.tool_results",
     })
     .await;
+}
+
+fn two_models(shared: bool) -> String {
+    let executor = if shared {
+        "execute"
+    } else {
+        "tools(\"other-executor\", scope)"
+    };
+    MODEL_NODE
+        .replace("let prompt:", &format!(r#"let other = llm("other", pick, AgentConfig<Unit> {{model: nil, system: "Answer briefly.", toolset: scope}}, ModelFeedback.ToolFeedback({executor}))
+let prompt:"#))
+        .replace("  edge(prompt(\"B\"), \"out\", model, \"prompt\"),", "  edge(prompt(\"B\"), \"out\", other, \"prompt\"),")
+        .replace("  edge(prompt(\"C\"), \"out\", model, \"prompt\"),\n", "")
+        .replace("  edge(model, \"answer\", barrier, \"in\"),", "  edge(model, \"answer\", barrier, \"in\"),\n  edge(other, \"answer\", barrier, \"in\"),")
+}
+
+#[tokio::test]
+async fn authored_model_rejects_a_shared_executor_endpoint() {
+    check_authored_model(ModelCase::BuildError {
+        source: two_models(true),
+        expected: "model feedback executor endpoint 'execute' is shared by models",
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn authored_model_keeps_identical_call_ids_in_separate_feedback_loops() {
+    check_authored_model(ModelCase::TwoModels).await;
 }
 
 #[tokio::test]
@@ -1594,7 +1623,111 @@ async fn authored_model_rejects_bad_tool_feedback_before_recording_any_result() 
     }
 }
 
+async fn check_isolated_feedback(stdin: &mut ChildStdin, reader: &mut ProcessReader) {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let object = |v: Value| v.as_object().unwrap().clone();
+    let mut started = BTreeSet::new();
+    let mut continued = BTreeSet::new();
+    let mut invocations = BTreeMap::new();
+    let mut answers = BTreeSet::new();
+    loop {
+        let outgoing = read_outgoing(reader, "two-model feedback event").await;
+        let body = event_body(&outgoing).unwrap();
+        match body_kind(body).unwrap() {
+            "conversation.provider.invoke.request" => {
+                let actor = body["invocation"]["actor_id"].as_str().unwrap();
+                let request = body["request_id"].as_str().unwrap();
+                let label = match actor {
+                    "model" => "A",
+                    "other" => "B",
+                    _ => panic!("unexpected model: {body:?}"),
+                };
+                if started.insert(actor.to_owned()) {
+                    send_event(
+                        stdin,
+                        completion_event(
+                            request,
+                            "tool_call",
+                            object(json!({
+                                "id":"shared-call", "name":"echo", "arguments":{"label":label},
+                            })),
+                        ),
+                    )
+                    .await;
+                    send_event(
+                        stdin,
+                        completed(request, json!({"finish_reason":"tool_calls"})),
+                    )
+                    .await;
+                } else {
+                    assert_eq!(invocations.len(), 2);
+                    assert!(
+                        continued.insert(actor.to_owned()),
+                        "duplicate continuation: {body:?}"
+                    );
+                    send_event(
+                        stdin,
+                        completed(request, json!({"text":label,"finish_reason":"stop"})),
+                    )
+                    .await;
+                }
+            }
+            k if k == format!("{GATE}.tool.invoke") && body["name"] == "echo" => {
+                let label = body["args"]["label"].as_str().unwrap();
+                assert!(matches!(label, "A" | "B"));
+                assert!(invocations
+                    .insert(label.to_owned(), body["id"].as_str().unwrap().to_owned())
+                    .is_none());
+                // Both models must be waiting on the identical call id before
+                // either tool finishes. Reply in a fixed order, without sleeps.
+                if invocations.len() == 2 {
+                    for label in ["B", "A"] {
+                        let reply = tool_result(&invocations[label], json!(label));
+                        write_env(
+                            stdin,
+                            Envelope::event(
+                                PluginName::new(GATE).unwrap(),
+                                Timestamp::now(),
+                                reply,
+                            ),
+                        )
+                        .await;
+                    }
+                }
+            }
+            "mag.arrival" if body["wire"] == "nefor.agent.Result" => {
+                let actor = body["from"].as_str().unwrap();
+                let label = match actor {
+                    "model" => "A",
+                    "other" => "B",
+                    _ => panic!("unexpected answer: {body:?}"),
+                };
+                assert_eq!(
+                    body["value"]["value"],
+                    json!({"constructor":"Ok", "value":label})
+                );
+                assert!(answers.insert(actor.to_owned()));
+                if answers.len() == 2 {
+                    send_event(
+                        stdin,
+                        object(json!({"kind":"mag.ping", "id":"after-both-answers"})),
+                    )
+                    .await;
+                }
+            }
+            "mag.pong" if answers.len() == 2 => {
+                assert_eq!(continued, answers);
+                return;
+            }
+            "mag.run_result" | "mag.run_failed" => panic!("unexpected run settlement: {body:?}"),
+            _ => {}
+        }
+    }
+}
+
 async fn check_authored_model(case: ModelCase) {
+    let two_full_turns = matches!(&case, ModelCase::TwoModels);
     let prompt_only = matches!(
         &case,
         ModelCase::PromptOnly | ModelCase::UnexpectedExternalTool
@@ -1630,6 +1763,7 @@ async fn check_authored_model(case: ModelCase) {
                 "ModelFeedback.PromptOnly",
             ),
         ModelCase::ToolRounds => MODEL_NODE.into(),
+        ModelCase::TwoModels => two_models(false),
     };
     std::fs::write(project.join("main.mag"), program).unwrap();
     let mut child = spawn_mag(temp.path(), None).await;
@@ -1638,6 +1772,7 @@ async fn check_authored_model(case: ModelCase) {
     let provider_image = image.clone();
     let provider_structured = structured.clone();
     let mut native_round = 0;
+    let mut native_users = std::collections::BTreeSet::new();
     let (mut stdin, mut reader) = regression_conversation_process::attach_with_backend(
         &mut child,
         PROVIDER,
@@ -1654,6 +1789,16 @@ async fn check_authored_model(case: ModelCase) {
                 .filter(|msg| msg["role"] == "tool")
                 .map(|msg| (msg["tool_call_id"].as_str().unwrap(), &msg["content"]))
                 .collect();
+            if two_full_turns {
+                assert_eq!(users.len(), 1);
+                assert!(matches!(users[0], "A" | "B"));
+                if native_users.insert(users[0].to_owned()) {
+                    assert!(tools.is_empty());
+                } else {
+                    assert_eq!(tools, [("shared-call", &json!(users[0]))]);
+                }
+                return;
+            }
             let expected_users: &[&str] = match (prompt_only, native_round) {
                 (_, 0) | (false, 1..=2) => &["A"],
                 (true, 1) | (false, 3) => &["A", "B"],
@@ -1725,6 +1870,11 @@ async fn check_authored_model(case: ModelCase) {
     send_event(&mut stdin, object(json!({
         "kind":"mag.execute", "id":"exec-model", "session_id":SESSION_ID, "run_id":"standalone-model", "artifact":artifact,
     }))).await;
+
+    if two_full_turns {
+        check_isolated_feedback(&mut stdin, &mut reader).await;
+        return;
+    }
 
     let mut requests = 0;
     let mut accepted_prompts = 0;

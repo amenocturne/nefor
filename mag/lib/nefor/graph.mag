@@ -577,8 +577,31 @@ let actor_output_coverage_valid: fn(GraphAnalysis, Map<String, List<nefor.mag.Pr
 
 let actor_outputs_coverage_valid: fn(GraphAnalysis, Map<String, List<nefor.mag.ProgramOperation>>, Actor) -> Bool = |analysis, operations_by_output, candidate| => (=)(count(filter(((|output| => not(actor_output_coverage_valid(analysis, operations_by_output, output))) : fn(StoredPort) -> Bool), get(candidate, "outputs"))), 0)
 
+let is_right_pack: fn(Bool, Transform) -> Bool = |_, step| => match step {
+  case Pack(spec) => (=)(get(spec, "constructor"), "Right"),
+  case Unit(value) => false, case Project(value) => false, case Unpack(value) => false,
+  case Assemble(value) => false, case EmptyList(value) => false,
+}
+
+let is_model_feedback: fn(StoredRoute) -> Bool = |route| =>
+  if (=)(get(get(route, "to"), "wire"), "nefor.model.Input") then fold(is_right_pack, false, get(route, "transforms")) else false
+
+// Compare concrete output addresses, not node ids or route ids: wrapping an
+// executor in another node does not give its result output a new address.
+let model_feedback_errors: fn(List<StoredRoute>) -> List<String> = |routes| => {
+  let feedback = filter(is_model_feedback, routes)
+  let by_output = group_by(((|route| => port_address_key(get(route, "from"))) : fn(StoredRoute) -> String), feedback)
+  let check: fn(StoredRoute) -> List<String> = |route| => {
+    let from = get(route, "from")
+    let peers = __map_get_or(by_output, port_address_key(from), ([]: List<StoredRoute>))
+    let models = ordered_strings(map(((|peer| => endpoint_id(get(get(peer, "to"), "endpoint"))) : fn(StoredRoute) -> String), peers))
+    if not((=)(count(models), 1)) then [str("model feedback executor endpoint '", endpoint_id(get(from, "endpoint")), "' is shared by models ", canonical(models))] else []
+  }
+  ordered_strings(flat_map(check, feedback))
+}
+
 let validate_routes_stage: fn(Graph, GraphAnalysis) -> core.validated.Validated<String, Graph> = |value, analysis| => {
-  let assembly_failures = assembly_errors(analysis)
+  let assembly_failures = concat(assembly_errors(analysis), model_feedback_errors(get(analysis, "routes")))
   let bad_messages = filter(((|candidate| => not(message_valid(analysis, candidate))) : fn(Message) -> Bool), get(analysis, "messages"))
   let bad_results = filter(((|candidate| => not(result_value_valid(get(candidate, "output")))) : fn(StoredNode) -> Bool), get(analysis, "outputs"))
   let bad_routes = filter(((|candidate| => not(route_valid(analysis, candidate))) : fn(StoredRoute) -> Bool), get(analysis, "routes"))
