@@ -61,6 +61,16 @@ flow_assert F-startup-05 grep -Fq "nefor: package_bootstrap: cannot open $checko
 printf 'return {}\n' > "$checkout/package-loader/load.lua"
 flow_assert F-startup-05 reject
 flow_assert F-startup-05 grep -Fxq "nefor: package_bootstrap: $checkout/package-loader/load.lua: expected the loader function" rejected.err
+printf 'return function() end\n' > "$checkout/package-loader/load.lua"
+flow_assert F-startup-05 reject
+flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: Package loader returned no packages or error.' rejected.err
+prepare_without_result() {
+  local status=0
+  "$NEFOR_FLOW_BIN" run --prepare-packages > rejected.out 2> rejected.err || status=$?
+  test "$status" -eq 2 && test ! -s rejected.out
+}
+flow_assert F-startup-05 prepare_without_result
+flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: Package loader returned no packages or error.' rejected.err
 mv "$checkout/load.lua.saved" "$checkout/package-loader/load.lua"
 
 mv "$checkout/lua" "$checkout/lua.saved"

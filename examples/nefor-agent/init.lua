@@ -64,6 +64,9 @@ else
 end
 local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da }, host)
 if package_err then return stop_startup(package_err) end
+if not packages then
+  return stop_startup { code = "package_bootstrap", message = "Package loader returned no packages or error." }
+end
 
 local argv = nefor.runtime.argv
 if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
