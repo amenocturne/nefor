@@ -85,11 +85,17 @@
           cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
           pluginInstallCmds = builtins.concatStringsSep "\n" (
-            map (name: ''
-              if [ -f "$out/bin/${name}" ]; then
-                mv "$out/bin/${name}" "$out/share/nefor/plugins/${name}"
-              fi
-            '') pluginNames
+            map (
+              name:
+              let
+                # The MAG runtime crate directory is mag; mag is also the
+                # compiler CLI, not the subprocess the starter launches.
+                binary = if name == "mag" then "mag-plugin" else name;
+              in
+              ''
+                mv "$out/bin/${binary}" "$out/share/nefor/plugins/${binary}"
+              ''
+            ) pluginNames
           );
 
           buildRevision = self.rev or "";

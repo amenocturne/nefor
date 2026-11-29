@@ -125,7 +125,7 @@ nefor --config /path/to/config --data-dir /path/to/data \
 | Config containing `init.lua` | `--config`, then `NEFOR_CONFIG_DIR`                                         | `$XDG_CONFIG_HOME/nefor`, or `~/.config/nefor`    |
 | Writable runtime data        | `--data-dir`, then `NEFOR_DATA_DIR`                                         | `$XDG_DATA_HOME/nefor`, or `~/.local/share/nefor` |
 | Sessions                     | `NEFOR_SESSIONS_DIR`                                                        | `<data-dir>/sessions`                             |
-| Plugin binaries              | Lua distribution helper; `NEFOR_EXECUTABLE_ROOT` override                   | source installs use `~/.local/share/nefor/bin`    |
+| Plugin binaries              | Starter executable helper                   | see [Distribution paths](distribution.md)    |
 | Aggregate log file           | non-empty `NEFOR_LOG_STDERR`; otherwise `--log-file`, then `NEFOR_LOG_FILE` | `<data-dir>/logs/nefor.log`                       |
 
 `NEFOR_LOG_STDERR` takes precedence over every file choice. Explicit file paths are used as selected, including relative paths; the engine creates their parent directories and does not relocate them under the data directory.

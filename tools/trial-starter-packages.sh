@@ -55,38 +55,58 @@ if [[ $wrong == "$pin" ]]; then wrong="${pin%?}1"; fi
 sed "s/^$marker\$/local nefor_commit = \"$wrong\" -- installed nefor commit/" "$packages" > "$packages.changed"
 mv "$packages.changed" "$packages"
 
-export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+# The producer above may use Cargo; startup below cannot. Keep a tripwire
+# even on hosts where the system tool directories contain the Rust toolchain.
+mkdir -p "$trial/no-rust"
+cat > "$trial/no-rust/cargo" <<'TRIPWIRE'
+#!/bin/sh
+printf '%s\n' "$0 $*" >> "$TRIAL_RUST_LOG"
+exit 97
+TRIPWIRE
+chmod +x "$trial/no-rust/cargo"
+ln -s cargo "$trial/no-rust/rustc"
+ln -s cargo "$trial/no-rust/rustup"
+export PATH="$trial/no-rust:/usr/bin:/bin" TRIAL_RUST_LOG="$trial/rust.log"
+unset CARGO_HOME CARGO_TARGET_DIR RUSTUP_HOME
 export HOME="$trial/home" TMPDIR="$trial/temp"
 export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache" XDG_STATE_HOME="$HOME/state"
 mkdir -p "$HOME" "$TMPDIR"
-unset NEFOR_DEV_DIR NEFOR_LOG_STDERR GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+unset NEFOR_DEV_DIR NEFOR_EXECUTABLE_ROOT NEFOR_LOG_STDERR NEFOR_MOCK_PROVIDER_SCRIPT GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=1 GIT_TERMINAL_PROMPT=0
 # Real clone/checkout through upload-pack; does NOT verify the public Nefor fetch.
 export GIT_CONFIG_KEY_0="url.$repo.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/amenocturne/nefor.git
 # The nefor rewrite is local; the pinned da package still clones over HTTPS.
 export GIT_ALLOW_PROTOCOL=file:https
-prepare() {
-  NEFOR_SESSIONS_DIR="$trial/$1-sessions" GIT_TRACE="$trial/$1-git.log" \
+start() {
+  NEFOR_CONFIG_DIR="$trial/$1" NEFOR_SESSIONS_DIR="$trial/$1-sessions" GIT_TRACE="$trial/$1-git.log" \
+    NEFOR_DEFAULT_PROVIDER=mock-plugin NEFOR_DEFAULT_MODEL=mock-model NEFOR_TEST_FAST_MOCK=1 \
+    NEFOR_ENABLE_CHATGPT=0 NEFOR_ENABLE_OLLAMA=0 NEFOR_ENABLE_OPENROUTER=0 \
     "$limit" -k 30s "$2" "$engine" --config "$trial/$1" --data-dir "$trial/$1-data" \
-      --log-file "$trial/$1-engine.log" run --prepare-packages > "$trial/$1.out" 2> "$trial/$1.err"
+      --log-file "$trial/$1-engine.log" run --frontend cli --format json --prompt 'Show the mock demo help' \
+      > "$trial/$1.out" 2> "$trial/$1.err"
 }
 status=0
-prepare mismatch 30s || status=$?
+start mismatch 30s || status=$?
 test "$status" -eq 2
 test ! -e "$trial/mismatch-data/package-loader"
 test ! -s "$trial/mismatch-git.log"
 grep -F 'nefor: engine_and_package_differ:' "$trial/mismatch.err" | grep -F "$pin" | \
   grep -F "nefor package commit $wrong. Install the matching engine and starter together."
 
-prepare match 45m
+start match 3m
+grep -Fq '**MOCK PROVIDER**' "$trial/match.out"
+test ! -e "$TRIAL_RUST_LOG"
 data="$trial/match-data"
 grep -Fx "Installing package loader at $pin" "$trial/match.err"
-grep -Fx 'Building nefor' "$trial/match.err"
+if grep -Fxq 'Building nefor' "$trial/match.err"; then
+  echo 'Unexpected Nefor build during packaged startup.' >&2
+  exit 1
+fi
 test "$(git -C "$data/package-loader/commit-$pin" rev-parse HEAD)" = "$pin"
 package="$data/packages/nefor/commit-$pin"
 test "$(git -C "$package" rev-parse HEAD)" = "$pin"
-test "$(readlink "$package/bin")" = target/release
-test -x "$package/bin/nefor"
+test ! -e "$package/target"
+test ! -e "$package/bin"
 test -x "$data/packages/da/tag-v0%2e3%2e0/bin/da"
-test ! -e "$trial/match-sessions"
-echo "PASS: local Git manager and nefor package both checked out $pin; mismatch stopped before Git."
+test -d "$trial/match-sessions"
+echo "PASS: local Git manager and nefor package checked out $pin; shipped plugins answered a mock CLI turn without Cargo; mismatch stopped before Git."

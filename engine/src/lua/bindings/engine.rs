@@ -167,6 +167,15 @@ pub fn install_engine(
     let version = lua.create_function(|_, _: ()| Ok(env!("NEFOR_FULL_VERSION")))?;
     engine.set("version", version)?;
     engine.set(
+        "executable",
+        lua.create_function(|_, _: ()| {
+            match std::env::current_exe().and_then(std::fs::canonicalize) {
+                Ok(path) => Ok((path.into_os_string().into_string().ok(), None)),
+                Err(err) => Ok((None, Some(err.to_string()))),
+            }
+        })?,
+    )?;
+    engine.set(
         "error_kind",
         lua.create_function(|_, value: Value| {
             fn classify(error: &mlua::Error) -> Option<&'static str> {

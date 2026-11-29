@@ -23,6 +23,15 @@ Use `NEFOR_DEV_DIR` only for live source development. Installed distributions sh
 
 Config-local modules precede shared runtime modules on `package.path`. The starter then registers already-materialized module directories with `nefor-pm`; immutable distributions should do the same rather than creating mutable lock state.
 
+The starter needs Rust only to build from a checkout, not to start. `just run`
+and `just run-example` use the checkout's debug binaries. `just install source`
+builds release binaries before installing them. That route and the latest/nightly
+tarball copy installer put plugins in `~/.local/share/nefor/bin`, independently
+of the data directory. An unpacked release bundle, a Homebrew keg, and a Nix
+output each use `share/nefor/plugins` relative to their own engine's prefix;
+symlinks to the engine resolve to the original distribution. The starter does
+not search PATH or rebuild missing binaries.
+
 The engine consumes none of these roots. It executes the explicit command arrays the composition registers and carries no plugin directory, discovery, manifest, or installation-provenance state. The distribution helper must therefore resolve every executable and runtime source before spawn.
 
 ## Installer channels

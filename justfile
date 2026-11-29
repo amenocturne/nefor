@@ -404,10 +404,7 @@ install-nefor channel="source":
     LIBEXEC_BIN="$LIBEXEC_ROOT/bin"
     repo="{{justfile_directory()}}"
 
-    # Pre-libexec installs put every plugin next to `nefor` in $PREFIX/bin.
-    # A leftover nefor-tui there makes the engine's plugin-root resolver
-    # pick $PREFIX/bin over $LIBEXEC_BIN, so it spawns stale plugins and
-    # misses ones that never existed in the old layout (mag-plugin).
+    # Clean up plugin commands left on PATH by older installs.
     remove_old_layout_bins() {
       local name
       for name in openai-provider tool-gate basic-tools git-worktree reasoner-graph \
@@ -462,6 +459,8 @@ install-nefor channel="source":
       tar -xzf "$tmp/nefor.tar.gz" -C "$tmp"
       "$repo/tools/stamp-starter-packages.sh" --check \
         "$bundle/share/nefor/runtime/examples/nefor-agent/config/packages.lua" "$bundle/bin/nefor"
+      "$repo/tools/stamp-starter-packages.sh" --user-install \
+        "$bundle/share/nefor/runtime/examples/nefor-agent/config/packages.lua"
       remove_old_layout_bins
       mkdir -p "$PREFIX/bin" "$LIBEXEC_BIN"
       install -m 0755 "$tmp/nefor-${target}/bin/nefor" "$PREFIX/bin/nefor"
@@ -491,6 +490,7 @@ install-nefor channel="source":
         cp -R examples/nefor-agent "$stage/nefor-agent"
         tools/stamp-starter-packages.sh "$stage/nefor-agent/config/packages.lua" "$revision"
         tools/stamp-starter-packages.sh --check "$stage/nefor-agent/config/packages.lua" target/release/nefor
+        tools/stamp-starter-packages.sh --user-install "$stage/nefor-agent/config/packages.lua"
         remove_old_layout_bins
         mkdir -p "$PREFIX/bin" "$LIBEXEC_BIN"
         install -m 0755 "target/release/nefor" "$PREFIX/bin/nefor"

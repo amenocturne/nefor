@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 <config/packages.lua> <full nefor commit> | --check <config/packages.lua> <nefor binary>" >&2
+  echo "usage: $0 <config/packages.lua> <full nefor commit> | --check <config/packages.lua> <nefor binary> | --user-install <config/packages.lua>" >&2
   exit 2
 }
 
@@ -17,6 +17,20 @@ if [[ ${1:-} == --check ]]; then
   fi
   echo "No matching stamped starter at $2 for engine $3 (${version:-version unavailable}). Use 'just install source' or a matching engine and starter from 'just package'." >&2
   exit 1
+fi
+
+# The source and tarball installers copy plugins into the per-user bin
+# directory, unlike a standalone tarball, Brew keg or Nix store output.
+if [[ ${1:-} == --user-install ]]; then
+  [[ $# == 2 ]] || usage
+  layout='local nefor_layout = "distribution" -- installed executable layout'
+  if [[ $(grep -F 'local nefor_layout = ' "$2") != "$layout" ]]; then
+    echo "missing or unexpected starter executable layout marker in $2" >&2
+    exit 1
+  fi
+  sed "s/^$layout\$/local nefor_layout = \"user-install\" -- installed executable layout/" "$2" > "$2.stamped"
+  mv "$2.stamped" "$2"
+  exit 0
 fi
 
 [[ $# == 2 && $2 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || usage

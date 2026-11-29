@@ -1,5 +1,6 @@
 -- The checkout is selected by NEFOR_DEV_DIR. Packaging stamps only its copy.
 local nefor_commit = nil -- installed nefor commit
+local nefor_layout = "distribution" -- installed executable layout
 local nefor_repo = "https://github.com/amenocturne/nefor.git"
 local da_version = "0.3.0"
 local checksums = {
@@ -12,14 +13,6 @@ local function command(run, cwd, argv)
   local result = run(argv, cwd)
   if result.code ~= 0 then return nil, result end
   return true
-end
-
-local function build_nefor(dir, run)
-  local ok, err = command(run, dir, { "cargo", "build", "--release", "--workspace", "--bins", "--locked",
-    "--target-dir", "target" })
-  if not ok then return nil, err end
-  local link = nefor.fs.symlink("target/release", dir .. "/bin")
-  return link.ok or nil, link.error
 end
 
 local function build_da(dir, run)
@@ -45,7 +38,8 @@ local function build_da(dir, run)
 end
 
 return {
+  executable_layout = nefor_layout,
   classifier_version = da_version,
-  nefor = { name = "nefor", repo = nefor_repo, pin = { kind = "commit", value = nefor_commit }, build = build_nefor },
+  nefor = { name = "nefor", repo = nefor_repo, pin = { kind = "commit", value = nefor_commit } },
   da = { name = "da", repo = "https://github.com/amenocturne/da.git", pin = { kind = "tag", value = "v" .. da_version }, build = build_da },
 }

@@ -70,35 +70,75 @@ prepare > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
 flow_assert F-startup-05 test "$status" -eq 2
 flow_assert F-startup-05 grep -Fxq "nefor: filesystem: Package \"nefor\": inspect install: not a directory: $blocked" "$fixture/stderr"
 
-# Only the compiler is substituted: the Git loader and the build callback run
-# normally, including publishing bin/ by a relative symlink after staging.
-cat > "$fixture/bin/cargo" <<'BUILD'
-#!/usr/bin/env bash
-set -eu
-test "$*" = 'build --release --workspace --bins --locked --target-dir target'
-mkdir target
-ln -s "$CARGO_TARGET_DIR/debug" target/release
-printf 'build\n' >> "$PACKAGE_BUILD_LOG"
-BUILD
+# Model an unpacked release using copies of real binaries. No compiled plugin
+# is on PATH or in either pinned checkout. A first CLI turn must actually
+# reach the shipped MAG and mock-provider processes, not just prepare packages.
+bundle="$fixture/release with space"
+plugins="$bundle/share/nefor/plugins"
+mkdir -p "$bundle/bin" "$plugins"
+cp "$NEFOR_FLOW_BIN" "$bundle/bin/nefor"
+for name in tool-gate basic-tools git-worktree mag-plugin mock-plugin; do
+  cp "$CARGO_TARGET_DIR/debug/$name" "$plugins/$name"
+done
+cat > "$fixture/bin/cargo" <<'TRIPWIRE'
+#!/bin/sh
+printf '%s\n' "$0 $*" >> "$PACKAGE_BUILD_LOG"
+exit 97
+TRIPWIRE
 chmod +x "$fixture/bin/cargo"
-export PATH="$fixture/bin:$PATH" PACKAGE_BUILD_LOG="$fixture/build.log"
-export NEFOR_DATA_DIR="$fixture/installed-data" NEFOR_CONFIG_DIR="$fixture/installed"
+ln -s cargo "$fixture/bin/rustc"
+ln -s cargo "$fixture/bin/rustup"
+# Keep the fixture's Git and jq available but no Rust toolchain. Poison the
+# Cargo target and legacy executable override to catch the wrong root choice.
+for command in git jq; do
+  ln -s "$(command -v "$command")" "$fixture/bin/$command"
+done
+export PATH="$fixture/bin:/usr/bin:/bin" PACKAGE_BUILD_LOG="$fixture/build.log"
+export CARGO_TARGET_DIR="$fixture/no-target" NEFOR_EXECUTABLE_ROOT="$fixture/no-override"
+export NEFOR_CONFIG_DIR="$fixture/installed" NEFOR_DATA_DIR="$fixture/installed-data"
 export NEFOR_SESSIONS_DIR="$fixture/installed-sessions"
-flow_assert F-startup-05 prepare > "$fixture/stdout" 2> "$fixture/stderr"
-flow_assert F-startup-05 test ! -s "$fixture/stdout"
+turn() {
+  "$1" run --frontend cli --format json --prompt 'Start the example'
+}
+flow_assert F-startup-05 turn "$bundle/bin/nefor" > "$fixture/stdout" 2> "$fixture/stderr"
+flow_assert F-startup-05 jq -e '.answer == "Startup turn answered."' "$fixture/stdout"
 flow_assert F-startup-05 grep -Fxq "Installing package loader at $pin" "$fixture/stderr"
 flow_assert F-startup-05 grep -Fxq 'Installing nefor' "$fixture/stderr"
-flow_assert F-startup-05 grep -Fxq 'Building nefor' "$fixture/stderr"
-flow_assert F-startup-05 test ! -e "$NEFOR_SESSIONS_DIR"
 flow_assert F-startup-05 test "$(git -C "$NEFOR_DATA_DIR/package-loader/commit-$pin" rev-parse HEAD)" = "$pin"
-flow_assert F-startup-05 test "$(git -C "$NEFOR_DATA_DIR/packages/nefor/commit-$pin" rev-parse HEAD)" = "$pin"
+package="$NEFOR_DATA_DIR/packages/nefor/commit-$pin"
+flow_assert F-startup-05 test "$(git -C "$package" rev-parse HEAD)" = "$pin"
+flow_assert F-startup-05 test ! -e "$package/target"
+flow_assert F-startup-05 test ! -e "$package/bin"
 
-# Invalidate the clone source: the next startup must use both cached checkouts.
+# A Homebrew-style bin symlink must locate the plugins in the real keg,
+# never next to the symlink. Invalidate the Git source to check cache reuse.
 export GIT_CONFIG_KEY_0="url.$fixture/missing.insteadOf"
-flow_assert F-startup-05 "$NEFOR_FLOW_BIN" run --frontend cli --format json \
-  --prompt 'Start the example' > "$fixture/stdout" 2> "$fixture/stderr"
+ln -s "$bundle/bin/nefor" "$fixture/bin/nefor"
+flow_assert F-startup-05 turn "$fixture/bin/nefor" > "$fixture/stdout" 2> "$fixture/stderr"
 flow_assert F-startup-05 jq -e '.answer == "Startup turn answered."' "$fixture/stdout"
-# A CLI turn reports its session ID on stderr; package reuse itself is quiet.
 flow_assert F-startup-05 bash -c '! grep -Eq "^(Installing|Building|Using) " "$1"' -- "$fixture/stderr"
-flow_assert F-startup-05 test "$(cat "$PACKAGE_BUILD_LOG")" = build
 flow_assert F-startup-05 test -z "$(find "$NEFOR_DATA_DIR" -name '*lockfile*' -o -name 'packages.lock')"
+
+# Source installs and the latest/nightly copy installer use the per-user
+# bin directory, even when data and PREFIX are in other locations.
+cp -R "$fixture/installed" "$fixture/user-config"
+"$repo/tools/stamp-starter-packages.sh" --user-install "$fixture/user-config/config/packages.lua"
+mkdir -p "$fixture/user-prefix/bin" "$HOME/.local/share/nefor/bin"
+cp "$bundle/bin/nefor" "$fixture/user-prefix/bin/nefor"
+cp "$plugins/"* "$HOME/.local/share/nefor/bin/"
+NEFOR_CONFIG_DIR="$fixture/user-config" flow_assert F-startup-05 turn "$fixture/user-prefix/bin/nefor" \
+  > "$fixture/stdout" 2> "$fixture/stderr"
+flow_assert F-startup-05 jq -e '.answer == "Startup turn answered."' "$fixture/stdout"
+
+# The same-named binary still exists in the user install and on PATH. Neither
+# can stand in for a missing binary in the selected distribution.
+ln -s "$HOME/.local/share/nefor/bin/mock-plugin" "$fixture/bin/mock-plugin"
+rm "$plugins/mock-plugin"
+export NEFOR_SESSIONS_DIR="$fixture/missing-sessions"
+status=0
+turn "$bundle/bin/nefor" > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
+flow_assert F-startup-05 test "$status" -eq 2
+flow_assert F-startup-05 test ! -s "$fixture/stdout"
+flow_assert F-startup-05 test ! -e "$NEFOR_SESSIONS_DIR"
+flow_assert F-startup-05 grep -Fxq "nefor: nefor_executable_missing: Missing or non-executable Nefor binary $plugins/mock-plugin. Reinstall the matching engine and its shipped plugins together." "$fixture/stderr"
+flow_assert F-startup-05 test ! -e "$PACKAGE_BUILD_LOG"

@@ -9,6 +9,8 @@
   `da` separately; startup has no URL rewrite and allows read-only Git
   queries but no clone. The scenario also checks diagnostics for a missing or invalid
   loader and missing runtime paths.
+- `F-startup-05` also completes a CLI turn using the packaged executables
+  with a Cargo tripwire and checks the startup error for a missing binary.
 - The headless flow also removes the mock provider's selection callback from
   the staged starter init and checks the startup diagnostic and exit code.
 - `F-startup-10`–`11`: initial and resumed TUI prompts generate answers without
@@ -25,20 +27,16 @@ with the [packaging prerequisites](../../../docs/source-install.md#pinned-native
 and GNU `timeout`. Pass the full commit ID for the clean checkout's HEAD. The
 commit must be reachable from a local branch for the trial's Git clone.
 
-Run from an environment where native Cargo builds work both for `just package`
-and for the starter's plain `cargo build --release --workspace --bins --locked`
-in the cloned package. Keep Cargo, Rust, the native compiler/linker, and their
-host-specific environment available (for example, the macOS SDK or a Nix
-build shell's compiler and linker settings). The trial switches to a disposable
-HOME and XDG roots for startup but preserves `CARGO_HOME` and `RUSTUP_HOME`;
-use absolute paths if overriding them. Packaging's Lua/OpenSSL prefix overrides
-are not a substitute for the native Cargo build environment.
+`just package` may use Cargo and native build dependencies. After packaging,
+startup runs with disposable HOME and XDG roots and with Cargo, rustc and
+rustup replaced by failing tripwires.
 
 The trial makes two disposable copies of the packaged starter and changes only
 the stamped pin in the mismatch copy. Expect that copy to exit 2 with both
-commits and install guidance before Git runs; expect the matching copy to clone
-the pinned loader, build the real Nefor package, and install `da` without
-starting a provider. Artifacts and logs remain under `tmp/`.
+commits and install guidance before Git runs. The matching copy must clone the
+pinned loader and Lua sources, install the pinned `da`, and complete a mock CLI
+turn with the shipped processes and no Rust toolchain calls. Artifacts and logs
+remain under `tmp/`.
 
 Both Nefor Git clones (loader and package) use a process-local URL rewrite to
 the local checkout. There is no public Nefor fetch, so this does not validate

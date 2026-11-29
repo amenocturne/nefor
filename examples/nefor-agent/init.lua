@@ -78,15 +78,58 @@ local config = require("config")
 local cfg = config.active
 local NEFOR_ROOT, LUA_ROOT = runtime.path, runtime.roots.lua
 local function bin(name)
-  local target = os.getenv("CARGO_TARGET_DIR")
-  local root = dev and (target and target ~= "" and target or dev .. "/target") .. "/debug" or runtime.roots.bin
+  local root, remedy
+  if dev then
+    local target = os.getenv("CARGO_TARGET_DIR")
+    if not target or target == "" then target = "target" end
+    if target:sub(1, 1) ~= "/" then target = dev .. "/" .. target end
+    root, remedy = target .. "/debug", "Build the checkout with 'just run' or 'just run-example'."
+  elseif specs.executable_layout == "user-install" then
+    local home = os.getenv("HOME")
+    if not home or home:sub(1, 1) ~= "/" then
+      return nil, { code = "nefor_executable_root", message = "The user install needs an absolute HOME to locate its installed plugins." }
+    end
+    root, remedy = home .. "/.local/share/nefor/bin", "Reinstall the matching engine and plugins with 'just install'."
+  elseif specs.executable_layout == "distribution" then
+    local engine, err = nefor.engine.executable()
+    local prefix = engine and engine:match("^(.*)/bin/[^/]+$")
+    if not prefix then
+      return nil, { code = "nefor_executable_root", message = "Cannot locate shipped plugins from the running engine: " .. (err or engine or "path unavailable") .. ". Keep the engine in its distribution's bin directory." }
+    end
+    root, remedy = prefix .. "/share/nefor/plugins", "Reinstall the matching engine and its shipped plugins together."
+  else
+    return nil, { code = "nefor_executable_root", message = "Unknown Nefor executable layout: " .. tostring(specs.executable_layout) }
+  end
   local path = root .. "/" .. name
-  assert(nefor.fs.exists(path), "missing nefor executable " .. path .. "; build the workspace and retry")
+  if not nefor.fs.is_executable(path) then
+    return nil, { code = "nefor_executable_missing", message = "Missing or non-executable Nefor binary " .. path .. ". " .. remedy }
+  end
   return path
+end
+
+-- Resolve only the processes this configuration will start, before any actor
+-- is registered or spawned. In particular, a missing provider is a startup error.
+local provider_bins = { mock = "mock-plugin", openai = "openai-provider", chatgpt = "chatgpt-provider" }
+local required = { "tool-gate", "basic-tools", "git-worktree", "mag-plugin" }
+if startup.frontend == "tui" then required[#required + 1] = "nefor-tui" end
+for _, p in ipairs(cfg.providers or {}) do
+  local name = provider_bins[p.kind]
+  if not name then
+    return stop_startup({
+      code = "unknown_provider_kind",
+      message = "examples/nefor-agent/init.lua: unknown provider kind: " .. tostring(p.kind),
+    }, 1)
+  end
+  required[#required + 1] = name
+end
+local executables = {}
+for _, name in ipairs(required) do
+  local path, err = bin(name)
+  if err then return stop_startup(err) end
+  executables[name] = path
 end
 local tool_settings = {
   gate = "tool-gate",
-  gate_binary = "tool-gate",
   basic_tools = "basic-tools",
   git_worktree = "git-worktree",
   skills_folders = cfg.skills_folders or { ".claude/skills", ".codex/skills", ".nefor/skills" },
@@ -288,7 +331,7 @@ local model_context_policy = require("libs.model-context-policy")
 -- each tool, below where the tools are built; the gate has no per-tool
 -- settings except `--deny <tool>`, an explicit restriction this starter does
 -- not use.
-local tool_gate_argv = { bin(tool_settings.gate_binary) }
+local tool_gate_argv = { executables["tool-gate"] }
 
 -- Tool-validator owns command classification: what running a command means
 -- under each approval policy, answered by `da` with that policy's flags (this
@@ -301,7 +344,7 @@ local tool_validator = require("tool-validator").build {
   classifier_check = function(path) return require("libs.tool-validator.da").verify_version(path, specs.classifier_version) end,
 }
 local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
-  binary = bin(tool_settings.git_worktree),
+  binary = executables["git-worktree"],
   gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
   decide_create = { "unsure", "it creates a Git worktree and a branch" },
@@ -309,7 +352,7 @@ local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
 }
 if git_worktree_err then return stop_startup(git_worktree_err) end
 local basic_tools, basic_tools_err = tools.basic_actor_spec {
-  binary = bin(tool_settings.basic_tools),
+  binary = executables["basic-tools"],
   gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
   max_read_bytes = model_context_policy.item_limit,
@@ -378,7 +421,7 @@ for _, p in ipairs(cfg.providers or {}) do
     local spec, err = provider.spawn_spec(
       p.name,
       {
-        bin("mock-plugin"),
+        executables["mock-plugin"],
         "--script", mock_script,
         "--lua-root", LUA_ROOT,
       },
@@ -393,7 +436,7 @@ for _, p in ipairs(cfg.providers or {}) do
     actor.spawn(spec)
   elseif p.kind == "openai" then
     local provider_command = require("config.provider_command").openai(
-      bin("openai-provider"), p)
+      executables["openai-provider"], p)
     local spec, err = provider.spawn_spec(
       p.name,
       provider_command,
@@ -413,7 +456,7 @@ for _, p in ipairs(cfg.providers or {}) do
     -- No `--model` flag: chatgpt-provider fetches its model list from
     -- the backend at runtime; the user picks via `/model` in chat.
     local provider_command = require("config.provider_command").chatgpt(
-      bin("chatgpt-provider"), p)
+      executables["chatgpt-provider"], p)
     local spec, err = provider.spawn_spec(
       p.name,
       provider_command,
@@ -428,11 +471,6 @@ for _, p in ipairs(cfg.providers or {}) do
     )
     if err then return stop_startup(err) end
     actor.spawn(spec)
-  else
-    return stop_startup({
-      code = "unknown_provider_kind",
-      message = "examples/nefor-agent/init.lua: unknown provider kind: " .. tostring(p.kind),
-    }, 1)
   end
 end
 
@@ -453,7 +491,7 @@ end
 -- tree and the shared libs (`output-persistence`) regardless of where the
 -- config dir lives — installed configs carry no `lua/` tree of their own.
 actor.spawn(actor.identity_spec("mag", {
-  bin("mag-plugin"),
+  executables["mag-plugin"],
   "--tool-gate", tool_settings.gate,
   "--lua-root", LUA_ROOT,
   "--sessions-root", sessions_root,
@@ -468,7 +506,7 @@ actor.spawn(git_worktree_tools)
 actor.spawn(basic_tools)
 if startup.frontend == "tui" then
 actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({
-  bin("nefor-tui"),
+  executables["nefor-tui"],
   "--script", STARTER_ROOT .. "/chat/init.lua",
   -- Thread the composition's resolved lua/ tree explicitly (same contract
   -- as mag's --lua-root). The chat script's env-based fallbacks can

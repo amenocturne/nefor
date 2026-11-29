@@ -15,6 +15,7 @@
 //! named binding scoped to its own Lua VM. Engine-side actors
 //! (read-only-tools, etc.) need their own copy here.
 
+use std::ffi::CString;
 use std::fs;
 use std::os::unix::fs as unix_fs;
 use std::path::{Path, PathBuf};
@@ -50,6 +51,18 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
     fs_tbl.set(
         "exists",
         lua.create_function(|_, path: String| Ok(Path::new(&path).exists()))?,
+    )?;
+
+    fs_tbl.set(
+        "is_executable",
+        lua.create_function(|_, path: String| {
+            let is_file = Path::new(&path).is_file();
+            Ok(is_file
+                && CString::new(path).is_ok_and(|path| {
+                    // SAFETY: CString provides a valid, NUL-terminated path.
+                    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+                }))
+        })?,
     )?;
 
     fs_tbl.set(

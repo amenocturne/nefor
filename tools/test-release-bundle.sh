@@ -44,6 +44,8 @@ test -f "$dist_dir/share/nefor/examples/nefor-agent/init.lua"
 commit=$(git -C "$repo_root" rev-parse --verify HEAD)
 grep -Fxq "local nefor_commit = \"$commit\" -- installed nefor commit" \
   "$dist_dir/share/nefor/examples/nefor-agent/config/packages.lua"
+grep -Fxq 'local nefor_layout = "distribution" -- installed executable layout' \
+  "$dist_dir/share/nefor/examples/nefor-agent/config/packages.lua"
 cmp "$dist_dir/share/nefor/examples/nefor-agent/config/packages.lua" \
     "$dist_dir/share/nefor/runtime/examples/nefor-agent/config/packages.lua"
 

@@ -45,8 +45,11 @@ cp target/release/nefor target/release/mock-plugin
 chmod +x target/release/*
 STUB
 assert_pin() { grep -Fxq "local nefor_commit = \"$1\" -- installed nefor commit" "$XDG_CONFIG_HOME/nefor/$packages"; }
+assert_layout() { grep -Fxq "local nefor_layout = \"$1\" -- installed executable layout" "$XDG_CONFIG_HOME/nefor/$packages"; }
 just install source
 assert_pin "$source_pin"
+assert_layout user-install
+test -x "$HOME/.local/share/nefor/bin/mock-plugin"
 grep -Fxq 'local nefor_commit = nil -- installed nefor commit' "examples/nefor-agent/$packages"
 target="$(uname -m)-unknown-linux-gnu"
 case "$(uname -s)/$(uname -m)" in
@@ -80,8 +83,11 @@ for channel in latest nightly; do
 done
 ARTIFACT=good just install latest force
 assert_pin "$artifact_pin"
+assert_layout user-install
 ARTIFACT=good just install nightly force
 assert_pin "$artifact_pin"
+assert_layout user-install
+test -x "$HOME/.local/share/nefor/bin/mock-plugin"
 mkdir "$bundle/share/nefor/examples"
 cp -R "$starter" "$bundle/share/nefor/examples/"
 export KEG="$bundle"
@@ -97,6 +103,8 @@ just install latest safe
 test -f "$XDG_CONFIG_HOME/nefor/user-file"
 just install latest force
 assert_pin "$artifact_pin"
+assert_layout distribution
+test -x "$KEG/share/nefor/plugins/mock-plugin"
 test ! -e "$XDG_CONFIG_HOME/nefor/user-file"
 if just install-example force "$KEG/bin/nefor" examples/nefor-agent > "$root/out" 2>&1; then exit 1; fi
 grep -Fq 'No matching stamped starter' "$root/out"
