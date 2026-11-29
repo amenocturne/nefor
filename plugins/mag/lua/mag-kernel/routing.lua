@@ -463,6 +463,15 @@ function M:on_run_complete(id, message)
   self.settle_result(id, message.result, message.persist_result, message.persisted)
 end
 
+local function uses_output_occurrences(actor)
+  local factory = actor.factory
+  return factory == "nefor.factory.model-turn" or factory == "model-turn"
+      or factory == "nefor.factory.model-prompt" or factory == "model-prompt"
+      -- The built-in agent's executor uses the same factory but a different input.
+      or ((factory == "nefor.factory.run-tool" or factory == "run-tool")
+        and actor.input and actor.input.wire == "nefor.tools.ToolCalls")
+end
+
 -- Declared and kernel-synthesized outputs share observation and topology routing.
 function M:route_output(sender_id, tag, message, source_arrival)
   local sender = self.inventory.get(sender_id)
@@ -493,7 +502,8 @@ function M:route_output(sender_id, tag, message, source_arrival)
   local accepted, terminal = self.observe_output(sender_id, tag, observed, source)
   if accepted == false then return false end
   if not terminal then
-    local persisted = self.persist_output(sender_id, observed)
+    local arrival_id = uses_output_occurrences(sender) and source.arrival_id or nil
+    local persisted = self.persist_output(sender_id, observed, arrival_id)
     if type(persisted) == "table" and type(persisted.output_path) == "string" then
       -- Persistence owns the canonical location. Carry that authority as
       -- transport metadata to any downstream model-context projection; the

@@ -3,6 +3,7 @@
 -- Writes successful node outputs under the active MAG workspace:
 --   <sessions-root>/<session-id>/mag/runs/<run-name>/<node-id>.output
 --
+-- Occurrence-keyed writes use @arrival-<sequence>.output in the same folder.
 -- The library is intentionally side-effect free until persist() is called.
 -- Callers own policy: which reasoner completions count as successful and
 -- which result shape should be written.
@@ -56,6 +57,11 @@ function M.persist(root, body, output)
 
   local run_segment = safe_segment(body.run_name or run_id, safe_segment(run_id, "run"))
   local node_segment = safe_segment(node_id, "node")
+  if body.arrival_id ~= nil then
+    local seq = assert(body.arrival_id:match("^arrival:(%d+)$"), "invalid output arrival id")
+    -- Actor segments cannot contain @, so terminal and legacy writes cannot collide.
+    node_segment = "@arrival-" .. seq
+  end
   local relpath = "runs/" .. run_segment .. "/" .. node_segment .. ".output"
   local dir = root .. "/" .. session_id .. "/mag/runs/" .. run_segment
   local path = root .. "/" .. session_id .. "/mag/" .. relpath

@@ -1,0 +1,13 @@
+import nefor.graph as projection
+import nefor.contracts.{ProviderInput}
+
+type ProjectionParams {seed: String, schema: TypeSchema}
+let project_answer: NamedNode = {
+  let id = "project-answer"
+  let tag = type_tag<Result<AgentError, TextAnswer>>()
+  let input = projection.port(id, tag, "nefor.agent.Input")
+  let out = projection.port(id, type_tag<ProviderInput>(), "generic-provider.ProviderOut")
+  let actor = projection.closed_actor(id, "nefor.factory.adapter", [type_evidence(tag)], ProjectionParams {seed: "provider-in", schema: type_schema(tag)}, projection.store_port(input), [projection.store_port(out)], [])
+  let node = projection.node(id, "ordinary", [actor], [], [], input, out)
+  subgraph(node, [whole_input("in", node)], [whole_output("out", node)])
+}

@@ -1786,11 +1786,18 @@ async fn check_authored_model(case: ModelCase) {
                 r#"ModelFeedback.ToolFeedback("execute")"#,
                 "ModelFeedback.PromptOnly",
             ),
-        ModelCase::ToolRounds => MODEL_NODE.into(),
+        ModelCase::ToolRounds => MODEL_NODE
+            .replace("identity<Result<AgentError, TextAnswer>>", "identity<ProviderInput>")
+            .replace("let pick:", concat!(include_str!("fixtures/model-node/project-answer.mag"), "\nlet pick:"))
+            .replace("  edge(model, \"answer\", barrier, \"in\"),", "  edge(model, \"answer\", project_answer, \"in\"),\n  edge(project_answer, \"out\", barrier, \"in\"),"),
         ModelCase::TwoModels => two_models(false),
     };
     std::fs::write(project.join("main.mag"), program).unwrap();
-    let mut child = spawn_mag(temp.path(), None).await;
+    let sessions_root = temp.path().join("sessions");
+    let mut child = spawn_mag(temp.path(), Some(&sessions_root)).await;
+    let output_dir = sessions_root
+        .join(SESSION_ID)
+        .join("mag/runs/standalone-model");
     let structured = json!({"nested":[true,null,{"text":"reply-1"}]});
     let image = json!({"type":"media","media_type":"image/png","data":"AA=="});
     let provider_image = image.clone();
@@ -1925,9 +1932,39 @@ async fn check_authored_model(case: ModelCase) {
     let mut answers = Vec::new();
     let mut turn_failed = 0;
     let mut raw_batches = 0;
+    let mut published_outputs = Vec::new();
+    let mut projected_answers = 0;
+    let project_answer = matches!(case, ModelCase::ToolRounds);
+    let answer_text = |label: &str| {
+        if project_answer {
+            label.repeat(6000)
+        } else {
+            label.to_owned()
+        }
+    };
     loop {
         let outgoing = read_outgoing(&mut reader, "standalone model event").await;
         let body = event_body(&outgoing).unwrap();
+        if body_kind(body) == Some("mag.arrival")
+            && expected_failure.is_none()
+            && matches!(body["from"].as_str(), Some("model" | "execute"))
+        {
+            let source = body["from"].as_str().unwrap();
+            let path = PathBuf::from(
+                body["value"]["output_path"]
+                    .as_str()
+                    .expect("published output path"),
+            );
+            let bytes = std::fs::read(&path).unwrap();
+            let stored: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(stored["value"], body["value"]["value"]);
+            published_outputs.push((
+                source.to_owned(),
+                path,
+                bytes,
+                body["arrival_id"].as_str().unwrap().to_owned(),
+            ));
+        }
         match body_kind(body).unwrap() {
             "mag.firing" if body["id"] == "model" && requests < 2 => accepted_prompts += 1,
             "conversation.fact.append"
@@ -2006,15 +2043,17 @@ async fn check_authored_model(case: ModelCase) {
                     (_, _) if !calls.is_empty() => {
                         completed(request, json!({"finish_reason":"tool_calls"}))
                     }
-                    (true, 1) | (false, 3) => {
-                        completed(request, json!({"text":"A done","finish_reason":"stop"}))
-                    }
+                    (true, 1) | (false, 3) => completed(
+                        request,
+                        json!({"text":answer_text("A done"),"finish_reason":"stop"}),
+                    ),
                     (true, 2) | (false, 4) => {
                         completion_event(request, "failed", object(json!({"error":"B failed"})))
                     }
-                    (true, 3) | (false, 5) => {
-                        completed(request, json!({"text":"C done","finish_reason":"stop"}))
-                    }
+                    (true, 3) | (false, 5) => completed(
+                        request,
+                        json!({"text":answer_text("C done"),"finish_reason":"stop"}),
+                    ),
                     _ => panic!("extra provider request: {body:?}"),
                 };
                 send_event(&mut stdin, reply).await;
@@ -2081,12 +2120,18 @@ async fn check_authored_model(case: ModelCase) {
             "mag.arrival" if body["from"] == "model" && body["wire"] == "nefor.agent.Result" => {
                 let answer = &body["value"]["value"];
                 match answers.len() {
-                    0 => assert_eq!(*answer, json!({"constructor":"Ok", "value":"A done"})),
+                    0 => assert_eq!(
+                        *answer,
+                        json!({"constructor":"Ok", "value":answer_text("A done")})
+                    ),
                     1 => {
                         assert_eq!(answer["constructor"], "Error");
                         assert_eq!(answer["value"]["reason"]["value"]["message"], "B failed");
                     }
-                    2 => assert_eq!(*answer, json!({"constructor":"Ok", "value":"C done"})),
+                    2 => assert_eq!(
+                        *answer,
+                        json!({"constructor":"Ok", "value":answer_text("C done")})
+                    ),
                     _ => panic!("extra answer: {body:?}"),
                 }
                 answers.push(answer.clone());
@@ -2096,6 +2141,15 @@ async fn check_authored_model(case: ModelCase) {
                         object(json!({"kind":"mag.ping", "id":"after-C"})),
                     )
                     .await;
+                }
+            }
+            "mag.arrival" if body["from"] == "project-answer" => {
+                let answer = answers.last().expect("source publication precedes routing");
+                if answer["constructor"] == "Ok" {
+                    let (_, path, ..) = published_outputs.last().unwrap();
+                    let projected = body["value"]["messages"][0]["content"].as_str().unwrap();
+                    assert!(projected.contains(&format!("Full output: {}", path.display())));
+                    projected_answers += 1;
                 }
             }
             "mag.pong" if answers.len() == 3 => break,
@@ -2114,4 +2168,28 @@ async fn check_authored_model(case: ModelCase) {
     assert_eq!(requests, if prompt_only { 3 } else { 5 });
     assert_eq!(raw_batches, if prompt_only { 0 } else { 2 });
     assert_eq!(recorded, ["A", "B", "C"]);
+    assert_eq!(
+        published_outputs
+            .iter()
+            .filter(|(source, ..)| source == "model")
+            .count(),
+        if prompt_only { 3 } else { 5 }
+    );
+    assert_eq!(
+        published_outputs
+            .iter()
+            .filter(|(source, ..)| source == "execute")
+            .count(),
+        raw_batches
+    );
+    assert_eq!(projected_answers, if project_answer { 2 } else { 0 });
+    // Reopen the original publications after all later model and tool outputs.
+    for (source, path, original, arrival_id) in published_outputs {
+        assert!(
+            std::fs::read(&path).unwrap() == original,
+            "{source} overwrote {path:?}"
+        );
+        let sequence = arrival_id.strip_prefix("arrival:").unwrap();
+        assert_eq!(path, output_dir.join(format!("@arrival-{sequence}.output")));
+    }
 }

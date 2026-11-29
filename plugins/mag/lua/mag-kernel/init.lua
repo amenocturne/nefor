@@ -285,7 +285,7 @@ local function new_run_context(meta)
     nefor.emit(event)
   end
 
-  -- Per-node output persistence keyed by actor id, reusing output-persistence's
+  -- Output persistence reuses output-persistence's
   -- session layout (sessions/<id>/mag/runs/<run>/<node>.output). The run DIR is
   -- keyed by run_id, not run_name: the lead's run_name is the bare program name
   -- and two concurrent runs of the same program would collide on it, while the
@@ -293,7 +293,7 @@ local function new_run_context(meta)
   -- stays readable). Consumers are unaffected — the control plane reads output
   -- paths off the wire, never reconstructs them.
   local sessions_root = nefor.fs and nefor.fs.sessions_root and nefor.fs.sessions_root()
-  local function persist_output(node_id, output)
+  local function persist_output(node_id, output, arrival_id)
     if not persistence then
       return
     end
@@ -303,6 +303,7 @@ local function new_run_context(meta)
         run_name = ctx.run_id,
         session_id = ctx.session_id,
         node_id = node_id,
+        arrival_id = arrival_id,
       },
       output)
     if type(persisted) == "table" and type(persisted.output_path) == "string" then
