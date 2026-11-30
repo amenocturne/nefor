@@ -63,7 +63,7 @@ async fn main() -> Result<()> {
         let directory = tempfile::Builder::new()
             .prefix("nefor-")
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .tempdir()?;
+            .tempdir_in("/tmp")?;
         let path = directory.path().join("channel");
         let listener = UnixListener::bind(&path)?;
         let mut command = Command::new(root.join("bin/nefor-engine"));
