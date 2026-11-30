@@ -913,7 +913,7 @@ fn install_json(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
 }
 
 /// `nefor.fs.*` — the subset the shared `output-persistence` lib needs:
-/// `data_root`, `sessions_root`, `mkdir_p`, `read_file`, `write_file`, `exists`.
+/// `data_root`, `sessions_root`, `mkdir_p`, `read_file`, `write_file`, `write_file_new`, `exists`.
 /// Errors return as data (`{ ok, error }`), matching the engine's `install_fs` convention.
 fn install_fs(
     lua: &Lua,
@@ -943,6 +943,15 @@ fn install_fs(
         "write_file",
         lua.create_function(|lua, (path, content): (String, String)| {
             ok_or_err(lua, std::fs::write(&path, content))
+        })?,
+    )?;
+    fs_tbl.set(
+        "write_file_new",
+        lua.create_function(|lua, (path, content): (String, mlua::String)| {
+            use std::io::Write as _;
+            let result = std::fs::File::create_new(path)
+                .and_then(|mut file| file.write_all(&content.as_bytes()));
+            ok_or_err(lua, result)
         })?,
     )?;
     fs_tbl.set(

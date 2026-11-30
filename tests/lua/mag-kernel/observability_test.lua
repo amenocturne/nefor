@@ -255,11 +255,11 @@ do
 end
 
 -- ==================================================================
--- 3. output persistence — every actor's output, keyed by node id
+-- 3. output persistence — every actor's output, keyed by arrival
 -- ==================================================================
 
 do
-  -- Non-sink actor: its declared output persists through routing, keyed by id.
+  -- Non-sink actor: its declared output persists through routing, keyed by arrival.
   local persisted = {}
   local inv = inventory.new({ log = silent_log() })
   local reg = Registry.new()
@@ -272,9 +272,10 @@ do
     inventory = inv,
     registry = reg,
     log = silent_log(),
-    persist_output = function(node_id, output)
-      persisted[node_id] = nefor.json.decode(nefor.json.encode(output))
-      return { output_path = "/runs/test/nodes/" .. node_id .. "/output.json" }
+    persist_output = function(node_id, output, ordinal)
+      assert_eq(node_id, "W", "same ordinary actor")
+      persisted[ordinal] = nefor.json.decode(nefor.json.encode(output))
+      return { output_path = "/runs/test/nodes/" .. ordinal .. "/output.json" }
     end,
     transform_route = function(actor, wire, arrival) topo:route(actor, wire, arrival) end,
     output_port = function(actor, wire) return topo:output_port(actor, wire) end,
@@ -289,15 +290,20 @@ do
   local emit_w = router:emitter("W")
   emit_w({ kind = "stub.Out", from = "W", payload = "the-output" })
 
-  assert_true(persisted["W"] ~= nil, "the actor's declared output landed, keyed by node id")
-  assert_eq(persisted["W"].payload, "the-output", "the persisted output is the emitted message")
-  assert_eq(persisted["W"].output_path, nil,
+  emit_w({ kind = "stub.Out", from = "W", payload = "the-next-output" })
+
+  assert_eq(#persisted, 2, "one write per occurrence on the same ordinary wire")
+  assert_eq(persisted[1].arrival_id, "arrival:1", "first arrival")
+  assert_eq(persisted[2].arrival_id, "arrival:2", "second arrival")
+  assert_eq(persisted[2].payload, "the-next-output", "second occurrence retains its own bytes")
+  assert_eq(persisted[1].payload, "the-output", "the persisted output is the emitted message")
+  assert_eq(persisted[1].output_path, nil,
     "canonical persisted output is not mutated with projection metadata")
 
   -- Kernel-synthesized status types are NOT actor outputs and must not persist:
   -- apply_completion routes mag.Unit directly, bypassing the persistence seam.
   router:apply_completion("W", { status = "ok" })
-  assert_eq(persisted["W"].payload, "the-output",
+  assert_eq(persisted[1].payload, "the-output",
     "mag.Unit completion did not overwrite the per-node output file")
 
   -- Sink: its per-node file lands through the injected deps.writer (the sink

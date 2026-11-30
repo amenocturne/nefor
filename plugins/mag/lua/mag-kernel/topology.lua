@@ -395,7 +395,7 @@ end
 
 function M:set_result(boundary) self.result = boundary end
 
-function M:observe_result(endpoint_value, wire, arrival)
+function M:observe_result(endpoint_value, wire, arrival, on_result)
   local boundary = self.result
   if not boundary then return false end
   local terminal = false
@@ -409,7 +409,11 @@ function M:observe_result(endpoint_value, wire, arrival)
         observed.kind="out"
         observed.semantic_type,observed.semantic_type_id=transformed.type,transformed.type_id
         observed.constructor_id,observed.arrival_id=transformed.constructor_id or transformed.type_id,transformed.arrival_id
-        self.settle_result(endpoint_value.value.id, observed, observed)
+        if on_result then
+          on_result(observed, #(leaf.steps or {}) > 0)
+        else
+          self.settle_result(endpoint_value.value.id, observed, observed)
+        end
         terminal = true
       end
     end

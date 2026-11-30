@@ -261,18 +261,7 @@ local function new_run_context(meta)
     ctx.observation_seq = ctx.observation_seq + 1
     event.observation_seq = ctx.observation_seq
     event.at_ms = type(nefor.now_ms) == "function" and nefor.now_ms() or nil
-    if event.kind == graph_protocol.run_complete.kind then
-      -- Attach the path the sink's writer persisted this run (recorded by
-      -- persist_output below) and stash the signal — result included — for
-      -- take_run_complete. The sink's own `persisted` flag only says a writer
-      -- was wired; the kernel knows whether a write actually landed (the
-      -- persistence lib may be absent or the write may have failed), so the
-      -- flag surfaced to the control plane is recomputed from that truth.
-      event.output_path = ctx.last_output_path
-      event.persisted = ctx.last_output_path ~= nil
-      -- Terminal acceptance is owned by settle_result below; event
-      -- publication cannot replace or repopulate the accepted value.
-    elseif event.kind == graph_protocol.run_failed.kind then
+    if event.kind == graph_protocol.run_failed.kind then
       -- An unhandled actor failure (routing.lua apply_completion). Stash it
       -- for take_run_failed so the host fails the run with the detail
       -- surfaced.
@@ -286,7 +275,7 @@ local function new_run_context(meta)
   end
 
   -- Output persistence reuses output-persistence's
-  -- session layout (sessions/<id>/mag/runs/<run>/<node>.output). The run DIR is
+  -- session layout (sessions/<id>/mag/runs/<run>/@arrival-<ordinal>.output). The run DIR is
   -- keyed by run_id, not run_name: the lead's run_name is the bare program name
   -- and two concurrent runs of the same program would collide on it, while the
   -- run_id is minted unique per dispatch (and embeds the name, so the layout
@@ -315,23 +304,29 @@ local function new_run_context(meta)
   -- The sole terminal linearization point. Persistence and completion become
   -- visible together, and the accepted value remains latched after host take.
   local function publish_completion(settlement)
-    persist_output(settlement.from, settlement.persisted_result or settlement.result)
+    local artifact = settlement.shared_artifact
+    if artifact == nil then
+      artifact = persist_output(settlement.from, settlement.persisted_result or settlement.result)
+    end
+    local path = artifact and artifact.output_path or nil
     local completion = {
-      output_path = ctx.last_output_path,
-      persisted = ctx.last_output_path ~= nil,
+      output_path = path,
+      persisted = path ~= nil,
       result = settlement.result,
     }
     settlement.completion = completion
     ctx.terminal_settlement = settlement
     ctx.run_complete = completion
-    emit_event(graph_protocol.run_complete {
+    local event = graph_protocol.run_complete {
       from = settlement.from,
       result = completion.result,
       persisted = completion.persisted,
-    })
+    }
+    event.output_path = path
+    emit_event(event)
   end
 
-  local function settle_result(node_id, result, persisted_result)
+  local function settle_result(node_id, result, persisted_result, shared_artifact)
     if ctx.operation_error or ctx.operation_failed then return false end
     local accepted = ctx.terminal_settlement or ctx.pending_completion
     if accepted then
@@ -346,6 +341,7 @@ local function new_run_context(meta)
       from = node_id,
       result = result,
       persisted_result = persisted_result,
+      shared_artifact = shared_artifact,
     }
     if #ctx.operations > 0 or ctx.operation_draining or #ctx.operation_queue > 0 then
       ctx.pending_completion = settlement
@@ -439,11 +435,22 @@ local function new_run_context(meta)
     end,
     events = emit_event,
     persist_output = persist_output,
-    settle_result = settle_result,
-    observe_output = function(actor, wire, output, arrival)
+    settle_result = function(actor, result, persisted_result)
+      return settle_result(actor, result, persisted_result)
+    end,
+    observe_output = function(actor, wire, output, arrival, persist_occurrence)
       local accepted = observe_typed_output({constructor="ActorEndpoint",value={id=actor}}, wire, output)
       if accepted == false then return false end
-      return true, topo:observe_result({constructor="ActorEndpoint",value={id=actor}}, wire, arrival)
+      return true, topo:observe_result({constructor="ActorEndpoint",value={id=actor}}, wire, arrival,
+        function(result, transformed)
+          -- Direct terminals have always used the normalized result as their
+          -- artifact. A transform instead leaves the node's own bytes intact.
+          local artifact = persist_occurrence(transformed and output or result)
+          local shared = not transformed or (persistence
+            and persistence.output_text(output) == persistence.output_text(result))
+          -- An empty receipt distinguishes a failed shared write from a separate handoff.
+          settle_result(actor, result, result, shared and (artifact or {}) or nil)
+        end)
     end,
     transform_route = function(actor, wire, arrival)
       topo:route(actor, wire, arrival)

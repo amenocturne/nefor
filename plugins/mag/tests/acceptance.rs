@@ -142,7 +142,7 @@ fn body_kind(body: &Map<String, Value>) -> Option<&str> {
 /// `aN.llm → aN.run-tool → aN.tool-result → aN.llm`. `a1.llm` is the declared
 /// result on `nefor.agent.Result`. Both `llm`s are seeded with a
 /// `generic-provider.ProviderOut` so they fire off the initial messages.
-fn two_agent_program() -> Value {
+fn two_agent_program(unpack_result: bool) -> Value {
     fn primitive(name: &str) -> Value {
         json!({"kind":"primitive","name":name})
     }
@@ -342,6 +342,16 @@ fn two_agent_program() -> Value {
             );
         }
     }
+    let mut result_boundary = boundary("a1.llm", "nefor.agent.Result", &result);
+    if unpack_result {
+        let answer = named("nefor.contracts.TextAnswer");
+        result_boundary["type"] = answer.clone();
+        result_boundary["type_id"] = json!(type_id(&answer));
+        result_boundary["leaves"][0]["steps"] = json!([{
+            "constructor": "Unpack",
+            "value": {"owner": result, "constructor": "Ok", "payload": answer}
+        }]);
+    }
     json!({
         "format": "nefor.mag",
         "version": 4,
@@ -364,7 +374,7 @@ fn two_agent_program() -> Value {
                     {"path":["a2.tool-result"],"members":["a2.tool-result"]}
                 ],
                 "kills": [],
-                "result": {"from": boundary("a1.llm", "nefor.agent.Result", &result)}
+                "result": {"from": result_boundary}
             },
             "operations": []
         }
@@ -412,15 +422,20 @@ fn completed(request_id: &str, fields: Value) -> Map<String, Value> {
 
 #[tokio::test]
 async fn two_agents_one_killed_mid_flight_the_other_completes() {
-    assert_persisted_survivor(true).await;
+    assert_persisted_survivor(true, false).await;
 }
 
 #[tokio::test]
 async fn standalone_mag_persists_to_the_environment_selected_root() {
-    assert_persisted_survivor(false).await;
+    assert_persisted_survivor(false, false).await;
 }
 
-async fn assert_persisted_survivor(explicit_root: bool) {
+#[tokio::test]
+async fn transformed_terminal_keeps_node_bytes_and_hands_off_the_projection() {
+    assert_persisted_survivor(true, true).await;
+}
+
+async fn assert_persisted_survivor(explicit_root: bool, unpack_result: bool) {
     let scratch = tempfile::tempdir().expect("temp data dir");
     let data_dir = scratch.path();
     let sessions_root = data_dir.join(if explicit_root {
@@ -428,13 +443,11 @@ async fn assert_persisted_survivor(explicit_root: bool) {
     } else {
         "inherited sessions"
     });
-    let node_output = |node: &str| {
-        sessions_root
-            .join(SESSION_ID)
-            .join("mag/runs")
-            .join(RUN_NAME)
-            .join(format!("{node}.output"))
-    };
+    let output_dir = sessions_root
+        .join(SESSION_ID)
+        .join("mag/runs")
+        .join(RUN_NAME);
+    let mut node_outputs = std::collections::BTreeMap::<String, Vec<_>>::new();
 
     let mut child = spawn_mag(data_dir, explicit_root.then_some(sessions_root.as_path())).await;
     let (mut stdin, mut reader) =
@@ -476,7 +489,7 @@ async fn assert_persisted_survivor(explicit_root: bool) {
     execute.insert("principal".into(), Value::String("lead".into()));
     execute.insert("run_id".into(), Value::String(RUN_NAME.into()));
     execute.insert("run_name".into(), Value::String(RUN_NAME.into()));
-    execute.insert("artifact".into(), two_agent_program());
+    execute.insert("artifact".into(), two_agent_program(unpack_result));
     send_event(&mut stdin, execute).await;
 
     // Deterministic event loop. Every action is a reply to an observed event;
@@ -507,6 +520,25 @@ async fn assert_persisted_survivor(explicit_root: bool) {
             None => continue,
         };
         seen.push(kind.clone());
+
+        if kind == "mag.arrival"
+            && body["edge_id"]
+                .as_str()
+                .is_some_and(|edge| edge.starts_with("factory:"))
+        {
+            let node = body["from"].as_str().unwrap();
+            let ordinal = body["arrival_id"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("arrival:")
+                .unwrap();
+            let path = output_dir.join(format!("@arrival-{ordinal}.output"));
+            let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("{node} artifact: {err}"));
+            node_outputs
+                .entry(node.to_owned())
+                .or_default()
+                .push((path, bytes));
+        }
 
         match kind.as_str() {
             "mag.error" => panic!("mag rejected acceptance request: {body:#?}"),
@@ -796,15 +828,18 @@ async fn assert_persisted_survivor(explicit_root: bool) {
     // ── SIX STEPS #3: the survivor's every node output persisted, typed per
     //    the declared contracts (llm ToolCalls/Result, run-tool ToolHandle,
     //    tool-result ProviderInput). ─────────────────────────────────────────────
-    for node in ["a1.llm", "a1.run-tool", "a1.tool-result"] {
-        assert!(
-            node_output(node).exists(),
-            "per-node output persisted for {node} at {:?}",
-            node_output(node)
-        );
+    let model = &node_outputs["a1.llm"];
+    assert!(
+        model.len() >= 2,
+        "ordinary built-in LLM emitted more than once"
+    );
+    let mut paths = std::collections::BTreeSet::new();
+    for (path, bytes) in node_outputs.values().flatten() {
+        assert!(paths.insert(path), "one file per emission");
+        assert_eq!(std::fs::read(path).unwrap(), *bytes, "reopen earlier bytes");
     }
-
-    let tool_output = std::fs::read_to_string(node_output("a1.tool-result")).unwrap();
+    assert!(node_outputs.contains_key("a1.run-tool"));
+    let tool_output = std::str::from_utf8(&node_outputs["a1.tool-result"][0].1).unwrap();
     assert_eq!(tool_output.matches("echo-ran").count(), 1);
     assert!(
         !tool_output.contains("\"output\""),
@@ -831,8 +866,8 @@ async fn assert_persisted_survivor(explicit_root: bool) {
     );
     for node in ["a2.llm", "a2.run-tool", "a2.tool-result"] {
         assert!(
-            !node_output(node).exists(),
-            "killed agent produced no output — {node} is voided"
+            !node_outputs.contains_key(node),
+            "killed agent produced no output: {node}"
         );
     }
 
@@ -850,7 +885,11 @@ async fn assert_persisted_survivor(explicit_root: bool) {
     assert_eq!(
         run_result
             .get("result")
-            .and_then(|result| result.pointer("/value/value"))
+            .and_then(|result| result.pointer(if unpack_result {
+                "/value"
+            } else {
+                "/value/value"
+            }))
             .and_then(Value::as_str),
         Some("final-a1"),
         "run_result carries the surviving agent's result inline"
@@ -861,12 +900,35 @@ async fn assert_persisted_survivor(explicit_root: bool) {
         .expect("run_result carries the result actor output PATH");
     assert_eq!(run_result.get("persisted"), Some(&Value::Bool(true)));
     assert!(std::path::Path::new(result_path).starts_with(&sessions_root));
+    let (node_path, node_bytes) = model.last().unwrap();
+    let node_payload: Value = serde_json::from_slice(node_bytes).unwrap();
+    if unpack_result {
+        assert_eq!(
+            std::path::Path::new(result_path),
+            output_dir.join("@result.output")
+        );
+        assert_eq!(node_payload["kind"], "nefor.agent.Result");
+        assert_eq!(node_payload["value"]["constructor"], "Ok");
+        assert_eq!(node_payload["value"]["value"], "final-a1");
+    } else {
+        assert_eq!(std::path::Path::new(result_path), node_path);
+        assert_eq!(node_payload["kind"], "out");
+        assert!(
+            !output_dir.join("@result.output").exists(),
+            "direct terminal reuses its occurrence"
+        );
+    }
     assert!(!data_dir.join("sessions").exists());
     if explicit_root {
         assert!(!data_dir.join("inherited sessions").exists());
     }
     let result_output =
         std::fs::read_to_string(result_path).expect("read persisted result actor output");
+    let stored_result: Value = serde_json::from_str(&result_output).unwrap();
+    assert_eq!(
+        stored_result, run_result["result"],
+        "the persisted handoff matches the original terminal projection"
+    );
     assert!(
         result_output.contains("final-a1"),
         "result actor persisted the surviving agent's final answer; got {result_output:?}"
