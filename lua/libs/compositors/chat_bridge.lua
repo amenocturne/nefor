@@ -49,7 +49,8 @@ function M.spawn_spec(command)
         if env.replay == true or (type(body) == "table"
             and type(body.resume_id) == "string" and body.resume_id ~= ""
             and (body.kind == session_protocol.session_start.kind
-              or body.kind == session_protocol.resume_ended.kind)) then
+              or body.kind == session_protocol.resume_ended.kind
+              or body.kind == session_protocol.transition_failed.kind)) then
           needs_protected_delivery = true
         end
       end

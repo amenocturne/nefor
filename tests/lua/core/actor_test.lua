@@ -34,6 +34,7 @@ do
   end
   local opening = event(session.session_start { session_id = "s", from_resume = true, resume_id = "r" })
   local completion = event(session.resume_ended { session_id = "s", resume_id = "r" })
+  local failure = event(session.transition_failed { operation = "resume", resume_id = "r", message = "read failed" })
   local normal = event(session.session_start { session_id = "new" })
   local batches = {}
   nefor.engine.deliver_batch = function(peer, payloads)
@@ -43,8 +44,9 @@ do
 
   to_plugin({ opening })
   to_plugin({ completion })
-  assert_eq(#batches, 2, "standalone controls each use protected delivery")
-  for index, expected in ipairs({ opening, completion }) do
+  to_plugin({ failure })
+  assert_eq(#batches, 3, "standalone controls each use protected delivery")
+  for index, expected in ipairs({ opening, completion, failure }) do
     assert_eq(#batches[index], 1)
     local wire = json.decode(batches[index][1])
     assert_eq(wire.body.kind, expected.body.kind)
@@ -56,17 +58,17 @@ do
 
   local history = event({ kind = "conversation.fact.recorded" }, true)
   local frame_end = event(session.replay_end { session_id = "s" })
-  to_plugin({ history, frame_end, completion })
-  assert_eq(#batches, 3)
-  assert_eq(#batches[3], 3)
-  for index, expected in ipairs({ history, frame_end, completion }) do
-    assert_eq(json.decode(batches[3][index]).body.kind, expected.body.kind, "batch keeps dispatch order")
+  to_plugin({ history, frame_end, failure })
+  assert_eq(#batches, 4)
+  assert_eq(#batches[4], 3)
+  for index, expected in ipairs({ history, frame_end, failure }) do
+    assert_eq(json.decode(batches[4][index]).body.kind, expected.body.kind, "batch keeps dispatch order")
   end
 
   local unrelated = event({ kind = "test.live", resume_id = "r" })
-  local no_id = event(session.resume_ended { session_id = "s" })
+  local no_id = event(session.transition_failed { operation = "resume", session_id = "s", message = "read failed" })
   to_plugin({ normal, unrelated, no_id })
-  assert_eq(#batches, 3, "non-resume live traffic does not use protected delivery")
+  assert_eq(#batches, 4, "non-resume live traffic does not use protected delivery")
   local deliveries = _test.calls()
   assert_eq(#deliveries, 3)
   for index, expected in ipairs({ normal, unrelated, no_id }) do
