@@ -1824,6 +1824,8 @@ do
 
   local missing_path = os.tmpname()
   os.remove(missing_path)
+  local _, open_error = io.open(missing_path, "r")
+  assert_true(type(open_error) == "string", "fixture output file is absent")
   _test.calls_clear()
   feed("mag", {
     kind        = "mag.run_result",
@@ -1839,8 +1841,12 @@ do
     "the relayed turn names the missing-content condition")
   assert_true(prompt:find("do not infer or fabricate findings", 1, true) ~= nil,
     "the relayed turn forbids fabricating a result from successful status")
-  assert_true(prompt:find(missing_path, 1, true) == nil,
-    "the missing artifact path is not duplicated in model input")
+  assert_true(prompt:find("Could not read result output at " .. string.format("%q", missing_path),
+    1, true) ~= nil, "the relayed turn names the attempted path")
+  assert_true(prompt:find(open_error, 1, true) ~= nil,
+    "the relayed turn carries the actual open error")
+  assert_eq(lw._internals.state.active_runs[reply.body.output.run_id], nil,
+    "the missing artifact does not prevent completion")
 
   local block = find_call(decode_calls(), function(c)
     return c.body.kind == "chat.graph_result.append" and c.target == "nefor-tui"
@@ -1848,6 +1854,7 @@ do
   assert_true(block ~= nil and type(block.body.output) == "string"
               and block.body.output:find(missing_path, 1, true) ~= nil,
     "the visible graph result retains the missing artifact path")
+  assert_eq(block.body.status, "success", "artifact read failure does not fail the run")
 end
 
 -- The kernel's lifecycle stream drives node statuses (every kernel event
@@ -1892,23 +1899,36 @@ do
     result = { text = "INLINE RESULT TEXT" }, persisted = false,
   })
 
+  local missing_path = os.tmpname()
+  os.remove(missing_path)
+  local open = io.open
+  local attempts = 0
+  io.open = function(path, mode)
+    if path == missing_path then attempts = attempts + 1 end
+    return open(path, mode)
+  end
   _test.calls_clear()
   feed("mag", {
     kind      = "mag.run_result",
     run_id    = run_id,
     status    = "completed",
+    output_path = missing_path,
     persisted = false,
     result    = { from = "worker.llm", kind = "generic-provider.TextAnswer",
                   text = "INLINE RESULT TEXT" },
   })
 
-  -- The relayed fresh turn carries the inline result text — no output file
-  -- exists anywhere in this scenario.
+  io.open = open
+  assert_eq(attempts, 0, "inline result never probes the advertised missing file")
+
+  -- The relayed fresh turn carries the inline result text, without a read diagnostic.
   local prompt = relayed_lead_prompt()
   assert_true(type(prompt) == "string",
     "inline mag.run_result relays a fresh lead turn; got " .. json.encode(_test.calls()))
   assert_true(prompt:find("INLINE RESULT TEXT", 1, true) ~= nil,
     "the relayed turn carries the inline result text; got " .. tostring(prompt))
+  assert_true(prompt:find("Could not read result output", 1, true) == nil,
+    "no read diagnostic when the file was not attempted")
 
   -- The result block carries the actors' final statuses, not dispatch-time
   -- pending: killed stays killed, everything else is done.

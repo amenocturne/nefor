@@ -22,13 +22,15 @@ function M.format_deferred(completion)
       content_available = type(output) == "string" and output:find("%S") ~= nil
     end
     if not content_available then
+      local detail = completion.error
+        and ("Report this read failure: " .. completion.error .. ". ")
+        or "The artifact location, when one exists, is already visible in the run result. "
       return "[mag_run(" .. identity .. ") result]\n" ..
              "The MAG run you submitted earlier finished, but no usable " ..
              "result content was available. Tell the user that the result " ..
              "content is unavailable and do not infer or fabricate findings " ..
-             "from the fact that the run completed. The artifact location, " ..
-             "when one exists, is already visible in the run result. Do not " ..
-             "re-run the program unless the user asks you to."
+             "from the fact that the run completed. " .. detail ..
+             "Do not re-run the program unless the user asks you to."
     end
     local workflow = type(completion.workflow_tree) == "string"
       and ("\n\n--- workflow ---\n" .. completion.workflow_tree) or ""

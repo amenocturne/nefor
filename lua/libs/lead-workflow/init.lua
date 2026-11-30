@@ -771,11 +771,11 @@ local function new(opts, test_hooks)
   -- graph-result block still retains the artifact location.
   local function read_output_file(path)
     if type(path) ~= "string" or path == "" then return nil end
-    local fh = io.open(path, "r")
-    if not fh then return nil end
-    local content = fh:read("*a")
+    local fh, err = io.open(path, "r")
+    if not fh then return nil, err end
+    local content, read_err = fh:read("*a")
     fh:close()
-    return content
+    return content, read_err
   end
 
   -- The relay text for a run result's inline `result` (the sink's final answer
@@ -801,7 +801,7 @@ local function new(opts, test_hooks)
   -- Relay a kernel run's completion to the model as a fresh orchestrator turn
   -- (agentic-loop's deferred-queue + flush → new user-role turn).
   -- `format_deferred` frames the sink content. The output path stays on the
-  -- visible graph-result block instead of being duplicated in the model input.
+  -- visible graph-result block unless reading it failed.
   local function completion_payload(run_id, run_name, ok, content, err)
     if ok then
       local content_available = type(content) == "string" and content:find("%S") ~= nil
@@ -811,6 +811,7 @@ local function new(opts, test_hooks)
         status = "success",
         content_available = content_available,
         output = content_available and content or nil,
+        error = err,
       }
     end
     return {
@@ -981,10 +982,19 @@ local function new(opts, test_hooks)
       settle_request_run(run)
       return
     end
-    local content = not failed and (mag_result_text(body.result)
-      or read_output_file(body.output_path)) or nil
-    local completion = completion_payload(run_id, run.run_name, not failed, content, err)
+    local content, read_error
+    if not failed then
+      content = mag_result_text(body.result)
+      if content == nil then
+        content, read_error = read_output_file(body.output_path)
+        if read_error then
+          read_error = string.format("Could not read result output at %q: %s", body.output_path, read_error)
+        end
+      end
+    end
     if not root_owned then
+      local completion = completion_payload(run_id, run.run_name, not failed, content,
+        failed and err or read_error)
       local owner = run.owner_resume and state.active_runs[run.owner_resume.run_id] or nil
       if owner then
         -- Install the pending receipt before routing; a kernel rejection must
@@ -1024,7 +1034,7 @@ local function new(opts, test_hooks)
       settle_request_run(run)
       return
     end
-    relay_kernel_completion(run, true, content, nil)
+    relay_kernel_completion(run, true, content, read_error)
     settle_request_run(run)
   end
 
