@@ -16,8 +16,10 @@ replay.install()
 runtime.spawn(sessions)
 -- Keep the real broker running without a provider or tool process.
 nefor.plugins.spawn { name = "idle", command = { "/bin/sh", "-c", "/bin/cat >/dev/null" } }
-assert(not require("nefor.actor").start {
-  { require("libs.tool-validator").permission_actor, { resume_id = boot_id } },
+runtime.spawn(require("libs.tool-validator").build {
+  classifier = "/unused-classifier",
+  classifier_args = { ReadOnly = {}, Default = {} },
+  command_fastpaths = {},
 })
 
 local loop = assert(require("libs.agentic-loop").new {

@@ -2229,6 +2229,7 @@ local function new(opts, test_hooks)
     if installed or not (nefor.bus and nefor.bus.on_event) then return end
     installed = true
     nefor.bus.on_event(session_protocol.session_end.kind, function(_entry)
+      if replay_window.active() then return end
       state.prepare_requested = false
       state.ready_announced = false
       teardown_for_session_end()
@@ -2242,6 +2243,7 @@ local function new(opts, test_hooks)
       if ok then state.resume_id = decoded.body.resume_id end
     end)
     nefor.bus.on_event(session_protocol.resume_ended.kind, function(entry)
+      if replay_window.active() then return end
       local ok, decoded = pcall(json_decode.owned, entry.payload)
       if not ok or state.resume_id == nil or decoded.body.resume_id ~= state.resume_id then return end
       state.resume_id = nil

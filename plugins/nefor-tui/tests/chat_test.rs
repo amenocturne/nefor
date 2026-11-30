@@ -1087,7 +1087,8 @@ fn resume_loading_is_immediate_monotonic_and_clears_only_when_done() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_loading", "session_id": "resume-1" }),
+        json!({ "kind": "sessions.session_start", "session_id": "resume-1",
+            "from_resume": true, "resume_id": "opening-1" }),
     );
     let initial = render_str(&mut engine);
     assert!(
@@ -1138,7 +1139,7 @@ fn resume_loading_is_immediate_monotonic_and_clears_only_when_done() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "resume-1", "replayed": 200 }),
+        json!({ "kind": "sessions.resume_done", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 200 }),
     );
     let done = render_str(&mut engine);
     assert!(
@@ -2481,7 +2482,7 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.session_start", "session_id": "resume-c",
-            "from_resume": true, "request_id": "chat-transition-2" }),
+            "from_resume": true, "resume_id": "opening-c", "request_id": "chat-transition-2" }),
     );
     dispatch_event(
         &mut engine,
@@ -2506,12 +2507,12 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.resume_done", "session_id": "resume-c",
-        "request_id": "chat-transition-2", "replayed": 1 }),
+        "resume_id": "opening-c", "request_id": "chat-transition-2", "replayed": 1 }),
     );
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.resume_done", "session_id": "resume-c",
-        "request_id": "chat-transition-2", "replayed": 1 }),
+        "resume_id": "opening-c", "request_id": "chat-transition-2", "replayed": 1 }),
     );
     dispatch_event(
         &mut engine,

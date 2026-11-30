@@ -90,7 +90,7 @@ local function stable(value, seen)
     -- The separate replay frame is exercised by the session replay Lua test.
     if key ~= "version" and key ~= "v"
         and key ~= "raw_selector" and key ~= "raw_number"
-        and key ~= "replay_chunk_active" then
+        and key ~= "replay_chunk_active" and key ~= "resume_id" then
       parts[#parts + 1] = stable(key, seen) .. "=" .. stable(value[key], seen)
     end
   end
@@ -223,14 +223,15 @@ sequence("model think compact resume", {
 sequence("matching stale replay ids", {
   { kind = "input.submit", value = "/resume session-current" },
   { kind = "sessions.session_start", session_id = "session-current", request_id = "stale-request" },
-  { kind = "sessions.session_start", session_id = "session-current", request_id = "$pending" },
+  { kind = "sessions.session_start", session_id = "session-current", request_id = "$pending", from_resume = true, resume_id = "opening" },
   { kind = "sessions.resume_loading", session_id = "session-current", request_id = "$pending" },
   { kind = "sessions.replay.start", session_id = "session-stale", request_id = "$pending", count = 9 },
   { kind = "sessions.replay.start", session_id = "session-current", request_id = "stale-request", count = 9 },
   { kind = "sessions.replay.start", session_id = "session-current", request_id = "$pending", count = 2 },
   { kind = "sessions.replay.progress", session_id = "session-current", request_id = "$pending", replayed = 1, total = 2 },
   { kind = "sessions.resume_done", session_id = "session-stale", request_id = "$pending" },
-  { kind = "sessions.resume_done", session_id = "session-current", request_id = "$pending" },
+  { kind = "sessions.replay.end", session_id = "session-current", request_id = "$pending" },
+  { kind = "sessions.resume_done", session_id = "session-current", request_id = "$pending", resume_id = "opening" },
 })
 
 sequence("mag lifecycle approval sidebar", {

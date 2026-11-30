@@ -554,6 +554,7 @@ if startup.frontend == "cli" then
   }
   local cli_err
   startup_request_id, cli_err = require("libs.cli").start {
+    resume_id = resume_id,
     is_ready = agentic_loop.is_ready,
     fail_request = agentic_loop.fail_request,
     interrupt_request = agentic_loop.interrupt_request,

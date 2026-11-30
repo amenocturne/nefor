@@ -41,15 +41,20 @@ local function start(format, initial_session_id)
   } }
 end
 local function activate()
-  emit { kind = "sessions.session_start", session_id = "s1", from_resume = true }
+  emit { kind = "sessions.session_start", session_id = "s1", from_resume = true, resume_id = "opening" }
   emit { kind = "provider.hello" }
   emit { kind = "tool-gate.hello" }
   emit { kind = "tool.register", tools = { { name = "read_file" } } }
   assert(#sent == 0, "no submit during replay or before context ready")
   emit { kind = "sessions.replay.end" }
   assert(#sent == 0, "chunk end is not resume completion")
+  emit { kind = "sessions.resume_done", session_id = "s1", resume_id = "earlier" }
   emit { kind = "sessions.resume_done", session_id = "s1" }
-  assert(#sent == 0, "resume does not bypass context commit")
+  assert(#err == 0 and #sent == 0, "stale and unmarked completions must not activate the session")
+  emit { kind = "sessions.resume_done", session_id = "s1", resume_id = "opening" }
+  assert(table.concat(err) == "session_id: s1\n" and #sent == 0, "resume does not bypass context commit")
+  emit { kind = "sessions.resume_done", session_id = "earlier-session", resume_id = "opening" }
+  assert(#err == 1, "duplicate completion is inert")
   ready = true
   emit { kind = "agentic_loop.ready" }
   assert(#sent == 1 and sent[1].body.kind == "chat.input.submit")

@@ -33,10 +33,10 @@ local rejected = fail(message, before)
 assert(rejected.session_id == "old" and rejected.pending_session_transition == nil)
 assert(rejected.entries[1].message == message.message)
 
-local cold = handlers["sessions.session_start"]({ session_id = "cold", from_resume = true },
+local cold = handlers["sessions.session_start"]({ session_id = "cold", from_resume = true, request_id = "startup", resume_id = "cold-opening" },
   { entries = {}, runs = {}, usage = {} })
 assert(cold.resume_loading.session_id == "cold" and cold.replay_mode == true)
-local cold_failed = fail({ operation = "resume", session_id = "cold", message = "incomplete: EIO" }, cold)
+local cold_failed = fail({ operation = "resume", session_id = "cold", request_id = "startup", message = "incomplete: EIO" }, cold)
 assert(cold_failed.resume_loading == nil and cold_failed.replay_mode == nil)
 assert(cold_failed.entries[#cold_failed.entries].message == "incomplete: EIO")
 
@@ -50,7 +50,7 @@ local safe = changed({ mode = "safe" }, fresh)
 local next_new = start({ session_id = "new-safe" }, safe)
 assert(next_new.gate_mode == "safe")
 
-local resume = { session_id = "legacy", from_resume = true }
+local resume = { session_id = "legacy", from_resume = true, resume_id = "current-opening" }
 local loading_mode = start(resume, next_new)
 local replaying = handlers["sessions.replay.start"](resume, loading_mode)
 assert(changed({ mode = "yolo" }, replaying) == replaying)
@@ -60,6 +60,11 @@ local switched = changed({ mode = "auto" }, between)
 assert(switched.gate_mode == "auto", "accept live switches between replay chunks")
 local next_chunk = handlers["sessions.replay.start"](resume, switched)
 assert(changed({ mode = "safe" }, next_chunk) == next_chunk)
-local done = handlers["sessions.resume_done"](resume,
-  handlers["sessions.replay.end"](resume, next_chunk))
+local complete = handlers["sessions.resume_done"]
+assert(complete(resume, next_chunk) == next_chunk, "even a matching marker is inert inside a replay chunk")
+local drained = handlers["sessions.replay.end"](resume, next_chunk)
+assert(complete({ session_id = "legacy", resume_id = "older-opening" }, drained) == drained)
+assert(complete({ session_id = "legacy" }, drained) == drained)
+local done = complete(resume, drained)
+assert(done.resume_loading == nil and done.replay_mode == nil and complete(resume, done) == done)
 assert(done.gate_mode == "auto" and changed({ mode = "safe" }, done).gate_mode == "safe")

@@ -33,6 +33,7 @@ function M.start(opts)
   local request_id = "request-" .. envelope.uuid_lite()
   local phase = "starting"
   local session_id, result
+  local resume_id = opts.resume_id
   local settlement_requested = false
 
   local function required_plugin(name)
@@ -113,8 +114,12 @@ function M.start(opts)
     local kind = body.kind
     if kind == actor_protocol.handler_failed.kind then
       stderr("nefor: Lua actor failed: " .. body.actor .. ": " .. body.message .. "\n")
-    elseif kind == session_protocol.session_start.kind and not body.from_resume
-        or kind == session_protocol.resume_ended.kind then
+    elseif kind == session_protocol.session_start.kind and body.from_resume then
+      resume_id = body.resume_id
+    elseif kind == session_protocol.session_start.kind or kind == session_protocol.resume_ended.kind then
+      if kind == session_protocol.resume_ended.kind
+          and (resume_id == nil or body.resume_id ~= resume_id) then return end
+      resume_id = nil
       if session_id ~= body.session_id then
         session_id = body.session_id
         stderr("session_id: " .. tostring(session_id) .. "\n")
@@ -153,7 +158,7 @@ function M.start(opts)
   local readiness = {}
   for k, v in pairs(opts.readiness) do readiness[k] = v end
   readiness.is_ready = function()
-    return session_id ~= nil and is_ready()
+    return resume_id == nil and session_id ~= nil and is_ready()
   end
   readiness.on_ready = function()
     if phase ~= "starting" then return end

@@ -597,9 +597,12 @@ local function handle_session_end(msg, state, account_ids)
 end
 
 local function handle_session_start(msg, state, account_ids)
+  if state.replay_chunk_active then return state, {} end
   local pending_transition = state.pending_session_transition
   local effects = {}
-  if pending_transition == nil and msg.request_id ~= nil then return state, {} end
+  -- The starter can correlate a cold resume before chat has a session or request.
+  if pending_transition == nil and msg.request_id ~= nil
+      and not (state.session_id == nil and msg.from_resume and msg.resume_id ~= nil) then return state, {} end
   if type(pending_transition) == "table" then
     if msg.request_id ~= pending_transition.request_id then return state, {} end
     state = reset_session_state(state, shallow_merge(
@@ -633,6 +636,7 @@ local function handle_session_start(msg, state, account_ids)
     resume_loading = msg.from_resume and {
       session_id = msg.session_id, request_id = msg.request_id, replayed = 0,
     } or NIL_SENTINEL,
+    resume_id = msg.from_resume and msg.resume_id or NIL_SENTINEL,
     replay_mode = msg.from_resume and true or NIL_SENTINEL,
     replay_chunk_active = NIL_SENTINEL,
     runs = runs,
@@ -656,6 +660,7 @@ local function handle_transition_failed(msg, state)
     replay_mode = NIL_SENTINEL,
     replay_chunk_active = NIL_SENTINEL,
     pending_session_transition = NIL_SENTINEL,
+    resume_id = NIL_SENTINEL,
     pending = false,
     turn_started_at = NIL_SENTINEL,
   })
@@ -731,8 +736,10 @@ local function handle_replay_end(msg, state)
 end
 
 local function handle_resume_done(msg, state)
-  if not replay_event_is_current(msg, state) then return state, {} end
+  if state.replay_chunk_active or state.resume_id == nil or msg.resume_id ~= state.resume_id
+      or not replay_event_is_current(msg, state) then return state, {} end
   return shallow_merge(state, {
+    resume_id = NIL_SENTINEL,
     replay_mode = NIL_SENTINEL,
     replay_chunk_active = NIL_SENTINEL,
     resume_loading = NIL_SENTINEL,
