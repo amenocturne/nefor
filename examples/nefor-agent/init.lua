@@ -170,7 +170,9 @@ local sessions_root = os.getenv("NEFOR_SESSIONS_DIR")
 if sessions_root == nil or sessions_root == "" then
   sessions_root = nefor.fs.data_root() .. "/sessions"
 end
-local sessions, sessions_err = require("libs.sessions").new { root = sessions_root }
+local sessions_factory = require("libs.sessions")
+local sessions, sessions_err = sessions_factory.new { root = sessions_root }
+local resume_id = startup.session_id and sessions_factory.new_resume_id()
 if sessions_err then return stop_startup(sessions_err) end
 local skills_folders = tool_settings.skills_folders
 local skill_tools    = require("read-only-tools")
@@ -311,6 +313,7 @@ local function resolve_model_snapshot(selection)
 end
 
 local agentic_loop, loop_err = require("libs.agentic-loop").new {
+  resume_id = resume_id,
   cancel_workflow_request = function(id, err) return lead_workflow.cancel_request(id, err) end,
   sessions_root = sessions_root,
   current_session_id = sessions.current_id,
@@ -597,6 +600,6 @@ if startup.frontend == "tui" and startup.session_id ~= nil then
     })
   end)
 end
-local active_session = sessions.init(startup.session_id, startup_request_id)
+local active_session = sessions.init(startup.session_id, startup_request_id, resume_id)
 startup_args.apply_mode(startup, agentic_loop)
 if active_session ~= nil and startup.session_id == nil then submit_boot_prompt() end

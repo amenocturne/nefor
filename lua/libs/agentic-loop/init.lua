@@ -104,6 +104,7 @@ local function new(opts, test_hooks)
   local workspace_store
 
   local state = {
+    resume_id = opts.resume_id,
     -- The active model can change in response to chat.model.set.
     config = {
       provider         = opts.provider,
@@ -2234,7 +2235,16 @@ local function new(opts, test_hooks)
     end)
     -- Replay is chunked; settle the restored conversation only after the whole
     -- resume, never at each chunk boundary.
-    nefor.bus.on_event(session_protocol.resume_ended.kind, function(_entry)
+    nefor.bus.on_event(session_protocol.session_start.kind, function(entry)
+      -- Temporary in-process switching; a recorded start cannot re-arm us.
+      if replay_window.active() then return end
+      local ok, decoded = pcall(json_decode.owned, entry.payload)
+      if ok then state.resume_id = decoded.body.resume_id end
+    end)
+    nefor.bus.on_event(session_protocol.resume_ended.kind, function(entry)
+      local ok, decoded = pcall(json_decode.owned, entry.payload)
+      if not ok or state.resume_id == nil or decoded.body.resume_id ~= state.resume_id then return end
+      state.resume_id = nil
       state.prepare_requested = true
       state.ready_announced = false
       request_context("resume")
