@@ -423,6 +423,135 @@ pub mod kernel {
             wakes(None);
         }
 
+        #[test]
+        fn authored_model_records_workflow_result_cause_on_consumption() {
+            use serde_json::json;
+            let host = shipped_host();
+            let run = "workflow-result-cause";
+            let graph = compile_mag_source(
+                &host,
+                run,
+                include_str!("fixtures/workflow-result-cause.mag"),
+            );
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host.start(run, &graph).unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let drain = || drain_canonical(&host).unwrap();
+            let request = |events: &[Map<String, JsonValue>]| {
+                tool_invoke(events, "mock-provider")["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let provider = |request: &str, result: JsonValue| {
+                assert_eq!(
+                    host.bus_response(request, Some(&result), None, None)
+                        .unwrap()
+                        .as_deref(),
+                    Some(run)
+                );
+            };
+            let first = request(&drain());
+            provider(
+                &first,
+                json!({"finish_reason":"tool_calls", "tool_calls":[
+                    {"id":"round","name":"mag-apply","arguments":{"marker":"round"}},
+                    {"id":"followup","name":"mag-apply","arguments":{"marker":"followup"}}
+                ]}),
+            );
+            let calls = drain();
+            let invoke = |id: &str| {
+                let call = calls
+                    .iter()
+                    .find(|e| e["kind"] == "tool.invoke" && e["args"]["args"]["marker"] == id)
+                    .unwrap_or_else(|| panic!("missing invocation for {id}"));
+                assert_eq!(call["invocation"]["deferred_reply"], true);
+                call["id"].as_str().unwrap()
+            };
+            let ack = |id: &str| {
+                host.bus_response(
+                    id,
+                    Some(&json!({"status":"executing"})),
+                    None,
+                    Some("async"),
+                )
+                .unwrap()
+            };
+            let completion = |id: &str, text: &str| {
+                let reply = json!({"id":id,"disposition":"deliver","value":{"text":text}});
+                assert_eq!(
+                    host.bus_deferred_reply(reply.as_object().unwrap())
+                        .unwrap()
+                        .as_deref(),
+                    Some(run)
+                );
+            };
+            let assert_inputs =
+                |events: &[Map<String, JsonValue>],
+                 expected: &[(&str, Option<&str>, Option<&str>, Option<&str>)]| {
+                    let messages: Vec<_> = events
+                        .iter()
+                        .filter_map(|e| {
+                            let fact = e.get("fact")?;
+                            let role = fact["role"].as_str()?;
+                            (fact["kind"] == "message_started" && matches!(role, "user" | "tool"))
+                                .then_some((
+                                    role,
+                                    fact["tool_call_id"].as_str(),
+                                    fact["input_cause"].as_str(),
+                                    events
+                                        .iter()
+                                        .filter_map(|e| e.get("fact"))
+                                        .find(|chunk| {
+                                            chunk["kind"] == "content_chunk_appended"
+                                                && chunk["message_id"] == fact["message_id"]
+                                        })
+                                        .and_then(|chunk| chunk["chunk"]["data"].as_str()),
+                                ))
+                        })
+                        .collect();
+                    assert_eq!(messages, expected);
+                };
+
+            ack(invoke("round"));
+            completion(invoke("round"), "Finished during the round");
+            assert_inputs(&drain(), &[]);
+            ack(invoke("followup"));
+            let round = drain();
+            assert_inputs(
+                &round,
+                &[
+                    ("tool", Some("round"), None, None),
+                    ("tool", Some("followup"), None, None),
+                    ("user", None, None, Some("From a person")),
+                    (
+                        "user",
+                        None,
+                        Some("internal_async_completion"),
+                        Some("Finished during the round"),
+                    ),
+                ],
+            );
+            let round_request = request(&round);
+            provider(
+                &round_request,
+                json!({"finish_reason":"stop","text":"Turn done"}),
+            );
+            assert_inputs(&drain(), &[]);
+            completion(invoke("followup"), "Finished after the answer");
+            let followup = drain();
+            assert_inputs(
+                &followup,
+                &[(
+                    "user",
+                    None,
+                    Some("internal_async_completion"),
+                    Some("Finished after the answer"),
+                )],
+            );
+            assert_ne!(request(&followup), round_request);
+        }
+
         fn compile_mag_source(host: &LuaHost, name: &str, source: &str) -> JsonValue {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let source_dir = std::env::temp_dir()

@@ -1,0 +1,35 @@
+import nefor.{*>, AgentError, AgentConfig, ProcessResult, ShellScriptParams, TextAnswer, Timeout, output, script, AuthoredModel, Graph, PersonNudge, ResolvedModel, ToolApprovalPolicy, ToolCalls, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, identity, llm_with_options, options, no_reasoning_effort, nudges, source, subgraph, whole_input, whole_output}
+import core.types.{Result}
+import nefor.tools as tool_nodes
+
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
+  model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
+})
+let scope = Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}
+let model = llm_with_options("model", pick, AgentConfig<Unit> {model: nil, system: "Test workflow results.", toolset: scope})
+let runner = tool_nodes.tools_with_workflow_results("tools", scope)
+let chooser = options("options")
+let inbox = nudges("inbox")
+let start = source("prompt", "Start")
+let note = identity<ToolCalls>("note-trigger") *> source("note", PersonNudge {text: "From a person"})
+let note_source = subgraph(note, [whole_input("trigger", note)], [whole_output("out", note)])
+// The mock never acknowledges this terminal barrier, so the model can take a second turn.
+let done = identity<Result<AgentError, TextAnswer>>("done-trigger") *> script("done", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
+let barrier = subgraph(done, [whole_input("in", done)], [whole_output("out", done)])
+let result = output<ProcessResult>("result")
+compile_topology((|graph| => add_edges(graph, [
+  edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "in"),
+  edge_case(inbox, "out", "Start", model, "prompt"),
+  edge_case(inbox, "out", "Resume", model, "tool_results"),
+  edge_case(inbox, "out", "Followup", model, "followup"),
+  edge(chooser, "changed", model, "options"),
+  edge(model, "options_applied", chooser, "applied"),
+  edge(model, "tool_calls", runner, "calls"),
+  edge(model, "tool_calls", note_source, "trigger"),
+  edge(note_source, "out", inbox, "nudge"),
+  edge(runner, "handle", inbox, "results"),
+  edge(runner, "workflow_result", inbox, "workflow_result"),
+  edge(model, "answer", inbox, "answer"),
+  edge(inbox, "answer", barrier, "in"),
+  edge(barrier, "out", subgraph(result, [whole_input("in", result)], []), "in"),
+])) : fn(Graph) -> Graph)

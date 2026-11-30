@@ -1,7 +1,8 @@
--- Shared conversation messages, with their current wire spellings.
+-- Shared conversation messages and values, with their current wire spellings.
 local message = require("nefor.message_type").new
 
 return {
+  input_cause = { internal_async_completion = "internal_async_completion" },
   active_changed = message("conversation.active.changed"),
   active_set = message("conversation.active.set"),
   compaction_catalog = message("conversation.compaction.catalog"),

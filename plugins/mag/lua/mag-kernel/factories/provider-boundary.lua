@@ -5,11 +5,17 @@
 -- provider actors reconstruct their private request view from that shared state.
 
 local kinds = require("kinds")
+local input_causes = require("nefor.conversation_protocol").input_cause
 local conversation_facts = require("conversation-facts")
 local json_data = require("nefor.json_copy")
 local policy_api = require("nefor.compaction_policy")
 local approval = require("nefor.tool_approval")
 local M = {}
+
+local function nudge_message(nudge)
+  return { role = "user", content = nudge.text,
+    input_cause = nudge.origin.constructor == "InternalAsyncCompletion" and input_causes.internal_async_completion or nil }
+end
 
 local DIAGNOSTIC_LIMIT = 160
 
@@ -520,7 +526,7 @@ function M.construct(id, params, emit, options)
     local function append(message)
       if not submission_identity_recorded and message.role == "user" then
         message.submission_ids = submission_ids
-        message.input_cause = input_cause
+        message.input_cause = full_turn and message.input_cause or input_cause
         message.delivery_id = delivery_id
         message.authored_prompt = authored_prompt
         submission_identity_recorded = true
@@ -967,7 +973,7 @@ function M.construct(id, params, emit, options)
       prompt_tail = prompt_tail + 1
       if input.constructor == "Followup" then
         local messages = {}
-        for _, nudge in ipairs(input.value) do messages[#messages + 1] = { role = "user", content = nudge.text } end
+        for _, nudge in ipairs(input.value) do messages[#messages + 1] = nudge_message(nudge) end
         prompts[prompt_tail] = { messages = messages }
       else
         prompts[prompt_tail] = input.value
@@ -990,7 +996,7 @@ function M.construct(id, params, emit, options)
       return nil
     end
     local function append_following()
-      for _, nudge in ipairs(following or {}) do state:append({ role = "user", content = nudge.text }) end
+      for _, nudge in ipairs(following or {}) do state:append(nudge_message(nudge)) end
     end
     local slots = continuation_slots
     continuation_slots = nil
