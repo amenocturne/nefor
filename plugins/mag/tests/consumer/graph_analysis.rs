@@ -1,4 +1,4 @@
-use nefor_mag::{
+use mag::{
     compile_file_with_inputs_and_module_roots_and_options_and_syntax, CompilerOptions, SyntaxMode,
 };
 use serde_json::{json, Value};
@@ -857,7 +857,7 @@ artifact(empty)
 
 #[test]
 fn exact_unit_root_cache_preserves_actual_activation_evidence() {
-    use nefor_mag::project_cache::{build_with_syntax, CachePolicy, CacheStatus};
+    use mag::project_cache::{build_with_syntax, CachePolicy, CacheStatus};
     let root = workspace("exact-unit-cache");
     let roots = [std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib")];
     fs::write(
@@ -877,7 +877,7 @@ nefor.artifact.compile(close)
     .unwrap();
     let compile = |policy| {
         build_with_syntax(
-            nefor_mag::FileCompileRequest {
+            mag::FileCompileRequest {
                 source_dir: &root,
                 entry: "main.mag",
                 inputs: contracts(json!([])),
@@ -2240,5 +2240,51 @@ artifact {read_only: read_only_tools, general: general_tools}
         .expect_err(name)
         .to_string();
         assert!(error.contains(expected), "{name}: {error}");
+    }
+}
+
+#[test]
+fn fallible_nodes_compose_with_kleisli_semantics() {
+    let root = workspace("node-kleisli-composition");
+    let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
+    fs::write(
+        root.join("main.mag"),
+        r#"
+          import core.types.{}
+import nefor.graph.{}
+import nefor.node.{}
+import nefor.result.{}
+type Success {value: Int}
+type Failure {message: String}
+let fallible = nefor.graph.identity<core.types.Result<Failure, Success>>("fallible")
+let continuation = nefor.result.lift<Success, Failure, Success>("continuation-result", nefor.graph.identity<Success>("continuation"))
+let composed = nefor.result.`>=>`(fallible, continuation)
+artifact(composed)
+        "#,
+    )
+    .unwrap();
+
+    let program = compile_file_with_inputs_and_module_roots_and_options_and_syntax(
+        &root,
+        "main.mag",
+        json!({}),
+        std::slice::from_ref(&mag_lib),
+        CompilerOptions::default(),
+        SyntaxMode::New,
+    )
+    .unwrap();
+
+    assert_eq!(program["id"], "fallible");
+    assert_eq!(program["actors"], json!([]));
+    assert!(program.get("junctions").is_none());
+    assert_eq!(
+        program["nodes"],
+        json!([{"path": ["continuation-result"], "members": []}])
+    );
+    let flows = program["output"]["boundary"]["through"].as_array().unwrap();
+    assert_eq!(flows.len(), 2);
+    for flow in flows {
+        assert_eq!(flow["steps"][0]["constructor"], "Unpack");
+        assert_eq!(flow["steps"][1]["constructor"], "Pack");
     }
 }

@@ -1,5 +1,5 @@
+use mag::schema::TypeSchema;
 use mlua::{Lua, LuaSerdeExt, Table, Value};
-use nefor_mag::schema::TypeSchema;
 use std::path::PathBuf;
 
 fn lua_root() -> PathBuf {

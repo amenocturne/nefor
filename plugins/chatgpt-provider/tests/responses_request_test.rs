@@ -4,7 +4,7 @@
 //! assertion here corresponds to a way the wire shape could regress
 //! and silently break the streaming endpoint.
 
-use nefor_mag::schema::{SchemaField, SchemaType, TypeSchema, SCHEMA_VERSION};
+use mag::schema::{SchemaField, SchemaType, TypeSchema, SCHEMA_VERSION};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 

@@ -776,7 +776,7 @@ async fn handle_load(
     };
     let contracts = host.registry_contracts().unwrap_or_else(|_| Value::Array(Vec::new()));
     let inputs = serde_json::json!({ "factory_contracts": contracts });
-    match nefor_mag::compile_file_with_inputs_and_module_roots(
+    match mag::compile_file_with_inputs_and_module_roots(
         Path::new(source_dir), entry, inputs, &module_roots,
     ) {
         Ok(artifact) => finish_compile(out_tx, in_reply_to, host, artifact, None).await,
@@ -881,23 +881,23 @@ async fn handle_build(
         Ok(request) => request,
         Err(error) => return send_event(out_tx, error_body(in_reply_to, &error)).await,
     };
-    let project = match nefor_mag::project_config::prepare(&request.project_root, &request.module_roots) {
+    let project = match mag::project_config::prepare(&request.project_root, &request.module_roots) {
         Ok(project) => project,
         Err(error) => return send_event(out_tx, error_body(in_reply_to,
             &format!("{}: {}: {}", error.code, error.path.display(), error.message))).await,
     };
     let contracts = host.registry_contracts().unwrap_or_else(|_| Value::Array(Vec::new()));
     let policy = if request.no_cache {
-        nefor_mag::project_cache::CachePolicy::Bypass
+        mag::project_cache::CachePolicy::Bypass
     } else {
-        nefor_mag::project_cache::CachePolicy::Use
+        mag::project_cache::CachePolicy::Use
     };
-    let output = nefor_mag::project_cache::build_in(nefor_mag::FileCompileRequest {
+    let output = mag::project_cache::build_in(mag::FileCompileRequest {
         source_dir: &project.project_root,
         entry: &request.entry,
         module_roots: &project.module_roots,
         inputs: serde_json::json!({ "factory_contracts": contracts }),
-        options: nefor_mag::CompilerOptions::default(),
+        options: mag::CompilerOptions::default(),
     }, project.config_version, &request.cache_dir, policy, None);
     match output {
         Ok(output) => {
@@ -1230,11 +1230,11 @@ fn preflight_output_schemas(program: &DecodedProgram) -> Result<(), String> {
             .and_then(Value::as_object)
             .and_then(|params| params.get("schema"))
             .ok_or_else(|| format!("structured-output {address:?}: params.schema is required"))?;
-        let schema: nefor_mag::schema::TypeSchema = serde_json::from_value(schema.clone())
+        let schema: mag::schema::TypeSchema = serde_json::from_value(schema.clone())
             .map_err(|error| {
                 format!("structured-output {address:?}: invalid MAG type schema: {error}")
             })?;
-        if schema.version != nefor_mag::schema::SCHEMA_VERSION {
+        if schema.version != mag::schema::SCHEMA_VERSION {
             return Err(format!("structured-output {address:?}: unsupported MAG schema version {}", schema.version));
         }
     }
@@ -2198,10 +2198,10 @@ fn applied_body(in_reply_to: Option<&str>, ok: bool, error: Option<&str>) -> Map
 
 fn mag_error_body(
     in_reply_to: Option<&str>,
-    error: &nefor_mag::error::MagError,
+    error: &mag::error::MagError,
 ) -> Map<String, Value> {
     let mut body = error_body(in_reply_to, &error.to_string());
-    if let nefor_mag::error::MagError::Syntax(diagnostic) = error {
+    if let mag::error::MagError::Syntax(diagnostic) = error {
         if let Ok(value) = serde_json::to_value(diagnostic) {
             body.insert("diagnostic".into(), value);
         }

@@ -251,7 +251,7 @@ dependencies = [
  "clap",
  "dirs",
  "futures",
- "nefor-mag",
+ "mag",
  "nefor-plugin-sdk",
  "nefor-protocol",
  "nefor-provider-http",
@@ -1404,14 +1404,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mag"
+version = "0.1.0"
+source = "git+https://github.com/amenocturne/mag.git?tag=v0.1.0#35e5e0b1194757bdcfe98e421c0d1597585a5e32"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
 name = "mag-plugin"
 version = "0.4.0"
 dependencies = [
  "clap",
  "git-worktree-plugin",
+ "mag",
  "mlua",
  "nefor-cargo-test-harness",
- "nefor-mag",
  "nefor-plugin-sdk",
  "nefor-protocol",
  "serde",
@@ -1535,8 +1548,8 @@ dependencies = [
  "dirs",
  "futures",
  "libc",
+ "mag",
  "mlua",
- "nefor-mag",
  "nefor-protocol",
  "nefor-tui",
  "serde",
@@ -1772,8 +1785,8 @@ dependencies = [
  "clap",
  "futures-util",
  "httpdate",
+ "mag",
  "mlua",
- "nefor-mag",
  "nefor-plugin-sdk",
  "nefor-protocol",
  "nefor-provider-http",

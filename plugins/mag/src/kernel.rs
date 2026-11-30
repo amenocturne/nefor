@@ -688,7 +688,7 @@ fn install_semantic_type(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
     let semantic_type = lua.create_table()?;
     let id = lua.create_function(|lua, descriptor: Value| {
         let descriptor: JsonValue = lua.from_value(descriptor)?;
-        let descriptor = nefor_mag::json::concrete_type_from_json(&descriptor)
+        let descriptor = mag::json::concrete_type_from_json(&descriptor)
             .map_err(|error| mlua::Error::runtime(error.to_string()))?;
         Ok(descriptor.stable_id().to_string())
     })?;
@@ -696,9 +696,9 @@ fn install_semantic_type(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
 
     let constructor = lua.create_function(|lua, (descriptor, name): (Value, String)| {
         let descriptor: JsonValue = lua.from_value(descriptor)?;
-        let descriptor = nefor_mag::json::concrete_type_from_json(&descriptor)
+        let descriptor = mag::json::concrete_type_from_json(&descriptor)
             .map_err(|error| mlua::Error::runtime(error.to_string()))?;
-        let nefor_mag::types::ConcreteType::Adt { constructors, .. } = &descriptor else {
+        let mag::types::ConcreteType::Adt { constructors, .. } = &descriptor else {
             return Err(mlua::Error::runtime(
                 "constructor lookup requires an ADT owner",
             ));
@@ -714,7 +714,7 @@ fn install_semantic_type(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
             "id": descriptor.constructor_id(&name)
                 .map_err(|error| mlua::Error::runtime(error.to_string()))?
                 .as_str(),
-            "payload": nefor_mag::json::concrete_type_to_json(payload)
+            "payload": mag::json::concrete_type_to_json(payload)
                 .map_err(|error| mlua::Error::runtime(error.to_string()))?,
             "payload_id": payload.stable_id().as_str(),
         });
@@ -728,7 +728,7 @@ fn install_semantic_type(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
             .as_object()
             .ok_or_else(|| mlua::Error::runtime("semantic declarations must be an object"))?;
         for (id, descriptor) in declarations {
-            let descriptor = nefor_mag::json::concrete_type_from_json(descriptor)
+            let descriptor = mag::json::concrete_type_from_json(descriptor)
                 .map_err(|error| mlua::Error::runtime(error.to_string()))?;
             let actual = descriptor.stable_id();
             if actual.as_str() != id {
@@ -744,9 +744,9 @@ fn install_semantic_type(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
     let accepts = lua.create_function(|lua, (target, source): (Value, Value)| {
         let target: JsonValue = lua.from_value(target)?;
         let source: JsonValue = lua.from_value(source)?;
-        let target = nefor_mag::json::concrete_type_from_json(&target)
+        let target = mag::json::concrete_type_from_json(&target)
             .map_err(|error| mlua::Error::runtime(error.to_string()))?;
-        let source = nefor_mag::json::concrete_type_from_json(&source)
+        let source = mag::json::concrete_type_from_json(&source)
             .map_err(|error| mlua::Error::runtime(error.to_string()))?;
         Ok(target.accepts_edge_source(&source))
     })?;
@@ -754,9 +754,9 @@ fn install_semantic_type(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
 
     let validate_value = lua.create_function(|lua, (descriptor, value): (Value, Value)| {
         let descriptor: JsonValue = lua.from_value(descriptor)?;
-        let descriptor = nefor_mag::json::concrete_type_from_json(&descriptor)
+        let descriptor = mag::json::concrete_type_from_json(&descriptor)
             .map_err(|error| mlua::Error::runtime(error.to_string()))?;
-        let schema = nefor_mag::schema::TypeSchema::from_concrete(&descriptor)
+        let schema = mag::schema::TypeSchema::from_concrete(&descriptor)
             .map_err(|error| mlua::Error::runtime(error.to_string()))?;
         let value: JsonValue = lua.from_value(value)?;
         lua.to_value(&schema.validate_value(value))
@@ -766,14 +766,14 @@ fn install_semantic_type(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
     let input_covered_by = lua.create_function(|lua, (target, sources): (Value, Value)| {
         let target: JsonValue = lua.from_value(target)?;
         let sources: JsonValue = lua.from_value(sources)?;
-        let target = nefor_mag::json::concrete_type_from_json(&target)
+        let target = mag::json::concrete_type_from_json(&target)
             .map_err(|error| mlua::Error::runtime(error.to_string()))?;
         let sources = sources
             .as_array()
             .ok_or_else(|| mlua::Error::runtime("semantic product sources must be a list"))?;
         let sources = sources
             .iter()
-            .map(nefor_mag::json::concrete_type_from_json)
+            .map(mag::json::concrete_type_from_json)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| mlua::Error::runtime(error.to_string()))?;
         Ok(target.input_is_covered_by(&sources))
@@ -790,7 +790,7 @@ fn install_typed_json(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
     let typed_json = lua.create_table()?;
     let validate = lua.create_function(|lua, (schema, source): (Value, String)| {
         let encoded: JsonValue = lua.from_value(schema)?;
-        let schema: nefor_mag::schema::TypeSchema = serde_json::from_value(encoded)
+        let schema: mag::schema::TypeSchema = serde_json::from_value(encoded)
             .map_err(|error| mlua::Error::runtime(format!("invalid MAG type schema: {error}")))?;
         let mut validation =
             serde_json::to_value(schema.validate_json(&source)).map_err(mlua::Error::external)?;
@@ -817,7 +817,7 @@ fn install_typed_json(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
         "schema",
         lua.create_function(|lua, schema: Value| {
             let encoded: JsonValue = lua.from_value(schema)?;
-            let schema: nefor_mag::schema::TypeSchema =
+            let schema: mag::schema::TypeSchema =
                 serde_json::from_value(encoded).map_err(|error| {
                     mlua::Error::runtime(format!("invalid MAG type schema: {error}"))
                 })?;

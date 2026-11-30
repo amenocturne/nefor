@@ -1,3 +1,7 @@
+#[path = "consumer/graph_analysis.rs"]
+mod graph_analysis;
+#[path = "consumer/nefor_book.rs"]
+mod nefor_book;
 mod structured_output_lua;
 
 pub mod bridge {
@@ -1412,7 +1416,7 @@ mod output_admission_tests {
 
     fn compile(host: &LuaHost, source: &str) -> Value {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        nefor_mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
+        mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
             source,
             &root,
             json!({"factory_contracts": host.registry_contracts().unwrap()}),
@@ -1420,8 +1424,8 @@ mod output_admission_tests {
                 root.join("../../mag/lib"),
                 root.join("../../examples/nefor-agent/mag/lib"),
             ],
-            nefor_mag::CompilerOptions::default(),
-            nefor_mag::SyntaxMode::New,
+            mag::CompilerOptions::default(),
+            mag::SyntaxMode::New,
         )
         .unwrap()
     }

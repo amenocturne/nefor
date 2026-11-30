@@ -82,13 +82,13 @@ let workers = map(((|profile| => agent<String, String, TextAnswer>(profile, reso
 compile_graph(source("task", "begin") >>> sequence(workers))"#
         };
         let source = format!("import core.types.{{}}\n{source}");
-        let artifact = nefor_mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
+        let artifact = mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
             &source,
             &root,
             serde_json::json!({"factory_contracts":host.registry_contracts().unwrap()}),
             &[root.join("../../mag/lib"), module_root],
-            nefor_mag::CompilerOptions::default(),
-            nefor_mag::SyntaxMode::New,
+            mag::CompilerOptions::default(),
+            mag::SyntaxMode::New,
         )
         .unwrap();
         let mut initial = artifact["program"]["initial"].clone();

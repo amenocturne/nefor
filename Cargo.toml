@@ -10,6 +10,7 @@ license = "MIT"
 repository = "https://github.com/amenocturne/nefor"
 
 [workspace.dependencies]
+mag = { git = "https://github.com/amenocturne/mag.git", tag = "v0.1.0" }
 tokio = { version = "1", features = ["full"] }
 mlua = { version = "0.10", features = ["lua54", "async", "send", "vendored", "serialize"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -37,5 +38,8 @@ debug = 1
 
 # MAG evaluates workflow libraries at runtime, including on every fresh lead
 # session. Keep that interpreter responsive in otherwise unoptimized builds.
+[profile.dev.package.mag]
+opt-level = 3
+
 [profile.dev.package.nefor-mag]
 opt-level = 3

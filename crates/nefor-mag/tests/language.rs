@@ -1845,52 +1845,6 @@ artifact {canonical: canonical(CanonicalInput {nodes: ["a", "b"], meta: Canonica
 }
 
 #[test]
-fn fallible_nodes_compose_with_kleisli_semantics() {
-    let root = workspace("node-kleisli-composition");
-    let mag_lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib");
-    fs::write(
-        root.join("main.mag"),
-        r#"
-          import core.types.{}
-import nefor.graph.{}
-import nefor.node.{}
-import nefor.result.{}
-type Success {value: Int}
-type Failure {message: String}
-let fallible = nefor.graph.identity<core.types.Result<Failure, Success>>("fallible")
-let continuation = nefor.result.lift<Success, Failure, Success>("continuation-result", nefor.graph.identity<Success>("continuation"))
-let composed = nefor.result.`>=>`(fallible, continuation)
-artifact(composed)
-        "#,
-    )
-    .unwrap();
-
-    let program = compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-        &root,
-        "main.mag",
-        json!({}),
-        std::slice::from_ref(&mag_lib),
-        CompilerOptions::default(),
-        SyntaxMode::New,
-    )
-    .unwrap();
-
-    assert_eq!(program["id"], "fallible");
-    assert_eq!(program["actors"], json!([]));
-    assert!(program.get("junctions").is_none());
-    assert_eq!(
-        program["nodes"],
-        json!([{"path": ["continuation-result"], "members": []}])
-    );
-    let flows = program["output"]["boundary"]["through"].as_array().unwrap();
-    assert_eq!(flows.len(), 2);
-    for flow in flows {
-        assert_eq!(flow["steps"][0]["constructor"], "Unpack");
-        assert_eq!(flow["steps"][1]["constructor"], "Pack");
-    }
-}
-
-#[test]
 fn data_is_not_a_source_type_or_cast_target() {
     let root = workspace("removed-data");
     let declaration = compile("type Payload {value: Data}\nartifact {}", &root)

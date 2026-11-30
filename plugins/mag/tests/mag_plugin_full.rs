@@ -62,13 +62,13 @@ pub mod kernel {
                 {"identity":"test.receive","type_scheme":{"input_tags":["test.Value"],"outputs":["test.Value"]}}
             ]});
             let compile = |source: &str| {
-                nefor_mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
+                mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
                     source,
                     &starter,
                     contracts.clone(),
                     &[root.join("mag/lib"), starter.join("mag/lib")],
-                    nefor_mag::CompilerOptions::default(),
-                    nefor_mag::SyntaxMode::New,
+                    mag::CompilerOptions::default(),
+                    mag::SyntaxMode::New,
                 )
             };
             compile(example).expect("compile the exact Book example");
@@ -321,19 +321,18 @@ pub mod kernel {
             std::fs::create_dir_all(&source_dir).expect("create shell test workspace");
             std::fs::write(source_dir.join("main.mag"), source).expect("write shell test program");
             let contracts = host.registry_contracts().expect("runtime contracts");
-            let artifact =
-                nefor_mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-                    &source_dir,
-                    "main.mag",
-                    serde_json::json!({"factory_contracts": contracts}),
-                    &[
-                        manifest.join("../../mag/lib"),
-                        manifest.join("../../examples/nefor-agent/mag/lib"),
-                    ],
-                    nefor_mag::CompilerOptions::default(),
-                    nefor_mag::SyntaxMode::New,
-                )
-                .expect("compile MAG test program");
+            let artifact = mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
+                &source_dir,
+                "main.mag",
+                serde_json::json!({"factory_contracts": contracts}),
+                &[
+                    manifest.join("../../mag/lib"),
+                    manifest.join("../../examples/nefor-agent/mag/lib"),
+                ],
+                mag::CompilerOptions::default(),
+                mag::SyntaxMode::New,
+            )
+            .expect("compile MAG test program");
             let modification =
                 crate::artifact_modification(&artifact).expect("normalize shell artifact");
             let _ = std::fs::remove_dir_all(source_dir);
@@ -342,7 +341,7 @@ pub mod kernel {
 
         fn compile_mag_source_error(host: &LuaHost, source: &str) -> String {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            nefor_mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
+            mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
                 source,
                 &manifest,
                 serde_json::json!({"factory_contracts": host.registry_contracts().expect("runtime contracts")}),
@@ -350,8 +349,8 @@ pub mod kernel {
                     manifest.join("../../mag/lib"),
                     manifest.join("../../examples/nefor-agent/mag/lib"),
                 ],
-                nefor_mag::CompilerOptions::default(),
-                nefor_mag::SyntaxMode::New,
+                mag::CompilerOptions::default(),
+                mag::SyntaxMode::New,
             )
             .expect_err("MAG source must fail compilation")
             .to_string()
@@ -434,24 +433,24 @@ pub mod kernel {
                 count += 1;
             }
             assert_eq!(
-                count, 2,
-                "expected the shell and worked development examples"
+                count, 3,
+                "expected both shell examples and the worked development example"
             );
         }
 
         fn compile_book_workflow(
             host: &LuaHost,
             source: &str,
-        ) -> Result<JsonValue, nefor_mag::error::MagError> {
+        ) -> Result<JsonValue, mag::error::MagError> {
             let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
             let starter = repository.join("examples/nefor-agent/mag/lib");
-            nefor_mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
+            mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
                 source,
                 &starter,
                 serde_json::json!({"factory_contracts": host.registry_contracts().expect("runtime contracts")}),
                 &[repository.join("mag/lib"), starter.clone()],
-                nefor_mag::CompilerOptions::default(),
-                nefor_mag::SyntaxMode::New,
+                mag::CompilerOptions::default(),
+                mag::SyntaxMode::New,
             )
         }
 
@@ -626,7 +625,7 @@ nefor.artifact.compile_graph(contextual)
                 );
                 std::fs::write(source_dir.join("main.mag"), source)
                     .expect("write traversal test program");
-                let artifact = nefor_mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
+                let artifact = mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
                     &source_dir,
                     "main.mag",
                     serde_json::json!({"factory_contracts": host.registry_contracts().expect("runtime contracts")}),
@@ -634,8 +633,8 @@ nefor.artifact.compile_graph(contextual)
                         manifest.join("../../mag/lib"),
                         manifest.join("../../examples/nefor-agent/mag/lib"),
                     ],
-                    nefor_mag::CompilerOptions::default(),
-                    nefor_mag::SyntaxMode::New,
+                    mag::CompilerOptions::default(),
+                    mag::SyntaxMode::New,
                 )
                 .unwrap_or_else(|error| panic!("compile {name} traversal worker: {error}"));
                 let decoded = crate::artifact_program(&artifact)
@@ -2041,7 +2040,7 @@ nefor.artifact.compile_graph(operation)"#
             let result = completion.result.expect("typed ADT result");
             assert_eq!(result["value"]["constructor"], "Left");
             assert_eq!(result["value"]["value"]["value"], "chosen");
-            let owner = nefor_mag::json::concrete_type_from_json(&result["semantic_type"]).unwrap();
+            let owner = mag::json::concrete_type_from_json(&result["semantic_type"]).unwrap();
             assert_eq!(
                 result["constructor_id"],
                 owner.constructor_id("Left").unwrap().as_str()

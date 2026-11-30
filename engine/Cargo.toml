@@ -60,7 +60,7 @@ path = "tests/producer_admission_process_test.rs"
 required-features = ["full-tests"]
 
 [dev-dependencies]
-nefor-mag = { path = "../crates/nefor-mag" }
+mag = { workspace = true }
 nefor-tui = { path = "../plugins/nefor-tui" }
 tempfile = "3"
 

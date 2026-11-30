@@ -241,7 +241,7 @@ fn two_agent_program(shape: ResultShape) -> Value {
         json!({"constructor":"ActorEndpoint","value":{"id":id}})
     }
     fn type_id(semantic_type: &Value) -> String {
-        nefor_mag::json::concrete_type_from_json(semantic_type)
+        mag::json::concrete_type_from_json(semantic_type)
             .expect("fixture semantic type")
             .stable_id()
             .as_str()
@@ -497,7 +497,7 @@ async fn actor_free_result_has_an_output_arrival() {
     .await;
     let item = json!({"kind":"primitive", "name":"String"});
     let list = json!({"kind":"list", "item":item});
-    let type_id = nefor_mag::json::concrete_type_from_json(&list)
+    let type_id = mag::json::concrete_type_from_json(&list)
         .unwrap()
         .stable_id();
     send_event(
@@ -574,7 +574,7 @@ async fn sink_completion_names_the_published_output_arrival() {
     .await;
 
     let text = json!({"kind":"primitive", "name":"String"});
-    let type_id = nefor_mag::json::concrete_type_from_json(&text)
+    let type_id = mag::json::concrete_type_from_json(&text)
         .unwrap()
         .stable_id();
     let input = json!({
@@ -582,7 +582,7 @@ async fn sink_completion_names_the_published_output_arrival() {
         "wire":"mag.Text", "type":text, "type_id":type_id.as_str(),
     });
     let unit = json!({"kind":"primitive", "name":"Unit"});
-    let unit_id = nefor_mag::json::concrete_type_from_json(&unit)
+    let unit_id = mag::json::concrete_type_from_json(&unit)
         .unwrap()
         .stable_id();
     let output = json!({

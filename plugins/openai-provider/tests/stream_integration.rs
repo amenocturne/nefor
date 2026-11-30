@@ -4,7 +4,7 @@
 //! enough HTTP/1.1 to satisfy reqwest's streaming reader. Avoids
 //! pulling in axum/hyper-server for one test file.
 
-use nefor_mag::schema::{SchemaField, SchemaType, TypeSchema, SCHEMA_VERSION};
+use mag::schema::{SchemaField, SchemaType, TypeSchema, SCHEMA_VERSION};
 use openai_provider::openai::{Message, ReasoningContinuation};
 use openai_provider::state::{ChatId, Chats};
 use openai_provider::stream::{
