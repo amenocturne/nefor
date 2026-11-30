@@ -3,6 +3,7 @@
 -- Current resume does not restore live MAG runs. The conversation owns the
 -- bounded model settlement; even a prepared feedback batch is not that fact.
 -- This record is neither the routed value nor the immutable output artifact.
+local tool_protocol = require("nefor.tool_protocol")
 local M = {}
 
 function M.batch(field, results)
@@ -11,7 +12,7 @@ function M.batch(field, results)
     slots[i] = {
       id = result.id,
       name = result.name,
-      status = type(result.error) == "string" and result.error ~= "" and "error" or "ok",
+      status = tool_protocol.has_error(result) and "error" or "ok",
       output_path = result.output_path,
     }
   end

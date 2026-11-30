@@ -128,31 +128,15 @@ fn run_inner(
             std::fs::set_permissions(&classifier, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
-    let init = dir.join("fixture-config/init.lua");
-    let source = std::fs::read_to_string(&init).unwrap();
-    let marker = "local da_package = require(\"libs.tool-validator.da\")";
-    if !source.contains("-- local acceptance classifier") {
+    // Match the flow fixtures: substitute only the copied classifier's source.
+    let packages = dir.join("fixture-config/config/packages.lua");
+    let source = std::fs::read_to_string(&packages).unwrap();
+    let marker = r#"da = { name = "da","#;
+    let fixture = serde_json::to_string(&dir.join("da-fixture")).unwrap();
+    let local = format!("{marker} dev = {fixture},");
+    if !source.contains(&local) {
         assert_eq!(source.matches(marker).count(), 1);
-        std::fs::write(
-            init,
-            source.replace(
-                marker,
-                &format!(
-                    r#"{marker}
--- local acceptance classifier
-local release_package = da_package.release_package
-da_package.release_package = function(opts)
-  local package = release_package(opts)
-  package.archive = nil
-  package.dir = {}
-  return package
-end
-"#,
-                    serde_json::to_string(&dir.join("da-fixture").display().to_string()).unwrap()
-                ),
-            ),
-        )
-        .unwrap();
+        std::fs::write(packages, source.replace(marker, &local)).unwrap();
     }
     // Keep the fixture isolated while passing through the prepared native Lua tree.
     let lua_dependencies = std::env::var_os("NEFOR_LUA_DEPENDENCIES_ROOT")
@@ -167,8 +151,9 @@ end
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_DATA_HOME", dir.join("data"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
-        .env("NEFOR_RUNTIME_ROOT", root())
-        .env("NEFOR_EXECUTABLE_ROOT", dir.join("bin"))
+        .env("NEFOR_DEV_DIR", root())
+        .env("CARGO_TARGET_DIR", binaries().parent().unwrap())
+        .env("GIT_ALLOW_PROTOCOL", "file")
         .env(
             "NEFOR_MOCK_PROVIDER_SCRIPT",
             if dir
@@ -519,64 +504,24 @@ fn starter_rejects_wrong_classifier_version_before_starting_actors() {
 
 #[test]
 fn fresh_resume_reconstructs_exact_tool_result_bytes() {
-    std::fs::create_dir_all(root().join("tmp")).unwrap();
-    let temp = tempfile::Builder::new()
-        .prefix("canonical-tool-resume-")
-        .tempdir_in(root().join("tmp"))
-        .unwrap();
-    let dir = temp.path();
-    use std::os::unix::fs::PermissionsExt;
+    let dir = isolated_starter("canonical-tool-resume-");
     let config = dir.join("fixture-config");
-    assert!(Command::new("/bin/cp")
-        .arg("-R")
-        .arg(root().join("examples/nefor-agent"))
-        .arg(&config)
-        .status()
-        .unwrap()
-        .success());
-    let da_bin = dir.join("da-fixture/bin");
-    std::fs::create_dir_all(&da_bin).unwrap();
-    let da = da_bin.join("da");
-    std::fs::write(&da, "#!/bin/sh\nprintf 'da 0.3.0\\n'\n").unwrap();
-    std::fs::set_permissions(&da, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let packages = config.join("config/packages.lua");
-    let source = std::fs::read_to_string(&packages).unwrap();
-    let marker = "da = { name = \"da\", ";
-    assert_eq!(source.matches(marker).count(), 1);
-    let fixture = serde_json::to_string(&dir.join("da-fixture")).unwrap();
     std::fs::write(
-        packages,
-        source.replace(marker, &format!("{marker}dev = {fixture}, ")),
+        config.join("mock-provider/acceptance.lua"),
+        include_str!("agentic_cli_mock_e2e/tool_resume_provider.lua"),
     )
     .unwrap();
-    // Exercise the real targeted lookup on the bus in this headless fixture.
+    std::fs::write(
+        config.join("tool_resume_inspector.lua"),
+        include_str!("agentic_cli_mock_e2e/tool_resume_inspector.lua"),
+    )
+    .unwrap();
     let init = config.join("init.lua");
     let code = std::fs::read_to_string(&init).unwrap();
     let marker = "local active_session = sessions.init(";
     assert_eq!(code.matches(marker).count(), 1);
-    let tap = r#"
-local calls, last_result = {}, nil
-nefor.bus.on_event("conversation.fact.recorded", function(entry)
-  if replay_window.active() then return end
-  local event = require("core.json_decode").owned(entry.payload).body.event
-  if event.kind == "tool_exchange_started" and type(event.tool_call_id) == "string"
-      and event.tool_call_id:match("^fixture%-canonical%-tool") then
-    calls[#calls + 1] = { id = event.tool_call_id, conversation = event.conversation_id }
-  elseif event.kind == "message_started" and event.role == "tool"
-      and event.tool_call_id == "fixture-canonical-tool4" then
-    last_result = event.message_id
-  elseif event.kind == "message_completed" and last_result and event.message_id == last_result then
-    last_result = nil
-    for _, call in ipairs(calls) do
-      require("core.envelope").emit_as("fixture-inspector", nil, {
-        kind = "conversation.tool_result.request", request_id = "lookup:" .. call.id,
-        tool_call_id = call.id, conversation_id = call.conversation,
-      })
-    end
-  end
-end)
-"#;
-    std::fs::write(init, code.replace(marker, &format!("{tap}{marker}"))).unwrap();
+    let tap = r#"assert(loadfile(STARTER_ROOT .. "/tool_resume_inspector.lua"))()(NEFOR_ROOT)"#;
+    std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
     let fixtures: Vec<_> = (1..=4)
         .map(|i| {
             let path = format!("settlement-input-{i}.txt");
@@ -596,29 +541,16 @@ end)
             )
         })
         .collect();
-    let script = root().join("engine/tests/agentic_cli_mock_e2e/tool_resume_provider.lua");
-    let run = |args: &[&str]| {
-        Command::new(binaries().join("nefor"))
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", dir.join("home"))
-            .env("XDG_CONFIG_HOME", dir.join("config"))
-            .env("XDG_DATA_HOME", dir.join("data"))
-            .env("XDG_CACHE_HOME", dir.join("cache"))
-            .env("NEFOR_DEV_DIR", root())
-            .env("CARGO_TARGET_DIR", binaries().parent().unwrap())
-            .env("NEFOR_MOCK_PROVIDER_SCRIPT", &script)
-            .env("OPENAI_PROVIDER_API_KEY", "offline-sentinel")
-            .arg("--config")
-            .arg(&config)
-            .arg("run")
-            .args(["--frontend", "cli"])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap()
-    };
-    let live = run(&["--prompt", "call fixture tool"]);
+    // Do not let workspace discovery treat the enclosing checkout as the fixture.
+    let env = [(
+        "GIT_CEILING_DIRECTORIES",
+        dir.parent().unwrap().to_str().unwrap(),
+    )];
+    let live = run_with_env(
+        &dir,
+        &["--frontend", "cli", "--prompt", "call fixture tool"],
+        &env,
+    );
     assert_eq!(success(&live).trim(), "live tool result received");
     let stderr = String::from_utf8(live.stderr).unwrap();
     let session = stderr
@@ -629,12 +561,18 @@ end)
     for (path, _, _) in &fixtures {
         std::fs::remove_file(dir.join(path)).unwrap();
     }
-    let resumed = run(&[
-        "--resume",
-        session,
-        "--prompt",
-        "inspect resumed tool history",
-    ]);
+    let resumed = run_with_env(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--resume",
+            session,
+            "--prompt",
+            "inspect resumed tool history",
+        ],
+        &env,
+    );
     assert_eq!(success(&resumed).trim(), "resumed tool result received");
     let log = std::fs::read_to_string(
         dir.join("data/nefor/sessions")
@@ -650,6 +588,25 @@ end)
         .filter_map(|row| row["payload"].as_str())
         .map(|payload| serde_json::from_str(payload).unwrap())
         .collect();
+    assert!(
+        envelopes.iter().all(|e| !matches!(
+            e["body"]["kind"].as_str(),
+            Some("conversation.tool_result.request" | "conversation.tool_result.reply")
+        )),
+        "inspector lookups must not be persisted"
+    );
+    let lookups = std::fs::read_to_string(dir.join("inspector-lookups.jsonl"))
+        .expect("live inspector exchanges observed on the bus");
+    let lookups: Vec<serde_json::Value> = lookups
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        lookups.len(),
+        fixtures.len() * 2,
+        "one lookup pair per call"
+    );
+    let mut request_ids = std::collections::BTreeSet::new();
     for (index, (path, signature, full)) in fixtures.iter().enumerate() {
         let slot = index + 1;
         let live = std::fs::read_to_string(dir.join(format!("live-tool-{slot}.bin"))).unwrap();
@@ -679,77 +636,69 @@ end)
             })
             .unwrap();
         let exchange = &exchange["body"]["event"];
+        let pair: Vec<_> = lookups
+            .iter()
+            .filter(|e| e["body"]["tool_call_id"] == call_id)
+            .collect();
+        assert_eq!(pair.len(), 2, "lookup pair for {call_id}");
+        assert_eq!(pair[0]["from"], "fixture-inspector");
+        assert_eq!(pair[1]["from"], "conversation-manager");
+        let request = &pair[0]["body"];
+        let reply = &pair[1]["body"];
+        assert_eq!(request["kind"], "conversation.tool_result.request");
+        assert_eq!(reply["kind"], "conversation.tool_result.reply");
+        assert_eq!(request["conversation_id"], exchange["conversation_id"]);
+        assert_eq!(reply["conversation_id"], request["conversation_id"]);
+        let request_id = request["request_id"].as_str().unwrap();
+        assert!(!request_id.is_empty() && request_ids.insert(request_id));
+        assert_eq!(reply["request_id"], request["request_id"]);
+        assert!(reply["error"].is_null(), "lookup failed for {call_id}");
+        assert!(
+            reply["text"].as_str() == Some(live.as_str()),
+            "live manager reply and provider differ for {call_id}"
+        );
         let mut deliveries = std::collections::BTreeSet::new();
         let mut settlement = None;
-        let request_id = format!("lookup:{call_id}");
-        let requests: Vec<_> = envelopes
-            .iter()
-            .filter(|e| {
-                e["body"]["kind"] == "conversation.tool_result.request"
-                    && e["body"]["request_id"] == request_id
-            })
-            .collect();
-        assert_eq!(requests.len(), 1, "request for {call_id}");
-        assert_eq!(
-            requests[0]["body"]["conversation_id"],
-            exchange["conversation_id"]
-        );
-        assert_eq!(requests[0]["body"]["tool_call_id"], call_id);
-        let mut lookup_reply = false;
         for e in &envelopes {
             let b = &e["body"];
-            let serialized = e.to_string();
-            if !serialized.contains(signature) {
-                continue;
-            }
-            assert_eq!(
-                serialized.matches(signature).count(),
-                1,
-                "duplicate inside {}",
-                b["kind"]
-            );
-            match (e["from"].as_str(), b["kind"].as_str()) {
-                (Some("basic-tools"), Some("tool.result")) => {
-                    assert_eq!(b["id"], route["body"]["id"]);
+            let fact = &b["event"];
+            let expected = match (e["from"].as_str(), b["kind"].as_str()) {
+                (Some("basic-tools"), Some("tool.result")) if b["id"] == route["body"]["id"] => {
                     assert_eq!(b["output"].as_str(), Some(full.as_str()));
                     assert!(deliveries.insert("source to gate"));
+                    1
                 }
-                (Some("tool-gate"), Some("tool.result")) => {
-                    assert_eq!(b["id"], route["body"]["caller_id"]);
+                (Some("tool-gate"), Some("tool.result"))
+                    if b["id"] == route["body"]["caller_id"] =>
+                {
                     assert_eq!(b["output"].as_str(), Some(full.as_str()));
                     assert!(deliveries.insert("gate to caller"));
+                    1
                 }
-                (Some("conversation-manager"), Some("conversation.fact.recorded")) => {
-                    let fact = &b["event"];
-                    assert_eq!(fact["kind"], "tool_result_recorded");
-                    assert_eq!(fact["exchange_id"], exchange["exchange_id"]);
-                    assert_eq!(fact["conversation_id"], exchange["conversation_id"]);
+                (Some("conversation-manager"), Some("conversation.fact.recorded"))
+                    if fact["kind"] == "tool_result_recorded"
+                        && fact["exchange_id"] == exchange["exchange_id"]
+                        && fact["conversation_id"] == exchange["conversation_id"] =>
+                {
                     let result = fact["result"].as_str().unwrap();
                     assert!(result.len() <= 32768);
                     assert!(
                         settlement.replace(result).is_none(),
                         "duplicate settlement for {call_id}"
                     );
+                    1
                 }
-                (Some("conversation-manager"), Some("conversation.tool_result.reply")) => {
-                    assert_eq!(b["request_id"], request_id);
-                    assert_eq!(b["conversation_id"], exchange["conversation_id"]);
-                    assert_eq!(b["tool_call_id"], call_id);
-                    assert_eq!(b["text"].as_str(), Some(live.as_str()));
-                    assert!(!lookup_reply, "duplicate actor reply");
-                    lookup_reply = true;
-                }
-                _ => panic!(
-                    "unexpected copy for {call_id} in {} from {}",
-                    b["kind"], e["from"]
-                ),
-            }
+                _ => 0,
+            };
+            assert_eq!(
+                e.to_string().matches(signature).count(),
+                expected,
+                "unexpected result copy count for {call_id} in {} from {}",
+                b["kind"],
+                e["from"]
+            );
         }
         assert_eq!(deliveries, ["gate to caller", "source to gate"].into());
-        assert!(
-            lookup_reply,
-            "missing targeted lookup actor reply for {call_id}"
-        );
         assert!(
             settlement.is_some(),
             "missing canonical settlement for {call_id}"

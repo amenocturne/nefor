@@ -233,6 +233,7 @@ local function initial_state()
     error("sidebar overflow fixture environment was visible but fixture construction failed")
   end
   return {
+    inspector_result_timeout_ms = cfg.inspector_result_timeout_ms,
     entries          = {},
     in_flight        = nil,
     pending_graph_results = nil,

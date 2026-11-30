@@ -253,9 +253,7 @@ local function new(options, test_hooks)
       if type(kind) == "string" and kind:sub(1, 13) == "conversation." then
         local canonical = kind == conversation_protocol.fact_recorded.kind
           and decoded.body.duplicate ~= true
-        local lookup = kind == conversation_protocol.tool_result_request.kind
-          or kind == conversation_protocol.tool_result_reply.kind
-        if not canonical and not lookup then return end
+        if not canonical then return end
       end
       if type(kind) == "string" and kind:match("^conversation%.usage%.") then return end
     end

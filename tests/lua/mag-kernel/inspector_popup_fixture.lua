@@ -16,7 +16,7 @@ return function()
     scroll_to = function() end, scroll_reveal = function() end }
   local controller = require("libs.chat.controller").build()
   local popups = require("libs.chat.popups")
-  local state = { runs = {}, entries = {}, focus = "sidebar" }
+  local state = { inspector_result_timeout_ms = 137, runs = {}, entries = {}, focus = "sidebar" }
   local function dispatch(kind, msg)
     msg = msg or {}; msg.kind = kind
     local effects

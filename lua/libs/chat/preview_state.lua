@@ -265,7 +265,7 @@ function M.tool_result_ref(state, run_id, firing_id, index, actor_id)
   local slot = unused and unused[index]
   if slot then
     return { disposition = "never_model_facing", run_id = run_id, firing_id = firing_id,
-      index = index, tool_call_id = slot.id, path = slot.path }
+      index = index, tool_call_id = slot.id, path = slot.path, artifact_error = slot.artifact_error }
   end
   local firing = ((state.mag_firings or {})[run_id] or {})[firing_id]
   local arrivals = (state.mag_arrivals or {})[run_id] or {}

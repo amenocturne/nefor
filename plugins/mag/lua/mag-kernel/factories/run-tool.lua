@@ -6,6 +6,7 @@ local kinds = require("kinds")
 local approval = require("libs.tool.approval")
 local json_data = require("nefor.json_copy")
 local result_observation = require("result-observation")
+local tool_protocol = require("nefor.tool_protocol")
 
 local M = {}
 local PROVIDER_CALLS = "generic-tool.ToolCalls"
@@ -114,19 +115,20 @@ function M.construct(id, params, emit, deps)
     for index = 1, batch.expected do
       local result = batch.results[index]
       if result and not batch.interrupted[index] then
+        local failed = tool_protocol.has_error(result)
         local path = batch.output_paths[index]
         -- A producer-provided full artifact may be missing or unreadable;
         -- the forwarded preview is not a substitute for its bytes.
-        if path ~= nil and (type(path) ~= "string" or path:sub(1, 1) ~= "/") then path = nil
-        elseif path == nil and deps.persist_tool_slot then
+        local artifact_error
+        if path == nil and deps.persist_tool_slot then
           local output = result.output
-          if output == nil then output = result.error end
-          path = deps.persist_tool_slot(firing_id, index, output)
+          if failed then output = result.error end
+          path, artifact_error = deps.persist_tool_slot(firing_id, index, output)
         end
         local ref = batch.call_refs[index]
         slots[#slots + 1] = { index = index, id = result.id, name = result.name,
           conversation_id = ref and ref.conversation_id,
-          status = result.error and "error" or "ok", path = path }
+          status = failed and "error" or "ok", path = path, artifact_error = artifact_error }
       end
     end
     if #slots > 0 then

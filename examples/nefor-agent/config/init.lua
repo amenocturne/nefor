@@ -136,6 +136,7 @@ if DEFAULT_PROVIDER == "ollama" or local_options.ollama or env_truthy("NEFOR_ENA
 end
 
 M.active = {
+  inspector_result_timeout_ms = local_options.inspector_result_timeout_ms or 5000,
   skills_folders = local_options.skills_folders,
   transport_retry = transport_retry,
   default_provider = DEFAULT_PROVIDER,

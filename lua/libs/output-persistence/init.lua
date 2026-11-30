@@ -63,9 +63,6 @@ local function slot_segment(id)
 end
 
 function M.persist_tool_slot(root, session_id, run_id, firing_id, index, output)
-  if type(root) ~= "string" or root:sub(1, 1) ~= "/"
-      or type(session_id) ~= "string" or session_id == "" or session_id:find("/", 1, true)
-      or session_id == "." or session_id == ".." then return nil end
   local text = output
   if text == nil then text = "" end
   if type(text) ~= "string" then
@@ -75,7 +72,11 @@ function M.persist_tool_slot(root, session_id, run_id, firing_id, index, output)
   end
   local dir = root .. "/" .. session_id .. "/mag/runs/" .. slot_segment(run_id) .. "/tool-results"
   local path = dir .. "/" .. slot_segment(firing_id) .. "-" .. index .. ".txt"
-  if mkdir_p(dir) and nefor.fs.write_file_new(path, text).ok then return path end
+  local made = nefor.fs.mkdir_p(dir)
+  if not made.ok then return nil, made.error end
+  local written = nefor.fs.write_file_new(path, text)
+  if not written.ok then return nil, written.error end
+  return path
 end
 
 return M

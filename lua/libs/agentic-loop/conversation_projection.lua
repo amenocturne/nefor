@@ -42,7 +42,15 @@ function M.new()
         if context.history_length then context.history_length = context.history_length + 1 end
         context.tail_messages[#context.tail_messages + 1] = copy(message)
       end
-      return true
+    end
+    if change.context_message_updates then
+      local by_id = {}
+      for _, message in ipairs(change.context_message_updates) do by_id[message.id] = message end
+      for _, list in ipairs({ context.messages, context.tail_messages }) do
+        for i, message in ipairs(list) do
+          if by_id[message.id] then list[i] = copy(by_id[message.id]) end
+        end
+      end
     end
     return true
   end

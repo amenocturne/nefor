@@ -1,6 +1,7 @@
 local M = {}
 local copy = require("nefor.json_copy").copy
 local model_context = require("libs.model-context")
+local tool_protocol = require("nefor.tool_protocol")
 local tool_error_prefix = "[tool error] "
 
 local function content_chunk(content)
@@ -114,7 +115,7 @@ function M.new(options)
       original_size = allocation and message.original_size or nil,
       output_path = allocation and message.output_path or nil,
     }
-    if message.error == nil then
+    if not tool_protocol.has_error(message) then
       fields.result = message.content
       if allocation and type(fields.result) == "string" then
         fields.original_size = fields.original_size or #fields.result
@@ -123,7 +124,7 @@ function M.new(options)
     else
       fields.error = message.error
       local prefixed = type(message.error) == "string" and tool_error_prefix .. message.error or nil
-      if (allocation and prefixed and message.error ~= "")
+      if (allocation and prefixed)
           or (prefixed ~= nil and message.content == prefixed) then
         fields.error_format = "prefixed"
         if allocation then

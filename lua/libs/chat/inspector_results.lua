@@ -21,15 +21,18 @@ local function read_artifact(path)
   return { status = "ready", text = text }
 end
 
-local function request_result(ref, effects)
-  if ref.disposition == "never_model_facing" then return read_artifact(ref.path) end
+local function request_result(ref, effects, timeout_ms)
+  if ref.disposition == "never_model_facing" then
+    if ref.artifact_error then return { status = "error", code = ref.artifact_error } end
+    return read_artifact(ref.path)
+  end
   local request = protocol.tool_result_request {
     request_id = "chat-inspector-" .. uuid(),
     conversation_id = ref.conversation_id,
     tool_call_id = ref.tool_call_id,
   }
   effects[#effects + 1] = { kind = "send_to", target = "engine", body = request }
-  effects[#effects + 1] = { kind = "dispatch_after", delay_ms = 5000, body = {
+  effects[#effects + 1] = { kind = "dispatch_after", delay_ms = timeout_ms, body = {
     kind = M.timeout_kind, request_id = request.request_id,
     conversation_id = ref.conversation_id, tool_call_id = ref.tool_call_id,
   } }
@@ -96,14 +99,14 @@ function M.reconcile(previous, state, effects, msg)
     if visible[key] then return end
     local cached = current[key]
     if not cached then
-      visible[key] = request_result(ref, effects)
+      visible[key] = request_result(ref, effects, state.inspector_result_timeout_ms)
     elseif change and msg.conversation_id == ref.conversation_id and affected(change, ref, cached) then
       -- Hide invalidated text immediately. Coalesce facts during a request:
       -- neither a stale reply nor its timeout may settle the invalidated row.
       if cached.request then
         visible[key] = cached.status == "refreshing" and cached or merge(cached, { status = "refreshing" })
       else
-        visible[key] = request_result(ref, effects)
+        visible[key] = request_result(ref, effects, state.inspector_result_timeout_ms)
       end
     else
       visible[key] = cached
@@ -125,7 +128,7 @@ local function settle(msg, state, outcome)
     if request and request.request_id == msg.request_id and request.conversation_id == msg.conversation_id
         and request.tool_call_id == msg.tool_call_id then
       local effects = {}
-      if row.status == "refreshing" then outcome = request_result(request, effects) end
+      if row.status == "refreshing" then outcome = request_result(request, effects, state.inspector_result_timeout_ms) end
       return merge(state, { popup = merge(popup, {
         tool_results = merge(popup.tool_results, { [key] = outcome }),
       }) }), effects

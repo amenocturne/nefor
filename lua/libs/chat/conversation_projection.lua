@@ -130,6 +130,19 @@ local function message_completed(state, actions, message)
   end
 end
 
+local function complete_tool_message(actions, message)
+  if message and message.tool_allocation == "continuation" and message.content ~= nil
+      and not hidden(message) then
+    action(actions, "tool_completed", {
+      exchange_id = message.tool_exchange_id,
+      output = message.content,
+      error = message.tool_error,
+      completion_delivery = message.completion_delivery,
+      turn_id = message.turn_id,
+    })
+  end
+end
+
 local function snapshot_actions(state, projection, actions)
   state.messages = {}
   state.exchanges = {}
@@ -155,7 +168,7 @@ local function snapshot_actions(state, projection, actions)
   end
 
   local function complete_exchange(exchange)
-    if type(exchange) ~= "table" then return end
+    if type(exchange) ~= "table" or exchange.allocation == "continuation" then return end
     if exchange.status ~= "result" and exchange.status ~= "error" then return end
     local is_error = exchange.status == "error"
     local output = exchange.result
@@ -219,7 +232,8 @@ local function snapshot_actions(state, projection, actions)
         submission_ids = message.submission_ids,
       })
     elseif message.role == "tool" then
-      complete_exchange(exchange_by_call_id[message.tool_call_id])
+      complete_tool_message(actions, message)
+      complete_exchange(exchange_by_id[message.tool_exchange_id] or exchange_by_call_id[message.tool_call_id])
     end
   end
   for _, turn in ipairs(projection.turns or {}) do
@@ -333,8 +347,10 @@ function M.reduce(previous, body)
     end
   elseif kind == "message_completed" then
     message_completed(state, actions, change.message)
+    complete_tool_message(actions, change.message)
   elseif kind == "message_interrupted" then
     if settle_hidden(state, actions, change.message) then return state, actions end
+    complete_tool_message(actions, change.message)
     action(actions, "message_interrupted", {
       message = change.message,
       turn_id = change.turn_id,
@@ -351,16 +367,18 @@ function M.reduce(previous, body)
   elseif kind == "tool_result_recorded" or kind == "tool_error_recorded" then
     local exchange = change.exchange or {}
     state.exchanges[exchange.id] = exchange.status
-    local is_error = kind == "tool_error_recorded"
-    local output = exchange.result
-    if is_error then output = exchange.error end
-    action(actions, "tool_completed", {
-      exchange_id = exchange.id,
-      output = output,
-      error = is_error,
-      completion_delivery = exchange.completion_delivery,
-      turn_id = change.turn_id,
-    })
+    if exchange.allocation ~= "continuation" then
+      local is_error = kind == "tool_error_recorded"
+      local output = exchange.result
+      if is_error then output = exchange.error end
+      action(actions, "tool_completed", {
+        exchange_id = exchange.id,
+        output = output,
+        error = is_error,
+        completion_delivery = exchange.completion_delivery,
+        turn_id = change.turn_id,
+      })
+    end
   elseif kind == "retry_started" then
     action(actions, "retry_started", {
       retry = change.retry,
@@ -386,6 +404,9 @@ function M.reduce(previous, body)
       terminal = change.terminal,
       message = terminal_text(change.terminal),
     })
+  end
+  for _, message in ipairs(change.context_message_updates or {}) do
+    complete_tool_message(actions, message)
   end
   return state, actions
 end

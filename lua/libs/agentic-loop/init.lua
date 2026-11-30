@@ -1791,7 +1791,7 @@ local function new(opts, test_hooks)
       local ok, encoded = pcall(json.encode, output)
       output = ok and encoded or "(object)"
     end
-    local err = body.error ~= nil
+    local err = tool_protocol.has_error(body)
     if err then output = tostring(body.error) end
     fire_observers(state.tool_end_observers, body.id, output, err)
   end

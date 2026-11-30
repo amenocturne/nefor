@@ -19,6 +19,11 @@ local M = {
   capability_stream = message("capability.stream"),
 }
 
+-- Settlement is selected by field presence, not the diagnostic's text.
+function M.has_error(result)
+  return result.error ~= nil
+end
+
 function M.addressed(peer, value)
   return message(peer .. "." .. value.kind)
 end

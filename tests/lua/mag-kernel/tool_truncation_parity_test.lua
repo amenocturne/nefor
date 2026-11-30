@@ -70,7 +70,7 @@ local function continuation_request(results, label, history)
     barrier = function(args) return { watermark = assert(reader:watermark(args.conversation_id)) } end,
     read = function(args) return reader:read(args) end,
   })
-  local invocations, calls_event, prepared = {}, nil, nil
+  local invocations, calls_event, prepared, observation = {}, nil, nil, nil
   local instance = assert(boundary.construct(id, {
     provider = "parity", model = "offline", history = history, output_type = "text-answer-id",
     error_type = "agent-error-id", provider_error_type = "provider-error-id",
@@ -109,8 +109,9 @@ local function continuation_request(results, label, history)
     calls[i] = { id = result.id, name = result.name, arguments = { path = result.id } }
   end
   instance.deliver({ kind = "reply", ref = invocations[1], result = { tool_calls = calls } })
-  local adapter = tool_result.construct("parity.tool-result", {}, function(message)
+  local adapter = tool_result.construct("parity.tool-result", {}, function(message, observed)
     if message.kind == "generic-provider.ProviderOut" then
+      observation = observed
       prepared = json.decode(json.encode(message))
       instance.deliver(turn(prepared))
     end
@@ -131,7 +132,7 @@ local function continuation_request(results, label, history)
     dofile(root .. "/tests/lua/mag-kernel/inspector_parity_fixture.lua")(
       send, replies, id .. ":run", conversation_id, calls_event, external, prepared, request.body.messages)
   end
-  return request.body.messages, facts, prepared, persisted, conversation_id
+  return request.body.messages, facts, prepared, persisted, conversation_id, observation
 end
 
 local function result(id, lines)
@@ -283,6 +284,26 @@ if not baseline then
     assert(#error_facts == 0 and total <= model_context.TURN_LIMIT)
     assert(expected[#expected]:find("[output truncated:", 1, true))
   end
+
+  local messages, facts, prepared, _, _, observation = continuation_request({
+    { id = "empty-error", name = "read", error = "" },
+    { id = "empty-output", name = "read", output = "" },
+  }, "empty-settlements")
+  assert(observation.value.content[1].status == "error" and observation.value.content[2].status == "ok",
+    "an empty error and an empty success must have different observation statuses")
+  assert(prepared.value.content[1].error == "" and prepared.value.content[1].content == nil)
+  assert(messages[3].content == "[tool error] " and messages[4].content == "",
+    "only the empty error must carry the provider-facing error prefix")
+  local settlements = {}
+  for _, fact in ipairs(facts) do
+    if fact.kind == "tool_error_recorded" or fact.kind == "tool_result_recorded" then
+      settlements[#settlements + 1] = fact
+    end
+  end
+  assert(#settlements == 2)
+  assert(settlements[1].kind == "tool_error_recorded" and settlements[1].error == ""
+    and settlements[1].error_format == "prefixed" and settlements[1].error_content == nil)
+  assert(settlements[2].kind == "tool_result_recorded" and settlements[2].result == "")
 
   -- Authored history is not a continuation batch. This counterexample stays
   -- verbatim until the owner decides whether to change that contract.

@@ -8,7 +8,10 @@ return function(send, replies, run_id, conversation_id, calls_event, external, p
       if body.kind == "conversation.tool_result.request" then
         assert(effect.target == "engine" and not lookups[body.tool_call_id])
         lookups[body.tool_call_id] = body
-      elseif effect.kind == "dispatch_after" then timeouts[body.tool_call_id] = body end
+      elseif effect.kind == "dispatch_after" then
+        assert(effect.delay_ms == 137)
+        timeouts[body.tool_call_id] = body
+      end
     end
     return lookups, timeouts
   end

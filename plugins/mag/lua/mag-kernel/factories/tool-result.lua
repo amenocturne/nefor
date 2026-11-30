@@ -5,6 +5,7 @@ local json_data = require("nefor.json_copy")
 local node_approval = require("node-approval")
 local model_context = require("libs.model-context")
 local result_observation = require("result-observation")
+local has_error = require("nefor.tool_protocol").has_error
 
 local M = {}
 
@@ -32,10 +33,6 @@ M.declaration = {
 
   signals = {},
 }
-
-local function has_error(message)
-  return type(message.error) == "string" and message.error ~= ""
-end
 
 function M.prepare(r)
   local message = {
