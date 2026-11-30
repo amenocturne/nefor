@@ -15,7 +15,7 @@
 -- `ReadOnly` caller creating is always denied and opening is safe.
 
 local tool = require("libs.tool")
-local approval = require("libs.tool.approval")
+local approval = require("nefor.tool_approval")
 local tool_display = require("nefor.tool_display")
 
 local M = {}

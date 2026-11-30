@@ -3,7 +3,7 @@
 -- emits one handle for the batch so the next turn sees all answers together.
 
 local kinds = require("kinds")
-local approval = require("libs.tool.approval")
+local approval = require("nefor.tool_approval")
 local json_data = require("nefor.json_copy")
 local result_observation = require("result-observation")
 local tool_protocol = require("nefor.tool_protocol")

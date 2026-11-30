@@ -51,6 +51,7 @@ local M = {}
 local json_data = require("nefor.json_copy")
 local error_value = require("nefor.error")
 local tool = require("libs.tool")
+local tool_approval = require("nefor.tool_approval")
 
 -- opts.hooks lets downstream callers splice per-envelope logic into the
 -- two translation seams without forking this file. Both hooks are
@@ -313,7 +314,7 @@ function M.spawn_spec(name, command, opts)
 
     -- Every provider request is an agent's and names that agent's approval
     -- policy; nothing is assumed for one that does not.
-    if not tool.approval.is_policy(body.approval_policy) then
+    if not tool_approval.is_policy(body.approval_policy) then
       fail_request(body, "invalid_provider_invocation",
         "provider invocation names no approval policy (got `" .. tostring(body.approval_policy) .. "`)")
       return true

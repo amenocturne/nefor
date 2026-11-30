@@ -47,7 +47,7 @@ local function dense_list(value, label)
   return value
 end
 
-local approval = require("libs.tool.approval")
+local approval = require("nefor.tool_approval")
 
 local function nonempty(value, label)
   if type(value) ~= "string" or value == "" then

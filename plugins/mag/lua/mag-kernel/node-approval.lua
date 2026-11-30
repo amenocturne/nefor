@@ -2,7 +2,7 @@
 --
 -- A workflow is approved as a unit before it runs: whoever applies it folds
 -- over the nodes the kernel would spawn and asks what each means under the
--- applying agent's approval policy (`libs.tool.approval`). The kernel does
+-- applying agent's approval policy (`nefor.tool_approval`). The kernel does
 -- not decide that, but each factory owns the answer for its own kind of
 -- node, as plain data in its declaration's `approval` field. Every factory
 -- must declare one; `validate` runs when a factory is registered, so a kind
@@ -30,7 +30,7 @@
 --     node itself is safe unless that policy is wider than the applying
 --     agent's, which is the `wider` decision.
 
-local approval = require("libs.tool.approval")
+local approval = require("nefor.tool_approval")
 
 local M = {}
 

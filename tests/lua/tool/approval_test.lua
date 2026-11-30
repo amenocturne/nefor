@@ -1,7 +1,7 @@
 -- The approval vocabulary: the policy order and the three decision results.
 -- Driven by engine/tests/tool_constructor_test.rs, which sets REPO_ROOT.
 
-local approval = require("libs.tool.approval")
+local approval = require("nefor.tool_approval")
 
 local function eq(actual, expected, label)
   if actual ~= expected then
@@ -20,7 +20,7 @@ do
   local constructors = {}
   for name in declared:gmatch("[%a_][%w_]*") do constructors[#constructors + 1] = name end
   eq(table.concat(constructors, " < "), table.concat(approval.POLICIES, " < "),
-    "libs.tool.approval lists the policies in the order MAG declares them")
+    "nefor.tool_approval lists the policies in the order MAG declares them")
 end
 
 eq(table.concat(approval.POLICIES, " < "), "ReadOnly < Default", "the policy order")

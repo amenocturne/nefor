@@ -62,7 +62,7 @@
 -- ## Approval
 --
 -- `approval` has exactly one entry for every approval policy in
--- `libs.tool.approval`'s order. An entry says what a call means for a caller
+-- `nefor.tool_approval`'s order. An entry says what a call means for a caller
 -- with that policy, and what the model is told about it:
 --
 --   * `decide` is the result for every call, `"safe"` or `{ "unsure", reason }`
@@ -120,7 +120,7 @@ local envelope = require("core.envelope")
 local replay_window = require("core.replay_window")
 local tool_display = require("nefor.tool_display")
 local schema = require("nefor.json_schema")
-local approval = require("libs.tool.approval")
+local approval = require("nefor.tool_approval")
 
 local M = {}
 

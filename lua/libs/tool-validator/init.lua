@@ -6,7 +6,7 @@
 --
 -- `classify_command(policy, command)` says what running a shell command means
 -- for a caller with approval policy `policy`: `safe`, `unsure` or `denied`
--- (`libs.tool.approval`), with a reason for the last two. It is the one owner
+-- (`nefor.tool_approval`), with a reason for the last two. It is the one owner
 -- of that question. The tools that run commands (`shell.script`,
 -- `process.exec`) and the workflow tool that inspects a workflow's command
 -- nodes (`mag-apply`) all call it from their decision functions; the tool
@@ -63,7 +63,7 @@ local envelope     = require("core.envelope")
 local event        = require("core.event")
 local replay_window = require("core.replay_window")
 
-local approval     = require("libs.tool.approval")
+local approval     = require("nefor.tool_approval")
 local shell        = require("nefor.shell")
 
 local emit = envelope.emit

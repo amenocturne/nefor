@@ -93,7 +93,7 @@ An agent is given one `Toolset {policy, tools}` (`nefor.contracts`): the tools
 it may call and its `ToolApprovalPolicy` are one value, so the two cannot be
 paired wrongly, and that policy is the only statement of what the agent may
 do. The policy is one ordered sum type, `ReadOnly < Default`;
-`lua/libs/tool/approval.lua` repeats the order once for Lua (a test keeps the
+`lua/nefor/tool_approval.lua` repeats the order once for Lua (a test keeps the
 two in step) and is the only place Lua compares policies. A configuration's
 toolsets manifest (`nefor/toolsets.json`) states each toolset's policy with
 its tools, `{"read_only": {"policy": "ReadOnly", "tools": [...]}}`; a toolset

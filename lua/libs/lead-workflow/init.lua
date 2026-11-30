@@ -37,7 +37,7 @@ local replay_window  = require("core.replay_window")
 local result_text    = require("nefor.mag_result_text")
 local tool_display   = require("nefor.tool_display")
 local tool           = require("libs.tool")
-local approval       = require("libs.tool.approval")
+local approval       = require("nefor.tool_approval")
 local shell          = require("nefor.shell")
 local model_snapshot = require("nefor.model_snapshot")
 

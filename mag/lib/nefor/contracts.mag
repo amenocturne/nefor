@@ -27,7 +27,7 @@ type AgentError {last_output: JsonValue, reason: AgentErrorReason}
 
 // What an agent may do with its tools, from the narrowest policy to the widest.
 // The constructors are declared in that order: ReadOnly < Default. The runtime
-// compares policies by this order (lua/libs/tool/approval.lua repeats it once
+// compares policies by this order (lua/nefor/tool_approval.lua repeats it once
 // for the gate and the workflow runner).
 //
 // ReadOnly: the agent may only read. A tool call that writes or has other

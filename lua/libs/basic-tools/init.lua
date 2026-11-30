@@ -25,7 +25,7 @@
 -- caller, and the reading tools are safe for every caller.
 
 local tool = require("libs.tool")
-local approval = require("libs.tool.approval")
+local approval = require("nefor.tool_approval")
 local tool_display = require("nefor.tool_display")
 
 local M = {}

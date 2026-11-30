@@ -3484,7 +3484,7 @@ end
 do
   local workspace = workspace_store
   local tool_lib = require("libs.tool")
-  local approval = require("libs.tool.approval")
+  local approval = require("nefor.tool_approval")
 
   -- The capability meanings the starter wires in, with a stand-in classifier.
   local function fake_classify(policy, command)
