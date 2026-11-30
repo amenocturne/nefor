@@ -1,5 +1,7 @@
 local M = {}
 local copy = require("nefor.json_copy").copy
+local model_context = require("libs.model-context")
+local tool_error_prefix = "[tool error] "
 
 local function content_chunk(content)
   if content == nil or content == "" then return nil end
@@ -120,10 +122,19 @@ function M.new(options)
       emit_event("tool_result_recorded", fields, event_turn_id)
     else
       fields.error = message.error
-      local prefixed = type(message.error) == "string" and "[tool error] " .. message.error or nil
-      if (allocation and type(message.error) == "string" and message.error ~= "")
+      local prefixed = type(message.error) == "string" and tool_error_prefix .. message.error or nil
+      if (allocation and prefixed and message.error ~= "")
           or (prefixed ~= nil and message.content == prefixed) then
         fields.error_format = "prefixed"
+        if allocation then
+          -- The prefix counted toward the old budget and marker offsets. Save
+          -- the ends of that body, leaving batch allocation to projection.
+          local retained, original_size = model_context.prepare_text(prefixed)
+          if original_size then
+            fields.error = retained:sub(#tool_error_prefix + 1)
+            fields.original_size = fields.original_size or original_size
+          end
+        end
       elseif message.content == message.error then
         fields.error_format = "verbatim"
       else

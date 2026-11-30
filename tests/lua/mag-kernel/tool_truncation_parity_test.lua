@@ -12,6 +12,7 @@ local service_lib = require("libs.conversation-manager.service")
 local runtime = require("libs.conversation-manager.runtime")
 local conversation_protocol = require("nefor.conversation_protocol")
 local provider_protocol = require("nefor.provider_protocol")
+local model_context = require("libs.model-context")
 local json = nefor.json
 local baseline = os.getenv("NEFOR_PARITY_BASELINE") == "1"
 
@@ -21,9 +22,10 @@ local function turn(message)
   } }
 end
 
-local function continuation_request(results, label)
+local function continuation_request(results, label, history)
   local service = service_lib.new()
   local reader = service:reader()
+  local persisted = {}
   local provider = assert(compositor.spawn_spec("parity", { "unused" }, {
     selected_provider = function() return "parity" end,
     translator = translator,
@@ -44,6 +46,7 @@ local function continuation_request(results, label)
       local event = json.decode(payload)
       if event.body.kind == conversation_protocol.fact_recorded.kind then
         facts[#facts + 1] = event.body.event
+        persisted[#persisted + 1] = payload
       elseif event.body.kind == conversation_protocol.tool_result_reply.kind then
         replies[#replies + 1] = event.body
       elseif event.body.kind == provider_protocol.generate.kind then
@@ -69,7 +72,7 @@ local function continuation_request(results, label)
   })
   local invocations, calls_event, prepared = {}, nil, nil
   local instance = assert(boundary.construct(id, {
-    provider = "parity", model = "offline", output_type = "text-answer-id",
+    provider = "parity", model = "offline", history = history, output_type = "text-answer-id",
     error_type = "agent-error-id", provider_error_type = "provider-error-id",
     tool_approval_policy = { constructor = "Default" }, compaction_policy = { constructor = "Disabled" },
   }, function(message)
@@ -100,6 +103,7 @@ local function continuation_request(results, label)
   instance.deliver(turn({ messages = { { role = "user", content = "read" } } }))
   assert(#requests == 1, label .. ": no initial provider request: " .. table.concat(errors, "\n"))
 
+  if history then return requests[1].body.messages end
   local calls = {}
   for i, result in ipairs(results) do
     calls[i] = { id = result.id, name = result.name, arguments = { path = result.id } }
@@ -107,8 +111,8 @@ local function continuation_request(results, label)
   instance.deliver({ kind = "reply", ref = invocations[1], result = { tool_calls = calls } })
   local adapter = tool_result.construct("parity.tool-result", {}, function(message)
     if message.kind == "generic-provider.ProviderOut" then
-      prepared = message
-      instance.deliver(turn(json.decode(json.encode(message))))
+      prepared = json.decode(json.encode(message))
+      instance.deliver(turn(prepared))
     end
   end)
   local external = {}
@@ -123,11 +127,11 @@ local function continuation_request(results, label)
     label .. ": expected native completion request")
   assert(invocations[2] ~= invocations[1] and request.body.request_id == invocations[2],
     label .. ": expected correlated continuation request")
-  if not baseline and label == "batch" then
+  if not baseline and (label == "batch" or label == "mixed-error") then
     dofile(root .. "/tests/lua/mag-kernel/inspector_parity_fixture.lua")(
       send, replies, id .. ":run", conversation_id, calls_event, external, prepared, request.body.messages)
   end
-  return request.body.messages, facts
+  return request.body.messages, facts, prepared, persisted, conversation_id
 end
 
 local function result(id, lines)
@@ -190,7 +194,7 @@ for _, case in ipairs(cases) do
       assert(fact.kind ~= "content_chunk_appended" or fact.message_id ~= message.message_id,
         "ordered tool message must not carry a second body chunk")
     end
-    local bounded, original_size = require("libs.model-context").prepare_text(large.output)
+    local bounded, original_size = model_context.prepare_text(large.output)
     assert(settlement.result == bounded and settlement.original_size == original_size
       and settlement.output_path == large.output_path, "settlement must retain the pre-allocation bytes and metadata")
   end
@@ -216,4 +220,77 @@ for _, case in ipairs(cases) do
         actual:match("%[output truncated:.-%]") or "(none)"))
     end
   end
+end
+
+if not baseline then
+  local oversized = result("error", 2200)
+  oversized.error = oversized.output
+  oversized.output = "not the model-facing error"
+  local no_path = { id = oversized.id, name = oversized.name, error = oversized.error }
+  local short = { id = "denied", name = "read", error = "tool denied by user" }
+  local shared = result("ccc", 1050)
+  shared.error, shared.output, shared.completion_delivery = shared.output, nil, "async"
+  local cases = {
+    { label = "single-error", results = { no_path } },
+    { label = "mixed-error", results = { large, local_large, short, shared, oversized } },
+  }
+  for _, case in ipairs(cases) do
+    -- At f00b236d the provider projection used raw prefixed errors and
+    -- pre-item-capped successes as inputs to the shared allocator.
+    local entries = {}
+    for i, r in ipairs(case.results) do
+      local value, size
+      if r.error then value = "[tool error] " .. r.error
+      else value, size = model_context.prepare_text(r.output) end
+      entries[i] = { value = value, original_size = size, output_path = r.output_path }
+    end
+    local expected = model_context.project_tool_contents(entries)
+    local messages, _, prepared, persisted, conversation_id = continuation_request(case.results, case.label)
+    local restored = service_lib.new()
+    local error_facts = {}
+    for _, line in ipairs(persisted) do
+      local fact = json.decode(line).body.event
+      assert(restored:writer():apply_recorded(fact))
+      if fact.kind == "tool_error_recorded" then error_facts[#error_facts + 1] = fact end
+    end
+    local replay = assert(restored:reader():context(conversation_id, { provider = "parity", model = "offline" }))
+    local provider_rows, replay_rows = {}, {}
+    for _, message in ipairs(messages) do
+      if message.role == "tool" then provider_rows[message.tool_call_id] = message.content end
+    end
+    for _, message in ipairs(replay.messages) do
+      if message.role == "tool" then replay_rows[message.tool_call_id] = message.content end
+    end
+    local transport, total = {}, 0
+    for _, message in ipairs(prepared.value.content) do transport[message.tool_call_id] = message end
+    for i, r in ipairs(case.results) do
+      assert(provider_rows[r.id] == expected[i], "provider bytes changed for " .. r.id)
+      assert(replay_rows[r.id] == expected[i], "replay bytes changed for " .. r.id)
+      assert(restored:reader():tool_result_text(conversation_id, r.id) == expected[i])
+      total = total + #expected[i]
+      if r.error then
+        assert(transport[r.id].error == r.error and transport[r.id].content == nil,
+          "actor message must still carry the unchanged error")
+        local fact = assert(table.remove(error_facts, 1))
+        local retained, size = model_context.prepare_text(entries[i].value)
+        assert(fact.error_format == "prefixed" and fact.error_content == nil and fact.result == nil)
+        assert(fact.completion_delivery == r.completion_delivery)
+        assert(fact.original_size == size and fact.output_path == r.output_path
+          and "[tool error] " .. fact.error == retained and #retained <= model_context.ITEM_LIMIT,
+          "serialized error fact must contain only the item-bounded body and its allocation metadata")
+      end
+    end
+    assert(#error_facts == 0 and total <= model_context.TURN_LIMIT)
+    assert(expected[#expected]:find("[output truncated:", 1, true))
+  end
+
+  -- Authored history is not a continuation batch. This counterexample stays
+  -- verbatim until the owner decides whether to change that contract.
+  local raw_error = string.rep("x", model_context.ITEM_LIMIT)
+  local body = "[tool error] " .. raw_error
+  local authored = continuation_request({}, "authored-error", {
+    { role = "assistant", tool_calls = { { id = "past", name = "read", arguments = {} } } },
+    { role = "tool", tool_call_id = "past", name = "read", error = raw_error, content = body },
+  })
+  assert(authored[2].role == "tool" and authored[2].content == body and #body == 32781)
 end
