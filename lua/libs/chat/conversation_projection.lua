@@ -1,5 +1,7 @@
 local conversation_protocol = require("nefor.conversation_protocol")
 local chat_text = require("nefor.chat_text")
+local domain = require("libs.conversation-manager.domain")
+local canonical_projection = require("libs.conversation-manager.projection")
 
 local M = {}
 
@@ -9,7 +11,7 @@ local function copy_map(source)
   return out
 end
 
-local function initial(active_conversation_id)
+local function initial(active_conversation_id, facts)
   return {
     active_conversation_id = active_conversation_id,
     messages = {},
@@ -18,6 +20,7 @@ local function initial(active_conversation_id)
     user_prompts = {},
     history_head = {},
     pending_edit = nil,
+    facts = facts or { conversations = {}, rewinds = {} },
   }
 end
 
@@ -99,7 +102,7 @@ local function remember_user_prompt(state, message)
   local text = chat_text.text(message)
   if text == nil then return end
   state.user_prompts[#state.user_prompts + 1] = {
-    history_id = message.history_id,
+    message_id = message.id,
     text = text,
   }
 end
@@ -257,18 +260,50 @@ local function snapshot_actions(state, projection, actions)
   end
 end
 
+local function fold_recorded(facts, body)
+  if body.duplicate then return end
+  local event = body.event
+  local id = event.conversation_id
+  local folded, failure = domain.fold(facts.conversations[id], event)
+  if not folded then
+    error(("chat cannot fold %s at %s:%s: %s"):format(
+      event.kind, id, event.sequence, failure.code))
+  end
+  facts.conversations[id] = folded
+  if event.kind == "rewind_committed" then
+    -- Replay can deliver later facts before this rewind's projection marker.
+    -- Capture the branch at the fact, not at marker delivery.
+    local rewinds = facts.rewinds[id] or {}
+    rewinds[event.sequence] = canonical_projection.conversation(folded)
+    facts.rewinds[id] = rewinds
+  end
+end
+
 function M.reduce(previous, body)
   previous = previous or M.new()
   if type(body) ~= "table" then return previous, {} end
 
+  if body.kind == conversation_protocol.fact_recorded.kind then
+    fold_recorded(previous.facts, body)
+    return previous, {}
+  end
+
   if body.kind == conversation_protocol.active_changed.kind then
     if type(body.conversation_id) ~= "string" or body.conversation_id == "" then
-      return initial(nil), { { kind = "active_cleared" } }
+      return initial(nil, previous.facts), { { kind = "active_cleared" } }
     end
     if previous.active_conversation_id == body.conversation_id then return previous, {} end
-    return initial(body.conversation_id), {
+    return initial(body.conversation_id, previous.facts), {
       { kind = "active_changed", conversation_id = body.conversation_id },
     }
+  end
+
+  local replacement
+  if body.kind == conversation_protocol.projection_delta.kind
+      and type(body.change) == "table" and body.change.kind == "rewind_committed" then
+    local rewinds = previous.facts.rewinds[body.conversation_id]
+    replacement = assert(rewinds and rewinds[body.sequence], "rewind marker has no recorded fact")
+    rewinds[body.sequence] = nil
   end
 
   local active = previous.active_conversation_id
@@ -276,6 +311,7 @@ function M.reduce(previous, body)
 
   local state = {
     active_conversation_id = active,
+    facts = previous.facts,
     messages = copy_map(previous.messages),
     exchanges = copy_map(previous.exchanges),
     turn_text = copy_map(previous.turn_text),
@@ -298,8 +334,8 @@ function M.reduce(previous, body)
 
   local change = body.change
   local kind = change.kind
-  if kind == "rewind_committed" and type(change.projection) == "table" then
-    snapshot_actions(state, change.projection, actions)
+  if replacement then
+    snapshot_actions(state, replacement, actions)
     return state, actions
   end
   if kind == "conversation_created" then

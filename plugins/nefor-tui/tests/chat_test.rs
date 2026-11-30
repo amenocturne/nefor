@@ -4600,6 +4600,58 @@ fn double_escape_stops_only_the_lead() {
 fn idle_double_escape_opens_rewind_picker_and_space_requests_canonical_rewind() {
     let mut engine = Engine::new(80, 24).expect("engine");
     load_chat_scenario(&mut engine);
+    let recorded = |engine: &mut Engine, sequence: u64, mut event: serde_json::Value| {
+        event["event_id"] = json!(format!("fact-{sequence}"));
+        event["sequence"] = json!(sequence);
+        event["conversation_id"] = json!("conversation-1");
+        dispatch_event(
+            engine,
+            json!({ "kind": "conversation.fact.recorded", "event": event }),
+        );
+    };
+    recorded(&mut engine, 1, json!({ "kind": "created" }));
+    for (sequence, id, role, chunk) in [
+        (
+            2,
+            "u1",
+            "user",
+            json!({ "kind": "text", "data": "first prompt" }),
+        ),
+        (
+            5,
+            "u-structured",
+            "user",
+            json!({ "kind": "structured", "data": { "value": { "kept": [] } } }),
+        ),
+        (
+            8,
+            "a1",
+            "assistant",
+            json!({ "kind": "text", "data": "answer" }),
+        ),
+        (
+            11,
+            "u2",
+            "user",
+            json!({ "kind": "text", "data": "second\nline" }),
+        ),
+    ] {
+        recorded(
+            &mut engine,
+            sequence,
+            json!({ "kind": "message_started", "message_id": id, "role": role }),
+        );
+        recorded(
+            &mut engine,
+            sequence + 1,
+            json!({ "kind": "content_chunk_appended", "message_id": id, "chunk": chunk }),
+        );
+        recorded(
+            &mut engine,
+            sequence + 2,
+            json!({ "kind": "message_completed", "message_id": id }),
+        );
+    }
     dispatch_event(
         &mut engine,
         json!({ "kind": "conversation.active.changed", "conversation_id": "conversation-1" }),
@@ -4615,13 +4667,15 @@ fn idle_double_escape_opens_rewind_picker_and_space_requests_canonical_rewind() 
                 "messages": [
                     { "id": "u1", "history_id": [1], "role": "user", "status": "completed",
                       "visibility": "transcript", "text": "first prompt", "display_text": "first prompt" },
-                    { "id": "a1", "history_id": [1, 1], "role": "assistant", "status": "completed",
+                    { "id": "u-structured", "history_id": [1, 1], "role": "user", "status": "completed",
+                      "visibility": "transcript", "display_text": "{\"kept\":[]}" },
+                    { "id": "a1", "history_id": [1, 1, 1], "role": "assistant", "status": "completed",
                       "visibility": "transcript", "text": "answer", "display_text": "answer" },
-                    { "id": "u2", "history_id": [1, 1, 1], "role": "user", "status": "completed",
+                    { "id": "u2", "history_id": [1, 1, 1, 1], "role": "user", "status": "completed",
                       "visibility": "transcript", "text": "second\nline", "display_text": "second\nline" }
                 ],
                 "exchanges": [], "turns": [], "compactions": [],
-                "history_head": [1, 1, 1]
+                "history_head": [1, 1, 1, 1]
             }
         }),
     );
@@ -4668,8 +4722,9 @@ fn idle_double_escape_opens_rewind_picker_and_space_requests_canonical_rewind() 
         request.get("conversation_id"),
         Some(&json!("conversation-1"))
     );
-    assert_eq!(request.get("target_history_id"), Some(&json!([1, 1, 1])));
-    assert_eq!(request.get("expected_head"), Some(&json!([1, 1, 1])));
+    assert_eq!(request.get("message_id"), Some(&json!("u2")));
+    assert!(request.get("target_history_id").is_none());
+    assert_eq!(request.get("expected_head"), Some(&json!([1, 1, 1, 1])));
     assert!(render_str(&mut engine).contains("Rewinding…"));
 
     engine
@@ -4733,35 +4788,27 @@ fn idle_double_escape_opens_rewind_picker_and_space_requests_canonical_rewind() 
             && body["expected_head"] == request["expected_head"]
     }));
 
+    recorded(
+        &mut engine,
+        14,
+        json!({
+            "kind": "rewind_committed", "target_history_id": [1, 1, 1, 1], "expected_head": [1, 1, 1, 1]
+        }),
+    );
     dispatch_event(
         &mut engine,
         json!({
             "kind": "conversation.projection.delta",
             "conversation_id": "conversation-1",
-            "sequence": 9,
-            "change": {
-                "kind": "rewind_committed",
-                "projection": {
-                    "id": "conversation-1",
-                    "messages": [
-                        { "id": "u1", "history_id": [1], "role": "user", "status": "completed",
-                          "visibility": "transcript", "text": "first prompt", "display_text": "first prompt" },
-                        { "id": "a1", "history_id": [1, 1], "role": "assistant", "status": "completed",
-                          "visibility": "transcript", "text": "answer", "display_text": "answer" }
-                    ],
-                    "exchanges": [], "turns": [], "compactions": [],
-                    "history_head": [1, 1],
-                    "pending_edit": { "source_history_id": [1, 1, 1], "text": "second\nline" }
-                },
-                "pending_edit": { "source_history_id": [1, 1, 1], "text": "second\nline" },
-                "history_head": [1, 1]
-            }
+            "sequence": 14,
+            "change": { "kind": "rewind_committed" }
         }),
     );
     let rewound = render_str(&mut engine);
     assert!(rewound.contains("Rewound to before this prompt"));
     assert!(rewound.contains("second"));
     assert!(rewound.contains("line"));
+    assert!(rewound.contains(r#"{"kept":[]}"#), "{rewound}");
     let state = engine.state_table().expect("state");
     assert_eq!(
         state.get::<String>("input_value").expect("restored input"),

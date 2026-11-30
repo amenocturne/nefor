@@ -8,7 +8,8 @@
 -- `tui.start`.
 --
 -- Inbound chat-contract events handled here:
---   conversation.active.changed, conversation.projection.delta,
+--   conversation.active.changed, conversation.fact.recorded,
+--   conversation.projection.delta,
 --   conversation.snapshot, chat.instruction.notice,
 --   chat.popup, chat.auth.status, chat.model.set_ack, chat.models.listed,
 --   chat.tool.popup_request, tool-gate.mode_changed,

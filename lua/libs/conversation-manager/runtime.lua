@@ -281,7 +281,7 @@ function M.build(options)
   local function handle_rewind_request(body)
     if replay_active() then return end
     if not nonempty(body.request_id) or not nonempty(body.conversation_id)
-        or type(body.target_history_id) ~= "table" or type(body.expected_head) ~= "table" then
+        or not nonempty(body.message_id) or type(body.expected_head) ~= "table" then
       send(conversation_protocol.rewind_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = "invalid_rewind_request" })
       return
@@ -296,13 +296,15 @@ function M.build(options)
         conversation_id = body.conversation_id, sequence = event.sequence, duplicate = duplicate }
     end
 
+    local current = store:owned(body.conversation_id)
+    local target = current and current.message_by_id[body.message_id]
     local frames
     local conversation, e, duplicate, event = store:append_rewind({
       event_id = "rewind:" .. body.request_id,
       conversation_id = body.conversation_id,
       kind = "rewind_committed",
       request_id = body.request_id,
-      target_history_id = domain.copy(body.target_history_id),
+      target_history_id = target and domain.copy(target.history_id),
       expected_head = domain.copy(body.expected_head),
     }, function(candidate, recorded)
       local change = projection.change(candidate, recorded)
@@ -315,7 +317,7 @@ function M.build(options)
         local admitted, err = check_frame(frame)
         if not admitted then return nil, admission_failure(err, rewind_too_large) end
       end
-      -- Restart regenerates the replacement with extra replay fields and
+      -- Restart regenerates the marker with extra replay fields and
       -- a fresh, same-width engine timestamp. The replay frame must fit too.
       local admitted, err = check_frame(encode(projection_delta(recorded, change, true)))
       if not admitted then return nil, admission_failure(err, rewind_too_large) end

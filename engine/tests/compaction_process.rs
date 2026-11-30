@@ -55,7 +55,7 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
     fs::write(
         dir.join("provider.lua"),
         if case == "rewind-admission" {
-            "-- idle test peer\n".into()
+            "nefor.on_ready_ok(function() nefor.emit_raw('rewind-fixture.ready', {}) end)\n".into()
         } else {
             format!("{preamble}dofile(ROOT..'/engine/tests/compaction_process/provider.lua')\n")
         },
@@ -622,28 +622,71 @@ fn manual_compaction_beyond_old_frame_limit() {
 }
 
 #[test]
-fn oversized_rewind_leaves_no_commit_and_restarts_on_original_branch() {
-    let (dir, result, _) = run_case_with_resume("rewind-admission", true);
+fn history_free_rewind_retains_prefix_beyond_frame_limit() {
+    use nefor::ncp::connection::MAX_LINE_BYTES;
+
+    let (dir, result, native) = run_case_with_resume("rewind-admission", true);
+    assert!(
+        native.is_empty(),
+        "offline rewind must not invoke a provider"
+    );
     let path = dir
         .join("sessions")
         .join(format!("{}.jsonl", result["session_id"].as_str().unwrap()));
     let log = fs::read_to_string(path).unwrap();
     let mut rewinds = Vec::new();
+    let mut retained_chunks = HashSet::new();
+    let mut retained_bytes = 0;
     for line in log.lines() {
         let row: Value = serde_json::from_str(line).unwrap();
         let Some(payload) = row["payload"].as_str() else {
             continue;
         };
+        assert!(payload.len() < MAX_LINE_BYTES, "durable frame plus LF fits");
         let frame: Value = serde_json::from_str(payload).unwrap();
         let body = &frame["body"];
-        if body["kind"] == "conversation.fact.recorded"
-            && body["event"]["kind"] == "rewind_committed"
-        {
-            assert_eq!(body["duplicate"], false);
-            rewinds.push(body["event"].clone());
+        if body["kind"] != "conversation.fact.recorded" {
+            continue;
+        }
+        let event = &body["event"];
+        assert_eq!(body["duplicate"], false);
+        match event["kind"].as_str().unwrap() {
+            "rewind_committed" => rewinds.push(event.clone()),
+            "content_chunk_appended"
+                if event["message_id"].as_str().unwrap().starts_with("large-") =>
+            {
+                assert!(retained_chunks.insert(event["message_id"].as_str().unwrap().to_owned()));
+                retained_bytes += event["chunk"]["data"].as_str().unwrap().len();
+            }
+            _ => {}
         }
     }
-    assert_eq!(rewinds.len(), 1, "only the small rewind becomes durable");
-    assert_eq!(rewinds[0]["target_history_id"], serde_json::json!([1]));
+    assert_eq!(retained_chunks.len(), 18);
+    assert!(
+        retained_bytes > MAX_LINE_BYTES,
+        "raw retained text bytes: {retained_bytes}"
+    );
+    assert_eq!(
+        rewinds.len(),
+        1,
+        "duplicates and stale requests do not persist"
+    );
+    assert_eq!(
+        rewinds[0]["target_history_id"],
+        serde_json::json!(vec![1; 19])
+    );
+    assert_eq!(rewinds[0]["expected_head"], serde_json::json!(vec![1; 20]));
     assert_eq!(rewinds[0]["sequence"], result["sequence"]);
+    assert!(rewinds[0].get("message_id").is_none());
+    let mut sibling = vec![1; 18];
+    sibling.push(2);
+    assert_eq!(result["edited_head"], serde_json::json!(sibling));
+    let max_frame = result["max_frame_bytes"].as_u64().unwrap() as usize;
+    assert!(max_frame <= MAX_LINE_BYTES);
+    for key in ["live_delta_bytes", "replay_delta_bytes"] {
+        let bytes = result[key].as_u64().unwrap();
+        assert!((1..1024).contains(&bytes), "{key}: {bytes}");
+    }
+    eprintln!("raw retained text: {retained_bytes} B; largest observed frame: {max_frame} B; rewind deltas (live/replay): {}/{} B",
+        result["live_delta_bytes"], result["replay_delta_bytes"]);
 }

@@ -1778,6 +1778,7 @@ local default_handlers = {
   [conversation_protocol.tool_result_reply.kind] = inspector_results.reply,
   [inspector_results.timeout_kind] = inspector_results.timeout,
   [conversation_protocol.active_changed.kind] = handle_conversation_event,
+  [conversation_protocol.fact_recorded.kind] = handle_conversation_event,
   [conversation_protocol.projection_delta.kind] = handle_conversation_event,
   [conversation_protocol.snapshot.kind]       = handle_conversation_event,
   [conversation_protocol.rewind_rejected.kind] = handle_rewind_rejected,
@@ -1888,7 +1889,7 @@ local function route_keys_and_popups(msg, state)
         { kind = "send_to", target = "engine", body = conversation_protocol.rewind_request {
           request_id = request_id,
           conversation_id = state.conversation_id,
-          target_history_id = selected.history_id,
+          message_id = selected.message_id,
           expected_head = p.expected_head or {},
         } },
       }

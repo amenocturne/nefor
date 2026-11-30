@@ -432,59 +432,82 @@ eq(replayed_reasoning, 0, "replay shows no reasoning from a retracted attempt")
 eq(#replayed_users, 1, "replay shows only the user's own input")
 eq(replayed_users[1], "question", "replay preserves the genuine user message")
 
--- Rewind deltas rebuild the active transcript and retain the exact pending
--- draft; the same state is reconstructed from a resumed snapshot.
+-- Both live and replayed markers restore the branch as of the rewind fact,
+-- even when replay has already delivered a subsequent replacement fact.
 do
-  local state = projection.new()
-  state = select(1, projection.reduce(state, {
-    kind = "conversation.active.changed", conversation_id = "rewind",
-  }))
-  local rewound = {
-    messages = {
-      { id = "u1", history_id = { 1 }, role = "user", status = "completed",
-        text = "first", display_text = "first" },
-      { id = "a1", history_id = { 1, 1 }, role = "assistant", status = "completed",
-        text = "answer", display_text = "answer" },
-    },
-    exchanges = {}, turns = {}, compactions = {}, history_head = { 1, 1 },
-    pending_edit = { source_history_id = { 1, 1, 1 }, text = "second\nline" },
-  }
-  local actions
-  state, actions = projection.reduce(state, {
-    kind = "conversation.projection.delta", conversation_id = "rewind", sequence = 9,
-    change = { kind = "rewind_committed", projection = rewound },
-  })
-  eq(state.pending_edit.text, "second\nline")
-  eq(#state.user_prompts, 1)
-  eq(state.user_prompts[1].text, "first")
-  eq(state.history_head[2], 1)
-  eq(actions[1].kind, "snapshot_reset")
-  eq(actions[#actions].kind, "rewind_restored")
-  eq(actions[#actions].pending_edit.text, "second\nline")
-
-  local resumed = projection.new()
-  resumed = select(1, projection.reduce(resumed, {
-    kind = "conversation.active.changed", conversation_id = "rewind",
-  }))
-  local resumed_actions
-  resumed, resumed_actions = projection.reduce(resumed, {
-    kind = "conversation.snapshot", conversation_id = "rewind", found = true,
-    projection = rewound,
-  })
-  eq(resumed.pending_edit.text, state.pending_edit.text,
-    "resume restores the pending source draft")
-  eq(resumed_actions[#resumed_actions].kind, "rewind_restored")
-
-  local cleared_actions
-  resumed, cleared_actions = projection.reduce(resumed, {
-    kind = "conversation.projection.delta", conversation_id = "rewind", sequence = 10,
-    change = { kind = "message_started", message = {
-      id = "u2-replacement", history_id = { 1, 2 }, role = "user",
-    } },
-  })
-  eq(resumed.pending_edit, nil)
-  eq(cleared_actions[1].kind, "rewind_cleared",
-    "replacement submission clears a replay-restored draft")
+  local function rewind(replay)
+    local state = projection.new()
+    local sequence = 0
+    local function fact(kind, event)
+      sequence = sequence + 1
+      event.kind, event.event_id, event.sequence = kind, "fact-" .. sequence, sequence
+      event.conversation_id = "rewind"
+      local actions
+      state, actions = projection.reduce(state, { kind = "conversation.fact.recorded", event = event })
+      eq(#actions, 0, "canonical facts do not duplicate ordinary delta rendering")
+    end
+    local function message(id, role, text, extra)
+      local started = extra or {}
+      started.message_id, started.role = id, role
+      fact("message_started", started)
+      fact("content_chunk_appended", { message_id = id, chunk = { kind = "text", data = text } })
+      fact("message_completed", { message_id = id })
+    end
+    fact("created", { provenance = { provider = "mock", model = "offline" } })
+    state = select(1, projection.reduce(state, {
+      kind = "conversation.active.changed", conversation_id = "rewind",
+    }))
+    fact("turn_started", { turn_id = "t1", run_id = "r1" })
+    message("u1", "user", "first", { turn_id = "t1" })
+    message("a1", "assistant", "answer", { turn_id = "t1" })
+    fact("turn_completed", { turn_id = "t1", run_id = "r1", terminal = { summary = "retained summary" } })
+    fact("response_usage_recorded", {
+      request_id = "retained", provider = "mock", model = "offline",
+      latest_response_usage = { kind = "completed_response", total_tokens = 30 },
+    })
+    message("u2", "user", "second\nline")
+    fact("response_usage_recorded", {
+      request_id = "removed", provider = "mock", model = "offline",
+      latest_response_usage = { kind = "completed_response", total_tokens = 110 },
+    })
+    fact("rewind_committed", { target_history_id = { 1, 1, 1 }, expected_head = { 1, 1, 1 } })
+    local rewind_sequence = sequence
+    if replay then
+      fact("message_started", { message_id = "u2-replacement", role = "user" })
+    end
+    local actions
+    state, actions = projection.reduce(state, {
+      kind = "conversation.projection.delta", conversation_id = "rewind", sequence = rewind_sequence,
+      replay = replay, change = { kind = "rewind_committed" },
+    })
+    eq(state.pending_edit.text, "second\nline")
+    eq(#state.user_prompts, 1)
+    eq(state.user_prompts[1].message_id, "u1")
+    eq(state.user_prompts[1].text, "first")
+    eq(#state.history_head, 2)
+    eq(state.messages.u2, nil)
+    eq(state.messages["u2-replacement"], nil)
+    eq(actions[1].kind, "snapshot_reset")
+    eq(actions[#actions].kind, "rewind_restored")
+    eq(actions[#actions].pending_edit.text, "second\nline")
+    eq(actions[#actions - 1].kind, "response_usage_restored")
+    eq(actions[#actions - 1].response_usage.request_id, "retained")
+    eq(actions[#actions - 2].kind, "turn_restored")
+    eq(actions[#actions - 2].status, "completed")
+    eq(actions[#actions - 2].terminal.summary, "retained summary")
+    if replay then
+      state, actions = projection.reduce(state, {
+        kind = "conversation.projection.delta", conversation_id = "rewind", sequence = sequence,
+        replay = true, change = { kind = "message_started", message = {
+          id = "u2-replacement", history_id = { 1, 1, 2 }, role = "user",
+        } },
+      })
+      eq(state.pending_edit, nil)
+      eq(actions[1].kind, "rewind_cleared", "replacement submission clears the replay-restored draft")
+    end
+  end
+  rewind(false)
+  rewind(true)
 
   local interrupted = projection.new()
   interrupted = select(1, projection.reduce(interrupted, {

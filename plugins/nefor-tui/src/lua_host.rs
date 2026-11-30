@@ -161,9 +161,16 @@ impl LuaHost {
         let nefor = lua.create_table()?;
         install_fs(&lua, &nefor)?;
         // NCP bodies are converted with mlua's serde bridge. Preserve and
-        // expose JSON array identity (especially `[]` versus `{}`) to the
-        // shared Lua wire validators without installing a second codec.
+        // expose JSON array identity (especially `[]` versus `{}`) to shared
+        // Lua code. Local transcript projection uses the same bridge to render
+        // structured message content as JSON.
         let json = lua.create_table()?;
+        let encode = lua.create_function(|lua, value: Value| {
+            let value: JsonValue = lua.from_value(value)?;
+            serde_json::to_string(&value)
+                .map_err(|err| mlua::Error::runtime(format!("nefor.json.encode: {err}")))
+        })?;
+        json.set("encode", encode)?;
         let array_metatable = lua.array_metatable();
         let is_array = lua.create_function(move |_, value: Value| {
             Ok(matches!(value, Value::Table(ref table)

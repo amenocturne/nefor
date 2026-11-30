@@ -1,8 +1,9 @@
--- Synthetic messages only: real engine ingress, manager, session persistence and restart.
+-- Synthetic messages only: real engine, manager, session persistence and restart.
 package.path = ROOT .. "/lua/?.lua;" .. ROOT .. "/lua/?/init.lua;" .. package.path
 local actor = require("core.actor")
 local ncp = require("core.ncp")
 function dispatch(log) ncp.dispatch(log) end
+function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
 actor.install()
 require("core.replay_window").install()
 local emit_as = require("core.envelope").emit_as
@@ -10,6 +11,7 @@ local json = nefor.json
 local service = require("libs.conversation-manager.service").new()
 local writer = service:writer()
 local equal = require("libs.conversation-manager.domain").equal
+local history_path = require("nefor.history_path")
 local sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
 actor.spawn(require("libs.conversation-manager.runtime").build { service = service })
 actor.spawn(sessions)
@@ -32,73 +34,113 @@ local function finish(result)
   nefor.engine.shutdown { code = 0, grace_ms = 1000, reason = "rewind fixture complete" }
 end
 
-local saved, head, sequence, event_ids, small_request
-local rejects, publication = 0, {}
+local large_count = 18
+local function large_text(i) return string.rep(string.char(64 + i), 1024 * 1024) end
+local function assert_message(c, id, path, text)
+  local message = assert(c.message_by_id[id], id)
+  assert(equal(message.history_id, path) and message.status == "completed", id)
+  assert(#message.chunks == 1 and message.chunks[1].data == text, id)
+end
+local witness, request
+local resume_done = false
+local publication = {}
+local max_frame_bytes = 0
+local function assert_rewound()
+  local c = assert(writer:owned("rewind"))
+  assert(equal(c.head, witness.retained_head) and c.last_sequence == witness.sequence)
+  assert(writer:stats().event_ids == witness.event_ids)
+end
+local function edit_after_replay()
+  -- resume_done can be queued before the final regenerated delta.
+  if not resume_done or not witness.replay_delta_bytes then return end
+  assert(table.concat(publication, ",") == "fact,delta")
+  assert_rewound()
+  prompt("edited", "edited prompt")
+end
 local function observe(entry)
+  max_frame_bytes = math.max(max_frame_bytes, #entry.payload + 1)
   local body = json.decode(entry.payload).body
   local kind = body.kind
-  assert(kind ~= "ncp.delivery_failed" and kind ~= "conversation-manager.diagnostic")
-  if kind == "sessions.session_start" and not resumed then
+  assert(kind ~= "ncp.delivery_failed" and kind ~= "conversation-manager.diagnostic"
+    and kind ~= "conversation.fact.rejected", tostring(body.code or kind))
+  if kind == "rewind-fixture.ready" then
+    assert(sessions.init(witness and witness.session_id))
+  elseif kind == "sessions.session_start" and not resumed then
     emit { kind = "chat.input.submit", text = "open synthetic session" }
     append("open", "created", { provenance = { session = body.session_id, purpose = "lead" } })
-    prompt("first", "first prompt")
-    -- Keep individual message-completed deltas small; only the replacement
-    -- containing the retained transcript should exceed admission.
-    for i = 1, 8 do prompt("large-" .. i, string.rep('"é', 256 * 1024)) end
-    prompt("last", "last prompt")
+    -- The retained text alone exceeds one frame, independent of JSON escaping.
+    for i = 1, large_count do prompt("large-" .. i, large_text(i)) end
+    prompt("original", "original prompt")
+    prompt("later", "later prompt")
     emit { kind = "conversation.active.set", conversation_id = "rewind", request_id = "activate" }
   elseif kind == "conversation.active.changed" and not resumed then
     local c = assert(writer:owned("rewind"))
-    head, sequence, event_ids = c.head, c.last_sequence, writer:stats().event_ids
-    assert(c.pending_edit == nil)
-    emit { kind = "conversation.rewind.request", request_id = "attempt", conversation_id = "rewind",
-      expected_head = head, target_history_id = head }
-  elseif kind == "conversation.rewind.rejected" then
-    assert(not resumed and body.request_id == "attempt" and body.conversation_id == "rewind")
-    assert(body.code == "conversation_context_too_large" and body.message:find("earlier prompt", 1, true))
-    local c = assert(writer:owned("rewind"))
-    assert(equal(c.head, head) and c.last_sequence == sequence and c.pending_edit == nil)
-    assert(writer:stats().event_ids == event_ids and #publication == 0)
-    rejects = rejects + 1
-    if rejects == 1 then
-      -- Same ID and head is a fresh rejection, not a duplicate acknowledgement.
-      emit { kind = "conversation.rewind.request", request_id = "attempt", conversation_id = "rewind",
-        expected_head = head, target_history_id = head }
-    else
-      emit { kind = "conversation.context.request", view = "model", request_id = "still-live", conversation_id = "rewind" }
-    end
-  elseif kind == "conversation.context.snapshot" and body.request_id == "still-live" then
-    assert(rejects == 2 and body.found and body.context.watermark == sequence and #publication == 0)
-    finish { session_id = sessions.current_id(), head = head, sequence = sequence, event_ids = event_ids }
-  elseif kind == "sessions.resume_done" then
-    local c = assert(writer:owned("rewind"))
-    assert(#publication == 0 and equal(c.head, saved.head) and c.last_sequence == saved.sequence and c.pending_edit == nil)
-    assert(writer:stats().event_ids == saved.event_ids)
-    small_request = { kind = "conversation.rewind.request", request_id = "attempt", conversation_id = "rewind",
-      expected_head = c.head, target_history_id = c.messages[1].history_id }
-    emit(small_request)
+    assert(#c.messages == large_count + 2)
+    witness = { session_id = sessions.current_id(), original_head = c.head,
+      retained_head = c.message_by_id["large-" .. large_count].history_id,
+      target_history_id = c.message_by_id.original.history_id,
+      sequence = c.last_sequence + 1, event_ids = writer:stats().event_ids + 1 }
+    request = { kind = "conversation.rewind.request", request_id = "attempt", conversation_id = "rewind",
+      expected_head = witness.original_head, message_id = "original" }
+    emit(request)
   elseif kind == "conversation.fact.recorded" and body.event.kind == "rewind_committed" then
-    assert(resumed and small_request and body.event.request_id == "attempt", "unexpected live or replayed fact")
-    assert(body.event.sequence == saved.sequence + 1)
+    local event = body.event
+    assert(event.request_id == "attempt" and event.conversation_id == "rewind")
+    assert(event.sequence == witness.sequence and equal(event.expected_head, witness.original_head))
+    assert(equal(event.target_history_id, witness.target_history_id) and event.message_id == nil)
     publication[#publication + 1] = body.duplicate and "duplicate fact" or "fact"
   elseif kind == "conversation.projection.delta" and body.change.kind == "rewind_committed" then
-    assert(resumed and small_request and not body.replay, "unexpected live or replayed replacement")
-    assert(body.sequence == saved.sequence + 1 and #body.change.projection.messages == 0)
-    assert(body.change.projection.pending_edit.text == "first prompt")
+    local change = body.change
+    assert(body.conversation_id == "rewind" and body.sequence == witness.sequence)
+    assert((body.replay == true) == resumed)
+    assert(equal(change, { kind = "rewind_committed" }), "rewind delta must only mark the commit")
     publication[#publication + 1] = "delta"
+    witness[resumed and "replay_delta_bytes" or "live_delta_bytes"] = #entry.payload + 1
+    if resumed then edit_after_replay() end
   elseif kind == "conversation.rewind.committed" then
-    assert(resumed and small_request and body.request_id == "attempt" and body.conversation_id == "rewind")
-    local c = assert(writer:owned("rewind"))
-    assert(#c.head == 0 and c.last_sequence == saved.sequence + 1 and c.pending_edit.text == "first prompt")
-    assert(writer:stats().event_ids == saved.event_ids + 1)
+    assert(not resumed and body.request_id == "attempt" and body.conversation_id == "rewind")
+    assert(body.sequence == witness.sequence)
+    assert_rewound()
     if body.duplicate then
       assert(table.concat(publication, ",") == "fact,delta,ack,duplicate fact")
-      finish { session_id = sessions.current_id(), sequence = body.sequence }
+      emit { kind = request.kind, request_id = "stale", conversation_id = request.conversation_id,
+        message_id = request.message_id, expected_head = request.expected_head }
     else
       assert(table.concat(publication, ",") == "fact,delta")
       publication[#publication + 1] = "ack"
-      emit(small_request)
+      emit(request)
     end
+  elseif kind == "conversation.rewind.rejected" then
+    assert(not resumed and body.request_id == "stale" and body.conversation_id == "rewind", body.code)
+    assert(body.code == "stale_rewind_target", body.code)
+    assert(table.concat(publication, ",") == "fact,delta,ack,duplicate fact")
+    assert_rewound()
+    witness.max_frame_bytes = max_frame_bytes
+    finish(witness)
+  elseif kind == "sessions.resume_done" then
+    assert(resumed and body.session_id == witness.session_id)
+    resume_done = true
+    edit_after_replay()
+  elseif resumed and kind == "conversation.projection.delta" and not body.replay
+      and body.change.kind == "message_completed" and body.change.message.id == "edited" then
+    assert(body.sequence == witness.sequence + 3)
+    assert(table.concat(publication, ",") == "fact,delta")
+    local c = assert(writer:owned("rewind"))
+    assert(c.last_sequence == witness.sequence + 3)
+    assert(#c.messages == large_count + 3)
+    assert(equal(history_path.parent(c.head), witness.retained_head))
+    assert(not equal(c.head, witness.target_history_id))
+    assert_message(c, "edited", c.head, "edited prompt")
+    assert_message(c, "original", witness.target_history_id, "original prompt")
+    assert_message(c, "later", witness.original_head, "later prompt")
+    local prefix = {}
+    for i = 1, large_count do
+      prefix[i] = 1
+      assert_message(c, "large-" .. i, prefix, large_text(i))
+    end
+    witness.edited_head = c.head
+    witness.max_frame_bytes = math.max(witness.max_frame_bytes, max_frame_bytes)
+    finish(witness)
   end
 end
 actor.spawn { name = "rewind-fixture", receive_msg = function(entry)
@@ -107,6 +149,5 @@ actor.spawn { name = "rewind-fixture", receive_msg = function(entry)
 end }
 if resumed then
   local file = assert(io.open(DIR .. "/result.json", "r"))
-  saved = json.decode(file:read("*a")); file:close()
+  witness = json.decode(file:read("*a")); file:close()
 end
-assert(sessions.init(saved and saved.session_id))

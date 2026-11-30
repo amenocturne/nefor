@@ -1773,76 +1773,147 @@ do
     "the relay turn carries the interruption reason")
 end
 
--- (replay gating + context rebuild) replayed input envelopes must not
--- re-orchestrate; manager projection/context rebuilds the next live seed.
+-- A live lead and a cold lead consume the same manager-recorded branch facts.
 do
   fresh_loop()
+  local manager = require("libs.conversation-manager.runtime")
   local replay_window = require("core.replay_window")
-  _test.fire_bus("sessions.replay.start", { session_id = "resume-1", count = 2 })
-  assert_eq(replay_window.active(), true, "replay window open")
-
-  send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "replayed input" })
-  assert_eq(find_kind(decode_calls(), "mag.execute"), nil,
-    "a replayed chat.input.submit must not spawn a turn")
-  assert_eq(find_kind(decode_calls(), "mag.load"), nil,
-    "a replayed chat.input.submit must not trigger a program load")
-
-  manager_conversation_id = "resumed-conversation"
-  local resumed_messages = {
-    { role = "user", content = "old question" },
-    { role = "assistant", content = "old answer" },
-    { role = "user", content = "tooled question" },
-    { role = "assistant", content = "",
-      tool_calls = { { id = "call-9", name = "list_dir", arguments = "{}" } } },
-    { role = "tool", tool_call_id = "call-9", name = "list_dir", content = "listing" },
-    { role = "assistant", content = "tooled answer" },
-  }
-  _test.calls_clear()
-  _test.fire_bus("sessions.replay.end", { session_id = "resume-1" })
-  assert_eq(find_kind(decode_calls(), "conversation.context.request"), nil,
-    "chunk completion does not query context")
-  _test.fire_bus("sessions.resume_done", { session_id = "resume-1" })
-  local query = find_kind(decode_calls(), "conversation.context.request")
-  assert(query ~= nil, "overall resume completion requests one manager context snapshot")
-  assert_eq(query.body.scope, "active_lead", "resume reads the active lead, not a projected id")
-  assert_eq(query.body.view, "model", "resume does not transfer message lists")
-  assert_eq(agentic_loop.is_ready(), false, "the first request waits for the snapshot")
-  local function late_replay_delta(change, sequence)
-    raw_send_to_loop("conversation-manager", {
-      kind = "conversation.projection.delta", replay = true,
-      conversation_id = manager_conversation_id, sequence = sequence, change = change,
-    })
+  local recorded, emitted = {}, {}
+  local function new_manager()
+    return manager.build {
+      check_frame = function() return true end,
+      emit = function(payload) emitted[#emitted + 1] = json.decode(payload).body end,
+    }
   end
-  late_replay_delta({ kind = "conversation_created", conversation = {
-    provenance = { surface = "lead", provider = "restored", model = "opening-model" },
-  } }, 1)
-  send_to_loop("conversation-manager", {
-    kind = "conversation.context.snapshot",
-    request_id = query.body.request_id,
-    conversation_id = manager_conversation_id,
-    found = true,
-    last_generation = { provider = "restored", model = "restored-model", reasoning_effort = "medium" },
-    context = {
-      watermark = 20,
-      history_length = #resumed_messages,
-      compaction = { status = "completed", checkpoint = { sealed = "resume" } },
-    },
-  })
+  local actor = new_manager()
+  local function send(body)
+    actor.receive_msg(make_entry("test", body))
+  end
+  local function deliver(remember)
+    for _, body in ipairs(emitted) do
+      if remember and body.kind == "conversation.fact.recorded" and not body.duplicate then
+        recorded[#recorded + 1] = body
+      end
+      if body.kind == "conversation.projection.delta" and body.change.kind == "rewind_committed" then
+        assert_eq(body.change.projection, nil, "the rewind marker carries no projection")
+      end
+      raw_send_to_loop("conversation-manager", body)
+    end
+    emitted = {}
+  end
 
-  late_replay_delta({ kind = "message_completed", context_messages = resumed_messages }, 20)
-  assert_eq(agentic_loop.is_ready(), true, "resume becomes ready with restored context")
-  assert_eq(agentic_loop.model_snapshot().provider, "restored", "resume restores the provider of the last generation")
-  assert_eq(agentic_loop.model_snapshot().model, "restored-model", "resume restores the model of the last generation")
-  assert_eq(agentic_loop.model_snapshot().reasoning_effort, "medium", "resume keeps existing reasoning restoration")
+  agentic_loop.submit("queued before creation", { submission_id = "rewind-queued" })
+  local created = assert(find_fact(decode_calls(), "created"))
+  manager_conversation_id = created.conversation_id
+  send({ kind = "conversation.fact.append", fact = created })
+  deliver(true)
+  local active = assert(find_kind(decode_calls(), "conversation.active.set"))
+  send(active.body)
+  deliver(true)
+  for _, call in ipairs(decode_calls()) do
+    if call.body.kind == "conversation.fact.append" and call.body.fact.kind ~= "created" then
+      send(call.body)
+      deliver(true)
+    end
+  end
+  local function fact(kind, id, fields)
+    fields.kind = kind
+    fields.event_id = id
+    fields.conversation_id = manager_conversation_id
+    send({ kind = "conversation.fact.append", fact = fields })
+    assert_eq(emitted[1].kind, "conversation.fact.recorded", kind)
+    deliver(true)
+  end
+  fact("turn_started", "start", { turn_id = "turn", run_id = "run",
+    provenance = { provider = "restored", model = "restored-model", reasoning_effort = "medium" } })
+  local function message(id, role, text)
+    fact("message_started", "open-" .. id, { message_id = id, role = role, turn_id = "turn" })
+    fact("content_chunk_appended", "chunk-" .. id, { message_id = id, chunk = { kind = "text", data = text } })
+    fact("message_completed", "close-" .. id, { message_id = id })
+  end
+  message("old-user", "user", "keep question")
+  message("old-answer", "assistant", "keep answer")
+  message("edited-user", "user", "edit this")
+  message("abandoned-answer", "assistant", "drop this answer")
+  fact("turn_completed", "end", { turn_id = "turn", run_id = "run" })
+  assert_eq(#agentic_loop.history(), 5)
+  local head = actor._internals.get(manager_conversation_id).history_head
+  local rewind = { kind = "conversation.rewind.request", request_id = "rewind",
+    conversation_id = manager_conversation_id, message_id = "edited-user", expected_head = head }
+
+  agentic_loop.relay_run_completion({ run_id = "independent-relay", status = "success", output = "keep relay" })
+  local state = agentic_loop._internals.state
+  assert_eq(#state.pending_user_inputs, 1)
+  assert_eq(#state.deferred_queue, 1)
+  _test.calls_clear()
+  send({ kind = rewind.kind, request_id = "missing", conversation_id = rewind.conversation_id,
+    message_id = "unknown", expected_head = head })
+  assert_eq(emitted[1].kind, "conversation.rewind.rejected")
+  deliver(true)
+  assert_eq(#state.pending_user_inputs, 1, "rejected rewind leaves queued input alone")
+  assert_eq(#agentic_loop.history(), 5, "rejected rewind leaves the local prefix alone")
+  assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil)
+  send(rewind)
+  assert_eq(emitted[2].change.kind, "rewind_committed")
+  local marker = emitted[2]
+  deliver(true)
+  local live_history = agentic_loop.history()
+  assert_eq(#live_history, 3)
+  assert_eq(live_history[1].role, "system")
+  assert_eq(live_history[2].content, "keep question")
+  assert_eq(live_history[3].content, "keep answer")
+  assert_eq(#state.pending_user_inputs, 0)
+  assert_eq(#state.deferred_queue, 1, "rewind does not cancel an unrelated relay obligation")
+  local terminal = assert(find_kind(decode_calls(), "agentic_loop.request_completed")).body
+  assert_eq(terminal.request_id, "rewind-queued")
+  assert_eq(terminal.status, "interrupted")
+  assert_eq(terminal.error.code, "conversation_rewound")
+  assert_eq(find_kind(decode_calls(), "conversation.context.request"), nil, "live rewind needs no query")
+  assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "rewind does not start a turn")
+  _test.calls_clear()
+  send(rewind)
+  assert_eq(emitted[1].duplicate, true)
+  deliver(false)
+  raw_send_to_loop("conversation-manager", marker)
+  assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil, "duplicates do not settle twice")
+
+  -- A fresh instance receives only the persisted facts, in multiple chunks.
+  fresh_loop()
+  actor = new_manager()
+  for i, body in ipairs(recorded) do
+    _test.fire_bus("sessions.replay.start", { session_id = "rewind-replay", count = 1 })
+    assert_eq(replay_window.active(), true)
+    if i == 1 then
+      send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "replayed input" })
+    end
+    send(body)
+    raw_send_to_loop("conversation-manager", body)
+    _test.fire_bus("sessions.replay.end", { session_id = "rewind-replay" })
+    deliver(false) -- replay-marked deltas can arrive after the chunk closes
+  end
+  assert_eq(find_kind(decode_calls(), "mag.load"), nil, "replayed input does not load a program")
+  assert_eq(find_kind(decode_calls(), "conversation.context.request"), nil, "chunks do not query context")
+  _test.fire_bus("sessions.resume_done", { session_id = "rewind-replay" })
+  local query = assert(find_kind(decode_calls(), "conversation.context.request"))
+  assert_eq(query.body.scope, "active_lead")
+  assert_eq(query.body.view, "model", "resume asks for metadata, not messages")
+  assert_eq(agentic_loop.is_ready(), false, "readiness waits for the manager to identify the active lead")
+  send(query.body)
+  assert_eq(emitted[1].context.messages, nil)
+  deliver(false)
+  assert_eq(agentic_loop.is_ready(), true)
+  assert(require("libs.conversation-manager.domain").equal(agentic_loop.history(), live_history),
+    "live rewind and cold replay produce identical lead history")
+  assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil, "replay does not settle old queue entries")
+  assert_eq(agentic_loop.model_snapshot().provider, "restored")
+  assert_eq(agentic_loop.model_snapshot().model, "restored-model")
+  assert_eq(agentic_loop.model_snapshot().reasoning_effort, "medium")
   assert_eq(find_kind(decode_calls(), "tool-gate.set_mode"), nil, "resume does not set process permission mode")
-  assert_eq(#agentic_loop.history(), 0, "resume metadata does not duplicate the manager's messages")
-
+  manager_conversation_id = created.conversation_id
   local exec = begin_turn("post-resume")
   local overlay = exec.body.params_overlay["actor:8:lead.llm"]
-  assert_eq(overlay.conversation_context, nil,
-    "the post-resume turn does not forward provider-private checkpoints")
-  assert_eq(overlay.history, nil,
-    "the post-resume turn does not duplicate universal messages")
+  assert_eq(overlay.conversation_context, nil, "post-resume turn does not forward provider-private checkpoints")
+  assert_eq(overlay.history, nil, "post-resume turn does not duplicate universal messages")
 end
 
 -- Session teardown clears the old conversation before the next turn.

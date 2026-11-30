@@ -532,8 +532,8 @@ eq(last_body().conversation_id, "replayed")
 eq(actor._internals.active_invocations()["provider-2"], nil,
   "cancel releases correlation")
 
--- Keep a large structured record in the retained prefix. Each fact and the
--- single transcript projection fit, but three copies of the prefix do not.
+-- Keep a large structured record in the retained prefix. The
+-- retained content must not appear in any rewind publication.
 local large_record = { value = string.rep("z", 2 * 1024 * 1024) }
 append_fact("retained-start", "message_started", { message_id = "retained", role = "system" })
 append_fact("retained-body", "content_chunk_appended", {
@@ -547,7 +547,7 @@ append_fact("edit-body", "content_chunk_appended", {
 append_fact("edit-end", "message_completed", { message_id = "edit" })
 
 -- Rewind is a correlated manager command. Only its canonical committed fact is
--- persisted; the delta replaces active projections and stale heads reject.
+-- persisted; the marker names its sequence and stale heads reject.
 local before_rewind = actor._internals.get("replayed")
 local rewind_target = before_rewind.messages[#before_rewind.messages].history_id
 local rewind_head = before_rewind.history_head
@@ -555,32 +555,42 @@ receive({
   kind = "conversation.rewind.request",
   request_id = "rewind-1",
   conversation_id = "replayed",
-  target_history_id = rewind_target,
+  message_id = "edit",
   expected_head = rewind_head,
 })
 eq(last_body().kind, "conversation.rewind.committed", last_body().code or "rewind commits")
 local rewind_delta = body_at(#emitted - 1)
 eq(rewind_delta.kind, "conversation.projection.delta")
 eq(rewind_delta.change.kind, "rewind_committed")
-local wire_bytes = #emitted[#emitted - 1] + 1
-assert(wire_bytes <= 16 * 1024 * 1024, "rewind delta exceeds NCP limit: " .. wire_bytes)
-eq(rewind_delta.change.context, nil, "rewind sends only one representation of the retained history")
-eq(rewind_delta.change.projection.pending_edit.text, "edit me")
-local retained = rewind_delta.change.projection.messages
-assert(retained[#retained].content.value == large_record.value, "retained projection does not truncate content")
-local lead = require("libs.agentic-loop.conversation_projection").new()
-lead:apply_delta({ conversation_id = "replayed", sequence = 1, change = { kind = "conversation_created" } })
-assert(lead:apply_delta(rewind_delta))
-assert(require("libs.conversation-manager.domain").equal(lead:history(), reader:context("replayed").messages),
-  "lead reconstructs the same provider-neutral history from the rewind projection")
+for i = #emitted - 2, #emitted do
+  assert(#emitted[i] < 1024, "rewind publication contains history")
+end
+eq(rewind_delta.change.projection, nil)
+eq(rewind_delta.change.context, nil)
+local after = reader:conversation("replayed")
+eq(after.pending_edit.text, "edit me")
+eq(after.messages[#after.messages].content.value, large_record.value)
 local rewind_fact = body_at(#emitted - 2)
 eq(rewind_fact.kind, "conversation.fact.recorded")
 eq(rewind_fact.event.kind, "rewind_committed")
+local equal = require("libs.conversation-manager.domain").equal
+assert(equal(rewind_fact.event.target_history_id, rewind_target))
+eq(rewind_fact.event.message_id, nil, "durable fact format remains unchanged")
+receive({ kind = "conversation.rewind.request", request_id = "rewind-1",
+  conversation_id = "replayed", message_id = "edit", expected_head = rewind_head })
+eq(last_body().duplicate, true)
+eq(last_body().sequence, rewind_delta.sequence)
+receive({ kind = "conversation.rewind.request", request_id = "rewind-1",
+  conversation_id = "replayed", message_id = "missing", expected_head = rewind_head })
+eq(last_body().code, "event_id_conflict")
+receive({ kind = "conversation.rewind.request", request_id = "bad-target",
+  conversation_id = "replayed", message_id = "missing", expected_head = rewind_head })
+eq(last_body().code, "invalid_rewind_target")
 receive({
   kind = "conversation.rewind.request",
   request_id = "rewind-stale",
   conversation_id = "replayed",
-  target_history_id = rewind_target,
+  message_id = "edit",
   expected_head = rewind_head,
 })
 eq(last_body().kind, "conversation.rewind.rejected")

@@ -12,7 +12,7 @@
 -- terminal `mag.run_result` closes the turn, and the constellation dies.
 --
 -- What outlives turns lives in conversation-manager. This actor caches only
--- its universal context projection and never folds provider or MAG facts.
+-- its universal context locally and never folds provider or MAG transport.
 -- What remains HERE is queueing/orchestration — one arrival-order selector over
 --     human and dispatched-run completion payloads, correlated provider-boundary
 --     delivery, model/profile switching, and the
@@ -821,7 +821,8 @@ local function new(opts, test_hooks)
     return true
   end
 
-  local function discard_pending_inputs()
+  local function discard_pending_inputs(reason)
+    reason = reason or { code = "interrupted", message = "Queued request was cancelled" }
     local inputs = state.pending_user_inputs
     state.pending_user_inputs = {}
     for _, group in ipairs(state.pending_steer and state.pending_steer.groups or {}) do
@@ -832,9 +833,7 @@ local function new(opts, test_hooks)
     end
     for _, input in ipairs(inputs) do
       for _, request_id in ipairs(input.submission_ids or {}) do
-        request_lifecycle:force(request_id, "interrupted", {
-          code = "interrupted", message = "Queued request was cancelled",
-        })
+        request_lifecycle:force(request_id, "interrupted", reason)
         request_lifecycle:release(request_id, "input:" .. request_id)
       end
     end
@@ -1521,7 +1520,7 @@ local function new(opts, test_hooks)
   }
 
   local function handle_conversation_projection_delta(body)
-    -- Resume takes an authoritative snapshot after replay, not these queued deltas.
+    -- Replay folds recorded facts without running live delta side effects.
     if body.replay == true or replay_window.active() then return end
     local change = body.change
     if type(change) ~= "table" then return end
@@ -1529,6 +1528,14 @@ local function new(opts, test_hooks)
       if state.pending_conversation_create == nil or body.conversation_id ~= state.conversation_id then return end
     end
     if not state.conversation:apply_delta(body) then return end
+
+    if change.kind == "rewind_committed" then
+      -- The chat replaces the old draft and its optimistic human queue. Relay
+      -- completions are separate obligations and remain queued for later.
+      state.delivery_paused = true
+      discard_pending_inputs({ code = "conversation_rewound", message = "Queued request was dropped by rewind" })
+      return
+    end
 
     if change.kind == "content_chunk_appended" then
       local turn = state.current_turn
@@ -1662,7 +1669,7 @@ local function new(opts, test_hooks)
     -- The manual query fences the cutoff; it does not replace local history.
     local found = manual and body.found == true and body.conversation_id == state.conversation_id
       and type(body.context) == "table"
-    if not manual and not empty_resume then found = state.conversation:apply_snapshot(body) end
+    if not manual and not empty_resume then found = state.conversation:apply_snapshot(body, resume) end
     if not empty_resume and not found then
       if pending.reason == "manual-compaction" then
         local compaction = state.pending_compaction
@@ -2055,6 +2062,11 @@ local function new(opts, test_hooks)
     -- Engine shutdown — sessions handles persistence; nothing for us.
     if kind == "engine.shutdown" then return end
 
+    if kind == conversation_protocol.fact_recorded.kind then
+      local err = state.conversation:apply_recorded(body.event, state.conversation_id)
+      if err then nefor.log.error("agentic-loop: recorded conversation fact rejected", err) end
+      return
+    end
     if kind == conversation_protocol.projection_delta.kind then
       handle_conversation_projection_delta(body)
       return

@@ -522,8 +522,6 @@ function M.change(after, event, previous_tool_call_id)
     change.message_end = turn.message_end
     change.watermark = turn.sequence_end or event.sequence
     change.terminal = domain.copy(turn.terminal)
-  elseif kind == "rewind_committed" then
-    change.projection = M.conversation(after, true)
   elseif kind:sub(1, #"context_compaction") == "context_compaction" then
     local compaction = after.compaction_by_id[event.request_id]
     change.kind = kind:gsub("_requested$", "_pending")
