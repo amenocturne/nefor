@@ -1,0 +1,42 @@
+import nefor.{&&&, >>>, ProviderInput, TextAnswer, Toolset, ToolApprovalPolicy, compile_topology, disabled_compaction, source}
+import core.types.{Either}
+import nefor.graph as graph
+import nefor.graph.named as named
+import nefor.llm as model
+import nefor.wire as wire
+
+type Task {instruction: String}
+type Context {priority: Int}
+
+// An authored product is assembled before delivery as one typed value.
+let prompt = source("task", Task {instruction: "Review"}) &&& source("context", Context {priority: 7})
+let projected = prompt >>> model.prompt_projection<(Task, Context)>("project-prompt")
+
+// The existing ProviderInput model factory can be wired directly, without
+// instantiating the old agent or changing the ordinary String prompt port.
+let reasoner: graph.Node<ProviderInput, model.ModelAnswer> = {
+  let id = "model"
+  let spec = model.AgentSpec {
+    compaction_policy: disabled_compaction, provider: "chatgpt-provider", model: "opus",
+    reasoning_effort: model.OptionalReasoningEffort {present: false, value: ""},
+    model_profile: model.no_model_profile, system: "Answer briefly.",
+    toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: []},
+  }
+  let input = graph.port(id, type_tag<ProviderInput>(), "generic-provider.ProviderOut")
+  let calls = graph.port(id, type_tag<wire.ToolCalls>(), "generic-tool.ToolCalls")
+  let answer = type_tag<model.ModelAnswer>()
+  let out = graph.port(id, answer, "nefor.agent.Result")
+  let params = model.llm_params(spec, type_evidence(type_tag<TextAnswer>()))
+  let actor = graph.closed_actor(id, model.llm_factory, [type_evidence(answer)], params, graph.store_port(input), [graph.store_port(calls), graph.store_port(out)], [])
+  graph.node(id, "ordinary", [actor], [], [], input, out)
+}
+
+let model_node = projected >>> reasoner
+let calls_port = graph.port("model", type_tag<wire.ToolCalls>(), "generic-tool.ToolCalls")
+let model_ports = named.subgraph(model_node, [], [named.whole_output("answer", model_node), named.wire_output("calls", calls_port)])
+let sink = graph.output<Either<model.ModelAnswer, wire.ToolCalls>>("result")
+let terminal = named.subgraph(sink, [named.input_alternative("answer", sink, "Left"), named.input_alternative("calls", sink, "Right")], [])
+compile_topology((|topology| => graph.add_edges(topology, [
+  named.edge(model_ports, "answer", terminal, "answer"),
+  named.edge(model_ports, "calls", terminal, "calls"),
+])) : fn(graph.Graph) -> graph.Graph)

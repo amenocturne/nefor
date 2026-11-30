@@ -1851,6 +1851,7 @@ enum ModelCase {
         expected: &'static str,
     },
     ToolRounds,
+    TypedPrompt,
     SplitPorts {
         staged: bool,
         cancel: bool,
@@ -2321,6 +2322,7 @@ async fn check_authored_model(case: ModelCase) {
         ModelCase::SplitPorts { staged, cancel } => Some((*staged, *cancel)),
         _ => None,
     };
+    let typed_prompt = matches!(&case, ModelCase::TypedPrompt);
     let two_full_turns = matches!(&case, ModelCase::TwoModels);
     let prompt_only = matches!(
         &case,
@@ -2351,6 +2353,7 @@ async fn check_authored_model(case: ModelCase) {
             .replace("tools: [\"echo\"]", "tools: []")
             .replace(MODEL_CALLS, "")
             .replace(MODEL_RETURN, ""),
+        ModelCase::TypedPrompt => include_str!("fixtures/model-node/typed-prompt.mag").to_owned(),
         ModelCase::ToolRounds => MODEL_NODE
             // Repeating the same authored edges must not dispatch either leg twice.
             .replace(MODEL_CALLS, &format!("{MODEL_CALLS}\n{MODEL_CALLS}"))
@@ -2379,6 +2382,23 @@ async fn check_authored_model(case: ModelCase) {
         None,
         move |request| {
             let messages = request["messages"].as_array().unwrap();
+            if typed_prompt {
+                let typed: Vec<_> = messages
+                    .iter()
+                    .filter(|msg| msg["role"] == "user")
+                    .map(|msg| &msg["content"])
+                    .collect();
+                assert_eq!(typed.len(), 1, "{messages:?}");
+                let root = &typed[0]["mag_type"]["root"];
+                assert_eq!(root["kind"], "product");
+                assert_eq!(root["components"][0]["name"], "main.Task");
+                assert_eq!(root["components"][1]["name"], "main.Context");
+                assert_eq!(
+                    typed[0]["value"],
+                    json!([{ "instruction": "Review" }, { "priority": 7 }])
+                );
+                return;
+            }
             let users: Vec<_> = messages
                 .iter()
                 .filter(|msg| msg["role"] == "user")
@@ -2522,6 +2542,10 @@ async fn check_authored_model(case: ModelCase) {
         "kind":"mag.execute", "id":"exec-model", "session_id":SESSION_ID, "run_id":"standalone-model", "artifact":artifact,
     }))).await;
 
+    if typed_prompt {
+        check_typed_prompt(&mut stdin, &mut reader).await;
+        return;
+    }
     if let Some((_, cancel)) = split {
         check_split_ports(&mut stdin, &mut reader, cancel).await;
         return;
@@ -2807,5 +2831,44 @@ async fn check_authored_model(case: ModelCase) {
         );
         let sequence = arrival_id.strip_prefix("arrival:").unwrap();
         assert_eq!(path, output_dir.join(format!("@arrival-{sequence}.output")));
+    }
+}
+
+#[tokio::test]
+async fn authored_typed_prompt_projects_an_assembled_value_to_the_model() {
+    check_authored_model(ModelCase::TypedPrompt).await;
+}
+
+async fn check_typed_prompt(stdin: &mut ChildStdin, reader: &mut ProcessReader) {
+    let mut requests = 0;
+    loop {
+        let event = read_outgoing(reader, "typed model turn").await;
+        let body = event_body(&event).unwrap();
+        match body_kind(body) {
+            Some("conversation.provider.invoke.request") => {
+                requests += 1;
+                assert_eq!(requests, 1);
+                send_event(
+                    stdin,
+                    completed(
+                        body["request_id"].as_str().unwrap(),
+                        json!({"text": "reviewed", "finish_reason": "stop"}),
+                    ),
+                )
+                .await;
+            }
+            Some("mag.arrival") if body["from"] == "model" => {
+                assert_eq!(requests, 1);
+                assert_eq!(
+                    body["value"]["value"],
+                    json!({"constructor":"Ok", "value":"reviewed"})
+                );
+                return;
+            }
+            Some("mag.error" | "mag.run_failed" | "mag.run_result") => {
+                panic!("unexpected typed prompt outcome: {body:?}")
+            }
+            _ => {}
+        }
     }
 }
