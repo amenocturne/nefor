@@ -14,7 +14,12 @@ function M.new()
     return store:append(fact)
   end
 
+  function writer:append_rewind(fact, admit)
+    return store:append_rewind(fact, admit)
+  end
+
   function writer:apply_recorded(event)
+
     return store:apply_recorded(event)
   end
 

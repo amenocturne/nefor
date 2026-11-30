@@ -121,6 +121,21 @@ pub trait EngineOps: Send + Sync {
     fn request_shutdown(&self, _code: i32, _reason: String, _grace_ms: u64) {}
 }
 
+fn admission_result(
+    lua: &Lua,
+    result: Result<(), AdmissionError>,
+) -> mlua::Result<(Option<bool>, Option<Table>)> {
+    match result {
+        Ok(()) => Ok((Some(true), None)),
+        Err(error) => {
+            let value = lua.create_table()?;
+            value.set("code", error.kind())?;
+            value.set("message", error.to_string())?;
+            Ok((None, Some(value)))
+        }
+    }
+}
+
 fn parse_send_args(
     binding: &str,
     args: mlua::Variadic<Value>,
@@ -223,17 +238,16 @@ pub fn install_engine(
     let ops_for_try_send = Arc::clone(&ops);
     let try_send_fn = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
         let (target, payload) = parse_send_args("try_send", args)?;
-        match ops_for_try_send.send(target, payload) {
-            Ok(()) => Ok((Some(true), None)),
-            Err(error) => {
-                let value = lua.create_table()?;
-                value.set("code", error.kind())?;
-                value.set("message", error.to_string())?;
-                Ok((None, Some(value)))
-            }
-        }
+        admission_result(lua, ops_for_try_send.send(target, payload))
     })?;
     engine.set("try_send", try_send_fn)?;
+
+    engine.set(
+        "check_frame",
+        lua.create_function(|lua, payload: String| {
+            admission_result(lua, admit_frame(payload).map(drop))
+        })?,
+    )?;
 
     // nefor.engine.deliver(peer, payload) — write `payload` to one peer's
     // stdin without appending a log entry. Used by the dispatch hook's

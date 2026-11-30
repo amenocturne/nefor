@@ -443,12 +443,16 @@ handlers.rewind_committed = function(c, event)
   if prompt == nil then
     return err("invalid_rewind_target", { target_history_id = copy(event.target_history_id) })
   end
-  c.head = history_path.parent(message.history_id)
-  c.pending_edit = {
+  -- Rewind admission needs a candidate while the store still owns the old
+  -- head, edit and sequence. Only top-level fields change in this fold.
+  local after = {}
+  for key, value in pairs(c) do after[key] = value end
+  after.head = history_path.parent(message.history_id)
+  after.pending_edit = {
     source_history_id = copy(message.history_id),
     text = prompt,
   }
-  return c
+  return after
 end
 
 -- Policy is rebuilt from applicable facts so rewinding never manufactures an epoch.

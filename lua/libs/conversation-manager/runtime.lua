@@ -14,6 +14,7 @@ local compact_advice = "The conversation is too large to send. Try /compact or s
 -- A frozen compaction input can itself exceed admission. Trying the same
 -- compaction again cannot resolve that failure.
 local compaction_too_large = "The conversation is too large to compact. Start a new session to continue."
+local rewind_too_large = "This rewind is too large to apply. Try an earlier prompt or start a new session."
 local full_query_too_large = "The full conversation query reply is too large to send."
 
 local function admission_failure(err, message)
@@ -36,7 +37,10 @@ function M.build(options)
     emit(payload)
     return true
   end) or function(payload) return nefor.engine.try_send(payload) end
+  local check_frame = options.check_frame
+    or function(payload) return nefor.engine.check_frame(payload) end
   local replay_active = options.replay_active or replay_window.active
+
   local service = options.service or service_lib.new()
   local store = service:writer()
   local reader = service:reader()
@@ -99,18 +103,24 @@ function M.build(options)
     active_conversation_id = nil
   end
 
+  local function recorded_fact(event, duplicate)
+    return conversation_protocol.fact_recorded { event = event, duplicate = duplicate, session_id = session_id }
+  end
+
+  local function projection_delta(event, change, replay)
+    return conversation_protocol.projection_delta {
+      session_id = replay and session_id or nil,
+      conversation_id = event.conversation_id,
+      sequence = event.sequence,
+      replay = replay,
+      change = change,
+    }
+  end
+
   local function publish_recorded(event, duplicate, conversation, previous_tool_call_id)
-    send(conversation_protocol.fact_recorded {
-      event = event,
-      duplicate = duplicate,
-      session_id = session_id,
-    })
+    send(recorded_fact(event, duplicate))
     if not duplicate then
-      local delta = conversation_protocol.projection_delta {
-        conversation_id = event.conversation_id,
-        sequence = event.sequence,
-        change = projection.change(conversation, event, previous_tool_call_id),
-      }
+      local delta = projection_delta(event, projection.change(conversation, event, previous_tool_call_id))
       if event.kind == "context_compaction_requested" then
         local sent, err = try_emit(encode(delta))
         if not sent then return admission_failure(err, compaction_too_large) end
@@ -154,13 +164,7 @@ function M.build(options)
     local conversation, e, duplicate = store:apply_recorded(event)
     if e then diagnose(body.event, e) end
     if conversation and not duplicate and replay_active() and event.kind ~= "context_compaction_requested" then
-      send(conversation_protocol.projection_delta {
-        session_id = session_id,
-        conversation_id = event.conversation_id,
-        sequence = event.sequence,
-        replay = true,
-        change = projection.change(conversation, event),
-      })
+      send(projection_delta(event, projection.change(conversation, event), true))
     end
     if conversation and not duplicate and event.kind == "active_selected" then
       active_conversation_id = event.conversation_id
@@ -288,24 +292,48 @@ function M.build(options)
         conversation_id = body.conversation_id, code = "inactive_conversation" })
       return
     end
-    local conversation, e, duplicate, event = store:append({
+    local function acknowledgement(event, duplicate)
+      return conversation_protocol.rewind_committed { request_id = body.request_id,
+        conversation_id = body.conversation_id, sequence = event.sequence, duplicate = duplicate }
+    end
+
+    local frames
+    local conversation, e, duplicate, event = store:append_rewind({
       event_id = "rewind:" .. body.request_id,
       conversation_id = body.conversation_id,
       kind = "rewind_committed",
       request_id = body.request_id,
       target_history_id = domain.copy(body.target_history_id),
       expected_head = domain.copy(body.expected_head),
-    })
+    }, function(candidate, recorded)
+      local change = projection.change(candidate, recorded)
+      frames = {
+        encode(recorded_fact(recorded, false)),
+        encode(projection_delta(recorded, change)),
+        encode(acknowledgement(recorded, false)),
+      }
+      for _, frame in ipairs(frames) do
+        local admitted, err = check_frame(frame)
+        if not admitted then return nil, admission_failure(err, rewind_too_large) end
+      end
+      -- Restart regenerates the replacement with extra replay fields and
+      -- a fresh, same-width engine timestamp. The replay frame must fit too.
+      local admitted, err = check_frame(encode(projection_delta(recorded, change, true)))
+      if not admitted then return nil, admission_failure(err, rewind_too_large) end
+      return true
+    end)
     if not conversation then
       send(conversation_protocol.rewind_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = e.code,
-        context = domain.copy(e.context) })
+        context = domain.copy(e.context), message = e.message })
       return
     end
-    publish_recorded(event, duplicate, conversation)
-    send(conversation_protocol.rewind_committed { request_id = body.request_id,
-      conversation_id = body.conversation_id,
-      sequence = event.sequence, duplicate = duplicate })
+    if duplicate then
+      send(recorded_fact(event, true))
+      send(acknowledgement(event, true))
+    else
+      for _, frame in ipairs(frames) do emit(frame) end
+    end
   end
 
   local function handle_compaction_request(body)

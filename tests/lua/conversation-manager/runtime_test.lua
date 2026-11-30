@@ -5,6 +5,7 @@ local json = nefor.json
 local emitted = {}
 local replaying = false
 local actor = runtime.build({
+  check_frame = function() return true end,
   json = json,
   now = function() return "2026-08-05T00:00:00Z" end,
   emit = function(payload) emitted[#emitted + 1] = payload end,

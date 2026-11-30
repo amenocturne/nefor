@@ -41,14 +41,23 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
         serde_json::to_string(&dir).unwrap(),
         serde_json::to_string(case).unwrap()
     );
+    let init = if case == "rewind-admission" {
+        "rewind"
+    } else {
+        "init"
+    };
     fs::write(
         dir.join("init.lua"),
-        format!("{preamble}dofile(ROOT..'/engine/tests/compaction_process/init.lua')\n"),
+        format!("{preamble}dofile(ROOT..'/engine/tests/compaction_process/{init}.lua')\n"),
     )
     .unwrap();
     fs::write(
         dir.join("provider.lua"),
-        format!("{preamble}dofile(ROOT..'/engine/tests/compaction_process/provider.lua')\n"),
+        if case == "rewind-admission" {
+            "-- idle test peer\n".into()
+        } else {
+            format!("{preamble}dofile(ROOT..'/engine/tests/compaction_process/provider.lua')\n")
+        },
     )
     .unwrap();
     let mut source =
@@ -570,4 +579,31 @@ fn manual_compaction_beyond_old_frame_limit() {
     let tail = context["tail_messages"].as_array().unwrap();
     assert_eq!(tail.len(), 1);
     assert_eq!(tail[0]["content"], "continued");
+}
+
+#[test]
+fn oversized_rewind_leaves_no_commit_and_restarts_on_original_branch() {
+    let (dir, result, _) = run_case_with_resume("rewind-admission", true);
+    let path = dir
+        .join("sessions")
+        .join(format!("{}.jsonl", result["session_id"].as_str().unwrap()));
+    let log = fs::read_to_string(path).unwrap();
+    let mut rewinds = Vec::new();
+    for line in log.lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let Some(payload) = row["payload"].as_str() else {
+            continue;
+        };
+        let frame: Value = serde_json::from_str(payload).unwrap();
+        let body = &frame["body"];
+        if body["kind"] == "conversation.fact.recorded"
+            && body["event"]["kind"] == "rewind_committed"
+        {
+            assert_eq!(body["duplicate"], false);
+            rewinds.push(body["event"].clone());
+        }
+    }
+    assert_eq!(rewinds.len(), 1, "only the small rewind becomes durable");
+    assert_eq!(rewinds[0]["target_history_id"], serde_json::json!([1]));
+    assert_eq!(rewinds[0]["sequence"], result["sequence"]);
 }

@@ -42,7 +42,7 @@ local function fingerprint(value)
   return tostring(#encoded) .. ":" .. tostring(first) .. ":" .. tostring(second)
 end
 
-local function append_to(conversations, event_index, fact, stats)
+local function append_to(conversations, event_index, fact, stats, admit_rewind)
   if type(fact) ~= "table" then return domain.error("invalid_event", { value_type = type(fact) }) end
   if type(fact.event_id) ~= "string" or fact.event_id == "" then
     return domain.error("invalid_event_id", { kind = fact.kind })
@@ -75,13 +75,19 @@ local function append_to(conversations, event_index, fact, stats)
   local folded, e = domain.fold(current, event)
   if not folded then return nil, e end
 
-  conversations[fact.conversation_id] = folded
-  event_index[fact.event_id] = {
+  if admit_rewind then
+    local admitted, failure = admit_rewind(folded, event)
+    if not admitted then return nil, failure end
+  end
+
+  local index_entry = {
     conversation_id = fact.conversation_id,
     sequence = event.sequence,
     fact_fingerprint = fingerprint(fact),
     event_fingerprint = fingerprint(event),
   }
+  conversations[fact.conversation_id] = folded
+  event_index[fact.event_id] = index_entry
   return folded, nil, false, domain.copy(event)
 end
 
@@ -154,7 +160,15 @@ function M.new()
     return append_to(conversations, event_index, fact, stats)
   end
 
+  -- The rewind fold leaves current state untouched. The synchronous check
+  -- may inspect the candidate, but must not mutate or publish it.
+  function store:append_rewind(fact, admit)
+    assert(fact.kind == "rewind_committed" and type(admit) == "function")
+    return append_to(conversations, event_index, fact, stats, admit)
+  end
+
   function store:apply_recorded(event)
+
     return apply_recorded_to(conversations, event_index, event, stats)
   end
 

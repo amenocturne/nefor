@@ -1727,9 +1727,9 @@ local function handle_rewind_rejected(msg, state)
     popup = {
       variant = "warning",
       title = "Rewind unavailable",
-      body = msg.code == "stale_rewind_target"
+      body = msg.message or (msg.code == "stale_rewind_target"
           and "The conversation changed before this rewind could be applied."
-        or "The selected prompt can no longer be rewound.",
+        or "The selected prompt can no longer be rewound."),
     },
   }), {}
 end

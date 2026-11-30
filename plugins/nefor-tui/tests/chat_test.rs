@@ -4696,6 +4696,43 @@ fn idle_double_escape_opens_rewind_picker_and_space_requests_canonical_rewind() 
         "submission waits until the canonical rewind settles"
     );
 
+    let rejection = |request_id: &serde_json::Value| {
+        json!({
+            "kind": "conversation.rewind.rejected",
+            "request_id": request_id,
+            "conversation_id": "conversation-1",
+            "code": "conversation_context_too_large",
+            "message": "This rewind is too large to apply. Try an earlier prompt or start a new session."
+        })
+    };
+    dispatch_event(&mut engine, rejection(&json!("unrelated")));
+    let pending: mlua::Table = engine
+        .state_table()
+        .expect("state")
+        .get("pending_rewind")
+        .expect("unrelated rejection does not clear the pending rewind");
+    assert_eq!(
+        pending.get::<String>("request_id").expect("pending ID"),
+        request["request_id"].as_str().unwrap()
+    );
+    dispatch_event(&mut engine, rejection(&request["request_id"]));
+    let rejected = render_str(&mut engine);
+    assert!(!rejected.contains("Rewinding…"));
+    assert!(rejected.contains("Rewind unavailable"));
+    assert!(rejected.contains("earlier prompt"), "{rejected}");
+
+    engine.handle_key(key("escape")).expect("dismiss rejection");
+    engine.handle_key(key("escape")).expect("arm retry");
+    engine
+        .handle_key(key("escape"))
+        .expect("reopen picker after rejection");
+    dispatch_event(&mut engine, json!({ "kind": "key.space" }));
+    assert!(engine.take_emit_queue().iter().any(|(_, body)| {
+        body["kind"] == "conversation.rewind.request"
+            && body["request_id"] != request["request_id"]
+            && body["expected_head"] == request["expected_head"]
+    }));
+
     dispatch_event(
         &mut engine,
         json!({
