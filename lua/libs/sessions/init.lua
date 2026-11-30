@@ -11,17 +11,17 @@
 --
 -- ## Public bus protocol
 --
--- Six control events. None are persisted (anything whose body.kind
+-- Control events. None are persisted (anything whose body.kind
 -- starts with `sessions.` is dropped from disk).
 --
---   sessions.session_start { session_id, from_resume?, request_id? }
+--   sessions.session_start { session_id, from_resume?, request_id?, resume_id? }
 --   sessions.session_end   { session_id }
 --   sessions.transition_failed { operation, request_id?, session_id?, message }
 --   sessions.resume_loading { session_id, request_id? }
 --   sessions.replay.start   { session_id, request_id?, count }
 --   sessions.replay.progress { session_id, request_id?, replayed, total }
 --   sessions.replay.end     { session_id, request_id? }
---   sessions.resume_done    { session_id, request_id?, replayed }
+--   sessions.resume_done    { session_id, request_id?, replayed, resume_id }
 --     ↑ emitted
 --
 --   sessions.resume_request { session_id }
@@ -460,7 +460,8 @@ local function new(options, test_hooks)
   ---@param target_session_id string
   ---@param show_loading boolean|nil
   ---@param request_id string|nil
-  local function do_resume(target_session_id, show_loading, request_id)
+  ---@param resume_id string|nil Opening identity supplied by the startup composition, if already allocated.
+  local function do_resume(target_session_id, show_loading, request_id, resume_id)
     if show_loading == nil then show_loading = true end
 
     local acquired
@@ -504,8 +505,9 @@ local function new(options, test_hooks)
     state.current_session_file = fh
     state.should_prune_session = not had_content
 
+    resume_id = resume_id or uuid_v4()
     send_control(session_protocol.session_start {
-      session_id = target_session_id, from_resume = true, request_id = request_id,
+      session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
     })
     if show_loading then
       send_control(session_protocol.resume_loading { session_id = target_session_id, request_id = request_id })
@@ -516,7 +518,7 @@ local function new(options, test_hooks)
       state.replay_session_id = nil
       send_control(session_protocol.resume_ended {
         session_id = target_session_id, request_id = request_id,
-        replayed = replayed,
+        replayed = replayed, resume_id = resume_id,
       })
     end)
     return target_session_id
@@ -547,8 +549,10 @@ local function new(options, test_hooks)
     close_and_prune_if_empty()
   end
 
+  ---@param target_session_id string|nil
+  ---@param request_id string|nil
   ---@param resume_id string|nil
-  local function do_init(resume_id, request_id)
+  local function do_init(target_session_id, request_id, resume_id)
     if state.initialised then
       if nefor.log then
         nefor.log.warn("sessions.init: already initialised; ignoring", {
@@ -560,8 +564,8 @@ local function new(options, test_hooks)
 
     state.initialised = true
 
-    if resume_id and resume_id ~= "" then
-      local resumed = do_resume(resume_id, false, request_id)
+    if target_session_id and target_session_id ~= "" then
+      local resumed = do_resume(target_session_id, false, request_id, resume_id)
       if not resumed then state.initialised = false end
       return resumed
     end
@@ -693,4 +697,5 @@ local function new(options, test_hooks)
   return actor
 end
 
-return { new = new }
+-- A config can allocate the opening identity before initializing its actors.
+return { new = new, new_resume_id = uuid_v4 }

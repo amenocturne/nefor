@@ -1732,3 +1732,89 @@ fn chat_replay_failure_clears_loading_with_correlated_diagnostic() {
     .exec()
     .expect("frontend failure contract");
 }
+
+#[tokio::test]
+async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
+    use std::{collections::HashSet, process::Stdio, time::Duration};
+
+    let scratch_root = repo_root().join("tmp");
+    std::fs::create_dir_all(&scratch_root).unwrap();
+    let scratch = tempfile::tempdir_in(scratch_root).unwrap();
+    let data = scratch.path().join("data");
+    let sessions = data.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        scratch.path().join("init.lua"),
+        include_str!("../../tests/lua/sessions/resume_id_process.lua"),
+    )
+    .unwrap();
+    let mut ids = HashSet::new();
+    let record = |body: serde_json::Value| {
+        serde_json::json!({"origin": "step", "payload": serde_json::json!({
+            "type": "event", "from": "sessions", "body": body,
+        }).to_string()})
+        .to_string()
+            + "\n"
+    };
+    let mut previous = "earlier-opening".to_owned();
+    for _ in 0..4 {
+        let witness = data.join("openings");
+        std::fs::write(&witness, "").unwrap();
+        for id in ["first", "second"] {
+            // Deliberately retain a previous opening's marker in the fixture
+            // even though the current writer keeps session controls off disk.
+            let transcript = record(serde_json::json!({
+                "kind": "sessions.resume_done", "session_id": id, "resume_id": previous,
+            })) + &record(
+                serde_json::json!({"kind": "chat.input.submit", "text": "old turn",
+                "submission_id": "old-turn"}),
+            ) + &record(serde_json::json!({"kind": "fixture.history"})).repeat(64)
+                + &record(serde_json::json!({
+                    "kind": "chat.tool.permission_request", "id": "historic", "tool": "read_file",
+                }));
+            std::fs::write(sessions.join(format!("{id}.jsonl")), transcript).unwrap();
+        }
+        let output = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .env_clear()
+                .env("HOME", scratch.path())
+                .env("FIXTURE_LUA_ROOT", lua_dir())
+                .env("NEFOR_LOG_STDERR", "1")
+                .current_dir(scratch.path())
+                .arg("--config")
+                .arg(scratch.path())
+                .arg("--data-dir")
+                .arg(&data)
+                .arg("run")
+                .output(),
+        )
+        .await
+        .expect("the resume fixture must terminate")
+        .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let witness = std::fs::read_to_string(witness).unwrap();
+        let openings: Vec<_> = witness.lines().collect();
+        assert_eq!(
+            openings.len(),
+            3,
+            "{witness}\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(openings[2], "complete");
+        for &opening in &openings[..2] {
+            assert!(
+                ids.insert(opening.to_owned()),
+                "reused opening id {opening}"
+            );
+            previous = opening.to_owned();
+        }
+    }
+}

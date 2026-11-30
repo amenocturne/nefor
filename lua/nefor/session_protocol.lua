@@ -1,5 +1,7 @@
 -- The existing session replay frames and final resume marker are distinct.
--- In particular, replay_end can recur once per chunk; resume_ended cannot.
+-- In particular, replay_end can recur once per chunk. Only resume_ended
+-- with the actor's current resume_id finishes reconstruction. session_start
+-- carries that same id for the temporary in-process switch path.
 local message = require("nefor.message_type").new
 
 return {

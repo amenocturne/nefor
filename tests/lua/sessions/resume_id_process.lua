@@ -1,0 +1,68 @@
+local lua_root = assert(os.getenv("FIXTURE_LUA_ROOT"))
+package.path = lua_root .. "/?.lua;" .. lua_root .. "/?/init.lua;" .. package.path
+local runtime = require("core.actor")
+local replay = require("core.replay_window")
+local protocol = require("nefor.session_protocol")
+local ncp = require("core.ncp")
+local event = require("core.event")
+local emit = require("core.envelope").emit_as
+local factory = require("libs.sessions")
+local sessions = assert(factory.new { root = nefor.fs.data_root() .. "/sessions" })
+local boot_id = factory.new_resume_id()
+
+function dispatch(log) ncp.dispatch(log) end
+runtime.install()
+replay.install()
+runtime.spawn(sessions)
+-- Keep the real broker running without a provider or tool process.
+nefor.plugins.spawn { name = "idle", command = { "/bin/sh", "-c", "/bin/cat >/dev/null" } }
+assert(not require("nefor.actor").start {
+  { require("libs.tool-validator").permission_actor, { resume_id = boot_id } },
+})
+
+local opening, historic, stale, completed = nil, 0, 0, 0
+local ids = {}
+runtime.spawn {
+  name = "resume-fixture",
+  receive_msg = function(entry)
+    local evt = event.decode(entry)
+    if not evt then return end
+    local kind, body = evt.kind, evt.body
+    if kind == protocol.session_start.kind then
+      assert(body.from_resume and type(body.resume_id) == "string")
+      assert(body.session_id == (completed == 0 and "first" or "second"))
+      if completed == 0 then assert(body.resume_id == boot_id) end
+      assert(not ids[body.resume_id])
+      ids[body.resume_id] = true
+      opening, historic, stale = body.resume_id, 0, 0
+    elseif kind == "chat.tool.permission_request" and body.id == "historic" then
+      historic = historic + 1
+    elseif kind == protocol.resume_ended.kind then
+      if body.resume_id ~= opening then
+        stale = stale + 1
+        return
+      end
+      assert(stale == 1 and historic == 1 and body.replayed == 67)
+      completed = completed + 1
+      local witness = assert(io.open(nefor.fs.data_root() .. "/openings", "a"))
+      assert(witness:write(opening .. "\n"))
+      assert(witness:close())
+      emit("fixture", nil, { kind = "chat.tool.permission_request", id = "live-" .. completed, tool = "read_file" })
+    elseif kind == "chat.tool.popup_request" then
+      if body.id ~= "live-" .. completed or completed == 0 then
+        error("reconstruction replayed a popup: " .. body.id)
+      end
+      if completed == 1 then
+        emit("fixture", nil, protocol.resume_requested { session_id = "second", request_id = "switch" })
+      else
+        local witness = assert(io.open(nefor.fs.data_root() .. "/openings", "a"))
+        assert(witness:write("complete\n"))
+        assert(witness:close())
+        nefor.engine.shutdown { code = 0, reason = "resume fixture complete", grace_ms = 100 }
+      end
+    elseif kind == "actor.handler_failed" or kind == protocol.transition_failed.kind then
+      nefor.engine.shutdown { code = 1, reason = body.message, grace_ms = 100 }
+    end
+  end,
+}
+assert(sessions.init("first", "boot", boot_id))

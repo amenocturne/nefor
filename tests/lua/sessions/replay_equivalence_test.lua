@@ -46,7 +46,7 @@ local function run(decode)
   nefor.engine.send = function(payload, target)
     sent[#sent + 1] = { payload = payload, target = target }
   end
-  sessions.init("equivalence", "request")
+  sessions.init("equivalence", "request", "opening-under-comparison")
   local cursor = 1
   while cursor <= #sent do
     local entry = sent[cursor]

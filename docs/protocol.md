@@ -61,6 +61,14 @@ Wrappers may override from_plugin(envs) and to_plugin(envs). These callbacks are
 
 When a plugin completes ready, core.ncp replays prior bus-log events to that plugin wrapper so late attachers can rebuild state. Replay is a Lua framework behavior over the in-memory engine log; long-term session resume is owned by lua/libs/sessions.
 
+The sessions library uses a fresh `resume_id` for each opening of a saved
+session. A composition can allocate it with `new_resume_id()` before actor
+initialization and pass it as the third argument to `sessions.init`. For
+in-process switches it travels on `sessions.session_start`. The matching
+`sessions.resume_done` follows all recorded entries; a chunk boundary or an
+older opening's completion does not end reconstruction. These controls are
+not written to the session file.
+
 ## Errors and shutdown
 
 Malformed JSON, invalid envelope type, event body that is not an object, unknown system kind, duplicate ready, and protocol-version mismatch produce direct error messages from Lua to the source plugin.
