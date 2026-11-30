@@ -66,29 +66,44 @@ local function finish(text)
   send(protocol.flush_requested { request_id = request_id })
 end
 
-local connector, accepted
+local function fail(reason)
+  nefor.log.error(reason)
+  nefor.engine.shutdown { code = 1, reason = reason, grace_ms = 500 }
+end
+
 local function request_next(session_id)
-  connector = nefor.process.spawn {
+  local accepted, ack_error
+  local spawned, err = pcall(nefor.process.spawn, {
     cmd = data .. "/bin/nefor-connector",
     args = { channel },
-    stdin_piped = true,
+    -- Send the one request and close stdin. The connector half-closes the
+    -- socket's write side on EOF, but keeps reading the ACK.
+    stdin = json.encode({ next_session = { resume = session_id, permission_mode = mode } }) .. "\n",
     on_stdout = function(line)
-      local ack = json.decode(line)
-      assert(not accepted and ack.accepted == true, "wrapper did not accept request: " .. line)
-      accepted = true
-      record("accepted", { session_id = session_id })
-      connector = nil
-      -- This record is deliberately produced only after acceptance.
-      finish("after-ack")
+      local ok, ack = pcall(json.decode, line)
+      if accepted or not ok or type(ack) ~= "table" or ack.accepted ~= true then
+        ack_error = "invalid or repeated wrapper ACK: " .. line
+      else
+        accepted = true
+      end
     end,
     on_stderr = function(line) nefor.log.error("fixture connector: " .. line) end,
     on_exit = function(code)
-      assert(accepted, "connector exited before acceptance, code " .. code)
+      -- The runtime delivers output before exit. A logged callback error
+      -- does not stop the engine, and the wrapper cannot see this status.
+      if ack_error then
+        fail(ack_error)
+      elseif not accepted then
+        fail("connector exited before acceptance, code " .. code)
+      elseif code ~= 0 then
+        fail("connector failed after acceptance, code " .. code)
+      else
+        record("accepted", { session_id = session_id })
+        finish("after-ack")
+      end
     end,
-  }
-  assert(connector:write_stdin(json.encode({
-    next_session = { resume = session_id, permission_mode = mode },
-  }) .. "\n"))
+  })
+  if not spawned then fail(tostring(err)) end
 end
 
 local replayed, in_replay = {}, false

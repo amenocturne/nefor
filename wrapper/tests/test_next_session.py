@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -50,7 +51,51 @@ def run_wrapper(wrapper, root, env):
                     pass
                 process.wait(timeout=2)
             raise
-    assert status == 0, f"wrapper exited with status {status}"
+    return status
+
+
+def stage_connector(connector, case):
+    if case == "spawn-failure":
+        connector.unlink()
+    elif case != "success":
+        real = connector.with_name("real-connector")
+        connector.rename(real)
+        if case == "connect-failure":
+            # Run the real connector against a nonexistent path.
+            command = f'exec {shlex.quote(str(real))} "$1.missing"'
+        else:
+            assert case == "lost-ack"
+            # A pipe with no reader guarantees EPIPE when the connector
+            # forwards the wrapper's ACK, without racing a socket close.
+            redirect = (
+                "import os, sys; r, w = os.pipe(); os.close(r); "
+                "os.dup2(w, 1); os.close(w); os.execv(sys.argv[1], sys.argv[1:])"
+            )
+            command = f'exec {shlex.join([sys.executable, "-c", redirect, str(real)])} "$1"'
+        connector.write_text(f"#!/bin/sh\n{command}\n")
+        connector.chmod(0o755)
+
+
+def verify_failure(root, status, case):
+    assert status > 0, f"expected a visible wrapper failure, got status {status}"
+    boot, stopped = read_jsonl(root / "trace.jsonl")
+    assert boot["event"] == "first.boot" and stopped["event"] == "first.shutdown"
+    assert boot["pid"] == stopped["pid"], (boot, stopped)
+    try:
+        os.kill(boot["pid"], 0)
+    except ProcessLookupError:
+        pass
+    else:
+        raise AssertionError(f"engine PID {boot['pid']} still exists")
+    assert not Path(boot["argv"][1]).exists(), "wrapper left a channel socket behind"
+    output = (root / "output.log").read_text()
+    assert "private engine exited with exit status: 1" in output, output
+    if case == "spawn-failure":
+        assert "failed to spawn" in output, output
+    else:
+        assert "connector exited before acceptance, code 1" in output, output
+        expected = {"connect-failure": "No such file or directory", "lost-ack": "Broken pipe"}
+        assert expected[case] in output, output
 
 
 def verify_handoff(root, expected_version):
@@ -91,7 +136,7 @@ def print_diagnostics(root):
                 print(f"--- {name} (tail) ---\n{log.read(8192).decode(errors='replace')}", file=sys.stderr)
 
 
-def main():
+def run_case(case):
     if not __debug__:
         raise SystemExit("Run the fixture without Python optimization (it uses assertions).")
     names = {"nefor": "nefor-engine", "nefor-wrapper": "nefor", "nefor-connector": "nefor-connector"}
@@ -110,6 +155,7 @@ def main():
         bin_dir.mkdir(parents=True)
         for name, staged_name in names.items():
             shutil.copy2(DEBUG / name, (root if name == "nefor-wrapper" else bin_dir) / staged_name)
+        stage_connector(bin_dir / "nefor-connector", case)
         (root / "config").mkdir()
         shutil.copyfile(TESTS / "next_session/init.lua", root / "config/init.lua")
         for name in ("home", "xdg-config", "xdg-data", "xdg-cache", "xdg-state", "tmp"):
@@ -130,15 +176,25 @@ def main():
             public = DEBUG / "nefor"
             original = version(public, root, env)
             assert original.startswith("nefor "), original
-            run_wrapper(root / "nefor", root, env)
-            verify_handoff(root, original)
+            status = run_wrapper(root / "nefor", root, env)
+            if case == "success":
+                assert status == 0, f"wrapper exited with status {status}"
+                verify_handoff(root, original)
+            else:
+                verify_failure(root, status, case)
             assert version(bin_dir / "nefor-engine", root, env) == original
             assert version(public, root, env) == original
         except Exception:
             print_diagnostics(root)
             raise
-    print("PASS: accepted next_session, reaped first engine, and resumed the complete transcript")
+    print(f"PASS: {case}", flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    cases = ("success", "spawn-failure", "connect-failure", "lost-ack")
+    if len(sys.argv) == 2 and sys.argv[1] in cases:
+        cases = (sys.argv[1],)
+    elif len(sys.argv) != 1:
+        raise SystemExit(f"Expected one of {', '.join(cases)} or no arguments")
+    for case in cases:
+        run_case(case)
