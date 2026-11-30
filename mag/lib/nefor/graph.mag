@@ -613,18 +613,17 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
   let actors = get(analysis, "actors")
   let actors_by_id = get(analysis, "actors_by_id")
   let model_routes = filter(is_model_feedback, routes)
+  let actors_at: fn(StoredPort) -> List<Actor> = |port| => __map_get_or(actors_by_id, endpoint_id(get(port, "endpoint")), ([]: List<Actor>))
+  let incoming_to: fn(Actor) -> List<StoredRoute> = |actor| => __map_get_or(get(analysis, "routes_by_input"), port_address_key(get(actor, "input")), ([]: List<StoredRoute>))
+  let staged_results: fn(Actor) -> List<StoredRoute> = |inbox| => filter(((|edge| => packs(edge, "Results")) : fn(StoredRoute) -> Bool), incoming_to(inbox))
   // Project the inbox's Resume branch back to the executor feeding Results.
   // The actual graph still contains both author-written routes.
   let staged_returns: fn(StoredRoute) -> List<StoredRoute> = |route| => {
     let from = get(route, "from")
-    let inboxes = __map_get_or(actors_by_id, endpoint_id(get(from, "endpoint")), ([]: List<Actor>))
+    let inboxes = actors_at(from)
     if not((=)(get(from, "wire"), "nefor.nudges.Release")) then [route] else
-    if (=)(count(inboxes), 0) then ([]: List<StoredRoute>) else (((| | => {
-      let input = get(first(inboxes), "input")
-      let incoming = __map_get_or(get(analysis, "routes_by_input"), port_address_key(input), ([]: List<StoredRoute>))
-      let results = filter(((|edge| => packs(edge, "Results")) : fn(StoredRoute) -> Bool), incoming)
-      map(((|edge| => assoc(route, "from", get(edge, "from"))) : fn(StoredRoute) -> StoredRoute), results)
-    }) : fn() -> List<StoredRoute>))()
+    if (=)(count(inboxes), 0) then [] else
+    map(((|edge| => assoc(route, "from", get(edge, "from"))) : fn(StoredRoute) -> StoredRoute), staged_results(first(inboxes)))
   }
   let feedback = flat_map(staged_returns, model_routes)
   let route_pair: fn(StoredPort, StoredPort) -> String = |from, to| => canonical((port_address_key(from), port_address_key(to)))
@@ -643,7 +642,6 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
     if not(is_model_turn_input(get(model, "input"))) then [] else if not(stock_executor(executor)) then [] else
     if (=)(count(has_return), 0) then [str("tools '", get(executor, "id"), "' receives calls from model '", get(model, "id"), "' but does not return results to it; connect results to that model's Right input")] else []
   }
-  let actors_at: fn(StoredPort) -> List<Actor> = |port| => __map_get_or(actors_by_id, endpoint_id(get(port, "endpoint")), ([]: List<Actor>))
   let check_stock_return: fn(StoredRoute) -> List<String> = |route| => {
     let executors = actors_at(get(route, "from"))
     let models = actors_at(get(route, "to"))
@@ -659,6 +657,31 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
   let is_stock_port: fn(StoredPort) -> Bool = |port| => {
     let owners = actors_at(port)
     if (=)(count(owners), 0) then false else stock_executor(first(owners))
+  }
+  let check_staged_answer: fn(StoredRoute) -> List<String> = |route| => {
+    let from = get(route, "from")
+    let inboxes = actors_at(from)
+    let resumes = fold(((|found, step| => match step {
+      case Unpack(spec) => if (=)(get(spec, "constructor"), "Resume") then true else found,
+      case Unit(_) => found, case Project(_) => found, case Pack(_) => found,
+      case Assemble(_) => found, case EmptyList(_) => found, case EmptyNudgeRound(_) => found,
+    }) : fn(Bool, Transform) -> Bool), false, get(route, "transforms"))
+    if not((=)(get(from, "wire"), "nefor.nudges.Release")) then [] else
+    if not(resumes) then [] else
+    if (=)(count(inboxes), 0) then [] else (((| | => {
+      let inbox = first(inboxes)
+      let inbox_id = get(inbox, "id")
+      let model_id = endpoint_actor_id(get(route, "to"))
+      let stock_results = filter(((|edge| => is_stock_port(get(edge, "from"))) : fn(StoredRoute) -> Bool), staged_results(inbox))
+      let answers = filter(((|edge| => {
+        let source = get(edge, "from")
+        if not((=)(get(source, "wire"), "nefor.agent.Result")) then false else
+        if not((=)(endpoint_actor_id(source), model_id)) then false else packs(edge, "Answer")
+      }) : fn(StoredRoute) -> Bool), incoming_to(inbox))
+      if not((=)(get(inbox, "factory"), "nefor.factory.nudges")) then [] else
+      if (=)(count(stock_results), 0) then [] else
+      if (=)(count(answers), 0) then [str("staged tool feedback for model '", model_id, "' is missing its Answer edge to inbox '", inbox_id, "'; connect ", model_id, ".answer to ", inbox_id, ".answer")] else []
+    }) : fn() -> List<String>))()
   }
   let multiple: fn(Int) -> Bool = |n| => if (=)(n, 0) then false else not((=)(n, 1))
   let check_stock_cardinality: fn(Actor) -> List<String> = |model| => {
@@ -688,7 +711,7 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
     let models = ordered_strings(map(((|peer| => endpoint_id(get(get(peer, "to"), "endpoint"))) : fn(StoredRoute) -> String), peers))
     if not((=)(count(models), 1)) then [str("model feedback executor endpoint '", endpoint_id(get(from, "endpoint")), "' is shared by models ", canonical(models), "; use a separate executor for each model")] else []
   }
-  ordered_strings(flat_map(((|errors| => errors) : fn(List<String>) -> List<String>), [flat_map(check_missing, actors), flat_map(check, feedback), flat_map(check_stock_return, feedback), flat_map(check_stock_calls, routes), flat_map(check_stock_cardinality, actors)]))
+  ordered_strings(flat_map(((|errors| => errors) : fn(List<String>) -> List<String>), [flat_map(check_missing, actors), flat_map(check, feedback), flat_map(check_stock_return, feedback), flat_map(check_staged_answer, model_routes), flat_map(check_stock_calls, routes), flat_map(check_stock_cardinality, actors)]))
 }
 
 let validate_routes_stage: fn(Graph, GraphAnalysis) -> core.validated.Validated<String, Graph> = |value, analysis| => {

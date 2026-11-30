@@ -1,0 +1,28 @@
+import nefor.{AgentConfig, AgentError, AuthoredModel, Into, Graph, ResolvedModel, TextAnswer, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, edge_into, llm, no_reasoning_effort, nudges, output, source, subgraph, tools, whole_input, whole_output}
+import core.types.{Result}
+
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
+  model: "opus", provider: "chatgpt-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
+})
+let scope = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["echo"]}
+let model = llm("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope})
+let executor = tools("execute", scope)
+let execute = subgraph(executor, [whole_input("calls", executor)], [whole_output("results", executor)])
+let inbox = nudges("inbox")
+let prompt = source("prompt", "Hello")
+let start = subgraph(prompt, [], [whole_output("out", prompt)])
+type Answer = Result<AgentError, TextAnswer>
+let result = output<(Answer, Answer)>("result")
+let terminal = subgraph(result, [whole_input("in", result)], [])
+
+compile_topology((|topology| => add_edges(topology, [
+  edge(start, "out", inbox, "in"),
+  edge_case(inbox, "out", "Start", model, "prompt"),
+  edge(model, "tool_calls", execute, "calls"),
+  edge(execute, "results", inbox, "results"),
+  edge_case(inbox, "out", "Resume", model, "tool_results"),
+  edge_case(inbox, "out", "Followup", model, "followup"),
+  // Both outputs have routes, but neither supplies the inbox's Answer input.
+  edge_into(model, "answer", terminal, "in", Into.RightSlot(0)),
+  edge_into(inbox, "answer", terminal, "in", Into.RightSlot(1)),
+])) : fn(Graph) -> Graph)

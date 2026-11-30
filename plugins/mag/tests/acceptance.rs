@@ -1870,6 +1870,15 @@ async fn raw_model_rejects_missing_feedback_even_when_both_outputs_are_covered()
     .await;
 }
 
+#[tokio::test]
+async fn authored_model_requires_an_answer_edge_to_the_staged_inbox() {
+    check_authored_model(ModelCase::BuildError {
+        source: include_str!("fixtures/model-node/missing-staged-answer.mag").to_owned(),
+        expected: "staged tool feedback for model 'model' is missing its Answer edge to inbox 'inbox'; connect model.answer to inbox.answer",
+    })
+    .await;
+}
+
 const MODEL_CALLS: &str = r#"  edge(model, "tool_calls", execute, "calls"),"#;
 const MODEL_RETURN: &str = r#"  round_edge(execute, "results", model, "tool_results"),"#;
 const STOCK_EXECUTOR: &str = r#"let executor = tools("execute", scope)"#;
