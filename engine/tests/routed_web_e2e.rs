@@ -370,3 +370,105 @@ fn advertisement_gate_lua_dispatcher_client_and_outer_result_run_cross_process()
     );
     assert!(artifact["result"]["output"].get("type").is_none());
 }
+
+#[test]
+fn accepted_compaction_input_has_native_http_byte_parity() {
+    for compatible in [true, false] {
+        assert_native_compaction_parity(compatible);
+    }
+}
+
+fn assert_native_compaction_parity(compatible: bool) {
+    let scratch = root().join("tmp");
+    fs::create_dir_all(&scratch).expect("scratch directory");
+    let directory = tempfile::tempdir_in(scratch).expect("tempdir");
+    let config = directory.path();
+    let home = config.join("home");
+    fs::create_dir(&home).expect("isolated home");
+
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("bind mock endpoint");
+    let address = server.server_addr().to_ip().expect("server address");
+    let server_thread = thread::spawn(move || {
+        let mut captured = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while captured.len() < 2 {
+            let mut request = server
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("receive fixture request")
+                .expect("expected acceptance baseline and reconstructed compaction");
+            let (body, content_type) = if request.url().starts_with("/models?") {
+                (r#"{"models":[]}"#, "application/json")
+            } else if request.url() == "/usage" {
+                ("{}", "application/json")
+            } else {
+                // The live chat.compact dispatcher uses compact_v2, not the legacy
+                // ResponsesClient::compact method that posts /responses/compact.
+                assert_eq!(
+                    request.method(),
+                    &tiny_http::Method::Post,
+                    "{}",
+                    request.url()
+                );
+                assert_eq!(request.url(), "/responses");
+                let mut raw = String::new();
+                request
+                    .as_reader()
+                    .read_to_string(&mut raw)
+                    .expect("read POST body");
+                captured.push(raw);
+                (concat!(
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"sealed\"},\"output_index\":0}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
+                    "data: [DONE]\n\n",
+                ), "text/event-stream")
+            };
+            request
+                .respond(
+                    tiny_http::Response::from_string(body).with_header(
+                        tiny_http::Header::from_bytes("content-type", content_type)
+                            .expect("content type"),
+                    ),
+                )
+                .expect("respond to fixture request");
+        }
+        captured
+    });
+
+    let engine = binaries().join("nefor");
+    let provider = binaries().join("chatgpt-provider");
+    fs::write(
+        config.join("init.lua"),
+        format!(
+            "ROOT=\"{}\"\nPROVIDER_BINARY=\"{}\"\nENDPOINT=\"http://{address}\"\nCOMPATIBLE={compatible}\n{}",
+            lua_string(&root()),
+            lua_string(&provider),
+            include_str!("routed_web_e2e/compact.lua"),
+        ),
+    ).expect("write isolated composition");
+    let output = run_engine(config, config, &home, &engine, &config.join("trace.log"));
+    assert!(
+        output.status.success(),
+        "compaction engine failed (compatible={compatible}):\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let captured = server_thread.join().expect("loopback fixture thread");
+    let [baseline, reconstructed] = captured.as_slice() else {
+        panic!("expected two HTTP requests")
+    };
+
+    // Compare the received UTF-8 body directly, before decoding any JSON.
+    assert_eq!(baseline.as_bytes(), reconstructed.as_bytes(), "wire parity, compatible={compatible}:\nbaseline: {baseline}\nreconstructed: {reconstructed}");
+    let request: Value = serde_json::from_str(baseline).expect("Responses request");
+    let user = |text| json!({"type":"message", "role":"user", "content":[{"type":"input_text", "text":text}]});
+    let first = if compatible {
+        json!({"type":"compaction", "encrypted_content":"seed artifact"})
+    } else {
+        user("prefix")
+    };
+    assert_eq!(
+        request["input"],
+        json!([first, user("accepted \"tail\"\\\r\n\t雪 "), {"type":"compaction_trigger"}])
+    );
+    assert!(baseline.contains(r#"accepted \"tail\"\\\r\n\t雪 "#));
+}

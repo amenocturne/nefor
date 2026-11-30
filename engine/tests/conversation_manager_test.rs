@@ -126,7 +126,13 @@ fn conversation_manager_compaction_contract() {
         .unwrap_or_else(|error| panic!("read {}: {error}", test_path.display()));
     lua.load(&src)
         .set_name(test_path.display().to_string())
-        .exec()
+        .call::<()>(
+            test_path
+                .parent()
+                .expect("fixture directory")
+                .display()
+                .to_string(),
+        )
         .unwrap_or_else(|error| panic!("compaction_test.lua failed:\n{error}"));
 }
 
