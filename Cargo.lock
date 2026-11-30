@@ -1645,6 +1645,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nefor-wrapper"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "nefor-plugin-sdk",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,13 @@
+[package]
+name = "nefor-wrapper"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tempfile = "3"
+nefor-plugin-sdk = { path = "../crates/nefor-plugin-sdk" }
