@@ -23,10 +23,12 @@ local input = message_type.new("fixture.input")
 local own = message_type.new("fixture.own")
 local trace = {}
 local function record(text) trace[#trace + 1] = text end
+local init_error = { code = "invalid_setting", message = "missing setting",
+  cause = { code = "fixture_cause", message = "configured failure" } }
 local definition = actor.define {
   name = "fixture",
   init = function(options)
-    if options.fail then return nil, { code = "invalid_setting", message = "missing setting" } end
+    if options.fail then return nil, init_error end
     return { label = options.label, count = 0 }
   end,
   receive = {
@@ -49,14 +51,18 @@ local definition = actor.define {
 }
 
 runtime.install()
-local ok, err = actor.start(definition, { fail = true })
-assert(ok == nil and err.code == "invalid_setting" and err.message == "missing setting")
+local err = actor.start { { definition, { fail = true } }, { definition, { label = "unreached" } } }
+assert(err == init_error)
 assert(#runtime.actors == 0)
-assert(actor.start(definition, { label = "a" }))
-assert(actor.start(definition, { label = "b" }))
-assert(actor.start(actor.define {
+local no_observer = actor.define {
   name = "no observer", init = function() return false end, receive = {},
-}))
+}
+assert(actor.start {
+  { definition, { label = "a" } },
+  { definition, { label = "b" } },
+  { no_observer, {} },
+} == nil)
+assert(#runtime.actors == 3)
 
 local function expect(...)
   local expected = table.concat({ ... }, ",")

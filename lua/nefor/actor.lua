@@ -3,7 +3,6 @@
 local runtime = require("core.actor")
 local event = require("core.event")
 local message_type = require("nefor.message_type")
-local error_value = require("nefor.error")
 
 local M = {}
 
@@ -28,26 +27,31 @@ function M.define(spec)
   return { name = spec.name, init = spec.init, select_handler = message_type.receiver(receive), any = spec.any }
 end
 
--- init(options) returns private instance state or nil, error. It runs before
--- registration; it should not emit messages it expects the instance to see.
--- start returns true or nil, error. Handler exceptions belong to core.actor.
-function M.start(definition, options)
-  local state, err = definition.init(options)
-  if state == nil then
-    return nil, error_value.normalize(err, "actor_init_failed", definition.name .. " init returned no state")
+-- Each entry is { definition, options }. init(options) runs before that
+-- actor registers; it should not emit messages it expects the actor to see.
+-- Returns nil on success or the first init error. Earlier registrations
+-- remain; a composition should stop startup on error. Handler exceptions
+-- belong to core.actor.
+function M.start(actors)
+  for _, item in ipairs(actors) do
+    local definition, options = item[1], item[2]
+    local state, err = definition.init(options)
+    if err ~= nil then return err end
+    if state == nil then
+      return { code = "actor_init_failed", message = definition.name .. " init returned no state" }
+    end
+    local select_handler, any = definition.select_handler, definition.any
+    runtime.spawn {
+      name = definition.name,
+      receive_msg = function(entry)
+        local evt = event.decode(entry)
+        if not evt then return end
+        local handler = select_handler(evt.kind)
+        if handler then handler(state, evt.body, entry) end
+        if any then any(state, evt.body, evt.kind, entry) end
+      end,
+    }
   end
-  local select_handler, any = definition.select_handler, definition.any
-  runtime.spawn {
-    name = definition.name,
-    receive_msg = function(entry)
-      local evt = event.decode(entry)
-      if not evt then return end
-      local handler = select_handler(evt.kind)
-      if handler then handler(state, evt.body, entry) end
-      if any then any(state, evt.body, evt.kind, entry) end
-    end,
-  }
-  return true
 end
 
 return M
