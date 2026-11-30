@@ -25,7 +25,17 @@ local trace = {}
 local function record(text) trace[#trace + 1] = text end
 local init_error = { code = "invalid_setting", message = "missing setting",
   cause = { code = "fixture_cause", message = "configured failure" } }
-local definition = actor.define {
+local function noop() end
+local duplicate, definition_err = actor.define {
+  name = "duplicate", init = noop,
+  receive = { [input] = noop, [message_type.new(input.kind)] = noop },
+}
+assert(duplicate == nil and definition_err.code == "actor_definition_invalid")
+assert(definition_err.message == "actor.define: duplicate message kind fixture.input")
+local missing_receive, missing_err = actor.define { name = "missing receive", init = noop }
+assert(missing_receive == nil and missing_err.code == "actor_definition_invalid")
+
+local definition, define_err = actor.define {
   name = "fixture",
   init = function(options)
     if options.fail then return nil, init_error end
@@ -50,6 +60,7 @@ local definition = actor.define {
   end,
 }
 
+assert(definition and define_err == nil)
 runtime.install()
 local err = actor.start { { definition, { fail = true } }, { definition, { label = "unreached" } } }
 assert(err == init_error)

@@ -10,20 +10,39 @@ local M = {}
 -- wire kind strings. any(state, body, kind, entry) runs after the typed
 -- handler, or alone for an unmatched kind. kind is the wire string: there is
 -- no global registry with which to resolve an unmatched kind to a type value.
+local function invalid_definition(message)
+  return nil, { code = "actor_definition_invalid", message = message }
+end
+
+-- Returns a definition or nil and a startup error value.
 function M.define(spec)
+  if type(spec) ~= "table" or type(spec.receive) ~= "table" then
+    return invalid_definition("actor.define: receive must be a table")
+  end
   local receive = {}
   local kinds = {}
   for message, handler in pairs(spec.receive) do
-    assert(type(message) == "table" and type(message.kind) == "string" and message.kind ~= "",
-      "actor.define: receive keys must be message types")
-    assert(type(handler) == "function", "actor.define: receive values must be handlers")
-    assert(not kinds[message.kind], "actor.define: duplicate message kind " .. message.kind)
+    if type(message) ~= "table" or type(message.kind) ~= "string" or message.kind == "" then
+      return invalid_definition("actor.define: receive keys must be message types")
+    end
+    if type(handler) ~= "function" then
+      return invalid_definition("actor.define: receive values must be handlers")
+    end
+    if kinds[message.kind] then
+      return invalid_definition("actor.define: duplicate message kind " .. message.kind)
+    end
     kinds[message.kind] = true
     receive[message] = handler
   end
-  assert(type(spec.name) == "string" and spec.name ~= "", "actor.define: name must be a non-empty string")
-  assert(type(spec.init) == "function", "actor.define: init must be a function")
-  assert(spec.any == nil or type(spec.any) == "function", "actor.define: any must be a function or nil")
+  if type(spec.name) ~= "string" or spec.name == "" then
+    return invalid_definition("actor.define: name must be a non-empty string")
+  end
+  if type(spec.init) ~= "function" then
+    return invalid_definition("actor.define: init must be a function")
+  end
+  if spec.any ~= nil and type(spec.any) ~= "function" then
+    return invalid_definition("actor.define: any must be a function or nil")
+  end
   return { name = spec.name, init = spec.init, select_handler = message_type.receiver(receive), any = spec.any }
 end
 
