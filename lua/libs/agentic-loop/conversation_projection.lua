@@ -39,6 +39,7 @@ function M.new()
       for _, message in ipairs(change.context_messages or {}) do
         local item = copy(message)
         context.messages[#context.messages + 1] = item
+        if context.history_length then context.history_length = context.history_length + 1 end
         context.tail_messages[#context.tail_messages + 1] = copy(message)
       end
       return true
@@ -65,6 +66,7 @@ function M.new()
   function projection:id() return conversation_id end
   function projection:sequence() return sequence end
   function projection:context() return copy(context) end
+  function projection:history_length() return context.history_length or #context.messages end
   function projection:history() return copy(context.messages) end
   function projection:compaction() return copy(context.compaction) end
 

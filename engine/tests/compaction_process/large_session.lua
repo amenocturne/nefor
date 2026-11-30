@@ -67,21 +67,70 @@ function M.start(reader)
   local function emit(body) envelope.emit_as("test-driver", nil, body) end
   local function submit(id) emit { kind = "chat.input.submit", submission_id = id, text = id } end
   local conversation_id, session_id, pending, committed, continued, compact_request
-  local function seed()
+  local restart_case = CASE:match("^resume%-")
+  local oversized = CASE == "resume-oversized"
+  local resuming = os.getenv("COMPACTION_TEST_PHASE") == "resume"
+  local function seed(prefix, count, bytes)
     local function append(event_id, kind, fact)
-      fact.event_id, fact.kind, fact.conversation_id = "seed/" .. event_id, kind, conversation_id
+      fact.event_id, fact.kind, fact.conversation_id = prefix .. "/" .. event_id, kind, conversation_id
       emit { kind = "conversation.fact.append", fact = fact }
     end
-    append("turn", "turn_started", { turn_id = "seed-turn", run_id = "seed-run" })
-    for i = 1, 2 do
-      local id = "synthetic-" .. i
-      append(id, "message_started", { turn_id = "seed-turn", message_id = id, role = "user" })
+    append("turn", "turn_started", { turn_id = prefix .. "-turn", run_id = prefix .. "-run" })
+    for i = 1, count do
+      local id = prefix .. "-message-" .. i
+      append(id, "message_started", { turn_id = prefix .. "-turn", message_id = id, role = "user" })
       append(id .. "/text", "content_chunk_appended", {
-        message_id = id, chunk = { kind = "text", data = string.rep(tostring(i), seed_bytes) },
+        message_id = id, chunk = { kind = "text", data = string.rep(tostring(i), bytes) },
       })
       append(id .. "/done", "message_completed", { message_id = id })
     end
-    append("done", "turn_completed", { turn_id = "seed-turn", run_id = "seed-run" })
+    append("done", "turn_completed", { turn_id = prefix .. "-turn", run_id = prefix .. "-run" })
+  end
+
+  local function finish(result)
+    local f = assert(io.open(DIR .. "/result.json", "w"))
+    f:write(nefor.json.encode(result)); f:close()
+    nefor.engine.shutdown { code = 0, reason = "large session fixture complete", grace_ms = 1000 }
+  end
+
+  if resuming then
+    local f = assert(io.open(DIR .. "/result.json", "r"))
+    local saved = nefor.json.decode(f:read("*a")); f:close()
+    local started, diagnostic = false, nil
+    actor.spawn { name = "resume-driver", receive_msg = function(entry)
+      local e = nefor.json.decode(entry.payload)
+      local b = e.body
+      if e.replay then return end
+      if b.kind == "chat.error.append" and not started then
+        nefor.log.error("Resume before prompt: " .. b.title .. ": " .. b.message)
+        nefor.engine.shutdown { code = 1, reason = "unexpected resume diagnostic", grace_ms = 1000 }
+      elseif b.kind == "chat.error.append" then
+        diagnostic = b.message
+      elseif b.kind == "agentic_loop.ready" and not started then
+        assert(b.session_id == saved.session_id and b.conversation_id == saved.conversation_id)
+        local witness = assert(io.open(DIR .. "/native.jsonl", "r"))
+        local requests = 0
+        for line in witness:lines() do
+          if nefor.json.decode(line).kind == "request" then requests = requests + 1 end
+        end
+        witness:close()
+        assert(requests == 1, "no new provider request before resume readiness")
+        started = true
+        submit("continued")
+      elseif b.kind == "agentic_loop.request_completed" and b.request_id == "continued" then
+        assert(started)
+        if oversized then
+          assert(b.status == "error", nefor.json.encode(b))
+          assert(diagnostic == b.error.message and diagnostic:find("start a new session", 1, true), diagnostic)
+          finish { diagnostic = diagnostic }
+        else
+          assert(b.status == "success" and diagnostic == nil, nefor.json.encode(b))
+          finish { answer = b.answer }
+        end
+      end
+    end }
+    sessions.init(saved.session_id)
+    return
   end
 
   actor.spawn { name = "large-session-driver", receive_msg = function(entry)
@@ -110,16 +159,18 @@ function M.start(reader)
       assert(b.session_id == session_id)
       if b.event.event_id == "seed/done" then
         emit { kind = "chat.compaction.request", trigger = "manual" }
+      elseif b.event.event_id == "tail/done" then
+        finish { session_id = session_id, conversation_id = conversation_id }
       elseif committed and b.event.kind == "turn_completed" then
         continued = b.event.turn_id
       end
     elseif b.kind == "chat.compaction.commit" then
       assert(committed and b.request_id == committed)
-      submit("continued")
+      if restart_case then seed("tail", oversized and 17 or 5, 1024 * 1024) else submit("continued") end
     elseif b.kind == "agentic_loop.request_completed" then
       assert(b.status == "success" and b.answer == "mock answer", nefor.json.encode(b))
       if b.request_id == "initial" then
-        seed()
+        seed("seed", 2, seed_bytes)
       elseif b.request_id == "continued" then
         local context = assert(reader:context(conversation_id))
         assert(continued and committed and context.compaction.request_id == committed)

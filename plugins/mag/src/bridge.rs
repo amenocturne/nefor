@@ -197,8 +197,13 @@ impl CapabilityBridge {
         if matches!(event, "failed" | "error" | "interrupted") {
             let error = body
                 .get("error")
-                .or_else(|| body.get("message"))
-                .and_then(|value| value.as_str().map(str::to_owned))
+                .and_then(|error| {
+                    error
+                        .as_str()
+                        .or_else(|| error.get("message").and_then(Value::as_str))
+                })
+                .or_else(|| body.get("message").and_then(Value::as_str))
+                .map(str::to_owned)
                 .unwrap_or_else(|| {
                     if event == "interrupted" {
                         "provider completion interrupted".to_owned()

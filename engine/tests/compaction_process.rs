@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-fn run_case(case: &str) -> (PathBuf, Value, Vec<Value>) {
+fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .canonicalize()
@@ -65,41 +65,48 @@ fn run_case(case: &str) -> (PathBuf, Value, Vec<Value>) {
         source = format!("import nefor.dynamic.{{DynamicList}}\nimport nefor.{{result_map, traverse}}\n{}", source.replace("agent<Unit, String, TextAnswer>", "agent<Unit, String, DynamicList<String>>").replace("compile_graph(source(\"task\", \"begin\") >>> worker)", "let child = agent<Unit, String, TextAnswer>(\"expanded-child\", resolve, AgentConfig<Unit>{model:nil,system:\"expanded worker\",toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []}})\ncompile_graph(result_map(source(\"task\", \"begin\") >>> worker, traverse(\"workers\", child)))"));
     }
     fs::write(dir.join("program.mag"), source).unwrap();
-    let child = Command::new(bin.join("nefor"))
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &dir)
-        .env("NEFOR_LOG_STDERR", "1")
-        .args([
-            "--config",
-            dir.to_str().unwrap(),
-            "--data-dir",
-            dir.to_str().unwrap(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(
-            fs::File::create(dir.join("stderr.log")).unwrap(),
-        ))
-        .process_group(0)
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-    let out = match rx.recv_timeout(Duration::from_secs(120)) {
-        Ok(out) => out.unwrap(),
-        Err(error) => {
-            Command::new("/bin/kill")
-                .args(["-KILL", "--", &format!("-{pid}")])
-                .status()
-                .unwrap();
-            panic!("{error}: artifacts {}", dir.display())
-        }
+    let run = |phase: &str| {
+        let child = Command::new(bin.join("nefor"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &dir)
+            .env("COMPACTION_TEST_PHASE", phase)
+            .env("NEFOR_LOG_STDERR", "1")
+            .args([
+                "--config",
+                dir.to_str().unwrap(),
+                "--data-dir",
+                dir.to_str().unwrap(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                fs::File::create(dir.join(format!("stderr-{phase}.log"))).unwrap(),
+            ))
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait_with_output());
+        });
+        let out = match rx.recv_timeout(Duration::from_secs(120)) {
+            Ok(out) => out.unwrap(),
+            Err(error) => {
+                Command::new("/bin/kill")
+                    .args(["-KILL", "--", &format!("-{pid}")])
+                    .status()
+                    .unwrap();
+                panic!("{error}: artifacts {}", dir.display())
+            }
+        };
+        assert!(out.status.success(), "artifacts {}", dir.display());
     };
-    assert!(out.status.success(), "artifacts {}", dir.display());
+    run("seed");
+    if resume {
+        run("resume");
+    }
     let result: Value = serde_json::from_str(
         &fs::read_to_string(dir.join("result.json")).expect("result artifact"),
     )
@@ -111,6 +118,45 @@ fn run_case(case: &str) -> (PathBuf, Value, Vec<Value>) {
         .collect();
     eprintln!("{case} process witness: {}", dir.display());
     (dir, result, native)
+}
+
+fn run_case(case: &str) -> (PathBuf, Value, Vec<Value>) {
+    run_case_with_resume(case, false)
+}
+
+#[test]
+fn resume_compacted_history_before_next_request() {
+    let (_, result, native) = run_case_with_resume("resume-compacted", true);
+    assert_eq!(result["answer"], "mock answer");
+    let requests: Vec<_> = native
+        .iter()
+        .filter(|row| row["kind"] == "request")
+        .collect();
+    assert_eq!(requests.len(), 2);
+    let body = &requests[1]["body"]["request"];
+    assert!(body.get("messages").is_none());
+    let context = &body["conversation_context"];
+    assert_eq!(
+        context["compaction"]["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
+        "opaque-native-test"
+    );
+    let tail = context["tail_messages"].as_array().unwrap();
+    assert_eq!(tail.len(), 6);
+    assert_eq!(tail.last().unwrap()["content"], "continued");
+}
+
+#[test]
+fn resumed_oversized_effective_context_fails_at_provider_admission() {
+    let (_, result, native) = run_case_with_resume("resume-oversized", true);
+    assert_eq!(
+        result["diagnostic"],
+        "The conversation is too large to send. Try /compact or start a new session."
+    );
+    assert_eq!(
+        native.iter().filter(|row| row["kind"] == "request").count(),
+        1,
+        "oversized continuation never reached the mock"
+    );
 }
 
 fn assert_barriers(result: &Value) {

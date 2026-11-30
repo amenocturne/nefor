@@ -386,7 +386,12 @@ function M.spawn_spec(name, command, opts)
     local delivered, delivery_error = pcall(translator.deliver, native)
     if not delivered then
       pending_requests[body.request_id] = nil
-      fail_request(body, "provider_request_delivery_failed", tostring(delivery_error))
+      if nefor.engine.error_kind and nefor.engine.error_kind(delivery_error) == "frame_too_large" then
+        fail_request(body, "conversation_context_too_large",
+          "The conversation is too large to send. Try /compact or start a new session.")
+      else
+        fail_request(body, "provider_request_delivery_failed", tostring(delivery_error))
+      end
     end
     return true
   end

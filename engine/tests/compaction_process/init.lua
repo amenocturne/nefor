@@ -4,6 +4,7 @@ local ncp=require("core.ncp")
 function dispatch(log) ncp.dispatch(log) end
 function invoke_from_plugin(source,payload) ncp.invoke_from_plugin(source,payload) end
 actor.install()
+require("core.replay_window").install()
 require("libs.generic-provider").declare(); require("libs.generic-tool").declare()
 local admission_case = CASE:match("^admission%-")
 local large_session = CASE == "large-session" and dofile(ROOT .. "/engine/tests/compaction_process/large_session.lua")
@@ -13,7 +14,7 @@ local manager = {service=service}
 if large_session then
 manager.emit = function(payload) large_session.observe(service:reader(), payload, nefor.engine.send) end
 manager.try_emit = function(payload) return large_session.observe(service:reader(), payload, nefor.engine.try_send) end
-elseif not admission_case then
+elseif not admission_case and not CASE:match("^resume%-") then
 manager.emit = function(payload)
   local body=nefor.json.decode(payload).body
   if not held_ack and body.kind=="conversation.fact.recorded" and body.event.sequence==1 then held_ack=payload; return end
@@ -41,6 +42,9 @@ if admission_case then
   return start(service:reader())
 end
 if large_session then return large_session.start(service:reader()) end
+if CASE:match("^resume%-") then
+  return dofile(ROOT .. "/engine/tests/compaction_process/large_session.lua").start(service:reader())
+end
 local events={}
 local kill_sent=false
 local saved_result

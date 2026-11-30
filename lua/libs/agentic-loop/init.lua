@@ -285,7 +285,9 @@ local function new(opts, test_hooks)
     emit("conversation-manager", conversation_protocol.context_request {
       request_id = request_id,
       scope = resume and "active_lead" or nil,
-      view = "history",
+      -- Replay restores the conversation identity and metadata, not a provider
+      -- request. Only the provider can select and admit its lowered context.
+      view = resume and "model" or "history",
       conversation_id = state.conversation_id,
     })
     return true
@@ -669,7 +671,7 @@ local function new(opts, test_hooks)
     nefor.log.info("agentic-loop: lead turn submitted to mag kernel", {
       run_id = run_id,
       text_preview = string.sub(user_text or "", 1, 80),
-      history_len = #conversation_history(),
+      history_len = state.conversation:history_length(),
     })
     return run_id
   end
@@ -982,8 +984,7 @@ local function new(opts, test_hooks)
       compaction_failure("cannot compact context while a lead turn is running")
       return
     end
-    local history = conversation_history()
-    if #history == 0 then
+    if state.conversation:history_length() == 0 then
       compaction_failure("nothing to compact")
       return
     end
@@ -1387,7 +1388,7 @@ local function new(opts, test_hooks)
         nefor.log.warn("agentic-loop: lead turn returned a business error", {
           run_id = run_id,
           error = display.message,
-          history_len = #conversation_history(),
+          history_len = state.conversation:history_length(),
         })
         request_lifecycle:set_terminal(request_ids, "error", "", {
           code = decoded.kind == "malformed" and "invalid_terminal_result" or "agent_error",
@@ -1402,7 +1403,7 @@ local function new(opts, test_hooks)
       local answer = terminal_value_text(decoded) or ""
       nefor.log.info("agentic-loop: lead turn completed", {
         run_id = run_id,
-        answer_len = #answer, history_len = #conversation_history(),
+        answer_len = #answer, history_len = state.conversation:history_length(),
       })
       request_lifecycle:set_terminal(request_ids, "success", answer)
       request_lifecycle:release_all(request_ids, turn_obligation)
@@ -1415,7 +1416,7 @@ local function new(opts, test_hooks)
     if body.status == "killed" then
       -- The conversation manager's interrupted projection owns durable context.
       nefor.log.info("agentic-loop: lead turn killed", {
-        run_id = run_id, history_len = #conversation_history(),
+        run_id = run_id, history_len = state.conversation:history_length(),
       })
       request_lifecycle:set_terminal(request_ids, "interrupted", "", {
         code = "interrupted",
@@ -1445,7 +1446,7 @@ local function new(opts, test_hooks)
     -- this local settlement path became eligible.
     nefor.log.warn("agentic-loop: lead turn failed", {
       run_id = run_id, error = failure.message, status = body.status,
-      history_len = #conversation_history(),
+      history_len = state.conversation:history_length(),
     })
     request_lifecycle:set_terminal(request_ids, "error", "", failure)
     request_lifecycle:release_all(request_ids, turn_obligation)

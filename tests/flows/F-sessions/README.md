@@ -21,3 +21,7 @@ usage line before sending two distinct Escape presses, separated by a short
 screen-idle wait. For F-sessions-12 it selects the earlier prompt and presses
 Space, then checks that the composer contains that prompt. It does not submit
 an edit or check branch preservation (F-sessions-13).
+
+The headless `large-history` scenario also resumes a conversation whose full
+internal history snapshot would exceed the event limit, but whose provider
+request fits. The mock checks that all three prior pages arrive in order.

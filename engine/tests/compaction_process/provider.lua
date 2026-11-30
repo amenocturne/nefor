@@ -16,7 +16,7 @@ nefor.on("gpt.completion.request",function(body)
   count=count+1
   witness("request",{count=count,request=body})
   local id=body.request_id
-  if CASE:match("^admission%-") or CASE == "large-session" then
+  if CASE:match("^admission%-") or CASE == "large-session" or CASE:match("^resume%-") then
     event(id,"completed",{result={text="mock answer",finish_reason="stop"}})
     return
   end
