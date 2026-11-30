@@ -16,5 +16,5 @@ let tools: fn(String, nefor.contracts.Toolset) -> nefor.graph.Node<ToolCalls, To
   let output = nefor.graph.port(id, type_tag<ToolHandle>(), "generic-tool.ToolHandle")
   let params = ToolsParams {tools: get(toolset, "tools"), tool_approval_policy: get(toolset, "policy")}
   let actor = nefor.graph.with_templateability(nefor.graph.actor(id, "nefor.factory.run-tool", [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output)]), nefor.graph.Templateability.Unsupported("standalone tools has no conversation peer to relocate"))
-  nefor.graph.node(id, "ordinary", [actor], [], [], input, output)
+  nefor.graph.node(id, "ordinary", [nefor.graph.with_stock_toolset(actor, toolset)], [], [], input, output)
 }

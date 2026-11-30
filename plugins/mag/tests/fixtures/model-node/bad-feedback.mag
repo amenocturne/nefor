@@ -1,16 +1,2 @@
-import nefor.graph as g
-import nefor.mag as m
-
-// Exercise model ingress below the authored API: swap the stock actor for
-// a constant malformed reply, still triggered by the model's tool-call batch.
-let bad_feedback: fn(NamedNode) -> NamedNode = |authored| => {
-  let backing = get(authored, "backing")
-  let reply = first(get(source("execute", ToolHandle {results: read_json("results.json")}), "actors"))
-  let actors = map(((|actor| => if (=)(get(actor, "id"), "execute") then reply else actor): fn(g.Actor) -> g.Actor), get(backing, "actors"))
-  let routes = map(((|route| => {
-    let from = get(route, "from")
-    let to = get(route, "to")
-    if (=)(g.endpoint_id(get(to, "endpoint")), "execute") then g.transformed_route(from, get(reply, "input"), [m.Transform.Unit(get(from, "type"))]) else g.transformed_route(first(get(reply, "outputs")), to, get(route, "transforms"))
-  }): fn(g.StoredRoute) -> g.StoredRoute), get(backing, "routes"))
-  assoc(authored, "backing", assoc(assoc(assoc(backing, "actors", actors), "routes", routes), "executions", ([]: List<g.ExecutionOccurrence>)))
-}
+// A test-only node returns malformed data when the model emits a call batch.
+let executor = identity<ToolCalls>("calls-trigger") *> source("execute", ToolHandle {results: read_json("results.json")})

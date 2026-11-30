@@ -1851,61 +1851,83 @@ async fn raw_model_rejects_missing_feedback_even_when_both_outputs_are_covered()
     .await;
 }
 
+const MODEL_CALLS: &str = r#"  edge(model, "tool_calls", execute, "calls"),"#;
+const MODEL_RETURN: &str = r#"  edge_into(execute, "results", model, "tool_results", Into.Right),"#;
+const STOCK_EXECUTOR: &str = r#"let executor = tools("execute", scope)"#;
+
 #[tokio::test]
-async fn authored_model_requires_feedback_when_external_tools_are_configured() {
+async fn authored_model_requires_an_explicit_return_edge() {
     check_authored_model(ModelCase::BuildError {
-        source: MODEL_NODE.replace(
-            r#"ModelFeedback.ToolFeedback("execute")"#,
-            "ModelFeedback.PromptOnly",
-        ),
-        expected: "model 'model' with external tools requires ToolFeedback",
+        source: MODEL_NODE.replace(MODEL_RETURN, ""),
+        expected: "model 'model' is missing a tool feedback route",
     })
     .await;
 }
 
 #[tokio::test]
-async fn authored_model_rejects_feedback_wired_to_another_model() {
-    // The closed model does not expose a tool_results address to misroute to.
-    let source = MODEL_NODE.replace("compile_topology((|topology| => add_edges(topology, [",
-        r#"let other = llm("other", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelFeedback.ToolFeedback("other-executor"))
-let handle = source("wrong-source", ToolHandle {results: read_json("results.json")})
-let raw_results = subgraph(handle, [], [whole_output("out", handle)])
-compile_topology((|topology| => add_edges(topology, [
-  edge(raw_results, "out", other, "tool_results"),"#);
+async fn authored_model_rejects_crossed_stock_feedback_loops() {
+    let source = two_models(false)
+        .replace(
+            MODEL_RETURN,
+            r#"  edge_into(execute, "results", other, "tool_results", Into.Right),"#,
+        )
+        .replace(
+            r#"edge_into(other_execute, "results", other,"#,
+            r#"edge_into(other_execute, "results", model,"#,
+        );
     check_authored_model(ModelCase::BuildError {
         source,
-        expected: "other.tool_results",
+        expected: "tools 'execute' returns results to model 'other' but does not receive its calls",
     })
     .await;
 }
 
 #[tokio::test]
-async fn authored_model_rejects_preconfigured_executors_before_dispatch() {
-    // These were both legal ToolFeedback arguments before the shared scope.
-    // Change one dimension at a time: names, then ReadOnly vs Default.
+async fn authored_model_rejects_prompt_on_the_results_side() {
+    check_authored_model(ModelCase::BuildError {
+        source: MODEL_NODE.replace(
+            MODEL_RETURN,
+            r#"  edge_into(prompt("A"), "out", model, "tool_results", Into.Right),"#,
+        ),
+        expected: "edge A.out -> model.tool_results: incompatible type",
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn authored_model_rejects_stock_executor_toolset_mismatches_before_dispatch() {
     for executor_scope in [
         r#"Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["other"]}"#,
         r#"Toolset {policy: ToolApprovalPolicy.Default, tools: ["echo"]}"#,
     ] {
         let source = MODEL_NODE.replace(
-            r#"ModelFeedback.ToolFeedback("execute")"#,
-            &format!(r#"ModelFeedback.ToolFeedback(tools("execute", {executor_scope}))"#),
+            STOCK_EXECUTOR,
+            &format!(r#"let executor = tools("execute", {executor_scope})"#),
         );
         check_authored_model(ModelCase::BuildError {
             source,
-            expected: "expected String",
+            expected: "model 'model' and tools 'execute' have different toolsets",
         })
         .await;
     }
 }
 
 fn two_models(shared: bool) -> String {
-    let executor = if shared { "execute" } else { "other-executor" };
+    let other_executor = if shared {
+        "let other_execute = execute"
+    } else {
+        r#"let other_executor = tools("other-executor", scope)
+let other_execute = subgraph(other_executor, [whole_input("calls", other_executor)], [whole_output("results", other_executor)])"#
+    };
     MODEL_NODE
-        .replace("let prompt:", &format!(r#"let other = llm("other", pick, AgentConfig<Unit> {{model: nil, system: "Answer briefly.", toolset: scope}}, ModelFeedback.ToolFeedback("{executor}"))
+        .replace("let prompt:", &format!(r#"let other = llm("other", pick, AgentConfig<Unit> {{model: nil, system: "Answer briefly.", toolset: scope}})
+{other_executor}
 let prompt:"#))
-        .replace("  edge(prompt(\"B\"), \"out\", model, \"prompt\"),", "  edge(prompt(\"B\"), \"out\", other, \"prompt\"),")
+        .replace(r#"  edge(prompt("B"), "out", model, "prompt"),"#, r#"  edge(prompt("B"), "out", other, "prompt"),"#)
         .replace("  edge(prompt(\"C\"), \"out\", model, \"prompt\"),\n", "")
+        .replace(MODEL_RETURN, &format!(r#"{MODEL_RETURN}
+  edge(other, "tool_calls", other_execute, "calls"),
+  edge_into(other_execute, "results", other, "tool_results", Into.Right),"#))
         .replace("  edge(model, \"answer\", barrier, \"in\"),", "  edge(model, \"answer\", barrier, \"in\"),\n  edge(other, \"answer\", barrier, \"in\"),")
 }
 
@@ -2098,25 +2120,12 @@ async fn check_authored_model(case: ModelCase) {
         ModelCase::BadFeedback(batch, _) => {
             std::fs::write(project.join("results.json"), batch.to_string()).unwrap();
             MODEL_NODE
-                .replace("let model = llm(", "let stock_model = llm(")
-                .replace(
-                    "let prompt:",
-                    "let model = bad_feedback(stock_model)\nlet prompt:",
-                )
-                .replace(
-                    "let pick:",
-                    &format!(
-                        "{}\nlet pick:",
-                        include_str!("fixtures/model-node/bad-feedback.mag")
-                    ),
-                )
+                .replace(STOCK_EXECUTOR, include_str!("fixtures/model-node/bad-feedback.mag"))
         }
         ModelCase::PromptOnly | ModelCase::UnexpectedExternalTool => MODEL_NODE
             .replace("tools: [\"echo\"]", "tools: []")
-            .replace(
-                r#"ModelFeedback.ToolFeedback("execute")"#,
-                "ModelFeedback.PromptOnly",
-            ),
+            .replace(MODEL_CALLS, "")
+            .replace(MODEL_RETURN, ""),
         ModelCase::ToolRounds => MODEL_NODE
             .replace("identity<Result<AgentError, TextAnswer>>", "identity<ProviderInput>")
             .replace("let pick:", concat!(include_str!("fixtures/model-node/project-answer.mag"), "\nlet pick:"))

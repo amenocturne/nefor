@@ -27,7 +27,10 @@ type StoredBoundary {`type`: TypeDescriptor, type_id: SemanticTypeId, leaves: Li
 type Port<T> {`type`: TypeTag<T>, boundary: StoredBoundary}
 type Relocation {path: List<String>, shape: String}
 type Templateability = Unsupported(String) | Closed(List<Relocation>)
-type Actor {templateability: Templateability, id: String, factory: String, type_arguments: List<TypeDescriptor>, params: PackedValue, input: StoredPort, outputs: List<StoredPort>}
+// Compile-time scope evidence for the public stock constructors. The runtime
+// receives the existing factory parameters, not another copy of this evidence.
+type StockToolset = Unspecified | Configured(nefor.contracts.Toolset)
+type Actor {stock_toolset: StockToolset, templateability: Templateability, id: String, factory: String, type_arguments: List<TypeDescriptor>, params: PackedValue, input: StoredPort, outputs: List<StoredPort>}
 type StoredRoute {id: String, from: StoredPort, to: StoredPort, transforms: List<Transform>}
 type Message {to: StoredPort, transforms: List<Transform>, semantic_type: TypeDescriptor, semantic_type_id: SemanticTypeId, content: PackedValue}
 type LogicalNode {path: List<String>, members: List<String>}
@@ -99,10 +102,10 @@ let store_port<T>: fn(Port<T>) -> StoredPort = |value| => {
 let transparent_port<T>: fn() -> Port<T> = | | => boundary(type_tag<T>(), [], [Flow {steps: []}])
 let pass_node<T>: fn(String, String) -> Node<T, T> = |id, role| => node_with_operations_and_nodes(id, role, [], [], [], [], [], transparent_port<T>(), transparent_port<T>())
 
-let actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>) -> Actor = |id, factory, type_arguments, params, input, outputs| => Actor {templateability: Templateability.Unsupported("arbitrary actor constructor has no closed single-result contract"), id: id, factory: factory, type_arguments: type_arguments, params: pack(params), input: input, outputs: outputs}
+let actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>) -> Actor = |id, factory, type_arguments, params, input, outputs| => Actor {stock_toolset: StockToolset.Unspecified, templateability: Templateability.Unsupported("arbitrary actor constructor has no closed single-result contract"), id: id, factory: factory, type_arguments: type_arguments, params: pack(params), input: input, outputs: outputs}
 
 // Only audited constructors may assert a closed per-occurrence contract.
-let closed_actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>, List<Relocation>) -> Actor = |id, factory, type_arguments, params, input, outputs, relocations| => Actor {templateability: Templateability.Closed(relocations), id: id, factory: factory, type_arguments: type_arguments, params: pack(params), input: input, outputs: outputs}
+let closed_actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>, List<Relocation>) -> Actor = |id, factory, type_arguments, params, input, outputs, relocations| => Actor {stock_toolset: StockToolset.Unspecified, templateability: Templateability.Closed(relocations), id: id, factory: factory, type_arguments: type_arguments, params: pack(params), input: input, outputs: outputs}
 
 let actor_ids: fn(List<Actor>) -> List<String> = |actors| => map(((|candidate| => get(candidate, "id")) : fn(Actor) -> String), actors)
 
@@ -135,7 +138,9 @@ let logical_path_index: fn(List<LogicalNode>) -> Map<String, List<ActorLogicalPa
 
 let occurrence_paths_for_actor: fn(List<LogicalNode>, String) -> List<List<String>> = |nodes, id| => map(((|entry| => get(entry, "path")) : fn(ActorLogicalPath) -> List<String>), __map_get_or(logical_path_index(nodes), id, ([]: List<ActorLogicalPath>)))
 
-let actor_definition_fields: fn(Actor) -> List<DefinitionField> = |value| => [definition_field("templateability", canonical(get(value, "templateability"))), definition_field("factory", canonical(get(value, "factory"))), definition_field("type_arguments", canonical(get(value, "type_arguments"))), definition_field("params", canonical(get(value, "params"))), definition_field("input", canonical(get(value, "input"))), definition_field("outputs", canonical(get(value, "outputs")))]
+let with_stock_toolset: fn(Actor, nefor.contracts.Toolset) -> Actor = |actor, scope| => assoc(actor, "stock_toolset", StockToolset.Configured(scope))
+
+let actor_definition_fields: fn(Actor) -> List<DefinitionField> = |value| => [definition_field("stock_toolset", canonical(get(value, "stock_toolset"))), definition_field("templateability", canonical(get(value, "templateability"))), definition_field("factory", canonical(get(value, "factory"))), definition_field("type_arguments", canonical(get(value, "type_arguments"))), definition_field("params", canonical(get(value, "params"))), definition_field("input", canonical(get(value, "input"))), definition_field("outputs", canonical(get(value, "outputs")))]
 
 let route_definition_fields: fn(StoredRoute) -> List<DefinitionField> = |value| => [definition_field("from", canonical(get(value, "from"))), definition_field("to", canonical(get(value, "to"))), definition_field("transforms", canonical(get(value, "transforms")))]
 
@@ -588,8 +593,49 @@ let is_model_turn_input: fn(StoredPort) -> Bool = |input| => (=)(get(input, "wir
 let is_model_feedback: fn(StoredRoute) -> Bool = |route| =>
   if is_model_turn_input(get(route, "to")) then fold(is_right_pack, false, get(route, "transforms")) else false
 
-let model_feedback_errors: fn(List<Actor>, List<StoredRoute>) -> List<String> = |actors, routes| => {
+let stock_executor: fn(Actor) -> Bool = |actor| =>
+  if (=)(get(actor, "factory"), "nefor.factory.run-tool") then (=)(get(get(actor, "input"), "wire"), "nefor.tools.ToolCalls") else false
+
+let stock_toolset_matches: fn(Actor, Actor) -> Bool = |model, executor| => match get(model, "stock_toolset") {
+  case Unspecified => true,
+  case Configured(model_scope) => match get(executor, "stock_toolset") {
+    case Unspecified => true,
+    case Configured(executor_scope) => if (=)(get(model_scope, "policy"), get(executor_scope, "policy")) then serialized_equal(ordered_strings(sort_by(((|name| => name) : fn(String) -> String), get(model_scope, "tools"))), ordered_strings(sort_by(((|name| => name) : fn(String) -> String), get(executor_scope, "tools")))) else false,
+  },
+}
+
+let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
+  let routes = get(analysis, "routes")
+  let actors = get(analysis, "actors")
+  let actors_by_id = get(analysis, "actors_by_id")
   let feedback = filter(is_model_feedback, routes)
+  let route_pair: fn(StoredPort, StoredPort) -> String = |from, to| => canonical((port_address_key(from), port_address_key(to)))
+  let returns = fold(((|seen, route| => core.set.insert(seen, route_pair(get(route, "from"), get(route, "to")))) : fn(Set<String>, StoredRoute) -> Set<String>), core.set.empty<String>(), feedback)
+  let check_pair: fn(Actor, Actor) -> List<String> = |model, executor| => {
+    let model_id = get(model, "id")
+    let executor_id = get(executor, "id")
+    let calls = filter(((|forward| => if (=)(get(get(forward, "from"), "wire"), "nefor.tools.ToolCalls") then (=)(endpoint_id(get(get(forward, "from"), "endpoint")), model_id) else false) : fn(StoredRoute) -> Bool), __map_get_or(get(analysis, "routes_by_input"), port_address_key(get(executor, "input")), ([]: List<StoredRoute>)))
+    if not(stock_executor(executor)) then [] else
+    if (=)(count(calls), 0) then [str("tools '", executor_id, "' returns results to model '", model_id, "' but does not receive its calls; connect that model's tool_calls to these tools")] else
+    if not(stock_toolset_matches(model, executor)) then [str("model '", model_id, "' and tools '", executor_id, "' have different toolsets; use the same tool names and approval policy on both")] else []
+  }
+  let check_call_pair: fn(Actor, Actor) -> List<String> = |model, executor| => {
+    let has_return = filter(((|out| => core.set.contains(returns, route_pair(out, get(model, "input")))) : fn(StoredPort) -> Bool), get(executor, "outputs"))
+    if not(is_model_turn_input(get(model, "input"))) then [] else if not(stock_executor(executor)) then [] else
+    if (=)(count(has_return), 0) then [str("tools '", get(executor, "id"), "' receives calls from model '", get(model, "id"), "' but does not return results to it; connect results to that model's Right input")] else []
+  }
+  let actors_at: fn(StoredPort) -> List<Actor> = |port| => __map_get_or(actors_by_id, endpoint_id(get(port, "endpoint")), ([]: List<Actor>))
+  let check_stock_return: fn(StoredRoute) -> List<String> = |route| => {
+    let executors = actors_at(get(route, "from"))
+    let models = actors_at(get(route, "to"))
+    if (=)(count(executors), 0) then [] else if (=)(count(models), 0) then [] else check_pair(first(models), first(executors))
+  }
+  let check_stock_calls: fn(StoredRoute) -> List<String> = |route| => {
+    let from = get(route, "from")
+    let models = actors_at(from)
+    let executors = actors_at(get(route, "to"))
+    if not((=)(get(from, "wire"), "nefor.tools.ToolCalls")) then [] else if (=)(count(models), 0) then [] else if (=)(count(executors), 0) then [] else check_call_pair(first(models), first(executors))
+  }
   let returned_to = fold(((|addresses, route| => core.set.insert(addresses, port_address_key(get(route, "to")))) : fn(Set<String>, StoredRoute) -> Set<String>), core.set.empty<String>(), feedback)
   let check_missing: fn(Actor) -> List<String> = |actor| => {
     let input = get(actor, "input")
@@ -602,13 +648,13 @@ let model_feedback_errors: fn(List<Actor>, List<StoredRoute>) -> List<String> = 
     let from = get(route, "from")
     let peers = __map_get_or(by_output, port_address_key(from), ([]: List<StoredRoute>))
     let models = ordered_strings(map(((|peer| => endpoint_id(get(get(peer, "to"), "endpoint"))) : fn(StoredRoute) -> String), peers))
-    if not((=)(count(models), 1)) then [str("model feedback executor endpoint '", endpoint_id(get(from, "endpoint")), "' is shared by models ", canonical(models))] else []
+    if not((=)(count(models), 1)) then [str("model feedback executor endpoint '", endpoint_id(get(from, "endpoint")), "' is shared by models ", canonical(models), "; use a separate executor for each model")] else []
   }
-  ordered_strings(concat(flat_map(check_missing, actors), flat_map(check, feedback)))
+  ordered_strings(flat_map(((|errors| => errors) : fn(List<String>) -> List<String>), [flat_map(check_missing, actors), flat_map(check, feedback), flat_map(check_stock_return, feedback), flat_map(check_stock_calls, routes)]))
 }
 
 let validate_routes_stage: fn(Graph, GraphAnalysis) -> core.validated.Validated<String, Graph> = |value, analysis| => {
-  let assembly_failures = concat(assembly_errors(analysis), model_feedback_errors(get(analysis, "actors"), get(analysis, "routes")))
+  let assembly_failures = assembly_errors(analysis)
   let bad_messages = filter(((|candidate| => not(message_valid(analysis, candidate))) : fn(Message) -> Bool), get(analysis, "messages"))
   let bad_results = filter(((|candidate| => not(result_value_valid(get(candidate, "output")))) : fn(StoredNode) -> Bool), get(analysis, "outputs"))
   let bad_routes = filter(((|candidate| => not(route_valid(analysis, candidate))) : fn(StoredRoute) -> Bool), get(analysis, "routes"))
@@ -687,7 +733,8 @@ let validate_unique_output_stage: fn(Graph, GraphAnalysis, List<nefor.mag.Progra
 
 let validate_with_operations: fn(Graph, List<nefor.mag.ProgramOperation>, List<FactoryContract>) -> core.validated.Validated<String, Graph> = |value, operations, contracts| => {
   let analysis = analyze_graph(value)
-  if (=)(count(get(analysis, "edges")), 0) then core.validated.invalid(["graph needs at least one edge"]) else if not((=)(count(get(analysis, "identity_conflicts")), 0)) then core.validated.invalid(get(analysis, "identity_conflicts")) else if not(actor_ids_valid(analysis)) then core.validated.invalid(["runtime actor ids must be unique across graph nodes"]) else if not(actor_ports_valid(analysis)) then core.validated.invalid(["actor ports must use their owning actor endpoint"]) else if not(logical_paths_valid(value)) then core.validated.invalid(["logical node paths must be non-empty and unique"]) else if not(logical_members_valid(value)) then core.validated.invalid(["every runtime actor must belong to exactly one logical node"]) else if not((=)(count(get(analysis, "outputs")), 1)) then core.validated.invalid(["graph needs exactly one concrete output node"]) else validate_unique_output_stage(value, analysis, operations, contracts)
+  let feedback_errors = model_feedback_errors(analysis)
+  if (=)(count(get(analysis, "edges")), 0) then core.validated.invalid(["graph needs at least one edge"]) else if not((=)(count(get(analysis, "identity_conflicts")), 0)) then core.validated.invalid(get(analysis, "identity_conflicts")) else if not(actor_ids_valid(analysis)) then core.validated.invalid(["runtime actor ids must be unique across graph nodes"]) else if not(actor_ports_valid(analysis)) then core.validated.invalid(["actor ports must use their owning actor endpoint"]) else if not(logical_paths_valid(value)) then core.validated.invalid(["logical node paths must be non-empty and unique"]) else if not(logical_members_valid(value)) then core.validated.invalid(["every runtime actor must belong to exactly one logical node"]) else if not((=)(count(get(analysis, "outputs")), 1)) then core.validated.invalid(["graph needs exactly one concrete output node"]) else if not((=)(count(feedback_errors), 0)) then core.validated.invalid(feedback_errors) else validate_unique_output_stage(value, analysis, operations, contracts)
 }
 
 let validate: fn(Graph, List<FactoryContract>) -> core.validated.Validated<String, Graph> = |value, contracts| => validate_with_operations(value, ([]: List<nefor.mag.ProgramOperation>), contracts)
@@ -723,7 +770,7 @@ let lower_delta: fn(Delta) -> LowerDelta = |value| => {
   let unit_ports = filter(((|input| => (=)(canonical(type_id(get(input, "type"))), canonical(type_id(type_evidence(type_tag<Unit>()))))) : fn(StoredPort) -> Bool), delta_inputs)
   LowerDelta {actors: map(lower_actor, actors), routes: map(lower_route, get(value, "routes")), messages: map(lower_message, concat(authored_messages, bootstrap_messages(unit_ports, get(value, "routes"), authored_messages))), kills: get(value, "kills"), types: descriptor_table(delta_descriptors(value)), nodes: get(value, "nodes")}
 }
-let with_templateability: fn(Actor, Templateability) -> Actor = |actor, capability| => Actor {id: get(actor, "id"), factory: get(actor, "factory"), type_arguments: get(actor, "type_arguments"), params: get(actor, "params"), input: get(actor, "input"), outputs: get(actor, "outputs"), templateability: capability}
+let with_templateability: fn(Actor, Templateability) -> Actor = |actor, capability| => assoc(actor, "templateability", capability)
 
 // Sequential substitution is a cross product of source and destination paths.
 // No intermediary address survives: every executable route has actor leaves.

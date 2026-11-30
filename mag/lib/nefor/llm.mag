@@ -70,23 +70,15 @@ let llm_params: fn(AgentSpec, TypeDescriptor) -> LlmParams = |config, output| =>
 type ModelInput = core.types.Either<String, nefor.wire.ToolHandle>
 type ModelAnswer = core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>
 
-// ToolFeedback names the stock executor. It cannot supply a second scope.
-type ModelFeedback = PromptOnly | ToolFeedback(String)
-
-let model_with_feedback: fn(String, AgentSpec, String) -> nefor.graph.Node<String, ModelAnswer> = |id, config, executor_id| => {
+let tool_model: fn(String, AgentSpec) -> named.NamedNode = |id, config| => {
   let params = llm_params(config, type_evidence(type_tag<nefor.contracts.TextAnswer>()))
-  let executor = nefor.tools.tools(executor_id, get(config, "toolset"))
   let input = nefor.graph.port(id, type_tag<ModelInput>(), "nefor.model.Input")
   let calls = nefor.graph.port(id, type_tag<nefor.tools.ToolCalls>(), "nefor.tools.ToolCalls")
   let answer = nefor.graph.port(id, type_tag<ModelAnswer>(), "nefor.agent.Result")
-  let actor = nefor.graph.closed_actor(id, "nefor.factory.model-turn", [type_evidence(type_tag<ModelAnswer>())], params, nefor.graph.store_port(input), [nefor.graph.store_port(calls), nefor.graph.store_port(answer)], [])
+  let actor = nefor.graph.with_stock_toolset(nefor.graph.closed_actor(id, "nefor.factory.model-turn", [type_evidence(type_tag<ModelAnswer>())], params, nefor.graph.store_port(input), [nefor.graph.store_port(calls), nefor.graph.store_port(answer)], []), get(config, "toolset"))
   let model = nefor.graph.node(id, "ordinary", [actor], [], [], input, answer)
-  let prompt = named.input_alternative("prompt", model, "Left")
-  let turn = named.subgraph(model, [named.input_alternative("tool_results", model, "Right")], [named.wire_output("tool_calls", calls)])
-  let execute = named.subgraph(executor, [named.whole_input("calls", executor)], [named.whole_output("results", executor)])
-  let loop = flat_map(named.routes, [named.edge(turn, "tool_calls", execute, "calls"), named.edge(execute, "results", turn, "tool_results")])
-  let entry = nefor.graph.input_with_steps(type_tag<String>(), get(prompt, "steps"), input)
-  nefor.graph.node_with_occurrences_and_nodes(id, "ordinary", concat([actor], get(executor, "actors")), concat(loop, get(executor, "routes")), get(executor, "messages"), get(executor, "operations"), concat(get(model, "nodes"), get(executor, "nodes")), get(executor, "occurrences"), nefor.graph.node_execution_occurrences(executor), entry, answer)
+  // The whole input allows the author to explicitly pack Right with edge_into.
+  named.subgraph(model, [named.input_alternative("prompt", model, "Left"), named.whole_input("tool_results", model)], [named.wire_output("tool_calls", calls), named.whole_output("answer", model)])
 }
 
 let prompt_model: fn(String, LlmParams) -> nefor.graph.Node<String, ModelAnswer> = |id, params| => {
@@ -96,14 +88,13 @@ let prompt_model: fn(String, LlmParams) -> nefor.graph.Node<String, ModelAnswer>
   nefor.graph.node(id, "ordinary", [actor], [], [], prompt, answer)
 }
 
-let llm: fn(String, AgentSpec, ModelFeedback) -> named.NamedNode = |id, config, feedback| => {
-  let no_external_tools = (=)(count(get(get(config, "toolset"), "tools")), 0)
-  let model = match feedback {
-    case PromptOnly => if no_external_tools then prompt_model(id, llm_params(config, type_evidence(type_tag<nefor.contracts.TextAnswer>()))) else fail([str("model '", id, "' with external tools requires ToolFeedback")]),
-    case ToolFeedback(executor_id) => if no_external_tools then fail([str("model '", id, "' without external tools requires PromptOnly")]) else model_with_feedback(id, config, executor_id),
-  }
+let prompt_only: fn(String, AgentSpec) -> named.NamedNode = |id, config| => {
+  let model = prompt_model(id, llm_params(config, type_evidence(type_tag<nefor.contracts.TextAnswer>())))
   named.subgraph(model, [named.whole_input("prompt", model)], [named.whole_output("answer", model)])
 }
+
+let llm: fn(String, AgentSpec) -> named.NamedNode = |id, config| =>
+  if (=)(count(get(get(config, "toolset"), "tools")), 0) then prompt_only(id, config) else tool_model(id, config)
 
 let agent<I, O>: fn(String, AgentSpec) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, config| => {
   let input_type = type_tag<I>()
