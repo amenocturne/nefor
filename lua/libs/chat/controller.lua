@@ -44,12 +44,11 @@ local format_args   = chat_format.format_args
 local M = {}
 local run_bindings = mag_run_bindings.new()
 local transition_sequence = 0
-local usage_policy = { account_ids = {}, session_ids = {} }
 
-local function clear_session_usage(state)
+local function clear_session_usage(state, account_ids)
   local kept = {}
   for usage_id, value in pairs(state.usage or {}) do
-    if usage_policy.account_ids[usage_id] then kept[usage_id] = value end
+    if account_ids[usage_id] then kept[usage_id] = value end
   end
   return kept
 end
@@ -560,7 +559,7 @@ end
 
 -- ── session lifecycle ─────────────────────────────────────────────────
 
-local function handle_session_end(msg, state)
+local function handle_session_end(msg, state, account_ids)
   if state.pending_session_transition ~= nil then return state, {} end
   if msg.session_id ~= nil and state.session_id ~= nil
       and msg.session_id ~= state.session_id then return state, {} end
@@ -575,7 +574,7 @@ local function handle_session_end(msg, state)
     active_turn_entry_start = NIL_SENTINEL,
     stats = {},
     current_context_tokens = NIL_SENTINEL,
-    usage = clear_session_usage(state),
+    usage = clear_session_usage(state, account_ids),
     raw_tool_id = NIL_SENTINEL,
     raw_selector = raw_selector.initial(),
     popup = NIL_SENTINEL,
@@ -597,7 +596,7 @@ local function handle_session_end(msg, state)
   }), {}
 end
 
-local function handle_session_start(msg, state)
+local function handle_session_start(msg, state, account_ids)
   local pending_transition = state.pending_session_transition
   local effects = {}
   if pending_transition == nil and msg.request_id ~= nil then return state, {} end
@@ -641,7 +640,7 @@ local function handle_session_start(msg, state)
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
-    usage = clear_session_usage(state),
+    usage = clear_session_usage(state, account_ids),
   }), effects
 end
 
@@ -1763,8 +1762,6 @@ local default_handlers = {
   ["key.shift_?"]                 = handle_help_key,
   ["key.escape"]                  = handle_escape,
   [chat_protocol.escape_timeout.kind] = handle_escape_timeout,
-  [session_protocol.session_end.kind] = handle_session_end,
-  [session_protocol.session_start.kind] = handle_session_start,
   [session_protocol.transition_failed.kind] = handle_transition_failed,
   [session_protocol.resume_loading.kind] = handle_resume_loading,
   [session_protocol.replay_start.kind] = handle_replay_start,
@@ -2215,15 +2212,8 @@ end
 
 function M.build(options)
   options = options or {}
-  usage_policy = { account_ids = {}, session_ids = {} }
-  for _, usage_id in ipairs((options.usage_policy or {}).account_ids or {}) do
-    usage_policy.account_ids[usage_id] = true
-  end
-  for _, usage_id in ipairs((options.usage_policy or {}).session_ids or {}) do
-    usage_policy.session_ids[usage_id] = true
-  end
   local groups = {
-    dispatch.group("chat controller", default_handlers),
+    dispatch.group("chat controller", M.default_handlers(options.usage_policy)),
   }
   for _, group in ipairs(options.handler_groups or {}) do
     groups[#groups + 1] = group
@@ -2236,9 +2226,19 @@ function M.build(options)
   end
 end
 
-function M.default_handlers()
+function M.default_handlers(usage_policy)
+  local account_ids = {}
+  for _, usage_id in ipairs((usage_policy or {}).account_ids or {}) do
+    account_ids[usage_id] = true
+  end
   local copy = {}
   for kind, handler in pairs(default_handlers) do copy[kind] = handler end
+  copy[session_protocol.session_end.kind] = function(msg, state)
+    return handle_session_end(msg, state, account_ids)
+  end
+  copy[session_protocol.session_start.kind] = function(msg, state)
+    return handle_session_start(msg, state, account_ids)
+  end
   return copy
 end
 

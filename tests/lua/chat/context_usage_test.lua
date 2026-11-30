@@ -135,4 +135,32 @@ local wrong_model = delta(applicable, { kind = "message_completed", message = {
   terminal = { provider = "q", model = "old", latest_response_usage = measured(777) },
 } })
 eq(wrong_model.current_context_tokens, 0, "completion for another model is ignored")
+
+local first_account = { kind = "subscription" }
+local second_account = { kind = "subscription" }
+local session_total = { kind = "total" }
+local function usage_state()
+  return { session_id = "old", usage = {
+    first = first_account, second = second_account, session = session_total,
+  } }
+end
+
+local first = controller.build { usage_policy = { account_ids = { "first" } } }
+local second = controller.build { usage_policy = { account_ids = { "second" } } }
+local session = require("nefor.session_protocol")
+for _, msg in ipairs({ session.session_end { session_id = "old" },
+                       session.session_start { session_id = "new" } }) do
+  local first_usage = first(msg, usage_state()).usage
+  local second_usage = second(msg, usage_state()).usage
+  eq(first_usage.first, first_account, "first controller keeps its own account usage")
+  eq(second_usage.second, second_account, "second controller keeps its own account usage")
+  eq(first_usage.second, nil, "first controller clears the other account's usage")
+  eq(second_usage.first, nil, "second controller clears the other account's usage")
+  eq(first_usage.session, nil, "first controller clears session usage")
+  eq(second_usage.session, nil, "second controller clears session usage")
+  local defaults = controller.default_handlers()
+  eq(next(defaults[msg.kind](msg, usage_state()).usage), nil,
+    "unconfigured handlers do not inherit a built controller's policy")
+end
+
 print("context_usage_test: all assertions passed")
