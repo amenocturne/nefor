@@ -492,9 +492,14 @@ local function current_epoch(c)
   return epoch
 end
 
-local function pair_matches(c, provider, model)
-  return (c.provenance.provider == nil or c.provenance.provider == provider)
-    and (c.provenance.model == nil or c.provenance.model == model)
+local function pair_matches(c, event)
+  -- fold has already resolved any explicit turn identity. Unscoped commands
+  -- (including manual compaction) keep the conversation's original defaults.
+  local turn = event.turn_id and c.turn_by_id[event.turn_id]
+  local provenance = turn and turn.provenance or c.provenance
+  local provider = provenance.provider or c.provenance.provider
+  local model = provenance.model or c.provenance.model
+  return (provider == nil or provider == event.provider) and (model == nil or model == event.model)
 end
 
 local function finite(value)
@@ -508,7 +513,7 @@ handlers.context_notice_appended = function(c, event)
   end
   if c.notice_by_id[event.notice_id] then return err("notice_id_conflict") end
   if c.open_messages ~= 0 or c.open_exchanges ~= 0 then return err("notice_while_active_exchange") end
-  if event.epoch_id ~= current_epoch(c) or not pair_matches(c, event.provider, event.model)
+  if event.epoch_id ~= current_epoch(c) or not pair_matches(c, event)
       or not equal(event.history_id, c.head) then return err("stale_notice_binding") end
   if event.expected_watermark ~= c.last_sequence then return err("stale_context_watermark") end
   if not finite(event.milestone_percent) or not finite(event.measured_percent)
@@ -547,7 +552,7 @@ local function notice_evidence(c, event, delivered)
   local notice = c.notice_by_id[event.notice_id]
   if not notice or event.epoch_id ~= current_epoch(c) or notice.epoch_id ~= event.epoch_id
       or notice.provider ~= event.provider or notice.model ~= event.model
-      or not pair_matches(c, event.provider, event.model)
+      or not pair_matches(c, event)
       or not history_path.is_prefix(notice.history_id, c.head)
       or not history_path.is_prefix(event.history_id, c.head)
       or (not delivered and not equal(event.history_id, c.head)) then return err("stale_notice_binding") end
@@ -618,7 +623,7 @@ handlers.context_compaction_requested = function(c, event)
     if op.status == "pending" then return err("compaction_pending", { request_id = op.request_id }) end
   end
   if event.epoch_id ~= current_epoch(c) or not equal(event.history_id, c.head)
-      or not pair_matches(c, event.provider, event.model) then return err("stale_compaction_binding") end
+      or not pair_matches(c, event) then return err("stale_compaction_binding") end
   if event.context_watermark ~= c.last_sequence then return err("stale_context_watermark") end
   if event.trigger ~= "manual" and event.trigger ~= "self" and event.trigger ~= "hard" then return err("invalid_compaction_trigger") end
   if event.trigger == "self" and not nonempty(event.tool_call_id) then return err("invalid_tool_call_id") end

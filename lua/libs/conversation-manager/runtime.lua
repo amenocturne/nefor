@@ -354,6 +354,7 @@ function M.build(options)
       event_id = "compaction:" .. body.request_id .. ":requested",
       conversation_id = body.conversation_id,
       kind = "context_compaction_requested",
+      turn_id = body.turn_id,
       request_id = body.request_id,
       history_cutoff = body.history_cutoff,
       epoch_id = body.epoch_id, history_id = domain.copy(body.history_id),
@@ -430,6 +431,7 @@ function M.build(options)
       if body[field] ~= nil then fact[field] = domain.copy(body[field]) end
     end
     fact.kind = kind; fact.conversation_id = conversation_id
+    fact.turn_id = body.turn_id
     fact.notice_id = fact.notice_id or ("notice:" .. c.id .. ":" .. tostring(body.expected_watermark))
     fact.message_id = fact.message_id or (fact.notice_id .. ":message")
     fact.provider = fact.provider or c.provenance.provider

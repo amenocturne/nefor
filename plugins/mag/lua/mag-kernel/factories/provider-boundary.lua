@@ -217,6 +217,7 @@ function M.construct(id, params, emit, options)
   local provider_round_completion = {}
   local facts = nil
   local firing_sequence = 0
+  local firing_turn_id
   local native_exchanges = {}
   local native_exchange_order = {}
   local native_exchange_sequence = 0
@@ -262,13 +263,13 @@ function M.construct(id, params, emit, options)
     end
     prepared = nil
     firing_sequence = firing_sequence + 1
-    local turn_id = conversation.turn_id
+    firing_turn_id = conversation.turn_id
     if firing_sequence > 1 then
-      turn_id = turn_id .. ":firing:" .. tostring(firing_sequence)
+      firing_turn_id = firing_turn_id .. ":firing:" .. tostring(firing_sequence)
     end
     facts = conversation_facts.new({
       conversation_id = conversation.id,
-      turn_id = turn_id,
+      turn_id = firing_turn_id,
       provenance = provenance,
       emit = conversation.emit,
     })
@@ -592,7 +593,7 @@ function M.construct(id, params, emit, options)
       else invoke_provider(true) end
     end
     wait.handle = await_operation("request_compaction", {
-      conversation_id = conversation.id, epoch_id = view.policy_state.epoch_id,
+      conversation_id = conversation.id, turn_id = firing_turn_id, epoch_id = view.policy_state.epoch_id,
       history_id = view.history_id, context_watermark = view.watermark,
       history_cutoff = cutoff, provider = provider, model = params.model,
       provider_options = params.provider_options, trigger = trigger, tool_call_id = call_id },
@@ -625,7 +626,7 @@ function M.construct(id, params, emit, options)
       if view.pending_compaction then fail("compaction_recovery_required"); return end
       boundary_wait = nil
       seq = seq + 1
-      pending = { request_id = id .. "@r" .. tostring(seq) }
+      pending = { request_id = id .. "@r" .. tostring(seq), turn_id = firing_turn_id }
       local request = build_request()
       request.context_watermark = view.watermark
       local notice = view.policy_state.outstanding_notice
@@ -651,7 +652,7 @@ function M.construct(id, params, emit, options)
         local data = decision.notice_data
         local text = string.format("Context usage is %g%% of the regular %g-token window (%g tokens). You may now request self_compact({}) to compact this context. Automatic compaction runs before another model request at %g%%.",
           data.measured_percent, data.regular_window, data.total_tokens, policy.hard_percent)
-        await_operation("append_notice", { conversation_id = conversation.id,
+        await_operation("append_notice", { conversation_id = conversation.id, turn_id = firing_turn_id,
           expected_watermark = view.watermark, epoch_id = view.policy_state.epoch_id,
           history_id = view.history_id, provider = provider, model = params.model,
           notice_data = data, text = text }, function(receipt, rejection)
@@ -1197,7 +1198,7 @@ function M.construct(id, params, emit, options)
           or value.notice_id ~= request.notice.notice_id or value.epoch_id ~= request.notice.epoch_id then return false end
       if request.bind_handle then return true end
       request.native_id = value.request_id
-      local inclusion = { conversation_id = conversation.id, notice_id = value.notice_id,
+      local inclusion = { conversation_id = conversation.id, turn_id = request.turn_id, notice_id = value.notice_id,
         epoch_id = value.epoch_id, request_id = value.request_id,
         context_watermark = value.context_watermark, provider = provider, model = params.model,
         history_id = value.history_id }

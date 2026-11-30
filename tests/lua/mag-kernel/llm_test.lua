@@ -1421,39 +1421,125 @@ do
   assert_eq(#facts, 0, "idle drain invents no turn or terminal fact")
 end
 
--- Keep the public Right(ToolHandle) feedback edge: changing generation
--- settings while B waits must not change A's continuation request.
-do
+-- A queued selection changes the turn provenance, not the conversation's
+-- creation provenance. Use the real manager for notice/compaction admission.
+local function generation_selection_with_compaction(tokens)
   local messages, emit = capture(true)
   local dep = conversation("generation")
-  local transport = Async.disabled()
+  local service = require("libs.conversation-manager.service").new()
+  local writer, reader = service:writer(), service:reader()
+  local runtime = require("libs.conversation-manager.runtime").build({ service = service,
+    emit = function() end, now = function() return 0 end, replay_active = function() return false end })
+  dep.emit = function(fact)
+    local after, err = writer:append(fact)
+    assert(after, err and err.code)
+  end
+  local sync = runtime.compaction
+  sync.barrier = function(args) return { watermark = reader:watermark(args.conversation_id) } end
+  sync.prepare = function() return { kind = "Ready", regular_window = 100,
+    capability = { kind = "supported" } } end
+  local request_compaction = sync.request_compaction
+  local accepted, rejection
+  sync.request_compaction = function(args, handle)
+    args.request_id = handle.id
+    accepted, rejection = request_compaction(args)
+  end
+  local append_notice = sync.append_notice
+  sync.append_notice = function(args)
+    local receipt
+    receipt, rejection = append_notice(args)
+    return receipt, rejection
+  end
+  local transport = Async.new(sync)
   local model = assert(llm.full_turn.construct("model", with_contracts({provider="p", model="old",
-    reasoning_effort="low", tools={"read"}}), emit, {conversation=dep, compaction=transport.facet}))
+    reasoning_effort="low", tools={"read"}, compaction_policy={soft_percent=60,step_percent=10,hard_percent=90}}),
+    emit, {conversation=dep, compaction=transport.facet}))
   transport.wrap(model)
   local function input(kind, value)
     model.deliver(turn({value={constructor=kind, value=value}}))
   end
+  local function provider_requests(n)
+    assert_eq(count_kind(messages, "capability.invoke"), n)
+    return find_last_kind(messages, "capability.invoke")
+  end
+  local function tool_reply(request, id, usage)
+    model.deliver({kind="reply", ref=request.ref, result={tool_calls={{id=id, name="read", arguments={}}},
+      latest_response_usage=usage and {kind="completed_response", total_tokens=usage}}})
+  end
+  local function feedback(id)
+    input("Right", {results=nefor.json.mark_array({{id=id, name="read", output="ok"}})})
+  end
   input("Left", "A")
   input("Left", "B")
-  local first = find_last_kind(messages, "capability.invoke")
+  local first = provider_requests(1)
   local selection = {provider="q", model="new", provider_options={mode="exact"}}
   local applied = assert(model.apply_generation_selection(selection))
   assert_eq(applied.model, "new")
+  provider_requests(1)
+  local rejected, reason = model.apply_generation_selection({provider="r", model=""})
+  assert(rejected == nil and reason:find("model must be a non-empty string", 1, true))
+  provider_requests(1)
   applied.provider_options.mode = "changed ack"
   selection.provider_options.mode = "changed input"
-  assert_eq(count_kind(messages, "capability.invoke"), 1)
-  model.deliver({kind="reply", ref=first.ref, result={tool_calls={{id="call", name="read", arguments={}}}}})
-  input("Right", {results=nefor.json.mark_array({{id="call", name="read", output="ok"}})})
-  local continued = find_last_kind(messages, "capability.invoke")
-  assert_eq(count_kind(messages, "capability.invoke"), 2)
+  tool_reply(first, "call-a")
+  feedback("call-a")
+  local continued = provider_requests(2)
   assert_eq(continued.capability, "p")
   assert_eq(continued.request.model, "old")
   assert_eq(continued.request.reasoning_effort, "low")
   model.deliver({kind="reply", ref=continued.ref, result={text="A done"}})
-  local queued = find_last_kind(messages, "capability.invoke")
-  assert_eq(count_kind(messages, "capability.invoke"), 3)
+  local queued = provider_requests(3)
   assert_eq(queued.capability, "q")
   assert_eq(queued.request.model, "new")
   assert_eq(queued.request.reasoning_effort, nil)
   assert_eq(queued.request.provider_options.mode, "exact")
+  tool_reply(queued, "call-b", tokens)
+  feedback("call-b")
+  if rejection then return rejection.code end
+
+  local function context(provider, name)
+    return reader:context(dep.id, {provider=provider, model=name})
+  end
+  if tokens < 90 then
+    local request = provider_requests(4)
+    assert(request.request.notice_id, "the changed pair's continuation must carry its canonical notice")
+    local view = context("q", "new")
+    model.handle_observation({binding="conversation", value={kind="context_included", request_id=request.ref,
+      notice_id=request.request.notice_id, epoch_id=request.request.epoch_id,
+      context_watermark=view.watermark, history_id=view.history_id}})
+    model.deliver({kind="reply", ref=request.ref, result={text="B done"}})
+    local after = context("q", "new")
+    assert_eq(after.policy_state.delivered_notice_id, request.request.notice_id)
+    local manual = {conversation_id=dep.id, request_id="manual", trigger="manual", history_cutoff=0,
+      provider="q", model="new", history_id=after.history_id, context_watermark=after.watermark,
+      epoch_id=after.policy_state.epoch_id}
+    local wrong, err = request_compaction(manual)
+    assert_eq(wrong, nil)
+    assert_eq(err.code, "stale_compaction_binding")
+    manual.provider, manual.model = "p", "old"
+    assert(request_compaction(manual))
+  else
+    provider_requests(3)
+    assert(accepted, "the hard compaction request must be recorded before another model request")
+    local pending = transport.pending_compact
+    local args = pending.args
+    local op = writer:owned(dep.id).compaction_by_id[accepted.request_id]
+    local reconstructed = assert(reader:accepted_compaction(dep.id, op.request_id, op.requested_sequence))
+    assert_eq(reconstructed.request.provider, "q")
+    assert_eq(reconstructed.request.model, "new")
+    assert(writer:append({kind="context_compaction_completed", event_id="compact:terminal", conversation_id=dep.id,
+      request_id=op.request_id, epoch_id=args.epoch_id, history_id=args.history_id, provider="q", model="new",
+      compatibility={provider="q", model="new", format="fixture"},
+      checkpoint={provider="q", model="new", format="fixture", artifact={data="checkpoint"}}}))
+    transport.settle(pending, {kind="Ok", value={status="compacted", request_id=op.request_id}})
+    transport.pump("request_compaction")
+    assert_eq(provider_requests(4).capability, "q")
+    assert(context("q", "new").compaction)
+    assert_eq(context("p", "old").compaction, nil)
+  end
 end
+
+local notice_error = generation_selection_with_compaction(81)
+local compaction_error = generation_selection_with_compaction(95)
+assert(not notice_error and not compaction_error,
+  "changed pair rejected: notice=" .. tostring(notice_error) .. ", compaction=" .. tostring(compaction_error))
