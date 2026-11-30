@@ -397,6 +397,36 @@ mod error {
 pub mod kernel {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/kernel.rs"));
 
+    fn check_invalid_utf8_draft(operation: &str) {
+        let data = tempfile::tempdir().unwrap();
+        let data_root = data.path().to_str().unwrap();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let lua = Lua::new();
+        set_kernel_path(
+            &lua,
+            &repo.join("plugins/mag/lua/mag-kernel"),
+            Some(&repo.join("lua")),
+            data_root,
+        )
+        .unwrap();
+        install_nefor(&lua, data_root.to_owned(), None).unwrap();
+        lua.load(include_str!(
+            "../../../tests/lua/mag-kernel/structured_output_test.lua"
+        ))
+        .call::<()>(operation)
+        .unwrap();
+    }
+
+    #[test]
+    fn host_draft_invalid_utf8_submit_is_rejected() {
+        check_invalid_utf8_draft("submit");
+    }
+
+    #[test]
+    fn host_draft_invalid_utf8_matching_edit_is_rejected() {
+        check_invalid_utf8_draft("edit");
+    }
+
     #[test]
     fn host_draft_validator_reports_locations_and_preserves_canonical_schema() {
         let lua = Lua::new();

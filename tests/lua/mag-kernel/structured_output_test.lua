@@ -4,6 +4,8 @@ local tool_result = require("factories.tool-result")
 local factory = require("factories.structured-output")
 local Async = dofile(package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel/async_compaction_fixture.lua")
 local run_tool = require("factories.run-tool")
+local utf8_case = ...
+local host_fs = nefor.fs
 local files, serial, validations = {}, 0, 0
 local real_schema = nefor.typed_json and nefor.typed_json.schema
 local real_validate = nefor.typed_json and nefor.typed_json.validate
@@ -94,6 +96,60 @@ local function receipts(actor, facts)
   end
   return results
 end
+if utf8_case then
+  -- Run these cases with the MAG host's real byte reader and String-taking
+  -- validator/writer. The file is changed out of band, not via JSON arguments.
+  nefor.fs = host_fs
+  local actor, out, facts = make()
+  reply(actor, out, {call("write_output", {new_string = '{"content":"original"}'})})
+  local draft = receipts(actor, facts)[1].draft
+  local binary = '{"content":"match' .. string.char(255) .. '"}'
+  assert(os.remove(draft))
+  assert(nefor.fs.write_file_new(draft, binary).ok)
+  assert(nefor.fs.read(draft) == binary)
+
+  local current = last(out, "capability.invoke").ref
+  local first = #facts + 1
+  local call_id = "invalid-utf8-" .. utf8_case
+  if utf8_case == "edit" then
+    -- The replacement matches exactly once but would leave the invalid byte.
+    reply(actor, out, {call("write_output", {old_string = "match", new_string = "changed"}, call_id)})
+  else
+    reply(actor, out, {call("submit_output", {}, call_id)})
+  end
+  local results = receipts(actor, facts)
+  assert(#results == 1 and results[1].draft == draft)
+  local rejected = results[1]
+  local failure
+  if utf8_case == "edit" then
+    assert(rejected.operation == "edit" and rejected.write == "failed")
+    failure = rejected.error
+  else
+    assert(rejected.operation == "submit" and rejected.submission == "rejected")
+    assert(rejected.validation.status == "operational_error")
+    failure = rejected.validation.error
+  end
+  assert(failure.code == "draft_read_failed" and failure.operation == "read")
+  assert(failure.message:find("UTF-8", 1, true))
+  local correlated = false
+  for i = first, #facts do
+    local fact = facts[i]
+    if fact.kind == "message_started" and fact.role == "tool" and fact.tool_call_id == call_id then
+      correlated = true
+    end
+  end
+  assert(correlated and last(out, "capability.invoke").ref ~= current)
+  assert(count(out, "nefor.agent.Result") == 0 and nefor.fs.read(draft) == binary)
+
+  reply(actor, out, {call("write_output", {new_string = '{"content":"repaired"}', validate = true})})
+  local repaired = receipts(actor, facts)[1]
+  assert(repaired.draft == draft and repaired.write == "saved" and repaired.validation.status == "valid")
+  reply(actor, out, {call("submit_output")})
+  assert(count(out, "nefor.agent.Result") == 1)
+  assert(last(out, "nefor.agent.Result").value.value.content == "repaired")
+  return
+end
+
 local actor, out, facts = make()
 local request = last(out, "capability.invoke").request
 assert(request.output_schema == nil and #request.tools == 2 and #request.tool_specs == 2)
