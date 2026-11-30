@@ -409,8 +409,7 @@ pub mod kernel {
         set_kernel_path(
             &lua,
             &repo.join("plugins/mag/lua/mag-kernel"),
-            Some(&repo.join("lua")),
-            data_root,
+            &[repo.join("lua")],
         )
         .unwrap();
         install_nefor(&lua, data_root.to_owned(), None).unwrap();
