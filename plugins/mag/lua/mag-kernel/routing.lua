@@ -185,8 +185,8 @@ end
 function M:emitter(id)
   local generation = (self.generations[id] or 0) + 1
   self.generations[id] = generation
-  return function(message)
-    self:on_emit(id, message, generation)
+  return function(message, observation)
+    self:on_emit(id, message, generation, observation)
   end
 end
 
@@ -201,7 +201,7 @@ function M:publish_arrival(arrival)
     semantic_type_id = arrival.type_id,
     semantic_type = plain_data.copy(arrival.type),
     constructor_id = arrival.constructor_id,
-    value = plain_data.copy(arrival.payload),
+    value = plain_data.copy(arrival.observation or arrival.payload),
     control_metadata = plain_data.copy(arrival.control_metadata),
   })
 end
@@ -231,7 +231,7 @@ end
 
 -- Dispatch one emitted, id-signed message. Reserved kinds are intercepted;
 -- any other kind is a declared output routed by the sender's routes.
-function M:on_emit(id, message, generation)
+function M:on_emit(id, message, generation, observation)
   message = message or {}
   local kind = message.kind
   local actor = self.inventory.get(id)
@@ -282,6 +282,7 @@ function M:on_emit(id, message, generation)
       })
       return
     end
+    fields.observation = observation
     self:route_output(id, kind, message, fields)
   end
 end
@@ -538,6 +539,8 @@ function M:route_output(sender_id, tag, message, fields)
     -- Preserve the existing downstream projection of nonterminal paths.
     observed.output_path = persisted.output_path
     source.payload.output_path = persisted.output_path
+    -- This locates the whole arrival artifact, not any individual result.
+    if source.observation then source.observation.output_path = persisted.output_path end
   end
   self:publish_arrival(source)
   if self.transform_route then self.transform_route(sender_id, tag, source) end

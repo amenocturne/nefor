@@ -803,9 +803,12 @@ async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
             }
             "mag.arrival" if body["from"] == "a1.tool-result" => {
                 assert_eq!(body["wire"], "generic-provider.ProviderOut");
-                assert_eq!(body["value"]["value"]["content"][0]["content"], "echo-ran");
-                assert_eq!(body["value"].to_string().matches("echo-ran").count(), 1);
-                assert!(body["value"]["value"]["content"][0].get("output").is_none());
+                assert_eq!(body["value"]["kind"], "tool_result_status");
+                let slots = body["value"]["value"]["content"].as_array().unwrap();
+                assert_eq!(slots.len(), 1);
+                assert_eq!(slots[0]["name"], "echo");
+                assert_eq!(slots[0]["status"], "ok");
+                assert!(!body["value"].to_string().contains("echo-ran"));
                 saw_tool_arrival = true;
             }
             "mag.actor_ready" => {
@@ -2324,7 +2327,19 @@ async fn check_authored_model(case: ModelCase) {
             );
             let bytes = std::fs::read(&path).unwrap();
             let stored: Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(stored["value"], body["value"]["value"]);
+            if source == "execute" {
+                assert_eq!(stored["kind"], "generic-tool.ToolHandle");
+                let results = &stored["value"]["results"];
+                if raw_batches == 0 {
+                    assert_eq!(results[0]["output"], structured);
+                    assert_eq!(results[1]["output"], image);
+                } else {
+                    assert_eq!(results[0]["error"], "tool failed");
+                }
+                assert_eq!(stored["arrival_id"], body["arrival_id"]);
+            } else {
+                assert_eq!(stored["value"], body["value"]["value"]);
+            }
             published_outputs.push((
                 source.to_owned(),
                 path,
@@ -2469,19 +2484,16 @@ async fn check_authored_model(case: ModelCase) {
                 assert_eq!(body["wire"], "generic-tool.ToolHandle", "{body:?}");
                 let expected = match raw_batches {
                     0 => json!([
-                        {"id":"first", "name":"echo", "output":structured, "completion_delivery":"async"},
-                        {"id":"second", "name":"echo", "output":image, "completion_delivery":"async"},
+                        {"id":"first", "name":"echo", "status":"ok"},
+                        {"id":"second", "name":"echo", "status":"ok"},
                     ]),
                     1 => json!([
-                        {"id":"third", "name":"echo", "error":"tool failed", "completion_delivery":"async"},
+                        {"id":"third", "name":"echo", "status":"error"},
                     ]),
                     _ => panic!("extra raw batch: {body:?}"),
                 };
                 assert_eq!(body["value"]["value"], json!({"results":expected}));
-                assert!(
-                    body["value"].get("results").is_none(),
-                    "duplicate raw results: {body:?}"
-                );
+                assert_eq!(body["value"]["kind"], "tool_result_status");
                 raw_batches += 1;
             }
             "mag.arrival" if body["from"] == "model" && body["wire"] == "nefor.agent.Result" => {

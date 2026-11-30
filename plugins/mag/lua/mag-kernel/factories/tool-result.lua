@@ -4,6 +4,7 @@ local kinds = require("kinds")
 local json_data = require("nefor.json_copy")
 local node_approval = require("node-approval")
 local model_context = require("libs.model-context")
+local result_observation = require("result-observation")
 
 local M = {}
 
@@ -98,14 +99,15 @@ function M.construct(id, _, emit)
   local instance = { id = id }
   function instance.deliver(activation)
     local message = activation.messages[1].message
-    -- Persist one model-facing view, without the raw ToolHandle results or
-    -- a second messages field. Shared allocation happens when context is read.
+    -- Prepare the live value, not the durable model view. The provider merges
+    -- the batch and records the canonical settlement at its context boundary.
     local prepared = nefor.json.mark_array({})
     for i, result in ipairs(message.value.results) do prepared[i] = M.prepare(result) end
     local firing_id = activation.firing_id
     emit(sign({ kind = "generic-provider.ProviderOut",
       control_metadata = firing_id and { tool_result_input_firing_id = firing_id } or nil,
-      value = { content = prepared } }))
+      value = { content = prepared } }),
+      result_observation.batch("content", message.value.results))
     return { status = "ok" }
   end
 

@@ -18,6 +18,7 @@ local function build(fields)
     protocol_wire = assert(fields.protocol_wire, "typed arrival needs protocol_wire"),
     product_position = fields.product_position or -1,
     payload = fields.payload,
+    observation = fields.observation,
     control_metadata = fields.control_metadata,
   }
   trusted[arrival] = true

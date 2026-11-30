@@ -5,6 +5,7 @@
 local kinds = require("kinds")
 local approval = require("libs.tool.approval")
 local json_data = require("nefor.json_copy")
+local result_observation = require("result-observation")
 
 local M = {}
 local PROVIDER_CALLS = "generic-tool.ToolCalls"
@@ -100,7 +101,8 @@ function M.construct(id, params, emit, deps)
   local function emit_results(results, control_metadata)
     nefor.json.mark_array(results)
     emit(sign({ kind = "generic-tool.ToolHandle",
-      value = { results = results }, results = results, control_metadata = control_metadata }))
+      value = { results = results }, results = results, control_metadata = control_metadata }),
+      result_observation.batch("results", results))
   end
 
   -- Assemble the ordered results of a complete batch into one ToolHandle,

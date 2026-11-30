@@ -549,10 +549,25 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
         source.replace(marker, &format!("{marker}dev = {fixture}, ")),
     )
     .unwrap();
-    let input = (0..2200)
-        .map(|i| format!("{i:05} café € 🙂 fixture row\n"))
-        .collect::<String>();
-    std::fs::write(dir.join("settlement-input.txt"), input).unwrap();
+    let fixtures: Vec<_> = (1..=4)
+        .map(|i| {
+            let path = format!("settlement-input-{i}.txt");
+            let signature = format!(
+                "RESULT-BYTES-{}-{i}-café",
+                dir.file_name().unwrap().to_str().unwrap()
+            );
+            let mut input = format!("{signature}\n");
+            input.push_str(&"é".repeat((29_999 - input.len()) / 2));
+            input.push_str(&"x".repeat(29_999 - input.len()));
+            input.push('\n');
+            std::fs::write(dir.join(&path), &input).unwrap();
+            (
+                path,
+                signature,
+                format!("[read_file slice: bytes 0..30000 of 30000]\n{input}"),
+            )
+        })
+        .collect();
     let script = root().join("engine/tests/agentic_cli_mock_e2e/tool_resume_provider.lua");
     let run = |args: &[&str]| {
         Command::new(binaries().join("nefor"))
@@ -583,7 +598,9 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
         .find_map(|line| line.strip_prefix("session_id: "))
         .unwrap();
     // The new process cannot repeat the original file read.
-    std::fs::remove_file(dir.join("settlement-input.txt")).unwrap();
+    for (path, _, _) in &fixtures {
+        std::fs::remove_file(dir.join(path)).unwrap();
+    }
     let resumed = run(&[
         "--resume",
         session,
@@ -591,12 +608,98 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
         "inspect resumed tool history",
     ]);
     assert_eq!(success(&resumed).trim(), "resumed tool result received");
-    let live = std::fs::read(dir.join("live-tool.bin")).unwrap();
-    let resumed = std::fs::read(dir.join("resumed-tool.bin")).unwrap();
-    assert_eq!(
-        resumed, live,
-        "the resumed provider received exactly the continuation bytes"
-    );
+    let log = std::fs::read_to_string(
+        dir.join("data/nefor/sessions")
+            .join(format!("{session}.jsonl")),
+    )
+    .unwrap();
+    let rows: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let envelopes: Vec<serde_json::Value> = rows
+        .iter()
+        .filter_map(|row| row["payload"].as_str())
+        .map(|payload| serde_json::from_str(payload).unwrap())
+        .collect();
+    for (index, (path, signature, full)) in fixtures.iter().enumerate() {
+        let slot = index + 1;
+        let live = std::fs::read_to_string(dir.join(format!("live-tool-{slot}.bin"))).unwrap();
+        let resumed =
+            std::fs::read_to_string(dir.join(format!("resumed-tool-{slot}.bin"))).unwrap();
+        assert_eq!(
+            resumed, live,
+            "provider continuation and replay differ for call {slot}"
+        );
+        assert!(live.contains(signature) && live.contains("[output truncated:"));
+        let route = envelopes
+            .iter()
+            .find(|e| {
+                e["from"] == "tool-gate"
+                    && e["body"]["kind"] == "basic-tools.tool.invoke"
+                    && e["body"]["args"]["path"] == *path
+            })
+            .unwrap();
+        let call_id = format!("fixture-canonical-tool{slot}");
+        let exchange = envelopes
+            .iter()
+            .find(|e| {
+                e["from"] == "conversation-manager"
+                    && e["body"]["kind"] == "conversation.fact.recorded"
+                    && e["body"]["event"]["kind"] == "tool_exchange_started"
+                    && e["body"]["event"]["tool_call_id"] == call_id
+            })
+            .unwrap();
+        let exchange = &exchange["body"]["event"];
+        let mut deliveries = std::collections::BTreeSet::new();
+        let mut settlement = None;
+        for e in &envelopes {
+            let b = &e["body"];
+            let serialized = e.to_string();
+            if !serialized.contains(signature) {
+                continue;
+            }
+            assert_eq!(
+                serialized.matches(signature).count(),
+                1,
+                "duplicate inside {}",
+                b["kind"]
+            );
+            match (e["from"].as_str(), b["kind"].as_str()) {
+                (Some("basic-tools"), Some("tool.result")) => {
+                    assert_eq!(b["id"], route["body"]["id"]);
+                    assert_eq!(b["output"].as_str(), Some(full.as_str()));
+                    assert!(deliveries.insert("source to gate"));
+                }
+                (Some("tool-gate"), Some("tool.result")) => {
+                    assert_eq!(b["id"], route["body"]["caller_id"]);
+                    assert_eq!(b["output"].as_str(), Some(full.as_str()));
+                    assert!(deliveries.insert("gate to caller"));
+                }
+                (Some("conversation-manager"), Some("conversation.fact.recorded")) => {
+                    let fact = &b["event"];
+                    assert_eq!(fact["kind"], "tool_result_recorded");
+                    assert_eq!(fact["exchange_id"], exchange["exchange_id"]);
+                    assert_eq!(fact["conversation_id"], exchange["conversation_id"]);
+                    let result = fact["result"].as_str().unwrap();
+                    assert!(result.len() <= 32768);
+                    assert!(
+                        settlement.replace(result).is_none(),
+                        "duplicate settlement for {call_id}"
+                    );
+                }
+                _ => panic!(
+                    "unexpected copy for {call_id} in {} from {}",
+                    b["kind"], e["from"]
+                ),
+            }
+        }
+        assert_eq!(deliveries, ["gate to caller", "source to gate"].into());
+        assert!(
+            settlement.is_some(),
+            "missing canonical settlement for {call_id}"
+        );
+    }
 }
 
 #[test]

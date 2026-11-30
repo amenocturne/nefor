@@ -335,9 +335,14 @@ The llm factory is the provider boundary: it normalizes the provider's native
 tool-call shape (`name`/`arguments`, or a nested `function`) into the pinned
 typed `ToolCalls` value once. Neither wire accepts already-settled calls. The
 provider instance retains intrinsic settlements in private slots. The tool-result
-actor emits one model-facing view in ProviderOut's value, not a copy of the raw
-ToolHandle. This view retains image content and, for oversized text, only the
-usable ends, original byte count and persisted path. The provider merges these
+actor emits one prepared live batch in ProviderOut's value, not a copy of the
+raw ToolHandle. It retains image content and, for oversized text, only the
+usable ends, original byte count and persisted path. ToolHandle and the
+prepared batch still go to graph consumers and to the immutable output file
+for that occurrence. Their additional arrival observations carry only ordered
+call identities, status and any per-call output path: a prepared batch is not
+a canonical conversation settlement, and session resume does not restore live
+MAG node inputs. The provider merges these
 with its private settlements in model order before applying the whole-batch
 context budget. The tools actor requires an explicit list of tool names; an
 empty list grants no tools. A non-object argument settles its slot with an
