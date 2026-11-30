@@ -206,3 +206,83 @@ fn conversation_manager_tool_result_lookup_contract() {
         .exec()
         .unwrap_or_else(|error| panic!("tool_result_lookup_test.lua failed:\n{error}"));
 }
+
+#[test]
+fn full_queries_reject_oversized_replies_without_blocking_small_queries() {
+    use std::sync::{Arc, Mutex};
+
+    use nefor::events::EventBus;
+    use nefor::lua::LuaHost;
+    use nefor::ncp::{BrokerOps, BrokerShared, PluginRegistry};
+    use nefor::paths::DataDir;
+    use serde_json::Value;
+
+    let root = repo_root();
+    let scratch = root.join("tmp");
+    std::fs::create_dir_all(&scratch).expect("create project tmp");
+    let data = tempfile::tempdir_in(scratch).expect("create isolated engine data dir");
+    let shared = Arc::new(Mutex::new(BrokerShared::new()));
+    let host = LuaHost::new(
+        Arc::new(EventBus::new()),
+        Arc::new(Mutex::new(PluginRegistry::new())),
+        Arc::new(BrokerOps::new(Arc::clone(&shared))),
+        DataDir::new(data.path().to_path_buf()),
+    )
+    .expect("create engine LuaHost with real frame admission");
+    let lua_root = root.join("lua").display().to_string();
+    host.exec_str(
+        "query-admission-path.lua",
+        &format!(r#"package.path = "{lua_root}/?.lua;{lua_root}/?/init.lua;" .. package.path"#),
+    )
+    .expect("set package.path");
+    host.exec_str(
+        "query_admission_test.lua",
+        include_str!("../../tests/lua/conversation-manager/query_admission_test.lua"),
+    )
+    .expect("queries settle without a raising send");
+
+    let shared = shared.lock().expect("read admitted engine frames");
+    let expected = [
+        ("list-fits", "conversation.list"),
+        ("get-first-fits", "conversation.snapshot"),
+        ("get-second-fits", "conversation.snapshot"),
+        ("list-too-large", "conversation.query.rejected"),
+        ("after-list", "conversation.snapshot"),
+        ("get-too-large", "conversation.query.rejected"),
+        ("after-get", "conversation.snapshot"),
+    ];
+    assert_eq!(shared.event_log.len(), expected.len());
+    for (entry, (request_id, kind)) in shared.event_log.iter().zip(expected) {
+        let frame: Value = serde_json::from_str(&entry.payload).expect("admitted query reply");
+        let body = &frame["body"];
+        assert_eq!(body["request_id"], request_id);
+        assert_eq!(body["kind"], kind, "reply to {request_id}");
+        match kind {
+            "conversation.query.rejected" => {
+                assert!(entry.payload.len() < 1024);
+                assert_eq!(body["code"], "conversation_context_too_large");
+                assert_eq!(
+                    body["conversation_id"].as_str(),
+                    (request_id == "get-too-large").then_some("first")
+                );
+            }
+            "conversation.list" => assert_eq!(body["conversations"].as_array().unwrap().len(), 3),
+            _ => {
+                let (id, text_len) = match request_id {
+                    "get-first-fits" => ("first", 3 * 1024 * 1024),
+                    "get-second-fits" => ("second", 3 * 1024 * 1024),
+                    _ => ("small", "still available".len()),
+                };
+                assert_eq!(body["found"], true);
+                assert_eq!(body["projection"]["id"], id);
+                assert_eq!(
+                    body["projection"]["messages"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .len(),
+                    text_len
+                );
+            }
+        }
+    }
+}

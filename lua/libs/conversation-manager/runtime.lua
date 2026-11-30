@@ -10,16 +10,15 @@ local replay_window = require("core.replay_window")
 
 local M = {}
 
+local compact_advice = "The conversation is too large to send. Try /compact or start a new session."
 -- A frozen compaction input can itself exceed admission. Trying the same
 -- compaction again cannot resolve that failure.
-local function admission_failure(err, compactable)
+local compaction_too_large = "The conversation is too large to compact. Start a new session to continue."
+local full_query_too_large = "The full conversation query reply is too large to send."
+
+local function admission_failure(err, message)
   if err.code == "frame_too_large" then
-    return {
-      code = "conversation_context_too_large",
-      message = compactable
-        and "The conversation is too large to send. Try /compact or start a new session."
-        or "The conversation is too large to compact. Start a new session to continue.",
-    }
+    return { code = "conversation_context_too_large", message = message }
   end
   error(err.message, 0)
 end
@@ -58,6 +57,18 @@ function M.build(options)
   end
 
   local function send(body) emit(encode(body)) end
+
+  local function send_query_reply(reply, oversized_message)
+    local sent, err = try_emit(encode(reply))
+    if sent then return end
+    local failure = admission_failure(err, oversized_message)
+    send(conversation_protocol.query_rejected {
+      request_id = reply.request_id,
+      conversation_id = reply.conversation_id,
+      code = failure.code,
+      message = failure.message,
+    })
+  end
 
   local function reject(fact, e)
     send(conversation_protocol.fact_rejected {
@@ -102,7 +113,7 @@ function M.build(options)
       }
       if event.kind == "context_compaction_requested" then
         local sent, err = try_emit(encode(delta))
-        if not sent then return admission_failure(err, false) end
+        if not sent then return admission_failure(err, compaction_too_large) end
       else
         send(delta)
       end
@@ -173,12 +184,12 @@ function M.build(options)
       return
     end
     local conversation = reader:conversation(body.conversation_id)
-    send(conversation_protocol.snapshot {
+    send_query_reply(conversation_protocol.snapshot {
       request_id = body.request_id,
       conversation_id = body.conversation_id,
       found = conversation ~= nil,
       projection = conversation,
-    })
+    }, full_query_too_large)
   end
 
   local function handle_list(body)
@@ -190,14 +201,14 @@ function M.build(options)
       })
       return
     end
-    send(conversation_protocol.list {
+    send_query_reply(conversation_protocol.list {
       request_id = body.request_id,
       conversations = (function()
         local out = {}
         for _, conversation in ipairs(reader:list()) do out[#out + 1] = conversation end
         return out
       end)(),
-    })
+    }, full_query_too_large)
   end
 
   local function handle_tool_result(body)
@@ -255,22 +266,13 @@ function M.build(options)
         code = "conversation_watermark_stale" })
       return
     end
-    local payload = encode(conversation_protocol.context_snapshot {
+    send_query_reply(conversation_protocol.context_snapshot {
       request_id = body.request_id,
       conversation_id = conversation_id,
       found = context ~= nil,
       context = context,
       last_generation = last_generation,
-    })
-    local sent, err = try_emit(payload)
-    if sent then return end
-    local failure = admission_failure(err, body.view ~= "history")
-    send(conversation_protocol.query_rejected {
-      request_id = body.request_id,
-      conversation_id = conversation_id,
-      code = failure.code,
-      message = failure.message,
-    })
+    }, body.view == "history" and compaction_too_large or compact_advice)
   end
 
   local function handle_rewind_request(body)
