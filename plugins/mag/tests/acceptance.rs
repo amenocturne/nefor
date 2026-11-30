@@ -552,6 +552,118 @@ async fn actor_free_result_has_an_output_arrival() {
     }
 }
 
+#[tokio::test]
+async fn sink_completion_names_the_published_output_arrival() {
+    let scratch = tempfile::tempdir().expect("temp data dir");
+    let sessions_root = scratch.path().join("sessions");
+    let mut child = spawn_mag(scratch.path(), Some(&sessions_root)).await;
+    let (mut stdin, mut reader) =
+        regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
+    let ready = read_outgoing(&mut reader, "system ready").await;
+    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
+    write_env(
+        &mut stdin,
+        Envelope::system(
+            PluginName::engine(),
+            Timestamp::now(),
+            SystemBody::ReadyOk {
+                engine_version: "test".into(),
+            },
+        ),
+    )
+    .await;
+
+    let text = json!({"kind":"primitive", "name":"String"});
+    let type_id = nefor_mag::json::concrete_type_from_json(&text)
+        .unwrap()
+        .stable_id();
+    let input = json!({
+        "endpoint":{"constructor":"ActorEndpoint","value":{"id":"sink"}},
+        "wire":"mag.Text", "type":text, "type_id":type_id.as_str(),
+    });
+    let unit = json!({"kind":"primitive", "name":"Unit"});
+    let unit_id = nefor_mag::json::concrete_type_from_json(&unit)
+        .unwrap()
+        .stable_id();
+    let output = json!({
+        "endpoint":input["endpoint"], "wire":"mag.Unit", "type":unit, "type_id":unit_id.as_str(),
+    });
+    send_event(
+        &mut stdin,
+        json!({
+            "kind":"mag.execute", "id":"exec-sink", "run_id":RUN_NAME, "session_id":SESSION_ID,
+            "artifact":{"format":"nefor.mag", "version":4, "kind":"program", "program":{
+                "initial":{"types":{(type_id.as_str()):text, (unit_id.as_str()):unit}, "routes":[], "kills":[],
+                    "nodes":[{"path":["sink"], "members":["sink"]}],
+                    "result":{"from":{"type":unit, "type_id":unit_id.as_str(),
+                        "leaves":[{"port":output, "steps":[]}], "through":[]}},
+                    "actors":[{"id":"sink", "factory":"sink", "type_arguments":[text],
+                        "input":input, "outputs":[output], "params":{"$mag":"packed-value", "value":{}}}],
+                    "messages":[{"to":input, "transforms":[], "semantic_type":text,
+                        "semantic_type_id":type_id.as_str(), "content":{"$mag":"packed-value",
+                            "value":{"kind":"mag.Text", "value":"sink answer"}}}]},
+                "operations":[]}}
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    )
+    .await;
+
+    let mut sink_arrival = None;
+    let mut completion = None;
+    loop {
+        let outgoing = read_outgoing(&mut reader, "sink completion").await;
+        let Some(body) = event_body(&outgoing) else {
+            continue;
+        };
+        match body_kind(body) {
+            Some("mag.error" | "mag.run_failed") => panic!("sink failed: {body:?}"),
+            Some("mag.arrival") if body["from"] == "sink" && body["wire"] == "mag.Text" => {
+                assert!(sink_arrival.replace(body.clone()).is_none());
+            }
+            Some("mag.run_complete") => {
+                let arrival = sink_arrival
+                    .as_ref()
+                    .expect("sink arrival precedes completion");
+                assert_eq!(body["from"], "sink");
+                assert_eq!(body["result"]["arrival_id"], arrival["arrival_id"]);
+                assert!(
+                    arrival["observation_seq"].as_u64().unwrap()
+                        < body["observation_seq"].as_u64().unwrap()
+                );
+                assert_eq!(body["persisted"], true);
+                let ordinal = arrival["arrival_id"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("arrival:")
+                    .unwrap();
+                let dir = sessions_root
+                    .join(SESSION_ID)
+                    .join("mag/runs")
+                    .join(RUN_NAME);
+                let path = dir.join(format!("@arrival-{ordinal}.output"));
+                assert_eq!(body["output_path"], path.to_str().unwrap());
+                let stored: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                assert_eq!(stored["arrival_id"], arrival["arrival_id"]);
+                assert_eq!(stored["value"], arrival["value"]["value"]);
+                assert_eq!(stored["value"], body["result"]["value"]);
+                assert_eq!(stored["value"], "sink answer");
+                assert!(!dir.join("@result.output").exists());
+                assert!(completion.replace(body.clone()).is_none());
+            }
+            Some("mag.run_result") => {
+                let completion = completion.expect("sink completion precedes execute reply");
+                assert_eq!(body["status"], "completed");
+                assert_eq!(body["result"], completion["result"]);
+                assert_eq!(body["output_path"], completion["output_path"]);
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
 async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
     let scratch = tempfile::tempdir().expect("temp data dir");
     let data_dir = scratch.path();
@@ -613,6 +725,8 @@ async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
     // Deterministic event loop. Every action is a reply to an observed event;
     // nothing is timed.
     let mut saw_tool_arrival = false;
+    let mut terminal_arrivals = std::collections::BTreeMap::new();
+    let mut completion = None;
     let mut seen: Vec<String> = Vec::new();
     let mut ready_ids: Vec<String> = Vec::new();
     let mut provider_agents: std::collections::BTreeSet<String> = Default::default();
@@ -661,8 +775,24 @@ async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
         if kind == "mag.arrival" && body["from"] == "mag.result" {
             assert!(synthetic_result.replace(body.clone()).is_none());
         }
+        if kind == "mag.arrival"
+            && (body["from"] == "mag.result"
+                || (body["from"] == "a1.llm" && body["wire"] == "nefor.agent.Result"))
+        {
+            let id = body["arrival_id"].as_str().unwrap().to_owned();
+            let seq = body["observation_seq"].as_u64().unwrap();
+            assert!(terminal_arrivals.insert(id, seq).is_none());
+        }
 
         match kind.as_str() {
+            "mag.run_complete" => {
+                let id = body["result"]["arrival_id"].as_str().unwrap();
+                let arrival_seq = terminal_arrivals
+                    .get(id)
+                    .expect("final output arrival is on the wire before run completion");
+                assert!(*arrival_seq < body["observation_seq"].as_u64().unwrap());
+                assert!(completion.replace(body).is_none());
+            }
             "mag.error" => panic!("mag rejected acceptance request: {body:#?}"),
             "mag.run_started" => {
                 assert_eq!(
@@ -905,6 +1035,9 @@ async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
                 }
             }
             "mag.run_result" => {
+                let completion = completion.expect("run completion precedes execute reply");
+                assert_eq!(body["result"], completion["result"]);
+                assert_eq!(body["output_path"], completion["output_path"]);
                 run_result = body;
                 break;
             }

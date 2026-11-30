@@ -403,14 +403,17 @@ local function new_run_context(meta)
   local cap_seq = 0
   local topo
   local router
-  local function settle_synthetic_result(result, transformed, source)
+  local function publish_synthetic_result(actor, result, wire, descriptor, type_id, constructor_id, payload)
+    local artifact, arrival_id = router:synthesize_result(actor, wire, descriptor, type_id, constructor_id, payload)
+    result.arrival_id = arrival_id
+    return artifact
+  end
+
+  local function settle_synthetic_result(result, transformed)
     return settle_result("mag.result", result, function()
-      if source then router:publish_arrival(source) end
       transformed.payload.kind = result.kind
-      local artifact, arrival_id = router:synthesize_result("mag.result", result.kind,
+      return publish_synthetic_result("mag.result", result, result.kind,
         transformed.type, transformed.type_id, result.constructor_id, transformed.payload)
-      result.arrival_id = arrival_id
-      return artifact
     end)
   end
 
@@ -449,7 +452,7 @@ local function new_run_context(meta)
       return settle_result(actor, result, function()
         local output = persisted_result or result
         if not input or type(output) ~= "table" then return end
-        return router:synthesize_result(actor, output.kind or "out", input.type, input.type_id,
+        return publish_synthetic_result(actor, result, output.kind or "out", input.type, input.type_id,
           output.constructor_id or input.type_id, output)
       end)
     end,
@@ -459,8 +462,10 @@ local function new_run_context(meta)
       return true, topo:observe_result({constructor="ActorEndpoint",value={id=actor}}, wire, arrival,
         function(result, transformed)
           local artifact = persist_occurrence()
+          -- Settlement can notify immediately, before route_output resumes.
+          router:publish_arrival(arrival)
           if transformed then
-            settle_synthetic_result(result, transformed, arrival)
+            settle_synthetic_result(result, transformed)
           else
             settle_result(actor, result, function() return artifact end)
           end
