@@ -1,6 +1,7 @@
-import nefor.llm.{prompt_projection}
+import nefor.llm as model_nodes
+import nefor.contracts.{ProviderInput}
 
 let project_answer: NamedNode = {
-  let node = prompt_projection<Result<AgentError, TextAnswer>>("project-answer")
+  let node = model_nodes.prompt_projection<Result<AgentError, TextAnswer>>("project-answer")
   subgraph(node, [whole_input("in", node)], [whole_output("out", node)])
 }
