@@ -96,6 +96,8 @@
 -- publishing in one callback would conflate "translate the shape" with
 -- "decide whether to publish" and obscure the replay/persistence path.
 
+local engine_protocol = require("nefor.engine_protocol")
+local ncp_protocol = require("nefor.ncp_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local json = nefor.json
 local session_protocol = require("nefor.session_protocol")
@@ -294,7 +296,7 @@ local function delivery_failed(target, phase, extent, err, envs)
   end
   local ok, failure = pcall(function()
     nefor.engine.send(encode({ type = "event", from = "engine", ts = nefor.engine.now(),
-      body = { kind = "ncp.delivery_failed", peer = target, phase = phase,
+      body = ncp_protocol.delivery_failed { peer = target, phase = phase,
         extent = extent, message = bounded_diagnostic(err), correlations = correlations,
         count = #envs } }))
   end)
@@ -370,7 +372,7 @@ end
 local function call_to_plugin_for_batch(target, envs, entry_targets, encoded_cache)
   local routed, targets = {}, {}
   for i, env in ipairs(envs) do
-    if not (env.body and env.body.kind == "ncp.delivery_failed") then
+    if not (env.body and env.body.kind == ncp_protocol.delivery_failed.kind) then
       routed[#routed + 1] = env
       targets[#routed] = entry_targets[i]
     end
@@ -450,7 +452,7 @@ local function handle_engine_envelope(decoded)
   local body = decoded.body
   if type(body) ~= "table" or type(body.kind) ~= "string" then return end
 
-  if body.kind == "engine.plugin_process_terminated" then
+  if body.kind == engine_protocol.plugin_process_terminated.kind then
     local outcome = body.outcome or {}
     if outcome.kind ~= "clean_exit" then
       local chat_present = false

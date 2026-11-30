@@ -24,6 +24,8 @@
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local session_protocol = require("nefor.session_protocol")
+local engine_protocol = require("nefor.engine_protocol")
+local ncp_protocol = require("nefor.ncp_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local json_decode = require("core.json_decode")
 local json = nefor.json
@@ -2229,16 +2231,16 @@ local function new(opts, test_hooks)
       resume_pending_load(body)
       return
     end
-    if (kind == "ncp.delivery_failed" and body.peer ~= "mag")
-        or ((kind == "engine.plugin_transport_failed" or kind == "engine.plugin_delivery_lost")
+    if (kind == ncp_protocol.delivery_failed.kind and body.peer ~= "mag")
+        or ((kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind)
           and body.plugin ~= "mag") then
       local peer = body.plugin
-      if kind == "ncp.delivery_failed" then peer = body.peer end
+      if kind == ncp_protocol.delivery_failed.kind then peer = body.peer end
       -- Select the failed destination, not the actor reporting failure.
       local invoke_kind = tool_delivery_invocations[peer]
       if not invoke_kind then return end
       local identified = false
-      if kind == "ncp.delivery_failed" and body.extent == "none" then
+      if kind == ncp_protocol.delivery_failed.kind and body.extent == "none" then
         for _, correlation in ipairs(body.correlations or {}) do
           -- Source and id are supplied by the failed egress, never parsed from
           -- opaque actor identities. The gate owns inner-to-outer rewriting.
@@ -2258,7 +2260,7 @@ local function new(opts, test_hooks)
       end
       return
     end
-    if kind == "ncp.delivery_failed" and body.peer == "mag" then
+    if kind == ncp_protocol.delivery_failed.kind and body.peer == "mag" then
       if replay_window.active() then return end
       if body.extent == "none" then
         local identified = false
@@ -2281,7 +2283,7 @@ local function new(opts, test_hooks)
       end
       return
     end
-    if (kind == "engine.plugin_transport_failed" or kind == "engine.plugin_delivery_lost")
+    if (kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind)
         and body.plugin == "mag" then
       if not replay_window.active() then
         reconcile_mag_authority_loss("MAG transport capability was lost; accepted outcomes are unknown")

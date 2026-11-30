@@ -74,6 +74,9 @@
 --     the bus.
 --   * An actor declaring a subscription pattern. Filter in `receive_msg`.
 
+local actor_protocol = require("nefor.actor_protocol")
+local ncp_protocol = require("nefor.ncp_protocol")
+
 local M = {
   actors = {},
   outbound_queue = {},
@@ -150,12 +153,10 @@ function M.spawn(spec)
   end
 end
 
-local report_kind = "actor.handler_failed"
-
 local function is_report_feedback(event)
   if not event then return false end
-  if event.kind == report_kind then return true end
-  if event.kind ~= "ncp.delivery_failed" or event.decoded.from ~= "engine" then return false end
+  if event.kind == actor_protocol.handler_failed.kind then return true end
+  if event.kind ~= ncp_protocol.delivery_failed.kind or event.decoded.from ~= "engine" then return false end
 
   -- An egress failure can describe an entire batch. Only a complete batch
   -- made up of reports is known to be feedback rather than unrelated work.
@@ -163,7 +164,7 @@ local function is_report_feedback(event)
   if type(correlations) ~= "table" or #correlations == 0
       or #correlations ~= event.body.count then return false end
   for _, item in ipairs(correlations) do
-    if type(item) ~= "table" or item.kind ~= report_kind then return false end
+    if type(item) ~= "table" or item.kind ~= actor_protocol.handler_failed.kind then return false end
   end
   return true
 end
@@ -190,7 +191,7 @@ local function dispatch_one(envelope)
       if not is_report_feedback(require("core.event").decode(envelope)) then
         local payload = nefor.json.encode({
           type = "event", from = "engine", ts = nefor.engine.now(),
-          body = { kind = report_kind, actor = diagnostic_text(a.name), message = diagnostic_text(message) },
+          body = actor_protocol.handler_failed { actor = diagnostic_text(a.name), message = diagnostic_text(message) },
         })
         local sent, failure = nefor.engine.try_send(payload)
         if not sent and nefor.log and nefor.log.error then
@@ -248,7 +249,7 @@ function M.install()
         type = "shutdown",
         from = "engine",
         ts   = now,
-        body = { kind = "engine.shutdown" },
+        body = actor_protocol.shutdown {},
       })
       if not ok then return end
       enter_dispatch({

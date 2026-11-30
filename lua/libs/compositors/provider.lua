@@ -43,6 +43,8 @@
 
 local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
+local engine_protocol = require("nefor.engine_protocol")
+local ncp_protocol = require("nefor.ncp_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local session_protocol = require("nefor.session_protocol")
@@ -1083,11 +1085,11 @@ function M.spawn_spec(name, command, opts)
               request_id = body.request_id, outcome = outcome })
           end
           goto continue
-        elseif type(body) == "table" and ((kind == "ncp.delivery_failed" and body.peer == name)
-            or ((kind == "engine.plugin_transport_failed" or kind == "engine.plugin_delivery_lost")
+        elseif type(body) == "table" and ((kind == ncp_protocol.delivery_failed.kind and body.peer == name)
+            or ((kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind)
               and body.plugin == name)) then
           local ids, compactions, model, identified, incomplete = {}, {}, false, false, false
-          if kind == "ncp.delivery_failed" and body.extent == "none" then
+          if kind == ncp_protocol.delivery_failed.kind and body.extent == "none" then
             for _, correlation in ipairs(body.correlations or {}) do
               if correlation.chat_id then
                 identified = true
@@ -1333,7 +1335,7 @@ function M.spawn_spec(name, command, opts)
     receive_msg = function(entry)
       local ok, env = pcall(json_decode.owned, entry.payload or "")
       if ok and type(env) == "table" and type(env.body) == "table"
-          and env.body.kind == "ncp.delivery_failed" and env.body.peer == name and not env.replay
+          and env.body.kind == ncp_protocol.delivery_failed.kind and env.body.peer == name and not env.replay
           and not require("core.replay_window").active() then
         to_plugin({ env })
       end

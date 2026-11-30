@@ -139,7 +139,8 @@ return function(msg, state)
           },
         }), {}
       end
-      local body = { kind = "chat." .. cmd .. "_requested", provider = args }
+      local request = cmd == "login" and chat_protocol.login_requested or chat_protocol.logout_requested
+      local body = request { provider = args }
       return shallow_merge(state, { input_value = "", completion = NIL_SENTINEL }), {
         { kind = "send_to", target = "engine", body = body },
       }

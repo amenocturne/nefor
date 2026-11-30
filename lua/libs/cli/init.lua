@@ -1,5 +1,8 @@
 -- A noninteractive frontend over the shared session and request lifecycle.
 -- It never interprets tool names, graph activity, or turn terminals as completion.
+local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
+local engine_protocol = require("nefor.engine_protocol")
+local actor_protocol = require("nefor.actor_protocol")
 local approval_protocol = require("nefor.approval_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
@@ -108,7 +111,7 @@ function M.start(opts)
     local body = ok and type(env) == "table" and env.body
     if type(body) ~= "table" or replay.active() then return end
     local kind = body.kind
-    if kind == "actor.handler_failed" then
+    if kind == actor_protocol.handler_failed.kind then
       stderr("nefor: Lua actor failed: " .. body.actor .. ": " .. body.message .. "\n")
     elseif kind == session_protocol.session_start.kind and not body.from_resume
         or kind == session_protocol.resume_ended.kind then
@@ -116,9 +119,9 @@ function M.start(opts)
         session_id = body.session_id
         stderr("session_id: " .. tostring(session_id) .. "\n")
       end
-    elseif kind == "engine.interrupt_requested" then
+    elseif kind == engine_protocol.interrupt_requested.kind then
       interrupt()
-    elseif kind == "engine.plugin_process_terminated" and required_plugin(body.plugin) then
+    elseif kind == engine_protocol.plugin_process_terminated.kind and required_plugin(body.plugin) then
       fail("plugin_terminated", "Required runtime process terminated: " .. tostring(body.plugin))
     elseif (kind == session_protocol.transition_failed.kind and body.request_id == request_id)
         or (kind == session_protocol.persistence_failed.kind
@@ -130,7 +133,7 @@ function M.start(opts)
         reason = "Noninteractive frontend requires explicit approval",
       })
       fail("approval_required", "Tool requires interactive approval; no approval was granted")
-    elseif phase == "submitted" and kind == "agentic_loop.request_completed" and body.request_id == request_id then
+    elseif phase == "submitted" and kind == agentic_loop_protocol.request_completed.kind and body.request_id == request_id then
       flush { session_id = body.session_id, request_id = request_id,
         status = body.status, answer = body.answer or "", error = body.error }
     elseif phase == "flushing" and kind == session_protocol.flush_done.kind and body.request_id == request_id then

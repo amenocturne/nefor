@@ -3,6 +3,8 @@
 -- records explicit obligations and emits a terminal request fact once every
 -- owner has settled its part.
 
+local protocol = require("nefor.agentic_loop_protocol")
+
 local M = {}
 M.__index = M
 
@@ -127,8 +129,7 @@ function M:recheck(request_id)
   if next(request.obligations) ~= nil or self.blocked(request_id) then return false end
   request.completed = true
   local terminal = request.terminal
-  local body = {
-    kind = "agentic_loop.request_completed",
+  local body = protocol.request_completed {
     request_id = request.request_id,
     session_id = request.session_id,
     status = terminal.status,
@@ -155,8 +156,7 @@ function M:authority_lost(err)
       request.terminal = request.forced
       request.obligations = {}
       request.completed = true
-      self.emit({
-        kind = "agentic_loop.request_completed",
+      self.emit(protocol.request_completed {
         request_id = request.request_id,
         session_id = request.session_id,
         status = "error",

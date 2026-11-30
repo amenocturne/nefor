@@ -43,6 +43,7 @@
 local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
+local actor_protocol = require("nefor.actor_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local json = nefor.json
@@ -591,7 +592,7 @@ local function new(options, test_hooks)
     local kind = decoded.body.kind
 
     -- Lifecycle: synthesized engine shutdown.
-    if kind == "engine.shutdown" then
+    if kind == actor_protocol.shutdown.kind then
       do_shutdown()
       return
     end
