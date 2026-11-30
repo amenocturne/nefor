@@ -941,6 +941,7 @@ function M:bus_response(response)
     ref = entry.ref,
     result = response.result,
     output_path = response.output_path,
+    full_tool_output_path = response.full_tool_output_path,
     error = response.error,
     completion_delivery = response.completion_delivery,
   })

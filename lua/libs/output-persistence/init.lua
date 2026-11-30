@@ -54,4 +54,20 @@ function M.persist(root, body, output, arrival_ordinal)
   return { output_path = path, output_relpath = relpath }
 end
 
+-- Unlike an arrival artifact this is one slot, not a graph value. Keep strings
+-- byte-for-byte and encode structured tool output whole (including `text`).
+function M.persist_tool_slot(root, session_id, run_id, firing_id, index, output)
+  if type(root) ~= "string" or root == "" or type(session_id) ~= "string" or session_id == "" then return nil end
+  local text = output
+  if text == nil then text = "" end
+  if type(text) ~= "string" then
+    local ok, encoded = pcall(json.encode, text)
+    if not ok then return nil end
+    text = encoded
+  end
+  local dir = root .. "/" .. session_id .. "/mag/runs/" .. safe_segment(run_id, "run") .. "/tool-results"
+  local path = dir .. "/" .. safe_segment(firing_id, "firing") .. "-" .. index .. ".txt"
+  if mkdir_p(dir) and nefor.fs.write_file_new(path, text).ok then return path end
+end
+
 return M

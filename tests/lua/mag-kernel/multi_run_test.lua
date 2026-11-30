@@ -420,9 +420,39 @@ for index = #pending, 1, -1 do
   assert_eq(outputs[1].run_id, call.run_id)
   assert_eq(outputs[1].from, call.firing.id)
   assert_eq(outputs[1].control_metadata.firing_id, call.firing.firing_id)
-  assert_eq(outputs[1].value.value.results[1].output, call.run_id, "live result still arrives")
+  local observed = outputs[1].value
+  assert_eq(observed.kind, "tool_result_status")
+  assert_eq(observed.value.results[1].id, call.ref.tool_call_id)
+  assert_eq(observed.value.results[1].output, nil, "observer never holds the live body")
   kernel.end_run(call.run_id)
   drain_emitted()
 end
+
+local run_id = "partial-on-kill"
+local model = the_invoke(launch(run_id, "s2", true), run_id)
+assert_eq(kernel.bus_response { id = model.id, result = { tool_calls = {
+  { id = "first", name = "read", args = {} }, { id = "second", name = "read", args = {} },
+} } }, run_id)
+local requests = by_kind(drain_emitted(), "tool.invoke")
+assert_eq(#requests, 2)
+local first, second = requests[1], requests[2]
+assert_eq(first.invocation.tool_slot.index, 1)
+assert_eq(kernel.bus_response { id = first.id, result = "summary, not file bytes",
+  full_tool_output_path = "/fixture/full-output.txt" }, run_id)
+assert_eq(#by_kind(drain_emitted(), "mag.diagnostic"), 0, "one slot does not finalize the batch")
+assert(kernel.end_run(run_id))
+local terminal = drain_emitted()
+local diagnostic = assert(by_kind(terminal, "mag.diagnostic")[1])
+assert_eq(diagnostic.from, "executor")
+assert_eq(diagnostic.diagnostic.reason, "incomplete_batch_killed")
+assert_eq(diagnostic.diagnostic.firing_id, first.invocation.tool_slot.firing_id)
+assert_eq(#diagnostic.diagnostic.slots, 1)
+local slot = diagnostic.diagnostic.slots[1]
+assert_eq(slot.index, 1)
+assert_eq(slot.id, "first")
+assert_eq(slot.path, "/fixture/full-output.txt")
+assert_eq(slot.output, nil)
+assert_eq(by_kind(terminal, "tool.cancel")[1].id, second.id)
+assert_eq(kernel.bus_response { id = second.id, result = "late" }, nil)
 
 print("mag-kernel multi_run_test: all cases passed")

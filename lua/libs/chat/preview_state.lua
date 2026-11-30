@@ -221,8 +221,20 @@ end
 function M.diagnostic(state, msg, now_ms)
   if type(msg.run_id) ~= "string" or type(msg.from) ~= "string"
       or type(msg.diagnostic) ~= "table" then return state end
+  local d = msg.diagnostic
+  if d.kind == "unused_tool_results" and type(d.firing_id) == "string"
+      and (d.reason == "standalone_without_consumer" or d.reason == "incomplete_batch_killed") then
+    return put_node(state, msg.run_id, msg.from, function(prev)
+      local node = copy_map(prev)
+      node.unused_tool_results = copy_map(prev.unused_tool_results)
+      local slots = copy_map(node.unused_tool_results[d.firing_id])
+      for _, slot in ipairs(d.slots or {}) do slots[slot.index] = slot end
+      node.unused_tool_results[d.firing_id] = slots
+      return node
+    end)
+  end
   return append_stream(state, msg.run_id, msg.from, "diagnostic",
-    { kind = "diagnostic", value = msg.diagnostic }, now_ms)
+    { kind = "diagnostic", value = d }, now_ms)
 end
 
 local function owner_from_invocation(state, msg)
@@ -239,11 +251,21 @@ end
 
 function M.result_key(ref)
   local function part(id) return #id .. ":" .. id end
+  if ref.disposition == "never_model_facing" then
+    return "unused:" .. part(ref.run_id) .. part(ref.firing_id) .. part(tostring(ref.index))
+  end
   return part(ref.run_id) .. part(ref.firing_id) .. part(tostring(ref.index))
     .. part(ref.conversation_id) .. ref.tool_call_id
 end
 
-function M.tool_result_ref(state, run_id, firing_id, index)
+function M.tool_result_ref(state, run_id, firing_id, index, actor_id)
+  local node = M.node(state, run_id, actor_id)
+  local unused = node and (node.unused_tool_results or {})[firing_id]
+  local slot = unused and unused[index]
+  if slot then
+    return { disposition = "never_model_facing", run_id = run_id, firing_id = firing_id,
+      index = index, tool_call_id = slot.id, path = slot.path }
+  end
   local firing = ((state.mag_firings or {})[run_id] or {})[firing_id]
   local arrivals = (state.mag_arrivals or {})[run_id] or {}
   for _, input in ipairs(firing or {}) do
@@ -267,29 +289,29 @@ function M.result_slots(state, run_id, arrival_id)
   local metadata = arrival and arrival.control_metadata
   if type(metadata) ~= "table" or type(arrival.value) ~= "table" then return nil end
   local payload = type(arrival.value.value) == "table" and arrival.value.value or arrival.value
-  local firing_id, slots
+  local firing_id, slots, executor
   if arrival.wire == "generic-tool.ToolHandle" then
-    firing_id, slots = metadata.firing_id, payload.results
+    firing_id, slots, executor = metadata.firing_id, payload.results, arrival.from
   elseif arrival.wire == "generic-provider.ProviderOut" and metadata.tool_result_input_firing_id then
     local inputs = ((state.mag_firings or {})[run_id] or {})[metadata.tool_result_input_firing_id]
     for _, input in ipairs(inputs or {}) do
       local handle = arrivals[input.arrival_id]
       if handle and handle.wire == "generic-tool.ToolHandle" and type(handle.control_metadata) == "table" then
-        firing_id, slots = handle.control_metadata.firing_id, payload.content
+        firing_id, slots, executor = handle.control_metadata.firing_id, payload.content, handle.from
         break
       end
     end
   end
   if not firing_id or type(slots) ~= "table" then return nil end
   local refs = {}
-  for index in ipairs(slots) do refs[index] = M.tool_result_ref(state, run_id, firing_id, index) end
+  for index in ipairs(slots) do refs[index] = M.tool_result_ref(state, run_id, firing_id, index, executor) end
   if next(refs) then return slots, refs end
 end
 
 function M.activity_result_ref(state, item)
   local owner = (state.capability_owners or {})[item.capability_id]
   local slot = owner and owner.tool_slot
-  if slot then return M.tool_result_ref(state, owner.run_id, slot.firing_id, slot.index) end
+  if slot then return M.tool_result_ref(state, owner.run_id, slot.firing_id, slot.index, owner.actor_id) end
 end
 
 local function causal_capability_id(msg)

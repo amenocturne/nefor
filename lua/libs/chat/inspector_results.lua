@@ -7,7 +7,22 @@ local uuid = require("core.envelope").uuid_lite
 
 local M = { timeout_kind = "chat.inspector.tool_result_timeout" }
 
+local function read_artifact(path)
+  if type(path) ~= "string" or path == "" then
+    return { status = "error", code = "no full-output file was retained" }
+  end
+  -- Local inspector IO, like chat history. This is a disposable file view,
+  -- not another result message or a source used to reconstruct a run.
+  local file, err = io.open(path, "rb")
+  if not file then return { status = "error", code = err } end
+  local text, failure = file:read("*a")
+  file:close()
+  if text == nil then return { status = "error", code = failure or "read failed" } end
+  return { status = "ready", text = text }
+end
+
 local function request_result(ref, effects)
+  if ref.disposition == "never_model_facing" then return read_artifact(ref.path) end
   local request = protocol.tool_result_request {
     request_id = "chat-inspector-" .. uuid(),
     conversation_id = ref.conversation_id,

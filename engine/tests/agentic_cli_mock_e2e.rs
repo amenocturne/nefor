@@ -549,6 +549,34 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
         source.replace(marker, &format!("{marker}dev = {fixture}, ")),
     )
     .unwrap();
+    // Exercise the real targeted lookup on the bus in this headless fixture.
+    let init = config.join("init.lua");
+    let code = std::fs::read_to_string(&init).unwrap();
+    let marker = "local active_session = sessions.init(";
+    assert_eq!(code.matches(marker).count(), 1);
+    let tap = r#"
+local calls, last_result = {}, nil
+nefor.bus.on_event("conversation.fact.recorded", function(entry)
+  if replay_window.active() then return end
+  local event = require("core.json_decode").owned(entry.payload).body.event
+  if event.kind == "tool_exchange_started" and type(event.tool_call_id) == "string"
+      and event.tool_call_id:match("^fixture%-canonical%-tool") then
+    calls[#calls + 1] = { id = event.tool_call_id, conversation = event.conversation_id }
+  elseif event.kind == "message_started" and event.role == "tool"
+      and event.tool_call_id == "fixture-canonical-tool4" then
+    last_result = event.message_id
+  elseif event.kind == "message_completed" and last_result and event.message_id == last_result then
+    last_result = nil
+    for _, call in ipairs(calls) do
+      require("core.envelope").emit_as("fixture-inspector", nil, {
+        kind = "conversation.tool_result.request", request_id = "lookup:" .. call.id,
+        tool_call_id = call.id, conversation_id = call.conversation,
+      })
+    end
+  end
+end)
+"#;
+    std::fs::write(init, code.replace(marker, &format!("{tap}{marker}"))).unwrap();
     let fixtures: Vec<_> = (1..=4)
         .map(|i| {
             let path = format!("settlement-input-{i}.txt");
@@ -653,6 +681,21 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
         let exchange = &exchange["body"]["event"];
         let mut deliveries = std::collections::BTreeSet::new();
         let mut settlement = None;
+        let request_id = format!("lookup:{call_id}");
+        let requests: Vec<_> = envelopes
+            .iter()
+            .filter(|e| {
+                e["body"]["kind"] == "conversation.tool_result.request"
+                    && e["body"]["request_id"] == request_id
+            })
+            .collect();
+        assert_eq!(requests.len(), 1, "request for {call_id}");
+        assert_eq!(
+            requests[0]["body"]["conversation_id"],
+            exchange["conversation_id"]
+        );
+        assert_eq!(requests[0]["body"]["tool_call_id"], call_id);
+        let mut lookup_reply = false;
         for e in &envelopes {
             let b = &e["body"];
             let serialized = e.to_string();
@@ -688,6 +731,14 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
                         "duplicate settlement for {call_id}"
                     );
                 }
+                (Some("conversation-manager"), Some("conversation.tool_result.reply")) => {
+                    assert_eq!(b["request_id"], request_id);
+                    assert_eq!(b["conversation_id"], exchange["conversation_id"]);
+                    assert_eq!(b["tool_call_id"], call_id);
+                    assert_eq!(b["text"].as_str(), Some(live.as_str()));
+                    assert!(!lookup_reply, "duplicate actor reply");
+                    lookup_reply = true;
+                }
                 _ => panic!(
                     "unexpected copy for {call_id} in {} from {}",
                     b["kind"], e["from"]
@@ -695,6 +746,10 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
             }
         }
         assert_eq!(deliveries, ["gate to caller", "source to gate"].into());
+        assert!(
+            lookup_reply,
+            "missing targeted lookup actor reply for {call_id}"
+        );
         assert!(
             settlement.is_some(),
             "missing canonical settlement for {call_id}"

@@ -152,6 +152,9 @@ local function result_text(state, ref)
   local results = state.popup and state.popup.tool_results
   local reply = results and results[preview_state.result_key(ref)]
   if reply and reply.status == "ready" then return reply.text end
+  if ref.disposition == "never_model_facing" then
+    return "Full tool output unavailable: " .. (reply and reply.code or "not loaded")
+  end
   if reply and reply.status == "error" then return "Model-facing tool result unavailable: " .. reply.code end
   return "Loading model-facing tool result…"
 end
@@ -292,6 +295,11 @@ function M.activity(item, state, node, is_last, options, visit)
   if ref then
     local _, name = tool_parts(value.value)
     return result_widget(state, ref, name)
+  end
+  local owner = item.item and (state.capability_owners or {})[item.item.capability_id]
+  if owner and owner.tool_slot and (result or stream) then
+    if stream then return nil end
+    return tui.text { content = "Tool result disposition not established", style = STYLE.status_dim }
   end
   if options and options.hide_tool_streams
       and (kind == "stdout" or kind == "stderr") then return nil end

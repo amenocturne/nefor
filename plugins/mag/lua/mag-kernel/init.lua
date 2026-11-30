@@ -623,6 +623,22 @@ local function new_run_context(meta)
         return true
       end,
     }
+    if record.factory == "run-tool" or record.factory == "nefor.factory.run-tool" then
+      deps.unused_tool_handle = function()
+        local wire = "generic-tool.ToolHandle"
+        if topo:has_route(record.id, wire) then return false end
+        for _, operation in ipairs(ctx.operations) do
+          local on = operation.on
+          if on.endpoint.value.id == record.id and on.wire == wire then return false end
+        end
+        return true
+      end
+      deps.persist_tool_slot = function(firing_id, index, output)
+        if persistence then
+          return persistence.persist_tool_slot(sessions_root, ctx.session_id, ctx.run_id, firing_id, index, output)
+        end
+      end
+    end
     return registry:construct(record.factory, record.id, actor_params, emit, deps)
   end)
   inv.set_deliver(function(to, from, content, message)

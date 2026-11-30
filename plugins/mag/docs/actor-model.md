@@ -542,3 +542,13 @@ qualification must review both declarations; do not treat those tests as an
 automated cross-layer correspondence audit. Likewise, the one-import facade test
 checks its shell and error-mapping examples, not completeness of the manually
 maintained facade export inventory.
+
+For the tool inspector, the executor can report a status-only `unused_tool_results`
+diagnostic for a standalone `tools` batch with no graph consumer, or for the
+received slots of an incomplete batch it irreversibly drops on kill. The report
+identifies the firing and slot, and carries only status and an optional disposable
+full-output path. A gate spill is reused rather than writing its preview as a
+new file; otherwise the executor writes one create-only file per reported slot.
+These files are not MAG arrivals and never participate in resume. Graceful
+interrupt can still finish a batch with synthetic errors and feed the model;
+lookup failures and missing settlements do not authorize reading a file.

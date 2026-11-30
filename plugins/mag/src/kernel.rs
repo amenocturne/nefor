@@ -492,8 +492,20 @@ impl LuaHost {
         error: Option<&str>,
         completion_delivery: Option<&str>,
     ) -> Result<Option<String>, MagError> {
+        self.bus_response_with_tool_artifact(id, result, error, completion_delivery, None)
+    }
+
+    pub(crate) fn bus_response_with_tool_artifact(
+        &self,
+        id: &str,
+        result: Option<&JsonValue>,
+        error: Option<&str>,
+        completion_delivery: Option<&str>,
+        artifact: Option<&str>,
+    ) -> Result<Option<String>, MagError> {
         let resp = self.lua.create_table()?;
         resp.set("id", id)?;
+        resp.set("full_tool_output_path", artifact)?;
         if let Some(r) = result {
             resp.set("result", self.lua.to_value(r)?)?;
         }

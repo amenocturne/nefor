@@ -214,9 +214,33 @@ local function in_flight_before_settlement()
   assert(f.has("canonical text", true) and #f.requests == 2)
 end
 
+local function final_unused_file()
+  for _, case in ipairs({
+    { file = path .. "/inspector_popup_fixture.lua", expected = "local function", reason = "incomplete_batch_killed" },
+    { file = path .. "/no-output.txt", expected = "Full tool output unavailable", reason = "standalone_without_consumer" },
+    { file = path, expected = "Full tool output unavailable", reason = "incomplete_batch_killed" },
+    { expected = "no full-output file was retained", reason = "standalone_without_consumer" },
+  }) do
+    local f = fixture()
+    f.batch(1)
+    f.ordered(f.open)
+    assert(f.has("tool_result_not_settled") and not f.has("raw-transport:1"))
+    local function disposition(firing)
+      f.update("mag.diagnostic", { run_id = "run", from = "executor", diagnostic = {
+        kind = "unused_tool_results", firing_id = firing, reason = case.reason,
+        slots = { { id = f.call, index = 1, status = "ok", path = case.file } },
+      } })
+    end
+    disposition("unrelated")
+    assert(f.has("tool_result_not_settled"))
+    disposition("firing:1")
+    assert(f.has(case.expected) and not f.has("raw-transport:1") and #f.requests == 1)
+  end
+end
+
 local failures = {}
 for _, test in ipairs({
-  reused_call, in_flight_before_settlement, unrelated_settlement,
+  reused_call, in_flight_before_settlement, unrelated_settlement, final_unused_file,
   function() ordered_settlement(false) end,
   function() ordered_settlement(true) end,
 }) do

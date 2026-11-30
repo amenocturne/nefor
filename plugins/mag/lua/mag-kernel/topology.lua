@@ -370,6 +370,13 @@ function M:initial(message)
   end
 end
 
+function M:has_route(sender_id, wire)
+  for _, route in ipairs(self.routes) do
+    if route.from.endpoint.value.id == sender_id and route.from.wire == wire then return true end
+  end
+  return false
+end
+
 function M:route(sender_id, wire, arrival)
   for _, route in ipairs(self.routes) do
     local _, source_id = endpoint(route.from)

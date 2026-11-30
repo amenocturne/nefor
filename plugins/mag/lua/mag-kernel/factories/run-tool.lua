@@ -105,6 +105,28 @@ function M.construct(id, params, emit, deps)
       result_observation.batch("results", results))
   end
 
+  local function observe_unused(batch, reason)
+    local firing_id = batch.control_metadata and batch.control_metadata.firing_id
+    if not firing_id or not deps.diagnostic then return end
+    local slots = nefor.json.mark_array({})
+    for index = 1, batch.expected do
+      local result = batch.results[index]
+      if result then
+        local path = batch.output_paths[index]
+        if not path and deps.persist_tool_slot then
+          local output = result.output
+          if output == nil then output = result.error end
+          path = deps.persist_tool_slot(firing_id, index, output)
+        end
+        slots[#slots + 1] = { index = index, id = result.id, name = result.name,
+          status = result.error and "error" or "ok", path = path }
+      end
+    end
+    if #slots > 0 then
+      deps.diagnostic { kind = "unused_tool_results", firing_id = firing_id, reason = reason, slots = slots }
+    end
+  end
+
   -- Assemble the ordered results of a complete batch into one ToolHandle,
   -- emit it, and signal deferred success. Slots are index-keyed so `results`
   -- matches the incoming call order regardless of answer arrival order.
@@ -113,6 +135,9 @@ function M.construct(id, params, emit, deps)
     local results = {}
     for i = 1, batch.expected do
       results[i] = batch.results[i]
+    end
+    if batch.standalone and deps.unused_tool_handle and deps.unused_tool_handle() then
+      observe_unused(batch, "standalone_without_consumer")
     end
     emit_results(results, batch.control_metadata)
     -- Deferred completion resolves: async success so the kernel emits mag.Unit
@@ -139,6 +164,7 @@ function M.construct(id, params, emit, deps)
       error = activation.error,
       completion_delivery = activation.completion_delivery,
     }
+    batch.output_paths[ref.index] = activation.full_tool_output_path
     if batch.received >= batch.expected then
       complete_batch(ref.batch, batch)
     end
@@ -146,9 +172,9 @@ function M.construct(id, params, emit, deps)
   end
 
   -- Fan a ToolCalls batch out to parallel capability.invokes; defer completion.
-  local function handle_calls(message, provider_batch, firing_id)
+  local function handle_calls(message, input_tag, firing_id)
     local calls = message.calls
-    local local_tools = provider_batch and message.request_local_tools
+    local local_tools = input_tag == PROVIDER_CALLS and message.request_local_tools
     local control_metadata = firing_id and { firing_id = firing_id } or nil
 
     -- A degenerate empty batch has nothing to await: emit an empty handle and
@@ -161,7 +187,8 @@ function M.construct(id, params, emit, deps)
 
     batch_seq = batch_seq + 1
     local bid = batch_seq
-    batches[bid] = { expected = #calls, received = 0, results = {}, control_metadata = control_metadata }
+    batches[bid] = { expected = #calls, received = 0, results = {}, output_paths = {},
+      standalone = input_tag == PENDING_CALLS, control_metadata = control_metadata }
 
     for i, call in ipairs(calls) do
       local call_name = call.name
@@ -205,12 +232,18 @@ function M.construct(id, params, emit, deps)
       return handle_reply(activation)
     end
     local input = activation.messages[1]
-    return handle_calls(input.message.value, input.tag == PROVIDER_CALLS, activation.firing_id)
+    return handle_calls(input.message.value, input.tag, activation.firing_id)
   end
 
   -- Routing cancels in-flight tool requests before this handler drops batches.
   function instance.handle_kill()
+    local dropped = batches
     batches = {}
+    -- These firings never published a handle. Graceful interrupt does not
+    -- come here: its synthetic errors may complete a model-facing batch.
+    for bid = 1, batch_seq do
+      if dropped[bid] then observe_unused(dropped[bid], "incomplete_batch_killed") end
+    end
   end
 
   -- Readiness confirmation (actor-model.md, Lifecycle): construction happens at

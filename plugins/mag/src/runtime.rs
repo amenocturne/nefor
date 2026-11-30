@@ -1646,7 +1646,9 @@ async fn handle_tool_result(
     let result = body.get("output").or_else(|| body.get("result"));
     let error = body.get("error").and_then(Value::as_str);
     let completion_delivery = body.get("completion_delivery").and_then(Value::as_str);
-    let advanced = host.bus_response(id, result, error, completion_delivery)?;
+    // The gate may already have stored the full payload before summarizing it.
+    let artifact = body.get("full_tool_output_path").and_then(Value::as_str);
+    let advanced = host.bus_response_with_tool_artifact(id, result, error, completion_delivery, artifact)?;
     flush_emits(out_tx, host, bridge).await?;
     match advanced {
         Some(run_id) => settle_run(out_tx, host, active, bridge, &run_id).await,
