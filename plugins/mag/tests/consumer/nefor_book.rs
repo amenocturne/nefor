@@ -99,6 +99,7 @@ fn nefor_book_fences_match_compiler() {
     paths.sort();
     let inputs = book_inputs(&repo);
     let mut checked = 0;
+    let mut quick_guide_entrypoints = Vec::new();
     let mut failures = Vec::new();
     for path in paths {
         let markdown = std::fs::read_to_string(&path).unwrap();
@@ -111,6 +112,9 @@ fn nefor_book_fences_match_compiler() {
             let Some(source) = entry_source(chapter, source) else {
                 continue;
             };
+            if chapter == "00. Nefor MAG in Five Minutes.md" {
+                quick_guide_entrypoints.push(source.lines().next().unwrap_or_default().to_owned());
+            }
             let result = compile_with_inputs_and_module_roots_and_options_and_syntax(
                 &source,
                 &source_dir,
@@ -125,6 +129,18 @@ fn nefor_book_fences_match_compiler() {
             }
         }
     }
+    assert!(
+        quick_guide_entrypoints
+            .iter()
+            .any(|line| line == "import nefor.{ShellScriptParams, Timeout, compile_graph, script}"),
+        "the Nefor shell graph must be covered by the Nefor Book test"
+    );
+    assert!(
+        quick_guide_entrypoints
+            .iter()
+            .any(|line| line == "import agents.{}"),
+        "the Nefor development workflow must be covered by the Nefor Book test"
+    );
     assert!(checked > 0, "no standalone MAG fences found in Part 2");
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
