@@ -44,7 +44,7 @@ function M.build(options)
   local store = service:writer()
   local reader = service:reader()
   local session_id = nil
-  local resume_id = options.resume_id
+  local usage_resume = options.resume_id and { kind = "pending", id = options.resume_id }
   local active_conversation_id = nil
   local active_invocations = {}
   local usage_owners = {}
@@ -682,7 +682,7 @@ function M.build(options)
 
   local function route_usage(message, correlation_id, requester, ids)
     -- Forwarding a subscription also asks the provider to refresh its usage.
-    if resume_id ~= nil and message == conversation_protocol.usage_subscribe_forwarded then return end
+    if usage_resume and message == conversation_protocol.usage_subscribe_forwarded then return end
     local by_owner = {}
     for _, id in ipairs(ids) do
       local owner = usage_owners[id]
@@ -960,7 +960,7 @@ function M.build(options)
 
     if body.kind == session_protocol.session_end.kind then
       if not replay_active() then
-        resume_id = nil
+        if usage_resume then usage_resume = { kind = "blocked" } end
         reset(nil)
       end
       return
@@ -968,20 +968,21 @@ function M.build(options)
     if body.kind == session_protocol.session_start.kind then
       if replay_active() then return end
       reset(body.session_id)
-      resume_id = body.resume_id
-      if resume_id == nil then refresh_usage_subscriptions() end
+      usage_resume = body.resume_id and { kind = "pending", id = body.resume_id }
+      if not usage_resume then refresh_usage_subscriptions() end
       return
     end
-    if body.kind == session_protocol.transition_failed.kind then
-      if not replay_active() and resume_id ~= nil and resume_id == body.resume_id then
-        resume_id = nil
+    if body.kind == session_protocol.transition_failed.kind or body.kind == session_protocol.resume_ended.kind then
+      if replay_active() or not usage_resume or usage_resume.kind ~= "pending" or usage_resume.id ~= body.resume_id then
+        return
       end
-      return
-    end
-    if body.kind == session_protocol.resume_ended.kind then
-      if replay_active() or resume_id == nil or resume_id ~= body.resume_id then return end
-      resume_id = nil
-      refresh_usage_subscriptions()
+      if body.kind == session_protocol.transition_failed.kind then
+        -- Retire the failed opening ID without allowing automatic requests again.
+        usage_resume = { kind = "blocked" }
+      else
+        usage_resume = nil
+        refresh_usage_subscriptions()
+      end
       return
     end
     local handle_conversation = conversation_handler(body.kind)

@@ -747,36 +747,67 @@ for _, cold in ipairs({ true, false }) do
   assert(manager._internals.get("current-conversation"), "matching completion does not reset again")
 end
 
--- Clearing deferral on failure must not itself refresh. A stale completion
--- cannot refresh later, and a new explicit subscription is no longer deferred.
+-- A correlated failure keeps automatic usage blocked, even as providers
+-- expose new IDs or the frontend subscribes again. Explicit queries are separate.
 for _, cold in ipairs({ true, false }) do
-  local forwarded = 0
+  local forwarded, queried = {}, 0
   local manager = runtime.build {
     resume_id = cold and "opening" or nil,
     now = function() return "t" end,
     replay_active = function() return false end,
     emit = function(payload)
-      if json.decode(payload).body.kind == "conversation.usage.subscribe.forwarded" then
-        forwarded = forwarded + 1
+      local body = json.decode(payload).body
+      if body.kind == "conversation.usage.subscribe.forwarded" then
+        forwarded[#forwarded + 1] = body
+      elseif body.kind == "conversation.usage.query.forwarded" then
+        queried = queried + 1
       end
     end,
   }
   local function send(body, from) manager.receive_msg(envelope(body, from)) end
-  if not cold then
-    send({ kind = "sessions.session_start", session_id = "resumed", resume_id = "opening" })
-  end
-  send({ kind = "conversation.usage.expose", usage_ids = { "mock/usage" } }, "mock")
   local function subscribe(id)
-    send({ kind = "conversation.usage.subscribe", subscription_id = id, usage_ids = { "mock/usage" } }, "frontend")
+    send({ kind = "conversation.usage.subscribe", subscription_id = "status", usage_ids = { id } }, "frontend")
   end
-  send({ kind = "sessions.transition_failed", operation = "resume", session_id = "resumed" })
-  subscribe("deferred")
-  eq(forwarded, 0, "a rejected replacement does not clear active deferral")
-  send({ kind = "sessions.transition_failed", operation = "resume", resume_id = "opening" })
-  send({ kind = "sessions.resume_done", session_id = "resumed", resume_id = "opening" })
-  eq(forwarded, 0, "failure and late completion do not refresh")
-  subscribe("explicit")
-  eq(forwarded, 1, "the failure resolved the deferral")
+  local function expose(id)
+    send({ kind = "conversation.usage.expose", usage_ids = { id } }, "mock")
+  end
+  if not cold then
+    send({ kind = "sessions.session_start", session_id = "resumed", resume_id = "opening" }, "sessions")
+  end
+  send({ kind = "sessions.transition_failed", operation = "resume", session_id = "unavailable" }, "sessions")
+  expose("mock/ready")
+  subscribe("mock/ready")
+  eq(#forwarded, 0, "a rejected replacement does not clear active deferral")
+  subscribe("mock/late")
+  send({ kind = "sessions.transition_failed", operation = "resume", session_id = "resumed",
+    resume_id = "opening" }, "sessions")
+  eq(#forwarded, 0, "failure does not refresh")
+  expose("mock/late")
+  eq(#forwarded, 0, "late exposure after a failed opening does not refresh")
+  send({ kind = "sessions.resume_done", session_id = "resumed", resume_id = "opening" }, "sessions")
+  eq(#forwarded, 0, "a stale completion cannot release automatic usage")
+  subscribe("mock/ready")
+  eq(#forwarded, 0, "a new subscription request after failure does not refresh")
+  send({ kind = "conversation.usage.query", request_id = "explicit", usage_ids = { "mock/late" } }, "frontend")
+  eq(queried, 1, "an explicit usage query still forwards")
+
+  if cold then
+    send({ kind = "sessions.session_start", session_id = "fresh" }, "sessions")
+  else
+    send({ kind = "sessions.session_end", session_id = "resumed" }, "sessions")
+    subscribe("mock/late")
+    eq(#forwarded, 0, "ending the failed session alone does not release automatic usage")
+    send({ kind = "sessions.session_start", session_id = "replacement", resume_id = "next" }, "sessions")
+    send({ kind = "sessions.transition_failed", operation = "resume", resume_id = "opening" }, "sessions")
+    send({ kind = "sessions.resume_done", session_id = "resumed", resume_id = "opening" }, "sessions")
+    eq(#forwarded, 0, "replacement remains deferred until its own completion")
+    send({ kind = "sessions.resume_done", session_id = "replacement", resume_id = "next" }, "sessions")
+    send({ kind = "sessions.resume_done", session_id = "replacement", resume_id = "next" }, "sessions")
+  end
+  eq(#forwarded, 1, "takeover refreshes the retained subscription exactly once")
+  eq(forwarded[1].owner, "mock")
+  eq(forwarded[1].subscription_id, "status")
+  eq(table.concat(forwarded[1].usage_ids, ","), "mock/late,mock/ready")
 end
 
 -- An oversized snapshot is rejected with advice chosen by the view that
