@@ -234,7 +234,32 @@ function M.construct(id, params, emit, options)
   params.authored_prompt = nil
   local submission_identity_recorded = false
 
+  -- Factory-internal adoption, not a kernel signal. A future options input
+  -- can acknowledge this copy without opening or advancing a model turn.
+  local next_selection
+  if full_turn then
+    function instance.apply_generation_selection(selection)
+      local snapshot, err = require("nefor.model_snapshot").copy({
+        provider = selection.provider, model = selection.model,
+        reasoning_effort = selection.reasoning_effort, provider_options = selection.provider_options,
+        compaction_policy = policy_api.raw(policy),
+      })
+      if not snapshot then return nil, err end
+      snapshot.compaction_policy = nil
+      next_selection = snapshot
+      return json_data.copy(snapshot)
+    end
+  end
+
   local function start_firing()
+    if next_selection then
+      provider, params.model = next_selection.provider, next_selection.model
+      params.reasoning_effort, params.provider_options = next_selection.reasoning_effort, next_selection.provider_options
+      provenance = json_data.copy(provenance)
+      provenance.provider, provenance.model = provider, params.model
+      provenance.reasoning_effort, provenance.provider_options = params.reasoning_effort, params.provider_options
+      next_selection = nil
+    end
     prepared = nil
     firing_sequence = firing_sequence + 1
     local turn_id = conversation.turn_id

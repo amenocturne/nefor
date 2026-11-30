@@ -1420,3 +1420,40 @@ do
   assert_eq(count_kind(messages, "capability.invoke"), 0, "idle drain refuses new activation")
   assert_eq(#facts, 0, "idle drain invents no turn or terminal fact")
 end
+
+-- Keep the public Right(ToolHandle) feedback edge: changing generation
+-- settings while B waits must not change A's continuation request.
+do
+  local messages, emit = capture(true)
+  local dep = conversation("generation")
+  local transport = Async.disabled()
+  local model = assert(llm.full_turn.construct("model", with_contracts({provider="p", model="old",
+    reasoning_effort="low", tools={"read"}}), emit, {conversation=dep, compaction=transport.facet}))
+  transport.wrap(model)
+  local function input(kind, value)
+    model.deliver(turn({value={constructor=kind, value=value}}))
+  end
+  input("Left", "A")
+  input("Left", "B")
+  local first = find_last_kind(messages, "capability.invoke")
+  local selection = {provider="q", model="new", provider_options={mode="exact"}}
+  local applied = assert(model.apply_generation_selection(selection))
+  assert_eq(applied.model, "new")
+  applied.provider_options.mode = "changed ack"
+  selection.provider_options.mode = "changed input"
+  assert_eq(count_kind(messages, "capability.invoke"), 1)
+  model.deliver({kind="reply", ref=first.ref, result={tool_calls={{id="call", name="read", arguments={}}}}})
+  input("Right", {results=nefor.json.mark_array({{id="call", name="read", output="ok"}})})
+  local continued = find_last_kind(messages, "capability.invoke")
+  assert_eq(count_kind(messages, "capability.invoke"), 2)
+  assert_eq(continued.capability, "p")
+  assert_eq(continued.request.model, "old")
+  assert_eq(continued.request.reasoning_effort, "low")
+  model.deliver({kind="reply", ref=continued.ref, result={text="A done"}})
+  local queued = find_last_kind(messages, "capability.invoke")
+  assert_eq(count_kind(messages, "capability.invoke"), 3)
+  assert_eq(queued.capability, "q")
+  assert_eq(queued.request.model, "new")
+  assert_eq(queued.request.reasoning_effort, nil)
+  assert_eq(queued.request.provider_options.mode, "exact")
+end
