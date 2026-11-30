@@ -17,7 +17,7 @@ local tool_result = require("factories.tool-result")
 local adapter     = require("factories.adapter")
 local llm         = require("factories.llm")
 local Async = dofile(package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel/async_compaction_fixture.lua")
-local model_context = require("model-context")
+local model_context = require("libs.model-context")
 local policy = require("libs.model-context-policy")
 
 -- ------------------------------------------------------------------
@@ -126,6 +126,7 @@ do
   assert(registry:register(run_tool))
   local bus, emit_bus = capture()
   local handles, emit_handle = capture()
+  local events, emit_event = capture()
   local sequence = 0
   local handle_type = { kind = "named", name = "nefor.wire.ToolHandle", arguments = {} }
   local router = routing.new({
@@ -133,6 +134,10 @@ do
     registry = registry,
     gen_id = function() sequence = sequence + 1; return "overlap-" .. sequence end,
     bus_emit = emit_bus,
+    events = emit_event,
+    invocation_provenance = function(actor, capability)
+      return { actor_id = actor, capability_id = capability }
+    end,
     output_port = function(_, wire)
       if wire == handle_wire then return { type = handle_type, type_id = nefor.semantic_type.id(handle_type) } end
     end,
@@ -143,19 +148,35 @@ do
   router:set_construct(function()
     return run_tool.construct(id, { tools = nefor.json.mark_array({}), tool_approval_policy = { constructor = "ReadOnly" } }, router:emitter(id))
   end)
-  for _, call_id in ipairs({ "first", "second" }) do
+  for _, label in ipairs({ "first", "second" }) do
     router:deliver(id, "model", calls_wire, test_batch({
-      calls = { { id = call_id, name = "fs/read", args = { path = call_id .. ".txt" } } },
+      calls = { { id = "same-id", name = "fs/read", args = { path = label .. ".txt" } } },
     }))
   end
   local requests = collect_kind(bus, "tool.invoke")
   assert_eq(#requests, 2, "both batches invoke before either receives a reply")
   assert_eq(#handles, 0, "neither batch has completed")
-  for index, call_id in ipairs({ "second", "first" }) do
-    assert_true(router:bus_response({ id = requests[3 - index].id, result = { output = call_id } }))
+  local firings = collect_kind(events, "mag.firing")
+  assert_eq(#firings, 2)
+  assert_true(firings[1].firing_id ~= firings[2].firing_id)
+  for i, request in ipairs(requests) do
+    assert_eq(request.invocation.tool_slot.firing_id, firings[i].firing_id)
+    assert_eq(request.invocation.tool_slot.index, 1)
+  end
+  for _, arrival in ipairs(collect_kind(events, "mag.arrival")) do
+    assert_eq(arrival.control_metadata, nil, "no conversation lookup for standalone calls")
+  end
+  for index, label in ipairs({ "second", "first" }) do
+    assert_true(router:bus_response({ id = requests[3 - index].id, result = { output = label } }))
     assert_eq(#handles, index, "each reply completes only its own batch")
     assert_eq(#handles[index].results, 1, "one result in each batch")
-    assert_eq(handles[index].results[1].id, call_id, "out-of-order replies stay with their batch")
+    assert_eq(handles[index].results[1].id, "same-id")
+    assert_eq(handles[index].results[1].output.output, label)
+    local arrivals = collect_kind(events, "mag.arrival")
+    local output = arrivals[#arrivals]
+    assert_eq(output.wire, handle_wire)
+    assert_eq(output.control_metadata.firing_id, firings[3 - index].firing_id,
+      "out-of-order replies stay with their own firing")
   end
 end
 
@@ -380,6 +401,16 @@ end
 -- tool-result: adapts an aggregated ToolHandle into a ProviderInput turn
 -- ==================================================================
 
+local function project_prepared(messages)
+  local entries = {}
+  for i, message in ipairs(messages) do
+    entries[i] = { value = message.error and ("[tool error] " .. message.error) or message.content,
+      output_path = message.output_path, original_size = message.original_size }
+  end
+  for i, content in ipairs(model_context.project_tool_contents(entries)) do messages[i].content = content end
+  return messages
+end
+
 do
   local msgs, emit = capture()
   local inst = tool_result.construct("tr", {}, emit)
@@ -405,7 +436,7 @@ do
   assert_eq(select(2, encoded:gsub("match at line 3", "")), 1, "tool content is emitted once")
   assert_true(not encoded:find("OMITTED-CANONICAL-ONLY", 1, true),
     "ProviderOut does not carry the full raw output")
-  local messages = tool_result.project(nefor.json.decode(encoded).value.content)
+  local messages = project_prepared(nefor.json.decode(encoded).value.content)
   assert_eq(#messages, 4, "one tool message per aggregated result")
 
   -- string output passes through as content, keyed by the model tool_call_id
@@ -443,7 +474,7 @@ do
   local function project(results)
     local prepared = {}
     for i, result in ipairs(results) do prepared[i] = tool_result.prepare(result) end
-    return { messages = tool_result.project(prepared) }
+    return { messages = project_prepared(prepared) }
   end
 
   local below = string.rep("a", 32767)

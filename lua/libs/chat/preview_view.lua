@@ -148,20 +148,36 @@ end
 
 M.fact = fact_widget
 
-local function section(title, values, options)
+local function result_text(state, ref)
+  local results = state.popup and state.popup.tool_results
+  local reply = results and results[preview_state.result_key(ref)]
+  if reply and reply.status == "ready" then return reply.text end
+  if reply and reply.status == "error" then return "Model-facing tool result unavailable: " .. reply.code end
+  return "Loading model-facing tool result…"
+end
+
+local function section_keys(values)
+
   local keys = {}
   for key in pairs(values or {}) do
     if key ~= "last" then keys[#keys + 1] = key end
   end
   if #keys == 0 and values and values.last ~= nil then keys[1] = "last" end
   table.sort(keys)
+  return keys
+end
+
+local function section(title, values, render, visit)
+  local keys = section_keys(values)
   if #keys == 0 then return nil end
+  if visit then
+    if render then for _, key in ipairs(keys) do render(key) end end
+    return nil
+  end
   local children = { tui.text { content = title, style = STYLE.popup_user, wrap = "none" } }
   for _, key in ipairs(keys) do
-    children[#children + 1] = tui.text {
-      content = (options and options.hide_keys) and encode(values[key])
-        or (tostring(key) .. "\n" .. encode(values[key])),
-      style = STYLE.status, wrap = "word",
+    children[#children + 1] = (render and render(key)) or tui.text {
+      content = tostring(key) .. "\n" .. encode(values[key]), style = STYLE.status, wrap = "word",
     }
   end
   return tui.column { gap = 1, children = children }
@@ -187,26 +203,58 @@ local function render_profile(node)
   return profile
 end
 
-function M.node(state, run_id, actor_id, options)
+local function result_widget(state, ref, name)
+  return tui.column { gap = 0, children = {
+    tui.text { content = tostring(name or "tool") .. " · " .. ref.tool_call_id, style = STYLE.system },
+    tui.text { content = result_text(state, ref), style = STYLE.status, wrap = "word" },
+  } }
+end
+
+local function arrival_renderer(state, run_id, arrival_id, visit)
+  return function(key)
+    local slots, refs = preview_state.result_slots(state, run_id, arrival_id(key))
+    if not refs then return nil end
+    if visit then
+      for index in ipairs(slots) do if refs[index] then visit(refs[index]) end end
+      return nil
+    end
+    local children = { tui.text { content = tostring(key), style = STYLE.status_dim } }
+    for index, result in ipairs(slots) do
+      local ref = refs[index]
+      children[#children + 1] = ref and result_widget(state, ref, result.name)
+        or tui.text { content = encode(result), style = STYLE.status, wrap = "word" }
+    end
+    return tui.column { gap = 0, children = children }
+  end
+end
+
+function M.node(state, run_id, actor_id, options, visit)
+
   local node = preview_state.node(state, run_id, actor_id)
-  if not node then return tui.text { content = "Node is no longer available.", style = STYLE.status_dim } end
+  if not node then
+    if not visit then return tui.text { content = "Node is no longer available.", style = STYLE.status_dim } end
+    return nil
+  end
   local profile = render_profile(node)
   for key, value in pairs(options or {}) do profile[key] = value end
-  local children = {
-    tui.text { content = tostring(node.factory or "actor") .. " · " .. tostring(node.status or "pending"),
-      style = STYLE.status, wrap = "word" },
-  }
-  local sections
-  if profile.source then
-    local source = fact_widget("Content", node.source_fact, state.expanded_details == true)
-    sections = { source, section("Input", node.inputs) }
-  else
-    local output = profile.terminal and nil or section("Output", node.outputs)
-    sections = { section("Params", node.params), section("Input", node.inputs), output }
+  local children = {}
+  if not visit then
+    children[1] = tui.text { content = tostring(node.factory or "actor") .. " · " .. tostring(node.status or "pending"),
+      style = STYLE.status, wrap = "word" }
   end
-  for index = 1, #sections do
-    local candidate = sections[index]
-    if candidate then children[#children + 1] = candidate end
+  local function add(widget) if widget then children[#children + 1] = widget end end
+  if profile.source then
+    if not visit then add(fact_widget("Content", node.source_fact, state.expanded_details == true)) end
+  elseif not visit then
+    add(section("Params", node.params))
+  end
+  add(section("Input", node.inputs, arrival_renderer(state, run_id,
+    function(key) return (node.input_arrivals or {})[key] end, visit), visit))
+  if not profile.source then
+    add(section("Output", node.outputs, arrival_renderer(state, run_id, function(key)
+      local fact = (node.output_facts or {})[key]
+      return fact and fact.arrival_id
+    end, visit), visit))
   end
   local items
   if factory_kind(node.factory) == "run-tool" then
@@ -216,9 +264,10 @@ function M.node(state, run_id, actor_id, options)
   end
   local activity = {}
   for index, item in ipairs(items) do
-    local widget = M.activity(item, state, node, index == #items, profile)
+    local widget = M.activity(item, state, node, index == #items, profile, visit)
     if widget then activity[#activity + 1] = widget end
   end
+  if visit then return nil end
   if #activity > 0 then
     children[#children + 1] = tui.text { content = "Activity", style = STYLE.popup_user, wrap = "none" }
     for _, widget in ipairs(activity) do children[#children + 1] = widget end
@@ -228,9 +277,22 @@ function M.node(state, run_id, actor_id, options)
   return tui.column { gap = 1, children = children }
 end
 
-function M.activity(item, state, node, is_last, options)
+function M.activity(item, state, node, is_last, options, visit)
   local value = item.item and item.item.value
   local kind = type(value) == "table" and value.kind or nil
+  local result = kind == "tool_result" or kind == "result" or kind == "error"
+  local stream = kind == "stdout" or kind == "stderr"
+  local ref = (result or stream) and preview_state.activity_result_ref(state, item.item)
+  -- Streams are another path to the pre-allocation body, not model-facing text.
+  if ref and stream then return nil end
+  if visit then
+    if ref then visit(ref) end
+    return nil
+  end
+  if ref then
+    local _, name = tool_parts(value.value)
+    return result_widget(state, ref, name)
+  end
   if options and options.hide_tool_streams
       and (kind == "stdout" or kind == "stderr") then return nil end
   if kind == "reasoning" then
@@ -239,7 +301,6 @@ function M.activity(item, state, node, is_last, options)
     }), style = STYLE.reasoning, wrap = "word" }
   elseif kind == "tool_call" or kind == "call"
       or kind == "tool_result" or kind == "result" or kind == "error" then
-    local result = kind == "tool_result" or kind == "result" or kind == "error"
     local content, primary_is_path = tool_value(value.value, result, {
       state = state, node = node or {}, force_details = options and options.force_details,
     })

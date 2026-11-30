@@ -158,6 +158,7 @@ handlers.message_started = function(c, event)
     delivery_id = event.delivery_id,
     authored_prompt = event.authored_prompt,
     tool_name = event.tool_name or (tool_exchange and tool_exchange.tool_name),
+    tool_exchange_id = tool_exchange and tool_exchange.id,
     chunks = {}, attempts = {}, exchange_ids = {},
   }
   c.messages[#c.messages + 1] = message; c.message_by_id[message.id] = message
@@ -179,6 +180,7 @@ handlers.content_chunk_appended = function(c, event)
   if type(event.chunk) ~= "table" or not chunk_kinds[event.chunk.kind] then
     return err("invalid_content_chunk", { message_id = event.message_id, chunk_kind = type(event.chunk) == "table" and event.chunk.kind or nil })
   end
+  if message.tool_exchange_id then return err("tool_message_has_settlement", { message_id = message.id }) end
   message.chunks[#message.chunks + 1] = copy(event.chunk)
   return c
 end
@@ -260,6 +262,24 @@ local function finish_exchange(c, event, status, field)
       completion_delivery = event.completion_delivery,
     })
   end
+  if event.allocation ~= nil and event.allocation ~= "continuation" then
+    return err("invalid_tool_allocation", { exchange_id = exchange.id })
+  end
+  if event.original_size ~= nil and (type(event.original_size) ~= "number"
+      or math.tointeger(event.original_size) == nil or event.original_size < 0) then
+    return err("invalid_tool_original_size", { exchange_id = exchange.id })
+  end
+  if event.error_format ~= nil and event.error_format ~= "prefixed" and event.error_format ~= "verbatim" then
+    return err("invalid_tool_error_format", { exchange_id = exchange.id })
+  end
+  if event.error_format == "prefixed" and type(event.error) ~= "string" then
+    return err("invalid_tool_error_format", { exchange_id = exchange.id })
+  end
+  exchange.allocation = event.allocation
+  exchange.original_size = event.original_size
+  exchange.output_path = event.output_path
+  exchange.error_format = event.error_format
+  exchange.error_content = copy(event.error_content)
   exchange.status = status
   exchange[field] = copy(event[field])
   exchange.completion_delivery = event.completion_delivery

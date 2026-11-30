@@ -1,6 +1,5 @@
 -- Bounded textual projections for values entering a provider continuation.
--- Canonical typed values and persisted node outputs stay untouched; only the
--- provider-facing content produced by adapter factories passes through here.
+-- Canonical typed values and persisted node outputs stay untouched.
 
 local policy = require("libs.model-context-policy")
 local M = {}
@@ -151,6 +150,30 @@ function M.project(entries, preserve_under_limit)
       projected[index] = render(texts[index], budgets[index], entry.output_path, entry.original_size)
     end
   end
+  return projected
+end
+
+function M.is_image_media(value)
+  return type(value) == "table"
+    and value.type == "media"
+    and type(value.media_type) == "string"
+    and value.media_type:sub(1, 6) == "image/"
+    and type(value.data) == "string"
+    and value.data ~= ""
+end
+
+-- Images retain their structured representation and do not share the text budget.
+function M.project_tool_contents(contents)
+  local projected, entries, positions = {}, {}, {}
+  for i, entry in ipairs(contents) do
+    if M.is_image_media(entry.value) then
+      projected[i] = entry.value
+    else
+      entries[#entries + 1] = entry
+      positions[#positions + 1] = i
+    end
+  end
+  for i, content in ipairs(M.project(entries)) do projected[positions[i]] = content end
   return projected
 end
 

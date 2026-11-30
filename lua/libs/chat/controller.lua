@@ -16,6 +16,7 @@ local W       = tui_lib.widget
 local common        = require("libs.chat.common")
 local chat_format = require("nefor.chat_format")
 local preview_state = require("libs.chat.preview_state")
+local inspector_results = require("libs.chat.inspector_results")
 local sessions     = require("libs.chat.sessions")
 local run_panel    = require("libs.chat.run_panel")
 local transcript   = require("libs.chat.transcript")
@@ -255,7 +256,7 @@ local function reset_session_state(state, patch)
     runs = {},
     sidebar_folds = {},
     node_previews = {},
-    mag_arrivals = {},
+    mag_arrivals = {}, mag_firings = {},
     capability_owners = {},
     scope_to_run = {},
     popup = NIL_SENTINEL,
@@ -586,7 +587,7 @@ local function handle_session_end(msg, state)
     pending_rewind = NIL_SENTINEL,
     rewind_notice = NIL_SENTINEL,
     runs = {},
-    node_previews = {}, mag_arrivals = {}, capability_owners = {},
+    node_previews = {}, mag_arrivals = {}, mag_firings = {}, capability_owners = {},
     scope_to_run = {},
     sidebar_folds = {},
     conversation_id = NIL_SENTINEL,
@@ -635,7 +636,7 @@ local function handle_session_start(msg, state)
     replay_mode = msg.from_resume and true or NIL_SENTINEL,
     replay_chunk_active = NIL_SENTINEL,
     runs = runs,
-    node_previews = {}, mag_arrivals = {}, capability_owners = {}, scope_to_run = {},
+    node_previews = {}, mag_arrivals = {}, mag_firings = {}, capability_owners = {}, scope_to_run = {},
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
@@ -1774,6 +1775,8 @@ local default_handlers = {
   [chat_protocol.queue_steered.kind]          = handle_queue_steered,
   [chat_protocol.instruction_notice.kind]     = handle_instruction_notice,
   [chat_protocol.submitted.kind]           = handle_chat_submit,
+  [conversation_protocol.tool_result_reply.kind] = inspector_results.reply,
+  [inspector_results.timeout_kind] = inspector_results.timeout,
   [conversation_protocol.active_changed.kind] = handle_conversation_event,
   [conversation_protocol.projection_delta.kind] = handle_conversation_event,
   [conversation_protocol.snapshot.kind]       = handle_conversation_event,
@@ -2204,6 +2207,7 @@ local function reduce(msg, state, handlers)
       tui.scroll_reveal("sidebar", start, finish)
     end
   end
+  next_state = inspector_results.reconcile(state, next_state, effects, msg)
   return transcript.flush_graph_results_if_stable(next_state), effects
 end
 

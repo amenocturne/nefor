@@ -37,7 +37,7 @@
 
 local kinds = require("kinds")
 local node_approval = require("node-approval")
-local model_context = require("model-context")
+local model_context = require("libs.model-context")
 
 local M = {}
 

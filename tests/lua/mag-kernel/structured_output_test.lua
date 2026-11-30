@@ -88,8 +88,8 @@ local function receipts(actor, facts)
   local results = {}
   for i = first, #facts do
     local f = facts[i]
-    if f.kind == "content_chunk_appended" then
-      results[#results + 1] = nefor.json.decode(f.chunk.data)
+    if f.kind == "tool_result_recorded" then
+      results[#results + 1] = nefor.json.decode(f.result)
     end
   end
   return results
@@ -150,6 +150,13 @@ for _, mixed in ipairs({
   local tool_calls = last(out, "generic-tool.ToolCalls")
   assert(table.concat(tool_calls.value.request_local_tools, ",") == "write_output,submit_output")
   assert(#tool_calls.value.calls == #mixed - 2)
+  local refs = (tool_calls.control_metadata or {}).tool_result_refs
+  if #mixed == 3 then
+    assert(#refs == 1 and refs[1].index == 1 and refs[1].tool_call_id == "read_file")
+    assert(refs[1].conversation_id == "conversation")
+  else
+    assert(refs == nil, "intrinsic settlements produce no executable tool references")
+  end
   executor.deliver({messages = {{tag = "generic-tool.ToolCalls", message = tool_calls}}})
   if #mixed == 3 then
     assert(count(emitted, "capability.invoke") == 1)
@@ -165,8 +172,8 @@ for _, mixed in ipairs({
   local ids, rejected = {}, nil
   for i = first, #facts do
     local f = facts[i]
-    if f.kind == "content_chunk_appended" then
-      local ok, result = pcall(nefor.json.decode, f.chunk.data)
+    if f.kind == "tool_result_recorded" then
+      local ok, result = pcall(nefor.json.decode, f.result)
       if ok and result.submission then rejected = result end
     elseif f.kind == "message_started" and f.role == "tool" then
       ids[#ids + 1] = f.tool_call_id
@@ -264,7 +271,7 @@ do
   reply(a, o, {call("write_output", {new_string = "{"})})
   local function last_receipt()
     for i = #f, 1, -1 do
-      if f[i].kind == "content_chunk_appended" then return nefor.json.decode(f[i].chunk.data) end
+      if f[i].kind == "tool_result_recorded" then return nefor.json.decode(f[i].result) end
     end
   end
   local original_draft = last_receipt().draft

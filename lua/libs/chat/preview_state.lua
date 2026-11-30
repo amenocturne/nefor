@@ -181,15 +181,24 @@ function M.firing(state, msg, now_ms)
   local arrivals = (state.mag_arrivals or {})[run_id] or {}
   if type(run_id) ~= "string" or type(actor_id) ~= "string"
       or not (((state.node_previews or {})[run_id] or {})[actor_id]) then return state end
+  if type(msg.firing_id) == "string" then
+    local firings = copy_map(state.mag_firings)
+    local run = copy_map(firings[run_id])
+    run[msg.firing_id] = msg.arrivals
+    firings[run_id] = run
+    state = shallow_merge(state, { mag_firings = firings })
+  end
   return put_node(state, run_id, actor_id, function(prev)
     local node, values = copy_map(prev), {}
     node.inputs = copy_map(prev.inputs)
+    node.input_arrivals = copy_map(prev.input_arrivals)
     for _, ref in ipairs(msg.arrivals or {}) do
       local arrival = arrivals[ref.arrival_id]
       if arrival then
         local binding = type(arrival.wire) == "string" and arrival.wire
           or arrival.semantic_type_id or msg.port or "input"
         node.inputs[binding] = arrival.value
+        node.input_arrivals[binding] = ref.arrival_id
         values[#values + 1] = arrival.value
       end
     end
@@ -202,7 +211,7 @@ function M.firing(state, msg, now_ms)
       end
       -- The firing's canonical input arrivals identify the ToolCalls activation.
       -- Results may arrive after a newer firing, so only this event selects a batch.
-      node.latest_tool_batch = table.concat(identity, "\0")
+      node.latest_tool_batch = msg.firing_id or table.concat(identity, "\0")
     end
     node.last_activity_ms, node.last_activity_kind = now_ms, "firing"
     return node
@@ -222,8 +231,65 @@ local function owner_from_invocation(state, msg)
       or type(invocation.actor_id) ~= "string" then return nil end
   if not (((state.node_previews or {})[invocation.run_id] or {})[invocation.actor_id]) then return nil end
   local node = ((state.node_previews or {})[invocation.run_id] or {})[invocation.actor_id]
+  local slot = type(invocation.tool_slot) == "table" and invocation.tool_slot or nil
   return { run_id = invocation.run_id, actor_id = invocation.actor_id,
-    name = msg.name or msg.tool, batch_id = node.latest_tool_batch }
+    name = msg.name or msg.tool, tool_slot = slot,
+    batch_id = slot and slot.firing_id or node.latest_tool_batch }
+end
+
+function M.result_key(ref)
+  local function part(id) return #id .. ":" .. id end
+  return part(ref.run_id) .. part(ref.firing_id) .. part(tostring(ref.index))
+    .. part(ref.conversation_id) .. ref.tool_call_id
+end
+
+function M.tool_result_ref(state, run_id, firing_id, index)
+  local firing = ((state.mag_firings or {})[run_id] or {})[firing_id]
+  local arrivals = (state.mag_arrivals or {})[run_id] or {}
+  for _, input in ipairs(firing or {}) do
+    local arrival = arrivals[input.arrival_id]
+    local metadata = arrival and arrival.control_metadata
+    for _, ref in ipairs(type(metadata) == "table" and metadata.tool_result_refs or {}) do
+      if ref.index == index and type(ref.conversation_id) == "string" and ref.conversation_id ~= ""
+          and type(ref.tool_call_id) == "string" and ref.tool_call_id ~= "" then
+        return { run_id = run_id, firing_id = firing_id, index = index,
+          conversation_id = ref.conversation_id, tool_call_id = ref.tool_call_id }
+      end
+    end
+  end
+end
+
+-- The tool-result adapter keeps the handle's slot order in its prepared turn.
+-- Follow its input firing rather than guessing by a provider-local call ID.
+function M.result_slots(state, run_id, arrival_id)
+  local arrivals = (state.mag_arrivals or {})[run_id] or {}
+  local arrival = arrivals[arrival_id]
+  local metadata = arrival and arrival.control_metadata
+  if type(metadata) ~= "table" or type(arrival.value) ~= "table" then return nil end
+  local payload = type(arrival.value.value) == "table" and arrival.value.value or arrival.value
+  local firing_id, slots
+  if arrival.wire == "generic-tool.ToolHandle" then
+    firing_id, slots = metadata.firing_id, payload.results
+  elseif arrival.wire == "generic-provider.ProviderOut" and metadata.tool_result_input_firing_id then
+    local inputs = ((state.mag_firings or {})[run_id] or {})[metadata.tool_result_input_firing_id]
+    for _, input in ipairs(inputs or {}) do
+      local handle = arrivals[input.arrival_id]
+      if handle and handle.wire == "generic-tool.ToolHandle" and type(handle.control_metadata) == "table" then
+        firing_id, slots = handle.control_metadata.firing_id, payload.content
+        break
+      end
+    end
+  end
+  if not firing_id or type(slots) ~= "table" then return nil end
+  local refs = {}
+  for index in ipairs(slots) do refs[index] = M.tool_result_ref(state, run_id, firing_id, index) end
+  if next(refs) then return slots, refs end
+end
+
+function M.activity_result_ref(state, item)
+  local owner = (state.capability_owners or {})[item.capability_id]
+  local slot = owner and owner.tool_slot
+  if slot then return M.tool_result_ref(state, owner.run_id, slot.firing_id, slot.index) end
 end
 
 local function causal_capability_id(msg)
@@ -477,10 +543,11 @@ function M.merged(state, run_id, predicate)
 end
 
 function M.prune(state, runs)
-  local all, arrivals, changed = {}, {}, false
+  local all, arrivals, firings, changed = {}, {}, {}, false
   for run_id, value in pairs(state.node_previews or {}) do
     if (runs or {})[run_id] then
       all[run_id], arrivals[run_id] = value, (state.mag_arrivals or {})[run_id]
+      firings[run_id] = (state.mag_firings or {})[run_id]
     else changed = true end
   end
   if not changed then return state end
@@ -494,7 +561,7 @@ function M.prune(state, runs)
   for id, value in pairs(state.capability_phases or {}) do
     if owners[id] then phases[id] = value end
   end
-  return shallow_merge(state, { node_previews = all, mag_arrivals = arrivals,
+  return shallow_merge(state, { node_previews = all, mag_arrivals = arrivals, mag_firings = firings,
     scope_to_run = scopes, capability_owners = owners, capability_phases = phases })
 end
 

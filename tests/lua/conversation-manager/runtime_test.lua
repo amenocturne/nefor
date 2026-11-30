@@ -228,12 +228,11 @@ append_fact("tool-message", "message_started", {
   turn_id = "turn-1", message_id = "tool-message", role = "tool",
   tool_call_id = "provider-call-42", tool_name = "read_file",
 })
-append_fact("tool-content", "content_chunk_appended", {
-  message_id = "tool-message", chunk = { kind = "structured", data = { text = "data" } },
-})
 delta = append_fact("tool-message-done", "message_completed", { message_id = "tool-message" })
 eq(delta.change.message.tool_call_id, "provider-call-42")
 eq(delta.change.message.content.text, "data", "structured tool content stays structured")
+eq(delta.change.message.tool_exchange_id, "call-1", "ordered record points to the canonical settlement")
+eq(#delta.change.message.chunks, 0, "ordered tool record stores no body chunk")
 eq(#delta.change.context_messages, 1, "actual tool message enters context once")
 
 delta = append_fact("turn-done", "turn_completed", {

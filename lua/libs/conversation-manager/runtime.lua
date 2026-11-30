@@ -88,7 +88,7 @@ function M.build(options)
     active_conversation_id = nil
   end
 
-  local function publish_recorded(event, duplicate, conversation)
+  local function publish_recorded(event, duplicate, conversation, previous_tool_call_id)
     send(conversation_protocol.fact_recorded {
       event = event,
       duplicate = duplicate,
@@ -98,7 +98,7 @@ function M.build(options)
       local delta = conversation_protocol.projection_delta {
         conversation_id = event.conversation_id,
         sequence = event.sequence,
-        change = projection.change(conversation, event),
+        change = projection.change(conversation, event, previous_tool_call_id),
       }
       if event.kind == "context_compaction_requested" then
         local sent, err = try_emit(encode(delta))
@@ -110,9 +110,15 @@ function M.build(options)
   end
 
   local function append_fact(fact)
+    local previous_tool_call_id
+    if type(fact) == "table" and fact.kind == "tool_call_completed" then
+      local conversation = store:owned(fact.conversation_id)
+      local exchange = conversation and conversation.exchange_by_id[fact.exchange_id]
+      previous_tool_call_id = exchange and exchange.tool_call_id
+    end
     local conversation, e, duplicate, event = store:append(fact)
     if not conversation then reject(fact, e); return nil, nil, nil, e end
-    local publication_error = publish_recorded(event, duplicate, conversation)
+    local publication_error = publish_recorded(event, duplicate, conversation, previous_tool_call_id)
     if publication_error then
       -- The request was recorded, but the provider never received its input.
       -- Record its terminal so both manual and MAG compaction waiters settle.
@@ -192,6 +198,26 @@ function M.build(options)
         return out
       end)(),
     })
+  end
+
+  local function handle_tool_result(body)
+    if replay_active() then return end
+    local reply = conversation_protocol.tool_result_reply {
+      request_id = body.request_id,
+      conversation_id = body.conversation_id,
+      tool_call_id = body.tool_call_id,
+    }
+    if not nonempty(body.request_id) or not nonempty(body.conversation_id) or not nonempty(body.tool_call_id) then
+      reply.error = { code = "invalid_tool_result_request" }
+    else
+      local text, code = reader:tool_result_text(body.conversation_id, body.tool_call_id)
+      if code then reply.error = { code = code } else reply.text = text end
+    end
+    local sent, err = try_emit(encode(reply))
+    if sent then return end
+    if err.code ~= "frame_too_large" or reply.text == nil then error(err.message, 0) end
+    reply.text, reply.error = nil, { code = "tool_result_reply_too_large" }
+    send(reply)
   end
 
   local function handle_context(body)
@@ -867,6 +893,7 @@ function M.build(options)
     [conversation_protocol.get_request] = handle_get,
     [conversation_protocol.list_request] = handle_list,
     [conversation_protocol.context_request] = handle_context,
+    [conversation_protocol.tool_result_request] = handle_tool_result,
     [conversation_protocol.active_set] = handle_active_set,
     [conversation_protocol.rewind_request] = handle_rewind_request,
     [conversation_protocol.context_notice_append] = function(body) handle_notice(body, "context_notice_appended") end,

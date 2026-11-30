@@ -303,3 +303,8 @@ fn starter_mag_kernel_compaction_boundary() {
 fn starter_mag_kernel_tool_truncation_parity() {
     run_lua_test("tests/lua/mag-kernel/tool_truncation_parity_test.lua");
 }
+
+#[test]
+fn starter_mag_kernel_inspector_refresh() {
+    run_lua_test("tests/lua/mag-kernel/inspector_refresh_test.lua");
+}

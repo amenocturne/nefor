@@ -102,8 +102,36 @@ function M.new(options)
   -- Authored history is initial conversation state, not part of the live turn
   -- that follows it. Record it without a turn id so a provider can rebuild the
   -- same context from canonical facts without MAG retaining another transcript.
-  local function completion_delivery_of(message)
-    return type(message) == "table" and message.completion_delivery or nil
+  local function settle_tool(message, event_turn_id, allocation)
+    local exchange_id = exchanges[message.tool_call_id]
+    if not exchange_id then return end
+    local fields = {
+      exchange_id = exchange_id,
+      completion_delivery = message.completion_delivery,
+      allocation = allocation,
+      original_size = allocation and message.original_size or nil,
+      output_path = allocation and message.output_path or nil,
+    }
+    if message.error == nil then
+      fields.result = message.content
+      if allocation and type(fields.result) == "string" then
+        fields.original_size = fields.original_size or #fields.result
+      end
+      emit_event("tool_result_recorded", fields, event_turn_id)
+    else
+      fields.error = message.error
+      local prefixed = type(message.error) == "string" and "[tool error] " .. message.error or nil
+      if (allocation and type(message.error) == "string" and message.error ~= "")
+          or (prefixed ~= nil and message.content == prefixed) then
+        fields.error_format = "prefixed"
+      elseif message.content == message.error then
+        fields.error_format = "verbatim"
+      else
+        -- Authored messages can have a separately supplied provider body.
+        fields.error_content = message.content
+      end
+      emit_event("tool_error_recorded", fields, event_turn_id)
+    end
   end
 
   function recorder:seed_message(message)
@@ -115,25 +143,12 @@ function M.new(options)
       tool_call_id = message.tool_call_id,
       name = message.name,
     }, nil)
-    local chunk = content_chunk(message.content)
-    if chunk then
-      emit_event("content_chunk_appended", {
-        message_id = message_id,
-        chunk = { kind = chunk.kind, data = chunk.data },
-      }, nil)
-    end
-    if message.role == "assistant" then
-      record_tool_calls(message_id, message.tool_calls, false)
-    elseif message.role == "tool" then
-      local exchange_id = exchanges[message.tool_call_id]
-      if exchange_id then
-        local field = message.error ~= nil and "error" or "result"
-        emit_event(message.error ~= nil and "tool_error_recorded" or "tool_result_recorded", {
-          exchange_id = exchange_id,
-          [field] = message.error or message.content,
-          completion_delivery = completion_delivery_of(message),
-        }, nil)
-      end
+    if message.role == "tool" then
+      settle_tool(message, nil)
+    else
+      local chunk = content_chunk(message.content)
+      if chunk then emit_event("content_chunk_appended", { message_id = message_id, chunk = chunk }, nil) end
+      if message.role == "assistant" then record_tool_calls(message_id, message.tool_calls, false) end
     end
     emit_event("message_completed", { message_id = message_id, completion = {} }, nil)
     return message_id
@@ -179,16 +194,6 @@ function M.new(options)
     message = message or {}
     if message.role == "assistant" then
       record_tool_calls(message_id, message.tool_calls)
-    elseif message.role == "tool" then
-      local exchange_id = exchanges[message.tool_call_id]
-      if exchange_id then
-        local field = message.error ~= nil and "error" or "result"
-        emit(message.error ~= nil and "tool_error_recorded" or "tool_result_recorded", {
-          exchange_id = exchange_id,
-          [field] = message.error or message.content,
-          completion_delivery = completion_delivery_of(message),
-        })
-      end
     end
     completion = completion or {}
     emit("message_completed", {
@@ -212,7 +217,7 @@ function M.new(options)
     })
   end
 
-  function recorder:message(message, completion)
+  function recorder:message(message, completion, allocation)
     if type(message) ~= "table" or type(message.role) ~= "string" then return nil end
     local message_id = self:start_message(message.role, {
       tool_call_id = message.tool_call_id,
@@ -223,8 +228,12 @@ function M.new(options)
       authored_prompt = message.authored_prompt,
       visibility = visibility_of(message),
     })
-    local chunk = content_chunk(message.content)
-    if chunk then self:content(message_id, chunk.kind, chunk.data) end
+    if message.role == "tool" then
+      settle_tool(message, turn_id, allocation)
+    else
+      local chunk = content_chunk(message.content)
+      if chunk then self:content(message_id, chunk.kind, chunk.data) end
+    end
     self:finish_message(message_id, message, completion)
     return message_id
   end

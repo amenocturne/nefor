@@ -97,10 +97,10 @@ function M.construct(id, params, emit, deps)
 
   local instance = { id = id }
 
-  local function emit_results(results)
+  local function emit_results(results, control_metadata)
     nefor.json.mark_array(results)
     emit(sign({ kind = "generic-tool.ToolHandle",
-      value = { results = results }, results = results }))
+      value = { results = results }, results = results, control_metadata = control_metadata }))
   end
 
   -- Assemble the ordered results of a complete batch into one ToolHandle,
@@ -112,7 +112,7 @@ function M.construct(id, params, emit, deps)
     for i = 1, batch.expected do
       results[i] = batch.results[i]
     end
-    emit_results(results)
+    emit_results(results, batch.control_metadata)
     -- Deferred completion resolves: async success so the kernel emits mag.Unit
     -- along dependency edges. The reply delivery returns nil.
     emit(sign({ kind = kinds.complete }))
@@ -144,21 +144,22 @@ function M.construct(id, params, emit, deps)
   end
 
   -- Fan a ToolCalls batch out to parallel capability.invokes; defer completion.
-  local function handle_calls(message, provider_batch)
+  local function handle_calls(message, provider_batch, firing_id)
     local calls = message.calls
     local local_tools = provider_batch and message.request_local_tools
+    local control_metadata = firing_id and { firing_id = firing_id } or nil
 
     -- A degenerate empty batch has nothing to await: emit an empty handle and
     -- complete synchronously rather than deferring on zero outstanding calls
     -- (which would never resolve).
     if #calls == 0 then
-      emit_results({})
+      emit_results({}, control_metadata)
       return { status = "ok" }
     end
 
     batch_seq = batch_seq + 1
     local bid = batch_seq
-    batches[bid] = { expected = #calls, received = 0, results = {} }
+    batches[bid] = { expected = #calls, received = 0, results = {}, control_metadata = control_metadata }
 
     for i, call in ipairs(calls) do
       local call_name = call.name
@@ -184,6 +185,7 @@ function M.construct(id, params, emit, deps)
           -- Opaque correlation ref, echoed back on the reply: which batch + slot,
           -- plus the model's call id / name for the assembled result entry.
           ref = { batch = bid, index = i, call_id = call.id, name = call_name },
+          tool_slot = firing_id and { firing_id = firing_id, index = i } or nil,
         }))
       end
     end
@@ -201,7 +203,7 @@ function M.construct(id, params, emit, deps)
       return handle_reply(activation)
     end
     local input = activation.messages[1]
-    return handle_calls(input.message.value, input.tag == PROVIDER_CALLS)
+    return handle_calls(input.message.value, input.tag == PROVIDER_CALLS, activation.firing_id)
   end
 
   -- Routing cancels in-flight tool requests before this handler drops batches.

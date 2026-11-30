@@ -95,7 +95,7 @@ end
 -- The program selects the llm's final-answer output structurally.
 -- ------------------------------------------------------------------
 
-local function program()
+local function program(with_tools)
   local function array(values) return nefor.json.mark_array(values) end
   local function named(name) return {kind="named",name=name,arguments=array({})} end
   local provider_input = named("nefor.contracts.ProviderInput")
@@ -115,7 +115,7 @@ local function program()
   end
   local input = port("generic-provider.ProviderOut", provider_input)
   local result = port("nefor.agent.Result", result_type)
-  return {
+  local graph = {
     actors = {
       {
         id = "agent",
@@ -143,13 +143,27 @@ local function program()
     result = {from={type=result_type,type_id=nefor.semantic_type.id(result_type),
       leaves={{port=result,steps={}}},through={}}},
   }
+  if with_tools then
+    local input = port("generic-tool.ToolCalls", tool_calls)
+    local handle_type = named("nefor.wire.ToolHandle")
+    local output = port("generic-tool.ToolHandle", handle_type)
+    input.endpoint, output.endpoint = endpoint("executor"), endpoint("executor")
+    graph.actors[2] = { id = "executor", factory = "run-tool", type_arguments = {},
+      evidence = {version=2,identity="nefor.factory.run-tool",arguments={},input=tool_calls,output=handle_type},
+      params = { tools = array({"read"}), tool_approval_policy = { constructor = "Default" } },
+      input = input, outputs = { output },
+    }
+    graph.routes[1] = { id = "calls", from = graph.actors[1].outputs[1], to = input, transforms = {} }
+    graph.nodes[2] = { path = { "executor" }, members = { "executor" } }
+  end
+  return graph
 end
 
 -- Begin + start one run; returns the emitted bodies of the start turn.
-local function launch(run_id, session_id)
+local function launch(run_id, session_id, with_tools)
   local begun = kernel.begin_run({ run_id = run_id, run_name = run_id, session_id = session_id })
   assert_true(begun.ok, run_id .. " begins: " .. tostring(begun.error))
-  local res = kernel.start(run_id, program())
+  local res = kernel.start(run_id, program(with_tools))
   assert_true(res.ok, run_id .. " starts: " .. tostring(res.error))
   return drain_emitted()
 end
@@ -360,5 +374,55 @@ assert_true(tostring(dup.error):find("already live", 1, true) ~= nil,
 kernel.end_run("run-F")
 kernel.end_run("run-G")
 drain_emitted()
+
+-- Two independent conversations can receive the same provider call ID. Follow
+-- only the published invocation -> firing -> input arrival -> ordered slot.
+local pending = {}
+for _, run_id in ipairs({ "tool-A", "tool-B" }) do
+  local model = the_invoke(launch(run_id, "s2", true), run_id)
+  assert_eq(kernel.bus_response { id = model.id, result = {
+    tool_calls = { { id = "reused-id", name = "read", args = { path = run_id } } },
+  } }, run_id)
+  local events = drain_emitted()
+  local invoke = the_invoke(events, "tool invocation")
+  local slot = assert(invoke.invocation.tool_slot)
+  assert_eq(invoke.id, invoke.invocation.capability_id, "bind the public invocation")
+  assert_eq(invoke.invocation.actor_id, "executor")
+  assert_eq(invoke.invocation.run_id, run_id)
+  local firing = assert(filter(events, function(event)
+    return event.kind == "mag.firing" and event.run_id == run_id and event.firing_id == slot.firing_id
+  end)[1])
+  assert_eq(firing.id, "executor")
+  local arrival = assert(filter(events, function(event)
+    return event.kind == "mag.arrival" and event.run_id == run_id
+      and event.arrival_id == firing.arrivals[1].arrival_id
+  end)[1])
+  local ref = assert(arrival.control_metadata.tool_result_refs[1])
+  assert_eq(ref.index, slot.index)
+  assert_eq(ref.conversation_id, model.args.conversation_id, "use the provider's actual conversation")
+  assert_eq(ref.tool_call_id, "reused-id")
+  pending[#pending + 1] = { run_id = run_id, invocation = invoke, firing = firing, ref = ref }
+end
+assert(pending[1].ref.conversation_id ~= pending[2].ref.conversation_id)
+assert(pending[1].invocation.id ~= pending[2].invocation.id)
+for index = #pending, 1, -1 do
+  local call = pending[index]
+  -- Private transport and model IDs are not the open public request ID.
+  for _, unrelated in ipairs({ "gate-private", call.ref.tool_call_id }) do
+    assert_eq(kernel.bus_response { id = unrelated, invocation = call.invocation.invocation, result = "wrong body" }, nil)
+  end
+  assert_eq(#by_kind(drain_emitted(), "mag.arrival"), 0, "no settlement from unrelated replies")
+  assert_eq(kernel.bus_response { id = call.invocation.id, result = call.run_id }, call.run_id)
+  local outputs = filter(drain_emitted(), function(event)
+    return event.kind == "mag.arrival" and event.wire == "generic-tool.ToolHandle"
+  end)
+  assert_eq(#outputs, 1)
+  assert_eq(outputs[1].run_id, call.run_id)
+  assert_eq(outputs[1].from, call.firing.id)
+  assert_eq(outputs[1].control_metadata.firing_id, call.firing.firing_id)
+  assert_eq(outputs[1].value.value.results[1].output, call.run_id, "live result still arrives")
+  kernel.end_run(call.run_id)
+  drain_emitted()
+end
 
 print("mag-kernel multi_run_test: all cases passed")

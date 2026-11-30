@@ -523,7 +523,8 @@ local function assignment_widget(state, run_id, group)
   } }
 end
 
-local function node_inspector(state, p, now_ms)
+local function node_inspector(state, p, now_ms, visit)
+  if visit then return preview_view.node(state, p.run_id, p.actor_id, nil, visit) end
   local run = (state.runs or {})[p.run_id]
   local panel_node = run and run.nodes and run.nodes[p.actor_id]
   local node = preview_state.node(state, p.run_id, p.actor_id)
@@ -543,7 +544,7 @@ local function node_inspector(state, p, now_ms)
     header, preview_view.node(state, p.run_id, p.actor_id), p.unseen)
 end
 
-local function aggregate_inspector(state, p, now_ms)
+local function aggregate_inspector(state, p, now_ms, visit)
   local run = (state.runs or {})[p.run_id]
   local predicate, label
   local selected = {}
@@ -555,6 +556,18 @@ local function aggregate_inspector(state, p, now_ms)
   local items, last_ms, last_kind = preview_state.merged(state, p.run_id, predicate)
   local group_members = p.actor_ids or {}
   local single_node = #group_members == 1 and preview_state.node(state, p.run_id, group_members[1]) or nil
+  local agent_group
+  for _, actor_id in ipairs(group_members) do
+    agent_group = agent_group or actor_id:match("^(.*)%.llm$")
+  end
+  local is_agent = agent_group
+    and preview_state.agent_assignment(state, p.run_id, agent_group) or false
+  if single_node and not is_agent then
+    if visit then return preview_view.node(state, p.run_id, group_members[1], nil, visit) end
+  elseif visit then
+    for _, item in ipairs(items) do preview_view.activity(item, state, nil, false, nil, visit) end
+    return nil
+  end
   local member_parts = {}
   for actor_id, node in pairs((state.node_previews or {})[p.run_id] or {}) do
     if not predicate or predicate(actor_id) then
@@ -562,14 +575,8 @@ local function aggregate_inspector(state, p, now_ms)
     end
   end
   table.sort(member_parts)
-  local agent_group
-  for _, actor_id in ipairs(group_members) do
-    agent_group = agent_group or actor_id:match("^(.*)%.llm$")
-  end
-  local is_agent = agent_group
-    and preview_state.agent_assignment(state, p.run_id, agent_group) or false
   local children, last_actor = {}, nil
-  for index, item in ipairs(items) do
+  for index, item in ipairs((single_node and not is_agent) and {} or items) do
     local node = preview_state.node(state, p.run_id, item.actor_id) or {}
     local activity = preview_view.activity(item, state, node, index == #items,
       { hide_tool_streams = is_agent })
@@ -601,7 +608,7 @@ local function aggregate_inspector(state, p, now_ms)
     tui.column { gap = 1, children = children }, p.unseen)
 end
 
-function M.node_inspector(state)
+local function inspect(state, visit)
   if not state.popup or state.popup.variant ~= "node_inspector" then return nil end
   local p, now_ms = state.popup, tui.now_ms()
   if p.completed_archive and state.expanded_details ~= true then
@@ -617,6 +624,10 @@ function M.node_inspector(state)
     table.sort(semantic)
     table.sort(agent_groups)
     if #semantic > 0 or #agent_groups > 0 then
+      if visit then
+        for _, actor_id in ipairs(semantic) do preview_view.node(state, p.run_id, actor_id, nil, visit) end
+        return nil
+      end
       local children = {}
       for _, actor_id in ipairs(semantic) do
         children[#children + 1] = tui.text {
@@ -645,6 +656,10 @@ function M.node_inspector(state)
     local ids = {}
     for actor_id in pairs(run_nodes) do ids[#ids + 1] = actor_id end
     table.sort(ids)
+    if visit then
+      for _, actor_id in ipairs(ids) do preview_view.node(state, p.run_id, actor_id, nil, visit) end
+      return nil
+    end
     local children = {}
     for _, actor_id in ipairs(ids) do
       children[#children + 1] = tui.text {
@@ -663,8 +678,16 @@ function M.node_inspector(state)
     return popup_shell("── run · " .. run_ident_of(run, p.run_id)
       .. " ──", header, tui.column { gap = 1, children = children }, p.unseen)
   end
-  if p.actor_id then return node_inspector(state, p, now_ms) end
-  return aggregate_inspector(state, p, now_ms)
+  if p.actor_id then return node_inspector(state, p, now_ms, visit) end
+  return aggregate_inspector(state, p, now_ms, visit)
+end
+
+function M.node_inspector(state)
+  return inspect(state)
+end
+
+function M.visit_inspector_results(state, visit)
+  inspect(state, visit)
 end
 
 -- Map popup variant → inner scrollable key. Used by the scroll-key

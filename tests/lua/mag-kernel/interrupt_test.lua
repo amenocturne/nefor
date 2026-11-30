@@ -181,12 +181,11 @@ do
   --    failed tool result the model can read.
   assert_eq(#h.provider_input, 1, "the interrupted result reached the sink as one ProviderInput turn")
   local turn = h.provider_input[1]
-  turn.messages = require("factories.tool-result").project(turn.value.content)
-  assert_eq(#turn.messages, 1, "one tool-role message for the interrupted call")
-  assert_eq(turn.messages[1].role, "tool", "the interrupted result is a tool-role turn")
-  assert_eq(turn.messages[1].content, "[tool error] interrupted by user",
-    "the model sees the interruption as a readable tool error")
-  assert_eq(turn.messages[1].error, "interrupted by user", "the raw failure is preserved")
+  local messages = turn.value.content
+  assert_eq(#messages, 1, "one prepared tool message for the interrupted call")
+  assert_eq(messages[1].role, "tool", "the interrupted result is a tool-role turn")
+  assert_eq(messages[1].content, nil, "the raw error is not duplicated as tool message content")
+  assert_eq(messages[1].error, "interrupted by user", "the raw failure is preserved")
 
   -- 3. the run stays alive: its actors were never killed.
   assert_eq(h.inv.state_of("rt"), "alive", "run-tool is not killed by the interrupt")

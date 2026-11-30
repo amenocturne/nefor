@@ -35,6 +35,8 @@ return {
   rewind_rejected = message("conversation.rewind.rejected"),
   rewind_request = message("conversation.rewind.request"),
   snapshot = message("conversation.snapshot"),
+  tool_result_request = message("conversation.tool_result.request"),
+  tool_result_reply = message("conversation.tool_result.reply"),
   usage_expose = message("conversation.usage.expose"),
   usage_exposed = message("conversation.usage.exposed"),
   usage_exposure_rejected = message("conversation.usage.exposure.rejected"),

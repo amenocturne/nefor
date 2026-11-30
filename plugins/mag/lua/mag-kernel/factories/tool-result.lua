@@ -1,21 +1,11 @@
--- Project the whole tool batch against one model-context budget. Image
--- media stays structured instead of going through text projection.
+-- Prepare each result before the provider boundary records the merged batch.
 
 local kinds = require("kinds")
 local json_data = require("nefor.json_copy")
 local node_approval = require("node-approval")
-local model_context = require("model-context")
+local model_context = require("libs.model-context")
 
 local M = {}
-
-local function is_image_media(value)
-  return type(value) == "table"
-    and value.type == "media"
-    and type(value.media_type) == "string"
-    and value.media_type:sub(1, 6) == "image/"
-    and type(value.data) == "string"
-    and value.data ~= ""
-end
 
 M.declaration = {
   name = "tool-result",
@@ -53,7 +43,7 @@ function M.prepare(r)
   }
   local output = r.output
   if output == nil then output = "" end
-  if not has_error(message) and is_image_media(output) then
+  if not has_error(message) and model_context.is_image_media(output) then
     message.content = output
   else
     message.output_path = r.output_path
@@ -95,30 +85,7 @@ function M.is_prepared(message)
   if size ~= nil and (type(size) ~= "number" or size <= 0 or math.tointeger(size) == nil) then
     return false
   end
-  return has_error(message) or type(message.content) == "string" or is_image_media(message.content)
-end
-
-function M.project(prepared)
-  local messages, projectable, positions = {}, {}, {}
-  for i, message in ipairs(prepared) do
-    local content = message.content
-    if has_error(message) then content = "[tool error] " .. message.error end
-    messages[i] = {
-      role = message.role, tool_call_id = message.tool_call_id, name = message.name,
-      error = message.error, completion_delivery = message.completion_delivery,
-      content = content,
-    }
-    if not is_image_media(content) then
-      projectable[#projectable + 1] = {
-        value = content, output_path = message.output_path, original_size = message.original_size,
-      }
-      positions[#positions + 1] = i
-    end
-  end
-  for index, content in ipairs(model_context.project(projectable)) do
-    messages[positions[index]].content = content
-  end
-  return messages
+  return has_error(message) or type(message.content) == "string" or model_context.is_image_media(message.content)
 end
 
 -- construct(id, params, emit, deps) -> instance
@@ -132,10 +99,12 @@ function M.construct(id, _, emit)
   function instance.deliver(activation)
     local message = activation.messages[1].message
     -- Persist one model-facing view, without the raw ToolHandle results or
-    -- a second messages field. The provider finishes the shared allocation.
+    -- a second messages field. Shared allocation happens when context is read.
     local prepared = nefor.json.mark_array({})
     for i, result in ipairs(message.value.results) do prepared[i] = M.prepare(result) end
+    local firing_id = activation.firing_id
     emit(sign({ kind = "generic-provider.ProviderOut",
+      control_metadata = firing_id and { tool_result_input_firing_id = firing_id } or nil,
       value = { content = prepared } }))
     return { status = "ok" }
   end

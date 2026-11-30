@@ -518,6 +518,88 @@ fn starter_rejects_wrong_classifier_version_before_starting_actors() {
 }
 
 #[test]
+fn fresh_resume_reconstructs_exact_tool_result_bytes() {
+    std::fs::create_dir_all(root().join("tmp")).unwrap();
+    let temp = tempfile::Builder::new()
+        .prefix("canonical-tool-resume-")
+        .tempdir_in(root().join("tmp"))
+        .unwrap();
+    let dir = temp.path();
+    use std::os::unix::fs::PermissionsExt;
+    let config = dir.join("fixture-config");
+    assert!(Command::new("/bin/cp")
+        .arg("-R")
+        .arg(root().join("examples/nefor-agent"))
+        .arg(&config)
+        .status()
+        .unwrap()
+        .success());
+    let da_bin = dir.join("da-fixture/bin");
+    std::fs::create_dir_all(&da_bin).unwrap();
+    let da = da_bin.join("da");
+    std::fs::write(&da, "#!/bin/sh\nprintf 'da 0.3.0\\n'\n").unwrap();
+    std::fs::set_permissions(&da, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let packages = config.join("config/packages.lua");
+    let source = std::fs::read_to_string(&packages).unwrap();
+    let marker = "da = { name = \"da\", ";
+    assert_eq!(source.matches(marker).count(), 1);
+    let fixture = serde_json::to_string(&dir.join("da-fixture")).unwrap();
+    std::fs::write(
+        packages,
+        source.replace(marker, &format!("{marker}dev = {fixture}, ")),
+    )
+    .unwrap();
+    let input = (0..2200)
+        .map(|i| format!("{i:05} café € 🙂 fixture row\n"))
+        .collect::<String>();
+    std::fs::write(dir.join("settlement-input.txt"), input).unwrap();
+    let script = root().join("engine/tests/agentic_cli_mock_e2e/tool_resume_provider.lua");
+    let run = |args: &[&str]| {
+        Command::new(binaries().join("nefor"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir.join("home"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("NEFOR_DEV_DIR", root())
+            .env("CARGO_TARGET_DIR", binaries().parent().unwrap())
+            .env("NEFOR_MOCK_PROVIDER_SCRIPT", &script)
+            .env("OPENAI_PROVIDER_API_KEY", "offline-sentinel")
+            .arg("--config")
+            .arg(&config)
+            .arg("run")
+            .args(["--frontend", "cli"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    };
+    let live = run(&["--prompt", "call fixture tool"]);
+    assert_eq!(success(&live).trim(), "live tool result received");
+    let stderr = String::from_utf8(live.stderr).unwrap();
+    let session = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("session_id: "))
+        .unwrap();
+    // The new process cannot repeat the original file read.
+    std::fs::remove_file(dir.join("settlement-input.txt")).unwrap();
+    let resumed = run(&[
+        "--resume",
+        session,
+        "--prompt",
+        "inspect resumed tool history",
+    ]);
+    assert_eq!(success(&resumed).trim(), "resumed tool result received");
+    let live = std::fs::read(dir.join("live-tool.bin")).unwrap();
+    let resumed = std::fs::read(dir.join("resumed-tool.bin")).unwrap();
+    assert_eq!(
+        resumed, live,
+        "the resumed provider received exactly the continuation bytes"
+    );
+}
+
+#[test]
 fn headless_starter_request_resume_tools_and_failures() {
     std::fs::create_dir_all(root().join("tmp")).unwrap();
     let dir = tempfile::Builder::new()

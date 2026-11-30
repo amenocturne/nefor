@@ -195,8 +195,30 @@ own Lua state.
 semantic_type_id, semantic_type, constructor_id, value }` owns one complete
   payload. Fan-out reuses the same arrival; it does not copy the value per
   destination.
-- `mag.firing { run_id, id, port, shape, arrivals }` records one activation by
-  referencing arrival ids. It carries no payload copy.
+- `mag.firing { run_id, id, firing_id, port, shape, arrivals }` records one
+  activation by referencing arrival ids. `id` identifies the actor;
+  `firing_id` is unique within the run. It carries no payload copy.
+
+For a `run-tool` call, the public invocation's `invocation.tool_slot` gives
+`{ firing_id, index }`. Match the public capability ID (the envelope `id`
+equals `invocation.capability_id`), not the gate-private request or result
+ID. A `generic-tool.ToolHandle` arrival instead gives the originating
+`control_metadata.firing_id`; its results keep input slot order. In either
+case, use the run and firing IDs to find the executor's `mag.firing`, then
+follow its input arrival ID to `generic-tool.ToolCalls` (internal agent) or
+`nefor.tools.ToolCalls` (public model node) and select the entry
+with the same one-based `index` in `control_metadata.tool_result_refs`.
+
+That entry carries `conversation_id` and `tool_call_id` for the existing
+`conversation.tool_result.request` when the inspector opens a row. It
+identifies a call, not a durable result: the conversation reply determines
+whether text is available. Standalone calls have no conversation reference;
+provider-native and request-local settlements do not become executor slots.
+The `tool-result` adapter marks the prepared `ProviderOut` with
+`control_metadata.tool_result_input_firing_id`. Its firing links back to the
+incoming handle, and the prepared turn preserves slot order. An inspector
+uses that same reference for both raw handles and prepared turns; neither
+arrival contains the final allocated text used for display.
 - `mag.diagnostic { run_id, from, diagnostic }` carries serializable domain
   diagnostics such as validation failures or process exit facts. Diagnostics
   describe what happened; they do not prescribe a view.

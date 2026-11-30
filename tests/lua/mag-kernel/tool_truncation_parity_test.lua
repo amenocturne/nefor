@@ -4,7 +4,7 @@ local kernel = assert(package.searchpath("kinds", package.path)):match("^(.*)/")
 local root = kernel .. "/../../../.."
 package.path = root .. "/plugins/openai-provider/lua/?/init.lua;" .. package.path
 local Async = dofile(root .. "/tests/lua/mag-kernel/async_compaction_fixture.lua")
-local llm = require("factories.llm")
+local boundary = require("factories.provider-boundary")
 local tool_result = require("factories.tool-result")
 local compositor = require("libs.compositors.provider")
 local translator = require("openai-provider").translator
@@ -13,6 +13,7 @@ local runtime = require("libs.conversation-manager.runtime")
 local conversation_protocol = require("nefor.conversation_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local json = nefor.json
+local baseline = os.getenv("NEFOR_PARITY_BASELINE") == "1"
 
 local function turn(message)
   return { shape = "single", messages = {
@@ -28,7 +29,7 @@ local function continuation_request(results, label)
     translator = translator,
     conversations = reader,
   }))
-  local requests, errors = {}, {}
+  local requests, errors, facts, replies = {}, {}, {}, {}
   local function now() return "test" end
   nefor.engine = {
     now = now,
@@ -41,7 +42,11 @@ local function continuation_request(results, label)
     service = service, now = now, replay_active = function() return false end,
     emit = function(payload)
       local event = json.decode(payload)
-      if event.body.kind == provider_protocol.generate.kind then
+      if event.body.kind == conversation_protocol.fact_recorded.kind then
+        facts[#facts + 1] = event.body.event
+      elseif event.body.kind == conversation_protocol.tool_result_reply.kind then
+        replies[#replies + 1] = event.body
+      elseif event.body.kind == provider_protocol.generate.kind then
         provider.to_plugin({ event })
       elseif event.body.kind == conversation_protocol.fact_rejected.kind
           or event.body.kind == provider_protocol.invoke_rejected.kind then
@@ -62,12 +67,13 @@ local function continuation_request(results, label)
     barrier = function(args) return { watermark = assert(reader:watermark(args.conversation_id)) } end,
     read = function(args) return reader:read(args) end,
   })
-  local invocations = {}
-  local instance = assert(llm.construct(id, {
+  local invocations, calls_event, prepared = {}, nil, nil
+  local instance = assert(boundary.construct(id, {
     provider = "parity", model = "offline", output_type = "text-answer-id",
     error_type = "agent-error-id", provider_error_type = "provider-error-id",
     tool_approval_policy = { constructor = "Default" }, compaction_policy = { constructor = "Disabled" },
   }, function(message)
+    if message.kind == "generic-tool.ToolCalls" then calls_event = message end
     if message.kind ~= "capability.invoke" then return end
     invocations[#invocations + 1] = message.ref
     -- Stand in for the MAG process bridge; the context itself travels only
@@ -80,6 +86,15 @@ local function continuation_request(results, label)
       provenance = { actor_id = id, run_id = id .. ":run" },
       emit = function(fact) send(conversation_protocol.fact_append { fact = fact }) end },
     compaction = transport.facet,
+    on_tool_calls = function(_, _, calls)
+      for i, call in ipairs(calls) do
+        local result = results[i]
+        if result.local_result then
+          call.runtime_result = result.output
+          call.runtime_output_path = result.output_path
+        end
+      end
+    end,
   }))
   transport.wrap(instance)
   instance.deliver(turn({ messages = { { role = "user", content = "read" } } }))
@@ -92,10 +107,15 @@ local function continuation_request(results, label)
   instance.deliver({ kind = "reply", ref = invocations[1], result = { tool_calls = calls } })
   local adapter = tool_result.construct("parity.tool-result", {}, function(message)
     if message.kind == "generic-provider.ProviderOut" then
+      prepared = message
       instance.deliver(turn(json.decode(json.encode(message))))
     end
   end)
-  adapter.deliver({ messages = { { message = { value = { results = results } } } } })
+  local external = {}
+  for _, result in ipairs(results) do
+    if not result.local_result then external[#external + 1] = result end
+  end
+  adapter.deliver({ firing_id = "firing:2", messages = { { message = { value = { results = external } } } } })
 
   assert(#requests == 2, label .. ": no unique continuation request: " .. table.concat(errors, "\n"))
   local request = requests[2]
@@ -103,7 +123,11 @@ local function continuation_request(results, label)
     label .. ": expected native completion request")
   assert(invocations[2] ~= invocations[1] and request.body.request_id == invocations[2],
     label .. ": expected correlated continuation request")
-  return request.body.messages
+  if not baseline and label == "batch" then
+    dofile(root .. "/tests/lua/mag-kernel/inspector_parity_fixture.lua")(
+      send, replies, id .. ":run", conversation_id, calls_event, external, prepared, request.body.messages)
+  end
+  return request.body.messages, facts
 end
 
 local function result(id, lines)
@@ -126,16 +150,20 @@ end
 --   fixture=tests/lua/mag-kernel/tool_truncation_parity_test.lua
 --   cp "$harness" "$baseline/$harness"
 --   cp "$fixture" "$baseline/$fixture"
---   (cd "$baseline" && CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$PWD/target" \
+--   (cd "$baseline" && NEFOR_PARITY_BASELINE=1 CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$PWD/target" \
 --     just test-engine starter_mag_kernel_test starter_mag_kernel_tool_truncation_parity -- --exact)
 local large = result("a", 1600)
+local local_large = result("bb", 1700)
+-- The old tree predates request-local result merging. Give it the same
+-- ordered values as external results to establish the provider byte oracle.
+local_large.local_result = not baseline
 local cases = {
   { label = "single", results = { large }, golden = {
     { 24448, 35050, "[output truncated: original 43200 bytes; omitted 10602 bytes at zero-based half-open range [24448, 35050). Full output: /sessions/parity/mag/runs/run-1/read-a.output]" },
   } },
   -- Four large results exceed the shared budget even after per-item caps;
   -- the short sibling leaves a remainder when the rest is shared four ways.
-  { label = "batch", results = { large, result("bb", 1700),
+  { label = "batch", results = { large, local_large,
     { id = "small", name = "read", output = "small sibling" },
     result("ccc", 1050), result("dddd", 1900) }, golden = {
     { 18302, 37099, "[output truncated: original 43200 bytes; omitted 18797 bytes at zero-based half-open range [18302, 37099). Full output: /sessions/parity/mag/runs/run-1/read-a.output]" },
@@ -147,7 +175,25 @@ local cases = {
 }
 
 for _, case in ipairs(cases) do
-  local messages = continuation_request(case.results, case.label)
+  local messages, facts = continuation_request(case.results, case.label)
+  if not baseline and case.label == "single" then
+    local exchange, message, settlement, settlements
+    settlements = 0
+    for _, fact in ipairs(facts) do
+      if fact.kind == "tool_exchange_started" then exchange = fact end
+      if fact.kind == "message_started" and fact.role == "tool" then message = fact end
+      if fact.kind == "tool_result_recorded" then settlement, settlements = fact, settlements + 1 end
+    end
+    assert(settlements == 1 and settlement.exchange_id == exchange.exchange_id)
+    assert(message.tool_call_id == exchange.tool_call_id and message.content == nil)
+    for _, fact in ipairs(facts) do
+      assert(fact.kind ~= "content_chunk_appended" or fact.message_id ~= message.message_id,
+        "ordered tool message must not carry a second body chunk")
+    end
+    local bounded, original_size = require("libs.model-context").prepare_text(large.output)
+    assert(settlement.result == bounded and settlement.original_size == original_size
+      and settlement.output_path == large.output_path, "settlement must retain the pre-allocation bytes and metadata")
+  end
   assert(#messages == #case.results + 2, case.label .. ": continuation message count")
   for i, result in ipairs(case.results) do
     local message, golden = messages[i + 2], case.golden[i]

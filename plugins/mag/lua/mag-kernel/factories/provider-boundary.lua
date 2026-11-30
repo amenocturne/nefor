@@ -428,7 +428,7 @@ function M.construct(id, params, emit, options)
     reset_native_exchanges()
   end
 
-  function state:append(message, completion)
+  function state:append(message, completion, allocation)
     if message.role == "assistant" and completion == nil then
       completion = provider_round_completion
     end
@@ -446,7 +446,7 @@ function M.construct(id, params, emit, options)
       streamed_message_id = nil
       streamed_text = ""
     else
-      facts:message(message, completion)
+      facts:message(message, completion, allocation)
     end
   end
   function state:complete_streamed_message(message, completion)
@@ -690,7 +690,7 @@ function M.construct(id, params, emit, options)
   local deliver_input
 
   local function emit_tool_calls(calls)
-    local slots = {}
+    local slots, refs = {}, {}
     continuation_slots = slots
     local batch = { calls = nefor.json.mark_array({}), request_local_tools = nefor.json.mark_array({}) }
     -- Only pending calls cross the graph. Already-known results live in this
@@ -702,19 +702,23 @@ function M.construct(id, params, emit, options)
       else
         slots[i] = call
         batch.calls[#batch.calls + 1] = { id = call.id, name = call.name, args = call.args }
+        if conversation.id ~= "" and type(call.id) == "string" and call.id ~= "" then
+          refs[#refs + 1] = { index = #batch.calls, conversation_id = conversation.id, tool_call_id = call.id }
+        end
       end
     end
     -- The gate includes request-local names when it reports available tools.
     for _, spec in ipairs(params.tool_specs or {}) do
       batch.request_local_tools[#batch.request_local_tools + 1] = spec.name
     end
+    local metadata = #refs > 0 and { tool_result_refs = refs } or nil
     if options.prompt_only then
       -- Intrinsics resume this turn without opening a graph feedback wait.
       deliver_input({ value = { results = batch.calls } })
     elseif full_turn then
-      state:emit({ kind = "nefor.tools.ToolCalls", value = { calls = batch.calls } })
+      state:emit({ kind = "nefor.tools.ToolCalls", value = { calls = batch.calls }, control_metadata = metadata })
     else
-      state:emit({ kind = "generic-tool.ToolCalls", value = batch })
+      state:emit({ kind = "generic-tool.ToolCalls", value = batch, control_metadata = metadata })
       state:emit({ kind = kinds.complete })
     end
   end
@@ -934,6 +938,7 @@ function M.construct(id, params, emit, options)
     continuation_slots = nil
     if not slots then start_firing() end
     if not turn_active then turn_active = true end
+    local continuation
     if slots then
       local function reject_batch(detail)
         held_batch = nil
@@ -990,14 +995,14 @@ function M.construct(id, params, emit, options)
       if index ~= count then
         return reject_batch("Tool result batch has more results than pending calls")
       end
-      input = { messages = tool_result.project(results) }
+      continuation = results
     end
     if held_batch then
       local batch = held_batch
       active_batch = batch
       held_batch = nil
       local ordinary = {}
-      for _, message in ipairs((input or {}).messages or {}) do ordinary[message.tool_call_id] = message end
+      for _, message in ipairs(continuation) do ordinary[message.tool_call_id] = message end
       local function finish_batch(receipt, failure)
         if batch.finished then return end
         batch.finished = true
@@ -1011,7 +1016,9 @@ function M.construct(id, params, emit, options)
             message = { role = "tool", tool_call_id = call.id, name = call.name,
               content = error and ("[tool error] " .. tostring(error)) or nefor.json.encode(receipt), error = error }
           end
-          if not batch.siblings_recorded or not ordinary[call.id] then state:append(message) end
+          if not batch.siblings_recorded or not ordinary[call.id] then
+            state:append(message, nil, ordinary[call.id] and "continuation" or nil)
+          end
         end
         append_steered_messages()
         if failure then state:fail(failure) else invoke_provider(receipt ~= nil) end
@@ -1019,7 +1026,7 @@ function M.construct(id, params, emit, options)
       if #batch.valid == 0 then finish_batch(nil, nil); return { status = "pending" } end
       -- Sibling results must be canonical before compaction, but the unfinished
       -- self exchange (and its whole assistant batch) stays outside the cutoff.
-      for _, call in ipairs(batch.external) do state:append(ordinary[call.id]) end
+      for _, call in ipairs(batch.external) do state:append(ordinary[call.id], nil, "continuation") end
       batch.siblings_recorded = true
       boundary_wait = "WaitingSiblingWrites"
       canonical_view(function(view, err)
@@ -1034,7 +1041,9 @@ function M.construct(id, params, emit, options)
       end)
       return { status = "pending" }
     end
-    if initial_messages ~= nil then
+    if continuation then
+      for _, message in ipairs(continuation) do state:append(message, nil, "continuation") end
+    elseif initial_messages ~= nil then
       for _, message in ipairs(initial_messages) do state:append(message) end
       initial_messages = nil
       submission_identity_recorded = true

@@ -42,6 +42,10 @@ function M.new()
     return projection.context(store:peek(conversation_id), options)
   end
 
+  function reader:tool_result_text(conversation_id, tool_call_id)
+    return projection.tool_result_text(store:peek(conversation_id), tool_call_id)
+  end
+
   function reader:read(args)
     local context = self:context(args.conversation_id, { provider = args.provider, model = args.model })
     if not context then return nil, { code = "conversation_not_found" } end

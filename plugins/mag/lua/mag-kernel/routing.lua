@@ -155,6 +155,7 @@ function M.new(opts)
     published_arrivals = {}, -- arrival id -> true once its payload became a bus fact
     type_declarations = {}, -- stable id -> immutable artifact descriptor
     arrival_seq = 0,
+    firing_seq = 0,
   }, M)
   return self
 end
@@ -201,10 +202,13 @@ function M:publish_arrival(arrival)
     semantic_type = plain_data.copy(arrival.type),
     constructor_id = arrival.constructor_id,
     value = plain_data.copy(arrival.payload),
+    control_metadata = plain_data.copy(arrival.control_metadata),
   })
 end
 
 function M:publish_firing(id, activation)
+  self.firing_seq = self.firing_seq + 1
+  activation.firing_id = "firing:" .. tostring(self.firing_seq)
   local arrivals = {}
   for index, message in ipairs(activation.messages or {}) do
     local arrival = message.arrival
@@ -218,6 +222,7 @@ function M:publish_firing(id, activation)
   end
   self.events(graph_protocol.firing {
     id = id,
+    firing_id = activation.firing_id,
     port = activation.observed_port,
     shape = activation.shape,
     arrivals = arrivals,
@@ -439,6 +444,12 @@ function M:factory_output_fields(id, wire, payload)
       routed_payload.semantic_value = payload.semantic_value
     end
   end
+  if routed_payload == payload and payload.control_metadata ~= nil then
+    routed_payload = {}
+    for key, value in pairs(payload) do
+      if key ~= "control_metadata" then routed_payload[key] = value end
+    end
+  end
   return {
     from = id,
     edge_id = "factory:" .. tostring(id) .. ":" .. tostring(wire),
@@ -450,6 +461,7 @@ function M:factory_output_fields(id, wire, payload)
     protocol_wire = wire,
     product_position = -1,
     payload = routed_payload,
+    control_metadata = plain_data.copy(payload.control_metadata),
   }
 end
 
@@ -874,6 +886,9 @@ function M:on_capability_invoke(id, message)
   local invocation = nil
   if type(self.invocation_provenance) == "function" then
     invocation = self.invocation_provenance(id, request_id, message)
+  end
+  if invocation and message.tool_slot then
+    invocation.tool_slot = plain_data.copy(message.tool_slot)
   end
   self.bus_emit({
     kind = "tool.invoke",

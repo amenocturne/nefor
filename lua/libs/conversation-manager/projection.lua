@@ -1,6 +1,7 @@
 local domain = require("libs.conversation-manager.domain")
 local chat_text = require("nefor.chat_text")
 local history_path = require("nefor.history_path")
+local model_context = require("libs.model-context")
 
 local M = {}
 
@@ -18,7 +19,32 @@ local function projected_exchange(exchange)
   }
 end
 
-local function projected_message(conversation, message, include_provider_context)
+local function settlement_content(exchange)
+  if exchange.status == "result" then return exchange.result end
+  if exchange.error_format == "prefixed" then return "[tool error] " .. exchange.error end
+  if exchange.error_format == "verbatim" then return exchange.error end
+  return exchange.error_content
+end
+
+local function continuation_contents(conversation, assistant_id)
+  -- Membership and remainder order come from the assistant's original calls,
+  -- not the current history cutoff or which tool messages are in the tail.
+  local ids, entries, by_exchange = {}, {}, {}
+  for _, id in ipairs(conversation.message_by_id[assistant_id].exchange_ids) do
+    local exchange = conversation.exchange_by_id[id]
+    if exchange.allocation == "continuation" then
+      ids[#ids + 1] = id
+      entries[#entries + 1] = { value = settlement_content(exchange),
+        original_size = exchange.original_size, output_path = exchange.output_path }
+    end
+  end
+  for i, content in ipairs(model_context.project_tool_contents(entries)) do
+    by_exchange[ids[i]] = content
+  end
+  return by_exchange
+end
+
+local function projected_message(conversation, message, include_provider_context, tool_batches)
   local chunks = domain.copy(message.chunks)
   local text = {}
   local reasoning = {}
@@ -42,6 +68,27 @@ local function projected_message(conversation, message, include_provider_context
   end
   local content = table.concat(text)
   if content == "" and #structured == 1 then content = domain.copy(structured[1]) end
+  local settlement = message.tool_exchange_id and conversation.exchange_by_id[message.tool_exchange_id]
+  if settlement and message.status ~= "open" then
+    local body
+    if settlement.allocation == "continuation" then
+      if tool_batches then
+        local assistant_id = settlement.message_id
+        if not tool_batches[assistant_id] then
+          tool_batches[assistant_id] = continuation_contents(conversation, assistant_id)
+        end
+        body = tool_batches[assistant_id][settlement.id]
+      end
+    else
+      body = settlement_content(settlement)
+    end
+    if type(body) == "string" then
+      content, text[1] = body, body
+    elseif body ~= nil then
+      content = domain.copy(body)
+      structured[1] = content
+    end
+  end
   local presentation = {
     role = message.role,
     authored_prompt = message.authored_prompt,
@@ -63,6 +110,7 @@ local function projected_message(conversation, message, include_provider_context
     visibility = message.visibility or "transcript",
     tool_call_id = message.tool_call_id,
     tool_name = message.tool_name,
+    tool_exchange_id = message.tool_exchange_id,
     chunks = chunks,
     content = projected_content,
     text = table.concat(text),
@@ -89,12 +137,64 @@ local function active_message(conversation, message)
   return history_path.is_prefix(message.history_id, conversation.head)
 end
 
+local function in_model_history(conversation, message)
+  return active_message(conversation, message) and message.visibility ~= "discarded"
+end
+
+local function settled(exchange)
+  return exchange.status == "result" or exchange.status == "error"
+end
+
+local function tool_result_ready(conversation, exchange, message)
+  local assistant = conversation.message_by_id[exchange.message_id]
+  if not settled(exchange) or not message or message.status == "open" or assistant.status == "open" then
+    return false
+  end
+  if exchange.allocation == "continuation" then
+    -- Don't publish a share while a sibling can still enter the batch.
+    for _, sibling_id in ipairs(assistant.exchange_ids) do
+      if not settled(conversation.exchange_by_id[sibling_id]) then return false end
+    end
+  end
+  return true
+end
+
+function M.tool_result_text(conversation, tool_call_id)
+  if not conversation then return nil, "conversation_not_found" end
+  local exchange
+  for _, candidate in ipairs(conversation.exchanges) do
+    if candidate.tool_call_id == tool_call_id
+        and in_model_history(conversation, conversation.message_by_id[candidate.message_id]) then
+      if exchange then return nil, "tool_result_ambiguous" end
+      exchange = candidate
+    end
+  end
+  if not exchange then return nil, "tool_call_not_found" end
+
+  local message
+  for _, candidate in ipairs(conversation.messages) do
+    if candidate.tool_exchange_id == exchange.id and in_model_history(conversation, candidate) then
+      if message then return nil, "tool_result_ambiguous" end
+      message = candidate
+    end
+  end
+  if not tool_result_ready(conversation, exchange, message) then return nil, "tool_result_not_settled" end
+
+  local content
+  if exchange.allocation == "continuation" then
+    content = continuation_contents(conversation, exchange.message_id)[exchange.id]
+  else
+    content = settlement_content(exchange)
+  end
+  if type(content) ~= "string" then return nil, "unsupported_tool_result_text" end
+  return content
+end
+
 local function context_messages(conversation, include_provider_context)
-  local messages = {}
+  local messages, tool_batches = {}, {}
   for _, message in ipairs(conversation.messages) do
-    if active_message(conversation, message)
-        and message.status ~= "open" and message.visibility ~= "discarded" then
-      local projected = projected_message(conversation, message, include_provider_context)
+    if in_model_history(conversation, message) and message.status ~= "open" then
+      local projected = projected_message(conversation, message, include_provider_context, tool_batches)
       messages[#messages + 1] = projected
     end
   end
@@ -243,7 +343,25 @@ function M.context(conversation, options)
   }
 end
 
-function M.change(after, event)
+-- A settlement can release an already-closed tool message, including a
+-- continuation sibling. Completing a tool message releases only that message.
+local function ready_in_batch(conversation, assistant, settlement)
+  if assistant.status == "open" or not in_model_history(conversation, assistant) then return nil end
+  local ids = {}
+  for i = #conversation.messages, 1, -1 do
+    local message = conversation.messages[i]
+    if message == assistant then break end
+    local exchange = conversation.exchange_by_id[message.tool_exchange_id]
+    if exchange and exchange.message_id == assistant.id
+        and (not settlement or exchange == settlement or exchange.allocation == "continuation")
+        and in_model_history(conversation, message) and tool_result_ready(conversation, exchange, message) then
+      ids[#ids + 1] = exchange.tool_call_id
+    end
+  end
+  return #ids > 0 and ids or nil
+end
+
+function M.change(after, event, previous_tool_call_id)
   local kind = event.kind
   local change = {
     kind = kind, turn_id = event.turn_id, run_id = event.run_id,
@@ -266,15 +384,31 @@ function M.change(after, event)
     change.kind = "conversation_created"
     change.conversation = M.conversation(after)
   elseif kind == "message_started" or kind == "message_completed" or kind == "message_interrupted" then
-    change.message = projected_message(after, after.message_by_id[event.message_id])
+    local message = after.message_by_id[event.message_id]
+    change.message = projected_message(after, message)
     if kind ~= "message_started" then
       change.context_messages = { domain.copy(change.message) }
+      if in_model_history(after, message) then
+        local exchange = after.exchange_by_id[message.tool_exchange_id]
+        if exchange and in_model_history(after, after.message_by_id[exchange.message_id])
+            and tool_result_ready(after, exchange, message) then
+          change.tool_result_ready_ids = { exchange.tool_call_id }
+        elseif #message.exchange_ids > 0 then
+          change.tool_result_ready_ids = ready_in_batch(after, message)
+        end
+      end
     end
   elseif kind == "content_chunk_appended" then
     change.message_id = event.message_id
     change.chunk = domain.copy(event.chunk)
   elseif kind:sub(1, 5) == "tool_" then
-    change.exchange = projected_exchange(after.exchange_by_id[event.exchange_id])
+    local exchange = after.exchange_by_id[event.exchange_id]
+    change.exchange = projected_exchange(exchange)
+    if kind == "tool_result_recorded" or kind == "tool_error_recorded" then
+      change.tool_result_ready_ids = ready_in_batch(after, after.message_by_id[exchange.message_id], exchange)
+    elseif kind == "tool_call_completed" and previous_tool_call_id ~= exchange.tool_call_id then
+      change.previous_tool_call_id = previous_tool_call_id
+    end
   elseif kind == "retry_started" then
     change.retry = domain.copy(after.retries[#after.retries])
   elseif kind == "turn_started" then

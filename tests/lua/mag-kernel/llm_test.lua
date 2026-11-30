@@ -87,62 +87,16 @@ local function conversation(id, facts, json_safe)
 end
 
 local function conversation_messages(facts)
-  local messages, by_id, exchanges = {}, {}, {}
+  local service = require("libs.conversation-manager.service").new()
+  local writer = service:writer()
   for _, fact in ipairs(facts) do
-    if fact.kind == "message_started" then
-      local message = {
-        role = fact.role,
-        content = nil,
-        text = "",
-        structured = {},
-        tool_call_id = fact.tool_call_id,
-        name = fact.name,
-        authored_prompt = fact.authored_prompt,
-        tool_calls = {},
-        completed = false,
-      }
-      messages[#messages + 1] = message
-      by_id[fact.message_id] = message
-    elseif fact.kind == "content_chunk_appended" then
-      local message = by_id[fact.message_id]
-      if message and fact.chunk.kind == "text" then
-        message.text = message.text .. fact.chunk.data
-      elseif message and fact.chunk.kind == "structured" then
-        message.structured[#message.structured + 1] = fact.chunk.data
-      end
-    elseif fact.kind == "tool_exchange_started" then
-      exchanges[fact.exchange_id] = {
-        message = by_id[fact.message_id],
-        tool_call_id = fact.tool_call_id,
-        name = fact.tool_name,
-      }
-    elseif fact.kind == "tool_call_completed" then
-      local exchange = exchanges[fact.exchange_id]
-      if exchange and exchange.message then
-        exchange.message.tool_calls[#exchange.message.tool_calls + 1] = {
-          id = exchange.tool_call_id,
-          name = fact.call.name or exchange.name,
-          arguments = fact.call.arguments,
-        }
-      end
-    elseif fact.kind == "message_completed" then
-      local message = by_id[fact.message_id]
-      if message then message.completed = true end
-    end
+    local conversation, err = writer:append(fact)
+    assert(conversation, err and err.code)
   end
   local completed = {}
-  for _, message in ipairs(messages) do
-    if message.completed then
-      if message.text ~= "" then
-        message.content = message.text
-      elseif #message.structured == 1 then
-        message.content = message.structured[1]
-      elseif #message.structured > 1 then
-        message.content = message.structured
-      end
-      message.text = nil
-      message.structured = nil
-      message.completed = nil
+  for _, message in ipairs(service:reader():context(facts[1].conversation_id).messages) do
+    if message.status == "completed" then
+      message.name = message.tool_name
       completed[#completed + 1] = message
     end
   end
@@ -1135,11 +1089,9 @@ do
   instance.deliver(turn({ value = { content = { tool_result.prepare({ id = "call-1", name = "inspect",
     output = { type = "media", media_type = "image/png", data = "aGVsbG8=" },
   }) } } }))
-  local structured, exchange, completed_call, tool_message, recorded_result
+  local exchange, completed_call, tool_message, recorded_result
   for _, fact in ipairs(facts) do
-    if fact.kind == "content_chunk_appended" and fact.chunk.kind == "structured" then
-      structured = fact.chunk.data
-    elseif fact.kind == "tool_exchange_started" then
+    if fact.kind == "tool_exchange_started" then
       exchange = fact
     elseif fact.kind == "tool_call_completed" then
       completed_call = fact.call
@@ -1155,6 +1107,7 @@ do
   assert_eq(completed_call.tool_call_id, "call-1", "the completed call keeps raw correlation")
   assert_eq(tool_message.tool_call_id, "call-1", "the tool message names the call it answers")
   assert_eq(tool_message.name, "inspect", "the tool message keeps its universal tool name")
+  local structured = conversation_messages(facts)[3].content
   assert_eq(structured.media_type, "image/png", "structured media content is preserved")
   assert_eq(structured.data, "aGVsbG8=", "structured media keeps the data")
   assert_eq(recorded_result.data, "aGVsbG8=", "the exchange result stays structured")
