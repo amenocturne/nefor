@@ -452,8 +452,7 @@ do
   local actions
   state, actions = projection.reduce(state, {
     kind = "conversation.projection.delta", conversation_id = "rewind", sequence = 9,
-    change = { kind = "rewind_committed", projection = rewound,
-      pending_edit = rewound.pending_edit, history_head = rewound.history_head },
+    change = { kind = "rewind_committed", projection = rewound },
   })
   eq(state.pending_edit.text, "second\nline")
   eq(#state.user_prompts, 1)

@@ -1,0 +1,150 @@
+{
+  "name": "F-sessions-rewind",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "exec \"$NEFOR_FLOW_BIN\" run"
+    ],
+    "cwd": ".",
+    "cols": 150,
+    "rows": 36
+  },
+  "steps": [
+    {
+      "kind": "wait_text",
+      "text": "SAFE │ mock-model",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "Keep the first page"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_regex",
+      "regex": "(?s)First page saved[.].*tok/s",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "Write the old ending"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_regex",
+      "regex": "(?s)Original ending[.].*tok/s",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "type",
+      "text": "\u001b[27u"
+    },
+    {
+      "kind": "type",
+      "text": "\u001b[27u"
+    },
+    {
+      "kind": "wait_text",
+      "text": "rewind to a prompt",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "key",
+      "key": " "
+    },
+    {
+      "kind": "wait_regex",
+      "regex": "(?m)^│ *Write the old ending +│[^\\n]*\\n╰[^\\n]*\\nRewound to before this prompt",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "wait_not_text",
+      "text": "Original ending.",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "paste",
+      "text": " instead"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_regex",
+      "regex": "(?s)Revised ending[.].*tok/s",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "/new"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_not_text",
+      "text": "Revised ending.",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "/resume"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "resume a session",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Revised ending.",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "Check the saved branch"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Only the revised branch survived resume.",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "/quit"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_exit",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "assert_exit_code",
+      "expected": 0
+    }
+  ]
+}

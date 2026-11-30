@@ -935,6 +935,7 @@ do
     kind = "chat.model.set_ack", provider = "other-provider", model = "other-model",
   })
   local model_fact = find_kind(decode_calls(), "conversation.fact.append")
+  assert_eq(find_kind(decode_calls(), "conversation.context.request").body.view, "model", "selection refresh needs metadata only")
   assert(model_fact ~= nil, "model selection appends a canonical fact")
   assert_eq(model_fact.body.fact.kind, "provenance_updated",
     "model selection uses conversation provenance")
@@ -1114,9 +1115,10 @@ do
     "promoted turn leaves context reconstruction to the provider")
 end
 
-local function answer_manual_compaction_context(messages)
+local function answer_manual_compaction_context(cutoff)
   local query = find_kind(decode_calls(), "conversation.context.request")
   assert(query, "manual compaction first queries canonical context")
+  assert_eq(query.body.view, "model", "manual compaction reads cutoff metadata, not history")
   assert_eq(find_kind(decode_calls(), "conversation.context.compact.request"), nil,
     "cached lead context is not a compaction binding")
   send_to_loop("conversation-manager", {
@@ -1127,7 +1129,7 @@ local function answer_manual_compaction_context(messages)
   send_to_loop("conversation-manager", {
     kind = "conversation.context.snapshot", request_id = query.body.request_id, found = true,
     conversation_id = manager_conversation_id,
-    context = { messages = messages or agentic_loop.history(), history_length = 2,
+    context = { safe_history_cutoff = cutoff or 2, history_length = 2,
       watermark = 123, history_id = { "fresh" }, policy_state = { epoch_id = "fresh-epoch" } },
   })
 end
@@ -1148,8 +1150,7 @@ do
     provider = "mock",
     trigger = "manual",
   })
-  answer_manual_compaction_context({ { role = "user", content = "safe" },
-    { role = "assistant", tool_calls = { { id = "unfinished", name = "ordinary" } } } })
+  answer_manual_compaction_context(1)
   local calls = decode_calls()
   local compact = find_kind(calls, "conversation.context.compact.request")
   assert(compact ~= nil, "compaction delegates to conversation-manager")
@@ -2207,7 +2208,8 @@ do
       end
       if boundary == "tool" then
         t.reply({ text = "", finish_reason = "tool_calls", tool_calls = {{ id = "read-1", name = "read", args = {} }} })
-        t.actor.deliver({ messages = {{ message = { messages = {{ role = "tool", tool_call_id = "read-1", name = "read", content = "read result" }} } }} })
+        local result = require("factories.tool-result").prepare({ id = "read-1", name = "read", output = "read result" })
+        t.actor.deliver({ messages = {{ message = { value = { content = { result } } } }} })
         t.pump()
       else t.reply({ text = "old answer", finish_reason = "stop" }) end
       assert_eq(#t.invocations, 2, "all accepted arrivals reach the next provider boundary")
@@ -2318,6 +2320,8 @@ for _, status in ipairs({ "killed", "failed" }) do
   _test.calls_clear()
   raw_send_to_loop("mag", { kind = "mag.run_result", run_id = exec.body.run_id, status = status, error = "entry failed" })
   local fence = assert(find_kind(decode_calls(), "conversation.context.request")).body
+  assert_eq(fence.view, "deliveries", "terminal fence requests identities, not message bodies")
+  assert_eq(fence.turn_id, exec.body.run_id)
   assert_eq(agentic_loop._internals.state.current_run_id, exec.body.run_id, "kernel result alone cannot settle unknown writes")
   raw_send_to_loop("conversation-manager", { kind = "conversation.context.snapshot", request_id = fence.request_id,
     conversation_id = fence.conversation_id, found = true, context = { messages = {}, turns = {} } })

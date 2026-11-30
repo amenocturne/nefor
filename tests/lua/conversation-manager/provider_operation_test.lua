@@ -3,7 +3,7 @@ local old_engine = nefor.engine
 local sent, delivered = {}, {}
 nefor.engine = { now = function() return "t" end,
   send = function(payload) sent[#sent + 1] = nefor.json.decode(payload).body end }
-local capability_failure, cleanup_failure, lowered_prefix
+local capability_failure, cleanup_failure, lowered_prefix, lowered_tail
 local translator = {
   kinds = { chat_append = "p.chat.append", chat_error = "p.chat.error", turn_error = "p.turn.error",
     chat_compaction_commit = "p.chat.compaction.commit", completion_event = "p.completion.event",
@@ -15,6 +15,7 @@ local translator = {
   end,
   compact_context = function(input)
     lowered_prefix = input.context.messages[1].content
+    lowered_tail = input.context.tail_messages
     input.context.messages[1].content = "adapter mutation"
     local chat_id = "temporary:" .. input.request.request_id
     return { chat_id = chat_id, create = { kind = "p.chat.create", chat_id = chat_id },
@@ -56,9 +57,14 @@ local function terminal(id)
   return { from = "p", body = { kind = "p.chat.compaction.commit", request_id = id, chat_id = "temporary:" .. id } }
 end
 local env = pending("r")
+local frozen = env.body.change.input.context
+frozen.messages[2] = { role = "assistant", content = "after checkpoint" }
+frozen.compaction = { history_cutoff = 1, checkpoint = { artifact = "opaque prior checkpoint" } }
 cleanup_failure = true
 spec.to_plugin({env, env})
 assert(lowered_prefix == "frozen prefix" and env.body.change.input.context.messages[1].content == "frozen prefix")
+assert(lowered_tail and #lowered_tail == 1 and lowered_tail[1].content == "after checkpoint")
+assert(frozen.tail_messages == nil, "adapter receives a local tail without mutating the wire prefix")
 assert(#delivered == 2, "duplicate admission must not dispatch")
 local wrong = terminal("r"); wrong.body.request_id = "wrong"
 spec.from_plugin({wrong}); assert(#sent == 0)

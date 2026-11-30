@@ -1,11 +1,12 @@
 local M = {}
 
+local canonical = require("libs.conversation-manager.projection")
 local copy = require("nefor.json_copy").copy
 
 function M.new()
   local conversation_id = nil
   local sequence = 0
-  local context = { messages = {}, tail_messages = {}, compaction = nil }
+  local context = { messages = {} }
 
   local projection = {}
 
@@ -18,7 +19,7 @@ function M.new()
     if change.kind == "conversation_created" then
       conversation_id = delta.conversation_id
       sequence = delta.sequence or 0
-      context = { messages = {}, tail_messages = {}, compaction = nil }
+      context = { messages = {} }
       return true
     end
     if conversation_id ~= nil and delta.conversation_id ~= conversation_id then
@@ -29,10 +30,9 @@ function M.new()
       return false
     end
     sequence = delta.sequence or sequence
-    if change.kind == "rewind_committed" and type(change.context) == "table" then
-      context = copy(change.context)
-      context.messages = context.messages or {}
-      context.tail_messages = context.tail_messages or {}
+    if change.kind == "rewind_committed" then
+      local messages = canonical.context_messages_from_projection(change.projection.messages)
+      context = { messages = messages }
       return true
     end
     if change.kind == "message_completed" or change.kind == "message_interrupted" then
@@ -40,7 +40,6 @@ function M.new()
         local item = copy(message)
         context.messages[#context.messages + 1] = item
         if context.history_length then context.history_length = context.history_length + 1 end
-        context.tail_messages[#context.tail_messages + 1] = copy(message)
       end
     end
     if change.context_message_updates then
@@ -65,23 +64,20 @@ function M.new()
     end
     conversation_id = snapshot.conversation_id
     sequence = snapshot.sequence or sequence
-    context = copy(snapshot.context or {})
-    context.messages = context.messages or {}
-    context.tail_messages = context.tail_messages or {}
+    local restored = snapshot.context or {}
+    context = { messages = restored.messages and copy(restored.messages) or context.messages, history_length = restored.history_length }
     return true
   end
 
   function projection:id() return conversation_id end
   function projection:sequence() return sequence end
-  function projection:context() return copy(context) end
   function projection:history_length() return context.history_length or #context.messages end
   function projection:history() return copy(context.messages) end
-  function projection:compaction() return copy(context.compaction) end
 
   function projection:reset()
     conversation_id = nil
     sequence = 0
-    context = { messages = {}, tail_messages = {}, compaction = nil }
+    context = { messages = {} }
   end
 
   return projection

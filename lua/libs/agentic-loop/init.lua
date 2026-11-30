@@ -287,7 +287,7 @@ local function new(opts, test_hooks)
       scope = resume and "active_lead" or nil,
       -- Replay restores the conversation identity and metadata, not a provider
       -- request. Only the provider can select and admit its lowered context.
-      view = resume and "model" or "history",
+      view = "model",
       conversation_id = state.conversation_id,
     })
     return true
@@ -1020,13 +1020,8 @@ local function new(opts, test_hooks)
     local pending = state.pending_compaction
     if not pending or not pending.request then return end
     local request = pending.request
-    local calls, cutoff = {}, 0
-    for index, message in ipairs(context.messages or {}) do
-      for _, call in ipairs(message.tool_calls or {}) do calls[call.id] = true end
-      if message.role == "tool" then calls[message.tool_call_id] = nil end
-      if next(calls) == nil then cutoff = index end
-    end
-    if context.pending_compaction or cutoff == 0 or type(context.policy_state) ~= "table"
+    local cutoff = context.safe_history_cutoff
+    if context.pending_compaction or type(cutoff) ~= "number" or cutoff == 0 or type(context.policy_state) ~= "table"
         or context.policy_state.epoch_id == nil or context.watermark == nil or context.history_id == nil then
       state.pending_compaction = nil
       compaction_failure("canonical context is unavailable or has no safe compaction prefix", pending)
@@ -1496,7 +1491,7 @@ local function new(opts, test_hooks)
     if turn.terminal_query == nil then
       turn.terminal_query = "lead-terminal-" .. envelope.uuid_lite()
       emit("conversation-manager", conversation_protocol.context_request {
-        request_id = turn.terminal_query, conversation_id = state.conversation_id, view = "history" })
+        request_id = turn.terminal_query, conversation_id = state.conversation_id, turn_id = turn.turn_id, view = "deliveries" })
     end
   end
 
@@ -1663,7 +1658,12 @@ local function new(opts, test_hooks)
     state.pending_context_request = nil
     local resume = pending.reason == "resume"
     local empty_resume = resume and body.found == false and body.conversation_id == nil
-    if not empty_resume and not state.conversation:apply_snapshot(body) then
+    local manual = pending.reason == "manual-compaction"
+    -- The manual query fences the cutoff; it does not replace local history.
+    local found = manual and body.found == true and body.conversation_id == state.conversation_id
+      and type(body.context) == "table"
+    if not manual and not empty_resume then found = state.conversation:apply_snapshot(body) end
+    if not empty_resume and not found then
       if pending.reason == "manual-compaction" then
         local compaction = state.pending_compaction
         state.pending_compaction = nil

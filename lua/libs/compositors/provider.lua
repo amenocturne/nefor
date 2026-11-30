@@ -722,8 +722,18 @@ function M.spawn_spec(name, command, opts)
         message = "Accepted compaction requires frozen canonical context" })
       return true
     end
-    local lowered_ok, plan, failure = pcall(translator.compact_context,
-      { request = request, context = clone_table(input.context) })
+    local context = clone_table(input.context)
+    local lowered_ok, plan, failure = pcall(function()
+      -- The adapter needs both representations for compatibility and fallback,
+      -- but the tail is a slice of the same frozen prefix on the bus.
+      if context.compaction then
+        context.tail_messages = {}
+        for index = context.compaction.history_cutoff + 1, #context.messages do
+          context.tail_messages[#context.tail_messages + 1] = clone_table(context.messages[index])
+        end
+      end
+      return translator.compact_context({ request = request, context = context })
+    end)
     if not lowered_ok or not plan then
       settled_compactions[request.request_id] = true
       publish_compaction_failed(request, lowered_ok and failure or plan)

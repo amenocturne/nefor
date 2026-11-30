@@ -573,14 +573,33 @@ end
 handlers.context_notice_included = function(c, e) return notice_evidence(c, e, false) end
 handlers.context_notice_delivered = function(c, e) return notice_evidence(c, e, true) end
 
-local function prefix_messages(c)
+function M.is_context_message(message)
+  return message.status ~= "open" and message.visibility ~= "discarded"
+end
+
+function M.context_messages(c)
   local out = {}
   for _, m in ipairs(c.messages) do
-    if history_path.is_prefix(m.history_id, c.head) and m.status ~= "open" and m.visibility ~= "discarded" then
+    if history_path.is_prefix(m.history_id, c.head) and M.is_context_message(m) then
       out[#out + 1] = m
     end
   end
   return out
+end
+
+function M.safe_history_cutoff(c, messages, limit)
+  local calls, safe = {}, 0
+  for index = 1, limit do
+    local message = messages[index]
+    for _, id in ipairs(message.exchange_ids) do
+      local call_id = c.exchange_by_id[id].tool_call_id
+      if not call_id then return safe end -- an unfinished call cannot have a matching result
+      calls[call_id] = true
+    end
+    if message.role == "tool" then calls[message.tool_call_id] = nil end
+    if next(calls) == nil then safe = index end
+  end
+  return safe
 end
 
 handlers.context_compaction_requested = function(c, event)
@@ -600,16 +619,10 @@ handlers.context_compaction_requested = function(c, event)
   if event.provider_options ~= nil and (type(event.provider_options) ~= "table" or json_data.is_array(event.provider_options)) then
     return err("invalid_provider_options")
   end
-  local all = prefix_messages(c)
+  local all = M.context_messages(c)
   local cutoff = event.history_cutoff
   if not finite(cutoff) or cutoff % 1 ~= 0 or cutoff < 0 or cutoff > #all then return err("invalid_history_cutoff") end
-  local calls = {}
-  for index = 1, cutoff do
-    local message = all[index]
-    for _, id in ipairs(message.exchange_ids) do calls[c.exchange_by_id[id].tool_call_id] = true end
-    if message.role == "tool" then calls[message.tool_call_id] = nil end
-  end
-  if next(calls) then return err("unsafe_history_cutoff") end
+  if M.safe_history_cutoff(c, all, cutoff) ~= cutoff then return err("unsafe_history_cutoff") end
   c.compactions[#c.compactions + 1] = {
     request_id = event.request_id, conversation_id = c.id, status = "pending", history_cutoff = cutoff,
     history_id = copy(c.head), epoch_id = event.epoch_id, context_watermark = event.context_watermark,

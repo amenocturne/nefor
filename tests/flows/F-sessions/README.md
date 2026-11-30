@@ -19,8 +19,9 @@ switching to stay in one process (14; planned to change).
 For F-sessions-11, the TUI waits for the second answer and its completed
 usage line before sending two distinct Escape presses, separated by a short
 screen-idle wait. For F-sessions-12 it selects the earlier prompt and presses
-Space, then checks that the composer contains that prompt. It does not submit
-an edit or check branch preservation (F-sessions-13).
+Space, then checks that the composer contains that prompt. The `rewind`
+scenario continues with a large retained page, edits the restored prompt, and
+checks the revised branch again after `/resume` (F-sessions-13).
 
 The headless `large-history` scenario also resumes a conversation whose full
 internal history snapshot would exceed the event limit, but whose provider

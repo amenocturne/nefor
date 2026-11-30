@@ -121,8 +121,6 @@ local function projected_message(conversation, message, include_provider_context
     structured = structured,
   }
   local display_text = chat_text.display_text(presentation, type(nefor) == "table" and nefor.json or nil)
-  local projected_content = include_provider_context
-      and chat_text.provider_content(presentation, content) or content
   local projected = {
     id = message.id,
     history_id = domain.copy(message.history_id),
@@ -141,7 +139,7 @@ local function projected_message(conversation, message, include_provider_context
     tool_image_media_type = tool_image_media_type,
     completion_delivery = settlement and settlement.completion_delivery,
     chunks = chunks,
-    content = projected_content,
+    content = content,
     text = table.concat(text),
     display_text = display_text,
     authored_prompt = message.authored_prompt,
@@ -152,12 +150,17 @@ local function projected_message(conversation, message, include_provider_context
   }
   if include_provider_context then
     projected.provider_context = domain.copy(message.provider_context)
-    local empty_text = projected.content == nil
-      or (type(projected.content) == "string" and projected.content:match("^%s*$") ~= nil)
-    if projected.role == "assistant" and projected.status == "interrupted" and empty_text
-        and #projected.tool_calls == 0 then
-      projected.content = "[interrupted by user]"
-    end
+  end
+  return projected
+end
+
+local function provider_message(projected)
+  projected.content = chat_text.provider_content(projected, projected.content)
+  local empty_text = projected.content == nil
+    or (type(projected.content) == "string" and projected.content:match("^%s*$") ~= nil)
+  if projected.role == "assistant" and projected.status == "interrupted" and empty_text
+      and #projected.tool_calls == 0 then
+    projected.content = "[interrupted by user]"
   end
   return projected
 end
@@ -209,15 +212,15 @@ function M.tool_result_text(conversation, tool_call_id)
   return content
 end
 
-local function context_messages(conversation, include_provider_context)
-  local messages, tool_batches = {}, {}
-  for _, message in ipairs(conversation.messages) do
-    if in_model_history(conversation, message) and message.status ~= "open" then
-      local projected = projected_message(conversation, message, include_provider_context, tool_batches)
-      messages[#messages + 1] = projected
-    end
+-- A rewind snapshot already describes the canonical active branch. The lead
+-- uses those same records, including provider context, rather than a second
+-- history in the delta.
+function M.context_messages_from_projection(messages)
+  local out = {}
+  for _, message in ipairs(messages) do
+    if domain.is_context_message(message) then out[#out + 1] = provider_message(domain.copy(message)) end
   end
-  return messages
+  return out
 end
 
 local function public_compaction(compaction, include_checkpoint)
@@ -271,12 +274,12 @@ local function latest_response(conversation, provider, model)
   return domain.copy(latest)
 end
 
-function M.conversation(conversation)
+function M.conversation(conversation, include_provider_context)
   if not conversation then return nil end
   local messages, active_message_ids, active_turn_ids, tool_batches = {}, {}, {}, {}
   for _, message in ipairs(conversation.messages) do
     if active_message(conversation, message) then
-      messages[#messages + 1] = projected_message(conversation, message, false, tool_batches)
+      messages[#messages + 1] = projected_message(conversation, message, include_provider_context, tool_batches)
       active_message_ids[message.id] = true
       if message.turn_id then active_turn_ids[message.turn_id] = true end
     end
@@ -322,31 +325,46 @@ function M.context(conversation, options)
   if options.provider == nil then
     options.provider, options.model = conversation.provenance.provider, conversation.provenance.model
   end
-  local all = context_messages(conversation, true)
-  if options.history_cutoff ~= nil then
-    local prefix = {}
-    for index = 1, options.history_cutoff do prefix[index] = all[index] end
-    all = prefix
+  local source = domain.context_messages(conversation)
+  if options.view == "deliveries" then
+    local deliveries = {}
+    for _, message in ipairs(source) do
+      if message.turn_id == options.turn_id and message.status == "completed" and message.delivery_id then
+        deliveries[#deliveries + 1] = { turn_id = message.turn_id, status = message.status, delivery_id = message.delivery_id }
+      end
+    end
+    return { watermark = conversation.last_sequence, messages = deliveries }
   end
+  local length = math.min(options.history_cutoff or #source, #source)
   local selected = nil
   for index = #conversation.compactions, 1, -1 do
     local candidate = conversation.compactions[index]
     if candidate.status == "completed"
         and history_path.is_prefix(candidate.history_id, conversation.head)
-        and candidate.history_cutoff <= #all
+        and candidate.history_cutoff <= length
         and (options.provider == nil or (candidate.provider == options.provider and candidate.model == options.model)) then
       selected = candidate
       break
     end
   end
   local cutoff = selected and selected.history_cutoff or 0
-  local tail = {}
-  for index = cutoff + 1, #all do tail[#tail + 1] = domain.copy(all[index]) end
+  local messages, tail
+  if options.view ~= "model" then
+    messages = {}
+    if options.view ~= "history" then tail = {} end
+    local tool_batches = {}
+    for index = 1, length do
+      local message = provider_message(projected_message(conversation, source[index], true, tool_batches))
+      messages[index] = message
+      if tail and index > cutoff then tail[#tail + 1] = domain.copy(message) end
+    end
+  end
   return {
-    messages = domain.copy(all),
+    messages = messages,
     tail_messages = tail,
-    history_length = #all,
-    compaction = public_compaction(selected, true),
+    history_length = length,
+    safe_history_cutoff = options.view == "model" and domain.safe_history_cutoff(conversation, source, length) or nil,
+    compaction = public_compaction(selected, options.view ~= "model"),
     watermark = conversation.last_sequence,
     history_id = domain.copy(conversation.head),
     policy_state = domain.policy_state(conversation, options.provider, options.model),
@@ -451,17 +469,14 @@ function M.change(after, event, previous_tool_call_id)
     change.watermark = turn.sequence_end or event.sequence
     change.terminal = domain.copy(turn.terminal)
   elseif kind == "rewind_committed" then
-    change.projection = M.conversation(after)
-    change.context = M.context(after)
-    change.pending_edit = domain.copy(after.pending_edit)
-    change.history_head = domain.copy(after.head)
+    change.projection = M.conversation(after, true)
   elseif kind:sub(1, #"context_compaction") == "context_compaction" then
     local compaction = after.compaction_by_id[event.request_id]
     change.kind = kind:gsub("_requested$", "_pending")
     change.compaction = public_compaction(compaction, false)
     if kind == "context_compaction_requested" then
       local context = M.context(after, { history_cutoff = compaction.history_cutoff,
-        provider = compaction.provider, model = compaction.model })
+        provider = compaction.provider, model = compaction.model, view = "history" })
       context.watermark = compaction.context_watermark
       context.pending_compaction = nil
       local request = {}
@@ -469,7 +484,6 @@ function M.change(after, event, previous_tool_call_id)
           "history_cutoff", "provider", "model", "provider_options", "trigger", "tool_call_id" }) do
         request[field] = domain.copy(compaction[field])
       end
-      if not context.compaction then context.tail_messages = nil end
       change.input = { request = request, context = context }
     end
     change.request_id = event.request_id
@@ -478,7 +492,7 @@ function M.change(after, event, previous_tool_call_id)
     change.request_id = event.request_id
     change.policy_state = domain.policy_state(after, event.provider, event.model)
     if kind == "context_notice_appended" then
-      change.message = projected_message(after, after.message_by_id[event.message_id], true, {})
+      change.message = provider_message(projected_message(after, after.message_by_id[event.message_id], true, {}, true))
       change.context_messages = { domain.copy(change.message) }
     end
   elseif kind == "response_usage_recorded" then

@@ -183,7 +183,7 @@ local delta = append_fact("turn", "turn_started", { turn_id = "turn-1", run_id =
 eq(delta.change.kind, "turn_started")
 eq(delta.change.run_id, "run-1")
 append_fact("user", "message_started", {
-  turn_id = "turn-1", message_id = "user", role = "user",
+  turn_id = "turn-1", message_id = "user", role = "user", delivery_id = "queued-user",
 })
 delta = append_fact("user-text", "content_chunk_appended", {
   message_id = "user", chunk = { kind = "text", data = "question" },
@@ -256,6 +256,14 @@ eq(context.context.messages[3].tool_call_id, "provider-call-42")
 eq(context.context.messages[3].content.text, "data")
 eq(context.context.watermark, actor._internals.get("replayed").last_sequence)
 
+receive({ kind = "conversation.context.request", request_id = "fence", conversation_id = "replayed",
+  view = "deliveries", turn_id = "turn-1" })
+local deliveries = last_body().context
+assert(#deliveries.messages == 1 and deliveries.messages[1].delivery_id == "queued-user")
+eq(deliveries.messages[1].content, nil)
+eq(deliveries.messages[1].chunks, nil)
+eq(deliveries.tail_messages, nil)
+
 append_fact("internal-turn", "turn_started", { turn_id = "turn-internal", run_id = "run-internal" })
 append_fact("internal-user", "message_started", {
   turn_id = "turn-internal", message_id = "internal-user", role = "user",
@@ -290,6 +298,7 @@ local model = snapshot("model")
 eq(model.messages, nil, "model view carries no history without a checkpoint")
 eq(model.tail_messages, nil, "model view carries no tail without a checkpoint")
 eq(model.history_length, 4, "model view keeps the history length")
+eq(model.safe_history_cutoff, 4, "manual compaction obtains its safe cutoff without a transcript")
 eq(model.watermark, frozen.watermark, "model view keeps the watermark")
 assert(model.history_id and model.policy_state, "model view keeps history identity and policy state")
 receive({
@@ -342,7 +351,7 @@ model = snapshot("model", "chatgpt", "gpt-5.6-sol")
 eq(model.messages, nil, "compacted model view omits full history")
 eq(model.tail_messages, nil, "compacted model view omits its tail")
 eq(model.history_length, 4, "MAG still sees the full history length for cutoffs")
-eq(model.compaction.checkpoint.artifact, "provider-owned")
+eq(model.compaction.checkpoint, nil, "coordination does not consume the opaque provider checkpoint")
 local unmatched = snapshot("model", "chatgpt", "other-model")
 eq(unmatched.messages, nil, "a model without a matching checkpoint gets no history either")
 eq(unmatched.compaction, nil, "a model without a matching checkpoint sees no checkpoint")
@@ -505,10 +514,24 @@ eq(last_body().conversation_id, "replayed")
 eq(actor._internals.active_invocations()["provider-2"], nil,
   "cancel releases correlation")
 
+-- Keep a large structured record in the retained prefix. Each fact and the
+-- single transcript projection fit, but three copies of the prefix do not.
+local large_record = { value = string.rep("z", 2 * 1024 * 1024) }
+append_fact("retained-start", "message_started", { message_id = "retained", role = "system" })
+append_fact("retained-body", "content_chunk_appended", {
+  message_id = "retained", chunk = { kind = "structured", data = large_record },
+})
+append_fact("retained-end", "message_completed", { message_id = "retained" })
+append_fact("edit-start", "message_started", { message_id = "edit", role = "user" })
+append_fact("edit-body", "content_chunk_appended", {
+  message_id = "edit", chunk = { kind = "text", data = "edit me" },
+})
+append_fact("edit-end", "message_completed", { message_id = "edit" })
+
 -- Rewind is a correlated manager command. Only its canonical committed fact is
 -- persisted; the delta replaces active projections and stale heads reject.
 local before_rewind = actor._internals.get("replayed")
-local rewind_target = before_rewind.messages[1].history_id
+local rewind_target = before_rewind.messages[#before_rewind.messages].history_id
 local rewind_head = before_rewind.history_head
 receive({
   kind = "conversation.rewind.request",
@@ -521,9 +544,20 @@ eq(last_body().kind, "conversation.rewind.committed", last_body().code or "rewin
 local rewind_delta = body_at(#emitted - 1)
 eq(rewind_delta.kind, "conversation.projection.delta")
 eq(rewind_delta.change.kind, "rewind_committed")
-eq(rewind_delta.change.pending_edit.text, "question")
-eq(#rewind_delta.change.projection.messages, 0,
-  "rewound transcript is reconstructed from the canonical head")
+local wire_bytes = #emitted[#emitted - 1] + 1
+assert(wire_bytes <= 16 * 1024 * 1024, "rewind delta exceeds NCP limit: " .. wire_bytes)
+eq(rewind_delta.change.context, nil, "rewind sends only one representation of the retained history")
+eq(rewind_delta.change.projection.pending_edit.text, "edit me")
+local retained = rewind_delta.change.projection.messages
+assert(retained[#retained].content.value == large_record.value, "retained projection does not truncate content")
+local lead = require("libs.agentic-loop.conversation_projection").new()
+lead:apply_delta({ conversation_id = "replayed", sequence = 1, change = { kind = "conversation_created" } })
+assert(lead:apply_delta(rewind_delta))
+assert(require("libs.conversation-manager.domain").equal(lead:history(), reader:context("replayed").messages),
+  "lead reconstructs the same provider-neutral history from the rewind projection")
+local rewind_fact = body_at(#emitted - 2)
+eq(rewind_fact.kind, "conversation.fact.recorded")
+eq(rewind_fact.event.kind, "rewind_committed")
 receive({
   kind = "conversation.rewind.request",
   request_id = "rewind-stale",

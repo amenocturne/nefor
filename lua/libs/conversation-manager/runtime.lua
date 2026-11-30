@@ -10,8 +10,8 @@ local replay_window = require("core.replay_window")
 
 local M = {}
 
--- Compaction reads the full history and sends it in the compaction request.
--- When one of those two messages is what failed, /compact cannot help.
+-- A frozen compaction input can itself exceed admission. Trying the same
+-- compaction again cannot resolve that failure.
 local function admission_failure(err, compactable)
   if err.code == "frame_too_large" then
     return {
@@ -248,20 +248,12 @@ function M.build(options)
       conversation_id = body.conversation_id
     end
     local context = conversation_id and reader:context(conversation_id,
-      last_generation or { provider = body.provider, model = body.model }) or nil
+      { provider = last_generation and last_generation.provider or body.provider,
+        model = last_generation and last_generation.model or body.model, view = body.view, turn_id = body.turn_id }) or nil
     if context and type(body.min_watermark) == "number" and context.watermark < body.min_watermark then
       send(conversation_protocol.query_rejected { request_id = body.request_id,
         code = "conversation_watermark_stale" })
       return
-    end
-    if context then
-      if body.view == "history" then
-        context.tail_messages = nil
-      elseif body.view == "model" then
-        -- The MAG provider boundary reads only metadata from this reply, and
-        -- provider submission reads canonical history locally.
-        context.messages, context.tail_messages = nil, nil
-      end
     end
     local payload = encode(conversation_protocol.context_snapshot {
       request_id = body.request_id,

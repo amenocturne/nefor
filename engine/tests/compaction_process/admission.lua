@@ -11,8 +11,8 @@ local mib = 1024 * 1024
 local function emit(body) envelope.emit_as("test-driver", nil, body) end
 local function submit(id) emit { kind = "chat.input.submit", submission_id = id, text = id } end
 local function compact() emit { kind = "chat.compaction.request", trigger = "manual" } end
--- Every rejection here is of the full history or of the compaction request
--- carrying it, so /compact must not be offered.
+-- The frozen compaction input itself is oversized, so retrying /compact
+-- must not be offered.
 local function check_advice(message)
   assert(message and message:find("too large to compact", 1, true)
     and message:find("new session", 1, true) and not message:find("/compact", 1, true), message)
@@ -132,7 +132,7 @@ return function(reader)
   actor.spawn(loop)
   actor.spawn(sessions)
 
-  local conversation_id, visible_error, failed_turn, stage
+  local conversation_id, failed_turn, stage
   local query_kind, snapshots, rejections = {}, {}, {}
   local history_id, terminal_id, model_id, compaction_id, compaction_delta
   local function seed()
@@ -161,13 +161,6 @@ return function(reader)
     local f = assert(io.open(DIR .. "/result.json", "w"))
     f:write(nefor.json.encode { case = CASE }); f:close()
     nefor.engine.shutdown { code = 0, reason = "conversation admission fixture complete", grace_ms = 1000 }
-  end
-  local function assert_rejected(id)
-    local rejection = assert(rejections[id], "missing correlated " .. tostring(query_kind[id]) .. " rejection")
-    assert(not snapshots[id] and rejection.conversation_id == conversation_id)
-    assert(rejection.code == cap_code)
-    check_advice(rejection.message)
-    return rejection.message
   end
 
   local broker, facet
@@ -216,20 +209,21 @@ return function(reader)
       assert(not query_kind[b.request_id])
       if b.request_id:match("^conversation%-context%-") then
         history_id = b.request_id; query_kind[b.request_id] = "history"
-        assert(b.view == "history")
+        assert(b.view == "model")
       elseif b.request_id:match("^lead%-terminal%-") then
         terminal_id = b.request_id; query_kind[b.request_id] = "terminal"
-        assert(b.view == "history")
+        assert(b.view == "deliveries" and b.turn_id)
       else
         model_id = b.request_id; query_kind[b.request_id] = "model"
         assert(b.view == "model")
       end
     elseif b.kind == "conversation.context.snapshot" then
       local kind = query_kind[b.request_id]
-      if kind == "model" then
+      if kind == "model" or kind == "history" then
         assert(b.context.messages == nil and b.context.tail_messages == nil, "model view carries no message lists")
       elseif kind then
-        assert(b.context.messages and b.context.tail_messages == nil, "history view carries messages only")
+        assert(b.context.messages and b.context.tail_messages == nil, "terminal view carries delivery receipts only")
+        for _, delivery in ipairs(b.context.messages) do assert(delivery.delivery_id and not delivery.content) end
       end
       snapshots[b.request_id] = true
     elseif b.kind == "conversation.query.rejected" and b.code == cap_code then
@@ -240,8 +234,6 @@ return function(reader)
       compaction_id = b.request_id
     elseif b.kind == "conversation.fact.recorded" and b.event.kind == "turn_failed" then
       failed_turn = b.event
-    elseif b.kind == "chat.error.append" then
-      visible_error = b.message
     elseif b.kind == "agentic_loop.request_completed" then
       if b.request_id == "initial" then
         assert(b.status == "success" and b.answer == "mock answer" and snapshots[model_id], nefor.json.encode(b))
@@ -255,10 +247,9 @@ return function(reader)
         stage = "turned"
         compact()
       elseif b.request_id == "oversized" then
-        assert(terminal_case and stage == "seeded" and b.status == "error" and b.error.code == cap_code, nefor.json.encode(b))
-        assert(snapshots[model_id] and not rejections[model_id])
-        local message = assert_rejected(terminal_id)
-        assert(visible_error == message and b.error.message == message)
+        assert(terminal_case and stage == "seeded" and b.status == "success" and b.answer == "mock answer", nefor.json.encode(b))
+        assert(snapshots[model_id] and not rejections[model_id] and not failed_turn)
+        assert(snapshots[terminal_id] and not rejections[terminal_id], "terminal delivery query must fit")
         finish()
       elseif b.request_id == "continued" then
         assert(b.status == "success" and b.answer == "mock answer" and snapshots[model_id], nefor.json.encode(b))
@@ -266,10 +257,9 @@ return function(reader)
         finish()
       end
     elseif b.kind == "chat.compaction.failed" then
-      -- The lead's history read for /compact is itself over the cap.
       assert(model_case and stage == "turned", nefor.json.encode(b))
-      local message = assert_rejected(history_id)
-      assert(b.message == message and not compaction_id)
+      assert(snapshots[history_id] and not rejections[history_id] and compaction_id and not compaction_delta)
+      check_advice(b.message)
       assert(not reader:context(conversation_id).pending_compaction)
       finish()
     elseif b.kind == "chat.compaction.commit" then

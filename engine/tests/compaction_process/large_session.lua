@@ -31,6 +31,7 @@ function M.observe(reader, payload, send)
   if label then
     if b.kind == "conversation.context.snapshot" then
       local local_context = reader:context(b.conversation_id, { provider = "gpt", model = "gpt-test" })
+      assert(b.context.messages == nil and b.context.tail_messages == nil)
       b.context.messages = b.context.messages or local_context.messages
       b.context.tail_messages = b.context.tail_messages or local_context.tail_messages
     end
