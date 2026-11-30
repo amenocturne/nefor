@@ -208,16 +208,20 @@ end
 function M:transform(destination, arrival, transforms, start)
   local current = arrival
   local index = start or 1
+  -- Dynamic Pack/Unpack changes type evidence, not the stream's values.
+  local reshaped = false
   while current and index <= #(transforms or {}) do
     local step = transforms[index]
     local constructor, spec = step.constructor, step.value
     local raw, semantic = payload_values(current)
     if constructor == "Unit" then
       self:validate_value(spec, semantic, "Unit input", current)
+      reshaped = reshaped or raw ~= nil or semantic ~= nil
       current = self:derived(current, {kind="primitive",name="Unit"}, current.protocol_wire,
         nil, nil, nil, false)
     elseif constructor == "Project" then
       self:validate_value(spec.input, semantic, "Project input", current)
+      reshaped = true
       local position = spec.index + 1
       current = self:derived(current, spec.output, current.protocol_wire,
         type(raw)=="table" and raw[position] or nil,
@@ -229,6 +233,7 @@ function M:transform(destination, arrival, transforms, start)
         current = self:derived(current, spec.owner, current.protocol_wire,
           raw, semantic, evidence.id, true)
       else
+        reshaped = true
         current = self:derived(current, spec.owner, current.protocol_wire,
           {constructor=spec.constructor,value=raw},
           {constructor=spec.constructor,value=semantic}, evidence.id, true)
@@ -245,6 +250,7 @@ function M:transform(destination, arrival, transforms, start)
         if type(semantic) ~= "table" or semantic.constructor ~= spec.constructor then
           error("Unpack semantic constructor differs from raw value", 0)
         end
+        reshaped = true
         current = self:derived(current, spec.payload, current.protocol_wire,
           raw.value, semantic.value, nil, true)
       end
@@ -253,9 +259,11 @@ function M:transform(destination, arrival, transforms, start)
       for rest = index + 1, #transforms do remaining[#remaining + 1] = transforms[rest] end
       current, remaining = self:assemble(destination, spec, current, remaining)
       if not current then return nil end
+      reshaped = true
       transforms, index = remaining, 1
       goto continue
     elseif constructor == "EmptyList" then
+      reshaped = true
       local empty = nefor.json and nefor.json.mark_array and nefor.json.mark_array({}) or {}
       current = self:derived(current, {kind="list",item=spec}, current.protocol_wire,
         empty, empty, nil, false)
@@ -265,7 +273,7 @@ function M:transform(destination, arrival, transforms, start)
     index = index + 1
     ::continue::
   end
-  return current
+  return current, reshaped
 end
 
 function M:preflight(mod)
@@ -395,6 +403,14 @@ end
 
 function M:set_result(boundary) self.result = boundary end
 
+local function result_handoff(arrival, wire, constructor_id, owned)
+  local result = owned and copy_map(arrival.payload) or plain_data.copy(arrival.payload)
+  result.kind = wire
+  result.semantic_type, result.semantic_type_id = arrival.type, arrival.type_id
+  result.constructor_id, result.arrival_id = constructor_id, arrival.arrival_id
+  return result
+end
+
 function M:observe_result(endpoint_value, wire, arrival, on_result)
   local boundary = self.result
   if not boundary then return false end
@@ -402,17 +418,14 @@ function M:observe_result(endpoint_value, wire, arrival, on_result)
   for _, leaf in ipairs(boundary.leaves or {}) do
     if leaf.port.endpoint.constructor == endpoint_value.constructor
         and leaf.port.endpoint.value.id == endpoint_value.value.id and leaf.port.wire == wire then
-      local transformed = self:transform("result", arrival, leaf.steps or {})
+      local transformed, reshaped = self:transform("result", arrival, leaf.steps or {})
       local dynamic = transformed and type(transformed.payload)=="table" and transformed.payload.dynamic
       if transformed and (dynamic==nil or dynamic.kind=="complete") then
-        local observed=plain_data.copy(transformed.payload)
-        observed.kind="out"
-        observed.semantic_type,observed.semantic_type_id=transformed.type,transformed.type_id
-        observed.constructor_id,observed.arrival_id=transformed.constructor_id or transformed.type_id,transformed.arrival_id
+        local result = result_handoff(transformed, "out", transformed.constructor_id or transformed.type_id, reshaped)
         if on_result then
-          on_result(observed, #(leaf.steps or {}) > 0)
+          on_result(result, reshaped and transformed or nil)
         else
-          self.settle_result(endpoint_value.value.id, observed, observed)
+          self.settle_result(endpoint_value.value.id, result)
         end
         terminal = true
       end
@@ -421,7 +434,7 @@ function M:observe_result(endpoint_value, wire, arrival, on_result)
   return terminal
 end
 
-function M:bootstrap_result()
+function M:bootstrap_result(on_result)
   local boundary = self.result
   if not boundary then return false end
   local unit = {kind="primitive",name="Unit"}
@@ -432,10 +445,12 @@ function M:bootstrap_result()
       protocol_wire="mag.Unit",product_position=-1,payload={kind="mag.Unit"}})
     local transformed = self:transform("result", arrival, flow.steps or {})
     if transformed then
-      local observed=plain_data.copy(transformed.payload)
-      observed.semantic_type,observed.semantic_type_id=transformed.type,transformed.type_id
-      observed.constructor_id,observed.arrival_id=transformed.constructor_id,transformed.arrival_id
-      self.settle_result("mag.result", observed, observed)
+      local result = result_handoff(transformed, transformed.payload.kind, transformed.constructor_id, true)
+      if on_result then
+        on_result(result, transformed)
+      else
+        self.settle_result("mag.result", result)
+      end
       settled = true
     end
   end

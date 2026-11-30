@@ -461,6 +461,36 @@ function M:on_run_complete(id, message)
   self.settle_result(id, message.result, message.persist_result, message.persisted)
 end
 
+function M:output_arrival(fields)
+  local arrival_id, ordinal = self:next_arrival_id()
+  fields.arrival_id = arrival_id
+  local source = typed_value.factory(fields)
+  local observed = {}
+  for key, value in pairs(source.payload) do observed[key] = value end
+  observed.semantic_type = source.type
+  observed.semantic_type_id = source.type_id
+  observed.constructor_id = source.constructor_id
+  observed.arrival_id = source.arrival_id
+  return source, observed, ordinal
+end
+
+-- The result node has only the terminal consumer; no inventory actor or
+-- downstream routes are needed for its output.
+function M:synthesize_result(id, wire, descriptor, type_id, constructor_id, payload)
+  local arrival, output, ordinal = self:output_arrival({
+    from = id,
+    edge_id = "kernel:" .. id .. ":" .. wire,
+    protocol_wire = wire,
+    type = descriptor,
+    type_id = type_id,
+    constructor_id = constructor_id,
+    payload = payload,
+  })
+  local artifact = self.persist_output(id, output, ordinal)
+  self:publish_arrival(arrival)
+  return artifact, arrival.arrival_id
+end
+
 -- Declared and kernel-synthesized outputs share observation and topology routing.
 function M:route_output(sender_id, tag, message, fields)
   local sender = self.inventory.get(sender_id)
@@ -480,26 +510,18 @@ function M:route_output(sender_id, tag, message, fields)
       payload = message,
     }
   end
-  local arrival_id, arrival_ordinal = self:next_arrival_id()
-  fields.arrival_id = arrival_id
-  local source = typed_value.factory(fields)
-  local observed = {}
-  for key, value in pairs(source.payload) do observed[key] = value end
-  observed.semantic_type = source.type
-  observed.semantic_type_id = source.type_id
-  observed.constructor_id = source.constructor_id
-  observed.arrival_id = source.arrival_id
+  local source, observed, ordinal = self:output_arrival(fields)
   local attempted, persisted
-  local function persist_occurrence(output)
+  local function persist_occurrence()
     if not attempted then
       attempted = true
-      persisted = self.persist_output(sender_id, output, arrival_ordinal)
+      persisted = self.persist_output(sender_id, observed, ordinal)
     end
     return persisted
   end
   local accepted, terminal = self.observe_output(sender_id, tag, observed, source, persist_occurrence)
   if accepted == false then return false end
-  persist_occurrence(observed)
+  persist_occurrence()
   if not terminal and type(persisted) == "table" and type(persisted.output_path) == "string" then
     -- Preserve the existing downstream projection of nonterminal paths.
     observed.output_path = persisted.output_path

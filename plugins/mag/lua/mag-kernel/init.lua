@@ -304,10 +304,7 @@ local function new_run_context(meta)
   -- The sole terminal linearization point. Persistence and completion become
   -- visible together, and the accepted value remains latched after host take.
   local function publish_completion(settlement)
-    local artifact = settlement.shared_artifact
-    if artifact == nil then
-      artifact = persist_output(settlement.from, settlement.persisted_result or settlement.result)
-    end
+    local artifact = settlement.artifact()
     local path = artifact and artifact.output_path or nil
     local completion = {
       output_path = path,
@@ -326,7 +323,7 @@ local function new_run_context(meta)
     emit_event(event)
   end
 
-  local function settle_result(node_id, result, persisted_result, shared_artifact)
+  local function settle_result(node_id, result, artifact)
     if ctx.operation_error or ctx.operation_failed then return false end
     local accepted = ctx.terminal_settlement or ctx.pending_completion
     if accepted then
@@ -340,8 +337,7 @@ local function new_run_context(meta)
     local settlement = {
       from = node_id,
       result = result,
-      persisted_result = persisted_result,
-      shared_artifact = shared_artifact,
+      artifact = artifact,
     }
     if #ctx.operations > 0 or ctx.operation_draining or #ctx.operation_queue > 0 then
       ctx.pending_completion = settlement
@@ -406,7 +402,19 @@ local function new_run_context(meta)
   -- each run; unique ids make at most one claim it).
   local cap_seq = 0
   local topo
-  local router = routing.new({
+  local router
+  local function settle_synthetic_result(result, transformed, source)
+    return settle_result("mag.result", result, function()
+      if source then router:publish_arrival(source) end
+      transformed.payload.kind = result.kind
+      local artifact, arrival_id = router:synthesize_result("mag.result", result.kind,
+        transformed.type, transformed.type_id, result.constructor_id, transformed.payload)
+      result.arrival_id = arrival_id
+      return artifact
+    end)
+  end
+
+  router = routing.new({
     inventory = inv,
     registry = registry,
     log = log,
@@ -436,20 +444,26 @@ local function new_run_context(meta)
     events = emit_event,
     persist_output = persist_output,
     settle_result = function(actor, result, persisted_result)
-      return settle_result(actor, result, persisted_result)
+      local record = inv.get(actor)
+      local input = record and record.input
+      return settle_result(actor, result, function()
+        local output = persisted_result or result
+        if not input or type(output) ~= "table" then return end
+        return router:synthesize_result(actor, output.kind or "out", input.type, input.type_id,
+          output.constructor_id or input.type_id, output)
+      end)
     end,
     observe_output = function(actor, wire, output, arrival, persist_occurrence)
       local accepted = observe_typed_output({constructor="ActorEndpoint",value={id=actor}}, wire, output)
       if accepted == false then return false end
       return true, topo:observe_result({constructor="ActorEndpoint",value={id=actor}}, wire, arrival,
         function(result, transformed)
-          -- Direct terminals have always used the normalized result as their
-          -- artifact. A transform instead leaves the node's own bytes intact.
-          local artifact = persist_occurrence(transformed and output or result)
-          local shared = not transformed or (persistence
-            and persistence.output_text(output) == persistence.output_text(result))
-          -- An empty receipt distinguishes a failed shared write from a separate handoff.
-          settle_result(actor, result, result, shared and (artifact or {}) or nil)
+          local artifact = persist_occurrence()
+          if transformed then
+            settle_synthetic_result(result, transformed, arrival)
+          else
+            settle_result(actor, result, function() return artifact end)
+          end
         end)
     end,
     transform_route = function(actor, wire, arrival)
@@ -473,6 +487,8 @@ local function new_run_context(meta)
     settle_result = settle_result,
   })
 
+  ctx.bootstrap_result = function() topo:bootstrap_result(settle_synthetic_result) end
+
   -- Break the construction-order cycle (the hooks need the router, which needs
   -- the inventory): the kill hook first hands the dying instance its final kill
   -- message (dispatch_kill runs handle_kill; its abort envelopes take the
@@ -491,9 +507,7 @@ local function new_run_context(meta)
   -- Lazy-construction hook (routing.lua construct_instance): builds the
   -- instance via the registry at the actor's FIRST satisfied input contract —
   -- never at apply. `deps` carries kernel-injected capabilities
-  -- (actor-model.md): the per-node persistence writer (deps.writer), consumed
-  -- by the sink and available to any factory that declares a use for it. A
-  -- failure return escalates inside routing (mag.run_failed).
+  -- (actor-model.md). A failure return escalates inside routing (mag.run_failed).
   ctx.compaction = compaction_broker.new({
     scope = ctx.scope,
     emit = function(body)
@@ -574,10 +588,6 @@ local function new_run_context(meta)
       or (is_root_conversation and ctx.run_id or (ctx.run_id .. "/" .. tostring(record.id)))
     local deps = {
       compaction = ctx.compaction.facet(record.id),
-      persistence_owned_by_kernel = true,
-      writer = function(output)
-        return persist_output(record.id, output)
-      end,
       conversation = {
         id = actor_conversation_id,
         root_id = ctx.conversation_id,
@@ -966,7 +976,7 @@ return {
     end
     local outcome = apply_with_logical_nodes(ctx, modification)
     if outcome.ok then
-      ctx.topology:bootstrap_result()
+      ctx.bootstrap_result()
       ctx.drain_operations()
     end
     return outcome

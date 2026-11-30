@@ -142,7 +142,15 @@ fn body_kind(body: &Map<String, Value>) -> Option<&str> {
 /// `aN.llm → aN.run-tool → aN.tool-result → aN.llm`. `a1.llm` is the declared
 /// result on `nefor.agent.Result`. Both `llm`s are seeded with a
 /// `generic-provider.ProviderOut` so they fire off the initial messages.
-fn two_agent_program(unpack_result: bool) -> Value {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResultShape {
+    Direct,
+    Unwrap,
+    Tuple,
+    List,
+}
+
+fn two_agent_program(shape: ResultShape) -> Value {
     fn primitive(name: &str) -> Value {
         json!({"kind":"primitive","name":name})
     }
@@ -343,7 +351,7 @@ fn two_agent_program(unpack_result: bool) -> Value {
         }
     }
     let mut result_boundary = boundary("a1.llm", "nefor.agent.Result", &result);
-    if unpack_result {
+    if shape != ResultShape::Direct {
         let answer = named("nefor.contracts.TextAnswer");
         result_boundary["type"] = answer.clone();
         result_boundary["type_id"] = json!(type_id(&answer));
@@ -351,6 +359,28 @@ fn two_agent_program(unpack_result: bool) -> Value {
             "constructor": "Unpack",
             "value": {"owner": result, "constructor": "Ok", "payload": answer}
         }]);
+    }
+    if matches!(shape, ResultShape::Tuple | ResultShape::List) {
+        let answer = named("nefor.contracts.TextAnswer");
+        let (kind, combined) = if shape == ResultShape::Tuple {
+            (
+                "product",
+                json!({"kind":"product", "items":[answer, answer]}),
+            )
+        } else {
+            ("list", json!({"kind":"list", "item":answer}))
+        };
+        let mut leaves = vec![result_boundary["leaves"][0].clone(); 2];
+        for (slot, leaf) in leaves.iter_mut().enumerate() {
+            leaf["steps"].as_array_mut().unwrap().push(json!({
+                "constructor": "Assemble",
+                "value": {"inputs":[answer, answer], "output":combined,
+                    "slot":slot, "path":[0], "kind":kind}
+            }));
+        }
+        result_boundary["type_id"] = json!(type_id(&combined));
+        result_boundary["type"] = combined;
+        result_boundary["leaves"] = json!(leaves);
     }
     json!({
         "format": "nefor.mag",
@@ -422,20 +452,107 @@ fn completed(request_id: &str, fields: Value) -> Map<String, Value> {
 
 #[tokio::test]
 async fn two_agents_one_killed_mid_flight_the_other_completes() {
-    assert_persisted_survivor(true, false).await;
+    assert_persisted_survivor(true, ResultShape::Direct).await;
 }
 
 #[tokio::test]
 async fn standalone_mag_persists_to_the_environment_selected_root() {
-    assert_persisted_survivor(false, false).await;
+    assert_persisted_survivor(false, ResultShape::Direct).await;
 }
 
 #[tokio::test]
 async fn transformed_terminal_keeps_node_bytes_and_hands_off_the_projection() {
-    assert_persisted_survivor(true, true).await;
+    assert_persisted_survivor(true, ResultShape::Unwrap).await;
 }
 
-async fn assert_persisted_survivor(explicit_root: bool, unpack_result: bool) {
+#[tokio::test]
+async fn tuple_terminal_has_its_own_output_arrival() {
+    assert_persisted_survivor(true, ResultShape::Tuple).await;
+}
+
+#[tokio::test]
+async fn list_terminal_has_its_own_output_arrival() {
+    assert_persisted_survivor(true, ResultShape::List).await;
+}
+
+#[tokio::test]
+async fn actor_free_result_has_an_output_arrival() {
+    let scratch = tempfile::tempdir().expect("temp data dir");
+    let sessions_root = scratch.path().join("sessions");
+    let mut child = spawn_mag(scratch.path(), Some(&sessions_root)).await;
+    let (mut stdin, mut reader) =
+        regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
+    let ready = read_outgoing(&mut reader, "system ready").await;
+    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
+    write_env(
+        &mut stdin,
+        Envelope::system(
+            PluginName::engine(),
+            Timestamp::now(),
+            SystemBody::ReadyOk {
+                engine_version: "test".into(),
+            },
+        ),
+    )
+    .await;
+    let item = json!({"kind":"primitive", "name":"String"});
+    let list = json!({"kind":"list", "item":item});
+    let type_id = nefor_mag::json::concrete_type_from_json(&list)
+        .unwrap()
+        .stable_id();
+    send_event(
+        &mut stdin,
+        json!({
+            "kind":"mag.execute", "id":"exec-empty", "run_id":RUN_NAME, "session_id":SESSION_ID,
+            "artifact":{"format":"nefor.mag", "version":4, "kind":"program", "program":{
+                "initial":{"types":{}, "actors":[], "messages":[], "routes":[], "nodes":[], "kills":[],
+                    "result":{"from":{"type":list, "type_id":type_id.as_str(), "leaves":[],
+                        "through":[{"steps":[{"constructor":"EmptyList", "value":item}]}]}}},
+                "operations":[]}}
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    )
+    .await;
+    let mut arrival = None;
+    loop {
+        let event = read_outgoing(&mut reader, "actor-free completion").await;
+        let Some(body) = event_body(&event) else {
+            continue;
+        };
+        match body_kind(body) {
+            Some("mag.error") => panic!("actor-free graph rejected: {body:?}"),
+            Some("mag.arrival") => {
+                assert_eq!(body["from"], "mag.result");
+                assert!(arrival.replace(body["arrival_id"].clone()).is_none());
+            }
+            Some("mag.run_result") => {
+                let arrival = arrival.expect("output arrival precedes the run result");
+                let ordinal = arrival.as_str().unwrap().strip_prefix("arrival:").unwrap();
+                let dir = sessions_root
+                    .join(SESSION_ID)
+                    .join("mag/runs")
+                    .join(RUN_NAME);
+                let path = dir.join(format!("@arrival-{ordinal}.output"));
+                assert_eq!(body["status"], "completed");
+                assert_eq!(body["output_path"], path.to_str().unwrap());
+                assert_eq!(body["result"]["arrival_id"], arrival);
+                assert_eq!(body["result"]["kind"], "mag.Unit");
+                assert_eq!(body["result"]["value"], json!([]));
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(),
+                    body["result"]
+                );
+                assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
     let scratch = tempfile::tempdir().expect("temp data dir");
     let data_dir = scratch.path();
     let sessions_root = data_dir.join(if explicit_root {
@@ -449,6 +566,7 @@ async fn assert_persisted_survivor(explicit_root: bool, unpack_result: bool) {
         .join(RUN_NAME);
     let mut node_outputs = std::collections::BTreeMap::<String, Vec<_>>::new();
 
+    let mut synthetic_result = None;
     let mut child = spawn_mag(data_dir, explicit_root.then_some(sessions_root.as_path())).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
@@ -489,7 +607,7 @@ async fn assert_persisted_survivor(explicit_root: bool, unpack_result: bool) {
     execute.insert("principal".into(), Value::String("lead".into()));
     execute.insert("run_id".into(), Value::String(RUN_NAME.into()));
     execute.insert("run_name".into(), Value::String(RUN_NAME.into()));
-    execute.insert("artifact".into(), two_agent_program(unpack_result));
+    execute.insert("artifact".into(), two_agent_program(shape));
     send_event(&mut stdin, execute).await;
 
     // Deterministic event loop. Every action is a reply to an observed event;
@@ -538,6 +656,10 @@ async fn assert_persisted_survivor(explicit_root: bool, unpack_result: bool) {
                 .entry(node.to_owned())
                 .or_default()
                 .push((path, bytes));
+        }
+
+        if kind == "mag.arrival" && body["from"] == "mag.result" {
+            assert!(synthetic_result.replace(body.clone()).is_none());
         }
 
         match kind.as_str() {
@@ -882,18 +1004,14 @@ async fn assert_persisted_survivor(explicit_root: bool, unpack_result: bool) {
         Some("exec-accept"),
         "run_result correlates to the execute request"
     );
-    assert_eq!(
-        run_result
-            .get("result")
-            .and_then(|result| result.pointer(if unpack_result {
-                "/value"
-            } else {
-                "/value/value"
-            }))
-            .and_then(Value::as_str),
-        Some("final-a1"),
-        "run_result carries the surviving agent's result inline"
-    );
+    let expected = match shape {
+        ResultShape::Direct => json!({"constructor":"Ok", "value":"final-a1"}),
+        ResultShape::Unwrap => json!("final-a1"),
+        ResultShape::Tuple | ResultShape::List => json!(["final-a1", "final-a1"]),
+    };
+    let inline = &run_result["result"];
+    assert_eq!(inline["kind"], "out");
+    assert_eq!(inline["value"], expected);
     let result_path = run_result
         .get("output_path")
         .and_then(Value::as_str)
@@ -902,37 +1020,46 @@ async fn assert_persisted_survivor(explicit_root: bool, unpack_result: bool) {
     assert!(std::path::Path::new(result_path).starts_with(&sessions_root));
     let (node_path, node_bytes) = model.last().unwrap();
     let node_payload: Value = serde_json::from_slice(node_bytes).unwrap();
-    if unpack_result {
-        assert_eq!(
-            std::path::Path::new(result_path),
-            output_dir.join("@result.output")
-        );
-        assert_eq!(node_payload["kind"], "nefor.agent.Result");
-        assert_eq!(node_payload["value"]["constructor"], "Ok");
-        assert_eq!(node_payload["value"]["value"], "final-a1");
-    } else {
-        assert_eq!(std::path::Path::new(result_path), node_path);
-        assert_eq!(node_payload["kind"], "out");
-        assert!(
-            !output_dir.join("@result.output").exists(),
-            "direct terminal reuses its occurrence"
-        );
+    assert_eq!(node_payload["kind"], "nefor.agent.Result");
+    assert_eq!(
+        node_payload["value"],
+        json!({"constructor":"Ok", "value":"final-a1"})
+    );
+    let result_path = std::path::Path::new(result_path);
+    let result_bytes = std::fs::read(result_path).expect("read terminal occurrence");
+    match shape {
+        ResultShape::Direct => {
+            assert!(synthetic_result.is_none());
+            assert_eq!(result_path, node_path);
+            assert_eq!(&result_bytes, node_bytes);
+            assert_eq!(inline["arrival_id"], node_payload["arrival_id"]);
+        }
+        _ => {
+            let arrival = synthetic_result.expect("kernel result published its own arrival");
+            let ordinal = arrival["arrival_id"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("arrival:")
+                .unwrap();
+            assert_eq!(
+                result_path,
+                output_dir.join(format!("@arrival-{ordinal}.output"))
+            );
+            assert_ne!(result_path, node_path);
+            assert_ne!(arrival["arrival_id"], node_payload["arrival_id"]);
+            assert_eq!(arrival["arrival_id"], inline["arrival_id"]);
+            assert_eq!(arrival["value"]["value"], expected);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&result_bytes).unwrap(),
+                *inline
+            );
+        }
     }
+    assert!(!output_dir.join("@result.output").exists());
     assert!(!data_dir.join("sessions").exists());
     if explicit_root {
         assert!(!data_dir.join("inherited sessions").exists());
     }
-    let result_output =
-        std::fs::read_to_string(result_path).expect("read persisted result actor output");
-    let stored_result: Value = serde_json::from_str(&result_output).unwrap();
-    assert_eq!(
-        stored_result, run_result["result"],
-        "the persisted handoff matches the original terminal projection"
-    );
-    assert!(
-        result_output.contains("final-a1"),
-        "result actor persisted the surviving agent's final answer; got {result_output:?}"
-    );
 
     // ── SIX STEPS #6: only the kernel's own wire vocabulary appears — the
     //    legacy dag.* / graph.* kinds died with the reasoner-graph plugin and
