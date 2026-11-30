@@ -31,7 +31,8 @@ M.declaration = {
     },
     outputs={
       {wire="generic-tool.ToolHandle",type={kind="named",name="nefor.wire.ToolHandle",arguments={}}},
-      {wire=WORKFLOW_RESULT,type={kind="named",name=WORKFLOW_RESULT,arguments={}}},
+      -- Only tools_with_workflow_results declares this port on its actor.
+      {wire=WORKFLOW_RESULT,type={kind="named",name=WORKFLOW_RESULT,arguments={}},required=false},
     },
   },
 
