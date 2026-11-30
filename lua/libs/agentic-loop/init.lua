@@ -45,6 +45,9 @@
 --   * `conversation.context.snapshot`    — restore/query universal model context
 --   * `sessions.session_end`             — teardown
 
+local actor_protocol = require("nefor.actor_protocol")
+local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
+local ncp_protocol = require("nefor.ncp_protocol")
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
@@ -258,7 +261,7 @@ local function new(opts, test_hooks)
     if not state.prepare_requested or state.ready_announced or not loop_ready() then return false end
     state.ready_announced = true
     emit(nil, {
-      kind = "agentic_loop.ready",
+      kind = agentic_loop_protocol.ready.kind,
       session_id = current_session_id(),
       conversation_id = state.conversation_id,
     })
@@ -2060,7 +2063,7 @@ local function new(opts, test_hooks)
     local kind = body.kind
 
     -- Engine shutdown — sessions handles persistence; nothing for us.
-    if kind == "engine.shutdown" then return end
+    if kind == actor_protocol.shutdown.kind then return end
 
     if kind == conversation_protocol.fact_recorded.kind then
       local err = state.conversation:apply_recorded(body.event, state.conversation_id)
@@ -2109,7 +2112,7 @@ local function new(opts, test_hooks)
     if handle_input then handle_input(body); return end
     if kind == chat_protocol.compaction_requested.kind then handle_chat_compaction_request(body); return end
 
-    if kind == "ncp.delivery_failed" and body.peer == "mag" and body.extent == "none" then
+    if kind == ncp_protocol.delivery_failed.kind and body.peer == "mag" and body.extent == "none" then
       for _, correlation in ipairs(body.correlations or {}) do
         local rejection = { in_reply_to = correlation.id, message = body.message }
         if correlation.kind == graph_protocol.execute.kind then

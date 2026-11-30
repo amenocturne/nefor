@@ -13,12 +13,22 @@
 
 local M = {}
 
-local local_options = {}
-local local_path = package.searchpath("config.local", package.path)
-if local_path then
-  local chunk = assert(loadfile(local_path))
-  local_options = chunk()
-  assert(type(local_options) == "table", "config/local.lua must return a table")
+local function read_local_options()
+  local path = package.searchpath("config.local", package.path)
+  if not path then return {} end
+  local chunk, err = loadfile(path)
+  if not chunk then return nil, { code = "invalid_local_config", message = err } end
+  local options = chunk()
+  if type(options) ~= "table" then
+    return nil, { code = "invalid_local_config", message = path .. ": must return a table" }
+  end
+  return options
+end
+
+local local_options, local_options_err = read_local_options()
+if local_options_err then
+  M.startup_error = local_options_err
+  return M
 end
 
 local transport_retry = {

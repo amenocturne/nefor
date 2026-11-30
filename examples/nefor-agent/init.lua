@@ -83,6 +83,7 @@ local options, parse_err = startup_args.parse(argv)
 if parse_err then return stop_startup(parse_err) end
 startup = options
 local config = require("config")
+if config.startup_error then return stop_startup(config.startup_error, 1) end
 local cfg = config.active
 local NEFOR_ROOT, LUA_ROOT = runtime.path, runtime.roots.lua
 local function bin(name)
@@ -158,6 +159,8 @@ local MAG_MODULE_ROOTS = {
   STARTER_ROOT .. "/mag/lib",
 }
 
+local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
+local engine_protocol = require("nefor.engine_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local ncp            = require("core.ncp")
@@ -182,9 +185,9 @@ function dispatch(current_log)
     local ok, decoded = pcall(nefor.json.decode, entry.payload)
     local body = ok and type(decoded) == "table" and decoded.body or nil
     if type(body) == "table" then
-      if body.kind == "engine.plugin_process_terminated" then
+      if body.kind == engine_protocol.plugin_process_terminated.kind then
         plugin_process_terminated(body)
-      elseif body.kind == "engine.interrupt_requested" then
+      elseif body.kind == engine_protocol.interrupt_requested.kind then
         interrupt_requested(body)
       end
     end
@@ -572,7 +575,7 @@ end
 -- Fresh boot can use normal input intake and NCP catch-up. Resume must
 -- first finish replay and restore the loop's canonical conversation context.
 if boot_prompt ~= nil and startup.session_id ~= nil then
-  nefor.bus.on_event("agentic_loop.ready", function(entry)
+  nefor.bus.on_event(agentic_loop_protocol.ready.kind, function(entry)
     local env = require("core.json_decode").owned(entry.payload)
     if env.from == "engine" and not replay_window.active()
         and env.body.session_id == startup.session_id then

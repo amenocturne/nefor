@@ -31,11 +31,18 @@ status=0
 flow_assert F-startup-13 test "$status" -ne 0
 flow_assert F-startup-13 jq -e '.error.message | contains("interactive approval")' approval.json
 
-printf 'return { model =\n' > "$NEFOR_CONFIG_DIR/config/local.lua"
-status=0
-"$NEFOR_FLOW_BIN" run --frontend cli --prompt 'Start the example' > broken.out 2> broken.err || status=$?
-flow_assert F-startup-06 test "$status" -ne 0
-flow_assert F-startup-06 grep -Fq 'config/local.lua:' broken.err
+local_config="$NEFOR_CONFIG_DIR/config/local.lua"
+reject_local_config() {
+  local status=0
+  "$NEFOR_FLOW_BIN" run --frontend cli --prompt 'Start the example' > broken.out 2> broken.err || status=$?
+  test "$status" -eq 1 && test ! -s broken.out && test "$(wc -l < broken.err)" -eq 1
+}
+printf 'return { model =\n' > "$local_config"
+flow_assert F-startup-06 reject_local_config
+flow_assert F-startup-06 grep -Eq '^nefor: invalid_local_config: .*config/local[.]lua:' broken.err
+printf 'return false\n' > "$local_config"
+flow_assert F-startup-06 reject_local_config
+flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: must return a table" broken.err
 
 # The normal runs above use the real starter's wiring. Remove just the
 # mock provider's selection callback from the disposable copy and boot again.
