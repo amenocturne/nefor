@@ -72,7 +72,7 @@ function M.build(folders, gate, instruction_cwd)
       },
       prepare = tool.nothing,
       execute = function(args, call)
-        local path = skill_paths(skill_folders, args.path or nefor.fs.getcwd())[args.name]
+        local path = skill_paths(skill_folders, args.path or nefor.engine.cwd())[args.name]
         local file = path and io.open(path, "r")
         if not file then call.err("No readable skill named " .. args.name); return end
         local content = file:read(require("libs.model-context-policy").item_limit + 1)

@@ -407,6 +407,15 @@ pub fn install_engine(
     })?;
     engine.set("shutdown", shutdown_fn)?;
 
+    engine.set(
+        "cwd",
+        lua.create_function(|_, _: ()| {
+            Ok(std::env::current_dir()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned()))
+        })?,
+    )?;
+
     nefor_tbl.set("engine", engine)?;
     Ok(())
 }
@@ -491,6 +500,13 @@ mod tests {
         .unwrap();
         lua.globals().set("nefor", nefor).unwrap();
         (lua, ops)
+    }
+
+    #[test]
+    fn cwd_is_the_process_working_directory() {
+        let (lua, _ops) = setup();
+        let cwd: String = lua.load("return nefor.engine.cwd()").eval().unwrap();
+        assert_eq!(cwd, std::env::current_dir().unwrap().to_string_lossy());
     }
 
     #[test]

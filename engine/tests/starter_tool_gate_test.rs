@@ -990,6 +990,15 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         Ok(arr)
     })?;
     engine_tbl.set("plugins", plugins_fn)?;
+    engine_tbl.set(
+        "cwd",
+        lua.create_function(|_, _: ()| {
+            Ok(std::env::current_dir()
+                .map_err(mlua::Error::external)?
+                .to_string_lossy()
+                .into_owned())
+        })?,
+    )?;
     nefor.set("engine", engine_tbl)?;
 
     lua.globals().set("nefor", nefor)?;

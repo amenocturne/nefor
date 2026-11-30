@@ -173,7 +173,7 @@ local skills_folders = tool_settings.skills_folders
 local skill_tools    = require("read-only-tools")
 local instruction_cwd = os.getenv("PWD")
 if instruction_cwd == nil or instruction_cwd == "" then instruction_cwd = "." end
-local project_skills = skill_tools.project_notice(skills_folders, nefor.fs.getcwd())
+local project_skills = skill_tools.project_notice(skills_folders, nefor.engine.cwd())
 local prompts        = require("config.prompts").load(STARTER_ROOT)
 
 function dispatch(current_log)
@@ -227,7 +227,7 @@ end
 local function build_runtime_context()
   local parts = {}
 
-  local cwd = nefor.fs.getcwd()
+  local cwd = nefor.engine.cwd()
   if cwd then
     parts[#parts + 1] = "## Working directory\n\n`" .. cwd .. "`"
   end
@@ -290,7 +290,7 @@ if mag_docs_err then return stop_startup(mag_docs_err) end
 
 local function compose_context(base, opts)
   opts = opts or {}
-  local cwd = nefor.fs.getcwd()
+  local cwd = nefor.engine.cwd()
   local skills = cwd and skill_tools.context(skills_folders, cwd) or ""
   if skills ~= "" then
     local composed_opts = {}

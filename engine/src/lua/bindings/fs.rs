@@ -183,14 +183,6 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
         })?,
     )?;
 
-    fs_tbl.set(
-        "getcwd",
-        lua.create_function(|_, _: ()| match std::env::current_dir() {
-            Ok(p) => Ok(Some(p.to_string_lossy().into_owned())),
-            Err(_) => Ok(None),
-        })?,
-    )?;
-
     nefor_tbl.set("fs", fs_tbl)?;
     Ok(())
 }
@@ -461,17 +453,6 @@ mod tests {
             .eval()
             .unwrap();
         assert!(!has_dot);
-    }
-
-    #[test]
-    fn getcwd_returns_current_directory() {
-        let lua = setup();
-        let cwd: Option<String> = lua.load("return nefor.fs.getcwd()").eval().unwrap();
-        let cwd = cwd.expect("getcwd should return Some");
-        assert!(
-            std::path::Path::new(&cwd).is_dir(),
-            "getcwd returned a path that is not a directory: {cwd:?}"
-        );
     }
 
     #[test]

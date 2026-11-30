@@ -98,7 +98,7 @@ function M.gate_spec(gate_name, command, opts)
     if opts.publish_action_scope and type(body.kind) == "string"
         and tool_protocol.has_addressed_kind(body.kind, tool_protocol.invoke) and invocation and invocation.conversation_id then
       local seen = {}
-      for _, folder in ipairs(instructions.folders_for_tool_call(body.name, body.args, nefor.fs.getcwd())) do
+      for _, folder in ipairs(instructions.folders_for_tool_call(body.name, body.args, nefor.engine.cwd())) do
         local root = instruction_files.resolve_scope(folder, nil, instruction_cwd)
         if not seen[root] then
           seen[root] = true
