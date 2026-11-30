@@ -84,10 +84,15 @@ for _, fault in ipairs({ "open", "initial_seek", "size", "reset", "writer_open",
   assert(state.replay_session_id == nil and state.replay_file == nil, fault)
   assert(not state.in_replay_window and not require("core.replay_window").active(), fault)
   for _, handle in ipairs(handles) do assert(handle.closed == 1, fault) end
+  local opening_id
   local failures = 0
   for _, body in ipairs(sent) do
     assert(body.kind ~= "sessions.resume_done", "false success: " .. fault)
+    if body.kind == "sessions.session_start" and body.session_id == target then
+      opening_id = assert(body.resume_id)
+    end
     if body.kind == "sessions.transition_failed" then
+      assert(body.resume_id == opening_id, fault)
       failures = failures + 1
       assert(body.operation == "resume" and body.request_id == "fault-request"
         and body.session_id == target, fault)
@@ -108,3 +113,8 @@ for _, fault in ipairs({ "open", "initial_seek", "size", "reset", "writer_open",
 end
 io.open = original_open
 sessions._internals.reset_state()
+local cold_failure
+nefor.engine.send = function(payload) cold_failure = json.decode(payload).body end
+assert(not sessions.init("missing-cold-session", "startup-request", "cold-opening"))
+assert(cold_failure.kind == "sessions.transition_failed" and cold_failure.resume_id == "cold-opening")
+assert(cold_failure.request_id == "startup-request" and sessions.current_id() == nil)

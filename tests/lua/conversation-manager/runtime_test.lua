@@ -747,6 +747,38 @@ for _, cold in ipairs({ true, false }) do
   assert(manager._internals.get("current-conversation"), "matching completion does not reset again")
 end
 
+-- Clearing deferral on failure must not itself refresh. A stale completion
+-- cannot refresh later, and a new explicit subscription is no longer deferred.
+for _, cold in ipairs({ true, false }) do
+  local forwarded = 0
+  local manager = runtime.build {
+    resume_id = cold and "opening" or nil,
+    now = function() return "t" end,
+    replay_active = function() return false end,
+    emit = function(payload)
+      if json.decode(payload).body.kind == "conversation.usage.subscribe.forwarded" then
+        forwarded = forwarded + 1
+      end
+    end,
+  }
+  local function send(body, from) manager.receive_msg(envelope(body, from)) end
+  if not cold then
+    send({ kind = "sessions.session_start", session_id = "resumed", resume_id = "opening" })
+  end
+  send({ kind = "conversation.usage.expose", usage_ids = { "mock/usage" } }, "mock")
+  local function subscribe(id)
+    send({ kind = "conversation.usage.subscribe", subscription_id = id, usage_ids = { "mock/usage" } }, "frontend")
+  end
+  send({ kind = "sessions.transition_failed", operation = "resume", session_id = "resumed" })
+  subscribe("deferred")
+  eq(forwarded, 0, "a rejected replacement does not clear active deferral")
+  send({ kind = "sessions.transition_failed", operation = "resume", resume_id = "opening" })
+  send({ kind = "sessions.resume_done", session_id = "resumed", resume_id = "opening" })
+  eq(forwarded, 0, "failure and late completion do not refresh")
+  subscribe("explicit")
+  eq(forwarded, 1, "the failure resolved the deferral")
+end
+
 -- An oversized snapshot is rejected with advice chosen by the view that
 -- failed: /compact reads the history view, so it is offered only for others.
 do

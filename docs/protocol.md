@@ -66,8 +66,12 @@ session. A composition can allocate it with `new_resume_id()` before actor
 initialization and pass it as the third argument to `sessions.init`. For
 in-process switches it travels on `sessions.session_start`. The matching
 `sessions.resume_done` follows all recorded entries; a chunk boundary or an
-older opening's completion does not end reconstruction. These controls are
-not written to the session file.
+older opening's completion does not end reconstruction. A
+`sessions.transition_failed` carries the `resume_id` if reconstruction already
+started or startup preallocated the ID. An in-process acquisition rejected
+before takeover does not carry an opening ID. An accepted takeover ends the
+old session before starting its replacement. These controls are not written
+to the session file.
 
 ## Errors and shutdown
 

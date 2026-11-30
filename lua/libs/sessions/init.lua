@@ -16,7 +16,7 @@
 --
 --   sessions.session_start { session_id, from_resume?, request_id?, resume_id? }
 --   sessions.session_end   { session_id }
---   sessions.transition_failed { operation, request_id?, session_id?, message }
+--   sessions.transition_failed { operation, request_id?, session_id?, message, resume_id? }
 --   sessions.resume_loading { session_id, request_id? }
 --   sessions.replay.start   { session_id, request_id?, count }
 --   sessions.replay.progress { session_id, request_id?, replayed, total }
@@ -332,14 +332,14 @@ local function new(options, test_hooks)
 
   -- The reader and sampled size are acquired before activation. Once activated,
   -- a fault leaves the selected session in place, with reconstruction incomplete.
-  local function begin_replay(fh, total, session_id, request_id, report_progress, generation, finish)
+  local function begin_replay(fh, total, session_id, request_id, resume_id, report_progress, generation, finish)
     state.replay_session_id = session_id
     state.replay_file = fh
 
     local function fail(message)
       cancel_replay()
       transition_failed("resume", request_id, session_id,
-        "Session reconstruction is incomplete: " .. tostring(message))
+        "Session reconstruction is incomplete: " .. tostring(message), resume_id)
     end
 
     local function cursor()
@@ -464,12 +464,13 @@ local function new(options, test_hooks)
     return { ok = true, path = path }
   end
 
-  transition_failed = function(operation, request_id, session_id, message)
+  transition_failed = function(operation, request_id, session_id, message, resume_id)
     send_control(session_protocol.transition_failed {
       operation = operation,
       request_id = request_id,
       session_id = session_id,
       message = message or "Failed to acquire the requested session.",
+      resume_id = resume_id,
     })
   end
 
@@ -487,7 +488,7 @@ local function new(options, test_hooks)
       local error_message
       acquired, error_message = acquire_session("resume", target_session_id)
       if not acquired then
-        transition_failed("resume", request_id, target_session_id, error_message)
+        transition_failed("resume", request_id, target_session_id, error_message, resume_id)
         return nil
       end
     end
@@ -499,7 +500,7 @@ local function new(options, test_hooks)
     if not reader or total == nil then
       if reader then reader:close() end
       transition_failed("resume", request_id, target_session_id,
-        "Failed to acquire session reader: " .. tostring(read_error))
+        "Failed to acquire session reader: " .. tostring(read_error), resume_id)
       return nil
     end
     local fh, err, had_content = open_session_file(acquired.path, target_session_id)
@@ -508,7 +509,7 @@ local function new(options, test_hooks)
       if nefor.log then nefor.log.error("sessions.resume: failed to open session file", {
         path = acquired.path, error = err,
       }) end
-      transition_failed("resume", request_id, target_session_id, tostring(err))
+      transition_failed("resume", request_id, target_session_id, tostring(err), resume_id)
       return nil
     end
     cancel_replay()
@@ -529,7 +530,7 @@ local function new(options, test_hooks)
       send_control(session_protocol.resume_loading { session_id = target_session_id, request_id = request_id })
     end
     local generation = state.replay_generation
-    begin_replay(reader, total, target_session_id, request_id, show_loading, generation, function(replayed)
+    begin_replay(reader, total, target_session_id, request_id, resume_id, show_loading, generation, function(replayed)
       if generation ~= state.replay_generation then return end
       state.replay_session_id = nil
       send_control(session_protocol.resume_ended {

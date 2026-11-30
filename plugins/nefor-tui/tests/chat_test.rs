@@ -971,28 +971,30 @@ fn slash_new_clears_session_owned_context_usage() {
 }
 
 #[test]
-fn slash_new_during_cooperative_resume_clears_loading_state() {
+fn slash_new_during_cooperative_resume_waits_for_takeover() {
     let mut engine = Engine::new(80, 24).expect("engine");
     load_chat_scenario(&mut engine);
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_loading", "session_id": "resume-1" }),
+        json!({ "kind": "sessions.session_start", "session_id": "resume-1",
+            "from_resume": true, "resume_id": "opening-1" }),
     );
-    assert!(render_str(&mut engine).contains("loading session"));
-
+    assert!(render_snapshot(&mut engine).contains("loading session"));
     dispatch_event(
         &mut engine,
         json!({ "kind": "input.submit", "value": "/new" }),
     );
-    let out = render_str(&mut engine);
-    assert!(
-        !out.contains("loading session"),
-        "/new must cancel the local loading presentation without waiting for resume_done: {out:?}"
+    assert!(render_snapshot(&mut engine).contains("loading session"));
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.session_start", "session_id": "replacement",
+            "request_id": "chat-transition-1" }),
     );
-
+    let out = render_snapshot(&mut engine);
+    assert!(!out.contains("loading session"), "{out}");
     assert!(
         out.contains('╭'),
-        "the normal prompt must return immediately after /new: {out:?}"
+        "the prompt returns on actual takeover: {out}"
     );
 }
 
@@ -2358,6 +2360,63 @@ fn failed_new_retains_transcript_and_ignores_late_acknowledgements() {
             .as_deref(),
         Some("late-session")
     );
+}
+
+#[test]
+fn rejected_replacement_preserves_active_resume_guard() {
+    let mut engine = Engine::new(100, 24).expect("engine");
+    load_chat_scenario(&mut engine);
+    let _ = render_str(&mut engine);
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.session_start", "session_id": "saved",
+            "from_resume": true, "request_id": "cold-request", "resume_id": "opening" }),
+    );
+    let _ = engine.take_emit_queue();
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "input.submit", "value": "/new" }),
+    );
+    let effects = engine.take_emit_queue();
+    assert_eq!(
+        effects.len(),
+        1,
+        "replacement is not an interrupt: {effects:?}"
+    );
+    assert_eq!(effects[0].1["kind"], "sessions.new_request");
+    let request_id = &effects[0].1["request_id"];
+    for failure in [
+        json!({ "kind": "sessions.transition_failed", "operation": "new",
+            "request_id": request_id, "message": "disk unavailable" }),
+        json!({ "kind": "sessions.transition_failed", "operation": "resume",
+            "session_id": "saved", "request_id": "cold-request", "resume_id": "stale",
+            "message": "stale failure" }),
+    ] {
+        dispatch_event(&mut engine, failure);
+        assert!(render_snapshot(&mut engine).contains("loading session"));
+    }
+    let state = engine.state_table().expect("state");
+    assert_eq!(state.get::<String>("resume_id").unwrap(), "opening");
+    assert!(state.get::<bool>("replay_mode").unwrap());
+    assert!(state
+        .get::<mlua::Value>("pending_session_transition")
+        .unwrap()
+        .is_nil());
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "input.submit", "value": "cannot bypass loading guard" }),
+    );
+    assert!(engine.take_emit_queue().is_empty());
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.transition_failed", "operation": "resume",
+            "session_id": "saved", "request_id": "cold-request", "resume_id": "opening",
+            "message": "reader failed" }),
+    );
+    let snapshot = render_snapshot(&mut engine);
+    assert!(!snapshot.contains("loading session"), "{snapshot}");
+    assert!(snapshot.contains("reader failed"), "{snapshot}");
+    assert!(!snapshot.contains("stale failure"), "{snapshot}");
 }
 
 #[test]

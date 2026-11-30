@@ -179,6 +179,10 @@ local function new(opts, test_hooks)
         or (state.pending_context_request ~= nil and state.pending_context_request.reason == "resume")
   end
 
+  local function opening_blocks_work()
+    return state.opening_failed or restoring_opening()
+  end
+
   local function conversation_commit_pending()
     return restoring_opening() or state.pending_compaction ~= nil
         or state.pending_context_request ~= nil
@@ -233,7 +237,7 @@ local function new(opts, test_hooks)
   local function ensure_conversation_id()
     local conversation_id = state.conversation_id
     if conversation_id ~= nil then return conversation_id end
-    if restoring_opening() then return nil end
+    if opening_blocks_work() then return nil end
     conversation_id = "conversation-" .. envelope.uuid_lite()
     local event_id = "conversation-event-" .. envelope.uuid_lite()
     state.conversation_id = conversation_id
@@ -255,7 +259,7 @@ local function new(opts, test_hooks)
   end
 
   local function loop_ready()
-    if replay_window.active() or state.context_error ~= nil
+    if replay_window.active() or state.opening_failed or state.context_error ~= nil
         or conversation_commit_pending() then return false end
     if state.conversation_id == nil then
       return state.pending_conversation_create == nil
@@ -482,7 +486,7 @@ local function new(opts, test_hooks)
   -- Kick the turn-program load handshake (idempotent while in flight). The
   -- mag.loaded reply returns the exact immutable program artifact and flushes queued submits.
   local function ensure_lead_program_loaded()
-    if restoring_opening() then return end
+    if opening_blocks_work() then return end
     local p = state.lead_program
     if p.artifact ~= nil or p.load_id ~= nil then return end
     p.load_id = "lead-turn-load-" .. envelope.uuid_lite()
@@ -745,7 +749,7 @@ local function new(opts, test_hooks)
   end
 
   local function flush_intake()
-    if restoring_opening() or state.delivery_paused then return end
+    if opening_blocks_work() or state.delivery_paused then return end
     if state.current_run_id ~= nil then
       local turn = state.current_turn
       if turn and turn.started and not turn.stopping and
@@ -847,6 +851,15 @@ local function new(opts, test_hooks)
         request_lifecycle:release(request_id, "input:" .. request_id)
       end
     end
+  end
+
+  local function interrupt_opening_inputs()
+    state.resume_id = nil
+    state.pending_context_request = nil
+    discard_pending_inputs({ code = "interrupted", message = "Session reconstruction did not complete" })
+    -- An explicit interrupt may already have released a queued input's
+    -- obligation while reconstruction still blocked its terminal event.
+    request_lifecycle:recheck_all()
   end
 
   local function cancel(drop_queued)
@@ -1099,7 +1112,8 @@ local function new(opts, test_hooks)
 
     state.delivery_paused = false
     enqueue(state.pending_user_inputs, { text = text, submission_ids = submission_ids })
-    if restoring_opening() then return end
+    if state.opening_failed then discard_pending_inputs(); return end
+    if opening_blocks_work() then return end
 
     nefor.log.info("agentic-loop: chat.input.submit received", {
       text_len = #text,
@@ -1689,7 +1703,12 @@ local function new(opts, test_hooks)
         compaction_failure("conversation context unavailable", compaction)
       end
       state.context_error = "conversation context unavailable"
-      fail_open_requests({ code = "context_unavailable", message = state.context_error })
+      if resume then
+        state.opening_failed = true
+        interrupt_opening_inputs()
+      else
+        fail_open_requests({ code = "context_unavailable", message = state.context_error })
+      end
       emit("nefor-tui", chat_protocol.error_appended {
         title = "Conversation context unavailable",
         message = "Conversation manager returned no matching context.",
@@ -1774,8 +1793,13 @@ local function new(opts, test_hooks)
       compaction_failure(message, compaction)
     end
     state.context_error = message
-    fail_open_requests({ code = body.code == "conversation_context_too_large" and body.code or "context_unavailable",
-      message = message })
+    if pending.reason == "resume" then
+      state.opening_failed = true
+      interrupt_opening_inputs()
+    else
+      fail_open_requests({ code = body.code == "conversation_context_too_large" and body.code or "context_unavailable",
+        message = message })
+    end
     emit("nefor-tui", chat_protocol.error_appended {
       title = "Conversation context unavailable",
       message = state.context_error,
@@ -1817,6 +1841,7 @@ local function new(opts, test_hooks)
   end
 
   local function teardown_for_session_end()
+    if restoring_opening() then interrupt_opening_inputs() end
     kill_active_lead_run()
     release_lead_program()
     state.current_run_id = nil
@@ -2053,7 +2078,12 @@ local function new(opts, test_hooks)
     [chat_protocol.submitted] = handle_chat_input_submit,
     [chat_protocol.nudged] = function() steer_pending_inputs() end,
     [chat_protocol.cancel_requested] = function(body) cancel(body.drop_queued == true) end,
-    [chat_protocol.interrupt_all] = function() cancel_all() end,
+    [chat_protocol.interrupt_all] = function(body)
+      -- The TUI may have received resume_done while the context query is
+      -- still outstanding. Only a successful takeover may cancel that queue.
+      if body.session_transition_request_id ~= nil and restoring_opening() then return end
+      cancel_all()
+    end,
     [session_protocol.model_selected] = handle_chat_model_set,
     [session_protocol.model_selection_ack] = handle_chat_model_set_ack,
     [session_protocol.model_selection_failed] = handle_chat_model_set_failed,
@@ -2248,7 +2278,17 @@ local function new(opts, test_hooks)
       -- Temporary in-process switching; a recorded start cannot re-arm us.
       if replay_window.active() then return end
       local ok, decoded = pcall(json_decode.owned, entry.payload)
-      if ok then state.resume_id = decoded.body.resume_id end
+      if not ok then return end
+      state.opening_failed = nil
+      state.context_error = nil
+      state.resume_id = decoded.body.resume_id
+    end)
+    nefor.bus.on_event(session_protocol.transition_failed.kind, function(entry)
+      if replay_window.active() then return end
+      local ok, decoded = pcall(json_decode.owned, entry.payload)
+      if not ok or state.resume_id == nil or decoded.body.resume_id ~= state.resume_id then return end
+      state.opening_failed = true
+      interrupt_opening_inputs()
     end)
     nefor.bus.on_event(session_protocol.resume_ended.kind, function(entry)
       if replay_window.active() then return end
@@ -2302,6 +2342,8 @@ local function new(opts, test_hooks)
         state.prepare_requested = false
         state.ready_announced = false
         state.context_error = nil
+        state.opening_failed = nil
+        state.resume_id = nil
         state.current_run_id = nil
         state.current_turn = nil
         state.deferred_queue = {}

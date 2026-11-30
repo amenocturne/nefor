@@ -205,10 +205,6 @@ local function begin_session_transition(state, operation, patch)
       patch = patch or {},
     },
   }
-  if operation == "new" then
-    transition_patch.resume_loading = NIL_SENTINEL
-    transition_patch.replay_mode = NIL_SENTINEL
-  end
   return shallow_merge(state, transition_patch), request_id
 end
 
@@ -654,16 +650,24 @@ local function handle_transition_failed(msg, state)
   local pending_matches = type(pending) == "table" and msg.request_id == pending.request_id
   local loading_matches = type(loading) == "table"
     and msg.session_id == loading.session_id and msg.request_id == loading.request_id
+  if state.resume_id ~= nil then
+    loading_matches = loading_matches and msg.resume_id == state.resume_id
+  elseif msg.resume_id ~= nil then
+    loading_matches = false
+  end
   if not pending_matches and not loading_matches then return state, {} end
-  local next_state = shallow_merge(state, {
-    resume_loading = NIL_SENTINEL,
-    replay_mode = NIL_SENTINEL,
-    replay_chunk_active = NIL_SENTINEL,
-    pending_session_transition = NIL_SENTINEL,
-    resume_id = NIL_SENTINEL,
-    pending = false,
-    turn_started_at = NIL_SENTINEL,
-  })
+  local patch = {}
+  if pending_matches then patch.pending_session_transition = NIL_SENTINEL end
+  -- A rejected replacement must not unlock an opening still being replayed.
+  if loading_matches then
+    patch.resume_loading = NIL_SENTINEL
+    patch.replay_mode = NIL_SENTINEL
+    patch.replay_chunk_active = NIL_SENTINEL
+    patch.resume_id = NIL_SENTINEL
+    patch.pending = false
+    patch.turn_started_at = NIL_SENTINEL
+  end
+  local next_state = shallow_merge(state, patch)
   next_state = transcript.push_entry(next_state, Entry.error(
     "Session switch failed",
     msg.message or "Failed to acquire the requested session.",

@@ -49,12 +49,16 @@ return function(msg, state)
   end
   if cmd == "new" or cmd == "clear" then
     local pending, request_id = begin_session_transition(state, "new")
-    return pending, {
-      { kind = "send_to", target = "engine",
-        body = chat_protocol.interrupt_all {} },
-      { kind = "send_to", target = "engine",
-        body = session_protocol.new_requested { request_id = request_id } },
-    }
+    local effects = {}
+    -- During reconstruction, session_end interrupts the old opening only
+    -- after acquisition succeeds. Do not cancel its queue on the attempt.
+    if state.resume_loading == nil then
+      effects[#effects + 1] = { kind = "send_to", target = "engine",
+        body = chat_protocol.interrupt_all { session_transition_request_id = request_id } }
+    end
+    effects[#effects + 1] = { kind = "send_to", target = "engine",
+      body = session_protocol.new_requested { request_id = request_id } }
+    return pending, effects
   end
   if cmd == "help" then
     return shallow_merge(state, {
@@ -273,6 +277,8 @@ return function(msg, state)
         body = "Unknown command /" .. cmd .. ". See /help for available commands." },
     }), {}
   end
+  -- The widget cannot submit while rebuilding; a reducer event cannot bypass it.
+  if state.resume_loading ~= nil then return state, {} end
   -- Plain text submit.
   local wire_text = at_path.expand(text)
   local hist = { text }

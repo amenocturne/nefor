@@ -36,7 +36,7 @@ assert(rejected.entries[1].message == message.message)
 local cold = handlers["sessions.session_start"]({ session_id = "cold", from_resume = true, request_id = "startup", resume_id = "cold-opening" },
   { entries = {}, runs = {}, usage = {} })
 assert(cold.resume_loading.session_id == "cold" and cold.replay_mode == true)
-local cold_failed = fail({ operation = "resume", session_id = "cold", request_id = "startup", message = "incomplete: EIO" }, cold)
+local cold_failed = fail({ operation = "resume", session_id = "cold", request_id = "startup", resume_id = "cold-opening", message = "incomplete: EIO" }, cold)
 assert(cold_failed.resume_loading == nil and cold_failed.replay_mode == nil)
 assert(cold_failed.entries[#cold_failed.entries].message == "incomplete: EIO")
 

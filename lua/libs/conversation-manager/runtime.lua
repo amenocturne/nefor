@@ -972,6 +972,12 @@ function M.build(options)
       if resume_id == nil then refresh_usage_subscriptions() end
       return
     end
+    if body.kind == session_protocol.transition_failed.kind then
+      if not replay_active() and resume_id ~= nil and resume_id == body.resume_id then
+        resume_id = nil
+      end
+      return
+    end
     if body.kind == session_protocol.resume_ended.kind then
       if replay_active() or resume_id == nil or resume_id ~= body.resume_id then return end
       resume_id = nil

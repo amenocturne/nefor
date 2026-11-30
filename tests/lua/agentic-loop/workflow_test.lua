@@ -725,6 +725,9 @@ do
     live("after-chunk-" .. i)
     assert_eq(#decode_calls(), 0, "no context query, fact, load or work during opening")
   end
+  _test.fire_bus("sessions.transition_failed", { operation = "resume", session_id = session_id,
+    request_id = "rejected-replacement", message = "reader unavailable" })
+  assert_eq(#decode_calls(), 0, "a rejected replacement leaves the FIFO deferred")
   marker("fifo-opening")
   marker("fifo-opening")
   local calls = decode_calls()
@@ -757,6 +760,113 @@ do
   local order = { "before-chunk", "direct-1", "after-chunk-1", "direct-2", "after-chunk-2", "during-restore" }
   assert_eq(message.content, table.concat(order, "\n"))
   assert_eq(table.concat(message.submission_ids, ","), table.concat(order, ","))
+end
+
+-- Opening failures and takeovers terminate accepted inputs, including inputs
+-- whose explicit interruption could not publish while restoration was pending.
+for _, outcome in ipairs({ "read-failure", "context-failure", "takeover", "takeover-during-context" }) do
+  fresh_loop()
+  local function bus(kind, body)
+    body.session_id = session_id
+    _test.fire_bus("sessions." .. kind, body)
+  end
+  local function complete_opening()
+    bus("resume_done", { resume_id = "opening" })
+  end
+  local function failure(id)
+    bus("transition_failed", { operation = "resume", resume_id = id, message = "read failed" })
+  end
+  bus("session_start", { from_resume = true, resume_id = "opening" })
+  agentic_loop.submit("explicitly interrupted", { submission_id = "explicit" })
+  raw_send_to_loop("nefor-tui", { kind = "chat.interrupt_all" })
+  _test.calls_clear()
+  agentic_loop.submit("abandoned prompt", { submission_id = "queued" })
+  agentic_loop.acquire_request_obligation({ "queued" }, "fixture-owner", session_id)
+  failure(nil) -- rejected replacement, even for the same session
+  failure("stale")
+  assert_eq(#decode_calls(), 0, "rejected attempts must not settle or start the active queue")
+  local query
+  if outcome:find("context", 1, true) then
+    complete_opening()
+    query = assert(find_kind(decode_calls(), "conversation.context.request")).body.request_id
+    _test.calls_clear()
+    agentic_loop.submit("during restore", { submission_id = "during-restore" })
+    raw_send_to_loop("nefor-tui", { kind = "chat.interrupt_all", session_transition_request_id = "rejected-new" })
+    failure(nil)
+    assert_eq(#decode_calls(), 0)
+  end
+  if outcome == "read-failure" then
+    failure("opening")
+    failure("opening")
+  elseif outcome == "context-failure" then
+    raw_send_to_loop("conversation-manager", {
+      kind = "conversation.query.rejected", request_id = query, code = "fixture",
+    })
+  else
+    bus("session_end", {})
+    bus("session_start", {})
+  end
+  complete_opening()
+  if query then
+    raw_send_to_loop("conversation-manager", {
+      kind = "conversation.context.snapshot", request_id = query, found = false,
+    })
+  end
+  assert_eq(find_kind(decode_calls(), "mag.load"), nil)
+  assert_eq(find_kind(decode_calls(), "conversation.fact.append"), nil)
+  assert_eq(find_kind(decode_calls(), "mag.execute"), nil)
+  local function completed(id)
+    local count = 0
+    for _, call in ipairs(decode_calls()) do
+      if call.body.kind == "agentic_loop.request_completed" and call.body.request_id == id then
+        assert_eq(call.body.status, "interrupted")
+        assert_eq(call.body.error.code, "interrupted")
+        assert_eq(call.body.session_id, session_id)
+        count = count + 1
+      end
+    end
+    return count
+  end
+  assert_eq(completed("explicit"), 1)
+  assert_eq(completed("queued"), 0, "do not settle before the other owner's obligation")
+  assert_eq(completed("during-restore"), query and 1 or 0)
+  agentic_loop.settle_request_obligation({ "queued" }, "fixture-owner")
+  agentic_loop.settle_request_obligation({ "queued" }, "fixture-owner")
+  agentic_loop.submit("duplicate", { submission_id = "queued" })
+  assert_eq(completed("queued"), 1)
+  if not outcome:find("takeover", 1, true) then
+    assert_eq(agentic_loop.is_ready(), false)
+    agentic_loop.submit("after failure", { submission_id = "after-failure" })
+    assert_eq(completed("after-failure"), 1)
+    assert_eq(find_kind(decode_calls(), "mag.load"), nil)
+    assert_eq(find_kind(decode_calls(), "conversation.fact.append"), nil)
+    bus("session_end", {})
+    bus("session_start", {})
+  end
+  local exec = begin_turn("replacement-only", "replacement-input")
+  assert_eq(exec.body.params_overlay["actor:8:lead.llm"].initial_messages[1].content, "replacement-only")
+end
+
+-- A cold startup opening owns accepts before there is a session_start or even
+-- a session ID. Acquisition failure still terminates those exact requests.
+do
+  local cold = assert(loop_factory.new(loop_options {
+    resume_id = "cold-opening", current_session_id = function() return nil end,
+  }))
+  cold.install()
+  _test.calls_clear()
+  cold.submit("cold queued", { submission_id = "cold-input" })
+  assert_eq(#decode_calls(), 0)
+  local failure = { operation = "resume", session_id = "missing", request_id = "cold-request",
+    resume_id = "cold-opening" }
+  _test.fire_bus("sessions.transition_failed", failure)
+  _test.fire_bus("sessions.transition_failed", failure)
+  local calls = decode_calls()
+  assert_eq(#calls, 1)
+  assert_eq(calls[1].body.kind, "agentic_loop.request_completed")
+  assert_eq(calls[1].body.request_id, "cold-input")
+  assert_eq(calls[1].body.status, "interrupted")
+  assert_eq(calls[1].body.session_id, nil)
 end
 
 -- Execute rejection is not a terminal result from a run which never began.
