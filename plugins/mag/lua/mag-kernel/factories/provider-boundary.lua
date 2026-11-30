@@ -235,8 +235,7 @@ function M.construct(id, params, emit, options)
   params.authored_prompt = nil
   local submission_identity_recorded = false
 
-  -- Factory-internal adoption, not a kernel signal. A future options input
-  -- can acknowledge this copy without opening or advancing a model turn.
+  -- Stage generation settings without opening or advancing a model turn.
   local next_selection
   if full_turn then
     function instance.apply_generation_selection(selection)
@@ -944,11 +943,35 @@ function M.construct(id, params, emit, options)
     local incoming = (activation.messages or {})[1] or {}
     local discard = incoming.arrival and incoming.arrival.discard_tool_batch
     if not full_turn then return deliver_input(incoming.message, discard) end
-    if draining then return nil end
-    local input = activation.messages[1].message.value
-    if options.prompt_only or input.constructor == "Left" then
+    if draining then
+      if discard then discard("feedback_after_drain") end
+      return nil
+    end
+    local input = incoming.message.value
+    if input.constructor == "Options" then
+      local selection = input.value
+      local effort = selection.reasoning_effort
+      local applied, err = instance.apply_generation_selection({
+        provider = selection.provider, model = selection.model,
+        reasoning_effort = effort.present and effort.value or nil,
+        provider_options = selection.provider_options,
+      })
+      if not applied then
+        return { status = "failed", failure = kinds.Failed, value = { error = err } }
+      end
+      state:emit({ kind = "nefor.options.Applied", value = selection })
+      if not turn_active then return { status = "idle" } end
+      return nil
+    end
+    if input.constructor == "Left" or input.constructor == "Followup" then
       prompt_tail = prompt_tail + 1
-      prompts[prompt_tail] = options.prompt_only and input or input.value
+      if input.constructor == "Followup" then
+        local messages = {}
+        for _, nudge in ipairs(input.value) do messages[#messages + 1] = { role = "user", content = nudge.text } end
+        prompts[prompt_tail] = { messages = messages }
+      else
+        prompts[prompt_tail] = input.value
+      end
       advance_prompts()
       return { status = "pending" }
     end
@@ -958,11 +981,17 @@ function M.construct(id, params, emit, options)
       return { status = "failed", failure = kinds.Failed,
         value = { error = "Unexpected tool results: the model is not waiting for a batch" } }
     end
-    return deliver_input({ value = input.value }, discard)
+    return deliver_input({ value = input.value.feedback }, discard, input.value.following)
   end
 
-  deliver_input = function(input, discard)
-    if draining or boundary_wait or compact_wait or next(delivery_requests) ~= nil then return nil end
+  deliver_input = function(input, discard, following)
+    if draining or boundary_wait or compact_wait or next(delivery_requests) ~= nil then
+      if full_turn and discard then discard("feedback_while_unavailable") end
+      return nil
+    end
+    local function append_following()
+      for _, nudge in ipairs(following or {}) do state:append({ role = "user", content = nudge.text }) end
+    end
     local slots = continuation_slots
     continuation_slots = nil
     if not slots then start_firing() end
@@ -1050,6 +1079,7 @@ function M.construct(id, params, emit, options)
             state:append(message, nil, ordinary[call.id] and "continuation" or nil)
           end
         end
+        append_following()
         append_steered_messages()
         if failure then state:fail(failure) else invoke_provider(receipt ~= nil) end
       end
@@ -1078,6 +1108,7 @@ function M.construct(id, params, emit, options)
       initial_messages = nil
       submission_identity_recorded = true
     else record_input(input) end
+    append_following()
     append_steered_messages()
     if not slots and options.on_turn_start then options.on_turn_start(state) end
     invoke_provider()

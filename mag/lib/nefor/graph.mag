@@ -1,3 +1,5 @@
+import nefor.turn.{}
+import nefor.wire.{}
 import core.map.{}
 
 import core.set.{}
@@ -582,16 +584,18 @@ let actor_output_coverage_valid: fn(GraphAnalysis, Map<String, List<nefor.mag.Pr
 
 let actor_outputs_coverage_valid: fn(GraphAnalysis, Map<String, List<nefor.mag.ProgramOperation>>, Actor) -> Bool = |analysis, operations_by_output, candidate| => (=)(count(filter(((|output| => not(actor_output_coverage_valid(analysis, operations_by_output, output))) : fn(StoredPort) -> Bool), get(candidate, "outputs"))), 0)
 
-let is_right_pack: fn(Bool, Transform) -> Bool = |_, step| => match step {
-  case Pack(spec) => (=)(get(spec, "constructor"), "Right"),
-  case Unit(value) => false, case Project(value) => false, case Unpack(value) => false,
-  case Assemble(value) => false, case EmptyList(value) => false,
+let packs: fn(StoredRoute, String) -> Bool = |route, constructor| => {
+  fold(((|_, step| => match step {
+    case Pack(spec) => (=)(get(spec, "constructor"), constructor),
+    case Unit(_) => false, case Project(_) => false, case Unpack(_) => false,
+    case Assemble(_) => false, case EmptyList(_) => false, case EmptyNudgeRound(_) => false,
+  }) : fn(Bool, Transform) -> Bool), false, get(route, "transforms"))
 }
 
 let is_model_turn_input: fn(StoredPort) -> Bool = |input| => (=)(get(input, "wire"), "nefor.model.Input")
 
 let is_model_feedback: fn(StoredRoute) -> Bool = |route| =>
-  if is_model_turn_input(get(route, "to")) then fold(is_right_pack, false, get(route, "transforms")) else false
+  if is_model_turn_input(get(route, "to")) then packs(route, "Right") else false
 
 let stock_executor: fn(Actor) -> Bool = |actor| =>
   if (=)(get(actor, "factory"), "nefor.factory.run-tool") then (=)(get(get(actor, "input"), "wire"), "nefor.tools.ToolCalls") else false
@@ -608,7 +612,21 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
   let routes = get(analysis, "routes")
   let actors = get(analysis, "actors")
   let actors_by_id = get(analysis, "actors_by_id")
-  let feedback = filter(is_model_feedback, routes)
+  let model_routes = filter(is_model_feedback, routes)
+  // Project the inbox's Resume branch back to the executor feeding Results.
+  // The actual graph still contains both author-written routes.
+  let staged_returns: fn(StoredRoute) -> List<StoredRoute> = |route| => {
+    let from = get(route, "from")
+    let inboxes = __map_get_or(actors_by_id, endpoint_id(get(from, "endpoint")), ([]: List<Actor>))
+    if not((=)(get(from, "wire"), "nefor.nudges.Release")) then [route] else
+    if (=)(count(inboxes), 0) then ([]: List<StoredRoute>) else (((| | => {
+      let input = get(first(inboxes), "input")
+      let incoming = __map_get_or(get(analysis, "routes_by_input"), port_address_key(input), ([]: List<StoredRoute>))
+      let results = filter(((|edge| => packs(edge, "Results")) : fn(StoredRoute) -> Bool), incoming)
+      map(((|edge| => assoc(route, "from", get(edge, "from"))) : fn(StoredRoute) -> StoredRoute), results)
+    }) : fn() -> List<StoredRoute>))()
+  }
+  let feedback = flat_map(staged_returns, model_routes)
   let route_pair: fn(StoredPort, StoredPort) -> String = |from, to| => canonical((port_address_key(from), port_address_key(to)))
   let returns = group_by(((|route| => route_pair(get(route, "from"), get(route, "to"))) : fn(StoredRoute) -> String), feedback)
   let returned_to = group_by(((|route| => port_address_key(get(route, "to"))) : fn(StoredRoute) -> String), feedback)
@@ -660,7 +678,7 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
   let check_missing: fn(Actor) -> List<String> = |actor| => {
     let input = get(actor, "input")
     let missing = if is_model_turn_input(input) then not(core.map.contains_key(returned_to, port_address_key(input))) else false
-    if missing then [str("model '", get(actor, "id"), "' is missing a tool feedback route; connect the executor's ToolHandle to this model's Right input")] else []
+    if missing then [str("model '", get(actor, "id"), "' is missing a tool feedback route; connect the executor's ToolHandle via round_edge or nudges to this model's Right input")] else []
   }
   // Wrapping an executor in another node does not give its result output a new address.
   let by_output = group_by(((|route| => port_address_key(get(route, "from"))) : fn(StoredRoute) -> String), feedback)
@@ -860,6 +878,7 @@ let transform_output: fn(TypeDescriptor, Transform) -> TypeDescriptor = |input, 
   case Unpack(spec) => if descriptor_accepts(get(spec, "owner"), input) then if constructor_payload_matches(get(spec, "owner"), get(spec, "constructor"), get(spec, "payload")) then get(spec, "payload") else fail(["unpack constructor mismatch"]) else fail(["unpack input type mismatch"]),
   case Assemble(spec) => if descriptor_accepts(item_at(get(spec, "inputs"), get(spec, "slot")), input) then get(spec, "output") else fail(["assembly slot input type mismatch"]),
   case EmptyList(item) => list_type(item),
+  case EmptyNudgeRound(spec) => if serialized_equal(get(spec, "feedback"), type_evidence(type_tag<nefor.wire.ToolHandle>())) then if serialized_equal(get(spec, "round"), type_evidence(type_tag<nefor.turn.Round>())) then if descriptor_accepts(get(spec, "feedback"), input) then get(spec, "round") else fail(["round feedback input type mismatch"]) else fail(["expected Round descriptor"]) else fail(["expected ToolHandle descriptor"]),
 }
 let transformed_type: fn(TypeDescriptor, List<Transform>) -> TypeDescriptor = |input, steps| => fold(transform_output, input, steps)
 let route_valid: fn(GraphAnalysis, StoredRoute) -> Bool = |analysis, value| => if port_is_output(analysis, get(value, "from")) then if port_is_input(analysis, get(value, "to")) then descriptor_accepts(get(get(value, "to"), "type"), transformed_type(get(get(value, "from"), "type"), get(value, "transforms"))) else false else false
@@ -884,13 +903,13 @@ let downstream_slots: fn(List<Transform>) -> List<Int> = |steps| => flat_map(((|
   case Unit(value) => [],
   case Pack(value) => [],
   case Unpack(value) => [],
-  case EmptyList(value) => [],
+  case EmptyList(value) => [], case EmptyNudgeRound(value) => [],
 }) : fn(Transform) -> List<Int>), steps)
 let explicit_downstream_slots: fn(List<Transform>) -> List<Int> = |steps| => flat_map(((|step| => match step {
   case Pack(spec) => if (=)(get(spec, "constructor"), "Left") then [-2] else if (=)(get(spec, "constructor"), "Right") then [-3] else [],
   case Assemble(spec) => [get(spec, "slot")],
   case Project(spec) => [get(spec, "index")],
-  case Unit(value) => [], case Unpack(value) => [], case EmptyList(value) => [],
+  case Unit(value) => [], case Unpack(value) => [], case EmptyList(value) => [], case EmptyNudgeRound(value) => [],
 }) : fn(Transform) -> List<Int>), steps)
 let assembly_path: fn(Assembly, List<Transform>) -> List<Int> = |spec, tail| => if serialized_equal(get(spec, "path"), explicit_slot_marker) then concat([-1, count(tail)], explicit_downstream_slots(tail)) else concat([count(tail)], downstream_slots(tail))
 let normalize_transforms: fn(List<Transform>) -> List<Transform> = |steps| => if (=)(count(steps), 0) then [] else (((| | => {
@@ -902,6 +921,7 @@ let normalize_transforms: fn(List<Transform>) -> List<Transform> = |steps| => if
     case Pack(value) => Transform.Pack(value),
     case Unpack(value) => Transform.Unpack(value),
     case EmptyList(value) => Transform.EmptyList(value),
+    case EmptyNudgeRound(value) => Transform.EmptyNudgeRound(value),
   }
   concat([head], normalize_transforms(tail))
 }) : fn() -> List<Transform>))()
@@ -920,7 +940,7 @@ let root_messages: fn(List<StoredNode>, List<StoredRoute>, List<Message>) -> Lis
 type AssemblyOccurrence {destination: String, spec: Assembly}
 let assembly_occurrences: fn(String, List<Transform>) -> List<AssemblyOccurrence> = |destination, steps| => flat_map(((|step| => match step {
   case Assemble(spec) => [AssemblyOccurrence {destination: destination, spec: spec}],
-  case Unit(value) => [], case Project(value) => [], case Pack(value) => [], case Unpack(value) => [], case EmptyList(value) => [],
+  case Unit(value) => [], case Project(value) => [], case Pack(value) => [], case Unpack(value) => [], case EmptyList(value) => [], case EmptyNudgeRound(value) => [],
 }) : fn(Transform) -> List<AssemblyOccurrence>), normalize_transforms(steps))
 let assembly_key: fn(AssemblyOccurrence) -> String = |value| => canonical([get(value, "destination"), canonical(get(get(value, "spec"), "path"))])
 let assembly_shape_valid: fn(Assembly) -> Bool = |spec| => {
@@ -955,6 +975,7 @@ let transform_descriptors: fn(Transform) -> List<TypeDescriptor> = |step| => mat
   case Unpack(spec) => [get(spec, "owner"), get(spec, "payload")],
   case Assemble(spec) => concat(get(spec, "inputs"), [get(spec, "output")]),
   case EmptyList(item) => [item, list_type(item)],
+  case EmptyNudgeRound(spec) => [get(spec, "feedback"), get(spec, "round")],
 }
 let boundary_descriptors: fn(StoredBoundary) -> List<TypeDescriptor> = |value| => concat([get(value, "type")], concat(flat_map(((|leaf| => concat([get(get(leaf, "port"), "type")], flat_map(transform_descriptors, get(leaf, "steps")))) : fn(BoundaryLeaf) -> List<TypeDescriptor>), get(value, "leaves")), flat_map(((|flow| => flat_map(transform_descriptors, get(flow, "steps"))) : fn(Flow) -> List<TypeDescriptor>), get(value, "through"))))
 
@@ -976,4 +997,5 @@ let transform_input: fn(TypeDescriptor, List<Transform>) -> TypeDescriptor = |wh
   case Unpack(spec) => get(spec, "owner"),
   case Assemble(spec) => item_at(get(spec, "inputs"), get(spec, "slot")),
   case EmptyList(_) => whole,
+  case EmptyNudgeRound(spec) => get(spec, "feedback"),
 }

@@ -1,4 +1,4 @@
-import nefor.{*>, identity, AgentError, TextAnswer, NamedNode, AgentConfig, AuthoredModel, Into, ResolvedModel, disabled_compaction, no_reasoning_effort, Toolset, ToolApprovalPolicy, source, subgraph, whole_output, whole_input, edge, edge_into, Graph, llm, tools, ToolCalls, ToolHandle, output, compile_topology, add_edges, script, ProcessResult, ShellScriptParams, Timeout}
+import nefor.{*>, identity, AgentError, TextAnswer, NamedNode, AgentConfig, AuthoredModel, Into, ResolvedModel, disabled_compaction, no_reasoning_effort, Toolset, ToolApprovalPolicy, source, subgraph, whole_output, whole_input, edge, round_edge, Graph, llm, tools, ToolCalls, ToolHandle, output, compile_topology, add_edges, script, ProcessResult, ShellScriptParams, Timeout}
 import core.types.{Result}
 
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
@@ -23,7 +23,7 @@ compile_topology((|topology| => add_edges(topology, [
   edge(prompt("B"), "out", model, "prompt"),
   edge(prompt("C"), "out", model, "prompt"),
   edge(model, "tool_calls", execute, "calls"),
-  edge_into(execute, "results", model, "tool_results", Into.Right),
+  round_edge(execute, "results", model, "tool_results"),
   edge(model, "answer", barrier, "in"),
   edge(barrier, "out", terminal, "in"),
 ])) : fn(Graph) -> Graph)

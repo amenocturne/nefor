@@ -101,10 +101,12 @@ function M.construct(id, params, emit, deps)
   return construct(id, params, emit, deps, "round")
 end
 
-local prompt_type = {kind="primitive",name="String"}
-local results_type = require("factories.tool-result").declaration.semantic.input
-local turn_input = {kind="adt",name="core.types.Either",arguments={prompt_type, results_type},constructors={
-  {name="Left",payload=prompt_type}, {name="Right",payload=results_type},
+local applied = require("factories.options").applied
+local turn_input = {kind="adt", name="nefor.turn.ModelInput", arguments={}, constructors={
+  {name="Followup", payload={kind="list", item={kind="named", name="nefor.turn.PersonNudge", arguments={}}}},
+  {name="Left", payload={kind="primitive", name="String"}},
+  {name="Options", payload=applied.type},
+  {name="Right", payload={kind="named", name="nefor.turn.Round", arguments={}}},
 }}
 local pending_calls = {wire="nefor.tools.ToolCalls",type={kind="named",name="nefor.tools.ToolCalls",arguments={}}}
 M.full_turn = {
@@ -115,12 +117,12 @@ M.full_turn = {
     semantic = {
       input = turn_input, output = M.declaration.semantic.output,
       inputs = {{wire="nefor.model.Input",type=turn_input}},
-      outputs = {pending_calls, M.declaration.semantic.outputs[2]},
+      outputs = {pending_calls, M.declaration.semantic.outputs[2], applied},
     },
     params = M.declaration.params,
     template = M.declaration.template,
     inputs = { turn_input = "nefor.model.Input" },
-    outputs = { pending_calls.wire, RESULT },
+    outputs = { pending_calls.wire, RESULT, applied.wire },
     signals = M.declaration.signals,
   },
   construct = function(id, params, emit, deps) return construct(id, params, emit, deps, "tools") end,
@@ -132,14 +134,14 @@ M.prompt_only = {
     approval = M.declaration.approval,
     type_variables = M.declaration.type_variables,
     semantic = {
-      input = prompt_type, output = M.declaration.semantic.output,
-      inputs = {{wire="nefor.model.Prompt",type=prompt_type}},
-      outputs = {M.declaration.semantic.outputs[2]},
+      input = turn_input, output = M.declaration.semantic.output,
+      inputs = {{wire="nefor.model.Prompt",type=turn_input}},
+      outputs = {M.declaration.semantic.outputs[2], applied},
     },
     params = M.declaration.params,
     template = M.declaration.template,
     inputs = { prompt = "nefor.model.Prompt" },
-    outputs = { RESULT },
+    outputs = { RESULT, applied.wire },
     signals = M.declaration.signals,
   },
   construct = function(id, params, emit, deps) return construct(id, params, emit, deps, "prompt") end,

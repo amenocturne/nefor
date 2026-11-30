@@ -1,0 +1,14 @@
+import nefor.graph as g
+import nefor.graph.named as named
+import nefor.turn.{GenerationSelection}
+
+type Input = Selection(GenerationSelection) | Applied(GenerationSelection)
+type Params {}
+
+let options: fn(String) -> named.NamedNode = |id| => {
+  let input = g.port(id, type_tag<Input>(), "nefor.options.Input")
+  let changed = g.port(id, type_tag<GenerationSelection>(), "nefor.options.Changed")
+  let actor = g.closed_actor(id, "nefor.factory.options", [], Params {}, g.store_port(input), [g.store_port(changed)], [])
+  let node = g.node(id, "ordinary", [actor], [], [], input, changed)
+  named.subgraph(node, [named.input_alternative("selection", node, "Selection"), named.input_alternative("applied", node, "Applied")], [named.whole_output("changed", node)])
+}

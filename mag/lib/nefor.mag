@@ -1,6 +1,10 @@
 // The convenience import for workflow authors: import nefor.{...} selects any
 // of these names. Each is declared, with its description, in the module it is
 // taken from below; every other nefor.* module is an internal detail.
+import nefor.llm.{}
+import nefor.turn.{}
+import nefor.nudges.{}
+import nefor.options.{}
 import nefor.actors.{}
 import nefor.artifact.{}
 import nefor.collections.{}
@@ -111,6 +115,14 @@ type AuthoredModel = nefor.actors.AuthoredModel
 type AgentConfig<M> = nefor.actors.AgentConfig<M>
 let agent = nefor.actors.agent
 let llm = nefor.actors.llm
+let llm_with_options = nefor.actors.llm_with_options
+let round_edge = nefor.llm.round_edge
+let nudges = nefor.nudges.nudges
+let options = nefor.options.options
+type PersonNudge = nefor.turn.PersonNudge
+type Round = nefor.turn.Round
+type NudgeRelease = nefor.nudges.Release
+type GenerationSelection = nefor.turn.GenerationSelection
 
 // Named graph authoring. edge and edge_into take port names; they are not
 // the two- and three-argument whole-node functions in nefor.graph.
@@ -137,3 +149,4 @@ let input_port = nefor.graph.named.input_port
 let output_port = nefor.graph.named.output_port
 let edge = nefor.graph.named.edge
 let edge_into = nefor.graph.named.edge_into
+let edge_case = nefor.graph.named.edge_case

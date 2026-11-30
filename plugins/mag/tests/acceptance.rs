@@ -1851,6 +1851,10 @@ enum ModelCase {
         expected: &'static str,
     },
     ToolRounds,
+    SplitPorts {
+        staged: bool,
+        cancel: bool,
+    },
     TwoModels,
     BadFeedback(Value, &'static str),
     PromptOnly,
@@ -1867,7 +1871,7 @@ async fn raw_model_rejects_missing_feedback_even_when_both_outputs_are_covered()
 }
 
 const MODEL_CALLS: &str = r#"  edge(model, "tool_calls", execute, "calls"),"#;
-const MODEL_RETURN: &str = r#"  edge_into(execute, "results", model, "tool_results", Into.Right),"#;
+const MODEL_RETURN: &str = r#"  round_edge(execute, "results", model, "tool_results"),"#;
 const STOCK_EXECUTOR: &str = r#"let executor = tools("execute", scope)"#;
 
 #[tokio::test]
@@ -1884,11 +1888,11 @@ async fn authored_model_rejects_crossed_stock_feedback_loops() {
     let source = two_models(false)
         .replace(
             MODEL_RETURN,
-            r#"  edge_into(execute, "results", other, "tool_results", Into.Right),"#,
+            r#"  round_edge(execute, "results", other, "tool_results"),"#,
         )
         .replace(
-            r#"edge_into(other_execute, "results", other,"#,
-            r#"edge_into(other_execute, "results", model,"#,
+            r#"round_edge(other_execute, "results", other,"#,
+            r#"round_edge(other_execute, "results", model,"#,
         );
     check_authored_model(ModelCase::BuildError {
         source,
@@ -1902,7 +1906,7 @@ async fn authored_model_rejects_prompt_on_the_results_side() {
     check_authored_model(ModelCase::BuildError {
         source: MODEL_NODE.replace(
             MODEL_RETURN,
-            r#"  edge_into(prompt("A"), "out", model, "tool_results", Into.Right),"#,
+            r#"  round_edge(prompt("A"), "out", model, "tool_results"),"#,
         ),
         expected: "edge A.out -> model.tool_results: incompatible type",
     })
@@ -1942,7 +1946,7 @@ let prompt:"#))
         .replace("  edge(prompt(\"C\"), \"out\", model, \"prompt\"),\n", "")
         .replace(MODEL_RETURN, &format!(r#"{MODEL_RETURN}
   edge(other, "tool_calls", other_execute, "calls"),
-  edge_into(other_execute, "results", other, "tool_results", Into.Right),"#))
+  round_edge(other_execute, "results", other, "tool_results"),"#))
         .replace("  edge(model, \"answer\", barrier, \"in\"),", "  edge(model, \"answer\", barrier, \"in\"),\n  edge(other, \"answer\", barrier, \"in\"),")
 }
 
@@ -1969,7 +1973,7 @@ let prompt:"#,
             &format!(
                 r#"{MODEL_RETURN}
   edge(model, "tool_calls", other_execute, "calls"),
-  edge_into(other_execute, "results", model, "tool_results", Into.Right),"#
+  round_edge(other_execute, "results", model, "tool_results"),"#
             ),
         );
     check_authored_model(ModelCase::BuildError {
@@ -2134,7 +2138,180 @@ async fn check_isolated_feedback(stdin: &mut ChildStdin, reader: &mut ProcessRea
     }
 }
 
+#[tokio::test]
+async fn authored_split_ports_apply_options_after_the_ordered_round() {
+    for staged in [false, true] {
+        check_authored_model(ModelCase::SplitPorts {
+            staged,
+            cancel: false,
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn authored_split_ports_discard_the_original_batch_after_model_cancel() {
+    for staged in [false, true] {
+        check_authored_model(ModelCase::SplitPorts {
+            staged,
+            cancel: true,
+        })
+        .await;
+    }
+}
+
+fn split_ports_program(staged: bool) -> String {
+    let mut source = MODEL_NODE
+        .replace(
+            "let pick:",
+            concat!(
+                include_str!("fixtures/model-node/split-ports.mag"),
+                "\nlet pick:"
+            ),
+        )
+        .replace("let model = llm(", "let model = llm_with_options(")
+        .replace(r#"  edge(prompt("C"), "out", model, "prompt"),"#, "")
+        .replace(
+            MODEL_CALLS,
+            concat!(
+                r#"  edge(model, "tool_calls", execute, "calls"),"#,
+                "\n",
+                r#"  edge(model, "tool_calls", settings_source, "trigger"),
+  edge(settings_source, "out", chooser, "selection"),
+  edge(chooser, "changed", model, "options"),
+  edge(model, "options_applied", chooser, "applied"),"#
+            ),
+        );
+    if staged {
+        source = source
+            .replace(r#""out", model, "prompt""#, r#""out", inbox, "in""#)
+            .replace(
+                MODEL_RETURN,
+                r#"  edge(execute, "results", inbox, "results"),
+  edge_case(inbox, "out", "Start", model, "prompt"),
+  edge_case(inbox, "out", "Resume", model, "tool_results"),
+  edge_case(inbox, "out", "Followup", model, "followup"),
+  edge(model, "tool_calls", note_source, "trigger"),
+  edge(note_source, "out", inbox, "nudge"),
+  edge(model, "answer", inbox, "answer"),"#,
+            )
+            .replace(
+                r#"edge(model, "answer", barrier"#,
+                r#"edge(inbox, "answer", barrier"#,
+            );
+    }
+    source
+}
+
+async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, cancel: bool) {
+    let object = |v: Value| v.as_object().unwrap().clone();
+    let mut requests = 0;
+    let mut invocations = std::collections::BTreeMap::new();
+    let mut ack = 0;
+    let mut cancel_applied = false;
+    let mut cancel_requested = false;
+    let mut sent_replies = false;
+    loop {
+        let event = read_outgoing(reader, "split ports").await;
+        let body = event_body(&event).unwrap();
+        match body_kind(body).unwrap() {
+            "conversation.provider.invoke.request" => {
+                requests += 1;
+                let request = body["request_id"].as_str().unwrap();
+                match requests {
+                    1 => {
+                        for id in ["first", "second"] {
+                            send_event(
+                                stdin,
+                                completion_event(
+                                    request,
+                                    "tool_call",
+                                    object(json!({"id":id,"name":"echo","arguments":{"slot":id}})),
+                                ),
+                            )
+                            .await;
+                        }
+                        send_event(
+                            stdin,
+                            completed(request, json!({"finish_reason":"tool_calls"})),
+                        )
+                        .await;
+                    }
+                    2 if !cancel => {
+                        assert_eq!(ack, 1);
+                        send_event(
+                            stdin,
+                            completed(request, json!({"text":"A done","finish_reason":"stop"})),
+                        )
+                        .await;
+                    }
+                    3 if !cancel => {
+                        assert_eq!(ack, 1);
+                        return;
+                    }
+                    _ => panic!("unexpected provider request: {body:?}"),
+                }
+            }
+            "mag.arrival" if body["from"] == "model" && body["wire"] == "nefor.options.Applied" => {
+                assert_eq!(body["value"]["value"]["model"], "new-model");
+                assert_eq!(requests, 1, "selection must not generate");
+                ack += 1;
+            }
+            k if k == format!("{GATE}.tool.invoke") && body["name"] == "echo" => {
+                invocations.insert(
+                    body["args"]["slot"].as_str().unwrap().to_owned(),
+                    body["id"].as_str().unwrap().to_owned(),
+                );
+            }
+            "mag.applied" if cancel => {
+                assert_eq!(body["ok"], true, "{body:?}");
+                cancel_applied = true;
+            }
+            "mag.diagnostic" if body["diagnostic"]["kind"] == "unused_tool_results" => {
+                assert!(cancel);
+                assert_eq!(requests, 1);
+                let diagnostic = &body["diagnostic"];
+                assert_eq!(diagnostic["reason"], "feedback_target_dead");
+                assert_eq!(diagnostic["slots"][0]["id"], "first");
+                assert_eq!(diagnostic["slots"][1]["id"], "second");
+                assert_eq!(diagnostic["slots"][1]["status"], "error");
+                return;
+            }
+            "mag.error" | "mag.run_failed" | "mag.run_result" => {
+                panic!("unexpected split run result: {body:?}")
+            }
+            _ => {}
+        }
+        if invocations.len() == 2 && ack == 1 && !sent_replies {
+            if cancel && !cancel_applied {
+                if !cancel_requested {
+                    cancel_requested = true;
+                    send_event(stdin, object(json!({"kind":"mag.apply","id":"stop-model","run_id":"standalone-model","artifact":{"format":"nefor.mag","version":4,"kind":"delta","delta":{"types":{},"actors":[],"routes":[],"messages":[],"nodes":[],"kills":["model"]}}}))).await;
+                }
+            } else {
+                sent_replies = true;
+                for id in ["second", "first"] {
+                    let mut reply = tool_result(&invocations[id], json!("one"));
+                    if id == "second" {
+                        reply.remove("output");
+                        reply.insert("error".into(), json!("slot two failed"));
+                    }
+                    write_env(
+                        stdin,
+                        Envelope::event(PluginName::new(GATE).unwrap(), Timestamp::now(), reply),
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+}
+
 async fn check_authored_model(case: ModelCase) {
+    let split = match &case {
+        ModelCase::SplitPorts { staged, cancel } => Some((*staged, *cancel)),
+        _ => None,
+    };
     let two_full_turns = matches!(&case, ModelCase::TwoModels);
     let prompt_only = matches!(
         &case,
@@ -2173,6 +2350,7 @@ async fn check_authored_model(case: ModelCase) {
             .replace("let pick:", concat!(include_str!("fixtures/model-node/project-answer.mag"), "\nlet pick:"))
             .replace("  edge(model, \"answer\", barrier, \"in\"),", "  edge(model, \"answer\", project_answer, \"in\"),\n  edge(project_answer, \"out\", barrier, \"in\"),"),
         ModelCase::TwoModels => two_models(false),
+        ModelCase::SplitPorts { staged, .. } => split_ports_program(*staged),
     };
     std::fs::write(project.join("main.mag"), program).unwrap();
     let sessions_root = temp.path().join("sessions");
@@ -2202,6 +2380,40 @@ async fn check_authored_model(case: ModelCase) {
                 .filter(|msg| msg["role"] == "tool")
                 .map(|msg| (msg["tool_call_id"].as_str().unwrap(), &msg["content"]))
                 .collect();
+            if let Some((staged, _)) = split {
+                let transcript: Vec<_> = messages
+                    .iter()
+                    .filter_map(|m| match m["role"].as_str() {
+                        Some("user") => m["content"].as_str(),
+                        Some("tool") => m["tool_call_id"].as_str(),
+                        _ => None,
+                    })
+                    .collect();
+                let mut expected = vec!["A"];
+                if native_round > 0 {
+                    expected.extend(["first", "second"]);
+                    if staged {
+                        expected.push("N");
+                    }
+                }
+                if native_round == 2 {
+                    expected.push("B");
+                }
+                assert_eq!(transcript, expected);
+                assert_eq!(
+                    request["model"],
+                    if native_round == 2 {
+                        "new-model"
+                    } else {
+                        "opus"
+                    }
+                );
+                if native_round == 2 {
+                    assert_eq!(request["reasoning_effort"], "high");
+                }
+                native_round += 1;
+                return;
+            }
             if two_full_turns {
                 assert_eq!(users.len(), 1);
                 assert!(matches!(users[0], "A" | "B"));
@@ -2301,6 +2513,10 @@ async fn check_authored_model(case: ModelCase) {
         "kind":"mag.execute", "id":"exec-model", "session_id":SESSION_ID, "run_id":"standalone-model", "artifact":artifact,
     }))).await;
 
+    if let Some((_, cancel)) = split {
+        check_split_ports(&mut stdin, &mut reader, cancel).await;
+        return;
+    }
     if two_full_turns {
         check_isolated_feedback(&mut stdin, &mut reader).await;
         return;

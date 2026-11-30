@@ -1,0 +1,11 @@
+import core.map as maps
+import nefor.{*>, GenerationSelection, PersonNudge, ToolCalls, edge_case, identity, llm_with_options, nudges, options, source, subgraph, whole_input, whole_output}
+
+let inbox = nudges("inbox")
+let chooser = options("options")
+let selection = GenerationSelection {provider: "chatgpt-provider", model: "new-model", reasoning_effort: nefor.contracts.identifier("high"), provider_options: maps.empty<String, JsonValue>()}
+import nefor.contracts.{}
+let settings = identity<ToolCalls>("settings-trigger") *> source("selection", selection)
+let settings_source = subgraph(settings, [whole_input("trigger", settings)], [whole_output("out", settings)])
+let note = identity<ToolCalls>("nudge-trigger") *> source("note", PersonNudge {text:"N"})
+let note_source = subgraph(note, [whole_input("trigger", note)], [whole_output("out", note)])

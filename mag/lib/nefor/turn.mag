@@ -1,0 +1,9 @@
+import nefor.wire as wire
+import nefor.contracts as contracts
+
+type PersonNudge {text: String}
+type Round {feedback: wire.ToolHandle, following: List<PersonNudge>}
+// Already resolved by the author-wired source. Compaction policy belongs to
+// the model node; changing generation settings does not change that policy.
+type GenerationSelection {provider: String, model: String, reasoning_effort: contracts.OptionalIdentifier, provider_options: Map<String, JsonValue>}
+type ModelInput = Left(String) | Right(Round) | Followup(List<PersonNudge>) | Options(GenerationSelection)

@@ -584,6 +584,7 @@ function M:deliver(dest_id, arrival, legacy_tag, legacy_message)
   end
   local dest = self.inventory.get(dest_id)
   if not dest or dest.state == "dead" then
+    if arrival.discard_tool_batch then arrival.discard_tool_batch("feedback_target_dead") end
     self.log.info(string.format("send dropped: target '%s' is dead", tostring(dest_id)))
     return
   end
@@ -845,7 +846,10 @@ function M:apply_completion(id, completion)
   -- Any real settle — ok or failed, routed or escalated — closes the busy
   -- window BEFORE the status type routes downstream, so the wire reads
   -- idle(this actor) → busy(dependent) in delivery order.
-  if completion.status == "ok" then
+  if completion.status == "idle" then
+    -- A synchronous control input acknowledged without completing a turn.
+    self:mark_idle(id)
+  elseif completion.status == "ok" then
     self:mark_idle(id)
     self:route_output(id, UNIT, { kind = UNIT, from = id })
   elseif completion.status == "failed" and completion.failure then

@@ -3,14 +3,14 @@ import nefor.{Graph, Into, add_edges, compile_topology, edge, edge_into, output,
 import nefor.contracts.{AgentError, TextAnswer}
 import core.types.{Result}
 type ModelAnswer = Result<AgentError, TextAnswer>
-import nefor.nudges.{PersonNudge, Release, nudges}
+import nefor.{PersonNudge, NudgeRelease, nudges}
 
 let gate = nudges("inbox")
 let text = source("prompt", "A")
 let prompt = subgraph(text, [], [whole_output("out", text)])
 let message = source("person", PersonNudge {text: "N"})
 let person = subgraph(message, [], [whole_output("out", message)])
-let sink = output<Either<Release, ModelAnswer>>("sink")
+let sink = output<Either<NudgeRelease, ModelAnswer>>("sink")
 let result = subgraph(sink, [whole_input("in", sink)], [])
 compile_topology((|graph| => add_edges(graph, [
   edge(prompt, "out", gate, "in"),

@@ -11,7 +11,8 @@ type StoredPort {endpoint: Endpoint, `type`: TypeDescriptor, type_id: SemanticTy
 type Projection {input: TypeDescriptor, output: TypeDescriptor, index: Int}
 type AdtTransform {owner: TypeDescriptor, payload: TypeDescriptor, constructor: String}
 type Assembly {inputs: List<TypeDescriptor>, output: TypeDescriptor, slot: Int, path: List<Int>, kind: String}
-type Transform = Unit(TypeDescriptor) | Project(Projection) | Pack(AdtTransform) | Unpack(AdtTransform) | Assemble(Assembly) | EmptyList(TypeDescriptor)
+type RoundTransform {feedback: TypeDescriptor, round: TypeDescriptor}
+type Transform = Unit(TypeDescriptor) | Project(Projection) | Pack(AdtTransform) | Unpack(AdtTransform) | Assemble(Assembly) | EmptyList(TypeDescriptor) | EmptyNudgeRound(RoundTransform)
 
 type TypedCapture {semantic_type: TypeDescriptor, semantic_type_id: SemanticTypeId, value: PackedValue}
 

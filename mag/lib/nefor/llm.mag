@@ -1,3 +1,4 @@
+import nefor.turn.{}
 import nefor.graph.named as named
 
 // Internal: the actors behind one agent node (entry adapter, model turn,
@@ -67,34 +68,35 @@ let output_contract: fn(TypeDescriptor) -> OutputContract = |descriptor| => {
 let llm_params: fn(AgentSpec, TypeDescriptor) -> LlmParams = |config, output| =>
   LlmParams {compaction_policy: get(config, "compaction_policy"), model: get(config, "model"), provider: get(config, "provider"), reasoning_effort: get(config, "reasoning_effort"), model_profile: get(config, "model_profile"), system: get(config, "system"), tools: get(get(config, "toolset"), "tools"), tool_approval_policy: get(get(config, "toolset"), "policy"), output_type: type_id(output), error_type: type_id(type_evidence(type_tag<nefor.contracts.AgentError>())), provider_error_type: type_id(type_evidence(type_tag<nefor.contracts.ProviderError>()))}
 
-type ModelInput = core.types.Either<String, nefor.wire.ToolHandle>
+type ModelInput = nefor.turn.ModelInput
 type ModelAnswer = core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>
 
-let tool_model: fn(String, AgentSpec) -> named.NamedNode = |id, config| => {
+let standalone_model: fn(String, AgentSpec, Bool) -> named.NamedNode = |id, config, options| => {
   let params = llm_params(config, type_evidence(type_tag<nefor.contracts.TextAnswer>()))
-  let input = nefor.graph.port(id, type_tag<ModelInput>(), "nefor.model.Input")
+  let has_tools = not((=)(count(get(get(config, "toolset"), "tools")), 0))
+  let input = nefor.graph.port(id, type_tag<ModelInput>(), if has_tools then "nefor.model.Input" else "nefor.model.Prompt")
   let calls = nefor.graph.port(id, type_tag<nefor.tools.ToolCalls>(), "nefor.tools.ToolCalls")
   let answer = nefor.graph.port(id, type_tag<ModelAnswer>(), "nefor.agent.Result")
-  let actor = nefor.graph.with_stock_toolset(nefor.graph.closed_actor(id, "nefor.factory.model-turn", [type_evidence(type_tag<ModelAnswer>())], params, nefor.graph.store_port(input), [nefor.graph.store_port(calls), nefor.graph.store_port(answer)], []), get(config, "toolset"))
-  let model = nefor.graph.node(id, "ordinary", [actor], [], [], input, answer)
-  // The whole input allows the author to explicitly pack Right with edge_into.
-  named.subgraph(model, [named.input_alternative("prompt", model, "Left"), named.whole_input("tool_results", model)], [named.wire_output("tool_calls", calls), named.whole_output("answer", model)])
+  let applied = nefor.graph.port(id, type_tag<nefor.turn.GenerationSelection>(), "nefor.options.Applied")
+  let outputs = concat([nefor.graph.store_port(answer)], concat(if has_tools then [nefor.graph.store_port(calls)] else ([]: List<nefor.graph.StoredPort>), if options then [nefor.graph.store_port(applied)] else ([]: List<nefor.graph.StoredPort>)))
+  let actor = nefor.graph.closed_actor(id, if has_tools then "nefor.factory.model-turn" else "nefor.factory.model-prompt", [type_evidence(type_tag<ModelAnswer>())], params, nefor.graph.store_port(input), outputs, [])
+  let model = nefor.graph.node(id, "ordinary", [if has_tools then nefor.graph.with_stock_toolset(actor, get(config, "toolset")) else actor], [], [], input, answer)
+  let base_ports = [named.input_alternative("prompt", model, "Left"), named.input_alternative("followup", model, "Followup")]
+  let round = if has_tools then [named.input_alternative("tool_results", model, "Right")] else ([]: List<named.InputPort>)
+  let selection = if options then [named.input_alternative("options", model, "Options")] else ([]: List<named.InputPort>)
+  let in_ports: List<named.InputPort> = concat(base_ports, concat(round, selection))
+  let out_ports: List<named.OutputPort> = concat([named.whole_output("answer", model)], concat(if has_tools then [named.wire_output("tool_calls", calls)] else ([]: List<named.OutputPort>), if options then [named.wire_output("options_applied", applied)] else ([]: List<named.OutputPort>)))
+  named.subgraph(model, in_ports, out_ports)
 }
 
-let prompt_model: fn(String, LlmParams) -> nefor.graph.Node<String, ModelAnswer> = |id, params| => {
-  let prompt = nefor.graph.port(id, type_tag<String>(), "nefor.model.Prompt")
-  let answer = nefor.graph.port(id, type_tag<ModelAnswer>(), "nefor.agent.Result")
-  let actor = nefor.graph.closed_actor(id, "nefor.factory.model-prompt", [type_evidence(type_tag<ModelAnswer>())], params, nefor.graph.store_port(prompt), [nefor.graph.store_port(answer)], [])
-  nefor.graph.node(id, "ordinary", [actor], [], [], prompt, answer)
-}
+let llm: fn(String, AgentSpec) -> named.NamedNode = |id, config| => standalone_model(id, config, false)
+let llm_with_options: fn(String, AgentSpec) -> named.NamedNode = |id, config| => standalone_model(id, config, true)
 
-let prompt_only: fn(String, AgentSpec) -> named.NamedNode = |id, config| => {
-  let model = prompt_model(id, llm_params(config, type_evidence(type_tag<nefor.contracts.TextAnswer>())))
-  named.subgraph(model, [named.whole_input("prompt", model)], [named.whole_output("answer", model)])
-}
-
-let llm: fn(String, AgentSpec) -> named.NamedNode = |id, config| =>
-  if (=)(count(get(get(config, "toolset"), "tools")), 0) then prompt_only(id, config) else tool_model(id, config)
+// Explicit transformation for a tool loop without a turn inbox.
+let round_edge: fn(named.NamedNode, String, named.NamedNode, String) -> nefor.graph.Edge = |from, out, to, in| =>
+  named.wire_edge(from, named.lookup_output(from, out), to, named.lookup_input(to, in), [nefor.mag.Transform.EmptyNudgeRound(nefor.mag.RoundTransform {
+    feedback: type_evidence(type_tag<nefor.wire.ToolHandle>()), round: type_evidence(type_tag<nefor.turn.Round>()),
+  })])
 
 let agent<I, O>: fn(String, AgentSpec) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, config| => {
   let input_type = type_tag<I>()

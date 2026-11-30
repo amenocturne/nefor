@@ -5,9 +5,11 @@ import nefor.graph.named as named
 import nefor.llm as model
 import nefor.wire as wire
 
-type PersonNudge {text: String}
+import nefor.turn as turn
+
+type PersonNudge = turn.PersonNudge
 type Input = Prompt(String) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Answer(model.ModelAnswer)
-type Round {feedback: wire.ToolHandle, following: List<PersonNudge>}
+type Round = turn.Round
 type Release = Start(String) | Resume(Round) | Followup(List<PersonNudge>)
 type Params {}
 

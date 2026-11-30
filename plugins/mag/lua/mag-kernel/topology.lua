@@ -87,6 +87,11 @@ local function validate_transforms(self, input, transforms, label)
           or spec.slot%1~=0 or spec.slot>=#spec.inputs
           or not self.semantic.accepts(spec.inputs[spec.slot+1],current) then return nil,step_label.." has invalid assembly" end
       current=spec.output
+    elseif constructor == "EmptyNudgeRound" then
+      if type(spec) ~= "table" or type(spec.feedback) ~= "table" or type(spec.round) ~= "table"
+          or spec.feedback.name ~= "nefor.wire.ToolHandle" or spec.round.name ~= "nefor.turn.Round"
+          or not self.semantic.accepts(spec.feedback, current) then return nil, step_label .. " has invalid round evidence" end
+      current = spec.round
     elseif constructor == "EmptyList" then
       if type(spec)~="table" then return nil,step_label.." has invalid list item" end
       current={kind="list",item=spec}
@@ -304,6 +309,13 @@ function M:transform(destination, arrival, transforms, start)
       reshaped = true
       transforms, index = remaining, 1
       goto continue
+    elseif constructor == "EmptyNudgeRound" then
+      reshaped = true
+      local function round(feedback)
+        return {feedback=feedback, following=nefor.json.mark_array({})}
+      end
+      current = self:derived(current, spec.round, current.protocol_wire,
+        round(raw), round(semantic), nil, true, map_observation(current, round))
     elseif constructor == "EmptyList" then
       reshaped = true
       local empty = nefor.json and nefor.json.mark_array and nefor.json.mark_array({}) or {}
@@ -412,39 +424,45 @@ function M:initial(message)
   end
 end
 
--- The executor can only dispose of a handed-off batch if the rejecting
--- consumer was the only destination. Do not carry the authority across
--- assembly or transformations that might select/change the batch.
+-- Only a single selected consumer may reject the original batch. Pack,
+-- matching Unpack, and empty-nudge wrapping preserve it unchanged; assembly
+-- and other reshaping do not transfer the callback.
+local function batch_preserved(steps)
+  for _, step in ipairs(steps) do
+    if step.constructor ~= "Pack" and step.constructor ~= "Unpack"
+        and step.constructor ~= "EmptyNudgeRound" then return false end
+  end
+  return true
+end
+
 function M:route(sender_id, wire, arrival)
   local discard = arrival.discard_tool_batch
   arrival.discard_tool_batch = nil
-  if discard then
-    if self:has_result_leaf(sender_id, wire) then discard = nil end
-    local consumers = 0
-    for _, route in ipairs(self.routes) do
-      if route.from.endpoint.value.id == sender_id and route.from.wire == wire then
-        consumers = consumers + 1
-      end
-    end
-    if consumers ~= 1 then discard = nil end
-  end
+  local routes = {}
+  local raw = payload_values(arrival)
   for _, route in ipairs(self.routes) do
     local _, source_id = endpoint(route.from)
     if source_id == sender_id and route.from.wire == wire then
-      local transformed = self:transform(address(route.to), arrival, route.transforms or {})
-      if transformed then
-        local _, destination_id = endpoint(route.to)
-        local steps = route.transforms or {}
-        local step = steps[1]
-        if #steps == 0 or (#steps == 1 and step.constructor == "Pack"
-            and step.value.constructor == "Right" and wire == "generic-tool.ToolHandle") then
-          transformed.discard_tool_batch = discard
-        end
-        transformed.edge_id = route.id
-        transformed.protocol_wire = route.to.wire
-        transformed.declared_type, transformed.declared_type_id = route.to.type, route.to.type_id
-        self.dispatch("actor", destination_id, route.to, transformed)
+      local first = (route.transforms or {})[1]
+      -- Mutually exclusive case routes aren't fanout for this arrival.
+      if not discard or not first or first.constructor ~= "Unpack"
+          or arrival.payload.dynamic or (type(raw) == "table" and raw.constructor == first.value.constructor) then
+        routes[#routes+1] = route
       end
+    end
+  end
+  if self:has_result_leaf(sender_id, wire) or #routes > 1 then discard = nil end
+  if discard and #routes == 0 then discard("feedback_without_route") end
+  for _, route in ipairs(routes) do
+    local steps = route.transforms or {}
+    local transformed = self:transform(address(route.to), arrival, steps)
+    if transformed then
+      local _, destination_id = endpoint(route.to)
+      if batch_preserved(steps) then transformed.discard_tool_batch = discard end
+      transformed.edge_id = route.id
+      transformed.protocol_wire = route.to.wire
+      transformed.declared_type, transformed.declared_type_id = route.to.type, route.to.type_id
+      self.dispatch("actor", destination_id, route.to, transformed)
     end
   end
 end

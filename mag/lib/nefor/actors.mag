@@ -66,3 +66,6 @@ let agent<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.
 // A direct-text model with no implicit executor or edges.
 let llm<M>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.named.NamedNode = |id, resolve_model, config| =>
   nefor.llm.llm(id, resolve_agent_spec(resolve_model, config))
+
+let llm_with_options<M>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.named.NamedNode = |id, resolve_model, config| =>
+  nefor.llm.llm_with_options(id, resolve_agent_spec(resolve_model, config))

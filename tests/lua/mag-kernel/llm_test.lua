@@ -1467,7 +1467,7 @@ local function generation_selection_with_compaction(tokens)
       latest_response_usage=usage and {kind="completed_response", total_tokens=usage}}})
   end
   local function feedback(id)
-    input("Right", {results=nefor.json.mark_array({{id=id, name="read", output="ok"}})})
+    input("Right", {feedback={results=nefor.json.mark_array({{id=id, name="read", output="ok"}})}, following=nefor.json.mark_array({})})
   end
   input("Left", "A")
   input("Left", "B")

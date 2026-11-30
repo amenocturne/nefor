@@ -1,9 +1,20 @@
 local kinds = require("kinds")
 local approval = require("node-approval")
 local M = {}
-local input = {kind="named", name="nefor.nudges.Input", arguments={}}
-local release = {kind="named", name="nefor.nudges.Release", arguments={}}
 local answer = {kind="variable", name="A"}
+local prompt = {kind="primitive", name="String"}
+local nudge = {kind="named", name="nefor.turn.PersonNudge", arguments={}}
+local input = {kind="adt", name="nefor.nudges.Input", arguments={}, constructors={
+  {name="Answer", payload=answer},
+  {name="Nudge", payload=nudge},
+  {name="Prompt", payload=prompt},
+  {name="Results", payload=require("factories.tool-result").declaration.semantic.input},
+}}
+local release = {kind="adt", name="nefor.nudges.Release", arguments={}, constructors={
+  {name="Followup", payload={kind="list", item=nudge}},
+  {name="Resume", payload={kind="named", name="nefor.turn.Round", arguments={}}},
+  {name="Start", payload=prompt},
+}}
 local OUT, ANSWER = "nefor.nudges.Release", "nefor.agent.Result"
 M.declaration = {
   name = "nudges", approval = approval.inert("turn inbox"), type_variables = {"A"},
@@ -15,8 +26,8 @@ M.declaration = {
 
 function M.construct(id, _, emit)
   local active, prompts, nudges = false, {}, {}
-  local function send(tag, value)
-    emit({kind=OUT, from=id, value={constructor=tag, value=value}})
+  local function send(tag, value, observation, discard)
+    emit({kind=OUT, from=id, value={constructor=tag, value=value}}, observation, discard)
   end
   local function take_nudges()
     local held = nudges
@@ -29,7 +40,8 @@ function M.construct(id, _, emit)
   end
   local instance = {id=id}
   function instance.deliver(activation)
-    local event = activation.messages[1].message.value
+    local incoming = activation.messages[1]
+    local event = incoming.message.value
     local tag, value = event.constructor, event.value
     if tag == "Prompt" then
       if active then prompts[#prompts+1] = value else active = true; send("Start", value) end
@@ -37,9 +49,17 @@ function M.construct(id, _, emit)
       nudges[#nudges+1] = value
       if not active then active = true; send("Followup", take_nudges()) end
     elseif not active then
+      local discard = incoming.arrival and incoming.arrival.discard_tool_batch
+      if discard then discard("feedback_without_open_inbox_turn") end
       return fail("nudges '" .. id .. "' received feedback without an open turn; route the starting input through this node")
     elseif tag == "Results" then
-      send("Resume", {feedback=value, following=take_nudges()})
+      local following = take_nudges()
+      local arrival = incoming.arrival
+      local observation = arrival and arrival.observation
+      if observation then
+        observation = {kind=observation.kind, value={constructor="Resume", value={feedback=observation.value.value, following=following}}}
+      end
+      send("Resume", {feedback=value, following=following}, observation, arrival and arrival.discard_tool_batch)
     elseif tag == "Answer" then
       emit({kind=ANSWER, from=id, value=value})
       if #nudges > 0 then send("Followup", take_nudges())

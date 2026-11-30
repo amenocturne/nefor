@@ -107,3 +107,12 @@ let edge_into: fn(NamedNode, String, NamedNode, String, g.Into) -> g.Edge = |fro
 }
 
 let routes: fn(g.Edge) -> List<g.StoredRoute> = |value| => get(value, "routes")
+
+// Route one named output alternative to a named payload input.
+let edge_case: fn(NamedNode, String, String, NamedNode, String) -> g.Edge = |from, out, constructor, to, in| => {
+  let source = lookup_output(from, out)
+  let destination = lookup_input(to, in)
+  let owner = output_type(source)
+  let payload = adt_constructor_payload(owner, constructor)
+  if descriptor_accepts(input_type(destination), payload) then wire_edge(from, source, to, destination, [g.Transform.Unpack(g.AdtTransform {owner: owner, payload: payload, constructor: constructor})]) else fail([str("edge_case ", address(id(from), out), " -> ", address(id(to), in), ": incompatible payload type")])
+}
