@@ -3,13 +3,14 @@
 -- on both directions: the binary's outbound envelopes go on the bus
 -- verbatim; inbound envelopes are re-encoded without the framework-only
 -- `replay` flag (the protocol parser at the binary rejects unknown
--- fields) but with `env.replay` envelopes preserved so chat/init.lua
--- can rebuild its transcript on resume.
+-- fields) but with replay envelopes and resume controls protected from
+-- drop-oldest delivery so chat/init.lua can rebuild its transcript.
 --
 -- The companion UI script lives at `examples/nefor-agent/chat/init.lua` and is
 -- loaded by the nefor-tui binary itself; the two run in different
 -- processes and share no Lua state.
 
+local session_protocol = require("nefor.session_protocol")
 local json = nefor.json
 
 local M = {}
@@ -35,7 +36,7 @@ function M.spawn_spec(command)
 
   local function to_plugin(envs)
     local payloads = {}
-    local contains_replay = false
+    local needs_protected_delivery = false
     for _, env in ipairs(envs) do
       if env.from ~= name then
         payloads[#payloads + 1] = json.encode({
@@ -44,15 +45,19 @@ function M.spawn_spec(command)
           ts   = env.ts,
           body = env.body,
         })
-        if env.replay == true then contains_replay = true end
+        local body = env.body
+        if env.replay == true or (type(body) == "table"
+            and type(body.resume_id) == "string" and body.resume_id ~= ""
+            and (body.kind == session_protocol.session_start.kind
+              or body.kind == session_protocol.resume_ended.kind)) then
+          needs_protected_delivery = true
+        end
       end
     end
 
-    if contains_replay then
-      -- Protect the complete dispatch batch, not just entries stamped
-      -- replay=true. `sessions.replay.end` flips the stamp before it is
-      -- appended, and resume completion follows it; both must stay ordered
-      -- behind the replay they frame even when the TUI consumes slowly.
+    if needs_protected_delivery then
+      -- Keep the whole callback ordered. The live opening and completion
+      -- can arrive in separate callbacks from the replay they delimit.
       nefor.engine.deliver_batch(name, payloads)
       return
     end

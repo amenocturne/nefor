@@ -48,6 +48,18 @@ local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local json = nefor.json
 local replay_window = require("core.replay_window")
+local event = require("core.event")
+
+-- Lifecycle commands and chunk framing only take effect on live delivery.
+-- Completion markers can still be replayed; consumers match the opening ID.
+local live_only = {
+  [session_protocol.new_requested.kind] = true,
+  [session_protocol.resume_requested.kind] = true,
+  [session_protocol.flush_requested.kind] = true,
+  [actor_protocol.shutdown.kind] = true,
+  [session_protocol.replay_start.kind] = true,
+  [session_protocol.replay_end.kind] = true,
+}
 
 do
   local addr_byte = string.byte(tostring({}):sub(-2, -2)) or 0
@@ -371,8 +383,11 @@ local function new(options, test_hooks)
           local ok, decoded = pcall(json.decode, line)
           if ok and type(decoded) == "table" and decoded.origin == "step"
               and type(decoded.payload) == "string" then
-            replay_entries[#replay_entries + 1] = decoded
-            replayed_entries = replayed_entries + 1
+            local saved = event.decode(decoded)
+            if not (saved and live_only[saved.kind]) then
+              replay_entries[#replay_entries + 1] = decoded
+              replayed_entries = replayed_entries + 1
+            end
           end
         end
 

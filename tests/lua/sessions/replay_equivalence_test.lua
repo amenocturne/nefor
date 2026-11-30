@@ -13,6 +13,22 @@ local function record(body, from, target)
   expected[#expected + 1] = { payload = payload, target = target }
   file:write(json.encode({ origin = "step", payload = payload, target = target }), "\n")
 end
+local session = require("nefor.session_protocol")
+local actor = require("nefor.actor_protocol")
+-- Saved lifecycle commands must not reach the bus, regardless of sender.
+-- Include both stray frame directions; only this opening can frame the scan.
+for index, body in ipairs({
+  session.new_requested { request_id = "saved-new" },
+  session.resume_requested { session_id = "other", request_id = "saved-resume" },
+  session.flush_requested { request_id = "saved-flush" },
+  actor.shutdown {},
+  session.replay_end { session_id = "equivalence", request_id = "saved-frame" },
+  session.replay_start { session_id = "equivalence", request_id = "saved-frame" },
+}) do
+  local from = index % 2 == 0 and "sessions" or "fixture"
+  local payload = json.encode({ type = "event", from = from, body = body })
+  file:write(json.encode({ origin = "step", payload = payload }), "\n")
+end
 local facts = {
   { kind = "created", conversation_id = "c", provenance = { surface = "lead" } },
   { kind = "active_selected", conversation_id = "c" },
@@ -51,7 +67,16 @@ local function run(decode)
   while cursor <= #sent do
     local entry = sent[cursor]
     local env = json.decode(entry.payload)
-    if env.from == "fixture" or env.body.kind == "conversation.fact.recorded" then
+    local kind = env.body.kind
+    assert(kind ~= session.new_requested.kind and kind ~= session.resume_requested.kind
+      and kind ~= session.flush_requested.kind and kind ~= actor.shutdown.kind,
+      "saved lifecycle command reached the bus: " .. kind)
+    if kind == session.replay_start.kind or kind == session.replay_end.kind then
+      assert(env.body.request_id == "request", "saved framing reached the bus")
+    elseif kind == session.resume_ended.kind then
+      assert(env.body.replayed == #expected, "completion counts only delivered records")
+      assert(env.body.resume_id == "opening-under-comparison")
+    elseif env.from == "fixture" or kind == "conversation.fact.recorded" then
       replayed[#replayed + 1] = entry
     end
     sessions.receive_msg(entry)

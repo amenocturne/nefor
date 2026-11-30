@@ -25,6 +25,58 @@ local function assert_true(cond, msg)
   end
 end
 
+-- A resume opening or completion can be the only envelope in a callback.
+do
+  local session = require("nefor.session_protocol")
+  local to_plugin = require("libs.compositors.chat_bridge").spawn_spec({ "mock-tui" }).to_plugin
+  local function event(body, replay)
+    return { type = "event", from = "sessions", body = body, replay = replay or false }
+  end
+  local opening = event(session.session_start { session_id = "s", from_resume = true, resume_id = "r" })
+  local completion = event(session.resume_ended { session_id = "s", resume_id = "r" })
+  local normal = event(session.session_start { session_id = "new" })
+  local batches = {}
+  nefor.engine.deliver_batch = function(peer, payloads)
+    assert_eq(peer, "nefor-tui")
+    batches[#batches + 1] = payloads
+  end
+
+  to_plugin({ opening })
+  to_plugin({ completion })
+  assert_eq(#batches, 2, "standalone controls each use protected delivery")
+  for index, expected in ipairs({ opening, completion }) do
+    assert_eq(#batches[index], 1)
+    local wire = json.decode(batches[index][1])
+    assert_eq(wire.body.kind, expected.body.kind)
+    assert_eq(wire.body.resume_id, "r")
+    assert_eq(wire.replay, nil, "no framework provenance on the wire")
+    assert_eq(expected.replay, false, "protection does not mark the live envelope as replay")
+  end
+  assert_eq(#_test.calls(), 0, "protected controls do not also use normal delivery")
+
+  local history = event({ kind = "conversation.fact.recorded" }, true)
+  local frame_end = event(session.replay_end { session_id = "s" })
+  to_plugin({ history, frame_end, completion })
+  assert_eq(#batches, 3)
+  assert_eq(#batches[3], 3)
+  for index, expected in ipairs({ history, frame_end, completion }) do
+    assert_eq(json.decode(batches[3][index]).body.kind, expected.body.kind, "batch keeps dispatch order")
+  end
+
+  local unrelated = event({ kind = "test.live", resume_id = "r" })
+  local no_id = event(session.resume_ended { session_id = "s" })
+  to_plugin({ normal, unrelated, no_id })
+  assert_eq(#batches, 3, "non-resume live traffic does not use protected delivery")
+  local deliveries = _test.calls()
+  assert_eq(#deliveries, 3)
+  for index, expected in ipairs({ normal, unrelated, no_id }) do
+    assert_eq(deliveries[index].target, "nefor-tui")
+    assert_eq(json.decode(deliveries[index].payload).body.kind, expected.body.kind)
+  end
+  _test.calls_clear()
+  nefor.engine.deliver_batch = nil
+end
+
 -- ----------------------------------------------------------------
 -- identity_spec preserves name and command
 -- ----------------------------------------------------------------
