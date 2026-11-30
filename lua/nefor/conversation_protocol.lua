@@ -23,6 +23,7 @@ return {
   context_notice_rejected = message("conversation.context.notice.rejected"),
   context_request = message("conversation.context.request"),
   context_snapshot = message("conversation.context.snapshot"),
+  diagnostic = message("conversation-manager.diagnostic"),
   fact_append = message("conversation.fact.append"),
   fact_recorded = message("conversation.fact.recorded"),
   fact_rejected = message("conversation.fact.rejected"),

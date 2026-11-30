@@ -84,8 +84,7 @@ function M.build(options)
   end
 
   local function diagnose(event, e)
-    send({
-      kind = "conversation-manager.diagnostic",
+    send(conversation_protocol.diagnostic {
       level = "error",
       code = e.code,
       event_id = type(event) == "table" and event.event_id or nil,

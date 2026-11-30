@@ -2559,17 +2559,19 @@ async fn send_completion_event(
     event: &str,
     fill: impl FnOnce(&mut Map<String, Value>),
 ) -> Result<(), ChatgptError> {
-    let mut body = Map::new();
-    if let Some(request_id) = request_id {
-        body.insert("request_id".into(), Value::String(request_id.to_owned()));
-    }
-    body.insert("event".into(), Value::String(event.to_owned()));
-    fill(&mut body);
-    send_event(
-        &ctx.out_tx,
-        make_event(format!("{}completion.event", ctx.args.event_prefix()), body),
-    )
-    .await
+    let mut fields = Map::new();
+    let body = if let Some(request_id) = request_id {
+        fill(&mut fields);
+        completion_event_body(&ctx.args, request_id, event, fields)
+    } else {
+        fields.insert("event".into(), Value::String(event.to_owned()));
+        fill(&mut fields);
+        make_event(
+            format!("{}completion.event", ctx.args.event_prefix()),
+            fields,
+        )
+    };
+    send_event(&ctx.out_tx, body).await
 }
 
 async fn handle_chat_create(
