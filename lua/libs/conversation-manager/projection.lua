@@ -65,7 +65,7 @@ local function continuation_contents(conversation, assistant_id)
   return by_exchange
 end
 
-local function projected_message(conversation, message, include_provider_context, tool_batches, for_delta)
+local function projected_message(conversation, message, include_provider_context, tool_batches, display_tool_results)
   local chunks = domain.copy(message.chunks)
   local text = {}
   local reasoning = {}
@@ -103,9 +103,9 @@ local function projected_message(conversation, message, include_provider_context
       else
         content = settlement_content(settlement)
       end
-      -- The provider reads the image from local canonical context. Deltas
-      -- copy the message for consumers that only need completion status.
-      if for_delta and model_context.is_image_media(content) then
+      -- The provider reads the image from local canonical context. Display
+      -- projections keep the media type without copying the image body.
+      if display_tool_results and model_context.is_image_media(content) then
         tool_image_media_type, content = content.media_type, nil
       else
         content = domain.copy(content)
@@ -278,12 +278,13 @@ local function latest_response(conversation, provider, model)
   return domain.copy(latest)
 end
 
-function M.conversation(conversation, include_provider_context)
+local function conversation_projection(conversation, include_provider_context, display_tool_results)
   if not conversation then return nil end
   local messages, active_message_ids, active_turn_ids, tool_batches = {}, {}, {}, {}
   for _, message in ipairs(conversation.messages) do
     if active_message(conversation, message) then
-      messages[#messages + 1] = projected_message(conversation, message, include_provider_context, tool_batches)
+      messages[#messages + 1] = projected_message(
+        conversation, message, include_provider_context, tool_batches, display_tool_results)
       active_message_ids[message.id] = true
       if message.turn_id then active_turn_ids[message.turn_id] = true end
     end
@@ -291,7 +292,7 @@ function M.conversation(conversation, include_provider_context)
   local exchanges = {}
   for _, exchange in ipairs(conversation.exchanges) do
     if active_message_ids[exchange.message_id] then
-      exchanges[#exchanges + 1] = projected_exchange(exchange)
+      exchanges[#exchanges + 1] = projected_exchange(exchange, display_tool_results and exchange.allocation == "continuation")
     end
   end
   local turns = {}
@@ -321,6 +322,14 @@ function M.conversation(conversation, include_provider_context)
     last_sequence = conversation.last_sequence,
     watermark = conversation.last_sequence,
   }
+end
+
+function M.conversation(conversation, include_provider_context)
+  return conversation_projection(conversation, include_provider_context)
+end
+
+function M.transcript(conversation)
+  return conversation_projection(conversation, false, true)
 end
 
 function M.context(conversation, options)

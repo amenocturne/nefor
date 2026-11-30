@@ -4818,6 +4818,118 @@ fn idle_double_escape_opens_rewind_picker_and_space_requests_canonical_rewind() 
 }
 
 #[test]
+fn rewind_retains_only_the_image_label_in_raw_tool_details() {
+    const IMAGE_BYTES: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+    const LABEL: &str = "[Image result: image/png]";
+    for replay in [false, true] {
+        let mut engine = Engine::new(120, 32).expect("engine");
+        load_chat_scenario(&mut engine);
+        activate_conversation(&mut engine, "rewind-image");
+        let mut sequence = 0;
+        let mut fact = |engine: &mut Engine, mut event: JsonValue| {
+            sequence += 1;
+            event["sequence"] = json!(sequence);
+            event["event_id"] = json!(format!("fact-{sequence}"));
+            event["conversation_id"] = json!("rewind-image");
+            dispatch_event(
+                engine,
+                json!({ "kind": "conversation.fact.recorded", "event": event, "replay": replay }),
+            );
+            sequence
+        };
+        let delta = |engine: &mut Engine, sequence, change| {
+            dispatch_event(
+                engine,
+                json!({
+                    "kind": "conversation.projection.delta", "conversation_id": "rewind-image",
+                    "sequence": sequence, "change": change, "replay": replay,
+                }),
+            );
+        };
+        fact(
+            &mut engine,
+            json!({ "kind": "created", "provenance": { "provider": "mock", "model": "offline" } }),
+        );
+        fact(
+            &mut engine,
+            json!({ "kind": "message_started", "message_id": "assistant", "role": "assistant" }),
+        );
+        fact(
+            &mut engine,
+            json!({ "kind": "tool_exchange_started", "message_id": "assistant", "exchange_id": "image-exchange", "tool_call_id": "image-call" }),
+        );
+        let call = fact(
+            &mut engine,
+            json!({ "kind": "tool_call_completed", "exchange_id": "image-exchange", "call": { "id": "image-call", "name": "read_image", "arguments": {} } }),
+        );
+        delta(
+            &mut engine,
+            call,
+            json!({ "kind": "tool_call_completed", "exchange": { "id": "image-exchange", "name": "read_image", "status": "call_completed", "arguments": {} } }),
+        );
+        fact(
+            &mut engine,
+            json!({ "kind": "message_completed", "message_id": "assistant" }),
+        );
+        fact(
+            &mut engine,
+            json!({ "kind": "message_started", "message_id": "result", "role": "tool", "tool_call_id": "image-call" }),
+        );
+        fact(
+            &mut engine,
+            json!({ "kind": "tool_result_recorded", "exchange_id": "image-exchange", "allocation": "continuation", "result": { "type": "media", "media_type": "image/png", "data": IMAGE_BYTES } }),
+        );
+        let result = fact(
+            &mut engine,
+            json!({ "kind": "message_completed", "message_id": "result" }),
+        );
+        delta(
+            &mut engine,
+            result,
+            json!({ "kind": "message_completed", "message": { "id": "result", "role": "tool", "tool_allocation": "continuation", "tool_exchange_id": "image-exchange", "tool_image_media_type": "image/png" } }),
+        );
+        let raw = |engine: &mut Engine| {
+            dispatch_event(
+                engine,
+                json!({ "kind": "input.submit", "value": "/raw image-exchange" }),
+            );
+            render_snapshot(engine)
+        };
+        let before = raw(&mut engine);
+        assert!(
+            before.contains(LABEL) && !before.contains(IMAGE_BYTES),
+            "before rewind, replay={replay}: {before}"
+        );
+        fact(
+            &mut engine,
+            json!({ "kind": "message_started", "message_id": "prompt", "role": "user" }),
+        );
+        fact(
+            &mut engine,
+            json!({ "kind": "content_chunk_appended", "message_id": "prompt", "chunk": { "kind": "text", "data": "Edit this" } }),
+        );
+        fact(
+            &mut engine,
+            json!({ "kind": "message_completed", "message_id": "prompt" }),
+        );
+        let rewind = fact(
+            &mut engine,
+            json!({ "kind": "rewind_committed", "target_history_id": [1, 1, 1], "expected_head": [1, 1, 1] }),
+        );
+        delta(&mut engine, rewind, json!({ "kind": "rewind_committed" }));
+        let after = raw(&mut engine);
+        assert!(
+            !after.contains(IMAGE_BYTES),
+            "raw image bytes after rewind, replay={replay}: {after}"
+        );
+        assert!(
+            after.contains(LABEL),
+            "missing image label after rewind, replay={replay}: {after}"
+        );
+    }
+}
+
+#[test]
 fn idle_rewind_third_escape_kills_active_worker_and_closes_picker() {
     let mut engine = Engine::new(80, 24).expect("engine");
     load_chat_scenario(&mut engine);

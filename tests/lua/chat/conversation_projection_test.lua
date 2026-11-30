@@ -459,7 +459,29 @@ do
     }))
     fact("turn_started", { turn_id = "t1", run_id = "r1" })
     message("u1", "user", "first", { turn_id = "t1" })
-    message("a1", "assistant", "answer", { turn_id = "t1" })
+    local canonical = require("libs.conversation-manager.projection")
+    local model_context = require("libs.model-context")
+    local image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+    local prepared, original_size = model_context.prepare_text(string.rep("text", model_context.ITEM_LIMIT))
+    local results = {
+      { id = "image", result = { type = "media", media_type = "image/png", data = image } },
+      { id = "text", result = prepared, original_size = original_size },
+      { id = "empty", result = "" },
+      { id = "missing" },
+    }
+    fact("message_started", { message_id = "a1", role = "assistant", turn_id = "t1" })
+    for _, result in ipairs(results) do
+      fact("tool_exchange_started", { message_id = "a1", exchange_id = result.id, tool_call_id = result.id })
+      fact("tool_call_completed", { exchange_id = result.id,
+        call = { id = result.id, name = "fixture", arguments = {} } })
+    end
+    fact("message_completed", { message_id = "a1" })
+    for _, result in ipairs(results) do
+      fact("message_started", { message_id = "tool:" .. result.id, role = "tool", tool_call_id = result.id })
+      fact("tool_result_recorded", { exchange_id = result.id, allocation = "continuation",
+        result = result.result, original_size = result.original_size })
+      fact("message_completed", { message_id = "tool:" .. result.id })
+    end
     fact("turn_completed", { turn_id = "t1", run_id = "r1", terminal = { summary = "retained summary" } })
     fact("response_usage_recorded", {
       request_id = "retained", provider = "mock", model = "offline",
@@ -470,7 +492,8 @@ do
       request_id = "removed", provider = "mock", model = "offline",
       latest_response_usage = { kind = "completed_response", total_tokens = 110 },
     })
-    fact("rewind_committed", { target_history_id = { 1, 1, 1 }, expected_head = { 1, 1, 1 } })
+    local head = state.facts.conversations.rewind.head
+    fact("rewind_committed", { target_history_id = head, expected_head = head })
     local rewind_sequence = sequence
     if replay then
       fact("message_started", { message_id = "u2-replacement", role = "user" })
@@ -484,7 +507,7 @@ do
     eq(#state.user_prompts, 1)
     eq(state.user_prompts[1].message_id, "u1")
     eq(state.user_prompts[1].text, "first")
-    eq(#state.history_head, 2)
+    eq(#state.history_head, #head - 1)
     eq(state.messages.u2, nil)
     eq(state.messages["u2-replacement"], nil)
     eq(actions[1].kind, "snapshot_reset")
@@ -495,6 +518,22 @@ do
     eq(actions[#actions - 2].kind, "turn_restored")
     eq(actions[#actions - 2].status, "completed")
     eq(actions[#actions - 2].terminal.summary, "retained summary")
+    local outputs = {}
+    for _, item in ipairs(actions) do
+      if item.kind == "tool_completed" then outputs[item.exchange_id] = item.output end
+    end
+    local folded = state.facts.conversations.rewind
+    local provider = {}
+    for _, item in ipairs(canonical.context(folded).messages) do
+      if item.role == "tool" then provider[item.tool_call_id] = item.content end
+    end
+    eq(outputs.image, "[Image result: image/png]", "rewind uses the delta image label")
+    eq(folded.exchange_by_id.image.result.data, image, "canonical settlement bytes stay intact")
+    eq(provider.image.data, image, "retained provider input still contains the exact image bytes")
+    assert(provider.text:find("[output truncated:", 1, true), "fixture must exercise an omission marker")
+    eq(outputs.text, provider.text, "rewind displays the complete model-facing text including the marker")
+    eq(outputs.empty, "", "rewind displays a genuinely empty result")
+    eq(outputs.missing, nil, "rewind does not invent a result body")
     if replay then
       state, actions = projection.reduce(state, {
         kind = "conversation.projection.delta", conversation_id = "rewind", sequence = sequence,

@@ -274,7 +274,7 @@ local function fold_recorded(facts, body)
     -- Replay can deliver later facts before this rewind's projection marker.
     -- Capture the branch at the fact, not at marker delivery.
     local rewinds = facts.rewinds[id] or {}
-    rewinds[event.sequence] = canonical_projection.conversation(folded)
+    rewinds[event.sequence] = canonical_projection.transcript(folded)
     facts.rewinds[id] = rewinds
   end
 end
