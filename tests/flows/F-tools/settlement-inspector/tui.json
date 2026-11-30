@@ -25,7 +25,7 @@
     {"kind":"key","key":"q"},
     {"kind":"wait_not_text","text":"completed node details","timeout_ms":5000},
     {"kind":"key","key":"Tab"},
-    {"kind":"paste","text":"/quit"},
+    {"kind":"type","text":"/quit"},
     {"kind":"wait_text","text":"/quit","timeout_ms":5000},
     {"kind":"key","key":"Enter"},
     {"kind":"wait_exit","timeout_ms":10000},

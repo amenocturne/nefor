@@ -567,6 +567,95 @@ end
 feedback_test("feedback-rejected", true)
 feedback_test("feedback-ambiguous", false)
 
+local function wrapped_terminal()
+  local run = "wrapped-terminal"
+  local graph = program(true)
+  local handle = graph.actors[2].outputs[1]
+  local wrapped = { kind = "adt", name = "fixture.WrappedHandle",
+    arguments = nefor.json.mark_array({}), constructors = { { name = "Wrapped", payload = handle.type } } }
+  graph.result = { from = { type = wrapped, type_id = nefor.semantic_type.id(wrapped),
+    leaves = { { port = handle, steps = { { constructor = "Pack",
+      value = { owner = wrapped, constructor = "Wrapped", payload = handle.type } } } } }, through = {} } }
+  assert(kernel.begin_run { run_id = run, session_id = "s2" }.ok)
+  local started = kernel.start(run, graph)
+  assert(started.ok, started.error)
+  local model = the_invoke(drain_emitted(), run)
+  assert_eq(kernel.bus_response { id = model.id, result = {
+    tool_calls = { { id = "wrapped-slot", name = "read", args = {} } },
+  } }, run)
+  local tool = the_invoke(drain_emitted(), run)
+  local body = "terminal full body · café\nsecond line"
+  assert_eq(kernel.bus_response { id = tool.id, result = body }, run)
+  local events = drain_emitted()
+  local arrivals = by_kind(events, "mag.arrival")
+  local source, terminal = arrivals[1], arrivals[2]
+  local complete = assert(by_kind(events, "mag.run_complete")[1])
+  local live = assert(kernel.take_run_complete(run))
+  assert_eq(#arrivals, 2)
+  assert_eq(source.from, "executor")
+  assert_eq(terminal.from, "mag.result")
+  assert(source.observation_seq < terminal.observation_seq and terminal.observation_seq < complete.observation_seq)
+  assert_eq(live.result.arrival_id, terminal.arrival_id)
+  assert_eq(live.result.semantic_type_id, graph.result.from.type_id)
+  assert_eq(live.result.constructor_id, terminal.constructor_id)
+  assert_eq(live.result.value.constructor, "Wrapped")
+  assert_eq(live.result.value.value.results[1].output, body)
+  assert_eq(complete.output_path, live.output_path)
+  local source_path = live.output_path:gsub("@arrival%-%d+%.output$", "@" .. source.arrival_id:gsub(":", "-") .. ".output")
+  assert_eq(nefor.json.decode(assert(files[source_path])).value.results[1].output, body)
+  assert_eq(nefor.json.decode(assert(files[live.output_path])).value.value.results[1].output, body)
+  for _, event in ipairs(events) do
+    local encoded = nefor.json.encode(event)
+    assert(not encoded:find("terminal full body", 1, true), event.kind .. " echoed the live tool body")
+  end
+  assert_eq(source.value.kind, "tool_result_status")
+  for _, projected in ipairs({ terminal.value, complete.result }) do
+    assert_eq(projected.kind, "tool_result_status")
+    assert_eq(projected.value.constructor, "Wrapped")
+    assert_eq(projected.value.value.results[1].id, "wrapped-slot")
+    assert_eq(projected.value.value.results[1].status, "ok")
+  end
+  kernel.end_run(run)
+  drain_emitted()
+end
+wrapped_terminal()
+
+-- No status observation is inferred from a matching semantic type or body.
+-- Test both a retained opaque sibling and projection back out of an assembly.
+do
+  local semantic = nefor.semantic_type
+  local topo = require("topology").new({ inventory = {}, semantic = semantic, dispatch = function() end, settle_result = function() end })
+  local descriptor = program(true).actors[2].outputs[1].type
+  local pair = { kind = "product", items = { descriptor, descriptor } }
+  local value = { results = { { id = "matching", output = "opaque body" } } }
+  local observation = require("result-observation").batch("results", value.results)
+  for _, position in ipairs({ 0, 1, 2 }) do
+    local assembled
+    for slot = 0, 1 do
+      local arrival = require("typed-value").factory({ arrival_id = "slot:" .. slot,
+        protocol_wire = "fixture", type = descriptor, type_id = semantic.id(descriptor),
+        payload = { value = value }, observation = slot == 0 and observation or nil })
+      local steps = { { constructor = "Assemble", value = { inputs = pair.items,
+        output = pair, slot = slot, path = { position }, kind = "product" } } }
+      if position < 2 then
+        steps[2] = { constructor = "Project", value = { input = pair, output = descriptor, index = position } }
+      end
+      assembled = topo:transform("result", arrival, steps)
+    end
+    assert(assembled)
+    if position == 0 then
+      assert_eq(assembled.observation.value.results[1].id, "matching")
+      assert_eq(assembled.observation.value.results[1].output, nil)
+    elseif position == 1 then
+      assert_eq(assembled.observation, nil)
+      assert_eq(assembled.payload.value.results[1].output, "opaque body")
+    else
+      assert_eq(assembled.observation.value[1].results[1].output, nil)
+      assert_eq(assembled.observation.value[2].results[1].output, "opaque body")
+    end
+  end
+end
+
 local persistence = require("libs.output-persistence")
 local function persist_slot(root, run_id, output)
   return persistence.persist_tool_slot(root, "s2", run_id, "firing:1", 1, output)

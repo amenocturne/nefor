@@ -2077,7 +2077,7 @@ fn artifact_modification(artifact: &Value) -> Result<Value, String> {
 }
 
 /// Terminal run reply on success: status, the declared boundary result INLINE
-/// (`result` — text/kind/structured payload, exactly what the boundary signalled
+/// (`result` — text/kind/structured payload, not the projection that may appear
 /// on `mag.run_complete`), and the persisted output PATH when the kernel's
 /// writer landed one. `persisted` reflects an actual write (an output path
 /// exists), not merely a wired writer.

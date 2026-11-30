@@ -406,8 +406,8 @@ local function new_run_context(meta)
   local cap_seq = 0
   local topo
   local router
-  local function publish_synthetic_result(actor, result, wire, descriptor, type_id, constructor_id, payload)
-    local artifact, arrival_id = router:synthesize_result(actor, wire, descriptor, type_id, constructor_id, payload)
+  local function publish_synthetic_result(actor, result, wire, descriptor, type_id, constructor_id, payload, observation)
+    local artifact, arrival_id = router:synthesize_result(actor, wire, descriptor, type_id, constructor_id, payload, observation)
     result.arrival_id = arrival_id
     return artifact
   end
@@ -416,8 +416,8 @@ local function new_run_context(meta)
     return settle_result("mag.result", result, function()
       transformed.payload.kind = result.kind
       return publish_synthetic_result("mag.result", result, result.kind,
-        transformed.type, transformed.type_id, result.constructor_id, transformed.payload)
-    end)
+        transformed.type, transformed.type_id, result.constructor_id, transformed.payload, transformed.observation)
+    end, transformed.observation)
   end
 
   router = routing.new({

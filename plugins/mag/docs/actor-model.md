@@ -555,10 +555,11 @@ Fanout and transforms that can change the batch do not carry this disposal autho
 The report carries an optional disposable full-output path. Reuse an absolute
 producer-owned full artifact even when it is no longer readable; do not write a
 summary as a substitute. Otherwise the executor writes a create-only file per
-slot. These files never participate in resume. A terminal result that is an
-untransformed stock tool outcome can use its status-only observation in
-`mag.run_complete`; the `mag.run_result` reply and the arrival artifact still
-carry the real graph value.
+slot. These files never participate in resume. The executor's status-only
+observation follows structural result transforms into the terminal arrival
+and `mag.run_complete`. Only inputs with a factory-supplied observation are
+projected; opaque sibling values are unchanged. The `mag.run_result` reply and
+arrival artifacts still carry the real graph values.
 
 In `provider-boundary.lua`, `deliver_input` validates the entire batch before
 calling `state:append`; it does not transfer disposal authority to

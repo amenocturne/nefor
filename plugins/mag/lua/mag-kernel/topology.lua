@@ -147,7 +147,7 @@ function M:validate_value(descriptor, value, label, arrival)
   end
 end
 
-function M:derived(arrival, descriptor, wire, value, semantic_value, constructor_id, preserve)
+function M:derived(arrival, descriptor, wire, value, semantic_value, constructor_id, preserve, observation, observation_shape)
   local _, _, source = payload_values(arrival)
   local payload = {kind = wire}
   if preserve then preserve_transport(source, payload) end
@@ -167,6 +167,8 @@ function M:derived(arrival, descriptor, wire, value, semantic_value, constructor
     product_position = -1,
     payload = payload,
     control_metadata = arrival.control_metadata,
+    observation = observation,
+    observation_shape = observation_shape,
   })
 end
 
@@ -190,19 +192,42 @@ function M:assemble(destination, spec, arrival, remaining)
     if not cohort.queues[index] or #cohort.queues[index] == 0 then return nil end
   end
   local values, semantics, entries = {}, {}, {}
+  local observation_kind, observed, slots = nil, {}, {}
   for index = 1, #cohort.inputs do
     entries[index] = table.remove(cohort.queues[index], 1)
-    local value, semantic = payload_values(entries[index].arrival)
+    local input = entries[index].arrival
+    local value, semantic = payload_values(input)
     values[index], semantics[index] = array_value(value), array_value(semantic)
-    self:validate_value(cohort.inputs[index], semantics[index], "assembly slot " .. tostring(index - 1), entries[index].arrival)
+    if input.observation then
+      observation_kind = input.observation.kind
+      observed[index] = array_value(input.observation.value)
+      slots[index] = { kind = input.observation.kind, shape = input.observation_shape }
+    else
+      observed[index] = values[index]
+    end
+    self:validate_value(cohort.inputs[index], semantics[index], "assembly slot " .. tostring(index - 1), input)
   end
   if nefor.json and nefor.json.mark_array then
     values, semantics = nefor.json.mark_array(values), nefor.json.mark_array(semantics)
   end
   self:validate_value(cohort.output, semantics, "assembly output")
+  local observation
+  if observation_kind then
+    observation = { kind = observation_kind, value = plain_data.copy(nefor.json.mark_array(observed)) }
+  end
   local first = entries[1]
   return self:derived(first.arrival, cohort.output, first.arrival.protocol_wire,
-    values, semantics, nil, false), first.remaining
+    values, semantics, nil, false, observation, observation and { slots = slots }), first.remaining
+end
+
+-- Apply structural value changes to the factory's observation in parallel
+-- with the live values. Only the sidecar confers provenance; payload shape
+-- (including arbitrary JSON in an assembly's other slots) never does.
+local function map_observation(arrival, map)
+  if not arrival.observation then return nil end
+  local observation = plain_data.copy(arrival.observation)
+  observation.value = map(observation.value)
+  return observation
 end
 
 function M:transform(destination, arrival, transforms, start)
@@ -223,20 +248,33 @@ function M:transform(destination, arrival, transforms, start)
       self:validate_value(spec.input, semantic, "Project input", current)
       reshaped = true
       local position = spec.index + 1
+      local function project(value) return type(value)=="table" and value[position] or nil end
+      local shape = current.observation_shape
+      local observation
+      if shape and shape.slots then
+        -- Selecting an opaque sibling drops the status projection entirely.
+        local slot = shape.slots[position]
+        if slot then
+          observation = { kind = slot.kind, value = project(current.observation.value) }
+        end
+        shape = slot and slot.shape
+      else
+        observation = map_observation(current, project)
+      end
       current = self:derived(current, spec.output, current.protocol_wire,
-        type(raw)=="table" and raw[position] or nil,
-        type(semantic)=="table" and semantic[position] or nil, nil, true)
+        project(raw), project(semantic), nil, true, observation, shape)
     elseif constructor == "Pack" then
       local evidence = self.semantic.constructor(spec.owner, spec.constructor)
       local dynamic = type(current.payload)=="table" and current.payload.dynamic
       if dynamic then
         current = self:derived(current, spec.owner, current.protocol_wire,
-          raw, semantic, evidence.id, true)
+          raw, semantic, evidence.id, true, current.observation, current.observation_shape)
       else
         reshaped = true
+        local function pack(value) return {constructor=spec.constructor,value=value} end
         current = self:derived(current, spec.owner, current.protocol_wire,
-          {constructor=spec.constructor,value=raw},
-          {constructor=spec.constructor,value=semantic}, evidence.id, true)
+          pack(raw), pack(semantic), evidence.id, true, map_observation(current, pack),
+          current.observation_shape and { payload = current.observation_shape })
       end
     elseif constructor == "Unpack" then
       local dynamic = type(current.payload)=="table" and current.payload.dynamic
@@ -244,15 +282,19 @@ function M:transform(destination, arrival, transforms, start)
         local evidence = self.semantic.constructor(spec.owner, spec.constructor)
         if current.constructor_id ~= evidence.id then return nil end
         current = self:derived(current, spec.payload, current.protocol_wire,
-          raw, semantic, evidence.payload_id, true)
+          raw, semantic, evidence.payload_id, true, current.observation, current.observation_shape)
       else
         if type(raw) ~= "table" or raw.constructor ~= spec.constructor then return nil end
         if type(semantic) ~= "table" or semantic.constructor ~= spec.constructor then
           error("Unpack semantic constructor differs from raw value", 0)
         end
         reshaped = true
+        local function unpack(value)
+          if type(value)=="table" then return value.value end
+        end
         current = self:derived(current, spec.payload, current.protocol_wire,
-          raw.value, semantic.value, nil, true)
+          unpack(raw), unpack(semantic), nil, true, map_observation(current, unpack),
+          current.observation_shape and current.observation_shape.payload)
       end
     elseif constructor == "Assemble" then
       local remaining = {}

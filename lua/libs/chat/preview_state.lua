@@ -222,8 +222,9 @@ function M.diagnostic(state, msg, now_ms)
   if type(msg.run_id) ~= "string" or type(msg.from) ~= "string"
       or type(msg.diagnostic) ~= "table" then return state end
   local d = msg.diagnostic
-  if d.kind == "unused_tool_results" and type(d.firing_id) == "string"
-      and (d.reason == "standalone_without_consumer" or d.reason == "incomplete_batch_killed") then
+  -- The executor records this disposition only for slots known not to have
+  -- entered model context. The reason explains the disposition, not its meaning.
+  if d.kind == "unused_tool_results" and type(d.firing_id) == "string" then
     return put_node(state, msg.run_id, msg.from, function(prev)
       local node = copy_map(prev)
       node.unused_tool_results = copy_map(prev.unused_tool_results)

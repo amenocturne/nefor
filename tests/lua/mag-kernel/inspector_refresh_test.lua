@@ -216,8 +216,8 @@ end
 
 local function final_unused_file()
   for _, case in ipairs({
-    { file = path .. "/inspector_popup_fixture.lua", expected = "local function", reason = "incomplete_batch_killed" },
-    { file = path .. "/no-output.txt", expected = "Full tool output unavailable", reason = "standalone_without_consumer" },
+    { file = path .. "/inspector_popup_fixture.lua", expected = "local function", reason = "feedback_rejected" },
+    { file = path .. "/no-output.txt", expected = "Full tool output unavailable", reason = "feedback_without_waiting_turn" },
     { file = path, expected = "Full tool output unavailable", reason = "incomplete_batch_killed" },
     { expected = "no full-output file was retained", reason = "standalone_without_consumer" },
   }) do
@@ -235,6 +235,20 @@ local function final_unused_file()
     assert(f.has("tool_result_not_settled"))
     disposition("firing:1")
     assert(f.has(case.expected) and not f.has("raw-transport:1") and #f.requests == 1)
+    -- Opening on replay after disposition reads the slot directly; it does not
+    -- first wait for a canonical lookup to fail.
+    local replay = fixture()
+    replay.batch(1)
+    replay.ordered(function()
+      replay.update("mag.diagnostic", { run_id = "run", from = "executor", diagnostic = {
+        kind = "unused_tool_results", firing_id = "firing:1", reason = case.reason,
+        slots = { { id = replay.call, index = 2, status = "ok", path = path .. "/wrong-slot.txt" },
+          { id = replay.call, index = 1, status = "ok", path = case.file } },
+      } })
+      replay.open()
+    end)
+    assert(replay.has(case.expected) and not replay.has("wrong-slot.txt"))
+    assert(#replay.requests == 0 and not replay.has("raw-transport:1"))
   end
 end
 

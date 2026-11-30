@@ -490,7 +490,7 @@ end
 
 -- The result node has only the terminal consumer; no inventory actor or
 -- downstream routes are needed for its output.
-function M:synthesize_result(id, wire, descriptor, type_id, constructor_id, payload)
+function M:synthesize_result(id, wire, descriptor, type_id, constructor_id, payload, observation)
   local arrival, output, ordinal = self:output_arrival({
     from = id,
     edge_id = "kernel:" .. id .. ":" .. wire,
@@ -499,6 +499,7 @@ function M:synthesize_result(id, wire, descriptor, type_id, constructor_id, payl
     type_id = type_id,
     constructor_id = constructor_id,
     payload = payload,
+    observation = observation,
   })
   local artifact = self.persist_output(id, output, ordinal)
   self:publish_arrival(arrival)
