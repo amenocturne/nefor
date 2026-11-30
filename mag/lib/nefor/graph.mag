@@ -610,7 +610,8 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
   let actors_by_id = get(analysis, "actors_by_id")
   let feedback = filter(is_model_feedback, routes)
   let route_pair: fn(StoredPort, StoredPort) -> String = |from, to| => canonical((port_address_key(from), port_address_key(to)))
-  let returns = fold(((|seen, route| => core.set.insert(seen, route_pair(get(route, "from"), get(route, "to")))) : fn(Set<String>, StoredRoute) -> Set<String>), core.set.empty<String>(), feedback)
+  let returns = group_by(((|route| => route_pair(get(route, "from"), get(route, "to"))) : fn(StoredRoute) -> String), feedback)
+  let returned_to = group_by(((|route| => port_address_key(get(route, "to"))) : fn(StoredRoute) -> String), feedback)
   let check_pair: fn(Actor, Actor) -> List<String> = |model, executor| => {
     let model_id = get(model, "id")
     let executor_id = get(executor, "id")
@@ -620,7 +621,7 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
     if not(stock_toolset_matches(model, executor)) then [str("model '", model_id, "' and tools '", executor_id, "' have different toolsets; use the same tool names and approval policy on both")] else []
   }
   let check_call_pair: fn(Actor, Actor) -> List<String> = |model, executor| => {
-    let has_return = filter(((|out| => core.set.contains(returns, route_pair(out, get(model, "input")))) : fn(StoredPort) -> Bool), get(executor, "outputs"))
+    let has_return = filter(((|out| => core.map.contains_key(returns, route_pair(out, get(model, "input")))) : fn(StoredPort) -> Bool), get(executor, "outputs"))
     if not(is_model_turn_input(get(model, "input"))) then [] else if not(stock_executor(executor)) then [] else
     if (=)(count(has_return), 0) then [str("tools '", get(executor, "id"), "' receives calls from model '", get(model, "id"), "' but does not return results to it; connect results to that model's Right input")] else []
   }
@@ -636,10 +637,29 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
     let executors = actors_at(get(route, "to"))
     if not((=)(get(from, "wire"), "nefor.tools.ToolCalls")) then [] else if (=)(count(models), 0) then [] else if (=)(count(executors), 0) then [] else check_call_pair(first(models), first(executors))
   }
-  let returned_to = fold(((|addresses, route| => core.set.insert(addresses, port_address_key(get(route, "to")))) : fn(Set<String>, StoredRoute) -> Set<String>), core.set.empty<String>(), feedback)
+  let endpoint_actor_id: fn(StoredPort) -> String = |port| => endpoint_id(get(port, "endpoint"))
+  let is_stock_port: fn(StoredPort) -> Bool = |port| => {
+    let owners = actors_at(port)
+    if (=)(count(owners), 0) then false else stock_executor(first(owners))
+  }
+  let multiple: fn(Int) -> Bool = |n| => if (=)(n, 0) then false else not((=)(n, 1))
+  let check_stock_cardinality: fn(Actor) -> List<String> = |model| => {
+    let input = get(model, "input")
+    if not(is_model_turn_input(input)) then ([]: List<String>) else (((| | => {
+      let id = get(model, "id")
+      // Projection already coalesces identical routes. Distinct routes to the
+      // same executor still dispatch separately, so count routes, not actors.
+      let calls = filter(((|route| => if (=)(get(get(route, "from"), "wire"), "nefor.tools.ToolCalls") then is_stock_port(get(route, "to")) else false) : fn(StoredRoute) -> Bool), __map_get_or(get(analysis, "routes_by_source_actor"), id, ([]: List<StoredRoute>)))
+      let executors = ordered_strings(map(((|route| => endpoint_actor_id(get(route, "to"))) : fn(StoredRoute) -> String), calls))
+      let stock_returns = filter(((|route| => is_stock_port(get(route, "from"))) : fn(StoredRoute) -> Bool), __map_get_or(returned_to, port_address_key(input), ([]: List<StoredRoute>)))
+      let call_errors = if multiple(count(executors)) then [str("model '", id, "' sends tool_calls to multiple stock executors ", canonical(executors), "; keep only one stock tools loop")] else if multiple(count(calls)) then [str("model '", id, "' has multiple tool_calls routes to stock tools '", first(executors), "'; keep only one calls route")] else ([]: List<String>)
+      let return_errors = if multiple(count(stock_returns)) then [str("model '", id, "' has multiple stock tool feedback routes from ", canonical(ordered_strings(map(((|route| => endpoint_actor_id(get(route, "from"))) : fn(StoredRoute) -> String), stock_returns))), "; keep only one results route to the model's Right input")] else ([]: List<String>)
+      concat(call_errors, return_errors)
+    }) : fn() -> List<String>))()
+  }
   let check_missing: fn(Actor) -> List<String> = |actor| => {
     let input = get(actor, "input")
-    let missing = if is_model_turn_input(input) then not(core.set.contains(returned_to, port_address_key(input))) else false
+    let missing = if is_model_turn_input(input) then not(core.map.contains_key(returned_to, port_address_key(input))) else false
     if missing then [str("model '", get(actor, "id"), "' is missing a tool feedback route; connect the executor's ToolHandle to this model's Right input")] else []
   }
   // Wrapping an executor in another node does not give its result output a new address.
@@ -650,7 +670,7 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
     let models = ordered_strings(map(((|peer| => endpoint_id(get(get(peer, "to"), "endpoint"))) : fn(StoredRoute) -> String), peers))
     if not((=)(count(models), 1)) then [str("model feedback executor endpoint '", endpoint_id(get(from, "endpoint")), "' is shared by models ", canonical(models), "; use a separate executor for each model")] else []
   }
-  ordered_strings(flat_map(((|errors| => errors) : fn(List<String>) -> List<String>), [flat_map(check_missing, actors), flat_map(check, feedback), flat_map(check_stock_return, feedback), flat_map(check_stock_calls, routes)]))
+  ordered_strings(flat_map(((|errors| => errors) : fn(List<String>) -> List<String>), [flat_map(check_missing, actors), flat_map(check, feedback), flat_map(check_stock_return, feedback), flat_map(check_stock_calls, routes), flat_map(check_stock_cardinality, actors)]))
 }
 
 let validate_routes_stage: fn(Graph, GraphAnalysis) -> core.validated.Validated<String, Graph> = |value, analysis| => {

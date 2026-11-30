@@ -1941,6 +1941,30 @@ async fn authored_model_rejects_a_shared_executor_endpoint() {
 }
 
 #[tokio::test]
+async fn authored_model_rejects_multiple_stock_executors_before_dispatch() {
+    let source = MODEL_NODE
+        .replace(
+            "let prompt:",
+            r#"let other_executor = tools("other-execute", scope)
+let other_execute = subgraph(other_executor, [whole_input("calls", other_executor)], [whole_output("results", other_executor)])
+let prompt:"#,
+        )
+        .replace(
+            MODEL_RETURN,
+            &format!(
+                r#"{MODEL_RETURN}
+  edge(model, "tool_calls", other_execute, "calls"),
+  edge_into(other_execute, "results", model, "tool_results", Into.Right),"#
+            ),
+        );
+    check_authored_model(ModelCase::BuildError {
+        source,
+        expected: "model 'model' sends tool_calls to multiple stock executors",
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn authored_model_keeps_identical_call_ids_in_separate_feedback_loops() {
     check_authored_model(ModelCase::TwoModels).await;
 }
@@ -2127,6 +2151,9 @@ async fn check_authored_model(case: ModelCase) {
             .replace(MODEL_CALLS, "")
             .replace(MODEL_RETURN, ""),
         ModelCase::ToolRounds => MODEL_NODE
+            // Repeating the same authored edges must not dispatch either leg twice.
+            .replace(MODEL_CALLS, &format!("{MODEL_CALLS}\n{MODEL_CALLS}"))
+            .replace(MODEL_RETURN, &format!("{MODEL_RETURN}\n{MODEL_RETURN}"))
             .replace("identity<Result<AgentError, TextAnswer>>", "identity<ProviderInput>")
             .replace("let pick:", concat!(include_str!("fixtures/model-node/project-answer.mag"), "\nlet pick:"))
             .replace("  edge(model, \"answer\", barrier, \"in\"),", "  edge(model, \"answer\", project_answer, \"in\"),\n  edge(project_answer, \"out\", barrier, \"in\"),"),
