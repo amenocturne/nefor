@@ -29,6 +29,15 @@ fn harness() -> Lua {
         .unwrap(),
     )
     .unwrap();
+    json.set(
+        "mark_array",
+        lua.create_function(|lua, table: Table| {
+            table.set_metatable(Some(lua.array_metatable()));
+            Ok(table)
+        })
+        .unwrap(),
+    )
+    .unwrap();
     nefor.set("json", json).unwrap();
 
     let typed = lua.create_table().unwrap();
