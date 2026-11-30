@@ -544,7 +544,8 @@ end
 -- announces readiness without writing conversation facts before a submit.
 do
   fresh_loop()
-  _test.fire_bus("sessions.resume_done", {})
+  _test.fire_bus("sessions.session_start", { session_id = session_id, from_resume = true, resume_id = "empty-opening" })
+  _test.fire_bus("sessions.resume_done", { session_id = session_id, resume_id = "empty-opening" })
   local query = assert(find_kind(decode_calls(), "conversation.context.request"))
   assert_eq(agentic_loop.is_ready(), false, "resume waits for canonical context")
   send_to_loop("conversation-manager", {
@@ -1879,6 +1880,7 @@ do
 
   -- A fresh instance receives only the persisted facts, in multiple chunks.
   fresh_loop()
+  _test.fire_bus("sessions.session_start", { session_id = "rewind-replay", from_resume = true, resume_id = "rewind-opening" })
   actor = new_manager()
   for i, body in ipairs(recorded) do
     _test.fire_bus("sessions.replay.start", { session_id = "rewind-replay", count = 1 })
@@ -1893,7 +1895,7 @@ do
   end
   assert_eq(find_kind(decode_calls(), "mag.load"), nil, "replayed input does not load a program")
   assert_eq(find_kind(decode_calls(), "conversation.context.request"), nil, "chunks do not query context")
-  _test.fire_bus("sessions.resume_done", { session_id = "rewind-replay" })
+  _test.fire_bus("sessions.resume_done", { session_id = "rewind-replay", resume_id = "rewind-opening" })
   local query = assert(find_kind(decode_calls(), "conversation.context.request"))
   assert_eq(query.body.scope, "active_lead")
   assert_eq(query.body.view, "model", "resume asks for metadata, not messages")
@@ -1910,6 +1912,7 @@ do
   assert_eq(agentic_loop.model_snapshot().reasoning_effort, "medium")
   assert_eq(find_kind(decode_calls(), "tool-gate.set_mode"), nil, "resume does not set process permission mode")
   manager_conversation_id = created.conversation_id
+  assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "replay does not launch a graph")
   local exec = begin_turn("post-resume")
   local overlay = exec.body.params_overlay["actor:8:lead.llm"]
   assert_eq(overlay.conversation_context, nil, "post-resume turn does not forward provider-private checkpoints")

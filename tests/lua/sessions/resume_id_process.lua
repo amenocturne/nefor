@@ -20,6 +20,20 @@ assert(not require("nefor.actor").start {
   { require("libs.tool-validator").permission_actor, { resume_id = boot_id } },
 })
 
+local loop = assert(require("libs.agentic-loop").new {
+  resume_id = boot_id,
+  current_session_id = sessions.current_id,
+  cancel_workflow_request = function() error("unexpected workflow cancellation") end,
+  sessions_root = nefor.fs.data_root() .. "/sessions",
+  tool_gate = "fixture-gate",
+  provider = "fixture-provider",
+  login_message = "fixture",
+  lead_program = { source_dir = lua_root, entry = "unused.mag" },
+})
+loop.install()
+runtime.spawn(loop)
+
+local context_requests = 0
 local opening, historic, stale, completed = nil, 0, 0, 0
 local ids = {}
 runtime.spawn {
@@ -28,7 +42,13 @@ runtime.spawn {
     local evt = event.decode(entry)
     if not evt then return end
     local kind, body = evt.kind, evt.body
-    if kind == protocol.session_start.kind then
+    if kind == "conversation.context.request" then
+      assert(body.scope == "active_lead", "resume must request active lead context")
+      context_requests = context_requests + 1
+      assert(context_requests == completed, "lead requested context before matching completion or more than once")
+    elseif kind == "mag.load" or kind == "mag.build" or kind == "mag.execute" then
+      error("historical input caused a graph effect: " .. kind)
+    elseif kind == protocol.session_start.kind then
       assert(body.from_resume and type(body.resume_id) == "string")
       assert(body.session_id == (completed == 0 and "first" or "second"))
       if completed == 0 then assert(body.resume_id == boot_id) end
@@ -52,6 +72,7 @@ runtime.spawn {
       if body.id ~= "live-" .. completed or completed == 0 then
         error("reconstruction replayed a popup: " .. body.id)
       end
+      assert(context_requests == completed, "matching completion did not request lead context")
       if completed == 1 then
         emit("fixture", nil, protocol.resume_requested { session_id = "second", request_id = "switch" })
       else
