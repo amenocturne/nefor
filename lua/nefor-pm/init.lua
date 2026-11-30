@@ -248,16 +248,16 @@ end
 
 local function read_lockfile()
   local fs = require_fs()
-  local res = fs.read_file(lockfile_path())
-  if not res.ok then
-    if fs.exists(lockfile_path()) then error("nefor-pm: cannot read lockfile: " .. tostring(res.error), 0) end
+  local path = lockfile_path()
+  local body, err = fs.read(path)
+  if body == nil then
+    if fs.exists(path) then error("nefor-pm: cannot read lockfile: " .. err, 0) end
     return {}
   end
-  local body = res.content or ""
-  if body == "" then error("nefor-pm: lockfile is invalid: " .. lockfile_path(), 0) end
+  if body == "" then error("nefor-pm: lockfile is invalid: " .. path, 0) end
   local ok, decoded = pcall(nefor.json.decode, body)
   if not ok or type(decoded) ~= "table" then
-    error("nefor-pm: lockfile is invalid: " .. lockfile_path(), 0)
+    error("nefor-pm: lockfile is invalid: " .. path, 0)
   end
   for name, entry in pairs(decoded) do
     local valid = type(name) == "string" and type(entry) == "table"
@@ -540,22 +540,24 @@ local function sync_checkout(opts, refresh)
   local sparse = normalize_sparse_paths(opts.sparse)
   local identity = {kind = "git", url = opts.url, commit = opts.ref:lower(), sparse = sparse}
   local marker = opts.dir .. "/.nefor-pm-checkout.json"
-  local recorded = fs.read_file(marker)
+  local recorded = fs.read(marker)
+  -- A binary file is not a checkout record, even though fs.read can read it.
+  local has_record = recorded ~= nil and utf8.len(recorded) ~= nil
   local same = false
-  if recorded.ok then
-    local ok, value = pcall(nefor.json.decode, recorded.content)
+  if has_record then
+    local ok, value = pcall(nefor.json.decode, recorded)
     same = ok and stable_encode(value) == stable_encode(identity)
   end
   local pin
   if opts.lockfile and fs.exists(opts.lockfile) then
-    local read = fs.read_file(opts.lockfile)
-    if not read.ok then fail(label, "cannot read checkout lock: " .. tostring(read.error)) end
-    pin = read.content:match("^%s*(%x+)%s*$")
+    local content, err = fs.read(opts.lockfile)
+    if content == nil then fail(label, "cannot read checkout lock: " .. err) end
+    pin = content:match("^%s*(%x+)%s*$")
     if not pin or #pin ~= 40 then fail(label, "checkout lock is invalid: " .. opts.lockfile) end
   end
   if fs.is_symlink(opts.dir) then fail(label, "cannot replace development symlink") end
   local exists = fs.exists(opts.dir)
-  if exists and (not is_cloned(opts.dir) or (not recorded.ok and not pin)) then fail(label, "cannot replace unowned checkout") end
+  if exists and (not is_cloned(opts.dir) or (not has_record and not pin)) then fail(label, "cannot replace unowned checkout") end
   local made = fs.mkdir_p(parent_dir(opts.dir))
   if not made.ok then fail(label, made.error) end
   local transaction

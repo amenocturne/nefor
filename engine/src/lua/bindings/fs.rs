@@ -1,7 +1,8 @@
 //! `nefor.fs` — synchronous filesystem primitives for Lua.
 //!
-//! Errors are returned as data (`{ ok = false, error = "..." }`) so the
-//! caller decides what to do — they never bubble up as Lua exceptions.
+//! `nefor.fs.read(path)` returns the file's raw bytes as a Lua string and
+//! a nil error, or nil and an I/O error string. Invalid argument types raise.
+//! Filesystem mutations return status tables (`{ ok = false, error = "..." }`).
 //! Boolean-shaped queries (`exists`, `is_dir`, `is_symlink`) return
 //! plain `bool` to keep the call-sites readable.
 //!
@@ -113,19 +114,16 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
     )?;
 
     fs_tbl.set(
-        "read_file",
-        lua.create_function(|lua, path: String| match fs::read_to_string(&path) {
-            Ok(content) => {
-                let t = lua.create_table()?;
-                t.set("ok", true)?;
-                t.set("content", content)?;
-                Ok(t)
-            }
-            Err(e) => {
-                let t = lua.create_table()?;
-                t.set("ok", false)?;
-                t.set("error", e.to_string())?;
-                Ok(t)
+        "read",
+        lua.create_function(|lua, path: mlua::Value| {
+            let mlua::Value::String(path) = path else {
+                return Err(mlua::Error::RuntimeError(
+                    "nefor.fs.read: expected a string path".into(),
+                ));
+            };
+            match fs::read(&*path.to_str()?) {
+                Ok(content) => Ok((Some(lua.create_string(content)?), None)),
+                Err(error) => Ok((None, Some(error.to_string()))),
             }
         })?,
     )?;
@@ -193,11 +191,6 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
         })?,
     )?;
 
-    fs_tbl.set(
-        "chdir",
-        lua.create_function(|lua, path: String| ok_or_err(lua, std::env::set_current_dir(&path)))?,
-    )?;
-
     nefor_tbl.set("fs", fs_tbl)?;
     Ok(())
 }
@@ -219,33 +212,6 @@ fn ok_or_err(lua: &Lua, result: std::io::Result<()>) -> mlua::Result<Table> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct CwdGuard {
-        original: PathBuf,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl CwdGuard {
-        fn capture() -> Self {
-            let lock = CWD_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-            let original = std::env::current_dir().expect("current directory");
-            Self {
-                original,
-                _lock: lock,
-            }
-        }
-    }
-
-    impl Drop for CwdGuard {
-        fn drop(&mut self) {
-            let restored = std::env::set_current_dir(&self.original);
-            if !std::thread::panicking() {
-                restored.expect("restore current directory");
-            }
-        }
-    }
 
     fn setup() -> Lua {
         setup_with_data_dir(PathBuf::from("/var/empty/nefor-test-data-dir"))
@@ -383,29 +349,53 @@ mod tests {
             .unwrap();
         assert!(ok);
         let content: String = lua
-            .load(format!(
-                r#"return nefor.fs.read_file("{}").content"#,
-                path.display()
-            ))
+            .load(format!(r#"return nefor.fs.read("{}")"#, path.display()))
             .eval()
             .unwrap();
         assert_eq!(content, "hello world");
     }
 
     #[test]
-    fn read_missing_file_returns_error_as_data() {
+    fn read_preserves_raw_bytes_and_empty_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("file");
         let lua = setup();
-        let (ok, err): (bool, Option<String>) = lua
+        lua.globals().set("path", path.to_str().unwrap()).unwrap();
+        for bytes in [b"\x00\xff\r\n".as_slice(), b""] {
+            fs::write(&path, bytes).unwrap();
+            let (content, error): (mlua::String, mlua::Value) =
+                lua.load("return nefor.fs.read(path)").eval().unwrap();
+            assert_eq!(content.as_bytes().as_ref(), bytes);
+            assert!(matches!(error, mlua::Value::Nil));
+        }
+    }
+
+    #[test]
+    fn read_returns_nil_and_io_error_for_missing_path_and_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lua = setup();
+        for path in [tmp.path().join("missing"), tmp.path().to_path_buf()] {
+            lua.globals().set("path", path.to_str().unwrap()).unwrap();
+            let (value, error): (mlua::Value, String) =
+                lua.load("return nefor.fs.read(path)").eval().unwrap();
+            assert!(matches!(value, mlua::Value::Nil));
+            assert_eq!(error, fs::read(path).unwrap_err().to_string());
+        }
+    }
+
+    #[test]
+    fn read_requires_an_explicit_string_path() {
+        setup()
             .load(
                 r#"
-                local r = nefor.fs.read_file("/nope/definitely/not/here.xyz")
-                return r.ok, r.error
+                assert(not pcall(nefor.fs.read))
+                for _, value in ipairs({false, 42, {}}) do
+                    assert(not pcall(nefor.fs.read, value))
+                end
                 "#,
             )
-            .eval()
+            .exec()
             .unwrap();
-        assert!(!ok);
-        assert!(err.is_some());
     }
 
     #[test]
@@ -475,65 +465,13 @@ mod tests {
 
     #[test]
     fn getcwd_returns_current_directory() {
-        let _lock = CWD_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let lua = setup();
         let cwd: Option<String> = lua.load("return nefor.fs.getcwd()").eval().unwrap();
         let cwd = cwd.expect("getcwd should return Some");
-        // The lock prevents the chdir regression from changing the
-        // process-wide directory between the binding and this assertion.
         assert!(
             std::path::Path::new(&cwd).is_dir(),
             "getcwd returned a path that is not a directory: {cwd:?}"
         );
-    }
-
-    #[test]
-    fn chdir_changes_directory_and_round_trips() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _cwd = CwdGuard::capture();
-        let lua = setup();
-        lua.globals()
-            .set("test_path", tmp.path().to_str().unwrap())
-            .unwrap();
-        let ok: bool = lua
-            .load(r#"return nefor.fs.chdir(test_path).ok"#)
-            .eval()
-            .unwrap();
-        assert!(ok);
-        let after: String = lua
-            .load("return nefor.fs.getcwd()")
-            .eval::<Option<String>>()
-            .unwrap()
-            .unwrap();
-        let expected = tmp.path().canonicalize().unwrap();
-        let actual = PathBuf::from(&after).canonicalize().unwrap();
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn cwd_guard_restores_during_unwind() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut original = None;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let cwd = CwdGuard::capture();
-            original = Some(cwd.original.clone());
-            std::env::set_current_dir(tmp.path()).unwrap();
-            panic!("deliberate unwind");
-        }));
-        assert!(result.is_err());
-        let _lock = CWD_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        assert_eq!(std::env::current_dir().unwrap(), original.unwrap());
-    }
-
-    #[test]
-    fn chdir_missing_path_returns_error() {
-        let _lock = CWD_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let lua = setup();
-        let ok: bool = lua
-            .load(r#"return nefor.fs.chdir("/nope/definitely/not/here").ok"#)
-            .eval()
-            .unwrap();
-        assert!(!ok);
     }
 
     #[test]

@@ -693,7 +693,10 @@ mod tests {
                  and type(nefor.process.run) == 'function' \
                  and type(nefor.fs) == 'table' \
                  and type(nefor.fs.mkdir_p) == 'function' \
-                 and type(nefor.fs.read_file) == 'function' \
+                 and type(nefor.fs.read) == 'function' \
+                 and nefor.fs.read_file == nil \
+                 and nefor.fs.chdir == nil \
+                 and type(nefor.fs.is_dir) == 'function' \
                  and type(nefor.plugins) == 'table'",
             )
             .eval()

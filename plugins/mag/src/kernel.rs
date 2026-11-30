@@ -925,8 +925,9 @@ fn install_json(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
 }
 
 /// `nefor.fs.*` — the subset the shared `output-persistence` lib needs:
-/// `data_root`, `sessions_root`, `mkdir_p`, `read_file`, `write_file`, `write_file_new`, `exists`.
-/// Errors return as data (`{ ok, error }`), matching the engine's `install_fs` convention.
+/// `data_root`, `sessions_root`, `mkdir_p`, `read`, `write_file`, `write_file_new`, `exists`.
+/// Matches the engine filesystem conventions: reads return bytes or nil and an
+/// error string; mutations return status tables (`{ ok, error }`).
 fn install_fs(
     lua: &Lua,
     nefor_tbl: &Table,
@@ -980,20 +981,17 @@ fn install_fs(
         })?,
     )?;
     fs_tbl.set(
-        "read_file",
-        lua.create_function(|lua, path: String| {
-            let t = lua.create_table()?;
-            match std::fs::read_to_string(&path) {
-                Ok(content) => {
-                    t.set("ok", true)?;
-                    t.set("content", content)?;
-                }
-                Err(e) => {
-                    t.set("ok", false)?;
-                    t.set("error", e.to_string())?;
-                }
+        "read",
+        lua.create_function(|lua, path: mlua::Value| {
+            let mlua::Value::String(path) = path else {
+                return Err(mlua::Error::RuntimeError(
+                    "nefor.fs.read: expected a string path".into(),
+                ));
+            };
+            match std::fs::read(&*path.to_str()?) {
+                Ok(content) => Ok((Some(lua.create_string(content)?), None)),
+                Err(error) => Ok((None, Some(error.to_string()))),
             }
-            Ok(t)
         })?,
     )?;
 

@@ -959,7 +959,7 @@ fn install_reconciles_config_upgrade_downgrade_and_update_refreshes_same_pin() {
       local builds = 0
       spec.build = function(p) builds = builds + 1; fs.write_file(p.dir .. "/bin/tool", p.ref) end
       spec.verify = function(p)
-        assert(fs.read_file(p.dir .. "/bin/tool").content == p.identity.commit)
+        assert(assert(fs.read(p.dir .. "/bin/tool")) == p.identity.commit)
         return {commit=p.identity.commit}
       end
       local r = pm.install({spec}).tool
@@ -971,16 +971,16 @@ fn install_reconciles_config_upgrade_downgrade_and_update_refreshes_same_pin() {
       assert(builds == 2)
       pm.update({spec})
       assert(builds == 3 and pm._internals.read_lockfile().tool.commit == first)
-      local lock = fs.read_file(pm._internals.lockfile_path()).content
+      local lock = assert(fs.read(pm._internals.lockfile_path()))
       spec.commit = second
       spec.build = function() error("failed build") end
       assert(not pcall(pm.install, {spec}))
-      assert(fs.read_file(pm.bin("tool")).content == first)
-      assert(fs.read_file(pm._internals.lockfile_path()).content == lock)
+      assert(assert(fs.read(pm.bin("tool"))) == first)
+      assert(assert(fs.read(pm._internals.lockfile_path())) == lock)
       spec.build = function(p) fs.write_file(p.dir .. "/bin/tool", p.ref) end
       spec.verify = function() error("wrong binary") end
       assert(not pcall(pm.install, {spec}))
-      assert(fs.read_file(pm.bin("tool")).content == first)
+      assert(assert(fs.read(pm.bin("tool"))) == first)
       spec.verify = nil
       local write = fs.write_file
       fs.write_file = function(path, value)
@@ -988,8 +988,8 @@ fn install_reconciles_config_upgrade_downgrade_and_update_refreshes_same_pin() {
         return write(path,value)
       end
       assert(not pcall(pm.install, {spec}))
-      assert(fs.read_file(pm.bin("tool")).content == first)
-      assert(fs.read_file(pm._internals.lockfile_path()).content == lock)
+      assert(assert(fs.read(pm.bin("tool"))) == first)
+      assert(assert(fs.read(pm._internals.lockfile_path())) == lock)
       fs.write_file = write
     "#).exec().expect("config reconciliation and transactional failures");
 }
@@ -1199,18 +1199,18 @@ fn git_identity_includes_repository_and_subtree_and_checkout_lock_failures_roll_
       assert(fs.exists(root .. "/test-lib.lua") and not fs.exists(root .. "/rust-bin"))
       spec.path = "rust-bin"
       pm.install({spec})
-      assert(fs.read_file(root .. "/README").content == "decoy\n" and not fs.exists(root .. "/test-lib.lua"))
-      local lock = fs.read_file(pm._internals.lockfile_path()).content
+      assert(assert(fs.read(root .. "/README")) == "decoy\n" and not fs.exists(root .. "/test-lib.lua"))
+      local lock = assert(fs.read(pm._internals.lockfile_path()))
       spec.path = "absent"
       assert(not pcall(pm.install, {spec}))
-      assert(fs.read_file(root .. "/README").content == "decoy\n")
+      assert(assert(fs.read(root .. "/README")) == "decoy\n")
       spec.path, spec.url = "rust-bin", url .. "-offline"
       local ok, err = pcall(pm.install, {spec})
       assert(not ok and tostring(err):find(spec.url, 1, true))
-      assert(fs.read_file(pm._internals.lockfile_path()).content == lock)
+      assert(assert(fs.read(pm._internals.lockfile_path())) == lock)
       local checkout = {name="source",dir=fs.data_root() .. "/checkout",url=url,ref=first,ref_kind="commit",lockfile=fs.data_root() .. "/checkout.commit"}
       pm.sync_checkout(checkout)
-      local old = fs.read_file(checkout.lockfile).content
+      local old = assert(fs.read(checkout.lockfile))
       local write = fs.write_file
       fs.write_file = function(path, value)
         if path == checkout.lockfile .. ".tmp" then return {ok=false,error="lock denied"} end
@@ -1218,8 +1218,8 @@ fn git_identity_includes_repository_and_subtree_and_checkout_lock_failures_roll_
       end
       local ok, err = pcall(pm.update_checkout, checkout)
       assert(not ok and tostring(err):find("lock denied", 1, true))
-      assert(fs.read_file(checkout.lockfile).content == old)
-      assert(fs.read_file(checkout.dir .. "/README.md").content == "root\n")
+      assert(assert(fs.read(checkout.lockfile)) == old)
+      assert(assert(fs.read(checkout.dir .. "/README.md")) == "root\n")
       fs.write_file = write
       checkout.ref = "main"
       assert(not pcall(pm.sync_checkout, checkout), "symbolic revisions have no fallback")
@@ -2217,7 +2217,7 @@ fn archives_install_cache_and_upgrade_exact_pins_without_build_tools() {
         end
         pm.install({{spec}}, opts)
         assert(events[#events] == "Ready")
-        assert(nefor.fs.read_file(pm.bin("tool")).content == "first")
+        assert(assert(nefor.fs.read(pm.bin("tool"))) == "first")
         events = {{}}
         nefor.process.run = function() error("cached install started a process") end
         pm.install({{spec}}, opts)
@@ -2228,9 +2228,9 @@ fn archives_install_cache_and_upgrade_exact_pins_without_build_tools() {
     lua.load(format!(
         r#"
         pm.install({{{}}}, opts)
-        assert(nefor.fs.read_file(pm.bin("tool")).content == "second", "install adopts declaration")
+        assert(assert(nefor.fs.read(pm.bin("tool"))) == "second", "install adopts declaration")
         pm.update({{{}}}, opts)
-        assert(nefor.fs.read_file(pm.bin("tool")).content == "second")
+        assert(assert(nefor.fs.read(pm.bin("tool"))) == "second")
         assert(pm._internals.read_lockfile().tool.sha256 == "{}")
     "#,
         archive_spec(&url, &digest),
@@ -2268,12 +2268,12 @@ fn archive_verification_reports_actual_binary_and_rejects_cached_mismatch_offlin
       local fetch = http.new_from_uri
       http.new_from_uri = function() error("offline download denied") end
       assert(pm.install({{older}}).tool.verification.version == "0.2.0")
-      local lock = fs.read_file(pm._internals.lockfile_path()).content
-      local binary = fs.read_file(pm.bin("tool")).content
+      local lock = assert(fs.read(pm._internals.lockfile_path()))
+      local binary = assert(fs.read(pm.bin("tool")))
       local ok, err = pcall(pm.install, {{newer}})
       assert(not ok and tostring(err):find("desired", 1, true) and tostring(err):find(newer.archive.sha256, 1, true))
-      assert(fs.read_file(pm._internals.lockfile_path()).content == lock)
-      assert(fs.read_file(pm.bin("tool")).content == binary)
+      assert(assert(fs.read(pm._internals.lockfile_path())) == lock)
+      assert(assert(fs.read(pm.bin("tool"))) == binary)
       fs.write_file(pm.bin("tool"), "#!/bin/sh\necho da 0.9.0\n")
       assert(not pcall(pm.install, {{older}}), "marker cannot hide wrong cached binary")
       fs.write_file(pm.bin("tool"), "#!/bin/sh\nexit 0\n")
@@ -2282,8 +2282,8 @@ fn archive_verification_reports_actual_binary_and_rejects_cached_mismatch_offlin
       local bad = {}
       bad.verify = older.verify
       assert(not pcall(pm.install, {{bad}}), "staged wrong version fails")
-      assert(fs.read_file(pm._internals.lockfile_path()).content == lock)
-      assert(fs.read_file(pm.bin("tool")).content == "#!/bin/sh\nexit 0\n")
+      assert(assert(fs.read(pm._internals.lockfile_path())) == lock)
+      assert(assert(fs.read(pm.bin("tool"))) == "#!/bin/sh\nexit 0\n")
       fs.write_file(pm.bin("tool"), binary)
       local refreshed = pm.update({{older}}).tool
       assert(refreshed.verification.version == "0.2.0")
@@ -2375,7 +2375,7 @@ fn archive_failures_preserve_previous_installation_and_lock() {
             }})
             assert(not ok and tostring(err):find("{expected}", 1, true), tostring(err))
             for _, phase in ipairs(events) do assert(phase ~= "Ready") end
-            assert(nefor.fs.read_file(pm.bin("tool")).content == "original")
+            assert(assert(nefor.fs.read(pm.bin("tool"))) == "original")
         "#
             ))
             .exec()
@@ -2412,7 +2412,7 @@ fn archive_cleanup_failure_does_not_misreport_a_committed_install() {
       local ready = false
       pm.install({{{}}}, {{ on_progress = function(_, phase) ready = phase == "Ready" end }})
       assert(ready)
-      assert(nefor.fs.read_file(pm.bin("tool")).content == "release")
+      assert(assert(nefor.fs.read(pm.bin("tool"))) == "release")
       assert(pm._internals.read_lockfile().tool.sha256 == "{}")
     "#,
             archive_spec(&url, &digest),
@@ -2437,7 +2437,7 @@ fn archives_replace_managed_git_but_refuse_unowned_directories_and_dev_links() {
         local pm = require("nefor-pm")
         pm.install({{{{ name = "tool", url = "{git_url}", commit = "{pin}" }}}})
         pm.install({{{}}})
-        assert(nefor.fs.read_file(pm.bin("tool")).content == "release")
+        assert(assert(nefor.fs.read(pm.bin("tool"))) == "release")
         assert(not nefor.fs.exists(pm.root("tool") .. "/.git"))
     "#,
         archive_spec(&url, &digest)

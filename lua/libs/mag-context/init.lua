@@ -57,12 +57,10 @@ local function nonempty(value, label)
 end
 
 local function read_file(path)
-  if nefor and nefor.fs and type(nefor.fs.read_file) == "function" then
-    local result = nefor.fs.read_file(path)
-    if type(result) == "table" and result.ok and type(result.content) == "string" then
-      return result.content
-    end
-    error("mag-context: cannot read " .. path .. ": " .. tostring(result and result.error), 3)
+  if nefor and nefor.fs and type(nefor.fs.read) == "function" then
+    local content, err = nefor.fs.read(path)
+    if content ~= nil then return content end
+    error("mag-context: cannot read " .. path .. ": " .. err, 3)
   end
   local file, open_error = io.open(path, "r")
   if not file then error("mag-context: cannot read " .. path .. ": " .. tostring(open_error), 3) end

@@ -176,12 +176,12 @@ function M.construct(id, params, emit, deps)
     return result
   end
   local function validate_draft()
-    local read = nefor.fs.read_file(draft)
-    if not read.ok then
+    local bytes, err = nefor.fs.read(draft)
+    if bytes == nil then
       return { status = "operational_error", error = { code = "draft_read_failed", operation = "read",
-        draft = draft, message = read.error, action = "Create the draft with write_output, or repair the file operation and try again." } }
+        draft = draft, message = err, action = "Create the draft with write_output, or repair the file operation and try again." } }
     end
-    local checked = nefor.typed_json.validate(params.schema, read.content)
+    local checked = nefor.typed_json.validate(params.schema, bytes)
     if checked.ok then return { status = "valid", value = checked.value } end
     return { status = "invalid", error = checked.error, violations = checked.violations,
       message = diagnostic(checked) }
@@ -198,15 +198,15 @@ function M.construct(id, params, emit, deps)
     end
     local content = args.new_string
     if args.old_string ~= nil then
-      local read = nefor.fs.read_file(draft)
-      if not read.ok then return receipt("edit", "failed", { error = { code = "draft_read_failed", message = read.error, operation = "read", draft = draft, action = "Create the draft with write_output before editing it." } }) end
-      local first, last = read.content:find(args.old_string, 1, true)
-      if args.old_string == "" or not first or read.content:find(args.old_string, first + 1, true) then
+      local bytes, err = nefor.fs.read(draft)
+      if bytes == nil then return receipt("edit", "failed", { error = { code = "draft_read_failed", message = err, operation = "read", draft = draft, action = "Create the draft with write_output before editing it." } }) end
+      local first, last = bytes:find(args.old_string, 1, true)
+      if args.old_string == "" or not first or bytes:find(args.old_string, first + 1, true) then
         return receipt("edit", "failed", { error = { code = first and "non_unique_match" or "missing_match",
           message = "old_string must be nonempty and match exactly once; draft unchanged.",
-          excerpt = excerpt(read.content, first) } })
+          excerpt = excerpt(bytes, first) } })
       end
-      content = read.content:sub(1, first - 1) .. args.new_string .. read.content:sub(last + 1)
+      content = bytes:sub(1, first - 1) .. args.new_string .. bytes:sub(last + 1)
     end
     local created = nefor.fs.mkdir_p(directory)
     if not created.ok then return receipt("write", "failed", { error = {

@@ -11,9 +11,9 @@ nefor.opaque_id = function() serial = serial + 1; return tostring(serial) end
 nefor.fs = {
   data_root = function() return "/runtime-data" end,
   mkdir_p = function() return { ok = true } end,
-  read_file = function(path)
-    if files[path] == nil then return { ok = false, error = "not found" } end
-    return { ok = true, content = files[path] }
+  read = function(path)
+    if files[path] == nil then return nil, "not found" end
+    return files[path], nil
   end,
   write_file_atomic = function(path, text)
     if text == "FAIL_IO" then return { ok = false, error = "disk unavailable" } end
@@ -218,6 +218,7 @@ actor.deliver({messages = {{message = {text = "next assignment"}}}})
 reply(actor, out, {call("submit_output")})
 calls = receipts(actor, facts)
 assert(calls[1].draft ~= draft and calls[1].submission == "rejected" and calls[1].validation.status == "operational_error")
+assert(calls[1].validation.error.code == "draft_read_failed" and calls[1].validation.error.message == "not found")
 -- Dynamic values emit only after complete collection validation.
 for _, value in ipairs({'[]', '[{"content":"first"},{"content":"second"}]'}) do
   local dynamic, dynamic_out = make(true)

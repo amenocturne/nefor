@@ -49,7 +49,7 @@ function M.install(spec, root, locked, progress, run, refresh)
   if fs.is_symlink(target) then fail("archive install cannot replace a development symlink: " .. target) end
   local exists = fs.exists(target)
   if exists and not locked then fail("archive install cannot replace an unowned directory: " .. target) end
-  local marker = fs.read_file(target .. "/" .. MARKER)
+  local marker = fs.read(target .. "/" .. MARKER)
   local evidence
   local function verify(dir)
     if spec.verify then
@@ -58,8 +58,8 @@ function M.install(spec, root, locked, progress, run, refresh)
       return value
     end
   end
-  if not refresh and exists and same(locked, desired) and marker.ok then
-    local ok, installed = pcall(nefor.json.decode, marker.content)
+  if not refresh and exists and same(locked, desired) and marker ~= nil then
+    local ok, installed = pcall(nefor.json.decode, marker)
     if ok and same(installed, desired) then return desired, nil, verify(target) end
   end
 
