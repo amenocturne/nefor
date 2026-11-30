@@ -27,13 +27,11 @@ end
 
 -- At replacement init, signal 0 still sees a zombie. Checking here (not
 -- after the wrapper exits) distinguishes a reaped engine from an overlapping one.
-local probe = nefor.process.run {
-  cmd = "/bin/sh",
-  args = { "-c", [[
+local probe, probe_error = nefor.engine.exec { "/bin/sh", "-c", [[
     printf '%s\n' "$PPID"
     if [ -n "$1" ] && kill -0 "$1" 2>/dev/null; then exit 1; fi
-  ]], "probe", previous_pid },
-}
+  ]], "probe", previous_pid }
+assert(probe, probe_error)
 local pid = assert(tonumber(probe.stdout), "could not determine engine PID: " .. probe.stderr)
 assert(probe.code == 0, "replacement engine initialized before first engine was reaped")
 record(phase .. ".boot", {

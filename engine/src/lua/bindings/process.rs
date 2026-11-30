@@ -36,12 +36,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 
-/// Errors-as-data sentinel for `nefor.process.run` spawn failures. The
-/// caller branches on `code` (any non-zero value) rather than handling
-/// a Lua-level error — keeps "process couldn't be created" symmetric
-/// with "process ran and exited non-zero".
-const SPAWN_FAILURE_CODE: i32 = -1;
-
 /// Lua work produced by an asynchronous runtime source. The broker is the
 /// only consumer and therefore the only task which invokes these handlers.
 pub enum RuntimeCallback {
@@ -343,9 +337,6 @@ pub fn install_process(
     })?;
     process.set("spawn", spawn_fn)?;
 
-    let run_fn = lua.create_function(|_, opts: Table| run_impl(opts))?;
-    process.set("run", run_fn)?;
-
     nefor_tbl.set("process", process)?;
     Ok(())
 }
@@ -368,107 +359,6 @@ fn terminate_descendants(process_group: Option<u32>) -> bool {
     #[cfg(not(unix))]
     let _ = process_group;
     false
-}
-
-/// Synchronous subprocess invocation. Blocks the calling thread until
-/// the child exits and returns a Lua table `{ code, stdout, stderr }`.
-/// Spawn failures are folded into the same shape with `code = -1` and a
-/// descriptive `stderr` — the caller branches on `code` rather than
-/// catching a Lua error.
-///
-/// Uses `std::process::Command` (sync) deliberately: callers reach for
-/// `process.run` from a plain sync Lua context (e.g. `pm.install` at
-/// `init.lua` load time) where yielding into an async runtime is wrong.
-///
-/// Optional opts:
-///   * `stdin` — string written to the child's stdin then closed. Required
-///     for callers that read the payload off stdin (e.g. `da`).
-fn run_impl(opts: Table) -> mlua::Result<RunOutcome> {
-    let cmd_name: String = opts.get("cmd").map_err(|e| {
-        mlua::Error::runtime(format!(
-            "nefor.process.run: missing or invalid 'cmd' field: {e}"
-        ))
-    })?;
-    if cmd_name.is_empty() {
-        return Err(mlua::Error::runtime(
-            "nefor.process.run: 'cmd' must be a non-empty string",
-        ));
-    }
-    let args: Vec<String> = opts
-        .get::<Option<Vec<String>>>("args")
-        .unwrap_or(None)
-        .unwrap_or_default();
-    let cwd: Option<String> = opts.get::<Option<String>>("cwd").unwrap_or(None);
-    let env_tbl: Option<Table> = opts.get::<Option<Table>>("env").unwrap_or(None);
-    let stdin_data: Option<String> = opts.get::<Option<String>>("stdin").unwrap_or(None);
-
-    let mut cmd = std::process::Command::new(&cmd_name);
-    cmd.args(&args)
-        .stdin(if stdin_data.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    }
-    if let Some(env) = env_tbl {
-        for pair in env.pairs::<String, String>() {
-            let (k, v) = pair?;
-            cmd.env(k, v);
-        }
-    }
-
-    // When stdin is requested we spawn + manually write so the child sees
-    // its input before we wait_with_output it. `cmd.output()` is the
-    // null-stdin fast path; both branches collapse to the same RunOutcome
-    // shape so callers don't need to know which fired.
-    let result = match stdin_data {
-        Some(input) => match cmd.spawn() {
-            Ok(mut child) => {
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = std::io::Write::write_all(&mut stdin, input.as_bytes());
-                    // Drop stdin to signal EOF; without this readers like
-                    // `da` (read_to_string on stdin) block forever.
-                    drop(stdin);
-                }
-                child.wait_with_output()
-            }
-            Err(e) => Err(e),
-        },
-        None => cmd.output(),
-    };
-
-    match result {
-        Ok(out) => Ok(RunOutcome {
-            code: out.status.code().unwrap_or(SPAWN_FAILURE_CODE),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        }),
-        Err(e) => Ok(RunOutcome {
-            code: SPAWN_FAILURE_CODE,
-            stdout: String::new(),
-            stderr: format!("spawn failed: {e}"),
-        }),
-    }
-}
-
-struct RunOutcome {
-    code: i32,
-    stdout: String,
-    stderr: String,
-}
-
-impl mlua::IntoLua for RunOutcome {
-    fn into_lua(self, lua: &Lua) -> mlua::Result<mlua::Value> {
-        let t = lua.create_table()?;
-        t.set("code", self.code)?;
-        t.set("stdout", self.stdout)?;
-        t.set("stderr", self.stderr)?;
-        Ok(mlua::Value::Table(t))
-    }
 }
 
 enum DispatchMsg {
@@ -697,74 +587,6 @@ mod tests {
             .exec()
             .expect_err("missing binary must error");
         assert!(err.to_string().contains("failed to spawn"));
-    }
-
-    #[test]
-    fn run_captures_stdout_and_zero_exit() {
-        let (lua, _callback_rx) = setup();
-        let (code, stdout): (i32, String) = lua
-            .load(
-                r#"
-                local r = nefor.process.run({ cmd = "sh", args = { "-c", "echo hi" } })
-                return r.code, r.stdout
-                "#,
-            )
-            .eval()
-            .expect("run ok");
-        assert_eq!(code, 0);
-        assert!(stdout.contains("hi"));
-    }
-
-    #[test]
-    fn run_propagates_non_zero_exit_as_data() {
-        let (lua, _callback_rx) = setup();
-        let code: i32 = lua
-            .load(
-                r#"
-                local r = nefor.process.run({ cmd = "sh", args = { "-c", "exit 7" } })
-                return r.code
-                "#,
-            )
-            .eval()
-            .expect("run ok");
-        assert_eq!(code, 7);
-    }
-
-    #[test]
-    fn run_pipes_stdin_to_child() {
-        // `cat` echoes stdin to stdout; if the stdin pipe + EOF wiring is
-        // right, the captured stdout contains the input verbatim.
-        let (lua, _callback_rx) = setup();
-        let (code, stdout): (i32, String) = lua
-            .load(
-                r#"
-                local r = nefor.process.run({
-                  cmd   = "cat",
-                  stdin = "hello-from-stdin",
-                })
-                return r.code, r.stdout
-                "#,
-            )
-            .eval()
-            .expect("run ok");
-        assert_eq!(code, 0);
-        assert_eq!(stdout, "hello-from-stdin");
-    }
-
-    #[test]
-    fn run_spawn_failure_returns_data_not_error() {
-        let (lua, _callback_rx) = setup();
-        let (code, stderr): (i32, String) = lua
-            .load(
-                r#"
-                local r = nefor.process.run({ cmd = "definitely-not-a-real-binary-xxxyyyzzz" })
-                return r.code, r.stderr
-                "#,
-            )
-            .eval()
-            .expect("run ok — spawn failure must be data, not a Lua error");
-        assert_eq!(code, -1);
-        assert!(stderr.contains("spawn failed"), "got: {stderr}");
     }
 
     async fn pump_to_exit(lua: &Lua, rx: &mut RuntimeCallbackReceiver) {

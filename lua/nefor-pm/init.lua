@@ -54,13 +54,6 @@ local function require_fs()
   return nefor.fs
 end
 
-local function require_run()
-  if not (nefor and nefor.process and nefor.process.run) then
-    error("nefor-pm: nefor.process.run binding not available", 0)
-  end
-  return nefor.process.run
-end
-
 -- Idempotent `<dir>/?.lua;<dir>/?/init.lua` graft onto package.path.
 -- pm.install calls this for every installed plugin's parent dir so
 -- subsequent require() calls resolve through Lua's normal search.
@@ -117,34 +110,16 @@ local function lockfile_path()
   return pjoin(plugins_root(), "nefor-pm.lock.json")
 end
 
--- Synchronous process driver. Returns `{ ok, exit_code, stdout, stderr }`
--- as data so the caller decides how to react. Spawn failures surface as
--- exit_code = -1 (the same shape Rust returns for that case).
 local function run_cmd(argv, opts)
-  opts = opts or {}
-  local run = require_run()
-  local result = run({
-    cmd  = argv[1],
-    args = { table.unpack(argv, 2) },
-    cwd  = opts.cwd,
-    env  = opts.env,
-  })
-  return {
-    ok        = result.code == 0,
-    exit_code = result.code,
-    stdout    = result.stdout or "",
-    stderr    = result.stderr or "",
-  }
+  if not (nefor and nefor.engine and nefor.engine.exec) then
+    error("nefor-pm: nefor.engine.exec binding not available", 0)
+  end
+  return nefor.engine.exec(argv, opts)
 end
 
 local function run_or_die(label, argv, opts)
-  local res = run_cmd(argv, opts)
-  if not res.ok then
-    fail(label, string.format(
-      "%s exited %d:\n%s",
-      argv[1], res.exit_code,
-      res.stderr ~= "" and res.stderr or res.stdout))
-  end
+  local res, err = run_cmd(argv, opts)
+  if err then fail(label, err) end
   return res
 end
 
@@ -351,14 +326,14 @@ local function git(label, args, opts)
 end
 
 local function current_commit(dir)
-  local res = run_cmd({ "git", "-C", dir, "rev-parse", "--verify", "HEAD^{commit}" })
-  if not res.ok then return nil end
+  local res, err = run_cmd({ "git", "-C", dir, "rev-parse", "--verify", "HEAD^{commit}" })
+  if err then return nil end
   return (res.stdout:gsub("%s+$", ""))
 end
 
 local function resolved_commit(dir, ref)
-  local res = run_cmd({ "git", "-C", dir, "rev-parse", "--verify", ref .. "^{commit}" })
-  if not res.ok then return nil end
+  local res, err = run_cmd({ "git", "-C", dir, "rev-parse", "--verify", ref .. "^{commit}" })
+  if err then return nil end
   return (res.stdout:gsub("%s+$", ""))
 end
 

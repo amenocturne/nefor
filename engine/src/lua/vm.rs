@@ -271,7 +271,7 @@ impl LuaHost {
     ///
     /// `async` only because callers slot this into a tokio task; the
     /// chunk itself runs via sync `exec`. `pm.install` ran on a real
-    /// fresh-boot path uses the sync `nefor.process.run` / `nefor.fs.*`
+    /// fresh-boot path uses the sync `nefor.engine.exec` / `nefor.fs.*`
     /// bindings so no async-Lua surface is exposed.
     pub async fn load_init(&self, path: &Path) -> Result<(), LuaError> {
         let src = fs::read_to_string(path).map_err(LuaError::InitLuaRead)?;
@@ -690,7 +690,8 @@ mod tests {
                  and type(nefor.json.decode) == 'function' \
                  and type(nefor.log) == 'table' \
                  and type(nefor.process) == 'table' \
-                 and type(nefor.process.run) == 'function' \
+                 and type(nefor.engine.exec) == 'function' \
+                 and nefor.process.run == nil \
                  and type(nefor.fs) == 'table' \
                  and type(nefor.fs.mkdir_p) == 'function' \
                  and type(nefor.fs.read) == 'function' \

@@ -29,14 +29,6 @@ local function append_output(message, ...)
   return message .. ":\n" .. table.concat(details, "\n")
 end
 
-local function run_or_error(label, opts)
-  local result = nefor.process.run(opts)
-  if type(result) ~= "table" or result.code ~= 0 then
-    local detail = type(result) == "table" and (result.stderr or result.stdout) or nil
-    error(label .. " failed" .. (detail and detail ~= "" and ": " .. detail or ""), 0)
-  end
-end
-
 local function exact_version(version)
   return type(version) == "string" and version:match("^%d+%.%d+%.%d+$") ~= nil
 end
@@ -48,16 +40,16 @@ function M.verify_version(path, expected_version)
   if not exact_version(expected_version) then
     error("da version: expected version must be an exact release version", 0)
   end
-  local result = nefor.process.run { cmd = path, args = { "--version" } }
+  local result, err = nefor.engine.exec { path, "--version" }
   local output = type(result) == "table" and result.stdout or nil
   local trimmed = type(output) == "string" and output:match("^%s*(.-)%s*$") or ""
   local actual = trimmed:match("^da (%d+%.%d+%.%d+)$")
-  if type(result) ~= "table" or result.code ~= 0 or actual ~= expected_version then
+  if err or actual ~= expected_version then
     error(append_output(
       "da version verification failed at " .. path .. ": expected da " .. expected_version ..
         ", actual " .. string.format("%q", trimmed) ..
         " (exit " .. tostring(type(result) == "table" and result.code or nil) .. ")",
-      command_output("--version", result)
+      result and command_output("--version", result) or err
     ), 0)
   end
   return { version = actual, executable = path }
@@ -92,27 +84,21 @@ local function build(plugin)
   if state == nil then error("da package: " .. detail, 0) end
   if state == "pointer" then
     progress("Downloading classifier model (Git LFS)")
-    local install = nefor.process.run {
-      cmd = "git",
-      args = { "lfs", "install", "--local", "--skip-repo" },
-      cwd = plugin.dir,
-    }
-    if type(install) ~= "table" or install.code ~= 0 then
+    local install, install_err = nefor.engine.exec(
+      { "git", "lfs", "install", "--local", "--skip-repo" }, { cwd = plugin.dir })
+    if install_err then
       error(append_output(
         "da package: cannot prepare repository-local Git LFS filters; install Git LFS and retry",
-        command_output("git lfs install", install)
+        install and command_output("git lfs install", install) or install_err
       ), 0)
     end
-    local pull = nefor.process.run {
-      cmd = "git",
-      args = { "lfs", "pull", "--include", MODEL_PATH, "--exclude", "" },
-      cwd = plugin.dir,
-    }
-    if type(pull) ~= "table" or pull.code ~= 0 then
+    local pull, pull_err = nefor.engine.exec(
+      { "git", "lfs", "pull", "--include", MODEL_PATH, "--exclude", "" }, { cwd = plugin.dir })
+    if pull_err then
       error(append_output(
         "da package: the embedded classifier model is a Git LFS pointer; " ..
           "`git lfs pull --include " .. MODEL_PATH .. " --exclude ''` failed",
-        command_output("git lfs pull", pull)
+        pull and command_output("git lfs pull", pull) or pull_err
       ), 0)
     end
     local after, after_detail = model_state(plugin.dir)
@@ -126,15 +112,9 @@ local function build(plugin)
   end
 
   progress("Compiling classifier (Cargo)")
-  run_or_error("da package: cargo build", {
-    cmd = "cargo",
-    args = {
-      "install", "--locked", "--force",
-      "--path", ".",
-      "--root", ".",
-    },
-    cwd = plugin.dir,
-  })
+  local _, err = nefor.engine.exec(
+    { "cargo", "install", "--locked", "--force", "--path", ".", "--root", "." }, { cwd = plugin.dir })
+  if err then error("da package: cargo build failed: " .. err, 0) end
 end
 
 function M.package(opts)
@@ -175,8 +155,8 @@ function M.release_package(opts)
     error("da release: `version` must be an exact release version", 0)
   end
   local function uname(flag)
-    local result = nefor.process.run { cmd = "uname", args = { flag } }
-    if result.code ~= 0 then error("da release: cannot detect platform: " .. (result.stderr or ""), 0) end
+    local result, err = nefor.engine.exec { "uname", flag }
+    if err then error("da release: cannot detect platform: " .. err, 0) end
     return (result.stdout:gsub("%s+$", ""))
   end
   local target = release_target(uname("-s"), uname("-m"))

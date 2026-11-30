@@ -46,12 +46,12 @@ fn declared_da_version_is_verified_before_classification() {
 }
 
 /// `classify_command` and argument-vector quoting against the fake classifier
-/// executable beside the Lua test; `nefor.process.run` runs real processes.
+/// executable beside the Lua test; `nefor.engine.exec` runs real processes.
 #[test]
 fn command_classification_per_policy_and_argv_quoting() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
-    install_real_process_run(&lua).expect("install process runner");
+    install_real_exec(&lua).expect("install process runner");
     set_package_path(&lua).expect("set package.path");
     let dir = repo_root().join("tests/lua/tool-validator");
     lua.globals()
@@ -83,7 +83,7 @@ fn the_starters_flags_classify_with_a_released_classifier() {
     };
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
-    install_real_process_run(&lua).expect("install process runner");
+    install_real_exec(&lua).expect("install process runner");
     set_package_path(&lua).expect("set package.path");
     lua.globals()
         .set("REAL_CLASSIFIER", real.to_string_lossy().to_string())
@@ -100,47 +100,9 @@ fn the_starters_flags_classify_with_a_released_classifier() {
     }
 }
 
-fn install_real_process_run(lua: &Lua) -> mlua::Result<()> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let run = lua.create_function(|lua, opts: Table| {
-        let cmd: String = opts.get("cmd")?;
-        let args: Vec<String> = match opts.get::<Value>("args")? {
-            Value::Table(list) => list.sequence_values::<String>().collect::<Result<_, _>>()?,
-            _ => Vec::new(),
-        };
-        let stdin: Option<mlua::String> = opts.get("stdin")?;
-        let result = lua.create_table()?;
-        let spawned = Command::new(&cmd)
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(error) => {
-                result.set("code", -1)?;
-                result.set("stdout", "")?;
-                result.set("stderr", format!("cannot run {cmd}: {error}"))?;
-                return Ok(result);
-            }
-        };
-        if let Some(mut pipe) = child.stdin.take() {
-            if let Some(text) = &stdin {
-                pipe.write_all(&text.as_bytes())
-                    .map_err(mlua::Error::external)?;
-            }
-        }
-        let output = child.wait_with_output().map_err(mlua::Error::external)?;
-        result.set("code", output.status.code().unwrap_or(-1))?;
-        result.set("stdout", lua.create_string(&output.stdout)?)?;
-        result.set("stderr", lua.create_string(&output.stderr)?)?;
-        Ok(result)
-    })?;
+fn install_real_exec(lua: &Lua) -> mlua::Result<()> {
     let nefor: Table = lua.globals().get("nefor")?;
-    let process: Table = nefor.get("process")?;
-    process.set("run", run)
+    nefor::lua::bindings::install_exec(lua, &nefor.get("engine")?)
 }
 
 fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
@@ -155,25 +117,12 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     log_tbl.set("debug", no_op)?;
     nefor.set("log", log_tbl)?;
 
-    let process_tbl = lua.create_table()?;
-    let run_fn = lua.create_function(|lua, args: Value| {
-        let (is_probe, stdin) = match args {
-            Value::Table(t) => {
-                let is_probe = match t.get::<Value>("args")? {
-                    Value::Table(argv) => argv
-                        .sequence_values::<String>()
-                        .any(|v| matches!(v, Ok(s) if s == "--version")),
-                    _ => false,
-                };
-                let stdin = match t.get::<Value>("stdin")? {
-                    Value::String(s) => Some(s.to_str()?.to_owned()),
-                    _ => None,
-                };
-                (is_probe, stdin)
-            }
-            _ => (false, None),
+    let exec_fn = lua.create_function(|lua, (argv, opts): (Vec<String>, Option<Table>)| {
+        let is_probe = argv.get(1).is_some_and(|arg| arg == "--version");
+        let stdin: Option<String> = match opts {
+            Some(opts) => opts.get("stdin")?,
+            None => None,
         };
-        let t = lua.create_table()?;
         let code = if is_probe {
             0
         } else if stdin.as_deref().is_some_and(|s| s.contains("forbidden")) {
@@ -181,11 +130,15 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         } else {
             1
         };
-        t.set("code", code)?;
-        Ok(t)
+        let result = lua.create_table()?;
+        result.set("code", code)?;
+        result.set("stdout", "")?;
+        result.set("stderr", "")?;
+        Ok((
+            result,
+            (code != 0).then(|| format!("fixture exited {code}")),
+        ))
     })?;
-    process_tbl.set("run", run_fn)?;
-    nefor.set("process", process_tbl)?;
 
     let bus_tbl = lua.create_table()?;
     let on_event = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
@@ -193,6 +146,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     nefor.set("bus", bus_tbl)?;
 
     let engine_tbl = lua.create_table()?;
+    engine_tbl.set("exec", exec_fn)?;
     let calls_tbl = lua.create_table()?;
     lua.globals().set("_engine_calls", calls_tbl)?;
     let send_fn = lua.create_function(|lua, args: mlua::Variadic<Value>| {

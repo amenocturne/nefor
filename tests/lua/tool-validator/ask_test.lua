@@ -71,11 +71,11 @@ end
 
 -- A classifier that cannot be probed is an error that names the configured path.
 do
-  local original_run = nefor.process.run
-  nefor.process.run = function(_) return { code = -1, stderr = "spawn failed: no such file" } end
+  local original_run = nefor.engine.exec
+  nefor.engine.exec = function(_) return nil, "spawn failed: no such file" end
   local validator = tv_lib.build { classifier = "/missing/plugins/da/bin/da", classifier_args = ARGS, command_fastpaths = {} }
   local ok, reason = pcall(validator.classify_command, "Default", "git status")
-  nefor.process.run = original_run
+  nefor.engine.exec = original_run
   assert_eq(ok, false, "an unusable classifier is an error, not a denial")
   reason = tostring(reason)
   assert_eq(reason:find("the command could not be classified", 1, true) ~= nil, true, "the failure says what failed")
@@ -85,20 +85,20 @@ end
 -- A classifier can pass its cached version probe and still fail on the actual
 -- command; only the injected path is ever run, and the probe runs once.
 do
-  local original_run = nefor.process.run
+  local original_run = nefor.engine.exec
   local commands, probes = {}, 0
-  nefor.process.run = function(opts)
-    commands[#commands + 1] = opts.cmd
-    if type(opts.args) == "table" and opts.args[1] == "--version" then
+  nefor.engine.exec = function(argv)
+    commands[#commands + 1] = argv[1]
+    if argv[2] == "--version" then
       probes = probes + 1
       return { code = 0, stdout = "da fixture" }
     end
-    return { code = -1, stderr = "classifier process crashed" }
+    return nil, "classifier process crashed"
   end
   local validator = tv_lib.build { classifier = CLASSIFIER, classifier_args = ARGS, command_fastpaths = {} }
   local ok, reason = pcall(validator.classify_command, "ReadOnly", "git status")
   pcall(validator.classify_command, "Default", "git log")
-  nefor.process.run = original_run
+  nefor.engine.exec = original_run
   assert_eq(ok, false, "a failure after the probe is an error")
   assert_eq(tostring(reason):find("classifier process crashed", 1, true) ~= nil, true, "the diagnostic is preserved")
   assert_eq(probes, 1, "the probe is cached")

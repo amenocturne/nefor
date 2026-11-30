@@ -30,11 +30,8 @@ function M.install(spec, root, locked, progress, run, refresh)
   local desired = spec.archive
   local function fail(message) error("nefor-pm[" .. spec.name .. "]: " .. message, 0) end
   local function command(argv)
-    local result = run(argv)
-    if not result.ok then
-      fail(argv[1] .. " exited " .. tostring(result.exit_code) .. ": " ..
-        (result.stderr ~= "" and result.stderr or result.stdout))
-    end
+    local result, err = run(argv)
+    if err then fail(err) end
     return result.stdout
   end
   local function rename(from, to)
@@ -80,9 +77,11 @@ function M.install(spec, root, locked, progress, run, refresh)
     local downloaded, download_error = pcall(require("nefor-pm.download").download, desired.url, download)
     if not downloaded then fail(tostring(download_error)) end
     progress("Verifying archive checksum")
-    local checksum = run({ "shasum", "-a", "256", download })
-    if checksum.exit_code == -1 then checksum = run({ "sha256sum", download }) end
-    if not checksum.ok then fail("cannot compute archive SHA-256: " .. checksum.stderr) end
+    local checksum, checksum_error = run({ "shasum", "-a", "256", download })
+    if not checksum or checksum.code == nil then
+      checksum, checksum_error = run({ "sha256sum", download })
+    end
+    if checksum_error then fail("cannot compute archive SHA-256: " .. checksum_error) end
     local actual = checksum.stdout:match("^(%x+)")
     if actual ~= desired.sha256 then
       fail("archive SHA-256 mismatch: expected " .. desired.sha256 .. ", got " .. tostring(actual))

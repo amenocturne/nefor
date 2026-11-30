@@ -227,6 +227,21 @@ Pure Lua modules need only a composition-selected `package.path`; native modules
 also need a compatible binary in `package.cpath`. The debug library is available as part of the trusted Lua runtime; external
 modules may use its introspection facilities.
 
+### Synchronous command execution
+
+`nefor.engine.exec(argv, opts?)` runs an argument vector directly (no shell)
+and waits for it to finish. `opts.cwd` sets only the child's working directory,
+`opts.env` overrides entries in its inherited environment, and `opts.stdin`
+is sent as bytes before closing stdin. With no input, stdin is closed to input
+from the parent. With no `cwd`, the child inherits the working directory.
+
+The call returns `value, err`. A completed command returns a table with raw Lua
+strings `stdout` and `stderr`, and either its actual exit `code` or, on Unix, the
+terminating `signal`. Exit zero returns `nil` for `err`; nonzero or signal
+termination returns the same result alongside a diagnostic string with status
+and output. Failure to launch or collect output returns `nil` and a diagnostic
+string, never a fabricated exit code.
+
 ## Starter packages
 
 The starter compares the engine's full build commit with the exact nefor pin

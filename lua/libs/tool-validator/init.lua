@@ -137,11 +137,9 @@ local function build(opts)
       da_cmd = opts.classifier
       return da_cmd
     end
-    local r = nefor.process.run { cmd = opts.classifier, args = { "--version" } }
-    if type(r) ~= "table" or r.code ~= 0 then
-      local detail = type(r) == "table" and (r.stderr or r.stdout) or nil
-      error("configured command classifier is unusable at " .. opts.classifier ..
-        (detail and detail ~= "" and ": " .. detail or ""), 0)
+    local _, err = nefor.engine.exec { opts.classifier, "--version" }
+    if err then
+      error("configured command classifier is unusable at " .. opts.classifier .. ": " .. err, 0)
     end
     da_cmd = opts.classifier
     return da_cmd
@@ -153,14 +151,8 @@ local function build(opts)
   -- policy's arguments and return its exit status. Everything the validator
   -- knows about the classifier's command line is here and in `probe_da`.
   local function run_classifier(policy, command)
-    local result = nefor.process.run {
-      cmd   = probe_da(),
-      args  = args_by_policy[policy],
-      stdin = command,
-    }
-    if type(result) ~= "table" then
-      error("the command classifier returned a non-table result", 0)
-    end
+    local result, err = nefor.engine.exec({ probe_da(), table.unpack(args_by_policy[policy]) }, { stdin = command })
+    if not result or result.signal then error(err, 0) end
     return result.code, result.stderr
   end
 

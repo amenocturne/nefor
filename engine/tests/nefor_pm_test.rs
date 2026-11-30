@@ -1,12 +1,12 @@
 //! Tests for `lua/nefor-pm/init.lua`.
 //!
 //! Trusted Lua VMs load the prepared native dependency closure. Package
-//! operations drive `nefor.process.run` and `nefor.fs.*` synchronously;
+//! operations drive `nefor.engine.exec` and `nefor.fs.*` synchronously;
 //! concurrency regressions use separate OS processes as advisory-lock owners.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use mlua::{Lua, Value};
@@ -28,14 +28,14 @@ fn lua_dir() -> PathBuf {
 /// Install the bare minimum `nefor.*` surface the pm module needs to load
 /// without errors:
 ///   - `nefor.json` (encode/decode)
-///   - `nefor.process.run` (used at install time)
+///   - `nefor.engine.exec` (used at install time)
 ///   - `nefor.fs.*` (used at install time and for lockfile IO)
 fn install_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
     nefor::lua::bindings::install_json(lua, &nefor)?;
-    let (runtime_callback_tx, _runtime_callback_rx) = tokio::sync::mpsc::unbounded_channel();
-    let runtime_processes = Arc::new(Mutex::new(Vec::new()));
-    nefor::lua::bindings::install_process(lua, &nefor, runtime_callback_tx, runtime_processes)?;
+    let engine = lua.create_table()?;
+    nefor::lua::bindings::install_exec(lua, &engine)?;
+    nefor.set("engine", engine)?;
     // pm's data_root() now delegates to `nefor.fs.data_root()` — capture
     // the resolved value from NEFOR_DATA_DIR (the DataDirGuard sets it
     // before constructing this VM). When unset, the resolver falls back
@@ -1461,14 +1461,14 @@ fn install_reports_download_before_clone_and_never_reports_ready_after_clone_fai
             r#"
             local pm = require("nefor-pm")
             local events = {}
-            local real_run = nefor.process.run
-            nefor.process.run = function(opts)
-              if opts.cmd == "git" and opts.args[1] == "clone" then
+            local real_run = nefor.engine.exec
+            nefor.engine.exec = function(argv, opts)
+              if argv[1] == "git" and argv[2] == "clone" then
                 assert(events[1] == "blocked: Downloading package")
-                return { code = 19, stdout = "", stderr = "fixture clone blocked" }
+                return { code = 19, stdout = "", stderr = "fixture clone blocked" }, "git exited 19: fixture clone blocked"
               end
-              if opts.cmd == "mktemp" then return real_run(opts) end
-              error("unexpected process: " .. tostring(opts.cmd))
+              if argv[1] == "mktemp" then return real_run(argv, opts) end
+              error("unexpected process: " .. tostring(argv[1]))
             end
             local ok, err = pcall(function()
               pm.install({
@@ -1636,21 +1636,21 @@ fn managed_da_package_materializes_lfs_builds_and_resolves_private_binary() {
         r#"
         local pm = require("nefor-pm")
         local da = require("libs.tool-validator.da")
-        local real_run = nefor.process.run
+        local real_run = nefor.engine.exec
         local lfs_calls, cargo_calls = 0, 0
         local events = {{}}
-        nefor.process.run = function(opts)
-          if opts.cmd == "git" and opts.args[1] == "lfs" then
+        nefor.engine.exec = function(argv, opts)
+          if argv[1] == "git" and argv[2] == "lfs" then
             assert(events[#events] == "fixture-da: Downloading classifier model (Git LFS)")
             lfs_calls = lfs_calls + 1
-            if opts.args[2] == "install" then
-              assert(opts.args[3] == "--local")
-              assert(opts.args[4] == "--skip-repo")
-            elseif opts.args[2] == "pull" then
-              assert(opts.args[3] == "--include")
-              assert(opts.args[4] == "classifier/model.onnx")
-              assert(opts.args[5] == "--exclude")
-              assert(opts.args[6] == "")
+            if argv[3] == "install" then
+              assert(argv[4] == "--local")
+              assert(argv[5] == "--skip-repo")
+            elseif argv[3] == "pull" then
+              assert(argv[4] == "--include")
+              assert(argv[5] == "classifier/model.onnx")
+              assert(argv[6] == "--exclude")
+              assert(argv[7] == "")
               local f = assert(io.open(opts.cwd .. "/classifier/model.onnx", "wb"))
               f:write(string.rep("m", 1024 * 1024))
               f:close()
@@ -1659,12 +1659,12 @@ fn managed_da_package_materializes_lfs_builds_and_resolves_private_binary() {
             end
             return {{ code = 0, stdout = "", stderr = "" }}
           end
-          if opts.cmd == "cargo" then
+          if argv[1] == "cargo" then
             assert(events[#events] == "fixture-da: Compiling classifier (Cargo)")
             cargo_calls = cargo_calls + 1
             local root
-            for i, arg in ipairs(opts.args) do
-              if arg == "--root" then root = opts.args[i + 1] end
+            for i, arg in ipairs(argv) do
+              if arg == "--root" then root = argv[i + 1] end
             end
             if root == "." then root = opts.cwd end
             local f = assert(io.open(root .. "/bin/da", "wb"))
@@ -1672,7 +1672,7 @@ fn managed_da_package_materializes_lfs_builds_and_resolves_private_binary() {
             f:close()
             return {{ code = 0, stdout = "", stderr = "" }}
           end
-          return real_run(opts)
+          return real_run(argv, opts)
         end
         pm.install({{ da.package {{ name = "fixture-da", url = "{}", commit = "{}" }} }}, {{
           on_progress = function(name, phase)
@@ -1731,8 +1731,8 @@ fn managed_da_package_reports_missing_git_lfs_prerequisite() {
         .load(
             r#"
             local da = require("libs.tool-validator.da")
-            nefor.process.run = function(_)
-              return { code = -1, stderr = "spawn failed: git-lfs unavailable" }
+            nefor.engine.exec = function(_)
+              return nil, "spawn failed: git-lfs unavailable"
             end
             da._internals.build { dir = fixture_root, name = "da" }
             "#,
@@ -1762,8 +1762,8 @@ fn managed_da_package_preserves_success_output_when_pointer_remains() {
         .load(
             r#"
             local da = require("libs.tool-validator.da")
-            nefor.process.run = function(opts)
-              if opts.args[2] == "install" then
+            nefor.engine.exec = function(argv)
+              if argv[3] == "install" then
                 return { code = 0, stdout = "install-out", stderr = "install-err" }
               end
               return { code = 0, stdout = "pull-out", stderr = "pull-err" }
@@ -1877,25 +1877,26 @@ fn managed_da_package_initializes_lfs_and_overrides_fetch_exclusion() {
     lua.load(
         r#"
         local da = require("libs.tool-validator.da")
-        local real_run = nefor.process.run
-        nefor.process.run = function(opts)
-          if opts.cmd == "git" then
+        local real_run = nefor.engine.exec
+        nefor.engine.exec = function(argv, opts)
+          if argv[1] == "git" then
+            opts = opts or {}
             opts.env = {
               GIT_CONFIG_GLOBAL = fixture_global_config,
               GIT_CONFIG_NOSYSTEM = "1",
               HOME = fixture_home,
               XDG_CONFIG_HOME = fixture_xdg_config_home,
             }
-            local result = real_run(opts)
-            if opts.args[2] == "install" then
+            local result, err = real_run(argv, opts)
+            if argv[3] == "install" then
               local hook = io.open(opts.cwd .. "/.git/hooks/pre-push", "rb")
               assert(hook == nil, "repository-local filter setup installed a hook")
             end
-            return result
-          elseif opts.cmd == "cargo" then
+            return result, err
+          elseif argv[1] == "cargo" then
             return { code = 0, stdout = "", stderr = "" }
           end
-          return real_run(opts)
+          return real_run(argv, opts)
         end
         da._internals.build { dir = fixture_root, name = "da" }
         "#,
@@ -1964,16 +1965,17 @@ fn managed_da_package_initializes_lfs_and_overrides_fetch_exclusion() {
         .load(
             r#"
             local da = require("libs.tool-validator.da")
-            local real_run = nefor.process.run
-            nefor.process.run = function(opts)
-              if opts.cmd == "git" then
+            local real_run = nefor.engine.exec
+            nefor.engine.exec = function(argv, opts)
+              if argv[1] == "git" then
+                opts = opts or {}
                 opts.env = {
                   GIT_CONFIG_GLOBAL = fixture_global_config,
                   GIT_CONFIG_NOSYSTEM = "1",
                   HOME = fixture_home,
                   XDG_CONFIG_HOME = fixture_xdg_config_home,
                 }
-                return real_run(opts)
+                return real_run(argv, opts)
               end
               error("dirty pointer reached compiler")
             end
@@ -2210,19 +2212,19 @@ fn archives_install_cache_and_upgrade_exact_pins_without_build_tools() {
         events = {{}}
         opts = {{ on_progress = function(_, phase) events[#events + 1] = phase end }}
         spec = {}
-        local run = nefor.process.run
-        nefor.process.run = function(args)
-          assert(args.cmd ~= "cargo" and args.cmd ~= "git" and args.cmd ~= "curl", "binary installation needs no source tools or curl")
-          return run(args)
+        local run = nefor.engine.exec
+        nefor.engine.exec = function(argv, opts)
+          assert(argv[1] ~= "cargo" and argv[1] ~= "git" and argv[1] ~= "curl", "binary installation needs no source tools or curl")
+          return run(argv, opts)
         end
         pm.install({{spec}}, opts)
         assert(events[#events] == "Ready")
         assert(assert(nefor.fs.read(pm.bin("tool"))) == "first")
         events = {{}}
-        nefor.process.run = function() error("cached install started a process") end
+        nefor.engine.exec = function() error("cached install started a process") end
         pm.install({{spec}}, opts)
         assert(#events == 0)
-        nefor.process.run = run
+        nefor.engine.exec = run
     "#, archive_spec(&url, &digest))).exec().expect("install and cache archive");
     let (url, digest) = archive_fixture(work.path(), "second");
     lua.load(format!(
@@ -2342,10 +2344,10 @@ fn archive_failures_preserve_previous_installation_and_lock() {
         (
             archive_spec(&new_url, &new_digest),
             r#"
-          local real = nefor.process.run
-          nefor.process.run = function(args)
-            if args.cmd == "tar" then return { code = 2, stderr = "bad archive" } end
-            return real(args)
+          local real = nefor.engine.exec
+          nefor.engine.exec = function(argv, opts)
+            if argv[1] == "tar" then return { code = 2, stdout = "", stderr = "bad archive" }, "tar exited 2: bad archive" end
+            return real(argv, opts)
           end
         "#,
             "tar exited",
@@ -2481,8 +2483,8 @@ fn archive_specs_and_da_release_platforms_are_explicit() {
         assert(target("Linux", "aarch64") == "aarch64-unknown-linux-gnu")
         assert(target("Linux", "x86_64") == "x86_64-unknown-linux-gnu")
         assert(not pcall(target, "Darwin", "x86_64"))
-        nefor.process.run = function(args)
-          return { code = 0, stdout = args.args[1] == "-s" and "Darwin" or "arm64" }
+        nefor.engine.exec = function(argv)
+          return { code = 0, stdout = argv[2] == "-s" and "Darwin" or "arm64" }
         end
         assert(not pcall(da.release_package, { version = "0.3.0", checksums = {} }))
         local spec = da.release_package {

@@ -179,6 +179,7 @@ pub fn install_engine(
     cooperative_tasks: CooperativeTasks,
 ) -> mlua::Result<()> {
     let engine = lua.create_table()?;
+    super::exec::install_exec(lua, &engine)?;
     let version = lua.create_function(|_, _: ()| Ok(env!("NEFOR_FULL_VERSION")))?;
     engine.set("version", version)?;
     engine.set(

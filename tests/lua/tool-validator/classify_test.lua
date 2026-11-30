@@ -2,7 +2,7 @@
 -- beside this file, and the quoting that turns an argument vector into the
 -- command text that is classified. Driven by
 -- engine/tests/starter_tool_validator_test.rs, which sets FAKE_CLASSIFIER and
--- backs `nefor.process.run` with real processes.
+-- backs `nefor.engine.exec` with real processes.
 
 local tv = require("libs.tool-validator")
 local shell = require("nefor.shell")
@@ -137,10 +137,10 @@ end
 -- The shell reads the quoted text back as exactly the original arguments.
 do
   local argv = { "printf", "%s|", "my file", "it's", "a;b", "$(echo no)", "FOO=bar", "", "x\ny", "*" }
-  local result = nefor.process.run { cmd = "/bin/sh", args = { "-c", quoted(argv) } }
+  local result = nefor.engine.exec { "/bin/sh", "-c", quoted(argv) }
   eq(result.code, 0, "the quoted command runs")
   eq(result.stdout, "my file|it's|a;b|$(echo no)|FOO=bar||x\ny|*|", "every argument arrives unchanged")
-  local assigned = nefor.process.run { cmd = "/bin/sh", args = { "-c", quoted({ "FOO=bar", "env" }) } }
+  local assigned = nefor.engine.exec { "/bin/sh", "-c", quoted({ "FOO=bar", "env" }) }
   eq(assigned.code, 127, "a leading NAME=value is run as a program, which does not exist")
 end
 

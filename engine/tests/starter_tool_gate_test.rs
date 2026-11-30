@@ -981,6 +981,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     nefor.set("events", events_tbl)?;
 
     let engine_tbl = lua.create_table()?;
+    nefor::lua::bindings::install_exec(lua, &engine_tbl)?;
     let send_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     engine_tbl.set("send", send_fn)?;
     let now_fn = lua.create_function(|_, _: ()| Ok("2026-05-04T00:00:00.000Z".to_owned()))?;

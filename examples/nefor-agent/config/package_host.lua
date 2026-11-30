@@ -3,12 +3,16 @@ local fs = nefor.fs
 local M = {}
 
 function M.run(argv, cwd)
-  return nefor.process.run { cmd = argv[1], args = { table.unpack(argv, 2) }, cwd = cwd }
+  local result, err = nefor.engine.exec(argv, { cwd = cwd })
+  -- Startup and the Git loader inspect the host result, even on failure.
+  return result or { stdout = "", stderr = err }
 end
 
 function M.detail(result)
   if type(result) ~= "table" then return tostring(result) end
-  return ("exit %s\n%s%s"):format(result.code, result.stdout, result.stderr):gsub("%s+$", "")
+  local status = result.code and ("exit " .. result.code .. "\n")
+    or (result.signal and ("signal " .. result.signal .. "\n") or "")
+  return (status .. result.stdout .. result.stderr):gsub("%s+$", "")
 end
 
 function M.progress(line)
