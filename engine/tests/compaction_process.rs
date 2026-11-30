@@ -453,6 +453,70 @@ fn full_conversation_admission_settles_waiters() {
 }
 
 #[test]
+fn continuation_image_completion_fits_live_and_replay() {
+    use nefor::ncp::connection::MAX_LINE_BYTES;
+
+    let (dir, replay, native) = run_case_with_resume("admission-image", true);
+    let live: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("image-seed.json")).unwrap()).unwrap();
+    let replay_session_id = replay["session_id"].as_str().unwrap().to_owned();
+    let data = format!("{}A==", "a".repeat(5_592_405));
+    assert!(
+        3 * data.len() > MAX_LINE_BYTES,
+        "three old copies alone exceeded the cap"
+    );
+    for (phase, row) in [("live", live), ("replay", replay)] {
+        eprintln!("{phase}: {row}");
+        let canonical = row["canonical"].as_u64().unwrap() as usize;
+        assert!((data.len()..=MAX_LINE_BYTES).contains(&canonical));
+        let completion = row["completion"].as_u64().unwrap() as usize;
+        assert!(
+            (1..4096).contains(&completion),
+            "{phase} completion was not admitted as metadata: {row}"
+        );
+        let settlement = row["settlement"].as_u64().unwrap() as usize;
+        assert!(
+            (1..4096).contains(&settlement),
+            "{phase} settlement carried the image: {row}"
+        );
+    }
+    let persisted = fs::read_to_string(
+        dir.join("sessions")
+            .join(format!("{replay_session_id}.jsonl")),
+    )
+    .unwrap();
+    assert_eq!(
+        persisted.matches(&data).count(),
+        1,
+        "only the canonical fact persists the image"
+    );
+    assert_eq!(
+        native.len(),
+        2,
+        "one native request per phase, none during replay"
+    );
+    for (phase, request) in ["seed", "resume"].into_iter().zip(&native) {
+        let body = &request["body"]["request"];
+        assert_eq!(body["request_id"], phase);
+        let tool = &body["messages"][1];
+        assert_eq!(tool["role"], "tool");
+        assert_eq!(tool["tool_call_id"], "call-image");
+        assert_eq!(tool["content"]["type"], "media");
+        assert_eq!(tool["content"]["media_type"], "image/png");
+        assert_eq!(tool["content"]["filename"], "fixture.png");
+        assert!(
+            tool["content"]["data"].as_str() == Some(data.as_str()),
+            "{phase}: exact image bytes"
+        );
+        assert_eq!(
+            body.to_string().matches(&data).count(),
+            1,
+            "{phase}: image not duplicated"
+        );
+    }
+}
+
+#[test]
 fn manual_compaction_beyond_old_frame_limit() {
     use nefor::ncp::connection::MAX_LINE_BYTES;
 

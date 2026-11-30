@@ -211,6 +211,7 @@ eq(delta.change.exchange.id, "call-1", "universal projections preserve the excha
 delta = append_fact("tool-result", "tool_result_recorded", {
   exchange_id = "call-1", result = { text = "data" }, completion_delivery = "async",
 })
+eq(delta.change.exchange.result.text, "data", "non-continuation settlement keeps its result")
 eq(delta.change.exchange.completion_delivery, "async",
   "canonical projection preserves explicit completion delivery")
 delta = append_fact("assistant-done", "message_completed", {

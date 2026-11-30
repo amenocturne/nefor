@@ -131,11 +131,13 @@ local function message_completed(state, actions, message)
 end
 
 local function complete_tool_message(actions, message)
-  if message and message.tool_allocation == "continuation" and message.content ~= nil
-      and not hidden(message) then
+  if message and message.tool_allocation == "continuation" and not hidden(message) then
+    local output = message.content
+    if message.tool_image_media_type then output = "[Image result: " .. message.tool_image_media_type .. "]" end
+    if output == nil then return end
     action(actions, "tool_completed", {
       exchange_id = message.tool_exchange_id,
-      output = message.content,
+      output = output,
       error = message.tool_error,
       completion_delivery = message.completion_delivery,
       turn_id = message.turn_id,

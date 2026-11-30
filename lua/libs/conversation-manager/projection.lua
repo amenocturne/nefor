@@ -5,19 +5,22 @@ local model_context = require("libs.model-context")
 
 local M = {}
 
-local function projected_exchange(exchange)
-  return {
+local function projected_exchange(exchange, omit_settlement_body)
+  local projected = {
     id = exchange.id,
     tool_call_id = exchange.tool_call_id,
     message_id = exchange.message_id,
     name = exchange.tool_name,
     status = exchange.status,
     arguments = domain.copy(exchange.arguments),
-    result = domain.copy(exchange.result),
-    error = domain.copy(exchange.error),
     completion_delivery = exchange.completion_delivery,
     allocation = exchange.allocation,
   }
+  if not omit_settlement_body then
+    projected.result = domain.copy(exchange.result)
+    projected.error = domain.copy(exchange.error)
+  end
+  return projected
 end
 
 local function settlement_content(exchange)
@@ -62,7 +65,7 @@ local function continuation_contents(conversation, assistant_id)
   return by_exchange
 end
 
-local function projected_message(conversation, message, include_provider_context, tool_batches)
+local function projected_message(conversation, message, include_provider_context, tool_batches, for_delta)
   local chunks = domain.copy(message.chunks)
   local text = {}
   local reasoning = {}
@@ -87,6 +90,7 @@ local function projected_message(conversation, message, include_provider_context
   local content = table.concat(text)
   if content == "" and #structured == 1 then content = domain.copy(structured[1]) end
   local settlement = message.tool_exchange_id and conversation.exchange_by_id[message.tool_exchange_id]
+  local tool_image_media_type
   if settlement then
     content = nil
     if message.status ~= "open" and settled(settlement) then
@@ -95,9 +99,16 @@ local function projected_message(conversation, message, include_provider_context
         if not tool_batches[assistant_id] then
           tool_batches[assistant_id] = continuation_contents(conversation, assistant_id)
         end
-        content = domain.copy(tool_batches[assistant_id][settlement.id])
+        content = tool_batches[assistant_id][settlement.id]
       else
-        content = domain.copy(settlement_content(settlement))
+        content = settlement_content(settlement)
+      end
+      -- The provider reads the image from local canonical context. Deltas
+      -- copy the message for consumers that only need completion status.
+      if for_delta and model_context.is_image_media(content) then
+        tool_image_media_type, content = content.media_type, nil
+      else
+        content = domain.copy(content)
       end
       if type(content) == "string" then text[1] = content
       elseif content ~= nil then structured[1] = content end
@@ -127,6 +138,7 @@ local function projected_message(conversation, message, include_provider_context
     tool_exchange_id = message.tool_exchange_id,
     tool_allocation = settlement and settlement.allocation,
     tool_error = settlement and settlement.status == "error",
+    tool_image_media_type = tool_image_media_type,
     completion_delivery = settlement and settlement.completion_delivery,
     chunks = chunks,
     content = projected_content,
@@ -364,7 +376,7 @@ local function release_in_batch(change, conversation, assistant, tool_batches, s
         and in_model_history(conversation, message) and tool_result_ready(conversation, exchange, message) then
       ids[#ids + 1] = exchange.tool_call_id
       if exchange.allocation == "continuation" or exchange == settlement then
-        updates[#updates + 1] = projected_message(conversation, message, true, tool_batches)
+        updates[#updates + 1] = projected_message(conversation, message, true, tool_batches, true)
       end
     end
   end
@@ -397,7 +409,7 @@ function M.change(after, event, previous_tool_call_id)
   elseif kind == "message_started" or kind == "message_completed" or kind == "message_interrupted" then
     local message = after.message_by_id[event.message_id]
     local tool_batches = {}
-    change.message = projected_message(after, message, false, tool_batches)
+    change.message = projected_message(after, message, false, tool_batches, true)
     if kind ~= "message_started" then
       change.context_messages = { domain.copy(change.message) }
       if in_model_history(after, message) then
@@ -415,7 +427,9 @@ function M.change(after, event, previous_tool_call_id)
     change.chunk = domain.copy(event.chunk)
   elseif kind:sub(1, 5) == "tool_" then
     local exchange = after.exchange_by_id[event.exchange_id]
-    change.exchange = projected_exchange(exchange)
+    -- Prepared continuation ends are not display text; only the batch
+    -- release can publish the exact render.
+    change.exchange = projected_exchange(exchange, exchange.allocation == "continuation")
     if kind == "tool_result_recorded" or kind == "tool_error_recorded" then
       release_in_batch(change, after, after.message_by_id[exchange.message_id], {}, exchange)
     elseif kind == "tool_call_completed" and previous_tool_call_id ~= exchange.tool_call_id then

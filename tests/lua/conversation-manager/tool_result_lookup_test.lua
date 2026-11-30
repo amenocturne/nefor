@@ -31,6 +31,8 @@ local function add(kind, fields, conversation_id)
   local before = #emitted
   receive(protocol.fact_append { fact = fact })
   assert(emitted[before + 1].kind == protocol.fact_recorded.kind, emitted[before + 1].code)
+  assert(emitted[before + 2].kind == protocol.projection_delta.kind)
+  return emitted[before + 1].event, emitted[before + 2].change
 end
 local function lookup(conversation_id, call_id, expected_error)
   serial = serial + 1
@@ -64,10 +66,10 @@ local function start_result(id)
   add("message_started", { message_id = "r:" .. id, role = "tool", tool_call_id = id })
 end
 local function finish_result(id)
-  add("message_completed", { message_id = "r:" .. id })
+  return add("message_completed", { message_id = "r:" .. id })
 end
 local function settle(id, result, allocation, original_size, output_path)
-  add("tool_result_recorded", { exchange_id = "x:" .. id, result = result, allocation = allocation,
+  return add("tool_result_recorded", { exchange_id = "x:" .. id, result = result, allocation = allocation,
     original_size = original_size, output_path = output_path })
 end
 
@@ -80,7 +82,12 @@ local prepared, size = model_context.prepare_text(raw)
 local path = "fixture/full-output"
 -- Settlement order is deliberately the reverse of assistant call order.
 start_result("last")
-settle("last", prepared, "continuation", size, path)
+local fact, change = settle("last", prepared, "continuation", size, path)
+assert(prepared ~= raw and fact.result == prepared and fact.original_size == size)
+assert(change.exchange.id == "x:last" and change.exchange.tool_call_id == "last")
+assert(change.exchange.status == "result" and change.exchange.allocation == "continuation")
+assert(change.exchange.result == nil and change.exchange.error == nil, "delta leaked joined raw ends")
+assert(change.context_message_updates == nil, "no exact render until the batch settles")
 lookup("actual", "last", "tool_result_not_settled")
 finish_result("last")
 lookup("actual", "last", "tool_result_not_settled")
@@ -125,13 +132,26 @@ reject_text_frame = false
 start_batch("extras", { "image", "error", "empty" })
 start_result("image")
 settle("image", { type = "media", media_type = "image/png", data = "fixture" }, "continuation")
-finish_result("image")
+local _, early = finish_result("image")
+assert(early.message.content == nil and early.message.tool_image_media_type == nil, "unsettled batch is not ready")
 start_result("error")
-add("tool_error_recorded", { exchange_id = "x:error", error_format = "prefixed", error = "failed" })
+fact, change = add("tool_error_recorded", { exchange_id = "x:error", allocation = "continuation",
+  error_format = "prefixed", error = "failed" })
+assert(fact.error == "failed" and change.exchange.status == "error" and change.exchange.error == nil,
+  "only the canonical fact carries the raw continuation error")
 finish_result("error")
 start_result("empty")
-settle("empty", "")
-finish_result("empty")
+fact, change = settle("empty", "", "continuation")
+assert(fact.result == "" and change.exchange.result == nil)
+local image_update
+for _, message in ipairs(change.context_message_updates) do
+  if message.tool_call_id == "image" then image_update = message end
+end
+assert(image_update and image_update.tool_image_media_type == "image/png"
+  and image_update.content == nil and #image_update.structured == 0, "release carries only image metadata")
+local _, completion = finish_result("empty")
+assert(completion.message.content == "" and completion.context_messages[1].content == "",
+  "a real empty string stays distinct from omitted image content")
 lookup("actual", "image", "unsupported_tool_result_text")
 assert(lookup("actual", "error") == "[tool error] failed")
 assert(lookup("actual", "empty") == "")
