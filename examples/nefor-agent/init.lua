@@ -159,7 +159,6 @@ local MAG_MODULE_ROOTS = {
   STARTER_ROOT .. "/mag/lib",
 }
 
-local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
 local engine_protocol = require("nefor.engine_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
@@ -567,27 +566,6 @@ end
 -- Register all replay consumers and frontend observers before session activation:
 -- resume may synchronously emit its first chunk during init.
 local boot_prompt = startup.frontend == "tui" and startup.prompt or nil
-local function submit_boot_prompt()
-  if boot_prompt == nil then return end
-  local envelope = require("core.envelope")
-  local text = boot_prompt
-  boot_prompt = nil
-  envelope.emit_as("startup", nil, chat_protocol.submitted {
-    text = text,
-    submission_id = "request-" .. envelope.uuid_lite(),
-  })
-end
--- Fresh boot can use normal input intake and NCP catch-up. Resume must
--- first finish replay and restore the loop's canonical conversation context.
-if boot_prompt ~= nil and startup.session_id ~= nil then
-  nefor.bus.on_event(agentic_loop_protocol.ready.kind, function(entry)
-    local env = require("core.json_decode").owned(entry.payload)
-    if env.from == "engine" and not replay_window.active()
-        and env.body.session_id == startup.session_id then
-      submit_boot_prompt()
-    end
-  end)
-end
 if startup.frontend == "tui" and startup.session_id ~= nil then
   local envelope = require("core.envelope")
   startup_request_id = "startup-resume-" .. envelope.uuid_lite()
@@ -601,7 +579,18 @@ if startup.frontend == "tui" and startup.session_id ~= nil then
       level = "error", title = "Startup resume failed", message = body.message,
     })
   end)
+  -- The loop already holds this opening's resume_id. Accept before init so
+  -- even acquisition failure settles the prompt through the same FIFO.
+  if boot_prompt ~= nil then
+    agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
+  end
 end
 local active_session = sessions.init(startup.session_id, startup_request_id, resume_id)
 startup_args.apply_mode(startup, agentic_loop)
-if active_session ~= nil and startup.session_id == nil then submit_boot_prompt() end
+if active_session ~= nil and startup.session_id == nil and boot_prompt ~= nil then
+  local envelope = require("core.envelope")
+  envelope.emit_as("startup", nil, chat_protocol.submitted {
+    text = boot_prompt,
+    submission_id = "request-" .. envelope.uuid_lite(),
+  })
+end

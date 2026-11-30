@@ -53,10 +53,12 @@ fn starter_startup_parser_and_mode_application() {
 }
 
 async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
-    use std::{process::Stdio, time::Duration};
+    use std::{os::unix::fs::PermissionsExt, process::Stdio, time::Duration};
 
     let root = repo_root();
     let scratch = tempfile::tempdir().expect("startup scratch");
+    let data = scratch.path().join("data");
+    std::fs::create_dir_all(data.join("sessions")).expect("session fixture directory");
     let target = scratch.path().join("fixture-target");
     std::fs::create_dir_all(target.join("bin")).expect("classifier layout");
     std::fs::create_dir_all(target.join("debug")).expect("plugin layout");
@@ -67,7 +69,10 @@ async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
         "mag-plugin",
         "nefor-tui",
     ] {
-        std::fs::write(target.join("debug").join(plugin), "").expect("placeholder plugin");
+        let path = target.join("debug").join(plugin);
+        std::fs::write(&path, "").expect("placeholder plugin");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .expect("mark placeholder executable for startup validation");
     }
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"));
     command
@@ -86,13 +91,31 @@ async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
         .arg("--config")
         .arg(root.join("engine/tests/starter_startup"))
         .arg("--data-dir")
-        .arg(scratch.path().join("data"))
+        .arg(data)
         .arg("run")
         .args(args);
     tokio::time::timeout(Duration::from_secs(10), command.output())
         .await
         .expect("startup should terminate promptly")
         .expect("run nefor")
+}
+
+#[tokio::test]
+async fn tui_startup_prompt_is_interrupted_and_not_retried_on_same_session_reopen() {
+    let output = run_starter(
+        "resume-prompt",
+        &["--resume", "saved", "--prompt", "boot input"],
+    )
+    .await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        output.stdout,
+        b"fixture: startup prompt interrupted and not retried\n"
+    );
 }
 
 #[tokio::test]

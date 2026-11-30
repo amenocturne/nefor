@@ -14,7 +14,8 @@ end
 package.preload.config = function()
   assert(fixture ~= "prepare", "preparation must not compose actors")
   if fixture == "bad-config" then error("fixture: malformed config", 0) end
-  return { active = { providers = fixture == "capability-loss" and {} or { { kind = "fixture-unknown" } } } }
+  local no_peers = fixture == "capability-loss" or fixture == "resume-prompt"
+  return { active = { providers = no_peers and {} or { { kind = "fixture-unknown" } } } }
 end
 if fixture == "capability-loss" then
   local session_id = "fixture-session"
@@ -72,6 +73,67 @@ if fixture == "capability-loss" then
     }) })
   end)
   print("fixture: both capability losses reported")
+  os.exit(0)
+end
+if fixture == "resume-prompt" then
+  package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+  local specs, subscriptions, emitted, deferred = {}, {}, {}, {}
+  require("core.actor").spawn = function(spec) specs[spec.name] = spec end
+  nefor.bus.on_event = function(kind, callback)
+    subscriptions[#subscriptions + 1] = { kind, callback }
+  end
+  nefor.engine.send = function(payload) emitted[#emitted + 1] = payload end
+  nefor.engine.defer = function(callback) deferred[#deferred + 1] = callback end
+  local json = nefor.json
+  local cursor = 1
+  local function drain()
+    while cursor <= #emitted do
+      local payload = emitted[cursor]
+      cursor = cursor + 1
+      local env = json.decode(payload)
+      for _, sub in ipairs(subscriptions) do
+        if sub[1] == env.body.kind then sub[2]({ payload = payload, origin = env.from }) end
+      end
+    end
+  end
+  local function events(kind)
+    local found = {}
+    for _, payload in ipairs(emitted) do
+      local body = json.decode(payload).body
+      if body.kind == kind then found[#found + 1] = body end
+    end
+    return found
+  end
+
+  dofile(NEFOR_CONFIG_DIR .. "/init.lua")
+  drain()
+  local failure = assert(events("sessions.transition_failed")[1])
+  assert(failure.session_id == "saved" and failure.resume_id and #deferred == 0)
+  local cancelled = events("agentic_loop.request_completed")
+  assert(#cancelled == 1 and cancelled[1].status == "interrupted")
+  assert(#events("conversation.context.request") == 0 and #events("mag.load") == 0)
+
+  -- Make the same ID resumable under a new opening and finish context restore.
+  assert(io.open(nefor.fs.data_root() .. "/sessions/saved.jsonl", "w")):close()
+  assert(specs.sessions.resume("saved", false) == "saved")
+  drain()
+  local opened = assert(events("sessions.session_start")[1])
+  assert(opened.resume_id ~= failure.resume_id and #events("conversation.context.request") == 0)
+  assert(#deferred == 1)
+  deferred[1]()
+  drain()
+  local query = assert(events("conversation.context.request")[1])
+  specs["agentic-loop"].receive_msg({ origin = "conversation-manager", payload = json.encode({
+    type = "event", from = "conversation-manager", ts = 0, body = {
+      kind = "conversation.context.snapshot", request_id = query.request_id, found = false,
+    },
+  }) })
+  drain()
+  assert(events("agentic_loop.ready")[1].session_id == "saved")
+  assert(#events("chat.input.submit") == 0 and #events("conversation.fact.append") == 0)
+  assert(#events("mag.load") == 0 and #events("mag.execute") == 0)
+  assert(#events("agentic_loop.request_completed") == 1)
+  print("fixture: startup prompt interrupted and not retried")
   os.exit(0)
 end
 return dofile(NEFOR_CONFIG_DIR .. "/init.lua")

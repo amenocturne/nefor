@@ -2402,11 +2402,36 @@ fn rejected_replacement_preserves_active_resume_guard() {
         .get::<mlua::Value>("pending_session_transition")
         .unwrap()
         .is_nil());
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "input.submit", "value": "cannot bypass loading guard" }),
-    );
+    // A real keypress still cannot submit through the disabled widget.
+    let _ = render_str(&mut engine);
+    engine.handle_key(key("x")).expect("type while loading");
+    engine
+        .handle_key(key("enter"))
+        .expect("enter while loading");
     assert!(engine.take_emit_queue().is_empty());
+
+    // An event already delivered to the reducer must reach the lead FIFO.
+    for text in ["first delivered prompt", "second delivered prompt"] {
+        dispatch_event(
+            &mut engine,
+            json!({ "kind": "input.submit", "value": text }),
+        );
+    }
+    let submits = engine.take_emit_queue();
+    assert_eq!(submits.len(), 2, "{submits:?}");
+    for ((target, body), text) in submits
+        .iter()
+        .zip(["first delivered prompt", "second delivered prompt"])
+    {
+        assert_eq!(target.as_deref(), Some("engine"));
+        assert_eq!(body["kind"], "chat.input.submit");
+        assert_eq!(body["text"], text);
+        assert!(body["submission_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
+    }
+    assert_ne!(submits[0].1["submission_id"], submits[1].1["submission_id"]);
+    assert!(render_snapshot(&mut engine).contains("loading session"));
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.transition_failed", "operation": "resume",

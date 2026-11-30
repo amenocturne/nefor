@@ -277,9 +277,8 @@ return function(msg, state)
         body = "Unknown command /" .. cmd .. ". See /help for available commands." },
     }), {}
   end
-  -- The widget cannot submit while rebuilding; a reducer event cannot bypass it.
-  if state.resume_loading ~= nil then return state, {} end
-  -- Plain text submit.
+  -- Plain text submit. The widget is disabled while rebuilding, but an
+  -- already-delivered submit still belongs to the lead's intake FIFO.
   local wire_text = at_path.expand(text)
   local hist = { text }
   for i, v in ipairs(state.prompt_history or {}) do
@@ -288,23 +287,31 @@ return function(msg, state)
   end
   history.persist(hist)
 
+  local submission_id = Entry.next_submission_id()
+  local effects = {
+    { kind = "send_to", target = "engine",
+      body = chat_protocol.submitted { text = wire_text, submission_id = submission_id } },
+  }
+  if state.resume_loading ~= nil then
+    -- Wait for the canonical echo rather than showing a turn that may never start.
+    return shallow_merge(state, {
+      input_value = "", completion = NIL_SENTINEL,
+      prompt_history = hist, history_cursor = NIL_SENTINEL,
+    }), effects
+  end
+
   -- When a turn is already in flight, coalesce into a single queued
   -- entry instead of pushing a new user bubble per message.
   if state.pending or state.in_flight ~= nil then
-    local submission_id = Entry.next_submission_id()
     local optimistic = queued_input.submit(state, wire_text, true, submission_id)
     local next_state = shallow_merge(optimistic, {
       input_value = "", completion = NIL_SENTINEL,
       prompt_history = hist, history_cursor = NIL_SENTINEL,
     })
     tui.scroll_into_view("transcript")
-    return next_state, {
-      { kind = "send_to", target = "engine",
-        body = chat_protocol.submitted { text = wire_text, submission_id = submission_id } },
-    }
+    return next_state, effects
   end
 
-  local submission_id = Entry.next_submission_id()
   local cleared = shallow_merge(queued_input.submit(state, wire_text, false, submission_id), {
     input_value = "", pending = true,
     turn_started_at = tui.now_ms(), completion = NIL_SENTINEL,
@@ -312,8 +319,5 @@ return function(msg, state)
     history_cursor = NIL_SENTINEL,
   })
   tui.scroll_into_view("transcript")
-  return cleared, {
-    { kind = "send_to", target = "engine",
-      body = chat_protocol.submitted { text = wire_text, submission_id = submission_id } },
-  }
+  return cleared, effects
 end
