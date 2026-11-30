@@ -199,12 +199,8 @@ pub struct LuaHost {
 impl LuaHost {
     /// Read, evaluate, and hold the kernel at `path`.
     ///
-    /// `lua_root` is the composition-owned shared Lua tree (the repo/checkout
-    /// `lua/` directory holding `libs/output-persistence` etc.), threaded in
-    /// via `--lua-root` argv; `None` falls back to the search in
-    /// [`set_kernel_path`].
-    ///
-    /// `data_root` supplies `nefor.fs.data_root()` and the shared Lua fallback.
+    /// `lua_trees` is the caller's ordered list of shared Lua roots, searched
+    /// after the kernel directory. `data_root` supplies `nefor.fs.data_root()`.
     /// `sessions_root` is selected by the caller and exposed to the kernel via
     /// `nefor.fs.sessions_root()`; fixtures without persistence pass `None`.
     ///
@@ -214,7 +210,7 @@ impl LuaHost {
     /// (stderr), never stdout — stdout is the NCP wire.
     pub fn load_kernel(
         path: &Path,
-        lua_root: Option<&Path>,
+        lua_trees: &[PathBuf],
         data_root: String,
         sessions_root: Option<String>,
     ) -> Result<Self, MagError> {
@@ -224,9 +220,9 @@ impl LuaHost {
         })?;
 
         let lua = Lua::new();
-        install_nefor(&lua, data_root.clone(), sessions_root)?;
+        install_nefor(&lua, data_root, sessions_root)?;
         if let Some(dir) = path.parent() {
-            set_kernel_path(&lua, dir, lua_root, &data_root)?;
+            set_kernel_path(&lua, dir, lua_trees)?;
         }
 
         let chunk_name = format!("@{}", path.display());
@@ -613,26 +609,9 @@ fn kernel_name(kernel: &Table) -> Option<String> {
     kernel.get::<Option<String>>("name").ok().flatten()
 }
 
-/// Point `package.path` at the kernel file's directory (so the entry chunk can
-/// `require` sibling modules by bare name) plus the shared `lua/` and
-/// `lua/libs/` trees (so `output-persistence` resolves). Lua trees, highest
-/// precedence first:
-///
-/// 1. `lua_root` — the composition-owned `--lua-root` (examples/nefor-agent/init.lua
-///    threads its resolved `NEFOR_ROOT/lua` here).
-/// 2. `NEFOR_DEV_DIR/lua` — in-checkout dev mode.
-/// 3. the repo root's `lua/`, four levels above the kernel dir
-///    (`.../plugins/mag/lua/mag-kernel` → root) — covers a bare `--kernel`
-///    pointing into a checkout.
-/// 4. `<data_root>/nefor/lua` — the pm-managed sparse-clone every installed
-///    config bootstraps (examples/nefor-agent/init.lua), so an installed kernel whose
-///    config dir carries no `lua/` tree still resolves the shared libs.
-fn set_kernel_path(
-    lua: &Lua,
-    dir: &Path,
-    lua_root: Option<&Path>,
-    data_root: &str,
-) -> Result<(), MagError> {
+/// Search kernel-local modules first, then the caller's Lua trees and their
+/// `libs/` directories, then Lua's existing package path.
+fn set_kernel_path(lua: &Lua, dir: &Path, lua_trees: &[PathBuf]) -> Result<(), MagError> {
     let package: Table = lua.globals().get("package")?;
     let current: String = package.get("path")?;
 
@@ -641,27 +620,7 @@ fn set_kernel_path(
     entries.push(format!("{kdir}/?.lua"));
     entries.push(format!("{kdir}/?/init.lua"));
 
-    let mut trees: Vec<PathBuf> = Vec::new();
-    if let Some(root) = lua_root {
-        trees.push(root.to_path_buf());
-    }
-    if let Some(dev) = std::env::var_os("NEFOR_DEV_DIR") {
-        if !dev.is_empty() {
-            trees.push(PathBuf::from(dev).join("lua"));
-        }
-    }
-    // .../plugins/mag/lua/mag-kernel → the repo/config root is four levels up
-    // (mag-kernel → lua → mag → plugins → root).
-    if let Some(root) = dir
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-    {
-        trees.push(root.join("lua"));
-    }
-    trees.push(PathBuf::from(data_root).join("nefor/lua"));
-    for tree in trees {
+    for tree in lua_trees {
         for base in [tree.clone(), tree.join("libs")] {
             let base = base.display().to_string();
             entries.push(format!("{base}/?.lua"));

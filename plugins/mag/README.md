@@ -44,7 +44,12 @@ carry a kernel copy. Resolution order, highest precedence first:
    includes `plugins`). No packaging step copies the kernel — it rides the same
    tree the shared Lua libs do.
 3. `NEFOR_DEV_DIR/plugins/mag/lua/mag-kernel/init.lua` — in-checkout dev
-   fallback when no `--lua-root` is passed.
+   fallback when the `--lua-root` candidate is absent or does not exist.
+
+The launcher passes the Lua host an ordered list of shared module roots:
+`--lua-root`, non-empty `$NEFOR_DEV_DIR/lua`, the `lua/` tree four levels
+above the kernel directory, then `<data-root>/nefor/lua`. The host searches
+its kernel-local modules before these roots and their `libs/` subdirectories.
 
 Use `--data-root=<path>` to pass an explicit data directory to `mag-plugin`.
 The starter uses this same form so a relative path like `-state` is passed

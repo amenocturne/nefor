@@ -1226,7 +1226,7 @@ mod project_build_tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
-            Some(&root.join("../../lua")),
+            &[root.join("../../lua")],
             root.display().to_string(),
             None,
         )
@@ -1361,7 +1361,7 @@ let n0 = 0
         "return {preflight_program = function() return {ok=true} end}",
     )
     .unwrap();
-    let accepted = LuaHost::load_kernel(&kernel, None, ".".into(), None).unwrap();
+    let accepted = LuaHost::load_kernel(&kernel, &[], ".".into(), None).unwrap();
     let request = serde_json::json!({"project_root":project.path(), "entry":"main.mag", "cache_dir":cache.path()});
     let mut hash = None;
     for status in ["miss", "hit"] {
@@ -1382,7 +1382,7 @@ let n0 = 0
         assert!(serde_json::from_slice::<Value>(&bytes).is_err());
     }
     std::fs::write(&kernel, "return {preflight_program = function() return {ok=false,error='current kernel rejection'} end}").unwrap();
-    let rejected = LuaHost::load_kernel(&kernel, None, ".".into(), None).unwrap();
+    let rejected = LuaHost::load_kernel(&kernel, &[], ".".into(), None).unwrap();
     let (tx, mut rx) = mpsc::channel(4);
     handle_build(&tx, request.as_object().unwrap(), Some("deep"), &rejected)
         .await
@@ -1403,7 +1403,7 @@ mod output_admission_tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
-            Some(&root.join("../../lua")),
+            &[root.join("../../lua")],
             root.display().to_string(),
             None,
         )
@@ -1732,6 +1732,10 @@ async fn mag_data_root_precedence() {
     let inherited = temp.path().join("inherited");
     let xdg = temp.path().join("xdg");
     let home = temp.path().join("home");
+    let dev = temp.path().join("dev checkout");
+    let fallback_kernel = dev.join("plugins/mag/lua/mag-kernel/init.lua");
+    fs::create_dir_all(fallback_kernel.parent().unwrap()).unwrap();
+    fs::copy(&kernel, &fallback_kernel).unwrap();
     let lua = temp.path().join("shared lua");
     let sessions = temp.path().join("separate sessions");
     let inherited_sessions = temp.path().join("inherited sessions");
@@ -1741,6 +1745,7 @@ async fn mag_data_root_precedence() {
         (xdg.join("nefor/nefor/lua"), "xdg"),
         (home.join(".local/share/nefor/nefor/lua"), "home"),
         (lua.clone(), "shared"),
+        (dev.join("lua/libs"), "dev"),
     ] {
         fs::create_dir_all(&tree).unwrap();
         fs::write(
@@ -1750,17 +1755,27 @@ async fn mag_data_root_precedence() {
         .unwrap();
     }
 
-    let observe = |args: &[&Path], data_env: &Path, xdg_env: &Path, session_env: &Path| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_mag-plugin"))
-            .arg("--kernel")
-            .arg(&kernel)
+    let observe = |args: &[&Path],
+                   data_env: &Path,
+                   xdg_env: &Path,
+                   session_env: &Path,
+                   dev_env: Option<&Path>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mag-plugin"));
+        match dev_env {
+            Some(root) => {
+                command.env("NEFOR_DEV_DIR", root);
+            }
+            None => {
+                command.env_remove("NEFOR_DEV_DIR");
+            }
+        }
+        let mut child = command
             .current_dir(temp.path())
             .args(args)
             .env("NEFOR_DATA_DIR", data_env)
             .env("XDG_DATA_HOME", xdg_env)
             .env("HOME", &home)
             .env("NEFOR_SESSIONS_DIR", session_env)
-            .env_remove("NEFOR_DEV_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -1803,18 +1818,25 @@ async fn mag_data_root_precedence() {
     };
     let empty = Path::new("");
     let explicit_arg = format!("--data-root={}", explicit.display());
-    for (args, data_env, xdg_env, session_env, data, session, marker) in [
+    for (args, data_env, xdg_env, session_env, dev_env, data, session, marker) in [
         (
-            vec![Path::new("--data-root=-state")],
+            vec![
+                Path::new("--kernel"),
+                &kernel,
+                Path::new("--data-root=-state"),
+            ],
             inherited.as_path(),
             xdg.as_path(),
             empty,
+            None,
             relative.to_owned(),
             relative.join("sessions"),
             "relative",
         ),
         (
             vec![
+                Path::new("--kernel"),
+                &kernel,
                 Path::new(&explicit_arg),
                 Path::new("--lua-root"),
                 &lua,
@@ -1824,48 +1846,68 @@ async fn mag_data_root_precedence() {
             inherited.as_path(),
             xdg.as_path(),
             inherited_sessions.as_path(),
+            Some(dev.as_path()),
             explicit.clone(),
             sessions.clone(),
             "shared",
         ),
         (
-            vec![],
+            vec![Path::new("--kernel"), &kernel],
             inherited.as_path(),
             xdg.as_path(),
             inherited_sessions.as_path(),
+            None,
             inherited.clone(),
             inherited_sessions.clone(),
             "inherited",
         ),
         (
-            vec![Path::new("--sessions-root"), Path::new("--data-root=other")],
+            vec![
+                Path::new("--kernel"),
+                &kernel,
+                Path::new("--sessions-root"),
+                Path::new("--data-root=other"),
+            ],
             inherited.as_path(),
             xdg.as_path(),
             inherited_sessions.as_path(),
+            None,
             inherited.clone(),
             Path::new("--data-root=other").to_owned(),
             "inherited",
         ),
         (
-            vec![],
+            vec![Path::new("--kernel"), &kernel],
             empty,
             xdg.as_path(),
             empty,
+            None,
             xdg.join("nefor"),
             xdg.join("nefor/sessions"),
             "xdg",
         ),
         (
-            vec![],
+            vec![Path::new("--kernel"), &kernel],
             empty,
             empty,
             empty,
+            None,
             home.join(".local/share/nefor"),
             home.join(".local/share/nefor/sessions"),
             "home",
         ),
+        (
+            vec![Path::new("--lua-root"), &temp.path().join("missing/lua")],
+            inherited.as_path(),
+            xdg.as_path(),
+            empty,
+            Some(dev.as_path()),
+            inherited.clone(),
+            inherited.join("sessions"),
+            "dev",
+        ),
     ] {
-        let observed = observe(&args, data_env, xdg_env, session_env).await;
+        let observed = observe(&args, data_env, xdg_env, session_env, dev_env).await;
         assert_eq!(
             observed,
             serde_json::json!({"data": data, "sessions": session, "module": marker})

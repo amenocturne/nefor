@@ -10,7 +10,7 @@ mod kernel {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let host = LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
-            Some(&root.join("../../lua")),
+            &[root.join("../../lua")],
             root.display().to_string(),
             None,
         )
@@ -142,7 +142,7 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let host = LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
-            Some(&root.join("../../lua")),
+            &[root.join("../../lua")],
             root.display().to_string(),
             None,
         )
