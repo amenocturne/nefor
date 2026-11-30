@@ -164,46 +164,62 @@ fn openai_lowering_rejects_non_object_canonical_tool_arguments() {
     .expect("validate strict OpenAI history lowering");
 }
 
+fn install_compaction_fixture(lua: &Lua) {
+    lua.load(
+        r#"
+        function compaction_fixture()
+          local accepted, sequence = {}, 7
+          local function pending(provider, model, request_id, context)
+            sequence = sequence + 1
+            context = context or { messages = {{ role = "user", content = "frozen context" }} }
+            context.watermark = sequence - 1
+            local request = { request_id = request_id, conversation_id = "lead", provider = provider,
+              model = model, epoch_id = "epoch", history_id = {1}, trigger = "manual",
+              context_watermark = context.watermark, history_cutoff = #context.messages }
+            local compaction = { status = "pending" }
+            for k, v in pairs(request) do compaction[k] = v end
+            accepted[sequence] = { request = request, context = context }
+            return { kind = "conversation.projection.delta", conversation_id = "lead", sequence = sequence,
+              change = { kind = "context_compaction_pending", request_id = request_id, compaction = compaction } }
+          end
+          local function read(_, conversation_id, request_id, sequence)
+            local input = assert(accepted[sequence], "expected accepted event sequence")
+            assert(input.request.conversation_id == conversation_id and input.request.request_id == request_id)
+            return input
+          end
+          return read, pending
+        end
+        "#,
+    )
+    .exec()
+    .expect("install accepted compaction fixture");
+}
+
 #[test]
 fn provider_adapter_owns_universal_compaction_lifecycle() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
+    install_compaction_fixture(&lua);
     lua.load(
         r#"
+        local accepted_compaction, pending = compaction_fixture()
         local op = require("libs.compositors.provider")
         local spec = op.spawn_spec("chatgpt", { "/bin/true" }, {
           selected_provider = function() return "chatgpt" end,
           translator = require("chatgpt-provider").translator, tool_gate = "tool-gate",
-          conversations = {
-            context = function(_, conversation_id)
-              assert(conversation_id == "lead")
-              return {
-                messages = {{ role = "user", content = "full context" }},
-                tail_messages = {}, watermark = 7,
-              }
-            end,
-          },
+          conversations = { context = function() error("must not read the live head") end,
+            accepted_compaction = accepted_compaction },
         })
-        spec.to_plugin({{
-          type = "event", from = "conversation-manager",
-          body = {
-            kind = "conversation.projection.delta",
-            conversation_id = "lead",
-            change = {
-              kind = "context_compaction_pending",
-              provider = "chatgpt", model = "gpt-5.6-sol",
-              context = { messages = {{role="user", content="frozen context"}} },
-              compaction = { request_id = "compact-1" },
-            },
-          },
-        }})
+        spec.to_plugin({{ type = "event", from = "conversation-manager",
+          body = pending("chatgpt", "gpt-5.6-sol", "compact-1") }})
         local delivered = _test.delivered()
         assert(#delivered == 3)
         assert(delivered[1].kind == "chatgpt.chat.create")
         assert(delivered[1].conversation_id == "lead")
         assert(delivered[1].body.model == "gpt-5.6-sol")
         assert(delivered[2].kind == "chatgpt.chat.append")
+        assert(delivered[2].body.message.content == "frozen context")
         assert(delivered[3].kind == "chatgpt.chat.compact")
 
         spec.from_plugin({{
@@ -234,8 +250,10 @@ fn provider_adapter_normalizes_structured_compaction_errors() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
+    install_compaction_fixture(&lua);
     lua.load(
         r#"
+        local accepted_compaction, pending = compaction_fixture()
         package.preload["throwing-provider"] = function()
           return { translator = function(name)
             local t = require("openai-provider").translator(name)
@@ -251,18 +269,11 @@ fn provider_adapter_normalizes_structured_compaction_errors() {
         local spec = op.spawn_spec("broken", { "/bin/true" }, {
           selected_provider = function() return "broken" end,
           translator = require("throwing-provider").translator,
-          conversations = { context = function()
-            return { messages = {{ role = "user", content = "context" }} }
-          end },
+          conversations = { context = function() error("must not read the live head") end,
+            accepted_compaction = accepted_compaction },
         })
-        spec.to_plugin({{
-          type = "event", from = "conversation-manager", body = {
-            kind = "conversation.projection.delta", conversation_id = "lead",
-            change = { kind = "context_compaction_pending", provider = "broken",
-              context = { messages = {{role="user", content="frozen context"}} },
-              compaction = { request_id = "compact-table-error" } },
-          },
-        }})
+        spec.to_plugin({{ type = "event", from = "conversation-manager",
+          body = pending("broken", "m", "compact-table-error") }})
         local sent = _test.sent()
         assert(#sent == 1)
         assert(sent[1].kind == "conversation.context.compact.failed")
@@ -281,8 +292,10 @@ fn provider_adapter_recovers_the_concrete_missing_model_failure() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
+    install_compaction_fixture(&lua);
     lua.load(
         r#"
+        local accepted_compaction, pending = compaction_fixture()
         package.preload["returning-provider"] = function()
           return { translator = function(name)
             local t = require("openai-provider").translator(name)
@@ -298,16 +311,11 @@ fn provider_adapter_recovers_the_concrete_missing_model_failure() {
         local spec = require("libs.compositors.provider").spawn_spec("returned", { "/bin/true" }, {
           selected_provider = function() return "returned" end,
           translator = require("returning-provider").translator,
-          conversations = { context = function()
-            return { messages = {{ role = "user", content = "context" }} }
-          end },
+          conversations = { context = function() error("must not read the live head") end,
+            accepted_compaction = accepted_compaction },
         })
-        spec.to_plugin({{ type = "event", from = "conversation-manager", body = {
-          kind = "conversation.projection.delta", conversation_id = "lead",
-          change = { kind = "context_compaction_pending", provider = "returned",
-            context = { messages = {{role="user", content="frozen context"}} },
-              compaction = { request_id = "compact-returned-error" } },
-        } }})
+        spec.to_plugin({{ type = "event", from = "conversation-manager",
+          body = pending("returned", "m", "compact-returned-error") }})
         local failure = _test.sent()[1].body.error
         assert(failure.code == "provider_compaction_failed")
         assert(failure.message:find("no model configured", 1, true))
@@ -324,31 +332,19 @@ fn unsupported_provider_returns_universal_compaction_failure() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
+    install_compaction_fixture(&lua);
     lua.load(
         r#"
+        local accepted_compaction, pending = compaction_fixture()
         local op = require("libs.compositors.provider")
         local spec = op.spawn_spec("ollama", { "/bin/true" }, {
           selected_provider = function() return "ollama" end,
           translator = require("openai-provider").translator,
-          conversations = {
-            context = function()
-              return { messages = {{ role = "user", content = "context" }}, watermark = 3 }
-            end,
-          },
+          conversations = { context = function() error("must not read the live head") end,
+            accepted_compaction = accepted_compaction },
         })
-        spec.to_plugin({{
-          type = "event", from = "conversation-manager",
-          body = {
-            kind = "conversation.projection.delta",
-            conversation_id = "lead",
-            change = {
-              kind = "context_compaction_pending",
-              provider = "ollama",
-              context = { messages = {{role="user", content="frozen context"}} },
-              compaction = { request_id = "compact-2" },
-            },
-          },
-        }})
+        spec.to_plugin({{ type = "event", from = "conversation-manager",
+          body = pending("ollama", "m", "compact-2") }})
         local sent = _test.sent()
         assert(#sent == 1)
         assert(sent[1].kind == "conversation.context.compact.failed")
@@ -524,7 +520,7 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         local readiness = require("libs.startup-readiness")._new {
           required_plugins = { "meter" }, required_tools = {},
         }
-        readiness.observe(hello[1].body, hello[1].from)
+        readiness.observe(hello[1].body, false)
         assert(readiness.snapshot().ready)
         spec.to_plugin({{ type = "event", from = "sessions", body = {
           kind = "sessions.session_start", session_id = "fixture" } }})
@@ -1018,7 +1014,9 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
+    install_compaction_fixture(&lua);
     lua.load(r#"
+      local accepted_compaction, pending = compaction_fixture()
       local log, observers, cursor = {}, {}, 0
       nefor.bus.on_event = function(_, cb) observers[#observers + 1] = cb end
       nefor.engine.plugins = function() return {"owner"} end
@@ -1034,6 +1032,7 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
         translator=require("chatgpt-provider").translator, tool_gate="tool-gate", conversations={
           context=function() return {messages={{role="user", content="context"}}, watermark=1} end,
           watermark=function() return 1 end,
+          accepted_compaction=accepted_compaction,
         },
       })
       actor.spawn(spec)
@@ -1046,14 +1045,13 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
           cursor = stop
         end
       end
-      local function publish(body)
-        nefor.engine.send(nefor.json.encode({type="event", from="consumer", body=body}))
+      local function publish(body, from)
+        nefor.engine.send(nefor.json.encode({type="event", from=from or "consumer", body=body}))
         drain()
       end
       publish {kind = "conversation.provider.invoke", approval_policy = "Default", provider="owner", request_id="completion",
         conversation_id="lead", watermark=1}
-      publish {kind="conversation.projection.delta", conversation_id="lead", change={
-        kind="context_compaction_pending", provider="owner", model="model", context={messages={{role="user",content="frozen context"}}}, compaction={request_id="compact"}}}
+      publish(pending("owner", "model", "compact"), "conversation-manager")
       local deliver = nefor.engine.deliver
       nefor.engine.deliver = function(peer,payload)
         if nefor.json.decode(payload).body.kind == "owner.model.set" then error("egress failed after possible effects") end
@@ -1098,8 +1096,7 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
       assert(count("chat.model.set_failed")==1,"stale rejection cannot settle newer model")
       publish {kind="ncp.delivery_failed",peer="owner",extent="none",correlations={{kind="owner.model.set",model="next"}}}
       assert(count("chat.model.set_failed")==2)
-      publish {kind="conversation.projection.delta",conversation_id="lead",change={
-        kind="context_compaction_pending",provider="owner",model="model",context={messages={{role="user",content="frozen context"}}}, compaction={request_id="scoped"}}}
+      publish(pending("owner", "model", "scoped"), "conversation-manager")
       publish {kind="engine.plugin_delivery_lost",plugin="owner"}
       assert(count("conversation.context.compact.failed")==2,"surviving queue loss settles compaction")
       publish {kind = "conversation.provider.invoke", approval_policy = "Default",provider="owner",request_id="later",conversation_id="lead",watermark=1}
@@ -1112,7 +1109,9 @@ fn replaceable_compaction_uses_frozen_prefix_and_settles_before_cleanup() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
+    install_compaction_fixture(&lua);
     lua.load(r#"
+      local accepted_compaction, pending = compaction_fixture()
       local prefix_seen
       package.preload["alternate-compactor"] = function()
         return {translator=function(name)
@@ -1141,13 +1140,11 @@ fn replaceable_compaction_uses_frozen_prefix_and_settles_before_cleanup() {
       local spec=require("libs.compositors.provider").spawn_spec("alternate",{"/bin/true"},{
         selected_provider = function() return "alternate" end,
         translator=require("alternate-compactor").translator,conversations={
-          context=function() error("must not reread mutable head") end}})
-      local input={request={request_id="r",conversation_id="lead",provider="alternate",model="m",
-        epoch_id="epoch",history_id={1},trigger="self"},context={messages={{role="user",content="frozen prefix"}}}}
-      local env={type="event",from="conversation-manager",body={kind="conversation.projection.delta",
-        conversation_id="lead",change={kind="context_compaction_pending",input=input}}}
+          context=function() error("must not reread mutable head") end, accepted_compaction=accepted_compaction}})
+      local context={messages={{role="user",content="frozen prefix"}}}
+      local env={type="event",from="conversation-manager",body=pending("alternate", "m", "r", context)}
       spec.to_plugin({env,env})
-      assert(prefix_seen=="frozen prefix" and input.context.messages[1].content=="frozen prefix")
+      assert(prefix_seen=="frozen prefix" and context.messages[1].content=="frozen prefix")
       assert(#_test.delivered()==2,"duplicate pending must not dispatch")
       local terminal={type="event",from="alternate",body={kind="alternate.chat.compaction.commit",chat_id="temporary:r"}}
       terminal.body.request_id="wrong"
@@ -1172,13 +1169,13 @@ fn compaction_cancellation_releases_only_correlated_resource_and_late_terminal_i
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
+    install_compaction_fixture(&lua);
     lua.load(r#"
+      local accepted_compaction, pending = compaction_fixture()
       local spec=require("libs.compositors.provider").spawn_spec("chatgpt",{"/bin/true"},{
         selected_provider = function() return "chatgpt" end,
-        translator=require("chatgpt-provider").translator,tool_gate="gate",conversations={context=function() error("no reread") end}})
-      local env={type="event",from="conversation-manager",body={kind="conversation.projection.delta",conversation_id="lead",
-        change={kind="context_compaction_pending",input={request={request_id="cancel",conversation_id="lead",provider="chatgpt",model="m"},
-          context={messages={{role="user",content="prefix"}}}}}}}
+        translator=require("chatgpt-provider").translator,tool_gate="gate",conversations={context=function() error("no reread") end, accepted_compaction=accepted_compaction}})
+      local env={type="event",from="conversation-manager",body=pending("chatgpt", "m", "cancel")}
       env.replay=true
       spec.to_plugin({env})
       assert(#_test.delivered()==0)

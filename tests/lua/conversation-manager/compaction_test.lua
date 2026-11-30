@@ -2,22 +2,23 @@ local manager = require("libs.conversation-manager")
 local projection = require("libs.conversation-manager.projection")
 local policy = require("nefor.compaction_policy")
 local domain = manager.domain
-local store, events, serial = manager.new(), {}, 0
+local service = require("libs.conversation-manager.service").new()
+local store, reader, events, serial = service:writer(), service:reader(), {}, 0
 local function eq(a, b) assert(domain.equal(a, b), "values differ: " .. tostring(a) .. " / " .. tostring(b)) end
 local function add(kind, fields, error_code)
   serial = serial + 1
   local fact = domain.copy(fields or {})
   fact.kind, fact.event_id, fact.conversation_id = kind, "b:" .. serial, "b"
-  local before = domain.copy(store:get("b"))
+  local before = domain.copy(store:owned("b"))
   local c, e, _, event = store:append(fact)
   if error_code then
-    eq(c, nil); eq(e.code, error_code); eq(store:get("b"), before)
+    eq(c, nil); eq(e.code, error_code); eq(store:owned("b"), before)
   else
     assert(c, e and e.code); events[#events + 1] = event
   end
   return c, event
 end
-local function context(pair) return projection.context(store:peek("b"), pair or {provider="p", model="m"}) end
+local function context(pair) return projection.context(store:owned("b"), pair or {provider="p", model="m"}) end
 local function message(id, role, text)
   add("message_started", {message_id=id, role=role, authored_prompt=role=="user" and text or nil})
   add("content_chunk_appended", {message_id=id, chunk={kind="text",data=text}})
@@ -86,7 +87,7 @@ eq(context({provider="p",model="other"}).latest_response_usage,nil)
 local op=request("cancel-me",3)
 add("context_compaction_requested",op)
 add("context_compaction_requested", request("exclusive",3), "compaction_pending")
-local frozen = projection.change(store:peek("b"),events[#events]).input
+local cancelled_sequence = events[#events].sequence
 op.provider="wrong"
 add("context_compaction_completed",terminal(op,true),"stale_compaction_binding")
 op.provider="p"
@@ -102,7 +103,8 @@ add("message_completed",{message_id="batch"})
 add("context_compaction_requested",request("unsafe",4),"unsafe_history_cutoff")
 local self=request("safe",3); self.trigger="self"; self.tool_call_id="self"
 add("context_compaction_requested",self)
-local input = projection.change(store:peek("b"),events[#events]).input
+local self_sequence = events[#events].sequence
+local input = assert(reader:accepted_compaction("b", "safe", self_sequence))
 eq(#input.context.messages,3); eq(input.context.history_length,3)
 add("context_compaction_completed",terminal(self,true))
 eq(context().policy_state.epoch_id,"safe")
@@ -113,7 +115,9 @@ add("message_started",{message_id="result",role="tool",tool_call_id="self"})
 add("message_completed",{message_id="result"})
 eq(#context().messages,5); eq(#context().tail_messages,2)
 eq(context().tail_messages[1].tool_calls[1].id,context().tail_messages[2].tool_call_id)
-eq(#input.context.messages,3); eq(#frozen.context.messages,3)
+eq(reader:accepted_compaction("b", "safe", self_sequence), input)
+local cancelled = assert(reader:accepted_compaction("b", "cancel-me", cancelled_sequence))
+eq(#cancelled.context.messages, 3); eq(cancelled.context.tail_messages, nil)
 add("context_notice_delivered",retry,"stale_notice_binding")
 local exact=request("exact",5)
 add("context_compaction_requested",exact)
@@ -123,19 +127,20 @@ add("context_compaction_completed",outcome)
 eq(context().latest_response_usage.total_tokens,7)
 local later=request("short",2)
 add("context_compaction_requested",later)
-local prefix=projection.change(store:peek("b"),events[#events]).input.context
-eq(prefix.compaction,nil,"a later checkpoint cannot restore into a shorter prefix")
+local prefix=assert(reader:accepted_compaction("b", "short", events[#events].sequence)).context
+eq(prefix.compaction, nil) -- A later checkpoint cannot restore into a shorter prefix.
+eq(prefix.tail_messages, nil)
 add("context_compaction_failed",terminal(later,false))
 local resumed=manager.new()
 for _, event in ipairs(events) do assert(resumed:apply_recorded(domain.copy(event))) end
 eq(projection.context(resumed:peek("b")),context(nil))
 -- Rewind removes the notice and checkpoint on the abandoned branch, not their stored facts.
-local head=domain.copy(store:peek("b").head)
-local target=domain.copy(store:peek("b").messages[2].history_id)
+local head=domain.copy(store:owned("b").head)
+local target=domain.copy(store:owned("b").messages[2].history_id)
 add("rewind_committed",{target_history_id=target,expected_head=head})
 eq(context().policy_state.epoch_id,"b:1"); eq(context().policy_state.delivered_notice_id,nil)
 eq(context().compaction,nil)
-eq(#store:get("b").messages,5)
+eq(#store:owned("b").messages,5)
 add("context_notice_included",retry,"stale_notice_binding")
 message("new","user","new branch")
 local replacement=binding("replacement")
@@ -143,9 +148,9 @@ add("context_notice_appended",replacement)
 eq(context().policy_state.outstanding_notice.notice_id,"replacement")
 -- The live consumer facet acknowledges each accepted command. Resume never restarts pending work.
 local runtime = require("libs.conversation-manager.runtime")
-local service = require("libs.conversation-manager.service").new()
+local live_service = require("libs.conversation-manager.service").new()
 local emitted, replaying = {}, false
-local actor = runtime.build({service=service,json=nefor.json,now=function() return "t" end,
+local actor = runtime.build({service=live_service,json=nefor.json,now=function() return "t" end,
   emit=function(payload) emitted[#emitted+1]=nefor.json.decode(payload).body end,
   replay_active=function() return replaying end})
 local function receive(body)
@@ -176,7 +181,7 @@ receive({kind="conversation.provider.invoke.request",conversation_id="live",requ
 eq(emitted[#emitted].code,"compaction_pending")
 local all={}
 for _, body in ipairs(emitted) do if body.kind=="conversation.fact.recorded" then all[#all+1]=body.event end end
-service:writer():reset(); replaying=true; emitted={}
+live_service:writer():reset(); replaying=true; emitted={}
 for _, event in ipairs(all) do receive({kind="conversation.fact.recorded",event=event}) end
 for _, body in ipairs(emitted) do
   assert(body.kind~="conversation.provider.invoke")
@@ -219,3 +224,187 @@ receive(completion) -- late duplicate cannot advance epoch or reopen pending
 local late=assert(facet.read({conversation_id="live",provider="p",model="m"}))
 eq(late.pending_compaction,nil); eq(late.policy_state.epoch_id,live.policy_state.epoch_id)
 print("conversation_manager_compaction_test: all assertions passed")
+
+-- Capture the actual ChatGPT plugin stdin frames, not a re-encoding of the
+-- translator plan. No provider process or credentials are needed.
+local adapter = require("chatgpt-provider")
+local compositor = require("libs.compositors.provider")
+local json = nefor.json
+local provider, model = "chatgpt", "gpt-test"
+local native, published = {}, {}
+local old_engine = nefor.engine
+nefor.engine = {
+  now = function() return "t" end,
+  deliver = function(peer, payload)
+    eq(peer, provider)
+    native[#native + 1] = payload
+  end,
+  send = function(payload) published[#published + 1] = json.decode(payload).body end,
+}
+
+-- Before the refactor, projection.change put this acceptance-time history
+-- view on the bus and the compositor sliced the checkpoint tail after decode.
+local function old_projection(conversation, event)
+  local ctx = projection.context(conversation, { provider = event.provider, model = event.model,
+    history_cutoff = event.history_cutoff, view = "history" })
+  ctx.watermark, ctx.pending_compaction = event.context_watermark, nil
+  local req = {}
+  for _, key in ipairs({ "request_id", "conversation_id", "epoch_id", "history_id", "context_watermark",
+      "history_cutoff", "provider", "model", "provider_options", "trigger", "tool_call_id" }) do
+    req[key] = event[key]
+  end
+  local input = json.decode(json.encode({ request = req, context = ctx }))
+  ctx = input.context
+  if ctx.compaction then
+    ctx.tail_messages = {}
+    for i = ctx.compaction.history_cutoff + 1, #ctx.messages do
+      ctx.tail_messages[#ctx.tail_messages + 1] = domain.copy(ctx.messages[i])
+    end
+  end
+  return input
+end
+
+local function native_frames(input)
+  local t = adapter.translator(provider, {})
+  local plan = assert(t.compact_context(input))
+  native = {}
+  t.deliver(plan.create)
+  if plan.restore then t.deliver(plan.restore) end
+  for _, msg in ipairs(plan.messages) do
+    t.deliver({ kind = t.kinds.chat_append, chat_id = plan.chat_id, message = msg })
+  end
+  t.deliver(plan.compact)
+  return native
+end
+
+-- Object member order is not part of the envelope contract. Array positions
+-- and decoded strings (including message content) compare exactly.
+local function same_json(actual, expected)
+  if type(actual) ~= "table" or type(expected) ~= "table" then return actual == expected end
+  if json.is_array(actual) ~= json.is_array(expected) then return false end
+  for key, value in pairs(actual) do
+    if not same_json(value, expected[key]) then return false end
+  end
+  for key in pairs(expected) do
+    if actual[key] == nil then return false end
+  end
+  return true
+end
+
+local function same_envelope(actual, expected)
+  return same_json(json.decode(actual), json.decode(expected))
+end
+
+assert(not same_envelope("[]", "{}"))
+
+local sample = '{"options":{"a":1,"b":2},"chunks":["first ","second"]}'
+assert(same_envelope(sample, '{"chunks":["first ","second"],"options":{"b":2,"a":1}}'))
+assert(not same_envelope(sample, '{"options":{"a":1,"b":2}}'))
+assert(not same_envelope(sample, '{"options":{"a":1,"b":2},"chunks":["first "]}'))
+assert(not same_envelope(sample, '{"options":{"a":1,"b":2},"chunks":["second","first "]}'))
+assert(not same_envelope(sample, '{"options":{"a":1,"b":2},"chunks":["first","second"]}'))
+
+local format = "chatgpt.responses.compaction.v1"
+for _, compatible in ipairs({ true, false }) do
+  local id = compatible and "restore" or "fallback"
+  local fixture = require("libs.conversation-manager.service").new()
+  local writer, history_reader = fixture:writer(), fixture:reader()
+  local n = 0
+  local function fact(kind, fields)
+    n = n + 1
+    local f = domain.copy(fields)
+    f.kind, f.event_id, f.conversation_id = kind, id .. ":" .. n, id
+    local state, err, _, event = writer:append(f)
+    assert(state, err and err.code)
+    return event
+  end
+  local function start(message_id, role, text)
+    fact("message_started", { message_id = message_id, role = role, authored_prompt = role == "user" and text or nil })
+    fact("content_chunk_appended", { message_id = message_id, chunk = { kind = "text", data = text } })
+  end
+  local function close(message_id)
+    return fact("message_completed", { message_id = message_id })
+  end
+  local function live()
+    return history_reader:context(id, { provider = provider, model = model })
+  end
+  local function admit(request_id, cutoff)
+    local ctx = live()
+    return fact("context_compaction_requested", { request_id = request_id, provider = provider, model = model,
+      provider_options = json.decode('{"service_tier":"fast","opaque":{"empty":[]}}'),
+      history_id = ctx.history_id, epoch_id = ctx.policy_state.epoch_id,
+      context_watermark = ctx.watermark, history_cutoff = cutoff, trigger = "manual" })
+  end
+  local function complete(event, cp_format, artifact)
+    fact("context_compaction_completed", { request_id = event.request_id, history_id = event.history_id,
+      epoch_id = event.epoch_id, provider = provider, model = model,
+      compatibility = { provider = provider, model = model, format = cp_format },
+      checkpoint = { provider = provider, model = model, format = cp_format,
+        artifact = { items = { { type = "compaction", encrypted_content = artifact } } } },
+    })
+  end
+  fact("created", { provenance = { provider = provider, model = model } })
+  start("prefix", "user", "prefix"); close("prefix")
+  complete(admit("seed", 1), compatible and format or "opaque.other.v1", "seed artifact")
+  start("late", "assistant", "late close")
+  start("tail", "user", "accepted tail"); close("tail")
+  local tail_path = live().history_id
+  local event = admit("target", 2)
+  local baseline = old_projection(writer:owned(id), event)
+  eq(#baseline.context.messages, 2)
+  eq(#baseline.context.tail_messages, 1)
+  local expected = native_frames(baseline)
+  local expected_kinds = compatible
+    and { "chat.create", "chat.compaction.restore", "chat.append", "chat.compact" }
+    or { "chat.create", "chat.append", "chat.append", "chat.compact" }
+  eq(#expected, #expected_kinds)
+  for i, kind in ipairs(expected_kinds) do eq(json.decode(expected[i]).body.kind, provider .. "." .. kind) end
+
+  local delta = { kind = "conversation.projection.delta", conversation_id = id, sequence = event.sequence,
+    change = projection.change(writer:owned(id), event) }
+  local function dispatch(sequence)
+    local spec = assert(compositor.spawn_spec(provider, { "unused" }, {
+      selected_provider = function() return provider end,
+      translator = adapter.translator, conversations = history_reader, tool_gate = "gate",
+    }))
+    local wire = domain.copy(delta); wire.sequence = sequence
+    native, published = {}, {}
+    spec.to_plugin({ json.decode(json.encode({ from = "conversation-manager", body = wire })) })
+    return native
+  end
+  local function assert_parity(stage)
+    local accepted = assert(history_reader:accepted_compaction(id, "target", event.sequence))
+    assert(domain.equal(accepted, baseline), id .. ": accepted input changed after " .. stage)
+    local actual = dispatch(event.sequence)
+    assert(#actual == #expected, id .. ": frame count after " .. stage)
+    for i, payload in ipairs(actual) do
+      assert(same_envelope(payload, expected[i]), id .. ": " .. expected_kinds[i] .. " envelope after " .. stage
+        .. "\nexpected " .. expected[i] .. "\nactual   " .. payload)
+    end
+  end
+
+  assert_parity("acceptance")
+  local late = close("late") -- Its history id is inside the accepted head, but it was still open then.
+  start("new-tail", "assistant", "new tail"); close("new-tail")
+  local live_frames = native_frames(old_projection(writer:owned(id), event))
+  local differs = #live_frames ~= #expected
+  for i, payload in ipairs(expected) do
+    if live_frames[i] and not same_envelope(live_frames[i], payload) then differs = true end
+  end
+  assert(differs, "the late completion must change the live provider input")
+  assert_parity("late close and tail growth")
+  complete(event, format, "advanced artifact")
+  eq(live().compaction.request_id, "target")
+  assert_parity("checkpoint advance")
+  fact("rewind_committed", { target_history_id = tail_path, expected_head = live().history_id })
+  start("branch", "user", "replacement branch"); close("branch")
+  eq(live().compaction.request_id, "seed")
+  assert_parity("rewind and branch replacement")
+
+  eq(#dispatch(nil), 0)
+  eq(#dispatch(late.sequence), 0) -- A real sequence for the same conversation, but not this request.
+  eq(#published, 1)
+  eq(published[1].kind, "conversation.context.compact.failed")
+  eq(published[1].error.code, "compaction_binding_not_found")
+end
+nefor.engine = old_engine

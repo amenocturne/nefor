@@ -11,8 +11,7 @@ local replay_window = require("core.replay_window")
 local M = {}
 
 local compact_advice = "The conversation is too large to send. Try /compact or start a new session."
--- A frozen compaction input can itself exceed admission. Trying the same
--- compaction again cannot resolve that failure.
+-- Retrying compaction cannot shrink its own request metadata.
 local compaction_too_large = "The conversation is too large to compact. Start a new session to continue."
 local rewind_too_large = "This rewind is too large to apply. Try an earlier prompt or start a new session."
 local full_query_too_large = "The full conversation query reply is too large to send."

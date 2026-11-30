@@ -312,9 +312,22 @@ receive({
 eq(last_body().kind, "conversation.context.compact.accepted")
 delta = body_at(#emitted - 1)
 eq(delta.change.kind, "context_compaction_pending")
-eq(delta.change.context, nil, "only input carries the frozen context")
-eq(#delta.change.input.context.messages, 4, "adapter receives the frozen prefix")
-eq(delta.change.input.context.tail_messages, nil, "no checkpoint means no distinct tail")
+local pending_delta = delta
+for key in pairs(delta.change) do
+  assert(key == "kind" or key == "request_id" or key == "compaction", "unexpected pending field: " .. key)
+end
+local accepted = assert(reader:accepted_compaction("replayed", "compact-1", delta.sequence))
+eq(#accepted.context.messages, 4, "reader supplies the acceptance-time prefix")
+eq(accepted.context.watermark, frozen.watermark)
+eq(accepted.context.tail_messages, nil, "no checkpoint means no distinct tail")
+eq(accepted.request.provider_options.service_tier, "fast")
+local function missing_binding(sequence)
+  local input, err = reader:accepted_compaction("replayed", "compact-1", sequence)
+  eq(input, nil)
+  eq(err.code, "compaction_binding_not_found")
+end
+missing_binding(nil)
+missing_binding(delta.sequence - 1)
 eq(delta.change.compaction.history_cutoff, 4)
 eq(delta.change.compaction.provider, "chatgpt", "pending compaction preserves routing provider")
 eq(delta.change.compaction.model, "gpt-5.6-sol", "pending compaction preserves the selected model")
@@ -333,6 +346,10 @@ delta = last_body()
 eq(delta.change.kind, "context_compaction_completed")
 eq(delta.change.context, nil, "compaction completion carries metadata, not history")
 eq(delta.change.compaction.checkpoint, nil, "opaque checkpoint stays out of broadcast deltas")
+missing_binding(delta.sequence) -- The completion sequence cannot bind the accepted request.
+local historical = assert(reader:accepted_compaction("replayed", "compact-1", pending_delta.sequence))
+assert(require("libs.conversation-manager").domain.equal(historical, accepted),
+  "completion must not alter the accepted input")
 
 receive({
   kind = "conversation.context.request",

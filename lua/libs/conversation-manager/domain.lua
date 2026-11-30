@@ -281,6 +281,7 @@ local function finish_exchange(c, event, status, field)
   exchange.error_format = event.error_format
   exchange.error_content = copy(event.error_content)
   exchange.status = status
+  exchange.settled_sequence = event.sequence
   exchange[field] = copy(event[field])
   exchange.completion_delivery = event.completion_delivery
   c.open_exchanges = c.open_exchanges - 1
@@ -348,6 +349,7 @@ handlers.message_interrupted = function(c, event)
   if message.status ~= "open" then return err("message_not_open", { message_id = event.message_id, status = message.status }) end
   ok, e = settle_visibility(message, event); if not ok then return nil, e end
   message.status = "interrupted"
+  message.completed_sequence = event.sequence
   c.open_messages = c.open_messages - 1
   local turn = message.turn_id and find_turn(c, message.turn_id) or nil
   if turn then turn.open_messages = turn.open_messages - 1 end
@@ -631,6 +633,7 @@ handlers.context_compaction_requested = function(c, event)
     request_id = event.request_id, conversation_id = c.id, status = "pending", history_cutoff = cutoff,
     history_id = copy(c.head), epoch_id = event.epoch_id, context_watermark = event.context_watermark,
     trigger = event.trigger, tool_call_id = event.tool_call_id, requested_sequence = event.sequence,
+    provenance_provider = c.provenance.provider,
     provider = event.provider, model = event.model, provider_options = copy(event.provider_options),
   }
   c.compaction_by_id[event.request_id] = c.compactions[#c.compactions]

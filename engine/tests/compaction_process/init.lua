@@ -39,7 +39,7 @@ actor.spawn(actor.identity_spec("tool-gate",{BIN.."/tool-gate"}))
 actor.spawn(actor.identity_spec("mag",{BIN.."/mag-plugin","--lua-root",ROOT.."/lua","--tool-gate","tool-gate"}))
 if admission_case then
   local start = dofile(ROOT .. "/engine/tests/compaction_process/admission.lua")
-  return start(service:reader())
+  return start(service)
 end
 if large_session then return large_session.start(service:reader()) end
 if CASE:match("^resume%-") then

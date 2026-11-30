@@ -104,12 +104,19 @@ fn conversation_manager_compaction_contract() {
 
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let plugins = root.join("plugins");
+    let chatgpt = plugins.join("chatgpt-provider/lua");
+    let openai = plugins.join("openai-provider/lua");
     lua.load(format!(
         r#"package.path = table.concat({{
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
+          "{chatgpt}/?/init.lua",
+          "{openai}/?/init.lua",
           package.path,
         }}, ";")"#,
+        chatgpt = chatgpt.display(),
+        openai = openai.display(),
     ))
     .exec()
     .expect("set package.path");

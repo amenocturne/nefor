@@ -446,9 +446,10 @@ and a fresh canonical read. Only a completed commit replaces the opaque context
 checkpoint and advances the epoch; failure preserves measurement and eligibility.
 The compositor delegates to a replaceable capability/operation adapter and owns
 its temporary resource cleanup, not the artifact's contents. A pending
-compaction delta carries its frozen prefix only in `change.input.context`,
-with a tail only if a checkpoint was selected. Completion and failure deltas
-carry compaction metadata without a context snapshot. Manual `/compact`
+compaction delta names the accepted request and sequence. The compositor asks
+its conversation reader to reconstruct that request’s exact prefix and earlier
+checkpoint at acceptance, not at delivery. No lifecycle delta carries the
+prefix, its tail, or the checkpoint artifact. Manual `/compact`
 queries fresh canonical context and binds the same epoch, history, watermark and
 safe cutoff before admission. Cancellation, actor teardown and session changes
 detach pending callbacks, settle/cancel owned operations, and ignore late native

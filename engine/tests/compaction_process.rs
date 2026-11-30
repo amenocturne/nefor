@@ -29,6 +29,7 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
             "run just build-headless first: {name}"
         );
     }
+    fs::create_dir_all(root.join("tmp")).unwrap();
     let dir = tempfile::Builder::new()
         .prefix(&format!("compaction-{case}-"))
         .tempdir_in(root.join("tmp"))
@@ -442,8 +443,8 @@ fn production_compaction_process() {
 #[test]
 fn full_conversation_admission_settles_waiters() {
     for (case, expected_effects) in [
-        ("admission-model", &["request"][..]),
-        ("admission-facet", &[][..]),
+        ("admission-model", &["request", "compact", "request"][..]),
+        ("admission-facet", &["compact"][..]),
         ("admission-terminal", &["request"][..]),
         ("admission-recovery", &["compact", "request"][..]),
     ] {
@@ -526,6 +527,33 @@ fn continuation_image_completion_fits_live_and_replay() {
 }
 
 #[test]
+fn oversized_native_compaction_input_settles_waiters() {
+    for case in [
+        "admission-native-oversized",
+        "admission-native-oversized-facet",
+    ] {
+        let (_, result, native) = run_case(case);
+        assert_eq!(
+            native.iter().filter(|row| row["kind"] == "request").count(),
+            1
+        );
+        assert!(native.iter().all(|row| row["kind"] != "compact"));
+        assert_eq!(
+            result["code"], "conversation_context_too_large",
+            "{case}: {result}"
+        );
+        let diagnostic = result["diagnostic"].as_str().unwrap();
+        assert_eq!(
+            diagnostic
+                .strip_prefix("conversation_context_too_large: ")
+                .unwrap_or(diagnostic),
+            "The conversation is too large to compact. Start a new session.",
+            "{case}"
+        );
+    }
+}
+
+#[test]
 fn manual_compaction_beyond_old_frame_limit() {
     use nefor::ncp::connection::MAX_LINE_BYTES;
 
@@ -545,18 +573,15 @@ fn manual_compaction_beyond_old_frame_limit() {
     {
         let row: Value = serde_json::from_str(line).unwrap();
         let new = row["wire_bytes"].as_u64().unwrap() as usize;
-        let old = row["old_wire_bytes"].as_u64().unwrap() as usize;
+        let old = row["old_wire_bytes"].as_u64().map(|n| n as usize);
         eprintln!("{line}");
-        assert!(new < old && new <= MAX_LINE_BYTES, "{line}");
+        assert!(new <= MAX_LINE_BYTES, "{line}");
         assert!(frames
             .insert(row["label"].as_str().unwrap().to_owned(), (old, new))
             .is_none());
     }
-    assert!(frames["pending"].0 > MAX_LINE_BYTES);
-    assert!(
-        frames["history_before_compaction"].0 <= MAX_LINE_BYTES,
-        "isolate the old failure to the pending delta"
-    );
+    assert!(frames["pending"].0.unwrap() > MAX_LINE_BYTES);
+    assert!(frames.contains_key("history_before_compaction"));
     assert!(frames.contains_key("completed"));
     assert!(frames.contains_key("history_after_commit"));
     let effects: Vec<_> = native
@@ -570,6 +595,21 @@ fn manual_compaction_beyond_old_frame_limit() {
             .collect::<Vec<_>>(),
         ["request", "compact", "request"]
     );
+    let chat_id = &effects[1]["body"]["chat_id"];
+    let seed_appends: Vec<_> = native
+        .iter()
+        .filter(|row| row["kind"] == "frozen_message" && &row["body"]["chat_id"] == chat_id)
+        .filter_map(|row| row["body"]["message"]["content"].as_str())
+        .filter(|content| content.len() == 1024 * 1024)
+        .collect();
+    assert_eq!(
+        seed_appends.len(),
+        5,
+        "all seeded messages reach the native mock"
+    );
+    for (index, content) in seed_appends.iter().enumerate() {
+        assert!(content.bytes().all(|byte| byte == b'1' + index as u8));
+    }
     let context = &effects[2]["body"]["request"]["conversation_context"];
     assert!(context.get("messages").is_none());
     assert_eq!(

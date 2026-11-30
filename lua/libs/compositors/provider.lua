@@ -692,19 +692,33 @@ function M.spawn_spec(name, command, opts)
     release_compaction(pending, cancel)
   end
 
-  local function begin_compaction(change)
-    -- The manager supplies an accepted immutable prefix. Never read current
-    -- history here: sibling tool results may already have extended the tail.
-    local input = change.input or { request = change.request or change.compaction, context = change.context }
-    local request = clone_table(input.request or {})
-    request.conversation_id = request.conversation_id or change.conversation_id
-    request.provider = request.provider or change.provider
-    request.model = request.model or change.model
-    if request.provider ~= name then return true end
-    if settled_compactions[request.request_id] then return true end
+  local function begin_compaction(delta)
+    local binding = delta.change.compaction
+    if type(binding) ~= "table" or binding.provider ~= name
+        or type(binding.request_id) ~= "string" or type(delta.sequence) ~= "number" then return end
+    local request_id = binding.request_id
+    if settled_compactions[request_id] then return end
     for _, pending in pairs(pending_compactions) do
-      if pending.request.request_id == request.request_id then return true end
+      if pending.request.request_id == request_id then return end
     end
+
+    -- Only the manager can reconstruct the context at acceptance; the live
+    -- head may already include sibling tool results or a newer checkpoint.
+    local ok, input, lookup_error = pcall(conversations.accepted_compaction, conversations,
+      delta.conversation_id, request_id, delta.sequence)
+    if not ok or input == nil then
+      local failure = not ok and input or lookup_error
+      if failure ~= nil then
+        settled_compactions[request_id] = true
+        publish_compaction_failed({ request_id = request_id, conversation_id = delta.conversation_id,
+          epoch_id = binding.epoch_id, history_id = binding.history_id, provider = binding.provider,
+          model = binding.model }, failure)
+      end
+      return
+    end
+    input = clone_table(input)
+    local request = input.request
+    if request.provider ~= name then return end
     local capability, capability_error = adapter_capability(request.provider, request.model, request.provider_options)
     if not capability then
       settled_compactions[request.request_id] = true
@@ -716,24 +730,7 @@ function M.spawn_spec(name, command, opts)
       publish_compaction_failed(request, { code = capability.kind == "unsupported" and "compaction_unsupported" or "compaction_capability_unknown", message = capability.reason })
       return true
     end
-    if type(input.context) ~= "table" then
-      settled_compactions[request.request_id] = true
-      publish_compaction_failed(request, { code = "compaction_context_missing",
-        message = "Accepted compaction requires frozen canonical context" })
-      return true
-    end
-    local context = clone_table(input.context)
-    local lowered_ok, plan, failure = pcall(function()
-      -- The adapter needs both representations for compatibility and fallback,
-      -- but the tail is a slice of the same frozen prefix on the bus.
-      if context.compaction then
-        context.tail_messages = {}
-        for index = context.compaction.history_cutoff + 1, #context.messages do
-          context.tail_messages[#context.tail_messages + 1] = clone_table(context.messages[index])
-        end
-      end
-      return translator.compact_context({ request = request, context = context })
-    end)
+    local lowered_ok, plan, failure = pcall(translator.compact_context, input)
     if not lowered_ok or not plan then
       settled_compactions[request.request_id] = true
       publish_compaction_failed(request, lowered_ok and failure or plan)
@@ -754,7 +751,13 @@ function M.spawn_spec(name, command, opts)
       end
       translator.deliver(plan.compact)
     end)
-    if not delivered then settle_failed(plan.chat_id, delivery_error, true) end
+    if not delivered then
+      if nefor.engine.error_kind and nefor.engine.error_kind(delivery_error) == "frame_too_large" then
+        delivery_error = { code = "conversation_context_too_large",
+          message = "The conversation is too large to compact. Start a new session." }
+      end
+      settle_failed(plan.chat_id, delivery_error, true)
+    end
     return true
   end
 
@@ -1260,9 +1263,7 @@ function M.spawn_spec(name, command, opts)
             and env.body.kind == conversation_protocol.projection_delta.kind
             and type(env.body.change) == "table"
             and env.body.change.kind == "context_compaction_pending" then
-          local change = clone_table(env.body.change)
-          change.conversation_id = env.body.conversation_id
-          begin_compaction(change)
+          begin_compaction(env.body)
           goto continue
         end
 

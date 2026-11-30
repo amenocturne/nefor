@@ -43,29 +43,44 @@ local translator = {
 }
 package.preload["operation-test-adapter"] = function() return { translator = function() return translator end } end
 local context = { messages = {}, watermark = 7, history_id = {1} }
+local accepted, lookups = {}, 0
 local spec = require("libs.compositors.provider").spawn_spec("p", {"unused"}, {
   selected_provider = function() return "p" end,
   translator = require("operation-test-adapter").translator, conversations = {
-    context = function() return context end } })
-local function pending(id)
+    context = function() return context end,
+    accepted_compaction = function(_, conversation_id, request_id, sequence)
+      lookups = lookups + 1
+      local entry = assert(accepted[request_id])
+      assert(conversation_id == "c" and sequence == entry.sequence)
+      return entry.input, entry.failure
+    end,
+  } })
+local serial = 7
+local function pending(id, frozen)
+  serial = serial + 1
+  local request = { request_id = id, conversation_id = "c", provider = "p", model = "m", epoch_id = "epoch",
+    history_id = {1}, context_watermark = serial - 1, history_cutoff = frozen and 2 or 1, trigger = "manual" }
+  local binding = { status = "pending" }
+  for k, v in pairs(request) do binding[k] = v end
+  accepted[id] = { sequence = serial, input = { request = request,
+    context = frozen or { messages = {{role = "user", content = "frozen prefix"}}, watermark = serial - 1 } } }
   return { from = "conversation-manager", body = { kind = "conversation.projection.delta", conversation_id = "c",
-    change = { kind = "context_compaction_pending", input = {
-      request = { request_id = id, conversation_id = "c", provider = "p", model = "m", epoch_id = "epoch", history_id = {1} },
-      context = { messages = {{role = "user", content = "frozen prefix"}} } } } } }
+    sequence = serial,
+    change = { kind = "context_compaction_pending", request_id = id, compaction = binding } } }
 end
 local function terminal(id)
   return { from = "p", body = { kind = "p.chat.compaction.commit", request_id = id, chat_id = "temporary:" .. id } }
 end
-local env = pending("r")
-local frozen = env.body.change.input.context
-frozen.messages[2] = { role = "assistant", content = "after checkpoint" }
-frozen.compaction = { history_cutoff = 1, checkpoint = { artifact = "opaque prior checkpoint" } }
+local frozen = { messages = {{role = "user", content = "frozen prefix"},
+  { role = "assistant", content = "after checkpoint" }}, watermark = 7,
+  compaction = { history_cutoff = 1, checkpoint = { artifact = "opaque prior checkpoint" } },
+  tail_messages = {{ role = "assistant", content = "after checkpoint" }} }
+local env = pending("r", frozen)
 cleanup_failure = true
 spec.to_plugin({env, env})
-assert(lowered_prefix == "frozen prefix" and env.body.change.input.context.messages[1].content == "frozen prefix")
+assert(lowered_prefix == "frozen prefix" and frozen.messages[1].content == "frozen prefix")
 assert(lowered_tail and #lowered_tail == 1 and lowered_tail[1].content == "after checkpoint")
-assert(frozen.tail_messages == nil, "adapter receives a local tail without mutating the wire prefix")
-assert(#delivered == 2, "duplicate admission must not dispatch")
+assert(lookups == 1 and #delivered == 2, "duplicate admission must not read or dispatch")
 local wrong = terminal("r"); wrong.body.request_id = "wrong"
 spec.from_plugin({wrong}); assert(#sent == 0)
 spec.from_plugin({terminal("r"), terminal("r")})
@@ -76,13 +91,26 @@ spec.to_plugin({env}); assert(#delivered == 2, "settled duplicate is inert")
 cleanup_failure = false; sent, delivered = {}, {}
 env = pending("cancel"); env.replay = true
 spec.to_plugin({env}); assert(#delivered == 0)
-env.replay = nil; spec.to_plugin({env}); assert(#delivered == 2)
+env.replay = nil; spec.to_plugin({env}); assert(#delivered == 2 and lowered_tail == nil)
 spec.to_plugin({{from = "consumer", body = {kind = "conversation.context.compact.cancel", request_id = "cancel", conversation_id = "foreign"}}})
 assert(#sent == 0 and #delivered == 2)
 spec.to_plugin({{from = "consumer", body = {kind = "conversation.context.compact.cancel", request_id = "cancel", conversation_id = "c"}}})
 assert(#sent == 1 and sent[1].error.code == "compaction_interrupted")
 assert(#delivered == 4 and delivered[3].kind == "p.chat.cancel" and delivered[4].kind == "p.chat.delete")
 spec.from_plugin({terminal("cancel")}); assert(#sent == 1, "late native success cannot resurrect cancelled work")
+local missing = pending("missing")
+accepted.missing.input = nil
+spec.to_plugin({missing})
+assert(#sent == 1 and #delivered == 4, "an absent accepted operation is inert")
+local unreadable = pending("unreadable")
+accepted.unreadable.input = nil
+accepted.unreadable.failure = { code = "compaction_prefix_incomplete", detail = { field = "history_cutoff" } }
+spec.to_plugin({unreadable, unreadable})
+assert(#sent == 2 and #delivered == 4, "failed reconstruction settles without native dispatch")
+assert(sent[2].kind == "conversation.context.compact.failed" and sent[2].request_id == "unreadable")
+assert(sent[2].conversation_id == "c" and sent[2].epoch_id == "epoch" and sent[2].history_id[1] == 1)
+assert(sent[2].provider == "p" and sent[2].model == "m")
+assert(sent[2].error.code == "compaction_prefix_incomplete" and sent[2].error.detail.field == "history_cutoff")
 -- Capability exceptions/malformed contracts settle accepted operations, not just preparation.
 for _, failure in ipairs({"throw", "invalid"}) do
   capability_failure = failure

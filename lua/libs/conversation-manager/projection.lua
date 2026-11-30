@@ -223,11 +223,9 @@ function M.context_messages_from_projection(messages)
   return out
 end
 
-local function public_compaction(compaction, include_checkpoint)
-  if not compaction then return nil end
-  local out = {
+local function compaction_request(compaction)
+  return {
     request_id = compaction.request_id,
-    status = compaction.status,
     history_cutoff = compaction.history_cutoff,
     history_id = domain.copy(compaction.history_id),
     provider = compaction.provider,
@@ -236,8 +234,14 @@ local function public_compaction(compaction, include_checkpoint)
     epoch_id = compaction.epoch_id, context_watermark = compaction.context_watermark,
     trigger = compaction.trigger, tool_call_id = compaction.tool_call_id,
     conversation_id = compaction.conversation_id,
-    error = domain.copy(compaction.error),
   }
+end
+
+local function public_compaction(compaction, include_checkpoint)
+  if not compaction then return nil end
+  local out = compaction_request(compaction)
+  out.status = compaction.status
+  out.error = domain.copy(compaction.error)
   if include_checkpoint then out.checkpoint = domain.copy(compaction.checkpoint) end
   return out
 end
@@ -402,6 +406,57 @@ local function release_in_batch(change, conversation, assistant, tool_batches, s
   if #updates > 0 then change.context_message_updates = updates end
 end
 
+local function through(records, field, sequence)
+  local out = {}
+  for _, record in ipairs(records) do
+    if record[field] and record[field] <= sequence then out[#out + 1] = record end
+  end
+  return out
+end
+
+-- Terminal messages (including interrupted ones) cannot acquire more chunks or
+-- calls. Their exchanges can still settle, so project the call status as of
+-- acceptance rather than exposing the eventual result/error. All bodies remain
+-- in the canonical fold; these lists of references live only for this read.
+function M.accepted_compaction(conversation, request_id, sequence)
+  local op = conversation and conversation.compaction_by_id[request_id]
+  if not op or sequence ~= op.requested_sequence then
+    return nil, { code = "compaction_binding_not_found" }
+  end
+  local watermark = op.context_watermark
+  local messages = through(conversation.messages, "completed_sequence", watermark)
+  local exchanges = {}
+  for _, message in ipairs(messages) do
+    for _, id in ipairs(message.exchange_ids) do
+      local exchange = conversation.exchange_by_id[id]
+      if exchange.settled_sequence and exchange.settled_sequence > watermark then
+        exchanges[id] = { id = id, message_id = exchange.message_id, tool_call_id = exchange.tool_call_id, tool_name = exchange.tool_name,
+          arguments = exchange.arguments, status = "call_completed" }
+      else
+        exchanges[id] = exchange
+      end
+    end
+  end
+  local accepted = {
+    head = op.history_id, last_sequence = watermark,
+    provenance = { provider = op.provenance_provider }, initial_epoch_id = conversation.initial_epoch_id,
+    message_by_id = conversation.message_by_id, messages = messages, exchange_by_id = exchanges, turn_by_id = conversation.turn_by_id,
+    compactions = through(conversation.compactions, "terminal_sequence", watermark),
+    response_usages = through(conversation.response_usages, "sequence", watermark),
+    notice_facts = through(conversation.notice_facts, "sequence", watermark),
+  }
+  local context = M.context(accepted, { history_cutoff = op.history_cutoff,
+    provider = op.provider, model = op.model, view = "history" })
+  if context.history_length ~= op.history_cutoff then return nil, { code = "compaction_prefix_incomplete" } end
+  if context.compaction then
+    context.tail_messages = {}
+    for index = context.compaction.history_cutoff + 1, #context.messages do
+      context.tail_messages[#context.tail_messages + 1] = domain.copy(context.messages[index])
+    end
+  end
+  return { context = context, request = compaction_request(op) }
+end
+
 function M.change(after, event, previous_tool_call_id)
   local kind = event.kind
   local change = {
@@ -474,18 +529,6 @@ function M.change(after, event, previous_tool_call_id)
     local compaction = after.compaction_by_id[event.request_id]
     change.kind = kind:gsub("_requested$", "_pending")
     change.compaction = public_compaction(compaction, false)
-    if kind == "context_compaction_requested" then
-      local context = M.context(after, { history_cutoff = compaction.history_cutoff,
-        provider = compaction.provider, model = compaction.model, view = "history" })
-      context.watermark = compaction.context_watermark
-      context.pending_compaction = nil
-      local request = {}
-      for _, field in ipairs({ "request_id", "conversation_id", "epoch_id", "history_id", "context_watermark",
-          "history_cutoff", "provider", "model", "provider_options", "trigger", "tool_call_id" }) do
-        request[field] = domain.copy(compaction[field])
-      end
-      change.input = { request = request, context = context }
-    end
     change.request_id = event.request_id
   elseif kind:sub(1, #"context_notice_") == "context_notice_" then
     change.notice = domain.copy(after.notice_by_id[event.notice_id])

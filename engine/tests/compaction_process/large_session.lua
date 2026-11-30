@@ -1,41 +1,39 @@
 local actor = require("core.actor")
 local envelope = require("core.envelope")
-local seed_bytes = 576 * 1024
+local mib = 1024 * 1024
 local M = {}
 
--- Measures each frame against its pre-trim shape, then publishes it through
--- the manager's own send path (`send` or `try_send`).
+-- Compare the real metadata frame to the former single-copy frozen input.
 function M.observe(reader, payload, send)
   local env = nefor.json.decode(payload)
   local b = env.body
-  local label
-  if b.kind == "conversation.context.snapshot" and b.context then
-    if b.request_id:match("^conversation%-context%-") then
-      label = b.context.compaction and "history_after_commit" or "history_before_compaction"
-    end
+  local label, old_bytes
+  if b.kind == "conversation.context.snapshot" and b.request_id:match("^conversation%-context%-") then
+    assert(b.context.messages == nil and b.context.tail_messages == nil)
+    label = b.context.compaction and "history_after_commit" or "history_before_compaction"
   elseif b.kind == "conversation.projection.delta" then
     local c = b.change
     if c.kind == "context_compaction_pending" then
       label = "pending"
-      -- Restore the exact pre-trim Lua shape, then serialize the whole envelope.
-      -- At this frozen cutoff no checkpoint exists, so the old tail was the prefix.
-      local context = c.input.context
-      assert(not context.compaction)
-      context.tail_messages = context.tail_messages or context.messages
-      c.context = c.context or context
+      local op = assert(c.compaction)
+      assert(c.input == nil and c.context == nil)
+      local context = reader:context(b.conversation_id, { history_cutoff = op.history_cutoff,
+        provider = op.provider, model = op.model, view = "history" })
+      assert(not context.compaction and #context.messages == op.history_cutoff)
+      context.watermark = op.context_watermark
+      context.pending_compaction = nil
+      local request = {}
+      for _, field in ipairs({ "request_id", "conversation_id", "epoch_id", "history_id", "context_watermark",
+          "history_cutoff", "provider", "model", "provider_options", "trigger", "tool_call_id" }) do
+        request[field] = op[field]
+      end
+      c.input = { request = request, context = context }
+      old_bytes = #nefor.json.encode(env) + 1
     elseif c.kind == "context_compaction_completed" then
       label = "completed"
-      c.context = c.context or reader:context(b.conversation_id)
     end
   end
   if label then
-    if b.kind == "conversation.context.snapshot" then
-      local local_context = reader:context(b.conversation_id, { provider = "gpt", model = "gpt-test" })
-      assert(b.context.messages == nil and b.context.tail_messages == nil)
-      b.context.messages = b.context.messages or local_context.messages
-      b.context.tail_messages = b.context.tail_messages or local_context.tail_messages
-    end
-    local old_bytes = #nefor.json.encode(env) + 1
     local f = assert(io.open(DIR .. "/frames.jsonl", "a"))
     f:write(nefor.json.encode { label = label, wire_bytes = #payload + 1, old_wire_bytes = old_bytes }, "\n")
     f:close()
@@ -148,8 +146,12 @@ function M.start(reader)
         conversation_id = b.conversation_id
       elseif c.kind == "context_compaction_pending" then
         assert(b.conversation_id == conversation_id and c.request_id == compact_request)
-        assert(not c.context and not c.input.context.tail_messages and not c.input.context.compaction)
-        assert(c.input.context.history_length == #c.input.context.messages)
+        assert(c.input == nil and c.context == nil)
+        local op = assert(c.compaction)
+        assert(op.request_id == c.request_id and op.conversation_id == conversation_id
+          and op.status == "pending" and op.provider == "gpt" and op.model == "gpt-test"
+          and op.trigger == "manual" and op.history_cutoff > 0 and op.history_id ~= nil
+          and op.epoch_id and op.context_watermark < b.sequence)
         pending = c.request_id
       elseif c.kind == "context_compaction_completed" then
         assert(b.conversation_id == conversation_id and c.request_id == pending and not c.context)
@@ -171,7 +173,7 @@ function M.start(reader)
     elseif b.kind == "agentic_loop.request_completed" then
       assert(b.status == "success" and b.answer == "mock answer", nefor.json.encode(b))
       if b.request_id == "initial" then
-        seed("seed", 2, seed_bytes)
+        seed("seed", 5, mib)
       elseif b.request_id == "continued" then
         local context = assert(reader:context(conversation_id))
         assert(continued and committed and context.compaction.request_id == committed)
