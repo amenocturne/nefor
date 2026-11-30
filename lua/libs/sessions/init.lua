@@ -50,12 +50,13 @@ local json = nefor.json
 local replay_window = require("core.replay_window")
 local event = require("core.event")
 
--- Lifecycle commands and chunk framing only take effect on live delivery.
+-- Lifecycle commands, failure notices and chunk framing only take effect on live delivery.
 -- Completion markers can still be replayed; consumers match the opening ID.
 local live_only = {
   [session_protocol.new_requested.kind] = true,
   [session_protocol.resume_requested.kind] = true,
   [session_protocol.flush_requested.kind] = true,
+  [session_protocol.transition_failed.kind] = true,
   [actor_protocol.shutdown.kind] = true,
   [session_protocol.replay_start.kind] = true,
   [session_protocol.replay_end.kind] = true,

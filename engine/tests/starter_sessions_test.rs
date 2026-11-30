@@ -1765,6 +1765,10 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
             // even though the current writer keeps session controls off disk.
             let transcript = record(serde_json::json!({
                 "kind": "sessions.resume_done", "session_id": id, "resume_id": previous,
+            })) + &record(serde_json::json!({
+                "kind": "sessions.transition_failed", "operation": "resume", "session_id": id,
+                "request_id": if id == "first" { "boot" } else { "switch" },
+                "message": "saved opening failure must not be replayed",
             })) + &record(
                 serde_json::json!({"kind": "chat.input.submit", "text": "old turn",
                 "submission_id": "old-turn"}),
