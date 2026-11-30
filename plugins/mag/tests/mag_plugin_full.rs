@@ -313,6 +313,29 @@ pub mod kernel {
             }
         }
 
+        #[test]
+        fn standalone_nudges_releases_only_at_turn_boundaries() {
+            use mlua::LuaSerdeExt;
+            let host = shipped_host();
+            let source = include_str!("fixtures/nudges.mag");
+            let graph = compile_mag_source(&host, "nudges", source);
+            let wrong = source.replace(
+                "edge(prompt, \"out\", gate, \"in\")",
+                "edge(prompt, \"out\", gate, \"nudge\")",
+            );
+            assert!(compile_mag_source_error(&host, &wrong).contains("incompatible type"));
+            let inbox = graph["actors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|actor| actor["id"] == "inbox")
+                .unwrap();
+            host.lua
+                .load(include_str!("fixtures/nudges.lua"))
+                .call::<()>(host.lua.to_value(inbox).unwrap())
+                .unwrap();
+        }
+
         fn compile_mag_source(host: &LuaHost, name: &str, source: &str) -> JsonValue {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let source_dir = std::env::temp_dir()

@@ -1,0 +1,21 @@
+// Standalone turn inbox. Released feedback is one value: a consumer never
+// needs to race a tool-results edge against a second edge carrying a nudge.
+import nefor.graph as g
+import nefor.graph.named as named
+import nefor.llm as model
+import nefor.wire as wire
+
+type PersonNudge {text: String}
+type Input = Prompt(String) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Answer(model.ModelAnswer)
+type Round {feedback: wire.ToolHandle, following: List<PersonNudge>}
+type Release = Start(String) | Resume(Round) | Followup(List<PersonNudge>)
+type Params {}
+
+let nudges: fn(String) -> named.NamedNode = |id| => {
+  let input = g.port(id, type_tag<Input>(), "nefor.nudges.Input")
+  let out = g.port(id, type_tag<Release>(), "nefor.nudges.Release")
+  let answer = g.port(id, type_tag<model.ModelAnswer>(), "nefor.agent.Result")
+  let actor = g.with_templateability(g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<model.ModelAnswer>())], Params {}, g.store_port(input), [g.store_port(out), g.store_port(answer)]), g.Templateability.Unsupported("nudges retains state across turns"))
+  let node = g.node(id, "ordinary", [actor], [], [], input, out)
+  named.subgraph(node, [named.input_alternative("in", node, "Prompt"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("answer", node, "Answer")], [named.whole_output("out", node), named.wire_output("answer", answer)])
+}

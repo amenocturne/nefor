@@ -38,6 +38,7 @@ local dynamic_index = require("factories.dynamic-index")
 local dynamic_output = require("factories.dynamic-output")
 local dynamic_all = require("factories.dynamic-all")
 local retry_gate = require("factories.retry-gate")
+local nudges = require("factories.nudges")
 
 -- Shared per-node output persistence (lua/libs/output-persistence). The mag
 -- plugin host currently exposes only nefor.log (plugins/mag/src/kernel.rs,
@@ -93,6 +94,7 @@ local function build_registry()
   seed(dynamic_output)
   seed(dynamic_all)
   seed(retry_gate)
+  seed(nudges)
   seed(run_tool)
   seed(tool_result)
   seed(adapter)
