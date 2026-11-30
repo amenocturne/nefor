@@ -8,9 +8,9 @@ import nefor.wire as wire
 import nefor.turn as turn
 
 type PersonNudge = turn.PersonNudge
-type Input = Prompt(String) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Answer(model.ModelAnswer)
+type Input = Prompt(String) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Answer(model.ModelAnswer) | WorkflowResult(turn.WorkflowResult)
 type Round = turn.Round
-type Release = Start(String) | Resume(Round) | Followup(List<PersonNudge>)
+type Release = Start(String) | Resume(Round) | Followup(List<turn.TurnNudge>)
 type Params {}
 
 let nudges: fn(String) -> named.NamedNode = |id| => {
@@ -19,5 +19,5 @@ let nudges: fn(String) -> named.NamedNode = |id| => {
   let answer = g.port(id, type_tag<model.ModelAnswer>(), "nefor.agent.Result")
   let actor = g.with_templateability(g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<model.ModelAnswer>())], Params {}, g.store_port(input), [g.store_port(out), g.store_port(answer)]), g.Templateability.Unsupported("nudges retains state across turns"))
   let node = g.node(id, "ordinary", [actor], [], [], input, out)
-  named.subgraph(node, [named.input_alternative("in", node, "Prompt"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("answer", node, "Answer")], [named.whole_output("out", node), named.wire_output("answer", answer)])
+  named.subgraph(node, [named.input_alternative("in", node, "Prompt"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("answer", node, "Answer"), named.input_alternative("workflow_result", node, "WorkflowResult")], [named.whole_output("out", node), named.wire_output("answer", answer)])
 }

@@ -4,14 +4,17 @@ local M = {}
 local answer = {kind="variable", name="A"}
 local prompt = {kind="primitive", name="String"}
 local nudge = {kind="named", name="nefor.turn.PersonNudge", arguments={}}
+local workflow_result = {kind="named", name="nefor.turn.WorkflowResult", arguments={}}
+local turn_nudge = {kind="named", name="nefor.turn.TurnNudge", arguments={}}
 local input = {kind="adt", name="nefor.nudges.Input", arguments={}, constructors={
   {name="Answer", payload=answer},
   {name="Nudge", payload=nudge},
   {name="Prompt", payload=prompt},
   {name="Results", payload=require("factories.tool-result").declaration.semantic.input},
+  {name="WorkflowResult", payload=workflow_result},
 }}
 local release = {kind="adt", name="nefor.nudges.Release", arguments={}, constructors={
-  {name="Followup", payload={kind="list", item=nudge}},
+  {name="Followup", payload={kind="list", item=turn_nudge}},
   {name="Resume", payload={kind="named", name="nefor.turn.Round", arguments={}}},
   {name="Start", payload=prompt},
 }}
@@ -45,8 +48,9 @@ function M.construct(id, _, emit)
     local tag, value = event.constructor, event.value
     if tag == "Prompt" then
       if active then prompts[#prompts+1] = value else active = true; send("Start", value) end
-    elseif tag == "Nudge" then
-      nudges[#nudges+1] = value
+    elseif tag == "Nudge" or tag == "WorkflowResult" then
+      local origin = tag == "Nudge" and "Person" or "InternalAsyncCompletion"
+      nudges[#nudges+1] = {text=value.text, origin={constructor=origin, value=nefor.json.decode("null")}}
       if not active then active = true; send("Followup", take_nudges()) end
     elseif not active then
       local discard = incoming.arrival and incoming.arrival.discard_tool_batch

@@ -2,8 +2,11 @@ import nefor.wire as wire
 import nefor.contracts as contracts
 
 type PersonNudge {text: String}
-type Round {feedback: wire.ToolHandle, following: List<PersonNudge>}
+type WorkflowResult {text: String}
+type NudgeOrigin = Person(Unit) | InternalAsyncCompletion(Unit)
+type TurnNudge {text: String, origin: NudgeOrigin}
+type Round {feedback: wire.ToolHandle, following: List<TurnNudge>}
 // Already resolved by the author-wired source. Compaction policy belongs to
 // the model node; changing generation settings does not change that policy.
 type GenerationSelection {provider: String, model: String, reasoning_effort: contracts.OptionalIdentifier, provider_options: Map<String, JsonValue>}
-type ModelInput = Left(String) | Right(Round) | Followup(List<PersonNudge>) | Options(GenerationSelection)
+type ModelInput = Left(String) | Right(Round) | Followup(List<TurnNudge>) | Options(GenerationSelection)

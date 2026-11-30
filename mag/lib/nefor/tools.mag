@@ -1,6 +1,8 @@
 // Execute a batch through the configured tool gate without a model turn.
 import nefor.contracts.{}
 import nefor.graph.{}
+import nefor.graph.named as named
+import nefor.turn as turn
 import nefor.wire.{}
 
 type ToolCall {id: String, name: String, args: JsonValue}
@@ -17,4 +19,17 @@ let tools: fn(String, nefor.contracts.Toolset) -> nefor.graph.Node<ToolCalls, To
   let params = ToolsParams {tools: get(toolset, "tools"), tool_approval_policy: get(toolset, "policy")}
   let actor = nefor.graph.with_templateability(nefor.graph.actor(id, "nefor.factory.run-tool", [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output)]), nefor.graph.Templateability.Unsupported("standalone tools has no conversation peer to relocate"))
   nefor.graph.node(id, "ordinary", [nefor.graph.with_stock_toolset(actor, toolset)], [], [], input, output)
+}
+
+// Opt in to a second, one-shot reply from an executing mag-apply call.
+// Connect workflow_result explicitly; the ToolHandle still carries the ack.
+type WorkflowToolsParams {tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy, workflow_results: Bool}
+let tools_with_workflow_results: fn(String, nefor.contracts.Toolset) -> named.NamedNode = |id, toolset| => {
+  let input = nefor.graph.port(id, type_tag<ToolCalls>(), "nefor.tools.ToolCalls")
+  let output = nefor.graph.port(id, type_tag<ToolHandle>(), "generic-tool.ToolHandle")
+  let deferred = nefor.graph.port(id, type_tag<turn.WorkflowResult>(), "nefor.turn.WorkflowResult")
+  let params = WorkflowToolsParams {tools: get(toolset, "tools"), tool_approval_policy: get(toolset, "policy"), workflow_results: true}
+  let actor = nefor.graph.with_templateability(nefor.graph.actor(id, "nefor.factory.run-tool", [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output), nefor.graph.store_port(deferred)]), nefor.graph.Templateability.Unsupported("standalone tools has no conversation peer to relocate"))
+  let node = nefor.graph.node(id, "ordinary", [nefor.graph.with_stock_toolset(actor, toolset)], [], [], input, output)
+  named.subgraph(node, [named.whole_input("calls", node)], [named.whole_output("handle", node), named.wire_output("workflow_result", deferred)])
 }

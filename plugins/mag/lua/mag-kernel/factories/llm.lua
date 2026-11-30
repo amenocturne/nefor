@@ -103,7 +103,7 @@ end
 
 local applied = require("factories.options").applied
 local turn_input = {kind="adt", name="nefor.turn.ModelInput", arguments={}, constructors={
-  {name="Followup", payload={kind="list", item={kind="named", name="nefor.turn.PersonNudge", arguments={}}}},
+  {name="Followup", payload={kind="list", item={kind="named", name="nefor.turn.TurnNudge", arguments={}}}},
   {name="Left", payload={kind="primitive", name="String"}},
   {name="Options", payload=applied.type},
   {name="Right", payload={kind="named", name="nefor.turn.Round", arguments={}}},

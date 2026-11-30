@@ -11,6 +11,7 @@ local tool_protocol = require("nefor.tool_protocol")
 local M = {}
 local PROVIDER_CALLS = "generic-tool.ToolCalls"
 local PENDING_CALLS = "nefor.tools.ToolCalls"
+local WORKFLOW_RESULT = "nefor.turn.WorkflowResult"
 
 M.declaration = {
   name = "run-tool",
@@ -28,10 +29,14 @@ M.declaration = {
       {wire=PROVIDER_CALLS,type={kind="named",name="nefor.wire.ToolCalls",arguments={}}},
       {wire=PENDING_CALLS,type={kind="named",name="nefor.tools.ToolCalls",arguments={}}},
     },
-    outputs={{wire="generic-tool.ToolHandle",type={kind="named",name="nefor.wire.ToolHandle",arguments={}}}},
+    outputs={
+      {wire="generic-tool.ToolHandle",type={kind="named",name="nefor.wire.ToolHandle",arguments={}}},
+      {wire=WORKFLOW_RESULT,type={kind="named",name=WORKFLOW_RESULT,arguments={}}},
+    },
   },
 
   params = {
+    workflow_results = "boolean?",
     model = "string?", provider = "string?", conversation_peer = "string?",
     tools = "table", -- required tool scope; an empty list allows no configured tools
     tool_approval_policy = "table", -- the agent's ToolApprovalPolicy; its name travels as `approval_policy`
@@ -47,6 +52,7 @@ M.declaration = {
 
   outputs = {
     "generic-tool.ToolHandle",
+    WORKFLOW_RESULT,
   },
 
   signals = {
@@ -219,6 +225,7 @@ function M.construct(id, params, emit, deps)
         emit(sign({
           kind = "capability.invoke",
           capability = call_name,
+          deferred_output = params.workflow_results and call_name == "mag-apply" and WORKFLOW_RESULT or nil,
           provider = provider,
           model = model,
           -- Invocation args forwarded verbatim by routing as the tool.invoke

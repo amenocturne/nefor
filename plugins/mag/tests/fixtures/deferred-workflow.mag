@@ -1,0 +1,21 @@
+import nefor.{Graph, Into, NudgeRelease, Toolset, ToolApprovalPolicy, ToolCalls, add_edges, compile_topology, edge, edge_into, nudges, output, source, subgraph, tool_call, whole_input, whole_output}
+import nefor.tools as tool_nodes
+import core.types.{Result}
+import nefor.contracts.{AgentError, TextAnswer}
+type ModelAnswer = Result<AgentError, TextAnswer>
+
+let inbox = nudges("inbox")
+let start = source("prompt", "Start")
+let calls = source("mock-calls", ToolCalls {calls: [
+  tool_call("same-model-call-id", "mag-apply", read_json("args.json")),
+]})
+let runner = tool_nodes.tools_with_workflow_results("tools", Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly})
+let sink = output<(NudgeRelease, ModelAnswer)>("sink")
+compile_topology((|graph| => add_edges(graph, [
+  edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "in"),
+  edge(subgraph(calls, [], [whole_output("out", calls)]), "out", runner, "calls"),
+  edge(runner, "handle", inbox, "results"),
+  edge(runner, "workflow_result", inbox, "workflow_result"),
+  edge_into(inbox, "out", subgraph(sink, [whole_input("in", sink)], []), "in", Into.RightSlot(0)),
+  edge_into(inbox, "answer", subgraph(sink, [whole_input("in", sink)], []), "in", Into.RightSlot(1)),
+])) : fn(Graph) -> Graph)

@@ -111,6 +111,7 @@ function M.new(opts)
     -- context owns run/session/scope identity; routing contributes actor and
     -- the freshly minted capability id without parsing either opaque value.
     invocation_provenance = opts.invocation_provenance,
+    deferred_replies = {},
     -- Injected lifecycle-event sink (observer.lua's EVENTS set) and per-node
     -- output persistence sink. Both default to no-ops so routing stays pure and
     -- unit-testable; init.lua wires the real emitter and an output-persistence-
@@ -896,6 +897,17 @@ function M:on_capability_invoke(id, message)
   if type(self.invocation_provenance) == "function" then
     invocation = self.invocation_provenance(id, request_id, message)
   end
+  if invocation and message.deferred_output then
+    local record = self.inventory.get(id)
+    for _, endpoint in ipairs(record.outputs) do
+      if endpoint.wire == message.deferred_output then
+        self.correlation:peek(request_id).deferred_output = endpoint
+        invocation.deferred_reply = true
+        break
+      end
+    end
+    assert(invocation.deferred_reply, "deferred reply requires a declared output")
+  end
   if invocation and message.tool_slot then
     invocation.tool_slot = plain_data.copy(message.tool_slot)
   end
@@ -953,6 +965,43 @@ function M:bus_response(response)
     synthetic_interrupt = response.synthetic_interrupt,
   })
   self:apply_completion(entry.requester, completion)
+  if entry.deferred_output and response.completion_delivery == "async" and not response.error then
+    self.deferred_replies[response.id] = entry
+    if entry.early_reply then self:bus_deferred_reply(entry.early_reply) end
+  elseif entry.early_reply then
+    self:deferred_receipt(entry.early_reply, false)
+  end
+  return true
+end
+
+-- A deferred reply is a separate occurrence, never a second firing settlement.
+-- Its output and descriptor were chosen when the original invocation left.
+function M:deferred_receipt(reply, accepted)
+  if reply.disposition == "deliver" then
+    self.bus_emit(graph_protocol.deferred_reply_received { id = reply.id, accepted = accepted })
+  end
+end
+
+function M:bus_deferred_reply(reply)
+  local entry = self.deferred_replies[reply.id]
+  if not entry then
+    -- The normal reply travels through the gate, so the terminal notice can
+    -- overtake it. Nothing is released until the gate returns an async ack.
+    local pending = self.correlation:peek(reply.id)
+    if not pending or not pending.deferred_output then return false end
+    if not pending.early_reply then pending.early_reply = reply end
+    return true
+  end
+  self.deferred_replies[reply.id] = nil
+  if reply.disposition == "discard" then return true end
+  local dest = self.inventory.get(entry.requester)
+  local endpoint = entry.deferred_output
+  local accepted = dest ~= nil and dest.state == "alive" and reply.disposition == "deliver"
+    and nefor.semantic_type.validate_value(endpoint.type, reply.value).ok == true
+  if accepted then
+    self:on_emit(entry.requester, {kind=endpoint.wire, from=entry.requester, value=reply.value})
+  end
+  self:deferred_receipt(reply, accepted)
   return true
 end
 
@@ -971,6 +1020,7 @@ end
 -- interrupted — only the work in flight at interrupt time is. Returns the
 -- number of correlations settled. A run with nothing in flight is a clean 0.
 function M:interrupt(failure)
+  self.deferred_replies = {}
   failure = failure or "interrupted by user"
   local ids = self.correlation:pending_ids()
   -- Phase 1: real termination requests for every open correlation.
@@ -1052,6 +1102,9 @@ end
 -- Drop all local routing state for a killed id. Capability ownership is
 -- consumed and cancelled by dispatch_kill before this removal step.
 function M:forget(id)
+  for request_id, entry in pairs(self.deferred_replies) do
+    if entry.requester == id then self.deferred_replies[request_id] = nil end
+  end
   self.activation_queues[id] = nil
   self.machines[id] = nil
   self.ready[id] = nil

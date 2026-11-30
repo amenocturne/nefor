@@ -101,6 +101,7 @@ const KILL_RUN_KIND: &str = "mag.kill_run";
 const KILL_ALL_RUNS_KIND: &str = "mag.kill_all_runs";
 const STEER_RUN_KIND: &str = "mag.steer_run";
 const RUN_STEERED_KIND: &str = "mag.run_steered";
+const DEFERRED_REPLY_KIND: &str = "mag.deferred_reply";
 const RESUME_ACTOR_KIND: &str = "mag.resume_actor";
 const ACTOR_RESUMED_KIND: &str = "mag.actor_resumed";
 
@@ -736,6 +737,17 @@ async fn handle_event(
         KILL_RUN_KIND => handle_kill_run(out_tx, body, host, active, bridge).await,
         KILL_ALL_RUNS_KIND => handle_kill_all_runs(out_tx, host, active, bridge).await,
         STEER_RUN_KIND => handle_steer_run(out_tx, body, host, active).await,
+        DEFERRED_REPLY_KIND => {
+            if body.get("id").and_then(Value::as_str).is_none() {
+                return Ok(());
+            }
+            let advanced = host.bus_deferred_reply(body)?;
+            flush_emits(out_tx, host, bridge).await?;
+            if let Some(run_id) = advanced {
+                settle_run(out_tx, host, active, bridge, &run_id).await?;
+            }
+            Ok(())
+        }
         RESUME_ACTOR_KIND => {
             handle_resume_actor(out_tx, body, host, active, bridge).await
         }

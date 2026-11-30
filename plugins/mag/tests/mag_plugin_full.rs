@@ -336,6 +336,93 @@ pub mod kernel {
                 .unwrap();
         }
 
+        #[test]
+        fn deferred_workflow_ingress_correlates_concurrent_starters() {
+            use serde_json::json;
+            let host = shipped_host();
+            let graph = compile_mag_source(
+                &host,
+                "deferred-workflow",
+                include_str!("fixtures/deferred-workflow.mag"),
+            );
+            let start = |run: &str| {
+                assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+                let started = host.start(run, &graph).unwrap();
+                assert!(started.ok, "{:?}", started.error);
+                let emits = host.drain_emits().unwrap();
+                let invoke = emits
+                    .iter()
+                    .find(|e| e["kind"] == "tool.invoke" && e["name"] == "mag-apply")
+                    .unwrap();
+                assert_eq!(invoke["invocation"]["deferred_reply"], true);
+                invoke["id"].as_str().unwrap().to_owned()
+            };
+            let a = start("starter-a");
+            let b = start("starter-b");
+            assert_ne!(a, b);
+            let notice = |id: &str, text: &str| {
+                let reply = json!({"id":id,"disposition":"deliver","value":{"text":text}});
+                host.bus_deferred_reply(reply.as_object().unwrap()).unwrap()
+            };
+            let ack = |id: &str, mode| {
+                host.bus_response(id, Some(&json!({"status":"executing"})), None, Some(mode))
+                    .unwrap()
+            };
+            let wakes = |expected: Option<(&str, &str)>| {
+                let emits = host.drain_emits().unwrap();
+                let delivered: Vec<_> = emits
+                    .iter()
+                    .filter(|e| {
+                        e["kind"] == "mag.arrival" && e["wire"] == "nefor.turn.WorkflowResult"
+                    })
+                    .map(|arrival| {
+                        let run = arrival["run_id"].as_str().unwrap();
+                        assert!(emits.iter().any(|e| e["kind"] == "mag.firing"
+                            && e["run_id"] == run
+                            && e["id"] == "inbox"
+                            && e["arrivals"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|input| input["arrival_id"] == arrival["arrival_id"])));
+                        (run, arrival["value"]["value"]["text"].as_str().unwrap())
+                    })
+                    .collect();
+                assert_eq!(delivered, expected.into_iter().collect::<Vec<_>>());
+            };
+            assert_eq!(notice("same-model-call-id", "wrong namespace"), None);
+            wakes(None);
+            // Terminal delivery can race ahead of the ack through the gate.
+            assert_eq!(notice(&b, "B finished").as_deref(), Some("starter-b"));
+            wakes(None);
+            ack(&a, "async");
+            wakes(None);
+            ack(&b, "async");
+            wakes(Some(("starter-b", "B finished")));
+            notice(&a, "A finished");
+            wakes(Some(("starter-a", "A finished")));
+            assert_eq!(notice(&b, "duplicate"), None);
+            wakes(None);
+
+            let sync = start("sync");
+            notice(&sync, "too early");
+            ack(&sync, "sync");
+            assert_eq!(notice(&sync, "not deferred"), None);
+            wakes(None);
+            let awaited = start("awaited");
+            ack(&awaited, "async");
+            let discard = json!({"id":awaited,"disposition":"discard"});
+            host.bus_deferred_reply(discard.as_object().unwrap())
+                .unwrap();
+            assert_eq!(notice(&awaited, "await consumed this"), None);
+            wakes(None);
+            let stopped = start("stopped");
+            ack(&stopped, "async");
+            host.interrupt_run("stopped", "stopped").unwrap();
+            assert_eq!(notice(&stopped, "late after stop"), None);
+            wakes(None);
+        }
+
         fn compile_mag_source(host: &LuaHost, name: &str, source: &str) -> JsonValue {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let source_dir = std::env::temp_dir()
@@ -343,6 +430,9 @@ pub mod kernel {
             let _ = std::fs::remove_dir_all(&source_dir);
             std::fs::create_dir_all(&source_dir).expect("create shell test workspace");
             std::fs::write(source_dir.join("main.mag"), source).expect("write shell test program");
+            if name == "deferred-workflow" {
+                std::fs::write(source_dir.join("args.json"), "{}").expect("write mock args");
+            }
             let contracts = host.registry_contracts().expect("runtime contracts");
             let artifact = mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
                 &source_dir,

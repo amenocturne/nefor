@@ -515,6 +515,14 @@ impl LuaHost {
         Ok(f.call::<Option<String>>(resp)?)
     }
 
+    pub(crate) fn bus_deferred_reply(
+        &self,
+        reply: &Map<String, JsonValue>,
+    ) -> Result<Option<String>, MagError> {
+        let f: Function = self.kernel.get("bus_deferred_reply")?;
+        Ok(f.call::<Option<String>>(self.lua.to_value(reply)?)?)
+    }
+
     /// Take a run's completion signal, if that run has finished.
     /// One-shot: clears the slot.
     pub fn take_run_complete(&self, run_id: &str) -> Result<Option<RunCompletion>, MagError> {

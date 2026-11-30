@@ -211,6 +211,7 @@ local function new(opts, test_hooks)
     -- exact run_id. Timeout emits the unchanged async acknowledgment;
     -- terminal settlement claims the same slot for sync delivery.
     completion_grace_waiters = {},
+    deferred_receipts = {},
 
     -- Exact-run synchronous terminate calls, keyed by run_id. Each entry owns
     -- its firing and defensive timeout until canonical terminal settlement.
@@ -909,6 +910,7 @@ local function new(opts, test_hooks)
     -- A parent terminal result proves that every nested completion previously
     -- resumed into that owner was consumed and the owner itself settled.
     for _, child_run in ipairs(run.owner_delivery_from or {}) do
+      if child_run.deferred_call_id then state.deferred_receipts[child_run.deferred_call_id] = nil end
       settle_request_run(child_run)
     end
     run.owner_delivery_from = {}
@@ -980,7 +982,17 @@ local function new(opts, test_hooks)
       emit_mag_result_block(run, failed and "failed" or "success",
         failed and nil or body.output_path, failed and err or nil)
     end
-    if grace_waiter or termination_waiters or #settled.waiters > 0 then
+    local suppress = grace_waiter or termination_waiters or #settled.waiters > 0
+    if run.deferred_call_id and (suppress or not run.deferred_acknowledged or run.terminate_reason) then
+      if run.deferred_acknowledged then
+        emit_as(SOURCE_NAME, "mag", graph_protocol.deferred_reply {
+          id = run.deferred_call_id, disposition = "discard",
+        })
+      end
+      settle_request_run(run)
+      return
+    end
+    if suppress then
       settle_request_run(run)
       return
     end
@@ -998,6 +1010,18 @@ local function new(opts, test_hooks)
       local completion = completion_payload(run_id, run.run_name, not failed, content,
         failed and err or read_error)
       local owner = run.owner_resume and state.active_runs[run.owner_resume.run_id] or nil
+      if run.deferred_call_id then
+        owner = state.active_runs[run.deferred_parent_run_id]
+        if owner then
+          owner.owner_delivery_from[#owner.owner_delivery_from + 1] = run
+          state.deferred_receipts[run.deferred_call_id] = run
+          emit_as(SOURCE_NAME, "mag", graph_protocol.deferred_reply {
+            id = run.deferred_call_id, disposition = "deliver",
+            value = {text = result_text.format_deferred(completion)},
+          })
+          return
+        end
+      end
       if owner then
         -- Install the pending receipt before routing; a kernel rejection must
         -- settle this obligation explicitly rather than leave it on a dead actor.
@@ -1156,6 +1180,7 @@ local function new(opts, test_hooks)
       session_id = invocation.session_id,
       principal = invocation.principal,
       invocation = invocation,
+      deferred_reply = metadata.invocation.deferred_reply == true,
       dispatcher_id = invocation.principal == "subagent" and invocation.actor_id or nil,
       conversation_id = invocation.conversation_id,
       owner_run_id = invocation.principal == "subagent" and invocation.run_id or nil,
@@ -1384,6 +1409,7 @@ local function new(opts, test_hooks)
   local function reconcile_mag_authority_loss(reason)
     if state.mag_authority_lost then return 0 end
     state.mag_authority_lost = true
+    state.deferred_receipts = {}
     local message = tostring(reason or "MAG execution authority was lost")
     if type(al.mag_authority_lost) == "function" then
       -- Force the request-level unknown outcome before any obligation release can
@@ -1659,6 +1685,8 @@ local function new(opts, test_hooks)
       dispatcher_id = provenance.dispatcher_id,
       conversation_id = provenance.conversation_id,
       owner_run_id = provenance.owner_run_id,
+      deferred_call_id = provenance.owner_run_id and provenance.deferred_reply
+        and provenance.invocation.capability_id or nil,
       request_ids = provenance.request_ids,
     }
 
@@ -1716,6 +1744,8 @@ local function new(opts, test_hooks)
     local waiter = state.completion_grace_waiters[run_id]
     if not waiter then return false end
     state.completion_grace_waiters[run_id] = nil
+    local run = state.active_runs[run_id]
+    if run and run.deferred_call_id then run.deferred_acknowledged = true end
     emit_tool_result_ok(waiter.firing_id, waiter.ack, "async")
     return true
   end
@@ -1779,7 +1809,7 @@ local function new(opts, test_hooks)
     }
     if next(overlay) ~= nil then exec.params_overlay = overlay end
     local owner_resume
-    if pending.dispatcher_id ~= nil then
+    if pending.dispatcher_id ~= nil and not pending.deferred_call_id then
       local owner_actor_id, replacements = pending.dispatcher_id:gsub("%.run%-tool$", ".llm")
       owner_resume = { run_id = pending.owner_run_id,
         actor_id = replacements == 1 and owner_actor_id or nil,
@@ -1788,6 +1818,8 @@ local function new(opts, test_hooks)
     local run = register_active_run(pending.run_id, inventory, terminal_id,
       pending.firing_id, pending.run_name, pending.session_id, pending.dispatcher_id,
       owner_resume, pending.request_ids)
+    run.deferred_call_id = pending.deferred_call_id
+    run.deferred_parent_run_id = pending.deferred_call_id and pending.owner_run_id or nil
     run.logical_nodes = modification.nodes or {}
     run.routes = modification.routes or {}
     run.workflow_tree = pending.workflow_tree or mag.workflow_tree(run.logical_nodes)
@@ -2304,6 +2336,22 @@ local function new(opts, test_hooks)
       handle_mag_run_result(body)
       return
     end
+    if kind == graph_protocol.deferred_reply_received.kind then
+      local delivered = state.deferred_receipts[body.id]
+      if not delivered then return end
+      state.deferred_receipts[body.id] = nil
+      if body.accepted ~= true then
+        for _, request_id in ipairs(delivered.request_ids or {}) do
+          al.fail_request(request_id, {
+            code = "completion_undeliverable",
+            message = "Kernel rejected detached completion delivery",
+            run_id = delivered.run_id,
+          })
+        end
+        settle_request_run(delivered)
+      end
+      return
+    end
     if kind == graph_protocol.actor_resumed.kind then
       local owner = run_registry:get(body.run_id)
       for _, delivered in ipairs(owner and owner.owner_delivery_from or {}) do
@@ -2486,6 +2534,7 @@ local function new(opts, test_hooks)
             cancel_completion_grace(run_id)
           end
           state.completion_grace_waiters = {}
+          state.deferred_receipts = {}
           grace_scheduler = nil
           for run_id in pairs(state.termination_waiters) do
             take_termination_waiters(run_id)

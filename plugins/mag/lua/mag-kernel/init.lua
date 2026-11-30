@@ -1199,6 +1199,18 @@ return {
     return nil
   end,
 
+  bus_deferred_reply = function(reply)
+    for run_id, ctx in pairs(runs) do
+      if ctx.router:bus_deferred_reply(reply) then
+        ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology()
+        return run_id
+      end
+    end
+    if reply.disposition == "deliver" then
+      nefor.emit(graph_protocol.deferred_reply_received { id = reply.id, accepted = false })
+    end
+  end,
+
   -- The live run ids, sorted (host/tests iteration).
   run_ids = function()
     local ids = {}
