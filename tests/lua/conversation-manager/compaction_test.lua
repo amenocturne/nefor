@@ -288,14 +288,19 @@ for _, compatible in ipairs({ true, false }) do
   eq(#expected, #expected_kinds)
   for i, kind in ipairs(expected_kinds) do eq(json.decode(expected[i]).body.kind, provider .. "." .. kind) end
 
-  local function dispatch(sequence)
-    local spec = assert(compositor.spawn_spec(provider, { "unused" }, {
+  local function new_compositor()
+    return assert(compositor.spawn_spec(provider, { "unused" }, {
       selected_provider = function() return provider end,
       translator = adapter.translator, conversations = history_reader, tool_gate = "gate",
     }))
-    local wire = domain.copy(delta); wire.sequence = sequence
-    native, published = {}, {}
+  end
+  local function notify(spec, notification, sequence)
+    local wire = domain.copy(notification); wire.sequence = sequence
     spec.to_plugin({ json.decode(json.encode({ from = "conversation-manager", body = wire })) })
+  end
+  local function dispatch(sequence)
+    native, published = {}, {}
+    notify(new_compositor(), delta, sequence)
     return native
   end
   local function assert_parity(stage)
@@ -318,17 +323,51 @@ for _, compatible in ipairs({ true, false }) do
   end
   assert(differs, "the late completion must change the live provider input")
   assert_parity("late close and tail growth")
-  case.advance_checkpoint()
+
+  local spec = new_compositor()
+  native, published = {}, {}
+  notify(spec, delta, nil)
+  notify(spec, delta, late.sequence) -- Same metadata, but the sequence belongs to a different fact.
+  eq(#native, 0)
+  assert(#published == 0, "a wrong-sequence notification must not publish a terminal")
+  eq(case.live().pending_compaction.request_id, event.request_id)
+  notify(spec, delta, event.sequence)
+  notify(spec, delta, event.sequence)
+  local count, chat_id = 0, nil
+  for _, payload in ipairs(native) do
+    local body = json.decode(payload).body
+    if body.kind == provider .. ".chat.compact" then count, chat_id = count + 1, body.chat_id end
+  end
+  eq(count, 1, "only the matched acceptance can send one native request")
+  local commit = { from = provider, body = { kind = provider .. ".chat.compaction.commit", chat_id = chat_id,
+    model = parity.model, model_context_artifact = { items = { { type = "compaction", encrypted_content = "advanced artifact" } } } } }
+  spec.from_plugin({ commit, commit })
+  eq(#published, 1)
+  eq(published[1].kind, "conversation.context.compact.complete")
+  eq(published[1].request_id, event.request_id)
+  case.fact("context_compaction_completed", published[1])
+  eq(case.live().pending_compaction, nil)
   eq(case.live().compaction.request_id, event.request_id)
   assert_parity("checkpoint advance")
   case.replace_branch()
   eq(case.live().compaction.request_id, "seed")
   assert_parity("rewind and branch replacement")
 
-  eq(#dispatch(nil), 0)
-  eq(#dispatch(late.sequence), 0) -- A real sequence for the same conversation, but not this request.
+  local unreadable = case.pending_delta(case.admit("unreadable", case.live().history_length))
+  local message = case.prefix_message()
+  local completed_sequence = message.completed_sequence
+  -- Simulate a missing historical closure after a valid acceptance.
+  message.completed_sequence = nil
+  native, published = {}, {}
+  notify(spec, unreadable, unreadable.sequence)
+  notify(spec, unreadable, unreadable.sequence)
+  message.completed_sequence = completed_sequence
+  eq(#native, 0)
   eq(#published, 1)
   eq(published[1].kind, "conversation.context.compact.failed")
-  eq(published[1].error.code, "compaction_binding_not_found")
+  eq(published[1].request_id, "unreadable")
+  eq(published[1].error.code, "compaction_prefix_incomplete")
+  case.fact("context_compaction_failed", published[1])
+  eq(case.live().pending_compaction, nil)
 end
 nefor.engine = old_engine

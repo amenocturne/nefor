@@ -706,14 +706,12 @@ function M.spawn_spec(name, command, opts)
     -- head may already include sibling tool results or a newer checkpoint.
     local ok, input, lookup_error = pcall(conversations.accepted_compaction, conversations,
       delta.conversation_id, request_id, delta.sequence)
+    if ok and input == nil and lookup_error == nil then return end -- Unmatched acceptance.
     if not ok or input == nil then
-      local failure = not ok and input or lookup_error
-      if failure ~= nil then
-        settled_compactions[request_id] = true
-        publish_compaction_failed({ request_id = request_id, conversation_id = delta.conversation_id,
-          epoch_id = binding.epoch_id, history_id = binding.history_id, provider = binding.provider,
-          model = binding.model }, failure)
-      end
+      settled_compactions[request_id] = true
+      publish_compaction_failed({ request_id = request_id, conversation_id = delta.conversation_id,
+        epoch_id = binding.epoch_id, history_id = binding.history_id, provider = binding.provider,
+        model = binding.model }, ok and lookup_error or input)
       return
     end
     input = clone_table(input)

@@ -420,9 +420,8 @@ end
 -- in the canonical fold; these lists of references live only for this read.
 function M.accepted_compaction(conversation, request_id, sequence)
   local op = conversation and conversation.compaction_by_id[request_id]
-  if not op or sequence ~= op.requested_sequence then
-    return nil, { code = "compaction_binding_not_found" }
-  end
+  -- No match is not a reconstruction failure for the recorded request.
+  if not op or sequence ~= op.requested_sequence then return nil end
   local watermark = op.context_watermark
   local messages = through(conversation.messages, "completed_sequence", watermark)
   local exchanges = {}

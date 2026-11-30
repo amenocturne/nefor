@@ -324,7 +324,7 @@ eq(accepted.request.provider_options.service_tier, "fast")
 local function missing_binding(sequence)
   local input, err = reader:accepted_compaction("replayed", "compact-1", sequence)
   eq(input, nil)
-  eq(err.code, "compaction_binding_not_found")
+  eq(err, nil, "an unmatched acceptance is not a reconstruction failure")
 end
 missing_binding(nil)
 missing_binding(delta.sequence - 1)
