@@ -98,16 +98,21 @@ function M.construct(id, _, emit)
 
   local instance = { id = id }
   function instance.deliver(activation)
-    local message = activation.messages[1].message
+    local input = activation.messages[1]
+    local message = input.message
+    local arrival = input.arrival
+    local metadata = arrival and arrival.control_metadata
     -- Prepare the live value, not the durable model view. The provider merges
     -- the batch and records the canonical settlement at its context boundary.
     local prepared = nefor.json.mark_array({})
     for i, result in ipairs(message.value.results) do prepared[i] = M.prepare(result) end
     local firing_id = activation.firing_id
     emit(sign({ kind = "generic-provider.ProviderOut",
-      control_metadata = firing_id and { tool_result_input_firing_id = firing_id } or nil,
+      control_metadata = firing_id and { tool_result_input_firing_id = firing_id,
+        tool_result_refs = metadata and metadata.tool_result_refs } or nil,
       value = { content = prepared } }),
-      result_observation.batch("content", message.value.results))
+      result_observation.batch("content", message.value.results),
+      arrival and arrival.discard_tool_batch)
     return { status = "ok" }
   end
 

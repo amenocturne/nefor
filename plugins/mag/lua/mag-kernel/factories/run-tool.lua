@@ -98,27 +98,34 @@ function M.construct(id, params, emit, deps)
 
   local instance = { id = id }
 
-  local function emit_results(results, control_metadata)
+  local function emit_results(results, control_metadata, discard_tool_batch)
     nefor.json.mark_array(results)
     emit(sign({ kind = "generic-tool.ToolHandle",
       value = { results = results }, results = results, control_metadata = control_metadata }),
-      result_observation.batch("results", results))
+      result_observation.batch("results", results), discard_tool_batch)
   end
 
   local function observe_unused(batch, reason)
     local firing_id = batch.control_metadata and batch.control_metadata.firing_id
     if not firing_id or not deps.diagnostic then return end
+    if batch.disposed then return end
+    batch.disposed = true
     local slots = nefor.json.mark_array({})
     for index = 1, batch.expected do
       local result = batch.results[index]
-      if result then
+      if result and not batch.interrupted[index] then
         local path = batch.output_paths[index]
-        if not path and deps.persist_tool_slot then
+        -- A producer-provided full artifact may be missing or unreadable;
+        -- the forwarded preview is not a substitute for its bytes.
+        if path ~= nil and (type(path) ~= "string" or path:sub(1, 1) ~= "/") then path = nil
+        elseif path == nil and deps.persist_tool_slot then
           local output = result.output
           if output == nil then output = result.error end
           path = deps.persist_tool_slot(firing_id, index, output)
         end
+        local ref = batch.call_refs[index]
         slots[#slots + 1] = { index = index, id = result.id, name = result.name,
+          conversation_id = ref and ref.conversation_id,
           status = result.error and "error" or "ok", path = path }
       end
     end
@@ -139,7 +146,9 @@ function M.construct(id, params, emit, deps)
     if batch.standalone and deps.unused_tool_handle and deps.unused_tool_handle() then
       observe_unused(batch, "standalone_without_consumer")
     end
-    emit_results(results, batch.control_metadata)
+    emit_results(results, batch.control_metadata, function(reason)
+      observe_unused(batch, reason)
+    end)
     -- Deferred completion resolves: async success so the kernel emits mag.Unit
     -- along dependency edges. The reply delivery returns nil.
     emit(sign({ kind = kinds.complete }))
@@ -149,13 +158,11 @@ function M.construct(id, params, emit, deps)
   local function handle_reply(activation)
     local ref = activation.ref or {}
     local batch = batches[ref.batch]
-    if not batch then
+    if not batch or batch.results[ref.index] ~= nil then
       -- Batch gone (killed, or a duplicate/late reply): not an activation.
       return nil
     end
-    if batch.results[ref.index] == nil then
-      batch.received = batch.received + 1
-    end
+    batch.received = batch.received + 1
     batch.results[ref.index] = {
       id = ref.call_id,
       name = ref.name,
@@ -165,6 +172,7 @@ function M.construct(id, params, emit, deps)
       completion_delivery = activation.completion_delivery,
     }
     batch.output_paths[ref.index] = activation.full_tool_output_path
+    batch.interrupted[ref.index] = activation.synthetic_interrupt
     if batch.received >= batch.expected then
       complete_batch(ref.batch, batch)
     end
@@ -172,10 +180,19 @@ function M.construct(id, params, emit, deps)
   end
 
   -- Fan a ToolCalls batch out to parallel capability.invokes; defer completion.
-  local function handle_calls(message, input_tag, firing_id)
+  local function handle_calls(message, input_tag, firing_id, metadata)
     local calls = message.calls
     local local_tools = input_tag == PROVIDER_CALLS and message.request_local_tools
-    local control_metadata = firing_id and { firing_id = firing_id } or nil
+    local call_refs, by_index = nefor.json.mark_array({}), {}
+    for _, ref in ipairs(metadata and metadata.tool_result_refs or {}) do
+      local call = calls[ref.index]
+      if call and call.id == ref.tool_call_id then
+        by_index[ref.index] = ref
+        call_refs[#call_refs + 1] = ref
+      end
+    end
+    local control_metadata = firing_id and { firing_id = firing_id,
+      tool_result_refs = #call_refs > 0 and call_refs or nil } or nil
 
     -- A degenerate empty batch has nothing to await: emit an empty handle and
     -- complete synchronously rather than deferring on zero outstanding calls
@@ -187,7 +204,7 @@ function M.construct(id, params, emit, deps)
 
     batch_seq = batch_seq + 1
     local bid = batch_seq
-    batches[bid] = { expected = #calls, received = 0, results = {}, output_paths = {},
+    batches[bid] = { expected = #calls, received = 0, results = {}, output_paths = {}, interrupted = {}, call_refs = by_index,
       standalone = input_tag == PENDING_CALLS, control_metadata = control_metadata }
 
     for i, call in ipairs(calls) do
@@ -232,7 +249,8 @@ function M.construct(id, params, emit, deps)
       return handle_reply(activation)
     end
     local input = activation.messages[1]
-    return handle_calls(input.message.value, input.tag, activation.firing_id)
+    return handle_calls(input.message.value, input.tag, activation.firing_id,
+      input.arrival and input.arrival.control_metadata)
   end
 
   -- Routing cancels in-flight tool requests before this handler drops batches.

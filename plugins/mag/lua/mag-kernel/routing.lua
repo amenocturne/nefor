@@ -185,8 +185,8 @@ end
 function M:emitter(id)
   local generation = (self.generations[id] or 0) + 1
   self.generations[id] = generation
-  return function(message, observation)
-    self:on_emit(id, message, generation, observation)
+  return function(message, observation, discard_tool_batch)
+    self:on_emit(id, message, generation, observation, discard_tool_batch)
   end
 end
 
@@ -231,7 +231,7 @@ end
 
 -- Dispatch one emitted, id-signed message. Reserved kinds are intercepted;
 -- any other kind is a declared output routed by the sender's routes.
-function M:on_emit(id, message, generation, observation)
+function M:on_emit(id, message, generation, observation, discard_tool_batch)
   message = message or {}
   local kind = message.kind
   local actor = self.inventory.get(id)
@@ -283,6 +283,7 @@ function M:on_emit(id, message, generation, observation)
       return
     end
     fields.observation = observation
+    fields.discard_tool_batch = discard_tool_batch
     self:route_output(id, kind, message, fields)
   end
 end
@@ -944,6 +945,7 @@ function M:bus_response(response)
     full_tool_output_path = response.full_tool_output_path,
     error = response.error,
     completion_delivery = response.completion_delivery,
+    synthetic_interrupt = response.synthetic_interrupt,
   })
   self:apply_completion(entry.requester, completion)
   return true
@@ -973,7 +975,7 @@ function M:interrupt(failure)
   -- Phase 2: synthetic failed settle, reusing the reply-delivery path.
   local settled = 0
   for _, request_id in ipairs(ids) do
-    if self:bus_response({ id = request_id, error = failure }) then
+    if self:bus_response({ id = request_id, error = failure, synthetic_interrupt = true }) then
       settled = settled + 1
     end
   end

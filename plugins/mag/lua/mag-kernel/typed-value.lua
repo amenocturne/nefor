@@ -19,6 +19,7 @@ local function build(fields)
     product_position = fields.product_position or -1,
     payload = fields.payload,
     observation = fields.observation,
+    discard_tool_batch = fields.discard_tool_batch,
     control_metadata = fields.control_metadata,
   }
   trusted[arrival] = true

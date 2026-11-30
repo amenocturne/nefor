@@ -21,6 +21,7 @@
 --   (h) logical hierarchy is published before actor lifecycle and invalid
 --       duplicate paths reject without changing the run.
 
+package.loaded["output-persistence"] = require("libs.output-persistence")
 local kernel = require("init")
 
 -- ------------------------------------------------------------------
@@ -454,5 +455,128 @@ assert_eq(slot.path, "/fixture/full-output.txt")
 assert_eq(slot.output, nil)
 assert_eq(by_kind(terminal, "tool.cancel")[1].id, second.id)
 assert_eq(kernel.bus_response { id = second.id, result = "late" }, nil)
+
+-- Drive the stock preparation adapter with completed executor slots. A second
+-- calls edge supplies a different batch to the same model continuation.
+local function feedback_graph(mismatch)
+  local graph = program(true)
+  local model, executor = graph.actors[1], graph.actors[2]
+  local input = { endpoint = { constructor = "ActorEndpoint", value = { id = "feedback" } },
+    wire = executor.outputs[1].wire, type = executor.outputs[1].type, type_id = executor.outputs[1].type_id }
+  local output = { endpoint = input.endpoint, wire = model.input.wire,
+    type = model.input.type, type_id = model.input.type_id }
+  graph.actors[3] = { id = "feedback", factory = "tool-result", type_arguments = {}, params = {},
+    evidence = { version = 2, identity = "nefor.factory.tool-result", arguments = {},
+      input = input.type, output = output.type }, input = input, outputs = { output } }
+  graph.nodes[3] = { path = { "feedback" }, members = { "feedback" } }
+  graph.routes[2] = { id = "handle", from = executor.outputs[1], to = input, transforms = {} }
+  graph.routes[3] = { id = "feedback", from = output, to = model.input, transforms = {} }
+  if mismatch then
+    table.remove(graph.routes, 1)
+  end
+  return graph
+end
+
+local files = {}
+nefor.fs = {
+  sessions_root = function() return "/settlement-test" end,
+  mkdir_p = function() return { ok = true } end,
+  write_file_new = function(path, text)
+    if files[path] ~= nil then return { ok = false } end
+    files[path] = text
+    return { ok = true }
+  end,
+}
+
+local function feedback_test(run_id, mismatch)
+  local graph = feedback_graph(mismatch)
+  assert(kernel.begin_run { run_id = run_id, session_id = "s2" }.ok)
+  local started = kernel.start(run_id, graph)
+  assert(started.ok, started.error)
+  local model = the_invoke(drain_emitted(), run_id)
+  assert_eq(kernel.bus_response { id = model.id, result = { tool_calls = {
+    { id = "same", name = "read", args = {} }, { id = "expected", name = "read", args = {} },
+  } } }, run_id)
+  local requests = by_kind(drain_emitted(), "tool.invoke")
+  if mismatch then
+    local input = graph.actors[2].input
+    local value = { calls = nefor.json.mark_array({
+      { id = "same", name = "read", args = {} }, { id = "returned", name = "read", args = {} },
+    }) }
+    local added = kernel.apply(run_id, { types = { [input.type_id] = input.type }, actors = {}, routes = {}, kills = {}, nodes = {}, messages = {
+      { to = input, transforms = {}, semantic_type = input.type, semantic_type_id = input.type_id,
+        content = { kind = input.wire, value = value, semantic_value = value } },
+    } })
+    assert(added.ok, added.error)
+    requests = by_kind(drain_emitted(), "tool.invoke")
+  end
+  assert_eq(#requests, 2)
+  assert_eq(kernel.bus_response { id = requests[2].id, result = "raw second slot" }, run_id)
+  assert_eq(#by_kind(drain_emitted(), "mag.diagnostic"), 0)
+  if mismatch then
+    assert_eq(kernel.bus_response { id = requests[1].id, result = "preview only",
+      full_tool_output_path = "/producer/full.txt" }, run_id)
+    local rejected = drain_emitted()
+    assert_eq(#by_kind(rejected, "tool.invoke"), 0)
+    for _, event in ipairs(by_kind(rejected, "conversation.fact.recorded")) do
+      local fact = assert(event.event)
+      assert(fact.kind ~= "tool_result_recorded" and fact.kind ~= "tool_error_recorded")
+    end
+    local unused = filter(by_kind(rejected, "mag.diagnostic"), function(event)
+      return event.diagnostic.kind == "unused_tool_results"
+    end)
+    assert_eq(#unused, 1, "explicit pre-append rejection disposes the fully returned batch")
+    assert_eq(unused[1].from, "executor")
+    local record = unused[1].diagnostic
+    assert_eq(record.firing_id, requests[1].invocation.tool_slot.firing_id)
+    assert_eq(record.reason, "feedback_rejected")
+    assert_eq(#record.slots, 2)
+    assert_eq(record.slots[1].path, "/producer/full.txt")
+    assert_eq(record.slots[2].index, 2)
+    assert_eq(record.slots[2].id, "returned", "disposition refers to the executor slot, not the expected call")
+    assert_eq(record.slots[2].path, "/settlement-test/s2/mag/runs/feedback-rejected/tool-results/firing%3a2-2.txt")
+    assert_eq(files[record.slots[2].path], "raw second slot")
+    assert_eq(record.slots[2].output, nil)
+    assert_eq(kernel.bus_response { id = requests[2].id, result = "duplicate" }, nil)
+    assert_eq(files[record.slots[2].path], "raw second slot", "late reply cannot replace the file")
+  else
+    local interrupted = kernel.interrupt_run(run_id)
+    assert(interrupted ~= nil)
+    local continued = drain_emitted()
+    local prepared = assert(filter(by_kind(continued, "mag.arrival"), function(event)
+      return event.from == "feedback"
+    end)[1])
+    local refs = prepared.control_metadata.tool_result_refs
+    assert_eq(#refs, 2)
+    assert_eq(refs[2].index, requests[2].invocation.tool_slot.index)
+    assert_eq(refs[2].conversation_id, model.args.conversation_id)
+    assert_eq(refs[2].tool_call_id, "expected")
+    assert_eq(#by_kind(continued, "mag.diagnostic"), 0, "tool interrupt is not a disposition")
+    local continuation = the_invoke(continued, "interrupted tool continuation")
+    assert_eq(kernel.bus_response { id = requests[1].id, result = "late tool reply" }, nil)
+    assert_eq(kernel.bus_response { id = continuation.id, error = "ambiguous provider failure" }, run_id)
+    assert_eq(#by_kind(drain_emitted(), "mag.diagnostic"), 0, "failure after append is not a disposition")
+    for path in pairs(files) do
+      assert(not path:find("feedback-ambiguous/tool-results", 1, true), path)
+    end
+  end
+  kernel.end_run(run_id)
+  drain_emitted()
+end
+
+feedback_test("feedback-rejected", true)
+feedback_test("feedback-ambiguous", false)
+
+local persistence = require("libs.output-persistence")
+local function persist_slot(root, run_id, output)
+  return persistence.persist_tool_slot(root, "s2", run_id, "firing:1", 1, output)
+end
+local first_path = assert(persist_slot("/settlement-test", "same/run", "one"))
+local second_path = assert(persist_slot("/settlement-test", "same-run", "two"))
+assert(first_path ~= second_path)
+assert_eq(persist_slot("/settlement-test", "same/run", "replacement"), nil)
+assert_eq(files[first_path], "one")
+assert_eq(files[second_path], "two")
+assert_eq(persist_slot("relative", "some-run", "not written"), nil)
 
 print("mag-kernel multi_run_test: all cases passed")

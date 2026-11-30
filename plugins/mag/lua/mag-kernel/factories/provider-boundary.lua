@@ -915,7 +915,9 @@ function M.construct(id, params, emit, options)
       return nil
     end
 
-    if not full_turn then return deliver_input(((activation.messages or {})[1] or {}).message) end
+    local incoming = (activation.messages or {})[1] or {}
+    local discard = incoming.arrival and incoming.arrival.discard_tool_batch
+    if not full_turn then return deliver_input(incoming.message, discard) end
     if draining then return nil end
     local input = activation.messages[1].message.value
     if options.prompt_only or input.constructor == "Left" then
@@ -926,13 +928,14 @@ function M.construct(id, params, emit, options)
     end
     if not continuation_slots then
       -- There is no turn waiting for this batch. Don't mistake it for a prompt.
+      if discard then discard("feedback_without_waiting_turn") end
       return { status = "failed", failure = kinds.Failed,
         value = { error = "Unexpected tool results: the model is not waiting for a batch" } }
     end
-    return deliver_input({ value = input.value })
+    return deliver_input({ value = input.value }, discard)
   end
 
-  deliver_input = function(input)
+  deliver_input = function(input, discard)
     if draining or boundary_wait or compact_wait or next(delivery_requests) ~= nil then return nil end
     local slots = continuation_slots
     continuation_slots = nil
@@ -941,6 +944,7 @@ function M.construct(id, params, emit, options)
     local continuation
     if slots then
       local function reject_batch(detail)
+        if discard then discard("feedback_rejected") end
         held_batch = nil
         state:fail(detail)
         return { status = "pending" }

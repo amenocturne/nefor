@@ -370,20 +370,34 @@ function M:initial(message)
   end
 end
 
-function M:has_route(sender_id, wire)
-  for _, route in ipairs(self.routes) do
-    if route.from.endpoint.value.id == sender_id and route.from.wire == wire then return true end
-  end
-  return false
-end
-
+-- The executor can only dispose of a handed-off batch if the rejecting
+-- consumer was the only destination. Do not carry the authority across
+-- assembly or transformations that might select/change the batch.
 function M:route(sender_id, wire, arrival)
+  local discard = arrival.discard_tool_batch
+  arrival.discard_tool_batch = nil
+  if discard then
+    if self:has_result_leaf(sender_id, wire) then discard = nil end
+    local consumers = 0
+    for _, route in ipairs(self.routes) do
+      if route.from.endpoint.value.id == sender_id and route.from.wire == wire then
+        consumers = consumers + 1
+      end
+    end
+    if consumers ~= 1 then discard = nil end
+  end
   for _, route in ipairs(self.routes) do
     local _, source_id = endpoint(route.from)
     if source_id == sender_id and route.from.wire == wire then
       local transformed = self:transform(address(route.to), arrival, route.transforms or {})
       if transformed then
         local _, destination_id = endpoint(route.to)
+        local steps = route.transforms or {}
+        local step = steps[1]
+        if #steps == 0 or (#steps == 1 and step.constructor == "Pack"
+            and step.value.constructor == "Right" and wire == "generic-tool.ToolHandle") then
+          transformed.discard_tool_batch = discard
+        end
         transformed.edge_id = route.id
         transformed.protocol_wire = route.to.wire
         transformed.declared_type, transformed.declared_type_id = route.to.type, route.to.type_id
@@ -406,6 +420,13 @@ function M:output_port(actor_id, wire)
       return leaf.port
     end
   end
+end
+
+function M:has_result_leaf(actor_id, wire)
+  for _, leaf in ipairs((self.result and self.result.leaves) or {}) do
+    if leaf.port.endpoint.value.id == actor_id and leaf.port.wire == wire then return true end
+  end
+  return false
 end
 
 function M:set_result(boundary) self.result = boundary end

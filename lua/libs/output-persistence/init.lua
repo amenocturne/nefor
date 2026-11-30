@@ -56,8 +56,16 @@ end
 
 -- Unlike an arrival artifact this is one slot, not a graph value. Keep strings
 -- byte-for-byte and encode structured tool output whole (including `text`).
+-- Escape rather than sanitize: different run IDs must not name the same
+-- slot file, including on case-insensitive filesystems.
+local function slot_segment(id)
+  return (id:gsub("[^a-z0-9_-]", function(byte) return string.format("%%%02x", byte:byte()) end))
+end
+
 function M.persist_tool_slot(root, session_id, run_id, firing_id, index, output)
-  if type(root) ~= "string" or root == "" or type(session_id) ~= "string" or session_id == "" then return nil end
+  if type(root) ~= "string" or root:sub(1, 1) ~= "/"
+      or type(session_id) ~= "string" or session_id == "" or session_id:find("/", 1, true)
+      or session_id == "." or session_id == ".." then return nil end
   local text = output
   if text == nil then text = "" end
   if type(text) ~= "string" then
@@ -65,8 +73,8 @@ function M.persist_tool_slot(root, session_id, run_id, firing_id, index, output)
     if not ok then return nil end
     text = encoded
   end
-  local dir = root .. "/" .. session_id .. "/mag/runs/" .. safe_segment(run_id, "run") .. "/tool-results"
-  local path = dir .. "/" .. safe_segment(firing_id, "firing") .. "-" .. index .. ".txt"
+  local dir = root .. "/" .. session_id .. "/mag/runs/" .. slot_segment(run_id) .. "/tool-results"
+  local path = dir .. "/" .. slot_segment(firing_id) .. "-" .. index .. ".txt"
   if mkdir_p(dir) and nefor.fs.write_file_new(path, text).ok then return path end
 end
 

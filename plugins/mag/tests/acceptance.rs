@@ -1772,7 +1772,7 @@ async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&s
             _ => {}
         }
     }
-    let mut unused_paths = Vec::new();
+    let mut terminal_observation = false;
     for slot in [3, 2, 1] {
         let mut reply = tool_result(&ids[&slot], json!(format!("reply-{slot}")));
         if empty_scope {
@@ -1800,27 +1800,14 @@ async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&s
             let body = event_body(&outgoing).expect("runtime event");
             match body_kind(body).expect("event kind") {
                 "mag.diagnostic" if body["diagnostic"]["kind"] == "unused_tool_results" => {
-                    assert_eq!(slot, 1, "disposition before the batch settled");
-                    let diagnostic = &body["diagnostic"];
-                    assert_eq!(diagnostic["reason"], "standalone_without_consumer");
-                    let slots = diagnostic["slots"].as_array().unwrap();
-                    assert_eq!(slots.len(), 3);
-                    for (i, entry) in slots.iter().enumerate() {
-                        assert_eq!(entry["index"], i + 1);
-                        assert!(entry.get("output").is_none());
-                        let path = PathBuf::from(entry["path"].as_str().unwrap());
-                        assert!(!unused_paths.contains(&path));
-                        let text = std::fs::read_to_string(&path).unwrap();
-                        let expected = if empty_scope {
-                            "echo is outside the tool scope".to_owned()
-                        } else if i == 1 {
-                            "gate rejected slot 2".to_owned()
-                        } else {
-                            format!("reply-{}", i + 1)
-                        };
-                        assert_eq!(text, expected);
-                        unused_paths.push(path);
-                    }
+                    panic!("terminal leaf consumes this batch: {body:?}");
+                }
+                "mag.run_complete" => {
+                    assert_eq!(body["result"]["kind"], "tool_result_status");
+                    assert!(body["result"]["value"]["results"][0]
+                        .get("output")
+                        .is_none());
+                    terminal_observation = true;
                 }
                 "mag.run_failed" => panic!("tools run failed: {body:?}"),
                 "mag.pong" => {
@@ -1829,7 +1816,7 @@ async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&s
                 }
                 "mag.run_result" => {
                     assert_eq!(slot, 1, "result escaped before all slots settled");
-                    assert_eq!(unused_paths.len(), 3);
+                    assert!(terminal_observation);
                     assert_eq!(body["status"], "completed");
                     assert_eq!(
                         body["result"]["value"]["results"],

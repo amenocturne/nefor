@@ -314,16 +314,18 @@ local function new_run_context(meta)
     settlement.completion = completion
     ctx.terminal_settlement = settlement
     ctx.run_complete = completion
+    -- Keep the delivered graph result and its artifact intact. Only the
+    -- additional terminal record can use the factory's status projection.
     local event = graph_protocol.run_complete {
       from = settlement.from,
-      result = completion.result,
+      result = settlement.observation or completion.result,
       persisted = completion.persisted,
     }
     event.output_path = path
     emit_event(event)
   end
 
-  local function settle_result(node_id, result, artifact)
+  local function settle_result(node_id, result, artifact, observation)
     if ctx.operation_error or ctx.operation_failed then return false end
     local accepted = ctx.terminal_settlement or ctx.pending_completion
     if accepted then
@@ -338,6 +340,7 @@ local function new_run_context(meta)
       from = node_id,
       result = result,
       artifact = artifact,
+      observation = observation,
     }
     if #ctx.operations > 0 or ctx.operation_draining or #ctx.operation_queue > 0 then
       ctx.pending_completion = settlement
@@ -467,11 +470,19 @@ local function new_run_context(meta)
           if transformed then
             settle_synthetic_result(result, transformed)
           else
-            settle_result(actor, result, function() return artifact end)
+            settle_result(actor, result, function() return artifact end, arrival.observation)
           end
         end)
     end,
     transform_route = function(actor, wire, arrival)
+      if arrival.discard_tool_batch then
+        for _, operation in ipairs(ctx.operations) do
+          if operation.on.endpoint.value.id == actor and operation.on.wire == wire then
+            arrival.discard_tool_batch = nil
+            break
+          end
+        end
+      end
       topo:route(actor, wire, arrival)
     end,
     output_port = function(actor, wire) return topo:output_port(actor, wire) end,
@@ -626,7 +637,7 @@ local function new_run_context(meta)
     if record.factory == "run-tool" or record.factory == "nefor.factory.run-tool" then
       deps.unused_tool_handle = function()
         local wire = "generic-tool.ToolHandle"
-        if topo:has_route(record.id, wire) then return false end
+        if topo:output_port(record.id, wire) then return false end
         for _, operation in ipairs(ctx.operations) do
           local on = operation.on
           if on.endpoint.value.id == record.id and on.wire == wire then return false end

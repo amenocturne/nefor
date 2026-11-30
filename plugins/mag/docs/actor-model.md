@@ -544,11 +544,28 @@ checks its shell and error-mapping examples, not completeness of the manually
 maintained facade export inventory.
 
 For the tool inspector, the executor can report a status-only `unused_tool_results`
-diagnostic for a standalone `tools` batch with no graph consumer, or for the
-received slots of an incomplete batch it irreversibly drops on kill. The report
-identifies the firing and slot, and carries only status and an optional disposable
-full-output path. A gate spill is reused rather than writing its preview as a
-new file; otherwise the executor writes one create-only file per reported slot.
-These files are not MAG arrivals and never participate in resume. Graceful
-interrupt can still finish a batch with synthetic errors and feed the model;
-lookup failures and missing settlements do not authorize reading a file.
+diagnostic for a standalone `tools` batch with no consumer (including the
+terminal result and dynamic operations), received slots of an incomplete batch
+irreversibly dropped on kill, or a returned batch explicitly rejected by its
+sole model continuation before any canonical append. The rejection follows the
+executor's original firing and ordered slots, including through the stock
+`tool-result` adapter; it does not look up slots by the rejecting model's call IDs.
+Fanout and transforms that can change the batch do not carry this disposal authority.
+
+The report carries an optional disposable full-output path. Reuse an absolute
+producer-owned full artifact even when it is no longer readable; do not write a
+summary as a substitute. Otherwise the executor writes a create-only file per
+slot. These files never participate in resume. A terminal result that is an
+untransformed stock tool outcome can use its status-only observation in
+`mag.run_complete`; the `mag.run_result` reply and the arrival artifact still
+carry the real graph value.
+
+In `provider-boundary.lua`, `deliver_input` validates the entire batch before
+calling `state:append`; it does not transfer disposal authority to
+`invoke_provider`. Canonical settlements may still enter a later lead request
+if a delivery fails or is canceled. Neither an inspector lookup failure nor a
+synthetic tool interrupt proves abandonment. In particular, the manager's
+`conversation.provider.invoke.rejected` is not a terminal provider event handled
+by MAG's provider bridge. That refusal path is unchanged here: feedback rejection
+never sends that invoke, and refusal of an invoke after append would not prove
+non-adoption. A duplicate request refusal must not cancel the existing request.
