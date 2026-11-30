@@ -410,6 +410,7 @@ local conversation_service = require("libs.conversation-manager.service").new()
 local conversation_reader = conversation_service:reader()
 actor.spawn(require("libs.conversation-manager.runtime").build({
   service = conversation_service,
+  resume_id = resume_id,
 }))
 
 require("libs.generic-provider").declare()

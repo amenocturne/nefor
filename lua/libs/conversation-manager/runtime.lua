@@ -44,6 +44,7 @@ function M.build(options)
   local store = service:writer()
   local reader = service:reader()
   local session_id = nil
+  local resume_id = options.resume_id
   local active_conversation_id = nil
   local active_invocations = {}
   local usage_owners = {}
@@ -680,6 +681,8 @@ function M.build(options)
   end
 
   local function route_usage(message, correlation_id, requester, ids)
+    -- Forwarding a subscription also asks the provider to refresh its usage.
+    if resume_id ~= nil and message == conversation_protocol.usage_subscribe_forwarded then return end
     local by_owner = {}
     for _, id in ipairs(ids) do
       local owner = usage_owners[id]
@@ -935,30 +938,44 @@ function M.build(options)
     [conversation_protocol.usage_update_reported] = handle_usage_update,
   }
 
+  local function refresh_usage_subscriptions()
+    local subscription_ids = {}
+    for subscription_id in pairs(usage_subscriptions) do
+      subscription_ids[#subscription_ids + 1] = subscription_id
+    end
+    table.sort(subscription_ids)
+    for _, subscription_id in ipairs(subscription_ids) do
+      local subscription = usage_subscriptions[subscription_id]
+      local ids = {}
+      for id in pairs(subscription.usage_ids) do ids[#ids + 1] = id end
+      route_usage(conversation_protocol.usage_subscribe_forwarded, subscription_id, subscription.requester, ids)
+    end
+  end
+
   local function receive_msg(entry)
     if type(entry.payload) ~= "string" or entry.payload == "" then return end
     local ok, decoded = pcall(json_decode.owned, entry.payload)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
 
-    if body.kind == session_protocol.session_end.kind then reset(nil); return end
+    if body.kind == session_protocol.session_end.kind then
+      if not replay_active() then
+        resume_id = nil
+        reset(nil)
+      end
+      return
+    end
     if body.kind == session_protocol.session_start.kind then
+      if replay_active() then return end
       reset(body.session_id)
-      local subscription_ids = {}
-      for subscription_id in pairs(usage_subscriptions) do
-        subscription_ids[#subscription_ids + 1] = subscription_id
-      end
-      table.sort(subscription_ids)
-      for _, subscription_id in ipairs(subscription_ids) do
-        local subscription = usage_subscriptions[subscription_id]
-        route_usage(conversation_protocol.usage_subscribe_forwarded, subscription_id, subscription.requester,
-          (function()
-            local ids = {}
-            for id in pairs(subscription.usage_ids) do ids[#ids + 1] = id end
-            table.sort(ids)
-            return ids
-          end)())
-      end
+      resume_id = body.resume_id
+      if resume_id == nil then refresh_usage_subscriptions() end
+      return
+    end
+    if body.kind == session_protocol.resume_ended.kind then
+      if replay_active() or resume_id == nil or resume_id ~= body.resume_id then return end
+      resume_id = nil
+      refresh_usage_subscriptions()
       return
     end
     local handle_conversation = conversation_handler(body.kind)

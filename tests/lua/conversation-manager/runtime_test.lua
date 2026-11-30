@@ -686,6 +686,67 @@ eq(last_body().subscription_id, "usage-status")
 assert(#emitted > before_session_usage_reroute,
   "session start re-forwards live subscriptions without provider interpretation")
 
+-- Both opening paths preserve the reset but defer subscription forwarding
+-- (which triggers the provider's automatic native usage request).
+for _, cold in ipairs({ true, false }) do
+  local replay, forwarded = false, {}
+  local opening = "usage-opening"
+  local manager = runtime.build {
+    resume_id = cold and opening or nil,
+    now = function() return "t" end,
+    replay_active = function() return replay end,
+    emit = function(payload)
+      local body = json.decode(payload).body
+      if body.kind == "conversation.usage.subscribe.forwarded" then
+        forwarded[#forwarded + 1] = body
+      end
+    end,
+  }
+  local function send(body, from) manager.receive_msg(envelope(body, from)) end
+  local function expose(id)
+    send({ kind = "conversation.usage.expose", usage_ids = { id } }, "mock")
+  end
+  local function subscribe(id)
+    send({ kind = "conversation.usage.subscribe", subscription_id = "status", usage_ids = { id } }, "frontend")
+  end
+  local function create(id)
+    send({ kind = "conversation.fact.append", fact = {
+      kind = "created", event_id = id, conversation_id = id, provenance = {},
+    } })
+    assert(manager._internals.get(id))
+  end
+  if not cold then
+    send({ kind = "sessions.session_start", session_id = "previous" }, "sessions")
+    create("previous-conversation")
+  end
+  expose("mock/subscription")
+  subscribe("mock/subscription")
+  eq(#forwarded, cold and 0 or 1, "only the live subscription forwards immediately")
+  forwarded = {}
+  send({ kind = "sessions.session_start", session_id = "resumed", from_resume = true, resume_id = opening }, "sessions")
+  eq(manager._internals.session_id(), "resumed", "session reset happens on start")
+  eq(manager._internals.get("previous-conversation"), nil)
+  subscribe("mock/late")
+  expose("mock/late")
+  local function marker(id)
+    send({ kind = "sessions.resume_done", session_id = "resumed", resume_id = id }, "sessions")
+  end
+  replay = true
+  marker(opening)
+  replay = false
+  send({ kind = "sessions.replay.end", session_id = "resumed" }, "sessions")
+  marker("previous-opening")
+  eq(#forwarded, 0, "no provider refresh on replay, chunk boundary, stale marker, or new exposure")
+  create("current-conversation")
+  marker(opening)
+  marker(opening)
+  eq(#forwarded, 1, "one automatic refresh for the subscription and provider")
+  eq(forwarded[1].owner, "mock")
+  eq(forwarded[1].subscription_id, "status")
+  eq(table.concat(forwarded[1].usage_ids, ","), "mock/late,mock/subscription")
+  assert(manager._internals.get("current-conversation"), "matching completion does not reset again")
+end
+
 -- An oversized snapshot is rejected with advice chosen by the view that
 -- failed: /compact reads the history view, so it is offered only for others.
 do

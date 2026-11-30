@@ -174,8 +174,13 @@ local function new(opts, test_hooks)
     return state.conversation:history()
   end
 
+  local function restoring_opening()
+    return state.resume_id ~= nil
+        or (state.pending_context_request ~= nil and state.pending_context_request.reason == "resume")
+  end
+
   local function conversation_commit_pending()
-    return state.pending_compaction ~= nil
+    return restoring_opening() or state.pending_compaction ~= nil
         or state.pending_context_request ~= nil
   end
 
@@ -228,7 +233,7 @@ local function new(opts, test_hooks)
   local function ensure_conversation_id()
     local conversation_id = state.conversation_id
     if conversation_id ~= nil then return conversation_id end
-    if state.pending_context_request and state.pending_context_request.reason == "resume" then return nil end
+    if restoring_opening() then return nil end
     conversation_id = "conversation-" .. envelope.uuid_lite()
     local event_id = "conversation-event-" .. envelope.uuid_lite()
     state.conversation_id = conversation_id
@@ -477,6 +482,7 @@ local function new(opts, test_hooks)
   -- Kick the turn-program load handshake (idempotent while in flight). The
   -- mag.loaded reply returns the exact immutable program artifact and flushes queued submits.
   local function ensure_lead_program_loaded()
+    if restoring_opening() then return end
     local p = state.lead_program
     if p.artifact ~= nil or p.load_id ~= nil then return end
     p.load_id = "lead-turn-load-" .. envelope.uuid_lite()
@@ -739,7 +745,7 @@ local function new(opts, test_hooks)
   end
 
   local function flush_intake()
-    if state.delivery_paused then return end
+    if restoring_opening() or state.delivery_paused then return end
     if state.current_run_id ~= nil then
       local turn = state.current_turn
       if turn and turn.started and not turn.stopping and
@@ -1091,17 +1097,19 @@ local function new(opts, test_hooks)
     request_lifecycle:accept(request_id, current_session_id())
     request_lifecycle:acquire(request_id, "input:" .. request_id, current_session_id())
 
+    state.delivery_paused = false
+    enqueue(state.pending_user_inputs, { text = text, submission_ids = submission_ids })
+    if restoring_opening() then return end
+
     nefor.log.info("agentic-loop: chat.input.submit received", {
       text_len = #text,
       text_preview = string.sub(text, 1, 80),
       busy = state.current_run_id ~= nil,
       deferred_queued = #state.deferred_queue,
-      user_queued = #state.pending_user_inputs,
+      user_queued = #state.pending_user_inputs - 1,
     })
 
-    state.delivery_paused = false
     ensure_conversation_id()
-    enqueue(state.pending_user_inputs, { text = text, submission_ids = submission_ids })
     ensure_lead_program_loaded()
     if not provider_ready() then return end
     flush_intake()
@@ -1693,8 +1701,9 @@ local function new(opts, test_hooks)
     if resume then
       state.conversation_id = state.conversation:id()
       restore_generation(body.last_generation)
-      if empty_resume and (#state.pending_user_inputs > 0 or #state.deferred_queue > 0) then
-        ensure_conversation_id()
+      if #state.pending_user_inputs > 0 or #state.deferred_queue > 0 then
+        if empty_resume then ensure_conversation_id() end
+        ensure_lead_program_loaded()
       end
     end
     if pending.reason == "manual-compaction" then submit_manual_compaction(body.context) end
@@ -2221,9 +2230,8 @@ local function new(opts, test_hooks)
   opts = nil
 
 
-  -- Drive `teardown_for_session_end` from the bus marker. Replay-mode
-  -- gating is owned by `core.replay_window`, which subscribes to
-  -- `sessions.replay.start` / `sessions.replay.end` independently.
+  -- Chunk framing distinguishes saved input from live intake; the opening
+  -- id holds live work across chunks until the canonical context is restored.
   local installed = false
   function M.install()
     if installed or not (nefor.bus and nefor.bus.on_event) then return end

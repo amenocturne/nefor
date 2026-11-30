@@ -702,6 +702,63 @@ local function begin_turn(text, submission_id)
   return exec
 end
 
+-- Saved submits in a chunk and new submits during the same opening have
+-- different lifetimes. Direct, live intake can also run from a Lua callback.
+do
+  fresh_loop()
+  local function marker(id)
+    _test.fire_bus("sessions.resume_done", { session_id = session_id, resume_id = id })
+  end
+  local function live(text)
+    raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = text, submission_id = text })
+  end
+  _test.fire_bus("sessions.session_start", { session_id = session_id, from_resume = true, resume_id = "fifo-opening" })
+  assert_eq(agentic_loop.is_ready(), false)
+  live("before-chunk")
+  for i = 1, 2 do
+    _test.fire_bus("sessions.replay.start", { session_id = session_id, count = 1 })
+    live("saved-" .. i)
+    assert_eq(agentic_loop.submit("direct-" .. i, { submission_id = "direct-" .. i }), nil)
+    marker("fifo-opening") -- even the right id is inert inside a replay chunk
+    _test.fire_bus("sessions.replay.end", { session_id = session_id })
+    marker("older-opening")
+    live("after-chunk-" .. i)
+    assert_eq(#decode_calls(), 0, "no context query, fact, load or work during opening")
+  end
+  marker("fifo-opening")
+  marker("fifo-opening")
+  local calls = decode_calls()
+  assert_eq(#calls, 1, "matching marker only requests context, once")
+  local query = assert(find_kind(calls, "conversation.context.request"))
+  _test.calls_clear()
+  live("during-restore")
+  raw_send_to_loop("conversation-manager", {
+    kind = "conversation.context.snapshot", request_id = "old-query", found = false,
+  })
+  assert_eq(#decode_calls(), 0, "intake waits for the correlated reply")
+  assert_eq(agentic_loop.is_ready(), false)
+  local snapshot = { kind = "conversation.context.snapshot", request_id = query.body.request_id, found = false }
+  raw_send_to_loop("conversation-manager", snapshot)
+  local load = assert(find_kind(decode_calls(), "mag.load"))
+  assert(project_pending_conversation(decode_calls()), "empty restored session creates one conversation")
+  assert_eq(find_kind(decode_calls(), "mag.execute"), nil)
+  _test.calls_clear()
+  local loaded = { kind = "mag.loaded", in_reply_to = load.body.id, hash = "sha256:test", artifact = program_artifact() }
+  raw_send_to_loop("mag", loaded)
+  raw_send_to_loop("mag", loaded)
+  raw_send_to_loop("conversation-manager", snapshot)
+  marker("fifo-opening")
+  local executes = {}
+  for _, call in ipairs(decode_calls()) do
+    if call.body.kind == "mag.execute" then executes[#executes + 1] = call.body end
+  end
+  assert_eq(#executes, 1)
+  local message = executes[1].params_overlay["actor:8:lead.llm"].initial_messages[1]
+  local order = { "before-chunk", "direct-1", "after-chunk-1", "direct-2", "after-chunk-2", "during-restore" }
+  assert_eq(message.content, table.concat(order, "\n"))
+  assert_eq(table.concat(message.submission_ids, ","), table.concat(order, ","))
+end
+
 -- Execute rejection is not a terminal result from a run which never began.
 do
   fresh_loop()
