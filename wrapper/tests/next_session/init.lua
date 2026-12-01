@@ -48,10 +48,12 @@ local protocol = require("nefor.session_protocol")
 local data = assert(os.getenv("NEFOR_DATA_DIR"))
 local sessions = assert(require("libs.sessions").new { root = data .. "/sessions" })
 
-function dispatch() end
+local ncp = require("core.ncp")
+dispatch = ncp.dispatch
+invoke_from_plugin = ncp.invoke_from_plugin
 
-local function send(body)
-  nefor.engine.send(json.encode({ type = "event", from = "fixture", ts = nefor.engine.now(), body = body }))
+local function send(body, target)
+  nefor.engine.send(json.encode({ type = "event", from = "fixture", ts = nefor.engine.now(), body = body }), target)
 end
 
 local function submit(text)
@@ -59,8 +61,16 @@ local function submit(text)
 end
 
 local request_id = "fixture-flush-" .. phase
+local effects = { "provider.submit", "tool.invoke", "chat.popup", "gate.set_mode" }
+local function activity(label)
+  for _, kind in ipairs(effects) do
+    send({ kind = kind, label = label }, "fixture-idle")
+  end
+end
+
 local function finish(text)
   submit(text)
+  activity(phase)
   send(protocol.flush_requested { request_id = request_id })
 end
 
@@ -104,7 +114,32 @@ local function request_next(session_id)
   if not spawned then fail(tostring(err)) end
 end
 
-local replayed, in_replay = {}, false
+local function observe_fold()
+  local rows, texts = {}, {}
+  local conversation = require("libs.conversation-manager.service").new()
+  local writer = conversation:writer()
+  nefor.bus.on_fold(function(entry, attached)
+    if entry.historical then
+      rows[#rows + 1] = { ts = entry.ts, origin = entry.origin, target = entry.target, payload = entry.payload }
+    end
+    local event = decode(entry)
+    if not event then return end
+    if event.kind == chat.submitted.kind then
+      texts[#texts + 1] = event.body.text
+    elseif event.kind == "conversation.fact.recorded" then
+      assert(writer:apply_recorded(event.body.event))
+    elseif event.kind == protocol.resume_ended.kind and resume and not entry.historical then
+      record(attached and "late" or "replayed", {
+        session_id = event.body.session_id, texts = texts, rows = rows,
+        watermark = conversation:reader():watermark("fixture-conversation"),
+      })
+    end
+  end)
+end
+observe_fold()
+
+local opening = require("libs.sessions").new_resume_id()
+local effect_count = 0
 actor.install()
 actor.spawn(sessions)
 actor.spawn {
@@ -117,18 +152,24 @@ actor.spawn {
       record(phase .. ".shutdown", { pid = pid })
     elseif kind == protocol.session_start.kind and not resume then
       submit("before-request")
+      nefor.engine.send("  opaque payload \t", "fixture-idle")
+      local store = require("libs.conversation-manager").new()
+      local _, err, _, fact = store:append {
+        event_id = "created", conversation_id = "fixture-conversation", kind = "created",
+        provenance = { session = body.session_id, purpose = "lead" },
+      }
+      send { kind = "conversation.fact.recorded", event = assert(fact, err and err.code), session_id = body.session_id }
+      send(protocol.resume_ended { session_id = body.session_id, resume_id = "stale", replayed = 0 })
       request_next(body.session_id)
-    elseif kind == protocol.replay_start.kind then
-      in_replay = true
-    elseif kind == protocol.replay_end.kind then
-      in_replay = false
-    elseif kind == chat.submitted.kind and in_replay then
-      replayed[#replayed + 1] = body.text
-    elseif kind == protocol.resume_ended.kind then
-      record("replayed", { session_id = body.session_id, texts = replayed })
+    elseif kind == protocol.resume_ended.kind and body.resume_id == opening then
+      observe_fold()
       finish("after-resume")
+    elseif body.label then
+      if body.label ~= phase then return fail("historical effect reached live handler: " .. kind) end
+      effect_count = effect_count + 1
     elseif kind == protocol.flush_done.kind and body.request_id == request_id then
       assert(not body.error, "session flush failed")
+      assert(effect_count == #effects, "live effects did not execute exactly once")
       nefor.engine.shutdown { code = 0, reason = "fixture " .. phase, grace_ms = 500 }
     elseif kind == protocol.transition_failed.kind or kind == protocol.persistence_failed.kind then
       error(body.message)
@@ -142,4 +183,11 @@ nefor.plugins.spawn {
   name = "fixture-idle",
   command = { "/bin/sh", "-c", "while IFS= read -r line; do :; done" },
 }
-nefor.engine.defer(function() assert(sessions.init(resume), "session startup failed") end)
+-- Replacement imports before any live publication (including plugin readiness).
+if resume then
+  if not sessions.init_import(resume, nil, opening) then
+    nefor.engine.defer(function() fail("session startup import failed") end)
+  end
+else
+  assert(sessions.init(), "session startup failed")
+end

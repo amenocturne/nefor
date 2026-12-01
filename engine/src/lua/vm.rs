@@ -502,7 +502,8 @@ impl LuaHost {
         for (index, entry) in (start..end).zip(entries.iter()) {
             let kind = extract_body_kind(&entry.payload);
             for sub in &snap {
-                if index < sub.next_entry
+                if (entry.historical && !sub.historical)
+                    || index < sub.next_entry
                     || sub.pattern.as_ref().is_some_and(|pattern| {
                         !kind.as_ref().is_some_and(|kind| pattern.matches(kind))
                     })
@@ -822,7 +823,8 @@ mod tests {
         h.cache_dispatch().expect("cache ok");
         let current: Vec<LogEntry> = (0..3)
             .map(|i| LogEntry {
-                ts: ts(),
+                historical: false,
+                ts: ts().to_iso8601(),
                 origin: Origin::Plugin(plugin("mock-plugin")),
                 target: None,
                 payload: format!("cp{i}"),
@@ -879,7 +881,8 @@ mod tests {
         .unwrap();
         h.cache_dispatch().expect("cache ok");
         let entry = LogEntry {
-            ts: ts(),
+            historical: false,
+            ts: ts().to_iso8601(),
             origin: Origin::Step,
             target: Some(plugin("mock-plugin")),
             payload: "pl".into(),
@@ -897,7 +900,8 @@ mod tests {
 
     fn entry(payload: &str) -> LogEntry {
         LogEntry {
-            ts: ts(),
+            historical: false,
+            ts: ts().to_iso8601(),
             origin: Origin::Plugin(plugin("p")),
             target: None,
             payload: payload.into(),

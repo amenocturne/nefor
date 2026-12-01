@@ -476,7 +476,7 @@ local function new(options, test_hooks)
   ---@param show_loading boolean|nil
   ---@param request_id string|nil
   ---@param resume_id string|nil Opening identity supplied by the startup composition, if already allocated.
-  local function do_resume(target_session_id, show_loading, request_id, resume_id)
+  local function do_resume(target_session_id, show_loading, request_id, resume_id, import_at_startup)
     if show_loading == nil then show_loading = true end
 
     local acquired
@@ -501,14 +501,44 @@ local function new(options, test_hooks)
         "Failed to acquire session reader: " .. tostring(read_error), resume_id)
       return nil
     end
+    local originals
+    if import_at_startup then
+      local ok, rows = pcall(function()
+        local header = json.decode(assert(reader:read("*l")))
+        assert(header._session == true and header.session_id == target_session_id, "invalid session header")
+        local entries = {}
+        while assert(reader:seek()) < total do
+          local row = json.decode(assert(reader:read("*l")))
+          assert(type(row) == "table", "expected a session row")
+          entries[#entries + 1] = row
+        end
+        assert(reader:seek() == total, "session file changed during import")
+        return entries
+      end)
+      reader:close()
+      if not ok then
+        transition_failed("resume", request_id, target_session_id, "Session import failed: " .. tostring(rows), resume_id)
+        return nil
+      end
+      originals = rows
+    end
     local fh, err, had_content = open_session_file(acquired.path, target_session_id)
     if not fh then
-      reader:close()
+      if not originals then reader:close() end
       if nefor.log then nefor.log.error("sessions.resume: failed to open session file", {
         path = acquired.path, error = err,
       }) end
       transition_failed("resume", request_id, target_session_id, tostring(err), resume_id)
       return nil
+    end
+    if originals then
+      local ok, seed_error = pcall(nefor.engine.seed_log, originals)
+      if not ok then
+        fh:close()
+        transition_failed("resume", request_id, target_session_id,
+          "Session import failed: " .. tostring(seed_error), resume_id)
+        return nil
+      end
     end
     cancel_replay()
     if state.current_session_id then
@@ -524,6 +554,13 @@ local function new(options, test_hooks)
     send_control(session_protocol.session_start {
       session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
     })
+    if originals then
+      send_control(session_protocol.resume_ended {
+        session_id = target_session_id, request_id = request_id,
+        replayed = #originals, resume_id = resume_id,
+      })
+      return target_session_id
+    end
     if show_loading then
       send_control(session_protocol.resume_loading { session_id = target_session_id, request_id = request_id, resume_id = resume_id })
     end
@@ -568,7 +605,7 @@ local function new(options, test_hooks)
   ---@param target_session_id string|nil
   ---@param request_id string|nil
   ---@param resume_id string|nil
-  local function do_init(target_session_id, request_id, resume_id)
+  local function do_init(target_session_id, request_id, resume_id, import_at_startup)
     if state.initialised then
       if nefor.log then
         nefor.log.warn("sessions.init: already initialised; ignoring", {
@@ -581,7 +618,7 @@ local function new(options, test_hooks)
     state.initialised = true
 
     if target_session_id and target_session_id ~= "" then
-      local resumed = do_resume(target_session_id, false, request_id, resume_id)
+      local resumed = do_resume(target_session_id, false, request_id, resume_id, import_at_startup)
       if not resumed then state.initialised = false end
       return resumed
     end
@@ -656,6 +693,9 @@ local function new(options, test_hooks)
 
     -- public Lua API
     init             = do_init,
+    init_import      = function(id, request_id, resume_id)
+      return do_init(id, request_id, resume_id, true)
+    end,
     resume           = do_resume,
     new              = do_new,
     ready            = function() return state.initialised and state.current_session_id ~= nil and state.replay_session_id == nil end,

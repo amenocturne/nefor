@@ -8,4 +8,10 @@ The positional data and config directories belong only to this experiment. Each 
 
 Only the lifecycle exchange is implemented: one JSON line `{"next_session":{"permission_mode":"auto","resume":"id"}}` (`resume` omitted for new), acknowledged with `{"accepted":true}`. This is a staging detail, not a public protocol. The fixture waits for a valid ACK and the connector's clean exit before it flushes and requests graceful shutdown. If the connector cannot start, exits without an ACK, or exits unsuccessfully, the fixture requests graceful shutdown with a nonzero code. The wrapper reaps the engine and only passes the requested arguments to a replacement after a successful engine exit. A successful exit without a request ends the wrapper; a listener, request parse, or ACK write error reported to the wrapper takes its existing kill-and-wait path.
 
-The wrapper cannot tell that a live config failed to connect, or that an ACK it wrote to the socket failed to reach Lua over the connector's stdout. The config must turn those outcomes into engine exit; a config that stays silent and keeps the engine alive is indistinguishable from one still starting or draining. The offline fixture checks the successful transcript and separately checks spawn failure, connect failure, and ACK loss through a broken stdout pipe. A real TUI session switch and public launcher cutover are separate work.
+The wrapper cannot tell that a live config failed to connect, or that an ACK it wrote to the socket failed to reach Lua over the connector's stdout. The config must turn those outcomes into engine exit; a config that stays silent and keeps the engine alive is indistinguishable from one still starting or draining. The offline fixture checks the successful transcript and separately checks spawn failure, connect failure, and ACK loss through a broken stdout pipe. The replacement uses `sessions.init_import` before publishing anything: it
+seeds the empty in-memory log from the drained session file and sends the new
+opening marker after the original rows. The fixture checks early and late fold
+readers against the unchanged disk prefix while effect handlers follow only the
+live tail. This currently reads the file into a batch; it is not the starter's
+cooperative resume path. A real TUI session switch and public launcher cutover
+remain separate from this staged handoff.

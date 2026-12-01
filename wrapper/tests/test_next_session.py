@@ -101,9 +101,9 @@ def verify_failure(root, status, case):
 def verify_handoff(root, expected_version):
     events = read_jsonl(root / "trace.jsonl")
     assert [row["event"] for row in events] == [
-        "first.boot", "accepted", "first.shutdown", "second.boot", "replayed", "second.shutdown",
+        "first.boot", "accepted", "first.shutdown", "second.boot", "replayed", "late", "second.shutdown",
     ], events
-    first, accepted, stopped_first, second, replayed, stopped_second = events
+    first, accepted, stopped_first, second, replayed, late, stopped_second = events
     assert first["pid"] != second["pid"], "handoff must start a different engine process"
     assert first["pid"] == stopped_first["pid"] and second["pid"] == stopped_second["pid"]
     for boot in (first, second):
@@ -119,12 +119,25 @@ def verify_handoff(root, expected_version):
     assert list(session.parent.glob("*.jsonl")) == [session], "expected one resumed session file"
     header, *rows = read_jsonl(session)
     assert header["_session"] is True and header["session_id"] == session_id, header
-    bodies = [json.loads(row["payload"])["body"] for row in rows]
-    assert [(body["kind"], body["text"]) for body in bodies] == [
-        ("chat.input.submit", "before-request"),
-        ("chat.input.submit", "after-ack"),
-        ("chat.input.submit", "after-resume"),
-    ], bodies
+    early_rows = replayed["rows"]
+    assert early_rows == late["rows"] == rows[:len(early_rows)]
+    assert all("historical" not in row for row in rows)
+    assert late["texts"] == replayed["texts"]
+    assert late["watermark"] == replayed["watermark"] == 1
+    assert any(row["target"] == "fixture-idle" and row["payload"] == "  opaque payload \t"
+               for row in early_rows if "target" in row)
+    def bodies(log):
+        return [json.loads(row["payload"])["body"] for row in log
+                if row["payload"].startswith("{")]
+    all_bodies = bodies(rows)
+    assert [body["text"] for body in all_bodies if body["kind"] == "chat.input.submit"] == [
+        "before-request", "after-ack", "after-resume",
+    ]
+    assert [body["resume_id"] for body in all_bodies if body["kind"] == "sessions.resume_done"][0] == "stale"
+    assert [body["label"] for body in bodies(early_rows) if "label" in body] == ["first"] * 4
+    assert [body["label"] for body in bodies(rows[len(early_rows):]) if "label" in body] == ["second"] * 4
+    assert sum(body["kind"] == "conversation.fact.recorded" for body in all_bodies) == 1
+
 
 
 def print_diagnostics(root):
@@ -145,7 +158,7 @@ def run_case(case):
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise SystemExit(f"Missing executable {binary}; this fixture expects prebuilt debug binaries.")
 
-    scratch = REPO / "tmp"
+    scratch = Path(tempfile.gettempdir()).resolve()
     scratch.mkdir(exist_ok=True)
     if scratch.resolve() != scratch:
         raise SystemExit(f"Refusing to stage into a symlink: {scratch}")

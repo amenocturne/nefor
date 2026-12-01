@@ -24,7 +24,7 @@ use crate::event_log::{LogEntry, Origin};
 /// `e.target == nil` in Lua is the idiomatic broadcast check.
 pub fn log_entry_to_lua_table(lua: &Lua, e: &LogEntry) -> mlua::Result<Table> {
     let tbl = lua.create_table()?;
-    tbl.set("ts", lua.create_string(e.ts.to_iso8601())?)?;
+    tbl.set("ts", lua.create_string(&e.ts)?)?;
     let origin_str = match &e.origin {
         Origin::Plugin(name) => name.as_str().to_owned(),
         Origin::Step => "step".to_owned(),
@@ -35,6 +35,9 @@ pub fn log_entry_to_lua_table(lua: &Lua, e: &LogEntry) -> mlua::Result<Table> {
         None => tbl.set("target", Value::Nil)?,
     }
     tbl.set("payload", lua.create_string(&e.payload)?)?;
+    if e.historical {
+        tbl.set("historical", true)?;
+    }
     Ok(tbl)
 }
 
@@ -55,7 +58,8 @@ mod tests {
     fn log_entry_to_lua_table_origin_and_target() {
         let l = lua();
         let entry = LogEntry {
-            ts: ts(),
+            historical: false,
+            ts: ts().to_iso8601(),
             origin: Origin::Plugin(PluginName::new("mock-plugin").unwrap()),
             target: Some(PluginName::new("nefor-tui").unwrap()),
             payload: "hello body".into(),
@@ -75,7 +79,8 @@ mod tests {
     fn log_entry_step_origin_serializes_as_step() {
         let l = lua();
         let entry = LogEntry {
-            ts: ts(),
+            historical: false,
+            ts: ts().to_iso8601(),
             origin: Origin::Step,
             target: None,
             payload: "p".into(),

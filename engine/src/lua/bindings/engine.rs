@@ -39,6 +39,8 @@ use crate::ncp::connection::{admit_frame, AdmissionError};
 use mlua::{Lua, RegistryKey, Table, Value};
 
 pub type CooperativeTasks = Arc<Mutex<VecDeque<RegistryKey>>>;
+use crate::event_log::LogEntry;
+use mlua::LuaSerdeExt;
 use nefor_protocol::{PluginName, Timestamp};
 
 /// Outbound routing decision produced by a dispatch call.
@@ -65,6 +67,11 @@ pub trait EngineOps: Send + Sync {
     /// Standalone hosts without a broker have no canonical log.
     fn bus_log_len(&self) -> usize {
         0
+    }
+
+    /// Seed the empty ordered log without ordinary live publication.
+    fn seed_log(&self, _entries: Vec<LogEntry>) -> mlua::Result<()> {
+        Err(mlua::Error::runtime("no broker log to seed"))
     }
 
     /// Emit `payload` onto the bus and route to `target`.
@@ -231,6 +238,20 @@ pub fn install_engine(
         Ok(())
     })?;
     engine.set("defer", defer_fn)?;
+
+    let ops_for_seed = Arc::clone(&ops);
+    engine.set(
+        "seed_log",
+        lua.create_function(move |lua, rows: Table| {
+            let mut entries = Vec::new();
+            for row in rows.sequence_values::<Value>() {
+                let mut entry: LogEntry = lua.from_value(row?)?;
+                entry.historical = true;
+                entries.push(entry);
+            }
+            ops_for_seed.seed_log(entries)
+        })?,
+    )?;
 
     let ops_for_send = Arc::clone(&ops);
     let send_fn = lua.create_function(move |_, args: mlua::Variadic<Value>| {

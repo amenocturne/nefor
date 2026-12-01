@@ -146,6 +146,15 @@ impl BrokerOps {
 }
 
 impl EngineOps for BrokerOps {
+    fn seed_log(&self, entries: Vec<LogEntry>) -> mlua::Result<()> {
+        let mut guard = lock_shared(&self.shared);
+        if !guard.event_log.is_empty() {
+            return Err(mlua::Error::runtime("cannot seed a nonempty log"));
+        }
+        guard.event_log = entries;
+        Ok(())
+    }
+
     fn bus_log_len(&self) -> usize {
         lock_shared(&self.shared).event_log.len()
     }
@@ -201,7 +210,8 @@ impl EngineOps for BrokerOps {
             SendTarget::Targeted(name) => Some(name.clone()),
         };
         let entry = LogEntry {
-            ts,
+            historical: false,
+            ts: ts.to_iso8601(),
             origin: Origin::Step,
             target: target_name,
             payload,
@@ -467,7 +477,8 @@ impl Broker {
             }
         };
         let entry = LogEntry {
-            ts,
+            historical: false,
+            ts: ts.to_iso8601(),
             origin: Origin::Plugin(PluginName::engine()),
             target: None,
             payload,
@@ -1420,6 +1431,61 @@ mod tests {
             .host
             .exec_str("check.lua", "check(11, 11, 2)")
             .unwrap();
+    }
+
+    #[test]
+    fn seeded_rows_keep_original_fields_and_have_a_separate_effect_path() {
+        let shared = shared_state();
+        let host = build_host(
+            &shared,
+            r#"
+            local saved = {
+                ts = "2026-04-23T12:00:00+00:00", origin = "engine", target = "old-peer",
+                payload = [[ {"body":{"kind":"effect"}} ]],
+            }
+            local raw = { ts = saved.ts, origin = "old-peer", payload = " opaque " }
+            assert(not pcall(nefor.engine.seed_log, {saved, {payload = "invalid"}}))
+            nefor.engine.seed_log({saved, raw})
+            assert(not pcall(nefor.engine.seed_log, {saved}))
+            local function observe(list)
+                nefor.bus.on_fold(function(entry, attached)
+                    list[#list + 1] = { entry = entry, attached = attached }
+                end)
+            end
+            early, late, effects, live_entries = {}, {}, 0, 0
+            observe(early)
+            nefor.bus.on_event("effect", function() effects = effects + 1 end)
+            nefor.bus.on_entry(function() live_entries = live_entries + 1 end)
+            function dispatch(log)
+                assert(log[1].historical and log[2].historical and not log[3].historical)
+                observe(late)
+            end
+            nefor.engine.send(saved.payload)
+            function check()
+                assert(effects == 1 and live_entries == 1)
+                assert(#early == 3 and #late == 3)
+                for _, list in ipairs({early, late}) do
+                    for i, original in ipairs({saved, raw}) do
+                        local entry = list[i].entry
+                        assert(entry.historical and list[i].attached)
+                        for _, field in ipairs({"ts", "origin", "target", "payload"}) do
+                            assert(entry[field] == original[field], field)
+                        end
+                    end
+                    assert(not list[3].entry.historical and list[3].entry.payload == saved.payload)
+                end
+                assert(not early[3].attached and late[3].attached)
+            end
+            "#,
+        );
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        broker.drain_pending_dispatch();
+        broker.host.exec_str("check.lua", "check()").unwrap();
+        let log = &lock_shared(&shared).event_log;
+        assert_eq!(log.len(), 3);
+        assert!(log[0].historical);
+        let recorded = serde_json::to_value(&log[0]).unwrap();
+        assert!(recorded.get("historical").is_none());
     }
 
     #[test]

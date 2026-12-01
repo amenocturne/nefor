@@ -7,7 +7,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use nefor_protocol::{PluginName, Timestamp};
+use nefor_protocol::PluginName;
 
 /// Where a given line in the log came from.
 ///
@@ -55,7 +55,10 @@ impl<'de> Deserialize<'de> for Origin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogEntry {
     /// Engine-stamped wall clock (ISO-8601 UTC, ms precision).
-    pub ts: Timestamp,
+    pub ts: String,
+    /// In-memory delivery metadata, not part of the recorded row.
+    #[serde(skip)]
+    pub historical: bool,
     /// Who produced the line.
     pub origin: Origin,
     /// For `Origin::Step` emissions, the intended plugin target (if any).
@@ -69,6 +72,7 @@ pub struct LogEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nefor_protocol::Timestamp;
 
     fn mk_plugin(name: &str) -> PluginName {
         PluginName::new(name).expect("valid plugin name")
@@ -81,7 +85,8 @@ mod tests {
     #[test]
     fn origin_plugin_serializes_as_plain_string() {
         let entry = LogEntry {
-            ts: mk_ts("2026-04-23T12:00:00.000Z"),
+            historical: false,
+            ts: mk_ts("2026-04-23T12:00:00.000Z").to_iso8601(),
             origin: Origin::Plugin(mk_plugin("mock-plugin")),
             target: None,
             payload: "hi".into(),
@@ -96,7 +101,8 @@ mod tests {
     #[test]
     fn origin_step_serializes_as_literal_step() {
         let entry = LogEntry {
-            ts: mk_ts("2026-04-23T12:00:00.000Z"),
+            historical: false,
+            ts: mk_ts("2026-04-23T12:00:00.000Z").to_iso8601(),
             origin: Origin::Step,
             target: None,
             payload: "hi".into(),
@@ -111,7 +117,8 @@ mod tests {
     #[test]
     fn origin_target_omitted_when_none() {
         let entry = LogEntry {
-            ts: mk_ts("2026-04-23T12:00:00.000Z"),
+            historical: false,
+            ts: mk_ts("2026-04-23T12:00:00.000Z").to_iso8601(),
             origin: Origin::Step,
             target: None,
             payload: "hi".into(),
@@ -126,7 +133,8 @@ mod tests {
     #[test]
     fn origin_target_present_when_some() {
         let entry = LogEntry {
-            ts: mk_ts("2026-04-23T12:00:00.000Z"),
+            historical: false,
+            ts: mk_ts("2026-04-23T12:00:00.000Z").to_iso8601(),
             origin: Origin::Step,
             target: Some(mk_plugin("nefor-tui")),
             payload: "hi".into(),

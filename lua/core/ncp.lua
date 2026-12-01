@@ -401,7 +401,7 @@ replay_prior_events = function(target, current_log)
   local envs = {}
   local entry_targets = {}
   for _, entry in ipairs(current_log) do
-    if entry.origin == "step" then
+    if not entry.historical and entry.origin == "step" then
       -- Only re-deliver to this peer if the original emission was a
       -- broadcast (target nil) or addressed at this peer. Targeted
       -- emissions for other peers are not for this attacher.
@@ -654,7 +654,9 @@ function M.dispatch(current_log, route)
   -- Continue each ready peer’s reader from where its attachment scan ended.
   for i = dispatch_hwm + 1, tail_index do
     local entry = current_log[i]
-    if entry.origin == "engine" then
+    if entry.historical then
+      -- Imported rows are inputs to config folds, not to legacy peers.
+    elseif entry.origin == "engine" then
       local decoded, decode_err = try_decode(entry.payload)
       if decode_err == nil and type(decoded) == "table" then
         handle_engine_envelope(decoded)

@@ -50,6 +50,18 @@ Rust SDK producers use `nefor_plugin_sdk::checked_send(&sender, message).await`,
 
 `nefor.bus.on_entry(handler)` has the same cursor and attachment semantics but visits every raw log entry in order, even when there is no decodable `body.kind`. It shares the subscription order with `on_event`; neither subscription changes routing to peers.
 
+A config can call `nefor.engine.seed_log(rows)` before its first publication.
+It accepts an ordered array of existing `{ts, origin, target?, payload}` rows
+all at once, or rejects the batch without publishing it. It does not stamp,
+route to subprocesses, or parse payloads. `nefor.bus.on_fold(handler)` visits
+this prefix and the live tail through the same ordered cursor, including on
+late attachment. Imported entries have `entry.historical == true` in Lua;
+this metadata is not part of the recorded row and is independent of
+`before_attachment`. Fold handlers must not run effects for historical rows.
+Ordinary `on_event`/`on_entry` subscriptions and the legacy NCP peer adapter
+exclude imported rows; the `dispatch` log view includes them, so configs
+which enable seeding must honor the provenance there too.
+
 The canonical bus log contains entries published by `send` or `try_send` and process lifecycle facts appended by the broker. Direct peer delivery, unpublished plugin lines, and the private shutdown callback are not entries. Session persistence is configured in Lua; the engine writes no session JSONL. The session actor opens the file at the first submit and writes the buffered prefix as well as the live tail. Resume currently reintroduces only the reconstruction inputs, not every stored entry.
 
 Default core.ncp routing offers published Step events to ready wrappers. Without a wrapper override, delivery:
