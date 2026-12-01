@@ -197,6 +197,8 @@ function M.capability_tools_spec(opts)
     error("tools.capability_tools_spec: tools must be a function(capability)", 2)
   end
 
+  -- The Lua tool source survives a native backend exit and still owes the gate a reply.
+  local requester = envelope.next_id(name .. "-tool-source")
   local by_action, by_call = {}, {}
   local history = replay.reader()
   local function detach(call)
@@ -212,7 +214,7 @@ function M.capability_tools_spec(opts)
     -- predecessor is consumed. Never reuse that predecessor's action id.
     local id = envelope.next_id("routed-action")
     by_call[call.id], by_action[id] = id, call
-    if envelope.checked_emit_as(name, nil, action_protocol.request {
+    if envelope.checked_emit_as(requester, nil, action_protocol.request {
       id = id, executor = actions.name, operation = operation, args = args,
     }) then return end
     detach(call)
@@ -221,7 +223,7 @@ function M.capability_tools_spec(opts)
   function capability.cancel(call)
     local id = detach(call)
     if not id then return end
-    if not envelope.checked_emit_as(name, nil, action_protocol.cancel {
+    if not envelope.checked_emit_as(requester, nil, action_protocol.cancel {
       id = id, executor = actions.name,
     }) then
       on_capability_lost(name, "Capability cancellation publication failed; accepted outcomes are unknown")
@@ -268,7 +270,7 @@ function M.capability_tools_spec(opts)
       if body.kind == cancel_kind or not by_call[body.id] then source.receive(body) end
       return
     end
-    if from ~= actions.name or body.caller ~= name then return end
+    if from ~= actions.name or body.caller ~= requester then return end
     local call = by_action[body.id]
     if not call then return end
     if body.kind == action_protocol.result.kind then

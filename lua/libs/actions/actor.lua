@@ -70,6 +70,21 @@ function M.new(opts)
     return false
   end
 
+  local function detach_caller(caller)
+    local active = callers[caller]
+    if not active then return end
+    -- Detach every waiter before attempting cancellation: a delivery failure
+    -- can settle the backend's remaining pending work synchronously.
+    local detached = {}
+    for _, entry in pairs(active) do
+      remove(entry)
+      detached[#detached + 1] = entry
+    end
+    for _, entry in ipairs(detached) do
+      if entry.peer ~= caller and entry.backend.state == "live" then cancel_native(entry) end
+    end
+  end
+
   local function receive(raw, before_attachment)
     local ev = event.decode(raw)
     if not ev or ev.decoded.type ~= "event" or (raw.target ~= nil and raw.target ~= name) then return end
@@ -77,8 +92,12 @@ function M.new(opts)
     if raw.origin == "step" and history(body.kind) then return end
     if before_attachment then return end
     if raw.origin == "engine" and env.from == "engine" then
-      if body.kind == engine.plugin_transport_failed.kind or body.kind == engine.plugin_delivery_lost.kind
-          or body.kind == engine.plugin_process_terminated.kind then
+      local disconnected = body.kind == engine.plugin_transport_failed.kind
+        or body.kind == engine.plugin_process_terminated.kind
+      if disconnected then detach_caller(body.plugin) end
+      -- Dropped deliveries can invalidate a backend's outcomes without
+      -- disconnecting a requester.
+      if disconnected or body.kind == engine.plugin_delivery_lost.kind then
         local backend = peers[body.plugin]
         if backend then lose(body.plugin, backend, "Capability backend lost; accepted outcomes are unknown") end
       end

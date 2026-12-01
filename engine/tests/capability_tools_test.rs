@@ -134,3 +134,44 @@ async fn actions_follow_real_broker_replay_and_backend_lifecycle() {
         }
     }
 }
+
+#[tokio::test]
+async fn actions_detach_work_on_abrupt_requester_exit() {
+    use std::{fs, process::Stdio, time::Duration};
+
+    let root = repo_root();
+    let scratch_root = root.join("tmp");
+    fs::create_dir_all(&scratch_root).unwrap();
+    let scratch = tempfile::tempdir_in(&scratch_root).unwrap();
+    fs::write(
+        scratch.path().join("init.lua"),
+        include_str!("../../tests/lua/tool/action_requester_loss_fixture.lua"),
+    )
+    .unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(8),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .env_clear()
+            .env("HOME", scratch.path())
+            .env("FIXTURE_ROOT", &root)
+            .env("NEFOR_LOG_STDERR", "1")
+            .current_dir(scratch.path())
+            .arg("--config")
+            .arg(scratch.path())
+            .arg("--data-dir")
+            .arg(scratch.path().join("data"))
+            .arg("run")
+            .output(),
+    )
+    .await
+    .expect("action requester loss fixture timed out")
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("action requester loss fixture complete"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

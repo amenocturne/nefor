@@ -82,7 +82,7 @@ runtime.spawn {
       emit("sessions", nil, { kind = "sessions.replay.end" })
       nefor.engine.send('{"type":"system","from":"fixture","body":{"kind":"action.request","executor":"actions","id":"malformed","operation":"read_file","args":{"path":"malformed"}}}')
     elseif kind == "action.result" or kind == "tool.result" then
-      if kind == "action.result" and body.caller == "basic-tools" then return end
+      if kind == "action.result" and body.caller ~= "fixture" then return end
       check(body.id == "live-direct" or body.id == "live-routed" or body.id == "after-loss",
         "unexpected terminal for " .. tostring(body.id))
       check(not terminals[body.id], "duplicate terminal for " .. body.id)
