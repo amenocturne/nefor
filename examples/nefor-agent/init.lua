@@ -502,8 +502,7 @@ end
 
 -- mag: the MAG actor-kernel runtime — the only execution path; every
 -- run (the persistent lead graph and its dispatched child runs) executes
--- here. Speaks the canonical wire shape, so it spawns via
--- `identity_spec`. Binary is `mag-plugin` (the `mag` binary is
+-- here. It uses the canonical wire shape. Binary is `mag-plugin` (the `mag` binary is
 -- nefor-mag's compiler CLI); bus identity is `mag`.
 -- The plugin ships and loads its own kernel (`plugins/mag/lua/mag-kernel`),
 -- resolved off `--lua-root`'s parent (NEFOR_ROOT) — the config no longer
@@ -516,14 +515,41 @@ end
 -- above) into the plugin's embedded VM so the kernel resolves both its own
 -- tree and the shared libs (`output-persistence`) regardless of where the
 -- config dir lives — installed configs carry no `lua/` tree of their own.
-actor.spawn(actor.identity_spec("mag", {
+local mag = actor.identity_spec("mag", {
   executables["mag-plugin"],
   "--tool-gate", tool_settings.gate,
   "--actions", actions.name,
   "--lua-root", LUA_ROOT,
   "--data-root=" .. nefor.fs.data_root(),
   "--sessions-root", sessions_root,
-}))
+})
+
+-- MAG reads the manager's validated events and the provider's context
+-- inclusion attestations. Keep the rest of the provider operation exchange
+-- on the bus without enqueueing it for MAG.
+local provider_protocol = require("nefor.provider_protocol")
+local provider_messages_not_for_mag = {
+  [provider_protocol.invoke_requested.kind] = true,
+  [provider_protocol.cancel_requested.kind] = true,
+  [provider_protocol.generate.kind] = true,
+  [provider_protocol.cancel.kind] = true,
+  [provider_protocol.event_reported.kind] = true,
+  [provider_protocol.invoke_rejected.kind] = true,
+  [provider_protocol.cancel_rejected.kind] = true,
+  [provider_protocol.event_rejected.kind] = true,
+  [provider_protocol.context_usage.kind] = true,
+}
+local deliver_to_mag = mag.to_plugin
+mag.to_plugin = function(envs)
+  local inputs = {}
+  for _, env in ipairs(envs) do
+    if not provider_messages_not_for_mag[env.body.kind] then
+      inputs[#inputs + 1] = env
+    end
+  end
+  deliver_to_mag(inputs)
+end
+actor.spawn(mag)
 
 lead_workflow.install()
 actor.spawn(lead_workflow)
