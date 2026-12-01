@@ -3,6 +3,7 @@ local approval = require("node-approval")
 local M = {}
 local answer = {kind="variable", name="A"}
 local prompt = {kind="primitive", name="String"}
+local projected = {kind="named", name="nefor.contracts.ProviderInput", arguments={}}
 local nudge = {kind="named", name="nefor.turn.PersonNudge", arguments={}}
 local workflow_result = {kind="named", name="nefor.turn.WorkflowResult", arguments={}}
 local turn_nudge = {kind="named", name="nefor.turn.TurnNudge", arguments={}}
@@ -10,12 +11,14 @@ local input = {kind="adt", name="nefor.nudges.Input", arguments={}, constructors
   {name="Answer", payload=answer},
   {name="Cancelled", payload=require("factories.provider-boundary").turn_cancelled.type},
   {name="Nudge", payload=nudge},
+  {name="Projected", payload=projected},
   {name="Prompt", payload=prompt},
   {name="Results", payload=require("factories.tool-result").declaration.semantic.input},
   {name="WorkflowResult", payload=workflow_result},
 }}
 local release = {kind="adt", name="nefor.nudges.Release", arguments={}, constructors={
   {name="Followup", payload={kind="list", item=turn_nudge}},
+  {name="Projected", payload=projected},
   {name="Resume", payload={kind="named", name="nefor.turn.Round", arguments={}}},
   {name="Start", payload=prompt},
 }}
@@ -32,6 +35,10 @@ local function construct(id, emit, until_completion)
   local active, prompts, nudges = false, {}, {}
   local function send(tag, value, observation, discard, metadata)
     emit({kind=OUT, from=id, value={constructor=tag, value=value}, control_metadata=metadata}, observation, discard)
+  end
+  local function start(prompt)
+    active = true
+    emit({kind=OUT, from=id, value=prompt.value, messages=prompt.messages})
   end
   local function take_nudges()
     local held = nudges
@@ -50,8 +57,13 @@ local function construct(id, emit, until_completion)
     if tag == "Cancelled" then
       -- Clearing a turn is not permission to release work it held.
       active, prompts, nudges = false, {}, {}
-    elseif tag == "Prompt" then
-      if active then prompts[#prompts+1] = value else active = true; send("Start", value) end
+    elseif tag == "Prompt" or tag == "Projected" then
+      -- Native prompt messages carry per-message type evidence outside ProviderInput.
+      local prompt = {
+        value={constructor=tag == "Prompt" and "Start" or "Projected", value=value},
+        messages=incoming.message.messages,
+      }
+      if active then prompts[#prompts+1] = prompt else start(prompt) end
     elseif tag == "Nudge" or tag == "WorkflowResult" then
       local origin = tag == "Nudge" and "Person" or "InternalAsyncCompletion"
       nudges[#nudges+1] = {text=value.text, origin={constructor=origin, value=nefor.json.decode("null")}}
@@ -73,7 +85,7 @@ local function construct(id, emit, until_completion)
     elseif tag == "Answer" or tag == "Completed" then
       if tag == "Answer" then emit({kind=ANSWER, from=id, value=value}) end
       if #nudges > 0 then send("Followup", take_nudges())
-      elseif #prompts > 0 then send("Start", table.remove(prompts, 1))
+      elseif #prompts > 0 then start(table.remove(prompts, 1))
       else active = false end
     else
       return fail("unknown nudges input: " .. tostring(tag))

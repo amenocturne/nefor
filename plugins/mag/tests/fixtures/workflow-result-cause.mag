@@ -1,16 +1,24 @@
-import nefor.{*>, AgentError, AgentConfig, ModelPorts, ProcessResult, ShellScriptParams, TextAnswer, Timeout, output, script, AuthoredModel, Graph, PersonNudge, ResolvedModel, ToolApprovalPolicy, ToolCalls, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, identity, llm, options, no_reasoning_effort, NudgeTiming, nudges_until_completion, source, subgraph, whole_input, whole_output}
+import nefor.{>>>, *>, AgentError, AgentConfig, ModelPorts, ProcessResult, ShellScriptParams, TextAnswer, Timeout, output, script, AuthoredModel, Graph, PersonNudge, ResolvedModel, ToolApprovalPolicy, ToolCalls, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, identity, llm, options, no_reasoning_effort, NudgeTiming, nudges_until_completion, source, subgraph, whole_input, whole_output}
 import core.types.{Result}
 import nefor.tools as tool_nodes
+import nefor.llm as model_nodes
+import nefor.graph as graph_nodes
+import nefor.graph.named as named
+import nefor.turn.{ModelInput}
+import nefor.contracts.{ProviderInput}
 
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
   model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
 })
 let scope = Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}
-let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Test workflow results.", toolset: scope}, ModelPorts {options: true, completed: true, cancelled: false})
+let text_model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Test workflow results.", toolset: scope}, ModelPorts {options: true, completed: true, cancelled: false})
+// Reuse the model turn input without adding a second projection actor.
+let projected: named.InputPort = named.InputPort {name: "projected", boundary: get(named.lookup_input(text_model, "followup"), "boundary"), steps: [graph_nodes.into_pack(type_evidence(type_tag<ModelInput>()), "Projected")]}
+let model: named.NamedNode = named.NamedNode {backing: get(text_model, "backing"), in_ports: concat(get(text_model, "in_ports"), [projected]), out_ports: get(text_model, "out_ports")}
 let runner = tool_nodes.tools_with_workflow_results("tools", scope)
 let chooser = options("options")
 let inbox = nudges_until_completion("inbox", NudgeTiming.WithFeedback)
-let start = source("prompt", "Start")
+let start = source("seed", ProviderInput {content: read_json("args.json")}) >>> model_nodes.prompt_projection<ProviderInput>("prompt")
 let note = identity<ToolCalls>("note-trigger") *> source("note", PersonNudge {text: "From a person"})
 let note_source = subgraph(note, [whole_input("trigger", note)], [whole_output("out", note)])
 // The mock never acknowledges this terminal barrier, so the model can take a second turn.
@@ -18,8 +26,8 @@ let done = identity<Result<AgentError, TextAnswer>>("done-trigger") *> script("d
 let barrier = subgraph(done, [whole_input("in", done)], [whole_output("out", done)])
 let result = output<ProcessResult>("result")
 compile_topology((|graph| => add_edges(graph, [
-  edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "in"),
-  edge_case(inbox, "out", "Start", model, "prompt"),
+  edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "projected"),
+  edge_case(inbox, "out", "Projected", model, "projected"),
   edge_case(inbox, "out", "Resume", model, "tool_results"),
   edge_case(inbox, "out", "Followup", model, "followup"),
   edge(chooser, "changed", model, "options"),

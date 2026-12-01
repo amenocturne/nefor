@@ -584,15 +584,35 @@ pub mod kernel {
         }
 
         #[test]
-        fn authored_model_records_workflow_result_cause_on_consumption() {
+        fn authored_nudges_preserve_projected_prompt_and_workflow_result_cause() {
             use serde_json::json;
             let host = shipped_host();
             let run = "workflow-result-cause";
-            let graph = compile_mag_source(
+            let mut graph = compile_mag_source(
                 &host,
                 run,
                 include_str!("fixtures/workflow-result-cause.mag"),
             );
+            let prompt = graph["actors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|actor| actor["id"] == "prompt")
+                .unwrap()["input"]
+                .clone();
+            let original = json!([
+                {"role":"user", "content":{"mag_type":{"version":2,"root":{"kind":"string"}}, "value":"Start"}},
+                {"role":"user", "content":{"mag_type":{"version":2,"root":{"kind":"int"}}, "value":42}}
+            ]);
+            // Replace the source bootstrap with a mock caller's native envelope.
+            assert_eq!(graph["messages"].as_array().unwrap().len(), 1);
+            graph["messages"][0] = json!({
+                "to": prompt,
+                "semantic_type": prompt["type"],
+                "semantic_type_id": prompt["type_id"],
+                "transforms": [],
+                "content": {"kind":prompt["wire"], "value":{"content":"Start"}, "messages":original}
+            });
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
@@ -611,7 +631,27 @@ pub mod kernel {
                     Some(run)
                 );
             };
-            let first = request(&drain());
+            let initial = drain();
+            let messages: Vec<_> = initial
+                .iter()
+                .filter_map(|event| {
+                    let fact = event.get("fact")?;
+                    if fact["kind"] != "message_started" || fact["role"] != "user" {
+                        return None;
+                    }
+                    let chunk = initial
+                        .iter()
+                        .filter_map(|event| event.get("fact"))
+                        .find(|chunk| {
+                            chunk["kind"] == "content_chunk_appended"
+                                && chunk["message_id"] == fact["message_id"]
+                        })
+                        .expect("original prompt chunk");
+                    Some(json!({"role":fact["role"], "content":chunk["chunk"]["data"]}))
+                })
+                .collect();
+            assert_eq!(json!(messages), original);
+            let first = request(&initial);
             provider(
                 &first,
                 json!({"finish_reason":"tool_calls", "tool_calls":[
@@ -1415,7 +1455,7 @@ pub mod kernel {
             let _ = std::fs::remove_dir_all(&source_dir);
             std::fs::create_dir_all(&source_dir).expect("create shell test workspace");
             std::fs::write(source_dir.join("main.mag"), source).expect("write shell test program");
-            if name == "deferred-workflow" {
+            if matches!(name, "deferred-workflow" | "workflow-result-cause") {
                 std::fs::write(source_dir.join("args.json"), "{}").expect("write mock args");
             }
             let contracts = host.registry_contracts().expect("runtime contracts");

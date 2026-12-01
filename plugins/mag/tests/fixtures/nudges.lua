@@ -5,22 +5,25 @@ local function check(descriptor, value)
   local validation = nefor.semantic_type.validate_value(descriptor, value)
   assert(validation.ok, nefor.json.encode(validation))
 end
-local emitted = {}
+local emitted, transport = {}, {}
 local gate = require("factories.nudges").construct("inbox", {}, function(message)
   if message.kind == require("kinds").ready then return end
   local port = message.kind == "nefor.agent.Result" and spec.outputs[2] or spec.outputs[1]
   assert(message.kind == port.wire)
   check(port.type, message.value)
   emitted[#emitted+1] = message.value
+  transport[#emitted] = message.messages
 end)
-local function put(kind, payload)
+local function put(kind, payload, messages)
   local event = {constructor=kind, value=payload}
   check(spec.input.type, event)
-  return gate.deliver({messages={{message={value=event}}}})
+  return gate.deliver({messages={{message={value=event, messages=messages}}}})
 end
 local answer = {constructor="Ok", value="done"}
 local batch = {results={{call_id="one", output="first"}, {call_id="two", output="second"}}}
-put("Prompt", "A"); put("Prompt", "B"); put("Nudge", {text="one"}); put("Prompt", "C"); put("Nudge", {text="two"})
+local projected = {content="B"}
+local messages = {{role="user", content="B"}, {role="user", content="B continued"}}
+put("Prompt", "A"); put("Projected", projected, messages); put("Nudge", {text="one"}); put("Prompt", "C"); put("Nudge", {text="two"})
 assert(#emitted == 1 and emitted[1].constructor == "Start" and emitted[1].value == "A")
 put("Results", batch)
 local round = emitted[2].value
@@ -31,7 +34,8 @@ assert(#emitted == 3 and emitted[3].value.feedback == batch and nefor.json.encod
 put("WorkflowResult", {text="workflow"}); put("Nudge", {text="late"}); assert(#emitted == 3)
 put("Answer", answer)
 assert(emitted[4] == answer and emitted[5].constructor == "Followup" and emitted[5].value[1].text == "workflow" and emitted[5].value[1].origin.constructor == "InternalAsyncCompletion" and emitted[5].value[2].text == "late" and emitted[5].value[2].origin.constructor == "Person")
-put("Answer", answer); assert(emitted[6] == answer and emitted[7].value == "B")
+put("Answer", answer)
+assert(emitted[6] == answer and emitted[7].constructor == "Projected" and emitted[7].value == projected and transport[7] == messages)
 put("Answer", answer); assert(emitted[8] == answer and emitted[9].value == "C")
 put("Answer", answer); assert(emitted[10] == answer and #emitted == 10)
 assert(put("Results", batch).status == "failed" and #emitted == 10)

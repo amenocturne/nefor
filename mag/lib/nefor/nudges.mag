@@ -1,5 +1,6 @@
 // Standalone turn inbox. Released feedback is one value: a consumer never
 // needs to race a tool-results edge against a second edge carrying a nudge.
+import nefor.contracts as contracts
 import nefor.graph as g
 import nefor.graph.named as named
 import nefor.llm as model
@@ -8,9 +9,9 @@ import nefor.wire as wire
 import nefor.turn as turn
 
 type PersonNudge = turn.PersonNudge
-type Input = Cancelled(turn.Cancelled) | Prompt(String) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Answer(model.ModelAnswer) | WorkflowResult(turn.WorkflowResult)
+type Input = Cancelled(turn.Cancelled) | Prompt(String) | Projected(contracts.ProviderInput) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Answer(model.ModelAnswer) | WorkflowResult(turn.WorkflowResult)
 type Round = turn.Round
-type Release = Start(String) | Resume(Round) | Followup(List<turn.TurnNudge>)
+type Release = Start(String) | Projected(contracts.ProviderInput) | Resume(Round) | Followup(List<turn.TurnNudge>)
 type Params {}
 
 let nudges: fn(String) -> named.NamedNode = |id| => {
@@ -19,11 +20,11 @@ let nudges: fn(String) -> named.NamedNode = |id| => {
   let answer = g.port(id, type_tag<model.ModelAnswer>(), "nefor.agent.Result")
   let actor = g.with_templateability(g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<model.ModelAnswer>())], Params {}, g.store_port(input), [g.store_port(out), g.store_port(answer)]), g.Templateability.Unsupported("nudges retains state across turns"))
   let node = g.node(id, "ordinary", [actor], [], [], input, out)
-  named.subgraph(node, [named.input_alternative("cancelled", node, "Cancelled"), named.input_alternative("in", node, "Prompt"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("answer", node, "Answer"), named.input_alternative("workflow_result", node, "WorkflowResult")], [named.whole_output("out", node), named.wire_output("answer", answer)])
+  named.subgraph(node, [named.input_alternative("cancelled", node, "Cancelled"), named.input_alternative("in", node, "Prompt"), named.input_alternative("projected", node, "Projected"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("answer", node, "Answer"), named.input_alternative("workflow_result", node, "WorkflowResult")], [named.whole_output("out", node), named.wire_output("answer", answer)])
 }
 
 // Completion controls when a turn succeeds; the author separately chooses when held nudges may enter it.
-type CompletionInput = Cancelled(turn.Cancelled) | Prompt(String) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Completed(Unit) | WorkflowResult(turn.WorkflowResult)
+type CompletionInput = Cancelled(turn.Cancelled) | Prompt(String) | Projected(contracts.ProviderInput) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Completed(Unit) | WorkflowResult(turn.WorkflowResult)
 type NudgeTiming = AfterTurn | WithFeedback
 type CompletionParams {hold_until_completion: Bool}
 let nudges_until_completion: fn(String, NudgeTiming) -> named.NamedNode = |id, timing| => {
@@ -31,5 +32,5 @@ let nudges_until_completion: fn(String, NudgeTiming) -> named.NamedNode = |id, t
   let out = g.port(id, type_tag<Release>(), "nefor.nudges.Release")
   let actor = g.with_templateability(g.actor(id, "nefor.factory.completion-nudges", [], CompletionParams {hold_until_completion: match timing {case AfterTurn => true, case WithFeedback => false}}, g.store_port(input), [g.store_port(out)]), g.Templateability.Unsupported("nudges retains state across turns"))
   let node = g.node(id, "ordinary", [actor], [], [], input, out)
-  named.subgraph(node, [named.input_alternative("cancelled", node, "Cancelled"), named.input_alternative("in", node, "Prompt"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("completed", node, "Completed"), named.input_alternative("workflow_result", node, "WorkflowResult")], [named.whole_output("out", node)])
+  named.subgraph(node, [named.input_alternative("cancelled", node, "Cancelled"), named.input_alternative("in", node, "Prompt"), named.input_alternative("projected", node, "Projected"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("completed", node, "Completed"), named.input_alternative("workflow_result", node, "WorkflowResult")], [named.whole_output("out", node)])
 }
