@@ -762,6 +762,11 @@ async fn handle_tools_advertise(
                     ))
                 }
             };
+            if workflow_only && execution != ToolExecution::Routed {
+                return Err(format!(
+                    "workflow_only tool `{name}` must use routed execution"
+                ));
+            }
             Ok(ToolSpec {
                 name,
                 description,
@@ -2235,6 +2240,46 @@ mod tests {
             let event: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
             assert_eq!(event["body"]["tools"][0]["execution"], expected_wire);
         }
+    }
+
+    #[tokio::test]
+    async fn workflow_readiness_only_includes_routable_actions() {
+        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let mut state = make_state();
+        let native = json!({"kind": "provider_native", "provider": "chatgpt"});
+        let valid = advertise_body(
+            "chatgpt",
+            json!([
+                {"name": "chat_action", "workflow_only": true, "execution": {"kind": "routed"}},
+                {"name": "web_search", "execution": native},
+            ]),
+        );
+        handle_tools_advertise(&tx, &valid, &mut state)
+            .await
+            .unwrap();
+        let registry = next(&mut rx);
+        assert_eq!(registry["workflow_actions"], json!(["chat_action"]));
+        assert_eq!(registry["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(registry["tools"][0]["name"], "web_search");
+        assert_eq!(registry["tools"][0]["execution"], native);
+
+        let invalid = advertise_body(
+            "chatgpt",
+            json!([{"name": "unroutable", "workflow_only": true, "execution": native}]),
+        );
+        handle_tools_advertise(&tx, &invalid, &mut state)
+            .await
+            .unwrap();
+        let error = next(&mut rx);
+        assert_eq!(error["kind"], "tool-gate.advertise_error");
+        assert_eq!(error["source"], "chatgpt");
+        assert_eq!(
+            error["message"],
+            "workflow_only tool `unroutable` must use routed execution"
+        );
+        assert!(rx.try_recv().is_err(), "no readiness update on rejection");
+        assert_eq!(Value::Object(tool_register_body(&state)), registry);
+        assert!(!state.tool_owner.contains_key("unroutable"));
     }
 
     #[tokio::test]
