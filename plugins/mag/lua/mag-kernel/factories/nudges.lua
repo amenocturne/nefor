@@ -7,9 +7,10 @@ local projected = {kind="named", name="nefor.contracts.ProviderInput", arguments
 local nudge = {kind="named", name="nefor.turn.PersonNudge", arguments={}}
 local workflow_result = {kind="named", name="nefor.turn.WorkflowResult", arguments={}}
 local turn_nudge = {kind="named", name="nefor.turn.TurnNudge", arguments={}}
+local cancelled = require("factories.provider-boundary").turn_cancelled
 local input = {kind="adt", name="nefor.nudges.Input", arguments={answer}, constructors={
   {name="Answer", payload=answer},
-  {name="Cancelled", payload=require("factories.provider-boundary").turn_cancelled.type},
+  {name="Cancelled", payload=cancelled.type},
   {name="Nudge", payload=nudge},
   {name="Projected", payload=projected},
   {name="Prompt", payload=prompt},
@@ -27,20 +28,24 @@ M.declaration = {
   name = "nudges", approval = approval.inert("turn inbox"), type_variables = {"A"},
   semantic = { input = input, output = release,
     inputs = {{wire="nefor.nudges.Input", type=input}},
-    outputs = {{wire=OUT, type=release}, {wire=ANSWER, type=answer}} },
-  params = {one_shot="boolean"}, template = {relocations={}, parameter_equals={one_shot=true}}, inputs = {event="nefor.nudges.Input"}, outputs = {OUT, ANSWER}, signals = {},
+    outputs = {{wire=OUT, type=release}, {wire=ANSWER, type=answer}, cancelled} },
+  params = {one_shot="boolean", publish_cancelled="bool?"}, template = {relocations={}, parameter_equals={one_shot=true}}, inputs = {event="nefor.nudges.Input"}, outputs = {OUT, ANSWER, cancelled.wire}, signals = {},
 }
 
-local function construct(id, emit, until_completion, one_shot)
+local function construct(id, emit, until_completion, one_shot, publish_cancelled)
   local active, prompts, nudges = false, {}, {}
   local function send(tag, value, observation, discard, metadata)
     emit({kind=OUT, from=id, value={constructor=tag, value=value}, control_metadata=metadata}, observation, discard)
   end
+  local task_occurrence, collection_candidate
   local function start(prompt)
     active = true
-    emit({kind=OUT, from=id, value=prompt.value, messages=prompt.messages})
+    task_occurrence = one_shot and nefor.opaque_id() or nil
+    emit({kind=OUT, from=id, value=prompt.value, messages=prompt.messages,
+      control_metadata=task_occurrence and {task_occurrence=task_occurrence}})
   end
   local function next_prompt()
+    task_occurrence = nil
     if #prompts > 0 then start(table.remove(prompts, 1)) else active = false end
   end
   local function take_nudges()
@@ -48,6 +53,12 @@ local function construct(id, emit, until_completion, one_shot)
     nudges = {}
     nefor.json.mark_array(held)
     return held
+  end
+  local function revise_candidate()
+    if not one_shot or #nudges == 0 then return false end
+    -- Keep the task occurrence across model legs; only publishing retires it.
+    send("Followup", take_nudges(), nil, nil, {task_occurrence=task_occurrence})
+    return true
   end
   local function fail(reason)
     return {status="failed", failure=kinds.Failed, value={error=reason}}
@@ -58,12 +69,27 @@ local function construct(id, emit, until_completion, one_shot)
     local message, arrival = incoming.message, incoming.arrival
     local dynamic = message.dynamic
     if dynamic then
-      -- Pack preserves DynamicList item and marker frames out of band.
-      emit({kind=ANSWER, from=id, value=message.value, semantic_value=message.semantic_value, dynamic=dynamic,
-        collection_seq=arrival.collection_seq}, arrival.observation)
-      if dynamic.kind == "complete" then
-        nudges = {}
-        next_prompt()
+      local frame = {kind=ANSWER, from=id, value=message.value, semantic_value=message.semantic_value,
+        dynamic=dynamic, collection_seq=arrival.collection_seq}
+      if one_shot then
+        if not active then return {status="ok"} end
+        -- A submitted collection is one candidate. Do not publish even its
+        -- first item (or empty marker) until the inbox can commit the whole.
+        collection_candidate = collection_candidate or {}
+        collection_candidate[#collection_candidate+1] = {frame=frame, observation=arrival.observation}
+        if dynamic.kind == "complete" then
+          local candidate = collection_candidate
+          collection_candidate = nil
+          if revise_candidate() then return {status="ok"} end
+          for _, item in ipairs(candidate) do emit(item.frame, item.observation) end
+          next_prompt()
+        end
+      else
+        emit(frame, arrival.observation)
+        if dynamic.kind == "complete" then
+          nudges = {}
+          next_prompt()
+        end
       end
       return {status="ok"}
     end
@@ -72,6 +98,8 @@ local function construct(id, emit, until_completion, one_shot)
     if tag == "Cancelled" then
       -- Clearing a turn is not permission to release work it held.
       active, prompts, nudges = false, {}, {}
+      task_occurrence, collection_candidate = nil, nil
+      if publish_cancelled then emit({kind=cancelled.wire, from=id, value=value}) end
     elseif tag == "Prompt" or tag == "Projected" then
       -- Native prompt messages carry per-message type evidence outside ProviderInput.
       local prompt = {
@@ -80,7 +108,10 @@ local function construct(id, emit, until_completion, one_shot)
       }
       if active then prompts[#prompts+1] = prompt else start(prompt) end
     elseif tag == "Nudge" or tag == "WorkflowResult" then
-      if one_shot and not active then return {status="ok"} end
+      if one_shot and (not active or (tag == "WorkflowResult"
+          and (not arrival.control_metadata or arrival.control_metadata.task_occurrence ~= task_occurrence))) then
+        return {status="ok"}
+      end
       local origin = tag == "Nudge" and "Person" or "InternalAsyncCompletion"
       nudges[#nudges+1] = {text=value.text, origin={constructor=origin, value=nefor.json.decode("null")}}
       if not active then active = true; send("Followup", take_nudges()) end
@@ -98,15 +129,13 @@ local function construct(id, emit, until_completion, one_shot)
       end
       send("Resume", {feedback=value, following=following}, observation, arrival and arrival.discard_tool_batch, metadata)
     elseif tag == "Answer" or tag == "Completed" then
-      if one_shot and tag == "Answer" and value.constructor == "Ok" and #nudges > 0 then
-        -- A late nudge revises this candidate, not a second published answer.
-        send("Followup", take_nudges())
+      if tag == "Answer" and value.constructor == "Ok" and revise_candidate() then
         return {status="ok"}
       end
       if tag == "Answer" then
         emit({kind=ANSWER, from=id, value=value}, arrival and arrival.observation)
       end
-      if one_shot then nudges = {} end
+      if one_shot then nudges, collection_candidate = {}, nil end
       if #nudges > 0 then send("Followup", take_nudges())
       else next_prompt() end
     else
@@ -117,7 +146,7 @@ local function construct(id, emit, until_completion, one_shot)
   emit({kind=kinds.ready, from=id})
   return instance
 end
-function M.construct(id, params, emit) return construct(id, emit, false, params.one_shot) end
+function M.construct(id, params, emit) return construct(id, emit, false, params.one_shot, params.publish_cancelled) end
 
 local completion_input = {kind="adt", name="nefor.nudges.CompletionInput", arguments={}, constructors={
   {name="Completed", payload={kind="primitive", name="Unit"}},

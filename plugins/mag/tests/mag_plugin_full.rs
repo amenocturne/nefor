@@ -889,6 +889,334 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         }
 
         #[test]
+        fn worker_cancel_settles_explicit_output() {
+            for tools in [false, true] {
+                for graceful in [false, true] {
+                    check_worker_cancel(tools, graceful);
+                }
+            }
+        }
+
+        fn check_worker_cancel(tools: bool, graceful: bool) {
+            use serde_json::json;
+            let host = shipped_host();
+            let run = "worker-cancel";
+            let graph = compile_mag_source(&host, run, include_str!("fixtures/worker-cancel.mag"));
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host.start(run, &graph).unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let initial = drain_canonical(&host).unwrap();
+            let request = tool_invoke(&initial, "mock-provider");
+            let barrier = tool_invoke(&initial, "shell.script");
+            let mut cancelled = request["id"].as_str().unwrap().to_owned();
+            if tools {
+                mock_reply(
+                    &host,
+                    request,
+                    json!({"finish_reason":"tool_calls", "tool_calls":[{"id":"echo","name":"echo","args":{}}]}),
+                    None,
+                );
+                let batch = drain_canonical(&host).unwrap();
+                cancelled = tool_invoke(&batch, "echo")["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            }
+            let reason = if graceful {
+                let drain: mlua::Function = host.kernel.get("drain").unwrap();
+                assert!(drain.call::<bool>((run, "worker.llm")).unwrap());
+                // The authored cancel arriving afterwards must not settle twice.
+                mock_reply(&host, barrier, mock_barrier_result(), None);
+                "actor_drained"
+            } else {
+                mock_reply(&host, barrier, mock_barrier_result(), None);
+                "user cancelled"
+            };
+            let stopped = drain_canonical(&host).unwrap();
+            assert_eq!(
+                stopped
+                    .iter()
+                    .filter(|e| e["kind"] == "tool.cancel")
+                    .map(|e| &e["id"])
+                    .collect::<Vec<_>>(),
+                [&json!(cancelled)]
+            );
+            assert!(!stopped.iter().any(|e| e["kind"] == "tool.invoke"
+                || e.get("wire")
+                    .is_some_and(|wire| wire == "nefor.agent.Result")));
+            let complete = host
+                .take_run_complete(run)
+                .unwrap()
+                .unwrap()
+                .result
+                .unwrap();
+            assert_eq!(
+                complete["value"],
+                json!({"constructor":"Left","value":{"reason":reason}})
+            );
+            assert!(host.take_run_failed(run).unwrap().is_none());
+        }
+
+        fn mock_reply(
+            host: &LuaHost,
+            call: &Map<String, JsonValue>,
+            value: JsonValue,
+            delivery: Option<&str>,
+        ) {
+            assert!(host
+                .bus_response(call["id"].as_str().unwrap(), Some(&value), None, delivery)
+                .unwrap()
+                .is_some());
+        }
+
+        fn mock_barrier_result() -> JsonValue {
+            serde_json::json!({"termination":{"kind":"code","code":0},"stdout":"","stderr":""})
+        }
+
+        #[test]
+        fn worker_reuse_admits_only_current_task_workflow_results() {
+            check_worker_reuse(false);
+        }
+
+        fn check_worker_reuse(cancelled: bool) {
+            use serde_json::json;
+            let host = shipped_host();
+            let run = if cancelled {
+                "worker-reuse-cancelled"
+            } else {
+                "worker-reuse"
+            };
+            let graph = compile_mag_source(&host, run, include_str!("fixtures/worker-reuse.mag"));
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host.start(run, &graph).unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let drain = || drain_canonical(&host).unwrap();
+            let initial = drain();
+            let barrier = |from: &str| {
+                initial
+                    .iter()
+                    .find(|e| e["kind"] == "tool.invoke" && e["from"] == from)
+                    .unwrap()
+            };
+            let child_call = |request, id| {
+                mock_reply(
+                    &host,
+                    request,
+                    json!({"finish_reason":"tool_calls", "tool_calls":[{"id":id,"name":"mag-apply","args":{}}]}),
+                    None,
+                )
+            };
+            let ack = |call| mock_reply(&host, call, json!({"status":"executing"}), Some("async"));
+            let relay = |call: &Map<String, JsonValue>, text| {
+                let reply = json!({"id":call["id"],"disposition":"deliver","value":{"text":text}});
+                assert_eq!(
+                    host.bus_deferred_reply(reply.as_object().unwrap())
+                        .unwrap()
+                        .as_deref(),
+                    Some(run)
+                );
+            };
+            child_call(tool_invoke(&initial, "mock-provider"), "child-a");
+            let calls = drain();
+            let child_a = tool_invoke(&calls, "mag-apply");
+            ack(child_a);
+            let a_final = drain();
+            if cancelled {
+                mock_reply(
+                    &host,
+                    barrier("deliver-cancel"),
+                    mock_barrier_result(),
+                    None,
+                );
+            } else {
+                mock_reply(&host, barrier("queue-b"), mock_barrier_result(), None);
+                assert!(!drain().iter().any(|e| e["kind"] == "tool.invoke"));
+                mock_reply(
+                    &host,
+                    tool_invoke(&a_final, "mock-provider"),
+                    json!({"finish_reason":"stop","text":"A settled"}),
+                    None,
+                );
+            }
+            let b_start = drain();
+            assert!(b_start.iter().any(|e| e
+                .get("fact")
+                .is_some_and(|f| f["chunk"]["data"]["value"] == "Task B")));
+            let b_request = tool_invoke(&b_start, "mock-provider");
+            relay(child_a, "STALE A CHILD");
+            child_call(b_request, "child-b");
+            let b_calls = drain();
+            ack(tool_invoke(&b_calls, "mag-apply"));
+            let b_final = drain();
+            relay(tool_invoke(&b_calls, "mag-apply"), "Fresh B child");
+            mock_reply(
+                &host,
+                tool_invoke(&b_final, "mock-provider"),
+                json!({"finish_reason":"stop","text":"B candidate"}),
+                None,
+            );
+            let b_followup = drain();
+            let all = [&b_calls, &b_final, &b_followup];
+            assert!(
+                !all.iter().flat_map(|events| events.iter()).any(|e| e
+                    .get("fact")
+                    .is_some_and(|f| f["chunk"]["data"] == "STALE A CHILD")),
+                "A's deferred result steered B"
+            );
+            assert!(b_followup.iter().any(|e| e
+                .get("fact")
+                .is_some_and(|f| f["chunk"]["data"] == "Fresh B child")));
+            mock_reply(
+                &host,
+                tool_invoke(&b_followup, "mock-provider"),
+                json!({"finish_reason":"stop","text":"B settled"}),
+                None,
+            );
+            let observed = drain();
+            mock_reply(
+                &host,
+                tool_invoke(&observed, "shell.script"),
+                mock_barrier_result(),
+                None,
+            );
+            assert!(host.take_run_complete(run).unwrap().is_some());
+        }
+
+        #[test]
+        fn worker_reuse_after_cancel_admits_only_current_task_workflow_results() {
+            check_worker_reuse(true);
+        }
+
+        #[test]
+        fn worker_dynamic_nudges_hold_empty_and_nonempty_candidates() {
+            use serde_json::json;
+            for (run, draft) in [
+                ("worker-empty", json!([])),
+                ("worker-items", json!(["unpublished"])),
+            ] {
+                let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+                let data = tempfile::tempdir_in(&manifest).unwrap();
+                let host = LuaHost::load_kernel(
+                    &manifest.join("lua/mag-kernel/init.lua"),
+                    &[manifest.join("../../lua")],
+                    data.path().display().to_string(),
+                    None,
+                )
+                .unwrap();
+                crate::canonical_conversation::install(&host.lua);
+                let graph = compile_mag_source(
+                    &host,
+                    run,
+                    include_str!("fixtures/worker-dynamic-nudges.mag"),
+                );
+                assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+                let started = host.start(run, &graph).unwrap();
+                assert!(started.ok, "{:?}", started.error);
+                let drain = || drain_canonical(&host).unwrap();
+                let initial = drain();
+                let provider = |events: &[Map<String, JsonValue>], value| {
+                    mock_reply(&host, tool_invoke(events, "mock-provider"), value, None)
+                };
+                let write = |id, draft: &JsonValue| json!({"id":id,"name":"write_output","arguments":{"new_string":draft.to_string(),"validate":true}});
+                let submit = |id| json!({"finish_reason":"tool_calls","tool_calls":[{"id":id,"name":"submit_output","arguments":{}}]});
+                provider(
+                    &initial,
+                    json!({"finish_reason":"tool_calls","tool_calls":[{"id":"child","name":"mag-apply","args":{}}, write("draft", &draft)]}),
+                );
+                let calls = drain();
+                let apply = tool_invoke(&calls, "mag-apply");
+                mock_reply(&host, apply, json!({"status":"executing"}), Some("async"));
+                let candidate = drain();
+                let barrier = |from: &str| {
+                    initial
+                        .iter()
+                        .find(|e| e["kind"] == "tool.invoke" && e["from"] == from)
+                        .unwrap()
+                };
+                mock_reply(&host, barrier("deliver-note"), mock_barrier_result(), None);
+                let child =
+                    json!({"id":apply["id"],"disposition":"deliver","value":{"text":"Late child"}});
+                assert_eq!(
+                    host.bus_deferred_reply(child.as_object().unwrap())
+                        .unwrap()
+                        .as_deref(),
+                    Some(run)
+                );
+                assert!(!drain().iter().any(|e| e["kind"] == "tool.invoke"));
+                provider(&candidate, submit("candidate"));
+                let followup = drain();
+                assert!(
+                    host.take_run_complete(run).unwrap().is_none(),
+                    "candidate settled the result"
+                );
+                let published = |events: Vec<Map<String, JsonValue>>| {
+                    events
+                        .into_iter()
+                        .filter(|e| {
+                            e["kind"] == "mag.arrival"
+                                && e.get("from").is_some_and(|from| from == "parent.inbox")
+                                && e.get("wire")
+                                    .is_some_and(|wire| wire == "nefor.agent.Result")
+                        })
+                        .map(|e| e["value"].clone())
+                        .collect::<Vec<_>>()
+                };
+                assert!(published(followup.clone()).is_empty());
+                for text in ["Person after feedback", "Late child"] {
+                    assert!(followup
+                        .iter()
+                        .any(|e| e.get("fact").is_some_and(|f| f["chunk"]["data"] == text)));
+                }
+                // A nudge admitted during the continuation can revise even a
+                // resubmission of the original draft; no candidate is leaked.
+                mock_reply(
+                    &host,
+                    barrier("deliver-later-note"),
+                    mock_barrier_result(),
+                    None,
+                );
+                assert!(!drain().iter().any(|e| e["kind"] == "tool.invoke"));
+                provider(&followup, submit("second-candidate"));
+                let second_followup = drain();
+                assert!(published(second_followup.clone()).is_empty());
+                assert!(host.take_run_complete(run).unwrap().is_none());
+                assert!(second_followup.iter().any(|e| e
+                    .get("fact")
+                    .is_some_and(|f| f["chunk"]["data"] == "Person during continuation")));
+                provider(
+                    &second_followup,
+                    json!({"finish_reason":"tool_calls","tool_calls":[write("rewrite", &json!(["first", "second"]))]}),
+                );
+                provider(&drain(), submit("final"));
+                let events = drain();
+                let output = published(events);
+                assert_eq!(output.len(), 3, "{output:?}");
+                let collection = output[2]["dynamic"]["collection"].as_str().unwrap();
+                for (index, text) in ["first", "second"].into_iter().enumerate() {
+                    assert_eq!(
+                        output[index]["value"],
+                        json!({"constructor":"Ok","value":text})
+                    );
+                    assert_eq!(
+                        output[index]["dynamic"],
+                        json!({"kind":"item","collection":collection,"index":index})
+                    );
+                }
+                assert!(output.iter().all(|v| v.get("collection_seq").is_none()));
+                let result = host
+                    .take_run_complete(run)
+                    .unwrap()
+                    .unwrap()
+                    .result
+                    .unwrap();
+                assert_eq!(
+                    result["dynamic"],
+                    json!({"kind":"complete","collection":collection,"count":2})
+                );
+            }
+        }
+
+        #[test]
         fn authored_structured_model_submits_a_typed_value_without_an_executor() {
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

@@ -212,6 +212,7 @@ function M.construct(id, params, emit, options)
   local invoke_provider, advance_prompts
   local full_turn = options.full_turn
   local prompts, prompt_head, prompt_tail = {}, 1, 0
+  local task_occurrence
 
   local draining = false
   local turn_active = false
@@ -782,6 +783,7 @@ function M.construct(id, params, emit, options)
       metadata = metadata or {}
       metadata.cancel_group = cancel_group
       metadata.tool_batch_context = batch_context
+      metadata.task_occurrence = task_occurrence
       state:emit({ kind = "nefor.tools.ToolCalls", value = { calls = batch.calls }, control_metadata = metadata })
     else
       batch.request_local_tools = request_local_names(params.tool_specs)
@@ -1062,18 +1064,21 @@ function M.construct(id, params, emit, options)
       return nil
     end
     if input.constructor == "Left" or input.constructor == "Projected" or input.constructor == "Followup" then
+      local metadata = incoming.arrival and incoming.arrival.control_metadata
+      local prompt
       prompt_tail = prompt_tail + 1
       if input.constructor == "Followup" then
         local messages = {}
         for _, nudge in ipairs(input.value) do messages[#messages + 1] = nudge_message(nudge) end
-        prompts[prompt_tail] = { messages = messages }
+        prompt = { messages = messages }
       elseif input.constructor == "Projected" then
         -- Projection keeps native messages on the envelope across Pack.
         local messages = incoming.message.messages
-        prompts[prompt_tail] = { messages = messages or {{ role = "user", content = input.value.content }} }
+        prompt = { messages = messages or {{ role = "user", content = input.value.content }} }
       else
-        prompts[prompt_tail] = input.value
+        prompt = input.value
       end
+      prompts[prompt_tail] = {input=prompt, task_occurrence=metadata and metadata.task_occurrence}
       advance_prompts()
       return { status = "pending" }
     end
@@ -1246,7 +1251,8 @@ function M.construct(id, params, emit, options)
       local prompt = prompts[prompt_head]
       prompts[prompt_head] = nil
       prompt_head = prompt_head + 1
-      deliver_input(prompt)
+      task_occurrence = prompt.task_occurrence
+      deliver_input(prompt.input)
     end
     pumping = false
   end

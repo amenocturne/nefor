@@ -107,10 +107,13 @@ policy, never the mechanism that classifies commands.
 A public worker is an ordinary MAG subgraph. The typed task projection enters
 an inbox, the model's calls go to stock tools, and ordered tool feedback goes
 back to the model through that same inbox. A deferred child result is matched
-to the original tool invocation; it and explicitly wired person nudges enter
-the inbox. If nudges arrive after feedback but before a finite answer can be
-published, the inbox releases a continuation instead of publishing that
-candidate. The starter lead still uses its private per-turn program.
+to the original capability invocation; private control metadata binds it to
+that invocation's task, so it cannot nudge the next task on the same worker.
+If a person or child nudges an active worker before publication, the inbox can
+release a continuation instead of publishing that candidate. A submitted
+DynamicList is one candidate, including its completion marker. Completion-driven
+streaming remains a separate composition. The starter lead still uses its
+private per-turn program.
 
 Nothing here is implied. Every owner below either defines its part or the
 missing part is an error that names it: there is no default policy, no

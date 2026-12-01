@@ -14,16 +14,23 @@ type Round = turn.Round
 type Release = Start(String) | Projected(contracts.ProviderInput) | Resume(Round) | Followup(List<turn.TurnNudge>)
 type Lifetime = Persistent | OneShot
 type Params {one_shot: Bool}
+type CancellationParams {one_shot: Bool, publish_cancelled: Bool}
 
-let inbox<A>: fn(String, Lifetime) -> named.NamedNode = |id, lifetime| => {
+let inbox_with_cancellation<A>: fn(String, Lifetime, Bool) -> named.NamedNode = |id, lifetime, publish_cancelled| => {
   let input = g.port(id, type_tag<Input<A>>(), "nefor.nudges.Input")
   let out = g.port(id, type_tag<Release>(), "nefor.nudges.Release")
   let answer = g.port(id, type_tag<A>(), "nefor.agent.Result")
+  let cancelled = g.port(id, type_tag<turn.Cancelled>(), "nefor.turn.Cancelled")
   let one_shot = match lifetime {case Persistent => false, case OneShot => true}
-  let actor = g.with_templateability(g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<A>())], Params {one_shot: one_shot}, g.store_port(input), [g.store_port(out), g.store_port(answer)]), if one_shot then g.Templateability.Closed([]) else g.Templateability.Unsupported("nudges retains state across turns"))
+  let wires = concat([g.store_port(out), g.store_port(answer)], if publish_cancelled then [g.store_port(cancelled)] else ([]: List<g.StoredPort>))
+  let base = if publish_cancelled then g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<A>())], CancellationParams {one_shot: one_shot, publish_cancelled: true}, g.store_port(input), wires) else g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<A>())], Params {one_shot: one_shot}, g.store_port(input), wires)
+  let actor = g.with_templateability(base, if one_shot then g.Templateability.Closed([]) else g.Templateability.Unsupported("nudges retains state across turns"))
   let node = g.node(id, "ordinary", [actor], [], [], input, out)
-  named.subgraph(node, [named.input_alternative("cancelled", node, "Cancelled"), named.input_alternative("in", node, "Prompt"), named.input_alternative("projected", node, "Projected"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("answer", node, "Answer"), named.input_alternative("workflow_result", node, "WorkflowResult")], [named.whole_output("out", node), named.wire_output("answer", answer)])
+  let outputs: List<named.OutputPort> = concat([named.whole_output("out", node), named.wire_output("answer", answer)], if publish_cancelled then [named.wire_output("cancelled", cancelled)] else ([]: List<named.OutputPort>))
+  named.subgraph(node, [named.input_alternative("cancelled", node, "Cancelled"), named.input_alternative("in", node, "Prompt"), named.input_alternative("projected", node, "Projected"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("answer", node, "Answer"), named.input_alternative("workflow_result", node, "WorkflowResult")], outputs)
 }
+
+let inbox<A>: fn(String, Lifetime) -> named.NamedNode = |id, lifetime| => inbox_with_cancellation<A>(id, lifetime, false)
 
 let nudges: fn(String) -> named.NamedNode = |id| => inbox<model.ModelAnswer>(id, Lifetime.Persistent)
 

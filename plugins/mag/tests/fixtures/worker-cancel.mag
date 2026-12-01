@@ -1,0 +1,17 @@
+import core.types.{Either, Result}
+import nefor.{*>, AgentConfig, AgentError, AuthoredModel, Cancelled, Graph, ResolvedModel, ShellScriptParams, TextAnswer, Timeout, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, input_alternative, no_reasoning_effort, output, script, source, subgraph, whole_output, whole_input}
+import nefor.actors.{worker}
+
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
+let worker_node = worker<_, String, TextAnswer>("worker", pick, AgentConfig<Unit> {model: nil, system: "Cancel test", toolset: Toolset {tools: ["echo"], policy: ToolApprovalPolicy.ReadOnly}})
+let task = source("task", "Start")
+// Mock-controlled barrier, never executed.
+let stop = script("deliver-cancel", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)}) *> source("cancel", "user cancelled")
+let done = output<Either<Cancelled, Result<AgentError, TextAnswer>>>("done")
+let terminal = subgraph(done, [input_alternative("cancelled", done, "Left"), input_alternative("answer", done, "Right")], [])
+compile_topology((|graph| => add_edges(graph, [
+  edge(subgraph(task, [], [whole_output("out", task)]), "out", worker_node, "task"),
+  edge(subgraph(stop, [], [whole_output("out", stop)]), "out", worker_node, "cancel"),
+  edge(worker_node, "cancelled", terminal, "cancelled"),
+  edge(worker_node, "answer", terminal, "answer"),
+])) : fn(Graph) -> Graph)

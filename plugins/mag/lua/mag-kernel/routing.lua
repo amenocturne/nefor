@@ -921,7 +921,9 @@ function M:on_capability_invoke(id, message)
     local record = self.inventory.get(id)
     for _, endpoint in ipairs(record.outputs) do
       if endpoint.wire == message.deferred_output then
-        self.correlation:peek(request_id).deferred_output = endpoint
+        local entry = self.correlation:peek(request_id)
+        entry.deferred_output = endpoint
+        entry.deferred_metadata = plain_data.copy(message.control_metadata)
         invocation.deferred_reply = true
         break
       end
@@ -1019,7 +1021,8 @@ function M:bus_deferred_reply(reply)
   local accepted = dest ~= nil and dest.state == "alive" and reply.disposition == "deliver"
     and nefor.semantic_type.validate_value(endpoint.type, reply.value).ok == true
   if accepted then
-    self:on_emit(entry.requester, {kind=endpoint.wire, from=entry.requester, value=reply.value})
+    self:on_emit(entry.requester, {kind=endpoint.wire, from=entry.requester, value=reply.value,
+      control_metadata=entry.deferred_metadata})
   end
   self:deferred_receipt(reply, accepted)
   return true

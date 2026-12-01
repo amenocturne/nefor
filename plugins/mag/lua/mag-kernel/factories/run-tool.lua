@@ -235,11 +235,13 @@ function M.construct(id, params, emit, deps)
           error = "Tool arguments must be a JSON object; pass {} for a tool with no arguments." }
         batches[bid].received = batches[bid].received + 1
       else
+        local deferred_output = params.workflow_results and call_name == "mag-apply" and WORKFLOW_RESULT or nil
         emit(sign({
           kind = "capability.invoke",
           cancel_group = metadata and metadata.cancel_group,
           capability = call_name,
-          deferred_output = params.workflow_results and call_name == "mag-apply" and WORKFLOW_RESULT or nil,
+          deferred_output = deferred_output,
+          control_metadata = deferred_output and metadata and metadata.task_occurrence and {task_occurrence=metadata.task_occurrence} or nil,
           conversation_id = conversation_id,
           provider = batch_provider,
           model = batch_model,
