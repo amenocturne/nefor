@@ -938,7 +938,10 @@ function M.construct(id, params, emit, options)
         local partial = M.answer_text(interrupted)
         if partial == nil or partial == "" then partial = M.answer_text(result) end
         if partial == nil or partial == "" then partial = streamed_text end
-        if streamed_message_id ~= nil or partial ~= "" then
+        if stopping and explicit_start then
+          -- A cancelled stream stays an interrupted message (including reasoning-only streams).
+          interrupt_stream(stopping)
+        elseif streamed_message_id ~= nil or partial ~= "" then
           -- A partial message must not inherit the previous round's completion metadata.
           state:append({ role = "assistant", content = partial }, {})
         end
