@@ -383,26 +383,23 @@ Every canonical `mag.run_result` carries `duration_ms`, a nonnegative integer
 measured by the MAG runtime's per-execution monotonic clock. Measurement starts
 immediately before the accepted run enters `begin_run`, spans its initial
 program and every later apply or capability wait, and freezes once when the run
-settles completed, failed, or killed. Preflight `mag.error` responses do not
-carry a duration because run execution never began.
+settles completed, failed, or killed. An execute rejected before a context is
+created receives `mag.error` without `duration_ms`, including rejection of an
+already-live run ID. Preflight does not fire the graph or change incumbent runs.
 
-## Modification rejection events
+## Session handover and modification rejection
 
-Initial execution and mid-run apply use the same validator but have different
-control-plane results:
+A successful `begin_run` is the handover commit point: it reaps live contexts
+from other sessions, leaves same-session contexts alone, and creates the new
+context. MAG settles reaped executes as failed. Only then does the new run
+apply its initial modification and fire bootstrap messages. A structurally
+valid program can fail during bootstrap; that execute settles with a failed
+`mag.run_result`, and the reaped runs are not restored. Preflight does not
+execute bootstrap, and handover does not roll back graph effects.
 
-- Invalid `mag.execute`: the kernel creates the run context, flushes queued
-  lifecycle events such as `mag.run_started` and `mag.modification_rejected`,
-  then replies with a terminal `mag.run_result { status = "failed", error = ...
-}` and tears the context down. The run does not remain available for later
-  applies.
-- Invalid mid-run `mag.apply`: the kernel emits and flushes
-  `mag.modification_rejected`, replies to the caller with
-  `mag.applied { ok = false, error = ... }`, and normally leaves the active run
-  live unless some independent completion/failure/kill settles it.
-
-Thus observers may see the same rejection event in both cases, but only the
-initial-execute rejection is itself terminal.
+A modification rejected by the mid-run fold emits `mag.modification_rejected` and replies
+with `mag.applied { ok = false, error = ... }`. The active run normally remains
+live unless an independent completion, failure, or kill settles it.
 
 ## Declarative operations are closed data
 
@@ -461,6 +458,8 @@ with `nefor.host.input<T>(node_id, name)` and
 `nefor.host.outcome<T>(node_id, name)`. Both relay `Packet<T>` (the product
 `(Int, T)`). The outcome additionally publishes the packet to the host. The
 ordinary graph still has one result boundary; an outcome does not settle it.
+The artifact must declare each host relay's input and output endpoints on the
+relay's own actor, even if a different actor has the same packet type.
 Connect input relays into the graph as ordinary nodes, including an authored
 bootstrap path for graph validation; an authored bootstrap can use occurrence
 zero, which is not valid for host delivery.
@@ -479,6 +478,6 @@ Admission says only that the graph received the packet. `mag.host.outcome`
 reports `session_id`, `run_id`, `host_binding`, the outcome `port`, the packet
 and its MAG product `semantic_type` and `semantic_type_id`. The graph explicitly
 carries the occurrence in its outputs; it may report more than one observation
-for an occurrence. `mag.run_result` remains the only terminal reply to the
-execute request. After termination or session handover, deliveries to the old
+for an occurrence. `mag.run_result` remains the terminal reply for an execute
+that began a run. After termination or session handover, deliveries to the old
 binding are rejected. Host input is not a delta or replay log.

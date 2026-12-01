@@ -208,7 +208,11 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
             let out = read_outgoing(reader, value).await;
             if let Body::Event(map) = out.body {
                 let event = Value::Object(map);
-                let matches = event[field] == value;
+                let matches = event[field] == value
+                    || (field == "in_reply_to"
+                        && value.starts_with("bad-endpoint")
+                        && event["kind"] == "mag.run_started"
+                        && event["run_id"] == "candidate");
                 if field == "kind" && value == "mag.host.outcome" {
                     assert_ne!(event["kind"], "mag.run_result", "{event}");
                 }
@@ -244,6 +248,9 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         ready["packet"],
         json!({"occurrence":0,"value":{"constructor":"Ready","value":null}})
     );
+    let other_ready = receive(&mut reader, &mut seen, "kind", "mag.host.outcome").await;
+    assert_ne!(ready["port"], other_ready["port"]);
+    assert_eq!(ready["packet"], other_ready["packet"]);
     let type_id = ready["semantic_type_id"].clone();
     assert!(type_id.as_str().unwrap().starts_with("sha256:"));
 
@@ -270,17 +277,11 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         assert_eq!(reply["kind"], "mag.host.admitted", "{reply}");
         assert_eq!(reply["ok"], false, "{reply}");
     }
-    for (id, seq, number) in [("first", 1, 17), ("second", 2, 23)] {
-        let body = command(
-            id,
-            "a",
-            "one",
-            "bind-a",
-            "commands",
-            seq,
-            "Pulse",
-            json!(number),
-        );
+    for (id, seq, number, port, expected_outcome) in [
+        ("first", 1, 17, "commands", "outcomes"),
+        ("second", 2, 23, "aux-commands", "aux-outcomes"),
+    ] {
+        let body = command(id, "a", "one", "bind-a", port, seq, "Pulse", json!(number));
         send(&mut stdin, body.clone()).await;
         assert_eq!(
             receive(&mut reader, &mut seen, "in_reply_to", id).await["ok"],
@@ -288,7 +289,7 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         );
         let outcome = receive(&mut reader, &mut seen, "kind", "mag.host.outcome").await;
         assert_eq!(outcome["run_id"], "one");
-        assert_eq!(outcome["port"], "outcomes");
+        assert_eq!(outcome["port"], expected_outcome);
         assert_eq!(outcome["host_binding"], "bind-a");
         assert_eq!(outcome["semantic_type_id"], type_id);
         assert_eq!(outcome["packet"], body["packet"]);
@@ -308,9 +309,17 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         seen.iter()
             .filter(|e| e["kind"] == "mag.host.outcome")
             .count(),
-        3
+        4
     );
     assert!(!seen.iter().any(|e| e["kind"] == "mag.run_result"));
+
+    send(&mut stdin, start("already-live", "b", "one", "bind-b")).await;
+    let rejected = receive(&mut reader, &mut seen, "in_reply_to", "already-live").await;
+    assert_eq!(rejected["kind"], "mag.error", "{rejected}");
+    assert!(rejected["message"]
+        .as_str()
+        .unwrap()
+        .contains("already live"));
 
     let mut unbound = start("unbound", "b", "two", "bind-b");
     unbound.as_object_mut().unwrap().remove("host_binding");
@@ -318,11 +327,89 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     let rejected = receive(&mut reader, &mut seen, "in_reply_to", "unbound").await;
     assert_eq!(rejected["kind"], "mag.error", "{rejected}");
     assert!(!seen.iter().any(|e| e["kind"] == "mag.run_result"));
-    send(&mut stdin, start("handover", "b", "two", "bind-b")).await;
+    for (id, field, route_end) in [
+        ("bad-endpoint-input", "input", "to"),
+        ("bad-endpoint-output", "outputs", "from"),
+    ] {
+        let mut malformed = start(id, "b", "candidate", "bind-b");
+        let initial = &mut malformed["artifact"]["program"]["initial"];
+        let actors = initial["actors"].as_array_mut().unwrap();
+        let foreign = actors.iter().find(|actor| actor["id"] == "aux-in").unwrap()[field].clone();
+        let local = actors
+            .iter_mut()
+            .find(|actor| actor["id"] == "in-actor")
+            .unwrap();
+        if field == "input" {
+            assert_eq!(local[field]["type_id"], foreign["type_id"]);
+        } else {
+            assert_eq!(local[field][0]["type_id"], foreign[0]["type_id"]);
+        }
+        local[field] = foreign;
+        // Leave every remaining route well-typed and pointing to a declared port.
+        initial["routes"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|route| route[route_end]["endpoint"]["value"]["id"] != "in-actor");
+        send(&mut stdin, malformed).await;
+        let rejected = receive(&mut reader, &mut seen, "in_reply_to", id).await;
+        assert_eq!(rejected["kind"], "mag.error", "{rejected}");
+        assert!(
+            rejected["message"]
+                .as_str()
+                .unwrap()
+                .contains("must belong"),
+            "{rejected}"
+        );
+    }
+    assert!(!seen.iter().any(|e| e["kind"] == "mag.run_result"));
+    let still_live = command(
+        "still-live",
+        "a",
+        "one",
+        "bind-a",
+        "commands",
+        3,
+        "Pulse",
+        json!(29),
+    );
+    send(&mut stdin, still_live.clone()).await;
+    assert_eq!(
+        receive(&mut reader, &mut seen, "in_reply_to", "still-live").await["ok"],
+        true
+    );
+    let outcome = receive(&mut reader, &mut seen, "kind", "mag.host.outcome").await;
+    assert_eq!(outcome["port"], "outcomes");
+    assert_eq!(outcome["packet"], still_live["packet"]);
+
+    // An authored value of the right type can still fail when bootstrap fires:
+    // occurrence one hasn't been admitted by a host input on the new run.
+    let mut bootstrap_failure = start("bootstrap-failure", "b", "two", "bind-b");
+    bootstrap_failure["params_overlay"] = json!({
+        "actor:4:boot": {"value": [1, {"constructor": "Ready", "value": null}]}
+    });
+    send(&mut stdin, bootstrap_failure).await;
     let reaped = receive(&mut reader, &mut seen, "in_reply_to", "execute").await;
     assert_eq!(reaped["kind"], "mag.run_result", "{reaped}");
-    let ready = receive(&mut reader, &mut seen, "kind", "mag.host.outcome").await;
-    assert_eq!(ready["run_id"], "two");
+    assert_eq!(reaped["status"], "failed", "{reaped}");
+    assert!(reaped["error"]
+        .as_str()
+        .unwrap()
+        .contains("reaped at session boundary"));
+    let failed = receive(&mut reader, &mut seen, "in_reply_to", "bootstrap-failure").await;
+    assert_eq!(failed["kind"], "mag.run_result", "{failed}");
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert!(failed["duration_ms"].is_u64(), "{failed}");
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .contains("host outcome refers to an unadmitted occurrence"),
+        "{failed}"
+    );
+    assert!(seen
+        .iter()
+        .any(|e| e["kind"] == "mag.run_started" && e["run_id"] == "two"));
+
     send(
         &mut stdin,
         command(
@@ -341,14 +428,36 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         receive(&mut reader, &mut seen, "in_reply_to", "late").await["ok"],
         false
     );
+    send(&mut stdin, start("replacement", "b", "two", "bind-c")).await;
+    for _ in 0..2 {
+        let ready = receive(&mut reader, &mut seen, "kind", "mag.host.outcome").await;
+        assert_eq!(ready["run_id"], "two");
+        assert_eq!(ready["host_binding"], "bind-c");
+        assert_eq!(ready["packet"]["occurrence"], 0);
+    }
+    let replay = command(
+        "old-binding",
+        "b",
+        "two",
+        "bind-b",
+        "aux-commands",
+        1,
+        "Pulse",
+        json!(99),
+    );
+    send(&mut stdin, replay).await;
+    let refused = receive(&mut reader, &mut seen, "in_reply_to", "old-binding").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"], "stale host binding", "{refused}");
+
     send(
         &mut stdin,
         command(
             "fatal",
             "b",
             "two",
-            "bind-b",
-            "commands",
+            "bind-c",
+            "aux-commands",
             1,
             "Fatal",
             json!("authority lost"),
@@ -359,7 +468,7 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         receive(&mut reader, &mut seen, "in_reply_to", "fatal").await["ok"],
         true
     );
-    let terminal = receive(&mut reader, &mut seen, "in_reply_to", "handover").await;
+    let terminal = receive(&mut reader, &mut seen, "in_reply_to", "replacement").await;
     assert_eq!(terminal["kind"], "mag.run_result", "{terminal}");
     assert_eq!(terminal["result"]["value"], "authority lost", "{terminal}");
     send(
@@ -368,8 +477,8 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
             "after",
             "b",
             "two",
-            "bind-b",
-            "commands",
+            "bind-c",
+            "aux-commands",
             2,
             "Pulse",
             json!(99),
@@ -382,7 +491,7 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     );
     assert_eq!(
         seen.iter()
-            .filter(|e| e["kind"] == "mag.run_result" && e["run_id"] == "two")
+            .filter(|e| e["kind"] == "mag.run_result" && e["in_reply_to"] == "replacement")
             .count(),
         1
     );

@@ -8,6 +8,8 @@ type Command = Ready(Unit) | Pulse(Int) | Fatal(String)
 let boot = graph.source("boot", (0, Command.Ready(())))
 let input = host.input<Command>("in-actor", "commands")
 let observation = host.outcome<Command>("out-actor", "outcomes")
+let secondary = host.input<Command>("aux-in", "aux-commands")
+let secondary_observation = host.outcome<Command>("aux-out", "aux-outcomes")
 let payload = project<host.Packet<Command>, Command>("payload", 1)
 let fatal = unpack_adt<Command, String>("fatal", "Fatal")
 let terminal = graph.output<String>("result")
@@ -15,6 +17,9 @@ let terminal = graph.output<String>("result")
 artifacts.compile_graph_value(graph.graph([
   graph.edge(boot, input),
   graph.edge(input, observation),
+  graph.edge(boot, secondary),
+  graph.edge(secondary, secondary_observation),
+  graph.edge(secondary_observation, payload),
   graph.edge(observation, payload),
   graph.edge(payload, fatal),
   graph.edge(fatal, terminal),

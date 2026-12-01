@@ -5,6 +5,12 @@ function M.is_port(spec)
   return spec.factory == "nefor.factory.host-port" or spec.factory == "host-port"
 end
 
+local function owns_endpoint(spec, port)
+  local endpoint = type(port) == "table" and port.endpoint
+  return type(endpoint) == "table" and endpoint.constructor == "ActorEndpoint"
+    and type(endpoint.value) == "table" and endpoint.value.id == spec.id
+end
+
 function M.compile(actors)
   local inputs, outcomes, names, members = {}, {}, {}, {}
   for _, spec in ipairs(actors or {}) do
@@ -23,10 +29,18 @@ function M.compile(actors)
           or #input.type.items ~= 2 or input.type.items[1].kind ~= "primitive"
           or input.type.items[1].name ~= "Int"
           or input.type_id ~= output.type_id then
-        return nil, "host port needs a matching nefor.host.Packet input and output: "
+        return nil, "host port needs a matching nefor.host.Packet input and output: " .. params.name
+      end
+      if not owns_endpoint(spec, input) then
+        return nil, "host port input endpoint must belong to its own actor: " .. params.name
+      end
+      for _, declared_output in ipairs(spec.outputs) do
+        if not owns_endpoint(spec, declared_output) then
+          return nil, "host port output endpoint must belong to its own actor: " .. params.name
+        end
       end
       if params.direction == "input" then
-        inputs[params.name] = { actor = spec.id, port = input }
+        inputs[params.name] = input
       else
         outcomes[spec.id] = params.name
       end
@@ -50,7 +64,7 @@ function M.deliver(ctx, session_id, binding, name, packet)
   end
   local input = ports.inputs[name]
   if not input then return { ok = false, error = "unknown host input" } end
-  local actor = ctx.inventory.get(input.actor)
+  local actor = ctx.inventory.get(input.endpoint.value.id)
   if not actor or actor.state == "dead" then return { ok = false, error = "host input is unavailable" } end
   if type(packet) ~= "table" or math.type(packet.occurrence) ~= "integer" or packet.value == nil then
     return { ok = false, error = "invalid host packet" }
@@ -59,12 +73,12 @@ function M.deliver(ctx, session_id, binding, name, packet)
     if key ~= "occurrence" and key ~= "value" then return { ok = false, error = "invalid host packet" } end
   end
   local payload = { packet.occurrence, packet.value }
-  local checked, validation = pcall(nefor.semantic_type.validate_value, input.port.type, payload)
+  local checked, validation = pcall(nefor.semantic_type.validate_value, input.type, payload)
   if not checked or not validation.ok then return { ok = false, error = "invalid host input value" } end
   if packet.occurrence <= 0 or packet.occurrence - 1 ~= ports.occurrence then return { ok = false, error = "stale host occurrence" } end
   ports.occurrence = packet.occurrence
-  ctx.topology:initial({ to = input.port, semantic_type = input.port.type,
-    semantic_type_id = input.port.type_id, content = { kind = wire, value = payload } })
+  ctx.topology:initial({ to = input, semantic_type = input.type,
+    semantic_type_id = input.type_id, content = { kind = wire, value = payload } })
   ctx.drain_topology()
   ctx.drain_operations()
   ctx.drain_topology()

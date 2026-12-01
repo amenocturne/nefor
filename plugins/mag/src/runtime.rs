@@ -1108,8 +1108,8 @@ fn parse_model_snapshot(
 /// program — replies `mag.run_result` with the sink's final result + output
 /// path in the same turn. An async program (a provider round-trip pending)
 /// defers the reply until `mag.run_complete`. Concurrent executes are
-/// accepted: each run lives in its own context and a run starting mid-flight
-/// touches nothing of the others.
+/// accepted within a session. A successful begin_run commits session handover
+/// before bootstrap, which can fail without restoring the reaped runs.
 async fn handle_execute(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     source: &str,
@@ -1198,6 +1198,8 @@ async fn handle_execute(
         _ => format!("{session_id}/{run_id}"),
     };
 
+    // No earlier validation may reap the incumbent. Bootstrap runs only after
+    // begin_run commits the new context and reaps runs from other sessions.
     let started_at = Instant::now();
     let begun = host.begin_run_with_principal(
         &run_id,
@@ -1207,17 +1209,14 @@ async fn handle_execute(
         Some(&conversation_id),
         model_snapshot.as_ref(),
     )?;
-    if begun.ok {
-        active.insert(run_id.clone(), ActiveExecute {
-            in_reply_to: in_reply_to.map(str::to_owned), started_at,
-        });
-    }
-    // The kernel reaps stale contexts from a previous session at the boundary.
-    settle_reaped(out_tx, host, active, bridge, &begun.reaped).await?;
     if !begun.ok {
         let msg = begun.error.unwrap_or_else(|| "begin_run failed".into());
-        return send_terminal(out_tx, run_result_failed(in_reply_to, &run_id, &msg, elapsed_ms(started_at))).await;
+        return send_event(out_tx, error_body(in_reply_to, &msg)).await;
     }
+    active.insert(run_id.clone(), ActiveExecute {
+        in_reply_to: in_reply_to.map(str::to_owned), started_at,
+    });
+    settle_reaped(out_tx, host, active, bridge, &begun.reaped).await?;
     if host.output_failed(&run_id)? {
         return settle_run(out_tx, host, active, bridge, &run_id).await;
     }
