@@ -4,6 +4,12 @@ local model_context = require("libs.model-context")
 local tool_protocol = require("nefor.tool_protocol")
 local tool_error_prefix = "[tool error] "
 
+function M.tool_context_entry(message)
+  local value = message.content
+  if tool_protocol.has_error(message) then value = tool_error_prefix .. message.error end
+  return {value = value, original_size = message.original_size, output_path = message.output_path}
+end
+
 local function content_chunk(content)
   if content == nil or content == "" then return nil end
   if type(content) == "string" then return { kind = "text", data = content } end
@@ -114,6 +120,7 @@ function M.new(options)
       allocation = allocation,
       original_size = allocation and message.original_size or nil,
       output_path = allocation and message.output_path or nil,
+      context_preview = allocation and message.context_preview or nil,
     }
     if not tool_protocol.has_error(message) then
       fields.result = message.content

@@ -2,9 +2,9 @@ import nefor.wire as wire
 import nefor.contracts as contracts
 
 type PersonNudge {text: String}
-type WorkflowResult {text: String}
-type NudgeOrigin = Person(Unit) | InternalAsyncCompletion(Unit)
-type TurnNudge {text: String, origin: NudgeOrigin}
+// Keep the raw body separate from its presentation so byte ranges name the artifact, not the frame.
+type WorkflowResult {before: String, text: String, after: String, output_path: contracts.OptionalIdentifier}
+type TurnNudge = Person(PersonNudge) | InternalAsyncCompletion(WorkflowResult)
 type Round {feedback: wire.ToolHandle, following: List<TurnNudge>}
 // Already resolved by the author-wired source. Compaction policy belongs to
 // the model node; changing generation settings does not change that policy.

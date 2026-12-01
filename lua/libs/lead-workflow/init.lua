@@ -1000,11 +1000,12 @@ local function new(opts, test_hooks)
       settle_request_run(run)
       return
     end
-    local content, read_error
+    local content, read_error, artifact_content
     if not failed then
       content = mag_result_text(body.result)
       if content == nil then
         content, read_error = read_output_file(body.output_path)
+        artifact_content = content
         if read_error then
           read_error = string.format("Could not read result output at %q: %s", body.output_path, read_error)
         end
@@ -1019,9 +1020,21 @@ local function new(opts, test_hooks)
         if owner then
           owner.owner_delivery_from[#owner.owner_delivery_from + 1] = run
           state.deferred_receipts[run.deferred_call_id] = run
+          local path
+          if completion.content_available and type(body.output_path) == "string" and body.output_path ~= "" then
+            -- Render the canonical artifact bytes on this route. An inline
+            -- TextAnswer, for example, can omit the persisted typed envelope.
+            artifact_content = artifact_content or read_output_file(body.output_path)
+            if artifact_content then
+              path = body.output_path
+              completion.output = artifact_content
+            end
+          end
+          local before, text, after = result_text.deferred_parts(completion)
           emit_as(SOURCE_NAME, "mag", graph_protocol.deferred_reply {
             id = run.deferred_call_id, disposition = "deliver",
-            value = {text = result_text.format_deferred(completion)},
+            value = {before = before, text = text, after = after,
+              output_path = {present = path ~= nil, value = path or ""}},
           })
           return
         end

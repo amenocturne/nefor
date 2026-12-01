@@ -14,9 +14,37 @@ local M = {}
 M.turn_cancelled = {wire="nefor.turn.Cancelled", type={kind="named", name="nefor.turn.Cancelled", arguments={}}, required=false}
 M.turn_completed = {wire="nefor.turn.Completed", type={kind="primitive", name="Unit"}, required=false}
 
-local function nudge_message(nudge)
-  return { role = "user", content = nudge.text,
-    input_cause = nudge.origin.constructor == "InternalAsyncCompletion" and input_causes.internal_async_completion or nil }
+local model_context = require("libs.model-context")
+
+local function project_feedback(nudges, tools)
+  local entries, slots, has_workflows = {}, {}, false
+  for i, message in ipairs(tools or {}) do
+    entries[i] = conversation_facts.tool_context_entry(message)
+  end
+  for i, nudge in ipairs(nudges or {}) do
+    if nudge.constructor == "InternalAsyncCompletion" then
+      local result = nudge.value
+      entries[#entries + 1] = {value = result.text,
+        output_path = result.output_path.present and result.output_path.value or nil}
+      slots[i], has_workflows = #entries, true
+    end
+  end
+  -- A continuation's tool results precede its FIFO nudges. Allocate both at
+  -- once, leaving person messages out of the byte budget altogether.
+  local projected = has_workflows and model_context.project_tool_contents(entries)
+  if projected then
+    for i, message in ipairs(tools or {}) do
+      if type(projected[i]) == "string" then message.context_preview = projected[i] end
+    end
+  end
+  local messages = {}
+  for i, nudge in ipairs(nudges or {}) do
+    local value = nudge.value
+    messages[i] = slots[i] and {role = "user", content = value.before .. projected[slots[i]] .. value.after,
+      input_cause = input_causes.internal_async_completion}
+      or {role = "user", content = value.text}
+  end
+  return messages
 end
 
 local DIAGNOSTIC_LIMIT = 160
@@ -1076,9 +1104,7 @@ function M.construct(id, params, emit, options)
       local prompt
       prompt_tail = prompt_tail + 1
       if input.constructor == "Followup" then
-        local messages = {}
-        for _, nudge in ipairs(input.value) do messages[#messages + 1] = nudge_message(nudge) end
-        prompt = { messages = messages }
+        prompt = { messages = project_feedback(input.value) }
       elseif input.constructor == "Projected" then
         -- Projection keeps native messages on the envelope across Pack.
         local messages = incoming.message.messages
@@ -1106,9 +1132,6 @@ function M.construct(id, params, emit, options)
     if (draining and not interruption) or boundary_wait or compact_wait or next(delivery_requests) ~= nil then
       if full_turn and discard then discard("feedback_while_unavailable") end
       return nil
-    end
-    local function append_following()
-      for _, nudge in ipairs(following or {}) do state:append(nudge_message(nudge)) end
     end
     local slots = continuation_slots
     continuation_slots = nil
@@ -1190,6 +1213,10 @@ function M.construct(id, params, emit, options)
       end
       finish_cancel(interruption)
       return nil
+    end
+    local following_messages = project_feedback(following, continuation)
+    local function append_following()
+      for _, message in ipairs(following_messages) do state:append(message) end
     end
     if held_batch then
       local batch = held_batch

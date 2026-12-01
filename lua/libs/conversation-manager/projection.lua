@@ -52,7 +52,11 @@ local function continuation_contents(conversation, assistant_id)
     local exchange = conversation.exchange_by_id[id]
     if exchange.allocation == "continuation" then
       local value = settlement_content(exchange)
-      if value ~= nil then
+      -- The worker can allocate against workflow results in the same round.
+      -- Replay must use that text rather than expand it with a tool-only budget.
+      if exchange.context_preview ~= nil then
+        by_exchange[id] = exchange.context_preview
+      elseif value ~= nil then
         ids[#ids + 1] = id
         entries[#entries + 1] = { value = value,
           original_size = exchange.original_size, output_path = exchange.output_path }

@@ -2226,3 +2226,61 @@ fn first_project_action_announces_skills_to_its_agent_only() {
         "resumed lead verified project skills"
     );
 }
+
+#[test]
+fn starter_relays_a_bounded_deferred_result_to_its_worker() {
+    let dir = isolated_starter("deferred-worker-");
+    std::fs::copy(
+        root().join("engine/tests/agentic_cli_mock_e2e/deferred_worker_provider.lua"),
+        dir.join("fixture-config/mock-provider/acceptance.lua"),
+    )
+    .unwrap();
+    let output = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--mode",
+            "yolo",
+            "--format",
+            "json",
+            "--prompt",
+            "DEFERRED_WORKER_PROBE",
+        ],
+    );
+    let result: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+    assert_eq!(result["status"], "success");
+    let session = result["session_id"].as_str().unwrap();
+    let persisted = std::fs::read_to_string(
+        dir.join("data/nefor/sessions")
+            .join(format!("{session}.jsonl")),
+    )
+    .unwrap();
+    let bodies: Vec<serde_json::Value> = persisted
+        .lines()
+        .filter_map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+            let env: serde_json::Value = serde_json::from_str(row["payload"].as_str()?).ok()?;
+            Some(env["body"].clone())
+        })
+        .collect();
+    assert!(bodies.iter().any(|e| e["kind"] == "mag.run_result"
+        && e["result"]["value"]["value"] == "Worker consumed deferred child."));
+    let relay = bodies
+        .iter()
+        .find(|e| {
+            e["kind"] == "mag.deferred_reply"
+                && e["value"]["text"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("child-start:"))
+        })
+        .unwrap();
+    let raw = relay["value"]["text"].as_str().unwrap();
+    let envelope: serde_json::Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(
+        envelope["value"],
+        format!("child-start:{}:child-end", "⛰é🙂".repeat(5000))
+    );
+    let path = relay["value"]["output_path"]["value"].as_str().unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
+}

@@ -275,6 +275,10 @@ local function finish_exchange(c, event, status, field)
   if event.error_format == "prefixed" and type(event.error) ~= "string" then
     return err("invalid_tool_error_format", { exchange_id = exchange.id })
   end
+  if event.context_preview ~= nil and (event.allocation ~= "continuation" or type(event.context_preview) ~= "string") then
+    return err("invalid_tool_context_preview", { exchange_id = exchange.id })
+  end
+  exchange.context_preview = event.context_preview
   exchange.allocation = event.allocation
   exchange.original_size = event.original_size
   exchange.output_path = event.output_path

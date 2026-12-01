@@ -128,7 +128,7 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
         return {status="ok"}
       end
       local origin = tag == "Nudge" and "Person" or "InternalAsyncCompletion"
-      nudges[#nudges+1] = {text=value.text, origin={constructor=origin, value=nefor.json.decode("null")}}
+      nudges[#nudges+1] = {constructor=origin, value=value}
       if phase == "idle" then phase = "active"; send("Followup", take_nudges()) end
     elseif phase ~= "active" then
       local discard = incoming.arrival and incoming.arrival.discard_tool_batch

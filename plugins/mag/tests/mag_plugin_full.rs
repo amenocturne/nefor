@@ -362,7 +362,7 @@ pub mod kernel {
             let b = start("starter-b");
             assert_ne!(a, b);
             let notice = |id: &str, text: &str| {
-                let reply = json!({"id":id,"disposition":"deliver","value":{"text":text}});
+                let reply = json!({"id":id,"disposition":"deliver","value":workflow_result(text)});
                 host.bus_deferred_reply(reply.as_object().unwrap()).unwrap()
             };
             let ack = |id: &str, mode| {
@@ -583,6 +583,216 @@ pub mod kernel {
             assert_eq!(text, ["Explicit new turn"]);
         }
 
+        fn workflow_result(text: &str) -> JsonValue {
+            serde_json::json!({"before":"", "text":text, "after":"", "output_path":{"present":false,"value":""}})
+        }
+
+        #[test]
+        fn workflow_results_share_the_tool_continuation_budget() {
+            use serde_json::json;
+            let host = shipped_host();
+            let run = "workflow-result-budget";
+            let source = include_str!("fixtures/workflow-result-cause.mag")
+                .replace("tools: [\"mag-apply\"]", "tools: [\"mag-apply\", \"echo\"]");
+            let mut graph = compile_mag_source(&host, run, &source);
+            let prompt = graph["actors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|actor| actor["id"] == "prompt")
+                .unwrap()["input"]
+                .clone();
+            let original = json!([
+                {"role":"user", "content":{"mag_type":{"version":2,"root":{"kind":"string"}}, "value":"Start"}},
+                {"role":"user", "content":{"mag_type":{"version":2,"root":{"kind":"int"}}, "value":42}}
+            ]);
+            // Replace the source bootstrap with a mock caller's native envelope.
+            assert_eq!(graph["messages"].as_array().unwrap().len(), 1);
+            graph["messages"][0] = json!({
+                "to": prompt,
+                "semantic_type": prompt["type"],
+                "semantic_type_id": prompt["type_id"],
+                "transforms": [],
+                "content": {"kind":prompt["wire"], "value":{"content":"Start"}, "messages":original}
+            });
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host.start(run, &graph).unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let drain = || drain_canonical(&host).unwrap();
+            let initial = drain();
+            let children = ["first", "second", "third", "later"];
+            let mut calls: Vec<_> = children
+                .iter()
+                .map(|id| json!({"id":id,"name":"mag-apply","args":{"label":id}}))
+                .collect();
+            calls.push(json!({"id":"ordinary","name":"echo","args":{}}));
+            mock_reply(
+                &host,
+                tool_invoke(&initial, "mock-provider"),
+                json!({"finish_reason":"tool_calls","tool_calls":calls}),
+                None,
+            );
+            let dispatched = drain();
+            let artifact = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+            let bodies: Vec<_> = children
+                .iter()
+                .map(|label| format!("{label}:{}:end-{label}", "⛰é🙂".repeat(5000)))
+                .collect();
+            let path = artifact.path().join("child.output");
+            std::fs::write(&path, &bodies[0]).unwrap();
+            let terminal = |index: usize, call: &Map<String, JsonValue>| {
+                let mut value = workflow_result(&bodies[index]);
+                value["before"] = json!("--- output ---\n");
+                value["after"] = json!("\n--- end ---");
+                if index == 0 {
+                    value["output_path"] = json!({"present":true,"value":path});
+                }
+                let reply = json!({"id":call["id"],"disposition":"deliver","value":value});
+                assert_eq!(
+                    host.bus_deferred_reply(reply.as_object().unwrap())
+                        .unwrap()
+                        .as_deref(),
+                    Some(run)
+                );
+            };
+            let relay = |index: usize| {
+                let call = dispatched
+                    .iter()
+                    .find(|e| {
+                        e.get("args")
+                            .is_some_and(|args| args["args"]["label"] == children[index])
+                    })
+                    .unwrap();
+                mock_reply(&host, call, json!({"status":"executing"}), Some("async"));
+                terminal(index, call);
+            };
+            for i in [0, 1, 2] {
+                relay(i);
+            }
+            // Acknowledge the last child now but delay its terminal reply.
+            let later = dispatched
+                .iter()
+                .find(|e| {
+                    e.get("args")
+                        .is_some_and(|args| args["args"]["label"] == "later")
+                })
+                .unwrap();
+            mock_reply(&host, later, json!({"status":"executing"}), Some("async"));
+            assert!(!drain()
+                .iter()
+                .any(|e| e.get("name").is_some_and(|name| name == "mock-provider")));
+            let tool = "tool:".to_owned() + &"λ🙂".repeat(8000);
+            mock_reply(&host, tool_invoke(&dispatched, "echo"), json!(tool), None);
+            let round = drain();
+            let request = tool_invoke(&round, "mock-provider");
+            let view = |events: &[Map<String, JsonValue>]| {
+                let mut query = events
+                    .iter()
+                    .find(|e| e["kind"] == "conversation.context.request")
+                    .unwrap()
+                    .clone();
+                query.insert("view".into(), json!("history"));
+                let output =
+                    crate::canonical_conversation::handle(&host.lua, &query, "openai-provider");
+                output["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find_map(|e| e["body"]["context"]["messages"].as_array())
+                    .unwrap()
+                    .clone()
+            };
+            let check_preview = |preview: &str, raw: &str, artifact: Option<&std::path::Path>| {
+                let (head, rest) = preview
+                    .split_once("\n\n[output truncated: original ")
+                    .unwrap();
+                let (original, rest) = rest.split_once(" bytes; omitted ").unwrap();
+                let (count, rest) = rest
+                    .split_once(" bytes at zero-based half-open range [")
+                    .unwrap();
+                let (start, rest) = rest.split_once(", ").unwrap();
+                let (end, rest) = rest.split_once("). ").unwrap();
+                let (location, tail) = rest.split_once("]\n\n").unwrap();
+                let (start, end): (usize, usize) = (start.parse().unwrap(), end.parse().unwrap());
+                assert_eq!(original.parse::<usize>().unwrap(), raw.len());
+                assert_eq!(count.parse::<usize>().unwrap(), end - start);
+                assert_eq!(head, &raw[..start]);
+                assert_eq!(tail, &raw[end..]);
+                if let Some(path) = artifact {
+                    assert_eq!(location, format!("Full output: {}", path.display()));
+                    let bytes = std::fs::read(path).unwrap();
+                    assert_eq!(bytes, raw.as_bytes());
+                    assert_eq!(
+                        [head.as_bytes(), &bytes[start..end], tail.as_bytes()].concat(),
+                        bytes
+                    );
+                } else {
+                    assert_eq!(
+                        location,
+                        "Full output is unavailable (no persisted output path)."
+                    );
+                }
+            };
+            let messages = view(&round);
+            let assistant = messages
+                .iter()
+                .rposition(|m| m["role"] == "assistant")
+                .unwrap();
+            let feedback = &messages[assistant + 1..];
+            assert_eq!(feedback.len(), 9);
+            for (message, id) in feedback[..5]
+                .iter()
+                .zip(children.into_iter().chain(["ordinary"]))
+            {
+                assert_eq!(message["role"], "tool");
+                assert_eq!(message["tool_call_id"], id);
+            }
+            assert_eq!(feedback[5]["role"], "user");
+            assert_eq!(feedback[5]["content"], "From a person");
+            let tool_preview = feedback[4]["content"].as_str().unwrap();
+            check_preview(tool_preview, &tool, None);
+            let child_preview = |message: &JsonValue| -> String {
+                assert_eq!(message["role"], "user");
+                assert_eq!(message["input_cause"], "internal_async_completion");
+                message["content"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("--- output ---\n")
+                    .unwrap()
+                    .strip_suffix("\n--- end ---")
+                    .unwrap()
+                    .to_owned()
+            };
+            let mut used: usize = feedback[..5]
+                .iter()
+                .map(|m| m["content"].as_str().unwrap().len())
+                .sum();
+            for (i, message) in feedback[6..].iter().enumerate() {
+                let body = child_preview(message);
+                check_preview(&body, &bodies[i], (i == 0).then_some(path.as_path()));
+                assert!(body.len() < 32 * 1024);
+                used += body.len();
+            }
+            assert!((95 * 1024..=96 * 1024).contains(&used), "used {used} bytes");
+            mock_reply(
+                &host,
+                request,
+                json!({"finish_reason":"stop","text":"Turn done"}),
+                None,
+            );
+            drain();
+            terminal(3, later);
+            let followup = drain();
+            let messages = view(&followup);
+            let body = child_preview(messages.last().unwrap());
+            check_preview(&body, &bodies[3], None);
+            assert!(
+                (32 * 1024 - 10..=32 * 1024).contains(&body.len()),
+                "later preview was {} bytes",
+                body.len()
+            );
+        }
+
         #[test]
         fn authored_nudges_preserve_projected_prompt_and_workflow_result_cause() {
             use serde_json::json;
@@ -678,7 +888,7 @@ pub mod kernel {
                 .unwrap()
             };
             let completion = |id: &str, text: &str| {
-                let reply = json!({"id":id,"disposition":"deliver","value":{"text":text}});
+                let reply = json!({"id":id,"disposition":"deliver","value":workflow_result(text)});
                 assert_eq!(
                     host.bus_deferred_reply(reply.as_object().unwrap())
                         .unwrap()
@@ -822,7 +1032,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .unwrap()
                 .result
                 .unwrap();
-            let deferred = |id| json!({"id":id,"disposition":"deliver","value":{"text":child_result["value"]["value"]}});
+            let deferred = |id| json!({"id":id,"disposition":"deliver","value":workflow_result(child_result["value"]["value"].as_str().unwrap())});
             assert!(host
                 .bus_deferred_reply(deferred("child-call").as_object().unwrap())
                 .unwrap()
@@ -1008,7 +1218,8 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             };
             let ack = |call| mock_reply(&host, call, json!({"status":"executing"}), Some("async"));
             let relay = |call: &Map<String, JsonValue>, text| {
-                let reply = json!({"id":call["id"],"disposition":"deliver","value":{"text":text}});
+                let reply =
+                    json!({"id":call["id"],"disposition":"deliver","value":workflow_result(text)});
                 assert_eq!(
                     host.bus_deferred_reply(reply.as_object().unwrap())
                         .unwrap()
@@ -1255,8 +1466,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                         .unwrap()
                 };
                 mock_reply(&host, barrier("deliver-note"), mock_barrier_result(), None);
-                let child =
-                    json!({"id":apply["id"],"disposition":"deliver","value":{"text":"Late child"}});
+                let child = json!({"id":apply["id"],"disposition":"deliver","value":workflow_result("Late child")});
                 assert_eq!(
                     host.bus_deferred_reply(child.as_object().unwrap())
                         .unwrap()
@@ -1736,7 +1946,8 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             };
             let id = invoke("deliver");
             ack(id);
-            let reply = json!({"id":id,"disposition":"deliver","value":{"text":"From a workflow"}});
+            let reply =
+                json!({"id":id,"disposition":"deliver","value":workflow_result("From a workflow")});
             assert_eq!(
                 host.bus_deferred_reply(reply.as_object().unwrap())
                     .unwrap()
@@ -2048,7 +2259,10 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let _ = std::fs::remove_dir_all(&source_dir);
             std::fs::create_dir_all(&source_dir).expect("create shell test workspace");
             std::fs::write(source_dir.join("main.mag"), source).expect("write shell test program");
-            if matches!(name, "deferred-workflow" | "workflow-result-cause") {
+            if matches!(
+                name,
+                "deferred-workflow" | "workflow-result-cause" | "workflow-result-budget"
+            ) {
                 std::fs::write(source_dir.join("args.json"), "{}").expect("write mock args");
             }
             let contracts = host.registry_contracts().expect("runtime contracts");
