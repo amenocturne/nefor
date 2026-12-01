@@ -397,22 +397,19 @@ async fn dispatch_event(
     let cancel_kind = format!("{PLUGIN_NAME}.tool.cancel");
     let set_mode_kind = format!("{PLUGIN_NAME}.set_mode");
 
-    if kind == advertise_kind {
-        handle_tools_advertise(out_tx, body, state).await?;
-    } else if kind == invoke_kind {
-        handle_tool_invoke(out_tx, body, state).await?;
-    } else if kind == cancel_kind {
-        handle_tool_cancel(out_tx, body, state).await?;
-    } else if kind == "tool.prepared" {
-        handle_tool_prepared(out_tx, body, state).await?;
-    } else if kind == "tool.stream" {
-        handle_tool_stream(out_tx, body, state).await?;
-    } else if kind == "tool.result" {
-        handle_tool_result(out_tx, body, state).await?;
-    } else if kind == "tool.permission_response" {
-        handle_permission_response(out_tx, body, state).await?;
-    } else if kind == set_mode_kind {
-        handle_set_mode(out_tx, body, state).await?;
+    let approved = match kind {
+        "tool.prepared" => settle_prepared(out_tx, body, state).await?,
+        "tool.permission_response" => settle_permission_response(out_tx, body, state).await?,
+        _ if kind == advertise_kind => return handle_tools_advertise(out_tx, body, state).await,
+        _ if kind == invoke_kind => return handle_tool_invoke(out_tx, body, state).await,
+        _ if kind == cancel_kind => return handle_tool_cancel(out_tx, body, state).await,
+        "tool.stream" => return handle_tool_stream(out_tx, body, state).await,
+        "tool.result" => return handle_tool_result(out_tx, body, state).await,
+        _ if kind == set_mode_kind => return handle_set_mode(out_tx, body, state).await,
+        _ => return Ok(()),
+    };
+    if let Some(call) = approved {
+        execute(out_tx, state, call).await?;
     }
     Ok(())
 }
@@ -974,17 +971,18 @@ async fn prepare(
     Ok(())
 }
 
-/// The source's answer to a prepare request: apply the decision table.
-async fn handle_tool_prepared(
+/// Apply the decision table without dispatching the invocation.
+/// Only an approved call is handed back; prompts and refusals are sent here.
+async fn settle_prepared(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
     state: &mut GateState,
-) -> Result<(), TransportError> {
+) -> Result<Option<PendingApproval>, TransportError> {
     let Some(inner_id) = body.get("id").and_then(Value::as_str) else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(call) = state.preparing.remove(inner_id) else {
-        return Ok(());
+        return Ok(None);
     };
     let approval_policy = call.approval_policy;
     let stated_reason = body
@@ -996,23 +994,25 @@ async fn handle_tool_prepared(
         Some(decision) => match Assessment::parse(decision) {
             Some(assessment) => assessment,
             None => {
-                return fail(
+                fail(
                     out_tx,
                     state,
                     &call,
                     &format!("its source answered with the unknown decision `{decision}`"),
                 )
-                .await
+                .await?;
+                return Ok(None);
             }
         },
         None => {
-            return fail(
+            fail(
                 out_tx,
                 state,
                 &call,
                 "its source answered without a decision",
             )
-            .await
+            .await?;
+            return Ok(None);
         }
     };
     let (assessment, reason) = if state.denied.contains(&call.name) {
@@ -1022,28 +1022,30 @@ async fn handle_tool_prepared(
             (Assessment::Safe, _) => (assessment, ""),
             (_, Some(reason)) => (assessment, reason),
             (_, None) => {
-                return fail(
+                fail(
                     out_tx,
                     state,
                     &call,
                     "its source gave no reason for a decision that is not `safe`",
                 )
-                .await
+                .await?;
+                return Ok(None);
             }
         }
     };
     match verdict(approval_policy, state.mode, assessment) {
-        Verdict::Run => execute(out_tx, state, call).await,
+        Verdict::Run => return Ok(Some(call)),
         Verdict::Ask => {
             let request = permission_request_body(&call, approval_policy, reason);
             state.awaiting_approval.insert(call.outer_id.clone(), call);
-            send_event(out_tx, request).await
+            send_event(out_tx, request).await?;
         }
         Verdict::Deny => {
             let message = denial_message(&call.name, approval_policy, reason);
-            deny(out_tx, state, &call, &message).await
+            deny(out_tx, state, &call, &message).await?;
         }
     }
+    Ok(None)
 }
 
 /// End a call that could not be decided. This is an error, not a denial: no
@@ -1203,14 +1205,15 @@ async fn handle_tool_result(
     send_event(out_tx, out).await
 }
 
-async fn handle_permission_response(
+/// Consume the popup response once, returning the call only if approved.
+async fn settle_permission_response(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
     state: &mut GateState,
-) -> Result<(), TransportError> {
+) -> Result<Option<PendingApproval>, TransportError> {
     let outer_id = match body.get("id").and_then(Value::as_str) {
         Some(s) => s.to_owned(),
-        None => return Ok(()),
+        None => return Ok(None),
     };
     let decision = body
         .get("decision")
@@ -1220,24 +1223,23 @@ async fn handle_permission_response(
     let Some(mut approval) = state.awaiting_approval.remove(&outer_id) else {
         // No matching pending request — likely a stale response or one
         // belonging to a different gate. Drop silently.
-        return Ok(());
+        return Ok(None);
     };
 
     if decision == "approve" {
         approval.args = body.get("args").cloned().unwrap_or(approval.args);
-        execute(out_tx, state, approval).await?;
-    } else {
-        // Optional `reason` carries context from a non-user approver. When
-        // present we surface it verbatim in the tool.result.error so the
-        // agent learns why and what to do next.
-        let reason = body.get("reason").and_then(Value::as_str);
-        let error_msg = match reason {
-            Some(r) if !r.is_empty() => format!("tool `{}` denied: {r}", approval.name),
-            _ => format!("tool `{}` denied by user", approval.name),
-        };
-        deny(out_tx, state, &approval, &error_msg).await?;
+        return Ok(Some(approval));
     }
-    Ok(())
+    // Optional `reason` carries context from a non-user approver. When
+    // present we surface it verbatim in the tool.result.error so the
+    // agent learns why and what to do next.
+    let reason = body.get("reason").and_then(Value::as_str);
+    let error_msg = match reason {
+        Some(r) if !r.is_empty() => format!("tool `{}` denied: {r}", approval.name),
+        _ => format!("tool `{}` denied by user", approval.name),
+    };
+    deny(out_tx, state, &approval, &error_msg).await?;
+    Ok(None)
 }
 
 // ---- body constructors -----------------------------------------------------
@@ -1617,7 +1619,7 @@ mod tests {
     ) {
         answer["kind"] = json!("tool.prepared");
         answer["id"] = prepare["id"].clone();
-        handle_tool_prepared(tx, answer.as_object().unwrap(), state)
+        dispatch_event(tx, answer.as_object().unwrap(), state)
             .await
             .unwrap();
     }
@@ -1672,9 +1674,9 @@ mod tests {
         assert_eq!(error["kind"], "tool.result");
         assert_eq!(error["id"], "outer");
         handle_tool_result(&tx, &body, &mut state).await.unwrap();
-        handle_permission_response(
+        dispatch_event(
             &tx,
-            &json!({"id": "outer", "decision": "approve"})
+            &json!({"kind": "tool.permission_response", "id": "outer", "decision": "approve"})
                 .as_object()
                 .unwrap()
                 .clone(),
@@ -2320,7 +2322,7 @@ mod tests {
             relay(prepare);
             let prepared = one();
             assert_eq!(prepared["kind"], "tool.prepared");
-            handle_tool_prepared(&tx, prepared.as_object().unwrap(), &mut state)
+            dispatch_event(&tx, prepared.as_object().unwrap(), &mut state)
                 .await
                 .unwrap();
             if name == "write_file" {
@@ -2328,8 +2330,9 @@ mod tests {
                 assert_eq!(prompt["kind"], "chat.tool.permission_request");
                 assert_eq!(prompt["id"], outer);
                 assert!(rx.try_recv().is_err() && drain().is_empty());
-                let approve = json!({"id": outer, "decision": "approve"});
-                handle_permission_response(&tx, approve.as_object().unwrap(), &mut state)
+                let approve =
+                    json!({"kind": "tool.permission_response", "id": outer, "decision": "approve"});
+                dispatch_event(&tx, approve.as_object().unwrap(), &mut state)
                     .await
                     .unwrap();
             }
@@ -2996,9 +2999,7 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        handle_permission_response(&tx, &response, &mut state)
-            .await
-            .unwrap();
+        dispatch_event(&tx, &response, &mut state).await.unwrap();
         let forwarded: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
         assert_eq!(
             forwarded["body"]["invocation"]["session_id"],
@@ -3215,9 +3216,7 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        handle_permission_response(&tx, &response, &mut state)
-            .await
-            .unwrap();
+        dispatch_event(&tx, &response, &mut state).await.unwrap();
 
         let msg = rx.recv().await.unwrap();
         let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
@@ -3269,9 +3268,7 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        handle_permission_response(&tx, &response, &mut state)
-            .await
-            .unwrap();
+        dispatch_event(&tx, &response, &mut state).await.unwrap();
 
         let msg = rx.recv().await.unwrap();
         let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
@@ -3315,9 +3312,7 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        handle_permission_response(&tx, &response, &mut state)
-            .await
-            .unwrap();
+        dispatch_event(&tx, &response, &mut state).await.unwrap();
 
         let msg = rx.recv().await.unwrap();
         let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
@@ -3366,9 +3361,7 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        handle_permission_response(&tx, &response, &mut state)
-            .await
-            .unwrap();
+        dispatch_event(&tx, &response, &mut state).await.unwrap();
 
         let msg = rx.recv().await.unwrap();
         let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
@@ -3631,7 +3624,7 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        handle_permission_response(&tx, &stale_approval, &mut state)
+        dispatch_event(&tx, &stale_approval, &mut state)
             .await
             .unwrap();
         handle_tool_cancel(&tx, &cancel, &mut state).await.unwrap();
@@ -3911,9 +3904,7 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        handle_permission_response(&tx, &approve, &mut state)
-            .await
-            .unwrap();
+        dispatch_event(&tx, &approve, &mut state).await.unwrap();
         let _ = rx.recv().await.unwrap(); // basic-tools.tool.invoke forwarded
 
         // Second invoke: bash(ls -la). Same tool, different args.
@@ -4296,6 +4287,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn settlement_hands_off_automatic_and_popup_approvals_without_dispatching() {
+        for assessment in ["safe", "unsure"] {
+            let (mut state, tx, mut rx) = gate_with_tool(GateMode::Safe, false).await;
+            let request = call("outer-1", Some("Default"));
+            handle_tool_invoke(&tx, &request, &mut state).await.unwrap();
+            let prepare = next(&mut rx);
+            let prepared = json!({
+                "kind": "tool.prepared", "id": prepare["id"],
+                "decision": assessment, "reason": "it publishes"
+            });
+            let prepared = prepared.as_object().unwrap();
+            let approved = settle_prepared(&tx, prepared, &mut state).await.unwrap();
+            let approved = if assessment == "unsure" {
+                assert!(approved.is_none());
+                assert_eq!(next(&mut rx)["kind"], "chat.tool.permission_request");
+                assert!(rx.try_recv().is_err());
+                let response = json!({
+                    "kind": "tool.permission_response", "id": "outer-1",
+                    "decision": "approve", "args": {"edited": true}
+                });
+                let approved =
+                    settle_permission_response(&tx, response.as_object().unwrap(), &mut state)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(approved.args, response["args"]);
+                approved
+            } else {
+                let approved = approved.unwrap();
+                assert_eq!(approved.args, request["args"]);
+                approved
+            };
+            assert_eq!(approved.inner_id, prepare["id"]);
+            assert_eq!(approved.outer_id, "outer-1");
+            assert!(
+                rx.try_recv().is_err(),
+                "approval must not send an invocation"
+            );
+
+            let args = approved.args.clone();
+            execute(&tx, &mut state, approved).await.unwrap();
+            let forwarded = next(&mut rx);
+            assert_eq!(forwarded["kind"], "tools.tool.invoke");
+            assert_eq!(forwarded["id"], prepare["id"]);
+            assert_eq!(forwarded["args"], args);
+            dispatch_event(&tx, prepared, &mut state).await.unwrap();
+            assert!(
+                rx.try_recv().is_err(),
+                "a duplicate prepare reply cannot forward again"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn an_approved_call_executes_the_prepared_call_and_a_refused_one_is_dropped() {
         let (mut state, tx, mut rx) = gate_with_tool(GateMode::Safe, false).await;
         let prepare = invoke_assessed(
@@ -4309,13 +4354,20 @@ mod tests {
         assert_eq!(next(&mut rx)["kind"], "chat.tool.permission_request");
         let approve =
             json!({"kind": "tool.permission_response", "id": "outer-1", "decision": "approve"});
-        handle_permission_response(&tx, approve.as_object().unwrap(), &mut state)
+        dispatch_event(&tx, approve.as_object().unwrap(), &mut state)
             .await
             .unwrap();
         let invoke = next(&mut rx);
         assert_eq!(invoke["kind"], "tools.tool.invoke");
         assert_eq!(invoke["id"], prepare["id"]);
         assert_eq!(invoke["approval_policy"], "Default");
+        dispatch_event(&tx, approve.as_object().unwrap(), &mut state)
+            .await
+            .unwrap();
+        assert!(
+            rx.try_recv().is_err(),
+            "popup approval forwards exactly once"
+        );
 
         let (mut state, tx, mut rx) = gate_with_tool(GateMode::Safe, false).await;
         let prepare = invoke_assessed(
@@ -4329,7 +4381,7 @@ mod tests {
         let _request = next(&mut rx);
         let refuse =
             json!({"kind": "tool.permission_response", "id": "outer-1", "decision": "deny"});
-        handle_permission_response(&tx, refuse.as_object().unwrap(), &mut state)
+        dispatch_event(&tx, refuse.as_object().unwrap(), &mut state)
             .await
             .unwrap();
         assert_eq!(next(&mut rx)["error"], "tool `tool` denied by user");
