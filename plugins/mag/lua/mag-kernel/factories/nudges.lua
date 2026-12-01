@@ -27,7 +27,7 @@ M.declaration = {
   params = {}, inputs = {event="nefor.nudges.Input"}, outputs = {OUT, ANSWER}, signals = {},
 }
 
-function M.construct(id, _, emit)
+local function construct(id, emit, until_completion)
   local active, prompts, nudges = false, {}, {}
   local function send(tag, value, observation, discard)
     emit({kind=OUT, from=id, value={constructor=tag, value=value}}, observation, discard)
@@ -57,15 +57,15 @@ function M.construct(id, _, emit)
       if discard then discard("feedback_without_open_inbox_turn") end
       return fail("nudges '" .. id .. "' received feedback without an open turn; route the starting input through this node")
     elseif tag == "Results" then
-      local following = take_nudges()
+      local following = until_completion and nefor.json.mark_array({}) or take_nudges()
       local arrival = incoming.arrival
       local observation = arrival and arrival.observation
       if observation then
         observation = {kind=observation.kind, value={constructor="Resume", value={feedback=observation.value.value, following=following}}}
       end
       send("Resume", {feedback=value, following=following}, observation, arrival and arrival.discard_tool_batch)
-    elseif tag == "Answer" then
-      emit({kind=ANSWER, from=id, value=value})
+    elseif tag == "Answer" or tag == "Completed" then
+      if tag == "Answer" then emit({kind=ANSWER, from=id, value=value}) end
       if #nudges > 0 then send("Followup", take_nudges())
       elseif #prompts > 0 then send("Start", table.remove(prompts, 1))
       else active = false end
@@ -77,4 +77,24 @@ function M.construct(id, _, emit)
   emit({kind=kinds.ready, from=id})
   return instance
 end
+function M.construct(id, _, emit) return construct(id, emit, false) end
+
+local completion_input = {kind="adt", name="nefor.nudges.CompletionInput", arguments={}, constructors={
+  {name="Completed", payload={kind="primitive", name="Unit"}},
+}}
+for _, alternative in ipairs(input.constructors) do
+  if alternative.name ~= "Answer" then
+    table.insert(completion_input.constructors, alternative)
+  end
+end
+M.until_completion = {
+  declaration = {
+    name = "completion-nudges", approval = M.declaration.approval,
+    semantic = {input=completion_input, output=release,
+      inputs={{wire="nefor.nudges.CompletionInput", type=completion_input}},
+      outputs={{wire=OUT, type=release}}},
+    params = {}, inputs = {event="nefor.nudges.CompletionInput"}, outputs = {OUT}, signals = {},
+  },
+  construct = function(id, _, emit) return construct(id, emit, true) end,
+}
 return M

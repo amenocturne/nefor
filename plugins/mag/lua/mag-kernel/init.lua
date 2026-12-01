@@ -89,12 +89,14 @@ local function build_registry()
   seed(llm.full_turn)
   seed(llm.prompt_only)
   seed(structured_output)
+  seed(structured_output.full_turn)
   seed(dynamic_each)
   seed(dynamic_index)
   seed(dynamic_output)
   seed(dynamic_all)
   seed(retry_gate)
   seed(nudges)
+  seed(nudges.until_completion)
   seed(require("factories.options"))
   seed(run_tool)
   seed(tool_result)
@@ -146,6 +148,7 @@ local function has_model_context(factory)
       or factory == "nefor.factory.model-turn" or factory == "model-turn"
       or factory == "nefor.factory.model-prompt" or factory == "model-prompt"
       or factory == "nefor.factory.structured-output" or factory == "structured-output"
+      or factory == "nefor.factory.structured-turn" or factory == "structured-turn"
       or factory == "nefor.factory.run-tool" or factory == "run-tool"
 end
 

@@ -100,7 +100,7 @@ local function provider_error(detail)
   return { message = tostring(detail), detail = option(nil) }
 end
 
-function M.construct(id, params, emit, deps)
+local function construct(id, params, emit, deps, full_turn)
   params = params or {}
   deps = deps or {}
   if type(params.schema) ~= "table" then
@@ -275,6 +275,8 @@ function M.construct(id, params, emit, deps)
     compaction = deps.compaction,
     diagnostic = deps.diagnostic,
     name = "structured-output",
+    full_turn = full_turn,
+    report_turn_completion = full_turn,
     on_turn_start = function(state)
       last_output = nefor.json.decode("null")
       directory = nefor.fs.data_root() .. "/output-drafts/" .. nefor.opaque_id()
@@ -330,5 +332,29 @@ function M.construct(id, params, emit, deps)
     end,
   })
 end
+
+function M.construct(id, params, emit, deps)
+  return construct(id, params, emit, deps, false)
+end
+
+local turn = require("factories.llm").full_turn.declaration
+local completed = boundary.turn_completed
+M.full_turn = {
+  declaration = {
+    name = "structured-turn",
+    approval = M.declaration.approval,
+    type_variables = M.declaration.type_variables,
+    semantic = {
+      input = turn.semantic.input, output = M.declaration.semantic.output,
+      inputs = turn.semantic.inputs,
+      outputs = {turn.semantic.outputs[1], M.declaration.semantic.outputs[2], completed},
+    },
+    params = M.declaration.params,
+    inputs = turn.inputs,
+    outputs = {turn.outputs[1], RESULT, completed.wire},
+    signals = M.declaration.signals,
+  },
+  construct = function(id, params, emit, deps) return construct(id, params, emit, deps, true) end,
+}
 
 return M

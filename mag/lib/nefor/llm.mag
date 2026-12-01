@@ -152,3 +152,26 @@ let agent<I, O>: fn(String, AgentSpec) -> nefor.graph.Node<I, core.types.Result<
   ])
   nefor.graph.node_with_operations_and_nodes(id, "ordinary", concat(get(entry_node, "actors"), [llm_actor, tool_actor, result_actor]), routes, [], [], [nefor.graph.logical_node([id], []), nefor.graph.logical_node([id, "entry"], [entry_id]), nefor.graph.logical_node([id, "llm"], [llm_id]), nefor.graph.logical_node([id, "run-tool"], [run_tool_id]), nefor.graph.logical_node([id, "tool-result"], [tool_result_id])], get(entry_node, "input"), result)
 }
+
+// Internal model port shape; the public constructor and naming are not selected here.
+let dynamic_model<T>: fn(String, AgentSpec) -> named.NamedNode = |id, config| => {
+  let stream = type_tag<nefor.dynamic.DynamicList<T>>()
+  let item = type_evidence(type_tag<T>())
+  let outcome = type_tag<core.types.Result<nefor.contracts.AgentError, nefor.dynamic.DynamicList<T>>>()
+  let base = llm_params(config, type_evidence(stream))
+  let params = StructuredOutputParams {
+    compaction_policy: get(base, "compaction_policy"), model: get(base, "model"), provider: get(base, "provider"),
+    reasoning_effort: get(base, "reasoning_effort"), model_profile: get(base, "model_profile"), system: get(base, "system"),
+    tools: get(base, "tools"), tool_approval_policy: get(base, "tool_approval_policy"),
+    schema: descriptor_schema(list_type(item)), output_type: get(base, "output_type"), error_type: get(base, "error_type"),
+    provider_error_type: get(base, "provider_error_type"), dynamic: true,
+    dynamic_item_type: type_id(item), dynamic_item_descriptor: item,
+  }
+  let input = nefor.graph.port(id, type_tag<ModelInput>(), "nefor.model.Input")
+  let calls = nefor.graph.port(id, type_tag<nefor.tools.ToolCalls>(), "nefor.tools.ToolCalls")
+  let result = nefor.graph.port(id, outcome, "nefor.agent.Result")
+  let completed = nefor.graph.port(id, type_tag<Unit>(), "nefor.turn.Completed")
+  let actor = nefor.graph.with_templateability(nefor.graph.actor(id, "nefor.factory.structured-turn", [type_evidence(stream), type_evidence(outcome)], params, nefor.graph.store_port(input), [nefor.graph.store_port(calls), nefor.graph.store_port(result), nefor.graph.store_port(completed)]), nefor.graph.Templateability.Unsupported("dynamic producers are streaming workers"))
+  let node = nefor.graph.node(id, "ordinary", [nefor.graph.with_stock_toolset(actor, get(config, "toolset"))], [], [], input, result)
+  named.subgraph(node, [named.input_alternative("prompt", node, "Left"), named.input_alternative("followup", node, "Followup"), named.input_alternative("tool_results", node, "Right")], [named.whole_output("result", node), named.wire_output("completed", completed), named.wire_output("tool_calls", calls)])
+}

@@ -21,3 +21,13 @@ let nudges: fn(String) -> named.NamedNode = |id| => {
   let node = g.node(id, "ordinary", [actor], [], [], input, out)
   named.subgraph(node, [named.input_alternative("in", node, "Prompt"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("answer", node, "Answer"), named.input_alternative("workflow_result", node, "WorkflowResult")], [named.whole_output("out", node), named.wire_output("answer", answer)])
 }
+
+// Internal composition for models whose items are not turn answers.
+type CompletionInput = Prompt(String) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Completed(Unit) | WorkflowResult(turn.WorkflowResult)
+let nudges_until_completion: fn(String) -> named.NamedNode = |id| => {
+  let input = g.port(id, type_tag<CompletionInput>(), "nefor.nudges.CompletionInput")
+  let out = g.port(id, type_tag<Release>(), "nefor.nudges.Release")
+  let actor = g.with_templateability(g.actor(id, "nefor.factory.completion-nudges", [], Params {}, g.store_port(input), [g.store_port(out)]), g.Templateability.Unsupported("nudges retains state across turns"))
+  let node = g.node(id, "ordinary", [actor], [], [], input, out)
+  named.subgraph(node, [named.input_alternative("in", node, "Prompt"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("completed", node, "Completed"), named.input_alternative("workflow_result", node, "WorkflowResult")], [named.whole_output("out", node)])
+}

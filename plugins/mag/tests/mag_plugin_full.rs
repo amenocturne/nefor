@@ -552,6 +552,248 @@ pub mod kernel {
             assert_ne!(request(&followup), round_request);
         }
 
+        #[test]
+        fn authored_dynamic_turn_releases_nudges_at_explicit_completion() {
+            for draft in [
+                serde_json::json!(["second", "first", "second"]),
+                serde_json::json!([]),
+            ] {
+                check_dynamic_turn(draft, false, false);
+            }
+        }
+
+        #[test]
+        fn authored_dynamic_turn_settles_only_on_stream_completion() {
+            for draft in [
+                serde_json::json!(["second", "first", "second"]),
+                serde_json::json!([]),
+            ] {
+                check_dynamic_turn(draft, true, false);
+            }
+        }
+
+        #[test]
+        fn authored_dynamic_turn_preserves_provider_error_as_typed_outcome() {
+            check_dynamic_turn(serde_json::json!([]), true, true);
+        }
+
+        fn check_dynamic_turn(draft: JsonValue, settle: bool, provider_error: bool) {
+            use serde_json::json;
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let host = LuaHost::load_kernel(
+                &manifest.join("lua/mag-kernel/init.lua"),
+                &[manifest.join("../../lua")],
+                data.path().display().to_string(),
+                None,
+            )
+            .unwrap();
+            crate::canonical_conversation::install(&host.lua);
+            let run = if settle {
+                "dynamic-settlement"
+            } else {
+                "dynamic-followup"
+            };
+            let source = include_str!("fixtures/dynamic-turn.mag");
+            let source = if settle {
+                source.replace("], terminal_edges)", "], stream_edges)")
+            } else {
+                source.to_owned()
+            };
+            let case = if provider_error { "dynamic-error" } else { run };
+            let graph = compile_mag_source(&host, case, &source);
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host.start(run, &graph).unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let drain = || drain_canonical(&host).unwrap();
+            let request = |events: &[Map<String, JsonValue>]| {
+                tool_invoke(events, "mock-provider")["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let respond = |request: &str, result: JsonValue| {
+                assert_eq!(
+                    host.bus_response(request, Some(&result), None, None)
+                        .unwrap()
+                        .as_deref(),
+                    Some(run)
+                );
+            };
+            let assert_held = |events: &[Map<String, JsonValue>]| {
+                assert!(
+                    !events
+                        .iter()
+                        .any(|e| e.get("wire").unwrap_or(&JsonValue::Null)
+                            == "nefor.turn.Completed"
+                            || e.get("wire").unwrap_or(&JsonValue::Null) == "nefor.agent.Result"
+                            || (e.get("fact").unwrap_or(&JsonValue::Null)["kind"]
+                                == "message_started"
+                                && e.get("fact").unwrap_or(&JsonValue::Null)["role"] == "user")),
+                    "{events:?}"
+                );
+                assert!(host.take_run_complete(run).unwrap().is_none());
+            };
+            respond(
+                &request(&drain()),
+                json!({"finish_reason":"tool_calls", "tool_calls":[
+                    {"id":"async","name":"mag-apply","arguments":{"marker":"deliver"}},
+                    {"id":"hold-round","name":"mag-apply","arguments":{"marker":"hold"}},
+                    {"id":"draft","name":"write_output","arguments":{"new_string":draft.to_string(),"validate":true}}
+                ]}),
+            );
+            let calls = drain();
+            assert_held(&calls);
+            let invoke = |marker: &str| {
+                let call = calls
+                    .iter()
+                    .find(|e| {
+                        e.get("args")
+                            .is_some_and(|args| args["args"]["marker"] == marker)
+                    })
+                    .unwrap();
+                assert_eq!(call["invocation"]["deferred_reply"], true);
+                call["id"].as_str().unwrap()
+            };
+            let ack = |id| {
+                host.bus_response(
+                    id,
+                    Some(&json!({"status":"executing"})),
+                    None,
+                    Some("async"),
+                )
+                .unwrap();
+            };
+            let id = invoke("deliver");
+            ack(id);
+            let reply = json!({"id":id,"disposition":"deliver","value":{"text":"From a workflow"}});
+            assert_eq!(
+                host.bus_deferred_reply(reply.as_object().unwrap())
+                    .unwrap()
+                    .as_deref(),
+                Some(run)
+            );
+            let deferred = drain();
+            assert!(deferred
+                .iter()
+                .any(|e| e.get("wire").and_then(JsonValue::as_str)
+                    == Some("nefor.turn.WorkflowResult")));
+            assert_held(&deferred);
+            ack(invoke("hold"));
+            let round = drain();
+            // Neither held value may ride on the tool feedback, even though
+            // both are already in the inbox when the round resumes.
+            assert_held(&round);
+            respond(
+                &request(&round),
+                json!({"finish_reason":"stop","text":"Not submitted"}),
+            );
+            let retry = drain();
+            assert_held(&retry);
+            let terminal = if provider_error {
+                json!({"finish_reason":"error","error":"mock failure"})
+            } else {
+                json!({"finish_reason":"tool_calls","tool_calls":[
+                    {"id":"submit","name":"submit_output","arguments":{}}
+                ]})
+            };
+            respond(&request(&retry), terminal);
+            let completed = drain();
+            assert!(
+                host.take_run_failed(run).unwrap().is_none(),
+                "{completed:?}"
+            );
+            let model_arrivals: Vec<_> = completed
+                .iter()
+                .filter(|e| {
+                    e["kind"] == "mag.arrival"
+                        && e.get("from").unwrap_or(&JsonValue::Null) == "model"
+                        && (e.get("wire").unwrap_or(&JsonValue::Null) == "nefor.agent.Result"
+                            || e.get("wire").unwrap_or(&JsonValue::Null) == "nefor.turn.Completed")
+                })
+                .collect();
+            assert_eq!(
+                model_arrivals.last().unwrap()["wire"],
+                "nefor.turn.Completed"
+            );
+            if provider_error {
+                assert_eq!(model_arrivals.len(), 2);
+                let result = host
+                    .take_run_complete(run)
+                    .unwrap()
+                    .unwrap()
+                    .result
+                    .unwrap();
+                assert!(result.get("dynamic").is_none());
+                assert_eq!(result["value"]["constructor"], "Error");
+                assert_eq!(
+                    result["value"]["value"]["reason"]["constructor"],
+                    "ProviderError"
+                );
+                assert_eq!(
+                    result["value"]["value"]["reason"]["value"]["message"],
+                    "mock failure"
+                );
+                return;
+            }
+            let items = draft.as_array().unwrap();
+            assert_eq!(model_arrivals.len(), items.len() + 2, "{model_arrivals:?}");
+            let marker = &model_arrivals[items.len()]["value"];
+            let collection = marker["dynamic"]["collection"].as_str().unwrap();
+            for (index, item) in items.iter().enumerate() {
+                let value = &model_arrivals[index]["value"];
+                assert_eq!(value["value"], json!({"constructor":"Ok","value":item}));
+                assert_eq!(
+                    value["dynamic"],
+                    json!({"kind":"item","collection":collection,"index":index})
+                );
+            }
+            assert_eq!(
+                marker["dynamic"],
+                json!({"kind":"complete","collection":collection,"count":items.len()})
+            );
+            if settle {
+                let result = host
+                    .take_run_complete(run)
+                    .unwrap()
+                    .unwrap()
+                    .result
+                    .unwrap();
+                assert_eq!(result["dynamic"], marker["dynamic"]);
+                assert_eq!(result["value"], json!({"constructor":"Ok", "value":null}));
+            } else {
+                let messages: Vec<_> = completed
+                    .iter()
+                    .filter_map(|e| {
+                        let fact = e.get("fact")?;
+                        if fact["kind"] != "message_started" || fact["role"] != "user" {
+                            return None;
+                        }
+                        let text = completed
+                            .iter()
+                            .filter_map(|e| e.get("fact"))
+                            .find(|chunk| {
+                                chunk["kind"] == "content_chunk_appended"
+                                    && chunk["message_id"] == fact["message_id"]
+                            })
+                            .unwrap()["chunk"]["data"]
+                            .as_str()
+                            .unwrap();
+                        Some((text, fact["input_cause"].as_str()))
+                    })
+                    .collect();
+                assert_eq!(
+                    messages,
+                    [
+                        ("From a person", None),
+                        ("From a workflow", Some("internal_async_completion"))
+                    ]
+                );
+                assert_ne!(request(&completed), request(&retry));
+                assert!(host.take_run_complete(run).unwrap().is_none());
+            }
+        }
+
         fn compile_mag_source(host: &LuaHost, name: &str, source: &str) -> JsonValue {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let source_dir = std::env::temp_dir()

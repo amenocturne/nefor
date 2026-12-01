@@ -11,6 +11,7 @@ local json_data = require("nefor.json_copy")
 local policy_api = require("nefor.compaction_policy")
 local approval = require("nefor.tool_approval")
 local M = {}
+M.turn_completed = {wire="nefor.turn.Completed", type={kind="primitive", name="Unit"}}
 
 local function nudge_message(nudge)
   return { role = "user", content = nudge.text,
@@ -491,27 +492,26 @@ function M.construct(id, params, emit, options)
   -- classifier must close it even when the round produced no text, otherwise
   -- the turn cannot reach a terminal fact.
   function state:is_streaming() return streamed_message_id ~= nil end
-  function state:finish(message, terminal_detail)
+  function state:finish_many(messages, terminal_detail)
     if not full_turn then turn_active = false end
     continuation_slots = nil
-    facts:complete_turn(merge_terminal(terminal_detail or {
-      result = message.result,
-      value = message.value,
-      semantic_type_id = message.semantic_type_id,
-    }))
-    self:emit(message)
+    facts:complete_turn(merge_terminal(terminal_detail))
+    for _, message in ipairs(messages) do self:emit(message) end
+    if options.report_turn_completion then
+      self:emit({ kind = M.turn_completed.wire, value = nefor.json.decode("null") })
+    end
     self:emit({ kind = kinds.complete })
     if full_turn then
       turn_active = false
       advance_prompts()
     end
   end
-  function state:finish_many(messages, terminal_detail)
-    turn_active = false
-    continuation_slots = nil
-    facts:complete_turn(merge_terminal(terminal_detail or {}))
-    for _, message in ipairs(messages or {}) do self:emit(message) end
-    self:emit({ kind = kinds.complete })
+  function state:finish(message, terminal_detail)
+    self:finish_many({message}, terminal_detail or {
+      result = message.result,
+      value = message.value,
+      semantic_type_id = message.semantic_type_id,
+    })
   end
   function state:fail(detail)
     settle_open_native(detail or "provider failed")
