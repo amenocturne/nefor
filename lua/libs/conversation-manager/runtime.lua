@@ -6,7 +6,7 @@ local manager = require("libs.conversation-manager")
 local domain = manager.domain
 local projection = require("libs.conversation-manager.projection")
 local service_lib = require("libs.conversation-manager.service")
-local replay_window = require("core.replay_window")
+local replay = require("libs.sessions.replay")
 
 local M = {}
 
@@ -38,7 +38,9 @@ function M.build(options)
   end) or function(payload) return nefor.engine.try_send(payload) end
   local check_frame = options.check_frame
     or function(payload) return nefor.engine.check_frame(payload) end
-  local replay_active = options.replay_active or replay_window.active
+  local history = replay.reader()
+  local historical = false
+  local replay_active = options.replay_active or function() return historical end
 
   local service = options.service or service_lib.new()
   local store = service:writer()
@@ -957,6 +959,8 @@ function M.build(options)
     local ok, decoded = pcall(json_decode.owned, entry.payload)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
+
+    historical = history(body.kind)
 
     if body.kind == session_protocol.session_end.kind then
       if not replay_active() then

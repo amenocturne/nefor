@@ -29,7 +29,7 @@ function M.start(opts)
     return nil, { code = "invalid_startup_arguments", message = "CLI requires a nonempty --prompt and --format text|json" }
   end
   local envelope = require("core.envelope")
-  local replay = require("core.replay_window")
+  local history = require("libs.sessions.replay").reader()
   local request_id = "request-" .. envelope.uuid_lite()
   local phase = "starting"
   local session_id, result
@@ -110,7 +110,7 @@ function M.start(opts)
     if phase == "finished" or (entry.origin == "step" and entry.target ~= nil) then return end
     local ok, env = pcall(json_decode.owned, entry.payload or "")
     local body = ok and type(env) == "table" and env.body
-    if type(body) ~= "table" or replay.active() then return end
+    if type(body) ~= "table" or history(body.kind) then return end
     local kind = body.kind
     if kind == actor_protocol.handler_failed.kind then
       stderr("nefor: Lua actor failed: " .. body.actor .. ": " .. body.message .. "\n")

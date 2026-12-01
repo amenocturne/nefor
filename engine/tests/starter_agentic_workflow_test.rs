@@ -196,12 +196,14 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         entry.set("origin", lua.create_string("engine")?)?;
         entry.set("payload", lua.create_string(&payload)?)?;
         let registry: Table = lua.globals().get("_bus_handlers")?;
-        let list: Value = registry.get::<Value>(kind.as_str())?;
-        if let Value::Table(t) = list {
-            let len = t.len()?;
-            for i in 1..=len {
-                let h: Function = t.get(i)?;
-                h.call::<()>(entry.clone())?;
+        for pattern in [kind.as_str(), "*"] {
+            let list: Value = registry.get::<Value>(pattern)?;
+            if let Value::Table(t) = list {
+                let len = t.len()?;
+                for i in 1..=len {
+                    let h: Function = t.get(i)?;
+                    h.call::<()>(entry.clone())?;
+                }
             }
         }
         Ok(())

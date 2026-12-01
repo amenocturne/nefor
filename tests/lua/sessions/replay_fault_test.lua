@@ -82,7 +82,7 @@ for _, fault in ipairs({ "open", "initial_seek", "size", "reset", "writer_open",
   if stale then stale() end
   assert(#sent == count, "stale continuation emitted: " .. fault)
   assert(state.replay_session_id == nil and state.replay_file == nil, fault)
-  assert(not state.in_replay_window and not require("core.replay_window").active(), fault)
+  assert(not state.reading_history, fault)
   for _, handle in ipairs(handles) do assert(handle.closed == 1, fault) end
   local opening_id
   local failures = 0

@@ -47,7 +47,6 @@ local actor_protocol = require("nefor.actor_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local json = nefor.json
-local replay_window = require("core.replay_window")
 local event = require("core.event")
 
 -- Lifecycle commands, failure notices and chunk framing only take effect on live delivery.
@@ -111,7 +110,7 @@ local function new(options, test_hooks)
     -- pure-Lua actors may emit derived envelopes during replay-driven
     -- state rebuild, and persisting those would duplicate state on the
     -- next resume. The rule is "persist live traffic only."
-    in_replay_window = false,
+    reading_history = false,
 
     -- Monotonic owner token for cooperative replay continuations. Session
     -- switches and shutdown invalidate queued work before touching files.
@@ -244,9 +243,9 @@ local function new(options, test_hooks)
     -- replayed envelopes (via bus.on_event) and may emit derived ones —
     -- persisting those would duplicate state on next resume. The window
     -- is bounded by `sessions.replay.start` / `sessions.replay.end`,
-    -- which receive_msg uses to toggle `in_replay_window`. The markers
+    -- which receive_msg uses to toggle `reading_history`. The markers
     -- themselves fall through to the `sessions.*` filter below.
-    if state.in_replay_window then return end
+    if state.reading_history then return end
 
     -- Drop sessions.* control events. They're starter-internal lifecycle
     -- signals, not session content.
@@ -324,10 +323,9 @@ local function new(options, test_hooks)
       state.replay_file:close()
       state.replay_file = nil
     end
-    state.in_replay_window = false
+    state.reading_history = false
     state.replay_session_id = nil
     state.replay_generation = state.replay_generation + 1
-    replay_window.set(false)
   end
 
   -- The reader and sampled size are acquired before activation. Once activated,
@@ -405,7 +403,6 @@ local function new(options, test_hooks)
       -- The byte budget is checked at record boundaries: replay remains
       -- lossless for valid JSONL, so one unusually large record may make a
       -- single chunk larger than REPLAY_CHUNK_BYTES.
-      replay_window.set(true)
       send_control(session_protocol.replay_start {
         session_id = session_id, request_id = request_id,
         count = total,
@@ -417,7 +414,6 @@ local function new(options, test_hooks)
       send_control(session_protocol.replay_end {
         session_id = session_id, request_id = request_id,
       })
-      replay_window.set(false)
 
       if progress_due then
         send_control(session_protocol.replay_progress {
@@ -561,7 +557,7 @@ local function new(options, test_hooks)
 
   local function do_shutdown()
     cancel_replay()
-    state.in_replay_window = false
+    state.reading_history = false
     send_control(session_protocol.session_end { session_id = state.current_session_id })
     close_and_prune_if_empty()
   end
@@ -641,11 +637,11 @@ local function new(options, test_hooks)
     -- replay. Markers themselves are not persisted (sessions.* filter
     -- below).
     if kind == session_protocol.replay_start.kind then
-      state.in_replay_window = true
+      state.reading_history = true
       return
     end
     if kind == session_protocol.replay_end.kind then
-      state.in_replay_window = false
+      state.reading_history = false
       return
     end
 
@@ -706,7 +702,7 @@ local function new(options, test_hooks)
         state.current_session_path  = nil
         state.should_prune_session  = true
         state.initialised           = false
-        state.in_replay_window      = false
+        state.reading_history      = false
         cancel_replay()
       end,
     }

@@ -33,7 +33,7 @@ local function loop_options(extra)
   return opts
 end
 local agentic_loop = assert(loop_factory.new(loop_options(), true))
-agentic_loop.install()
+nefor.bus.on_event("*", function(entry) agentic_loop.receive_msg(entry) end)
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -249,8 +249,6 @@ end
 -- ------------------------------------------------------------------
 
 do
-  local replay_window = require("core.replay_window")
-  replay_window.install()
   _test.set_plugins({ "ollama", "mag", "nefor-tui" })
   agentic_loop.set_mode("yolo")
   _test.calls_clear()
@@ -264,16 +262,6 @@ do
   end
 end
 
--- Replay-window gating flips on the framing markers.
-do
-  local replay_window = require("core.replay_window")
-  _test.fire_bus("sessions.replay.start", { session_id = "new-id", count = 0 })
-  assert_eq(replay_window.active(), true,
-    "after replay.start, replay_window is active")
-  _test.fire_bus("sessions.replay.end", { session_id = "new-id" })
-  assert_eq(replay_window.active(), false,
-    "after replay.end, replay_window lifts")
-end
 
 -- ------------------------------------------------------------------
 -- the turn-program contract
@@ -853,7 +841,7 @@ do
   local cold = assert(loop_factory.new(loop_options {
     resume_id = "cold-opening", current_session_id = function() return nil end,
   }))
-  cold.install()
+  nefor.bus.on_event("*", function(entry) cold.receive_msg(entry) end)
   _test.calls_clear()
   cold.submit("cold queued", { submission_id = "cold-input" })
   assert_eq(#decode_calls(), 0)
@@ -1945,7 +1933,6 @@ end
 do
   fresh_loop()
   local manager = require("libs.conversation-manager.runtime")
-  local replay_window = require("core.replay_window")
   local recorded, emitted = {}, {}
   local function new_manager()
     return manager.build {
@@ -2051,13 +2038,14 @@ do
   actor = new_manager()
   for i, body in ipairs(recorded) do
     _test.fire_bus("sessions.replay.start", { session_id = "rewind-replay", count = 1 })
-    assert_eq(replay_window.active(), true)
+    send({ kind = "sessions.replay.start", session_id = "rewind-replay", count = 1 })
     if i == 1 then
       send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "replayed input" })
     end
     send(body)
     raw_send_to_loop("conversation-manager", body)
     _test.fire_bus("sessions.replay.end", { session_id = "rewind-replay" })
+    send({ kind = "sessions.replay.end", session_id = "rewind-replay" })
     deliver(false) -- replay-marked deltas can arrive after the chunk closes
   end
   assert_eq(find_kind(decode_calls(), "mag.load"), nil, "replayed input does not load a program")

@@ -60,7 +60,7 @@ local envelope        = require("core.envelope")
 local ids             = require("core.ids")
 local result_text     = require("nefor.mag_result_text")
 local error_value     = require("nefor.error")
-local replay_window   = require("core.replay_window")
+local replay = require("libs.sessions.replay")
 local conversation_projection = require("libs.agentic-loop.conversation_projection")
 local model_snapshot_data = require("nefor.model_snapshot")
 local mag_workspace = require("libs.mag-workspace")
@@ -258,8 +258,11 @@ local function new(opts, test_hooks)
         and state.pending_system_seed == nil
   end
 
+  local history = replay.reader()
+  local historical = false
+
   local function loop_ready()
-    if replay_window.active() or state.opening_failed or state.context_error ~= nil
+    if historical or state.opening_failed or state.context_error ~= nil
         or conversation_commit_pending() then return false end
     if state.conversation_id == nil then
       return state.pending_conversation_create == nil
@@ -1547,7 +1550,7 @@ local function new(opts, test_hooks)
 
   local function handle_conversation_projection_delta(body)
     -- Replay folds recorded facts without running live delta side effects.
-    if body.replay == true or replay_window.active() then return end
+    if body.replay == true or historical then return end
     local change = body.change
     if type(change) ~= "table" then return end
     if change.kind == "conversation_created" then
@@ -2102,6 +2105,7 @@ local function new(opts, test_hooks)
     local body = decoded.body
     local kind = body.kind
 
+    historical = history(kind)
     -- Engine shutdown — sessions handles persistence; nothing for us.
     if kind == actor_protocol.shutdown.kind then return end
 
@@ -2110,6 +2114,8 @@ local function new(opts, test_hooks)
       if err then nefor.log.error("agentic-loop: recorded conversation fact rejected", err) end
       return
     end
+    if historical then return end
+
     if kind == conversation_protocol.projection_delta.kind then
       handle_conversation_projection_delta(body)
       return
@@ -2129,22 +2135,27 @@ local function new(opts, test_hooks)
       return
     end
 
-    if replay_window.active() then
-      -- conversation-manager rebuilds and publishes the universal projection;
-      -- input handlers must not
-      -- re-fire (a replayed chat.input.submit would spawn a fresh turn
-      -- the user already saw the answer for).
-      if kind == chat_protocol.submitted.kind
-          or kind == chat_protocol.nudged.kind
-          or kind == chat_protocol.cancel_requested.kind
-          or kind == chat_protocol.interrupt_all.kind
-          or kind == session_protocol.model_selected.kind
-          or kind == session_protocol.reasoning_selected.kind
-          or kind == chat_protocol.compaction_requested.kind then
-        return
+    if kind == session_protocol.session_end.kind then
+      state.prepare_requested = false
+      state.ready_announced = false
+      teardown_for_session_end()
+      return
+    elseif kind == session_protocol.session_start.kind then
+      state.opening_failed = nil
+      state.context_error = nil
+      state.resume_id = body.resume_id
+      return
+    elseif kind == session_protocol.transition_failed.kind or kind == session_protocol.resume_ended.kind then
+      if state.resume_id == nil or body.resume_id ~= state.resume_id then return end
+      if kind == session_protocol.transition_failed.kind then
+        state.opening_failed = true
+        interrupt_opening_inputs()
+      else
+        state.resume_id = nil
+        state.prepare_requested = true
+        state.ready_announced = false
+        request_context("resume")
       end
-      -- Everything else during replay: kernel/turn lifecycle events are
-      -- keyed to the (empty) live turn state and fall through harmlessly.
       return
     end
 
@@ -2260,46 +2271,8 @@ local function new(opts, test_hooks)
   opts = nil
 
 
-  -- Chunk framing distinguishes saved input from live intake; the opening
-  -- id holds live work across chunks until the canonical context is restored.
-  local installed = false
-  function M.install()
-    if installed or not (nefor.bus and nefor.bus.on_event) then return end
-    installed = true
-    nefor.bus.on_event(session_protocol.session_end.kind, function(_entry)
-      if replay_window.active() then return end
-      state.prepare_requested = false
-      state.ready_announced = false
-      teardown_for_session_end()
-    end)
-    -- Replay is chunked; settle the restored conversation only after the whole
-    -- resume, never at each chunk boundary.
-    nefor.bus.on_event(session_protocol.session_start.kind, function(entry)
-      -- Temporary in-process switching; a recorded start cannot re-arm us.
-      if replay_window.active() then return end
-      local ok, decoded = pcall(json_decode.owned, entry.payload)
-      if not ok then return end
-      state.opening_failed = nil
-      state.context_error = nil
-      state.resume_id = decoded.body.resume_id
-    end)
-    nefor.bus.on_event(session_protocol.transition_failed.kind, function(entry)
-      if replay_window.active() then return end
-      local ok, decoded = pcall(json_decode.owned, entry.payload)
-      if not ok or state.resume_id == nil or decoded.body.resume_id ~= state.resume_id then return end
-      state.opening_failed = true
-      interrupt_opening_inputs()
-    end)
-    nefor.bus.on_event(session_protocol.resume_ended.kind, function(entry)
-      if replay_window.active() then return end
-      local ok, decoded = pcall(json_decode.owned, entry.payload)
-      if not ok or state.resume_id == nil or decoded.body.resume_id ~= state.resume_id then return end
-      state.resume_id = nil
-      state.prepare_requested = true
-      state.ready_announced = false
-      request_context("resume")
-    end)
-  end
+  -- Lifecycle is consumed at the same position as ordinary intake.
+  function M.install() end
 
   M.name        = "agentic-loop"
   M.receive_msg = receive_msg

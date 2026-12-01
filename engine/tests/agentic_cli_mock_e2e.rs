@@ -152,6 +152,7 @@ fn run_inner(
         .env("XDG_DATA_HOME", dir.join("data"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .env("NEFOR_DEV_DIR", root())
+        .env("NEFOR_RUNTIME_ROOT", root())
         .env("CARGO_TARGET_DIR", binaries().parent().unwrap())
         .env("GIT_ALLOW_PROTOCOL", "file")
         .env(
@@ -1767,7 +1768,9 @@ fn accepted_real_mag_giant_join_has_small_authoritative_terminal() {
     let branches = (0..18).map(|index| format!(
         "script(\"branch-{index}\", ShellScriptParams {{script: \"head -c 9437184 /dev/zero | tr '\\\\000' x\", cwd: \".\", timeout: Timeout.Seconds(10)}})"
     )).collect::<Vec<_>>().join(",\n");
-    let program = format!("import nefor.{{compile_graph, script, ShellScriptParams, Timeout, sequence}}\ncompile_graph(sequence([{branches}]))\n");
+    let program = format!(
+        "import nefor.{{compile_graph, script, ShellScriptParams, Timeout, sequence}}\ncompile_graph(sequence([{branches}]))\n"
+    );
     let behavior = format!(
         r#"
 local mock = require("libs.mock-provider")

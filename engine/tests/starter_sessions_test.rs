@@ -966,7 +966,7 @@ fn new_after_submit_preserves_prior_session() {
 }
 
 #[test]
-fn replay_window_frames_resume_and_skips_persistence_inside() {
+fn replay_frames_resume_and_skips_persistence_inside() {
     // Phase 4: sessions emits `sessions.replay.start` / `replay.end`
     // around the replay loop, and persistence is suppressed inside the
     // window. Together these let pure-Lua actors process replays via
@@ -1059,7 +1059,7 @@ fn replay_window_frames_resume_and_skips_persistence_inside() {
     );
 
     // Persistence skip: drive a derived emission through the persist
-    // path while the in_replay_window flag is held true (simulating a
+    // path while the recorder’s history state is held true (simulating a
     // pure-Lua actor reacting to a replayed envelope). The marker
     // arrives via receive_msg; toggle it explicitly here so the test
     // doesn't depend on the actor.lua runtime.
@@ -1110,84 +1110,6 @@ fn replay_window_frames_resume_and_skips_persistence_inside() {
     assert!(
         !body.contains("sessions.replay.start") && !body.contains("sessions.replay.end"),
         "replay markers must not be persisted: {body}"
-    );
-}
-
-#[test]
-fn resume_sets_global_replay_window_during_replay_burst() {
-    // `core.replay_window.active()` is the synchronous replay gate read by
-    // pure-Lua actors such as agentic-loop. The sessions actor must hold it
-    // true while it emits replay.start, replayed envelopes, and replay.end,
-    // then release it before returning.
-    let tempdir = tempfile::tempdir().expect("tempdir");
-    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
-
-    let target_id = "77777777-2222-4333-8444-555555555555";
-    let sessions_dir = tempdir.path().join("sessions");
-    std::fs::create_dir_all(&sessions_dir).expect("mkdir");
-    let target_path = sessions_dir.join(format!("{target_id}.jsonl"));
-    let preseed = format!(
-        concat!(
-            r#"{{"_session":true,"session_id":"{id}","started_at":"2026-05-04T00:00:00.000Z"}}"#,
-            "\n",
-            r#"{{"ts":"2026-05-04T00:00:00.001Z","origin":"step","payload":"{{\"type\":\"event\",\"from\":\"nefor-tui\",\"body\":{{\"kind\":\"chat.input.submit\",\"text\":\"old prompt\"}}}}"}}"#,
-            "\n",
-        ),
-        id = target_id
-    );
-    std::fs::write(&target_path, &preseed).expect("seed target");
-
-    let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
-    set_package_path(&lua).expect("set package.path");
-
-    let script = format!(
-        r#"
-        local json = nefor.json
-        local replay = require("core.replay_window")
-        _active_trace = {{}}
-        nefor.engine.send = function(payload, _target)
-            local ok, decoded = pcall(json.decode, payload)
-            if ok and type(decoded) == "table"
-               and type(decoded.body) == "table"
-               and type(decoded.body.kind) == "string" then
-                _active_trace[#_active_trace + 1] = decoded.body.kind .. ":" .. tostring(replay.active())
-            end
-        end
-        sessions = assert(require("libs.sessions").new({{ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }}, true))
-        sessions.init()
-        _active_trace = {{}}
-        sessions.resume("{target_id}")
-        _active_after = replay.active()
-        "#
-    );
-    lua.load(&script).exec().expect("resume");
-
-    let trace: Table = lua.globals().get("_active_trace").expect("_active_trace");
-    let len = trace.len().expect("len") as usize;
-    let ordered: Vec<String> = (1..=len)
-        .map(|i| trace.get::<String>(i).expect("trace entry"))
-        .collect();
-
-    assert!(
-        ordered.iter().any(|v| v == "sessions.replay.start:true"),
-        "replay.start must be emitted with replay_window.active=true: {ordered:?}"
-    );
-    assert!(
-        ordered.iter().any(|v| v == "chat.input.submit:true"),
-        "replayed envelope must be emitted with replay_window.active=true: {ordered:?}"
-    );
-    assert!(
-        ordered.iter().any(|v| v == "sessions.replay.end:true"),
-        "replay.end must be emitted before releasing replay_window: {ordered:?}"
-    );
-    let active_after: bool = lua
-        .load(r#"return _active_after"#)
-        .eval()
-        .expect("active after");
-    assert!(
-        !active_after,
-        "replay_window.active() must be false after resume"
     );
 }
 

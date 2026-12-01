@@ -104,3 +104,8 @@ test ! -e "$home/.local/share/nefor"
 
 Inspect the artifacts before removing the disposable HOME. Do not pass config,
 data, session, or log overrides: this check is for the stock paths.
+
+To check startup order, set `NEFOR_FLOW_GATE_FIRST=1`. This changes only the
+copied config: the gate's hello is delivered before the pure Lua tool sources
+register, and the two native tool-source processes are declared in reverse
+order. The same scenarios and assertions run, including scenario tool overrides.

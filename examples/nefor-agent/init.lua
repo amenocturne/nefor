@@ -164,7 +164,6 @@ local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local ncp            = require("core.ncp")
 local actor          = require("core.actor")
-local replay_window = require("core.replay_window")
 local sessions_root = os.getenv("NEFOR_SESSIONS_DIR")
 if sessions_root == nil or sessions_root == "" then
   sessions_root = nefor.fs.data_root() .. "/sessions"
@@ -400,10 +399,6 @@ local gate_spec, gate_err = tools.gate_spec(tool_settings.gate, tool_gate_argv, 
 if gate_err then return stop_startup(gate_err) end
 
 actor.install()
--- Defense-in-depth fallback for the synchronous `replay_window.set`
--- path that sessions drives around its replay burst. Wired explicitly
--- here so module load stays free of bus dependencies.
-replay_window.install()
 actor.spawn(sessions)
 local conversation_service = require("libs.conversation-manager.service").new()
 local conversation_reader = conversation_service:reader()
@@ -415,7 +410,7 @@ actor.spawn(require("libs.conversation-manager.runtime").build({
 require("libs.generic-provider").declare()
 require("libs.generic-tool").declare()
 
--- The actor runtime queues incoming envelopes during boot, so spawning
+-- The broker reads canonical log entries for each subscription, so spawning
 -- the orchestrator before the plugins it coordinates is safe even if a
 -- plugin's `ready` arrives early.
 agentic_loop.install()

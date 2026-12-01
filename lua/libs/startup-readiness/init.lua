@@ -141,14 +141,14 @@ function M.wait(opts)
   local json_decode = require("core.json_decode")
   opts = opts or {}
   local barrier = new_barrier(opts)
-  local replay_window = require("core.replay_window")
+  local history = require("libs.sessions.replay").reader()
 
   nefor.bus.on_event("*", function(entry)
     local payload = type(entry) == "table" and entry.payload or nil
     if type(payload) ~= "string" then return end
     local ok, env = pcall(json_decode.owned, payload)
-    if not ok or type(env) ~= "table" then return end
-    barrier.observe(env.body, replay_window.active())
+    if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
+    barrier.observe(env.body, history(env.body.kind))
   end)
 
   local timeout_ms = tonumber(opts.timeout_ms) or 10000

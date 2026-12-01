@@ -5,7 +5,6 @@ local ncp = require("core.ncp")
 function dispatch(log) ncp.dispatch(log) end
 function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
 actor.install()
-require("core.replay_window").install()
 local emit_as = require("core.envelope").emit_as
 local json = nefor.json
 local service = require("libs.conversation-manager.service").new()

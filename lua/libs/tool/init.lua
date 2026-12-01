@@ -117,7 +117,7 @@ local tool_protocol = require("nefor.tool_protocol")
 local json_decode = require("core.json_decode")
 local json_data = require("nefor.json_copy")
 local envelope = require("core.envelope")
-local replay_window = require("core.replay_window")
+local replay = require("libs.sessions.replay")
 local tool_display = require("nefor.tool_display")
 local schema = require("nefor.json_schema")
 local approval = require("nefor.tool_approval")
@@ -647,13 +647,14 @@ function M.actor(opts)
     error("tool.actor: gate must be a non-empty string", 2)
   end
   local json = nefor.json
+  local history = replay.reader()
   local function receive_msg(entry)
     if entry.origin == "step" and entry.target ~= nil then return end
     local payload = entry.payload
     if type(payload) ~= "string" or payload == "" then return end
     local ok, decoded = pcall(json_decode.owned, payload)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
-    if replay_window.active() then return end
+    if history(decoded.body.kind) then return end
     local body = decoded.body
     if body.kind == gate .. ".hello" then
       source.advertise(gate)

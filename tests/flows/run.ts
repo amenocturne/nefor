@@ -91,6 +91,33 @@ function stageStarter(config: string, files: string[], localDa: string) {
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(source, dest);
   }
+  if (process.env.NEFOR_FLOW_GATE_FIRST === "1") {
+    const init = join(config, "init.lua");
+    const source = readFileSync(init, "utf8");
+    const luaActors = ["lead_workflow", "read_tools"];
+    const nativeActors = ["basic_tools", "git_worktree_tools"];
+    const gate = "actor.spawn(gate_spec)";
+    if (!source.includes(gate) || [...luaActors, ...nativeActors].some(name => !source.includes(`actor.spawn(${name})\n`))) {
+      throw new Error("gate-first fixture could not locate the starter's tool actors");
+    }
+    let reordered = source;
+    for (const name of [...luaActors, ...nativeActors]) {
+      reordered = reordered.replace(`actor.spawn(${name})\n`, "");
+    }
+    // Register pure Lua sources after the real gate hello is on the log.
+    // Native processes must still be declared in init; reverse their order.
+    reordered = reordered.replace(gate, [
+      'local started_sources = false',
+      'nefor.bus.on_event(tool_settings.gate .. ".hello", function()',
+      '  if started_sources then return end',
+      '  started_sources = true',
+      ...luaActors.map(name => `  actor.spawn(${name})`),
+      'end)',
+      gate,
+      ...nativeActors.map(name => `actor.spawn(${name})`),
+    ].join("\n"));
+    writeFileSync(init, reordered);
+  }
   useLocalClassifier(config, localDa);
 }
 

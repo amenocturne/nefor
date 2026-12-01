@@ -35,8 +35,6 @@ local function workflow_options(extra)
   return options
 end
 lw = assert(workflow_factory.new(workflow_options(), true))
-agentic_loop.install()
-lw.install()
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -2093,9 +2091,7 @@ do
     "mag-status cooldown exists before session_end")
   _test.calls_clear()
 
-  for _, handler in ipairs(assert(_bus_handlers["sessions.session_end"])) do
-    handler({ payload = json.encode({ body = { kind = "sessions.session_end" } }) })
-  end
+  lw.receive_msg({ payload = json.encode({ body = { kind = "sessions.session_end" } }) })
   local calls = decode_calls()
   local kill = find_call(calls, function(c)
     return c.body.kind == "mag.kill_run" and c.body.run_id == run_id

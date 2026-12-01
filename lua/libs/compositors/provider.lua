@@ -1324,6 +1324,7 @@ function M.spawn_spec(name, command, opts)
   end
   if #exposed_ids > 0 then pending_usage_exposure = exposed_ids end
 
+  local history = require("libs.sessions.replay").reader()
   return {
     name        = name,
     command     = command,
@@ -1335,8 +1336,8 @@ function M.spawn_spec(name, command, opts)
     receive_msg = function(entry)
       local ok, env = pcall(json_decode.owned, entry.payload or "")
       if ok and type(env) == "table" and type(env.body) == "table"
-          and env.body.kind == ncp_protocol.delivery_failed.kind and env.body.peer == name and not env.replay
-          and not require("core.replay_window").active() then
+          and not history(env.body.kind)
+          and env.body.kind == ncp_protocol.delivery_failed.kind and env.body.peer == name then
         to_plugin({ env })
       end
     end,

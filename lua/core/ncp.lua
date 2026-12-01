@@ -75,19 +75,7 @@
 --
 -- ## Replay window
 --
--- The legacy `in_replay` gate lived here as a framework-level skip.
--- Post-refactor it's a per-wrapper concern: each wrapper that wants to
--- skip envelopes during a replay-window reads `env.replay` on each
--- envelope inside its `to_plugin(envs)` loop. The framework walks the
--- new tail in order and stamps each Step envelope with the current
--- replay-window state (toggled inline as it hits
--- `sessions.replay.start` / `sessions.replay.end` framing markers), so
--- every envelope inside a replay window carries `env.replay = true` and
--- every live envelope carries `env.replay = false`. The global
--- `core.replay_window.active()` flag stays in sync for
--- `nefor.bus.on_event` subscribers; wrappers should prefer `env.replay`
--- because batched dispatch removes the per-envelope temporal coupling
--- that the global flag implicitly relied on.
+-- Wrapper envelopes carry positional session history for that delivery.
 --
 -- ## Why `from_plugin` is not a transform
 --
@@ -100,9 +88,8 @@ local engine_protocol = require("nefor.engine_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local json = nefor.json
-local session_protocol = require("nefor.session_protocol")
 local json_data = require("nefor.json_copy")
-local replay_window = require("core.replay_window")
+local replay = require("libs.sessions.replay")
 
 local M = {}
 
@@ -110,10 +97,7 @@ local M = {}
 local NCP_VERSION    = "0.1"
 local ENGINE_VERSION = "0.1.0"
 
--- Ready plugins, keyed by plugin name. Value = monotonic id; structurally
--- a presence set, but the previous tail-index gate is gone (the bus log
--- now only carries what was published, so replay-on-attach uses the log
--- itself rather than a "strictly prior" filter).
+-- Each ready peer retains its own reader across attachment and live delivery.
 local ready_plugins = {}
 
 -- Per-plugin envelope callbacks, keyed by plugin name.
@@ -227,7 +211,7 @@ local function handle_ready(origin, body, current_log)
     return
   end
 
-  ready_plugins[origin] = true
+  ready_plugins[origin] = replay.reader()
   deliver_ready_ok(origin)
   replay_prior_events(origin, current_log)
 
@@ -407,7 +391,7 @@ end
 -- must still treat recorded provider/tool commands as replay, not as
 -- fresh live work.
 replay_prior_events = function(target, current_log)
-  local current_replay = false
+  local history = ready_plugins[target]
   local envs = {}
   local entry_targets = {}
   for _, entry in ipairs(current_log) do
@@ -420,11 +404,7 @@ replay_prior_events = function(target, current_log)
         if type(decoded) == "table" and decoded.type == "event"
             and type(decoded.body) == "table" then
           local kind = decoded.body.kind
-          if kind == session_protocol.replay_start.kind then
-            current_replay = true
-          elseif kind == session_protocol.replay_end.kind then
-            current_replay = false
-          end
+          local current_replay = history(kind)
           local from = (type(decoded.from) == "string") and decoded.from or "engine"
           local transform = plugin_transforms[target]
           local pure = transform == nil or transform.to_plugin == nil
@@ -663,28 +643,7 @@ function M.dispatch(current_log)
     end
   end
 
-  -- Replay-window framing — toggle the global flag inline as we walk
-  -- the tail and stamp each Step env with the window state at the
-  -- moment of its position in the batch. The Rust drain loop runs the
-  -- entire batch's `to_plugin` calls before any `dispatch_subscriptions`
-  -- handler fires (vm.rs `drain_pending_dispatch`), so a bus.on_event
-  -- subscriber alone can't gate replayed envelopes riding in the same
-  -- batch as the `replay.start` marker (Bug 5). Stamping per-envelope
-  -- means a wrapper iterating its envs list reads `env.replay` directly
-  -- and the per-envelope state is preserved across the batch boundary,
-  -- which the global `replay_window.active()` flag CANNOT do at
-  -- end-of-tick when called from inside a wrapper's loop — by then the
-  -- flag is whatever the LAST framing marker set it to.
-  --
-  -- The global flag is still kept in sync because back-compat
-  -- subscribers (sessions's persistence guard, defense-in-depth bus
-  -- handlers) read it. Wrappers should prefer `env.replay`.
-  --
-  -- nefor-tui deliberately does NOT consult `env.replay` — the TUI
-  -- surface NEEDS replayed envelopes to repaint the transcript on
-  -- resume. Other wrappers (tool-gate, openai-provider, …) skip on
-  -- `env.replay` because their peer plugins would treat replayed
-  -- envelopes as fresh invocations and produce duplicate side effects.
+  -- Continue each ready peer’s reader from where its attachment scan ended.
   for i = dispatch_hwm + 1, tail_index do
     local entry = current_log[i]
     if entry.origin == "engine" then
@@ -697,22 +656,18 @@ function M.dispatch(current_log)
       if type(decoded) == "table" and decoded.type == "event"
           and type(decoded.body) == "table" then
         local kind = decoded.body.kind
-        if kind == session_protocol.replay_start.kind then
-          replay_window.set(true)
-        elseif kind == session_protocol.replay_end.kind then
-          replay_window.set(false)
-        end
-        local current_replay = replay_window.active()
         local from = (type(decoded.from) == "string") and decoded.from or "engine"
-        local shared_env = {
-          type   = decoded.type,
-          from   = from,
-          ts     = decoded.ts,
-          body   = decoded.body,
-          replay = current_replay,
-        }
+        local shared = {}
         for _, name in ipairs(plugins_snapshot) do
-          if ready_plugins[name] then
+          local history = ready_plugins[name]
+          if history then
+            local current_replay = history(kind)
+            local shared_env = shared[current_replay]
+            if not shared_env then
+              shared_env = { type = decoded.type, from = from, ts = decoded.ts,
+                body = decoded.body, replay = current_replay }
+              shared[current_replay] = shared_env
+            end
             local transform = plugin_transforms[name]
             local pure = transform == nil or transform.to_plugin == nil
                 or transform.to_plugin_readonly == true
@@ -850,7 +805,7 @@ end
 -- the JSON handshake. Production code shouldn't need this.
 function M._test_set_ready(name, flag)
   if flag then
-    ready_plugins[name] = true
+    ready_plugins[name] = replay.reader()
   else
     ready_plugins[name] = nil
   end

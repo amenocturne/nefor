@@ -4,7 +4,6 @@ local ncp=require("core.ncp")
 function dispatch(log) ncp.dispatch(log) end
 function invoke_from_plugin(source,payload) ncp.invoke_from_plugin(source,payload) end
 actor.install()
-require("core.replay_window").install()
 require("libs.generic-provider").declare(); require("libs.generic-tool").declare()
 local admission_case = CASE:match("^admission%-")
 local large_session = CASE == "large-session" and dofile(ROOT .. "/engine/tests/compaction_process/large_session.lua")
@@ -75,7 +74,7 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
     if CASE=="soft" and b.kind=="mag.run_result" and b.status=="completed"
         and b.result and b.result.value and b.result.value.constructor=="Ok" then
       saved_result=b
-      require("core.replay_window").set(true)
+      emit{kind="sessions.replay.start",session_id="replayed",count=0}
       emit{kind="sessions.session_start",session_id="replayed"}
       local replay_facts={}
       for _,e in ipairs(events) do
@@ -87,6 +86,7 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
         nefor.engine.send(nefor.json.encode{type="event",from="conversation-manager",ts=nefor.engine.now(),replay=true,body=fact})
       end
       emit{kind="conversation.compaction.prepare.request",request_id="replay-prepare",provider="gpt",model="gpt-test",policy={soft_percent=60,step_percent=10,hard_percent=90}}
+      emit{kind="sessions.replay.end",session_id="replayed"}
       emit{kind="test.replay.done"}
       return
     end

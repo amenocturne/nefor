@@ -152,7 +152,6 @@ fn engine_init_source(root: &Path) -> String {
 
         local ncp = require("core.ncp")
         local actor = require("core.actor")
-        local replay_window = require("core.replay_window")
         local sessions = assert(require("libs.sessions").new {{ root = nefor.fs.data_root() .. "/sessions" }})
         resume_session = sessions.resume
 
@@ -165,7 +164,6 @@ fn engine_init_source(root: &Path) -> String {
         end
 
         actor.install()
-        replay_window.install()
         actor.spawn(sessions)
         actor.spawn(require("libs.conversation-manager.runtime").build())
         actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({{ "nefor-tui" }}))

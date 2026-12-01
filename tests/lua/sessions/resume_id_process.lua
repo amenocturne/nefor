@@ -1,7 +1,6 @@
 local lua_root = assert(os.getenv("FIXTURE_LUA_ROOT"))
 package.path = lua_root .. "/?.lua;" .. lua_root .. "/?/init.lua;" .. package.path
 local runtime = require("core.actor")
-local replay = require("core.replay_window")
 local protocol = require("nefor.session_protocol")
 local ncp = require("core.ncp")
 local event = require("core.event")
@@ -12,7 +11,6 @@ local boot_id = factory.new_resume_id()
 
 function dispatch(log) ncp.dispatch(log) end
 runtime.install()
-replay.install()
 runtime.spawn(sessions)
 -- Keep the real broker running without a provider or tool process.
 nefor.plugins.spawn { name = "idle", command = { "/bin/sh", "-c", "/bin/cat >/dev/null" } }

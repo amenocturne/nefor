@@ -253,8 +253,6 @@ end
 local function test_late_attacher_preserves_replay_flags_from_prior_log()
   reset()
   _test.set_plugins({})
-  local replay_window = require("core.replay_window")
-  replay_window.set(false)
 
   local function send_step(from, body)
     nefor.engine.send(json.encode({
@@ -272,8 +270,6 @@ local function test_late_attacher_preserves_replay_flags_from_prior_log()
   send_step("live",     { kind = "chat.message.append", role = "user", text = "after" })
 
   ncp.dispatch(_test.bus_log())
-  assert_eq(replay_window.active(), false,
-    "normal dispatch must leave the global replay flag released")
 
   local seen = {}
   ncp._test_set_transforms("late", {
@@ -934,8 +930,7 @@ local function test_tool_permission_response_dropped_during_replay()
   spawn_tool_gate_wrapper()
 
   -- Open the replay window on the bus the way sessions does.
-  local replay_window = require("core.replay_window")
-  replay_window.set(true)
+  nefor.engine.send(make_event({ kind = "sessions.replay.start", session_id = "s", count = 1 }))
   _test.calls_clear()
 
   drive_inbound("nefor-tui", make_event({
@@ -947,35 +942,14 @@ local function test_tool_permission_response_dropped_during_replay()
   local delivered = find_deliver_to("tool-gate", "tool.permission_response")
   assert_true(delivered == nil,
     "replay window must suppress permission_response delivery to the gate")
-  replay_window.set(false)
 end
 
--- Bug 5 regression — the replay-window flag must be active for the
--- per-entry to_plugin loop on every entry between sessions.replay.start
--- and sessions.replay.end. The old setup deferred the flag flip to a
--- nefor.bus.on_event subscriber that fires AFTER the entire batch's
--- to_plugin pass (vm.rs `drain_pending_dispatch`); replayed envelopes
--- riding in the same batch as the framing markers would all see
--- replay_window.active() == false and reach the Rust peers as if
--- fresh. ncp.dispatch now toggles the flag inline based on the framing
--- marker entries.
---
--- The test simulates the production scenario: dispatch sees a batch
--- containing [replay.start, tool-gate.tool.invoke, replay.end] in
--- order. The replayed tool-invoke must NOT reach tool-gate's stdin —
--- if it did, the binary would treat it as fresh, decide Prompt, and
--- emit a duplicate chat.tool.permission_request after the window
--- closes (the actual user-visible Bug 5 symptom on /resume).
-local function test_replay_window_suppresses_replayed_tool_invoke_in_same_batch()
+-- The historical invoke and its delimiters may be in the same dispatch batch.
+local function test_replay_frame_suppresses_replayed_tool_invoke_in_same_batch()
   reset()
   _test.set_plugins({ "tool-gate", "nefor-tui", "ollama" })
   ready_each({ "tool-gate", "nefor-tui", "ollama" })
   spawn_tool_gate_wrapper()
-  -- Force the flag to a known starting state in case a prior test
-  -- left it set.
-  local replay_window = require("core.replay_window")
-  replay_window.set(false)
-
   -- Bypass invoke_from_plugin's "must be a ready peer" check by
   -- pushing the entries directly onto the test bus log via
   -- `nefor.engine.send`. Each entry rides as a step-origin emission
@@ -1001,9 +975,6 @@ local function test_replay_window_suppresses_replayed_tool_invoke_in_same_batch(
   local delivered = find_deliver_to("tool-gate", "tool-gate.tool.invoke")
   assert_true(delivered == nil,
     "replayed tool-gate.tool.invoke must NOT reach tool-gate's stdin during the replay window — Bug 5 regression")
-  -- And the flag must be released after the end-marker entry runs.
-  assert_eq(replay_window.active(), false,
-    "replay_window.active() must be false after the replay.end entry's to_plugin pass")
 end
 
 -- Pin the symmetric guarantee: nefor-tui DOES still receive replayed
@@ -1012,13 +983,11 @@ end
 -- effects (popup, run-panel observation) with its own state.replay_mode
 -- flag — that's the level where "replay vs live" rendering policy
 -- lives, not the wrapper.
-local function test_replay_window_does_not_starve_nefor_tui()
+local function test_replay_frame_does_not_starve_nefor_tui()
   reset()
   _test.set_plugins({ "tool-gate", "nefor-tui", "ollama" })
   ready_each({ "tool-gate", "nefor-tui", "ollama" })
   spawn_tool_gate_wrapper()
-  local replay_window = require("core.replay_window")
-  replay_window.set(false)
 
   local function send_step(from, body)
     nefor.engine.send(json.encode({
@@ -1281,8 +1250,8 @@ local tests = {
   { name = "tool_permission_response_approve_round_trips_to_gate", fn = test_tool_permission_response_approve_round_trips_to_gate },
   { name = "tool_permission_response_deny_round_trips_to_gate", fn = test_tool_permission_response_deny_round_trips_to_gate },
   { name = "tool_permission_response_dropped_during_replay", fn = test_tool_permission_response_dropped_during_replay },
-  { name = "replay_window_suppresses_replayed_tool_invoke_in_same_batch", fn = test_replay_window_suppresses_replayed_tool_invoke_in_same_batch },
-  { name = "replay_window_does_not_starve_nefor_tui", fn = test_replay_window_does_not_starve_nefor_tui },
+  { name = "replay_frame_suppresses_replayed_tool_invoke_in_same_batch", fn = test_replay_frame_suppresses_replayed_tool_invoke_in_same_batch },
+  { name = "replay_frame_does_not_starve_nefor_tui", fn = test_replay_frame_does_not_starve_nefor_tui },
   { name = "to_plugin_receives_full_batch_in_one_call", fn = test_to_plugin_receives_full_batch_in_one_call },
   { name = "dispatch_copy_preserves_empty_json_array_identity", fn = test_dispatch_copy_preserves_empty_json_array_identity },
   { name = "pure_wrappers_share_and_cache_while_mutating_wrapper_isolated", fn = test_pure_wrappers_share_and_cache_while_mutating_wrapper_isolated },

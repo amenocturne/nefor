@@ -35,7 +35,7 @@ local run_projection = require("nefor.mag_run_projection")
 local RunRegistry    = require("libs.lead-workflow.run-registry")
 local chat_emitter   = require("libs.chat-emitter")
 local envelope       = require("core.envelope")
-local replay_window  = require("core.replay_window")
+local replay = require("libs.sessions.replay")
 local result_text    = require("nefor.mag_result_text")
 local tool_display   = require("nefor.tool_display")
 local tool           = require("libs.tool")
@@ -2202,6 +2202,7 @@ local function new(opts, test_hooks)
     end
   end
 
+  local history = replay.reader()
   local function receive_msg(entry)
     if entry.origin == "step" and entry.target ~= nil then return end
 
@@ -2209,25 +2210,26 @@ local function new(opts, test_hooks)
     if not ok then return end
     local body = decoded.body
     local kind = body.kind
+    if history(kind) then return end
+    if kind == session_protocol.session_end.kind then
+      terminate_active_graph(body.session_id)
+      return
+    end
 
-    -- Tool invocations from the gate. Live path only — during replay the
-    -- gate doesn't re-issue invokes (replay_window suppresses to_plugin
-    -- delivery on the gate wrapper), but we guard explicitly to be safe.
+    -- Tool invocations from the gate.
     if kind == invoke_kind then
-      if replay_window.active() then return end
       handle_tool_invoke(body)
       return
     end
 
     -- The gate asks what a call means before it decides whether to run it.
     if kind == prepare_kind then
-      if replay_window.active() then return end
       tool_source.prepare(body)
       return
     end
 
     if kind == chat_protocol.workflows_terminate_requested.kind then
-      if replay_window.active() or decoded.from ~= "nefor-tui" then return end
+      if decoded.from ~= "nefor-tui" then return end
       mark_user_terminated_runs(body)
       return
     end
@@ -2235,15 +2237,12 @@ local function new(opts, test_hooks)
     -- The TUI's exit broadcast must also reach detached runs: they can
     -- still be live when agentic-loop has no active lead turn to interrupt.
     if kind == chat_protocol.interrupt_all.kind then
-
-      if replay_window.active() then return end
       interrupt_active_runs()
       return
     end
 
     -- Gate-forwarded cancel addresses the source's inner firing id.
     if kind == cancel_kind then
-      if replay_window.active() then return end
       tool_source.cancel(body)
       if run_registry:detach_waiter(body.id) then return end
       for run_id, waiters in pairs(state.termination_waiters) do
@@ -2261,8 +2260,6 @@ local function new(opts, test_hooks)
       interrupt_run_by_dispatch_firing(body.id)
       return
     end
-
-    if replay_window.active() then return end
 
     -- Refresh the registry before file-load validation consumes a loaded artifact.
     if kind == graph_protocol.loaded.kind then capture_kernel_factories(body) end
@@ -2310,7 +2307,6 @@ local function new(opts, test_hooks)
       return
     end
     if kind == ncp_protocol.delivery_failed.kind and body.peer == "mag" then
-      if replay_window.active() then return end
       if body.extent == "none" then
         local identified = false
         for _, correlation in ipairs(body.correlations or {}) do
@@ -2334,9 +2330,8 @@ local function new(opts, test_hooks)
     end
     if (kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind)
         and body.plugin == "mag" then
-      if not replay_window.active() then
         reconcile_mag_authority_loss("MAG transport capability was lost; accepted outcomes are unknown")
-      end
+
       return
     end
 
@@ -2442,22 +2437,7 @@ local function new(opts, test_hooks)
     end
   end
 
-  -- Bus subscriptions — session lifecycle.
-  local installed = false
-  local function install()
-    if installed or not (nefor.bus and nefor.bus.on_event) then return end
-    installed = true
-    nefor.bus.on_event(session_protocol.session_end.kind, function(entry)
-      local session_id
-      if type(entry) == "table" and type(entry.payload) == "string" then
-        local ok, decoded = pcall(json_decode.owned, entry.payload)
-        if ok and type(decoded) == "table" and type(decoded.body) == "table" then
-          session_id = decoded.body.session_id
-        end
-      end
-      terminate_active_graph(session_id)
-    end)
-  end
+  local function install() end
 
   local function cancel_request(request_id, _err)
     local count = 0

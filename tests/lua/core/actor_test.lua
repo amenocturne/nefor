@@ -237,8 +237,11 @@ do
     return true
   end
   nefor.engine.send = function() error("actor reports must use try_send", 0) end
-  local dispatch
-  nefor.bus = { on_event = function(_, callback) dispatch = callback end }
+  local listeners = {}
+  nefor.bus = { on_event = function(_, callback) listeners[#listeners + 1] = callback end }
+  local function dispatch(entry)
+    for _, callback in ipairs(listeners) do callback(entry) end
+  end
   local logs = {}
   nefor.log.error = function(summary, fields)
     logs[#logs + 1] = { summary = summary, actor = fields.actor, error = fields.error }

@@ -61,7 +61,7 @@
 local approval_protocol = require("nefor.approval_protocol")
 local envelope     = require("core.envelope")
 local event        = require("core.event")
-local replay_window = require("core.replay_window")
+local replay = require("libs.sessions.replay")
 
 local approval     = require("nefor.tool_approval")
 local shell        = require("nefor.shell")
@@ -216,16 +216,16 @@ local function build(opts)
     })
   end
 
+  local history = replay.reader()
   local function receive_msg(entry)
     if entry.origin == "step" and entry.target ~= nil then return end
     -- Replay path: tool-gate doesn't re-emit permission_request envelopes
     -- on resume (the resolved permission_response is in the bus log), so
     -- the validator has nothing to do during replay. Guard anyway against
     -- a future replay shape change.
-    if replay_window.active() then return end
 
     local evt = event.decode(entry)
-    if evt == nil then return end
+    if evt == nil or history(evt.kind) then return end
     local body = evt.body
     if evt.kind ~= approval_protocol.gate_permission_requested.kind then return end
     handle_permission_request(body)

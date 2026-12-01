@@ -758,10 +758,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     nefor.set("log", log_tbl)?;
 
     // bus.on_event — accept handler registrations as a no-op. The
-    // replay_window module no longer self-subscribes at require-time
-    // (now wired explicitly by examples/nefor-agent/init.lua via
-    // replay_window.install()); these tests drive the replay-window
-    // flag via the module's public set() helper instead.
     let bus_tbl = lua.create_table()?;
     let on_event = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     bus_tbl.set("on_event", on_event)?;

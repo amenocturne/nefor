@@ -8,7 +8,6 @@ local loop = {
   fail_request = function(id, error) failures[#failures + 1] = { id = id, error = error } end,
   interrupt_request = function(id) interruptions[#interruptions + 1] = id end,
 }
-package.loaded["core.replay_window"] = { active = function() return false end }
 nefor.bus.on_event = function(pattern, callback) subscriptions[#subscriptions + 1] = { pattern, callback } end
 nefor.process = { spawn = function(spec) timers[#timers + 1] = spec; return #timers end }
 local function record_send(payload) sent[#sent + 1] = nefor.json.decode(payload) end

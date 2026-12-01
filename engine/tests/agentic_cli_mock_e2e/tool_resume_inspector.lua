@@ -1,7 +1,6 @@
 return function(runtime_root)
   local envelope = require("core.envelope")
   local decode = require("core.json_decode").owned
-  local replay = require("core.replay_window")
   local protocol = require("nefor.conversation_protocol")
   local call_pattern = "^fixture%-canonical%-tool([1-4])$"
   local tui = { now_ms = function() return 0 end }
@@ -21,13 +20,13 @@ return function(runtime_root)
 
   nefor.bus.on_event(protocol.tool_result_request.kind, function(entry)
     local env = decode(entry.payload)
-    if env.from == "fixture-inspector" and not replay.active() then record(entry) end
+    if env.from == "fixture-inspector" then record(entry) end
   end)
 
   nefor.bus.on_event(protocol.projection_delta.kind, function(entry)
     local env = decode(entry.payload)
     local body = env.body
-    if state or replay.active() or body.replay or env.from ~= "conversation-manager" then return end
+    if state or body.replay or env.from ~= "conversation-manager" then return end
     for _, id in ipairs(body.change.tool_result_ready_ids or {}) do
       local slot = tonumber(id:match(call_pattern))
       if slot then refs[slot] = { index = slot, tool_call_id = id, conversation_id = body.conversation_id } end
@@ -62,7 +61,7 @@ return function(runtime_root)
 
   nefor.bus.on_event(protocol.tool_result_reply.kind, function(entry)
     local env = decode(entry.payload)
-    if not state or replay.active() or env.from ~= "conversation-manager" then return end
+    if not state or env.from ~= "conversation-manager" then return end
     local body = env.body
     if not body.tool_call_id:match(call_pattern) then return end
     for key, row in pairs(state.popup.tool_results) do
