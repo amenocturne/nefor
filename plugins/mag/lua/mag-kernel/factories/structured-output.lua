@@ -367,6 +367,7 @@ local function structured_model(text_model, name, prompt_only)
         inputs = text.semantic.inputs, outputs = outputs,
       },
       params = M.declaration.params,
+      template = M.declaration.template,
       inputs = text.inputs,
       outputs = text.outputs,
       signals = M.declaration.signals,

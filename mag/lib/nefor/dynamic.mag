@@ -127,13 +127,13 @@ let context<T>: fn(String) -> nefor.graph.Node<DynamicList<T>, nefor.contracts.P
 
 // A closed actor contract is an affirmative, audited single-result assertion.
 // The runtime checks the same relocations against its factory declarations.
-let audited_relocations: fn(String, String) -> List<nefor.graph.Relocation> = |factory, actor| =>
-  if (=)(factory, "nefor.factory.run-tool") then [nefor.graph.Relocation {path: ["conversation_peer"], shape: "actor_id"}] else if nefor.graph.contains_string(["nefor.factory.source", "nefor.factory.adapter", "nefor.factory.llm", "nefor.factory.structured-output", "nefor.factory.tool-result", "nefor.factory.shell-script", "nefor.factory.process-exec", "nefor.factory.worktree-create", "nefor.factory.worktree-open"], factory) then [] else fail([str("traverse: actor ", actor, " has unsupported factory ", factory)])
+let audited_relocations: fn(String, String, String) -> List<nefor.graph.Relocation> = |factory, actor, input_wire| =>
+  if (=)(factory, "nefor.factory.run-tool") then (if (=)(input_wire, "generic-tool.ToolCalls") then [nefor.graph.Relocation {path: ["conversation_peer"], shape: "actor_id"}] else []) else if nefor.graph.contains_string(["nefor.factory.source", "nefor.factory.adapter", "nefor.factory.llm", "nefor.factory.structured-output", "nefor.factory.model-turn", "nefor.factory.model-prompt", "nefor.factory.structured-turn", "nefor.factory.structured-prompt", "nefor.factory.tool-result", "nefor.factory.shell-script", "nefor.factory.process-exec", "nefor.factory.worktree-create", "nefor.factory.worktree-open"], factory) then [] else fail([str("traverse: actor ", actor, " has unsupported factory ", factory)])
 
 let checked_relocations: fn(List<String>, nefor.graph.Actor) -> List<nefor.graph.Relocation> = |ids, actor| => match get(actor, "templateability") {
   case Unsupported(reason) => fail([str("traverse: actor ", get(actor, "id"), " (", get(actor, "factory"), "): ", reason)]),
   case Closed(relocations) => (((| | => {
-    let expected = audited_relocations(get(actor, "factory"), get(actor, "id"))
+    let expected = audited_relocations(get(actor, "factory"), get(actor, "id"), get(get(actor, "input"), "wire"))
     let refs = flat_map(((|relocation| => packed_path_strings(get(actor, "params"), get(relocation, "path"), (=)(get(relocation, "shape"), "actor_id_list"))) : fn(nefor.graph.Relocation) -> List<String>), relocations)
     if not(nefor.graph.serialized_equal(relocations, expected)) then fail([str("traverse: actor ", get(actor, "id"), " has missing, duplicate, overlapping or undeclared relocation paths")]) else if not(nefor.graph.all_strings_in(refs, ids)) then fail([str("traverse: actor ", get(actor, "id"), " references an actor outside the closed worker")]) else relocations
   }) : fn() -> List<nefor.graph.Relocation>))(),

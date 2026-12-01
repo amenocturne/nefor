@@ -43,7 +43,7 @@ M.declaration = {
     tool_approval_policy = "table", -- the agent's ToolApprovalPolicy; its name travels as `approval_policy`
   },
   template = { relocations = {
-    { path = { "conversation_peer" }, shape = "actor_id" },
+    { path = { "conversation_peer" }, shape = "actor_id", optional = true },
   } },
 
   inputs = {

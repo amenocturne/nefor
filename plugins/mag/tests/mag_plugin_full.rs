@@ -1850,6 +1850,110 @@ nefor.artifact.compile_graph(contextual)
         }
 
         #[test]
+        fn composed_worker_traverse_relocates_model_tool_and_round_edges() {
+            use serde_json::json;
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let host = LuaHost::load_kernel(
+                &manifest.join("lua/mag-kernel/init.lua"),
+                &[manifest.join("../../lua")],
+                data.path().display().to_string(),
+                None,
+            )
+            .unwrap();
+            crate::canonical_conversation::install(&host.lua);
+            let run = "composed-worker-traverse";
+            let artifact = mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
+                include_str!("fixtures/composed-worker-traverse.mag"),
+                data.path(),
+                json!({"factory_contracts": host.registry_contracts().unwrap()}),
+                &[
+                    manifest.join("../../mag/lib"),
+                    manifest.join("../../examples/nefor-agent/mag/lib"),
+                ],
+                mag::CompilerOptions::default(),
+                mag::SyntaxMode::New,
+            )
+            .unwrap();
+            let graph = crate::artifact_program(&artifact).unwrap();
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host
+                .start_program(run, &graph.initial, &graph.operations)
+                .unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let drain = || drain_canonical(&host).unwrap();
+            let reply = |request: &Map<String, JsonValue>, value: JsonValue| {
+                assert_eq!(
+                    host.bus_response(request["id"].as_str().unwrap(), Some(&value), None, None)
+                        .unwrap()
+                        .as_deref(),
+                    Some(run)
+                );
+            };
+            let planner = drain();
+            reply(
+                tool_invoke(&planner, "mock-provider"),
+                json!({"finish_reason":"tool_calls","tool_calls":[{"id":"draft","name":"write_output","arguments":{"new_string":"[{\"index\":1},{\"index\":2}]","validate":true}}]}),
+            );
+            let work = drain();
+            reply(
+                tool_invoke(&work, "mock-provider"),
+                json!({"finish_reason":"tool_calls","tool_calls":[{"id":"submit","name":"submit_output","args":{}}]}),
+            );
+            let work = drain();
+            let workers: Vec<_> = work
+                .iter()
+                .filter(|e| e["kind"] == "tool.invoke" && e["name"] == "mock-provider")
+                .collect();
+            assert_eq!(workers.len(), 2, "{work:?}");
+            let calls = workers
+                .iter()
+                .enumerate()
+                .map(|(i, request)| {
+                    reply(
+                        request,
+                        json!({"finish_reason":"tool_calls","tool_calls":[{"id":"same-id","name":"lookup","args":{"index":i}}]}),
+                    );
+                    let events = drain();
+                    let call = tool_invoke(&events, "lookup");
+                    assert_eq!(call["args"]["args"]["index"], i);
+                    assert_eq!(call["args"]["allowlist"], json!(["lookup"]));
+                    assert_eq!(call["args"]["request_local_tools"], json!(["write_output", "submit_output"]));
+                    assert_eq!(call["invocation"]["conversation_id"], request["invocation"]["conversation_id"]);
+                    assert_eq!(call["invocation"]["provider"], "mock-provider");
+                    assert_eq!(call["invocation"]["model"], "mock-model");
+                    call.clone()
+                })
+                .collect::<Vec<_>>();
+            assert_ne!(calls[0]["id"], calls[1]["id"]);
+            for (i, call) in calls.iter().enumerate().rev() {
+                reply(call, json!(format!("result-{i}")));
+                let events = drain();
+                let request = tool_invoke(&events, "mock-provider");
+                reply(
+                    request,
+                    json!({"finish_reason":"tool_calls","tool_calls":[{"id":"draft","name":"write_output","arguments":{"new_string":json!({"label":format!("answer-{i}")}).to_string(),"validate":true}}]}),
+                );
+                let events = drain();
+                reply(
+                    tool_invoke(&events, "mock-provider"),
+                    json!({"finish_reason":"tool_calls","tool_calls":[{"id":"submit","name":"submit_output","args":{}}]}),
+                );
+            }
+            let completed = host
+                .take_run_complete(run)
+                .unwrap()
+                .expect("collected worker results");
+            assert_eq!(
+                completed.result.unwrap()["value"]["content"]["value"],
+                json!([
+                    {"constructor":"Ok","value":{"label":"answer-0"}},
+                    {"constructor":"Ok","value":{"label":"answer-1"}},
+                ])
+            );
+        }
+
+        #[test]
         fn fixed_operator_transformations_execute_without_synthetic_entities() {
             let host = shipped_host();
             let cases = [

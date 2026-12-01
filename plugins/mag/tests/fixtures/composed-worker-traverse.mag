@@ -1,0 +1,32 @@
+import core.types.{Result}
+import nefor.{>>>, AgentConfig, AgentError, AuthoredModel, DynamicList, Graph, ModelPorts, ResolvedModel, ToolApprovalPolicy, Toolset, add_edges, compile_topology, context, disabled_compaction, edge, edge_case, llm, no_reasoning_effort, output, round_edge, source, subgraph, traverse, whole_input, whole_output}
+import nefor.graph as g
+import nefor.graph.named as named
+import nefor.tools as tool_nodes
+
+type Task {index: Int}
+type Answer {label: String}
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
+let scope = Toolset {tools: ["lookup"], policy: ToolApprovalPolicy.ReadOnly}
+let ports = ModelPorts {options: false, completed: false, cancelled: false}
+let planner = llm<_, String, DynamicList<Task>>("planner", pick, AgentConfig<Unit> {model: nil, system: "Produce the tasks.", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}}, ports)
+let model = llm<_, Task, Answer>("model", pick, AgentConfig<Unit> {model: nil, system: "Resolve one task.", toolset: scope}, ports)
+let executor = tool_nodes.tools("executor", scope)
+let tools = subgraph(executor, [whole_input("calls", executor)], [whole_output("handle", executor)])
+let model_node = get(model, "backing")
+let edges = [edge(model, "tool_calls", tools, "calls"), round_edge(tools, "handle", model, "tool_results")]
+let prompt = get(named.lookup_input(model, "prompt"), "boundary")
+let answer = get(named.lookup_output(model, "answer"), "boundary")
+let worker = g.node_with_operations_and_nodes("worker", "ordinary", concat(get(model_node, "actors"), get(executor, "actors")), concat(get(model_node, "routes"), flat_map(named.routes, edges)), [], [], concat(get(model_node, "nodes"), get(executor, "nodes")),
+  g.Port<Task> {`type`: type_tag<Task>(), boundary: prompt},
+  g.Port<Result<AgentError, Answer>> {`type`: type_tag<Result<AgentError, Answer>>(), boundary: answer},
+)
+let collected = traverse("traversal", worker) >>> context<Result<AgentError, Answer>>("collected")
+let fan = subgraph(collected, [whole_input("items", collected)], [whole_output("result", collected)])
+let seed = source("seed", "mock tasks")
+let result = output<nefor.ProviderInput>("result")
+compile_topology((|graph| => add_edges(graph, [
+  edge(subgraph(seed, [], [whole_output("out", seed)]), "out", planner, "prompt"),
+  edge_case(planner, "answer", "Ok", fan, "items"),
+  edge(fan, "result", subgraph(result, [whole_input("in", result)], []), "in"),
+])) : fn(Graph) -> Graph)

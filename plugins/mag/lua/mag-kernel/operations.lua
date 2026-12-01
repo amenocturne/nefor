@@ -194,7 +194,10 @@ local function preflight(initial,operations,registry)
     for _,actor in ipairs(template.actors) do
       for _,relocation in ipairs(registry:declaration(actor.factory).template.relocations or {}) do
         local key=nefor.json.encode({path=relocation.path,shape=relocation.shape})
-        if not (relocation_seen[actor.slot] or {})[key] then return nil,label.." missing required factory relocation" end
+        local _, present = path_value(actor.params, relocation.path)
+        if (present or not relocation.optional) and not (relocation_seen[actor.slot] or {})[key] then
+          return nil,label.." missing required factory relocation"
+        end
       end
     end
     local function validate_port(port,port_label)

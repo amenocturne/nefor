@@ -80,6 +80,7 @@ local function validate_declaration(decl)
     for index, relocation in ipairs(decl.template.relocations) do
       if type(relocation) ~= "table" or not is_dense_list(relocation.path)
           or #relocation.path == 0
+          or (relocation.optional ~= nil and type(relocation.optional) ~= "boolean")
           or (relocation.shape ~= "actor_id" and relocation.shape ~= "actor_id_list") then
         return nil, string.format("declaration.template.relocations[%d] is malformed", index)
       end
@@ -89,7 +90,7 @@ local function validate_declaration(decl)
         end
       end
       for key in pairs(relocation) do
-        if key ~= "path" and key ~= "shape" then
+        if key ~= "path" and key ~= "shape" and key ~= "optional" then
           return nil, string.format("declaration.template.relocations[%d] has unknown field %s", index, tostring(key))
         end
       end
