@@ -828,8 +828,31 @@ pub mod kernel {
                 );
                 assert!(host.take_run_complete(run).unwrap().is_none());
             };
+            let activity = |events: &[Map<String, JsonValue>]| -> Vec<&'static str> {
+                events
+                    .iter()
+                    .filter_map(|e| match e["kind"].as_str()? {
+                        "mag.firing" if e.get("id")?.as_str()? == "model" => Some("firing"),
+                        "mag.actor_busy" if e.get("id")?.as_str()? == "model" => Some("busy"),
+                        "mag.actor_idle" if e.get("id")?.as_str()? == "model" => Some("idle"),
+                        "mag.arrival"
+                            if e.get("from")?.as_str()? == "model"
+                                && e.get("wire")?.as_str()? == "nefor.turn.Completed" =>
+                        {
+                            Some("completed")
+                        }
+                        "tool.invoke" if e.get("name")?.as_str()? == "mock-provider" => {
+                            Some("request")
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let initial = drain();
+            // Direct prompt delivery already opens the window.
+            assert_eq!(activity(&initial), ["firing", "busy", "request"]);
             respond(
-                &request(&drain()),
+                &request(&initial),
                 json!({"finish_reason":"tool_calls", "tool_calls":[
                     {"id":"async","name":"mag-apply","arguments":{"marker":"deliver"}},
                     {"id":"hold-round","name":"mag-apply","arguments":{"marker":"hold"}},
@@ -994,7 +1017,22 @@ pub mod kernel {
                         ("From a workflow", Some("internal_async_completion"))
                     ]
                 );
-                assert_ne!(request(&completed), request(&retry));
+                assert_eq!(
+                    activity(&completed),
+                    ["completed", "firing", "idle", "busy", "request"]
+                );
+                let followup = request(&completed);
+                assert_ne!(followup, request(&retry));
+                assert!(activity(&drain()).is_empty());
+
+                // A failed provider reply settles the fresh turn without a retry
+                // or an additional nudge from the fixture's tool-call edge.
+                respond(
+                    &followup,
+                    json!({"finish_reason":"error","error":"mock failure"}),
+                );
+                assert_eq!(activity(&drain()), ["idle"]);
+                assert!(activity(&drain()).is_empty());
                 assert!(host.take_run_complete(run).unwrap().is_none());
             }
         }

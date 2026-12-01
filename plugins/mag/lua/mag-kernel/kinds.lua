@@ -8,6 +8,7 @@ local M = {
 
   -- Reserved emit acks an actor sends through its emitter (routing intercepts).
   ready = "mag.ready", -- readiness confirm (emitted in construct, at first activation)
+  busy = "mag.busy", -- start an activity window without another graph firing
   complete = "mag.complete", -- deferred-activation success (async completion / drain flush)
   failed = "mag.failed", -- deferred-activation failure (async completion)
 

@@ -1033,7 +1033,12 @@ function M.construct(id, params, emit, options)
     local slots = continuation_slots
     continuation_slots = nil
     if not slots then start_firing() end
-    if not turn_active then turn_active = true end
+    if not turn_active then
+      turn_active = true
+      -- A queued prompt may start after mag.complete closed the window opened
+      -- by routing. Reopen activity without publishing another graph firing.
+      if full_turn and not slots then state:emit({ kind = kinds.busy }) end
+    end
     local continuation
     if slots then
       local function reject_batch(detail)

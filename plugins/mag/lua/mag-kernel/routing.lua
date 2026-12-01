@@ -53,6 +53,7 @@
 --   everything else is a declared output routed by type:
 --     { kind = "mag.ready", from }                          — readiness confirm
 --     { kind = "capability.invoke", from, capability, request, ref } — request
+--     { kind = "mag.busy", from }                           — start activity
 --     { kind = "mag.complete", from }                       — async success
 --     { kind = "mag.failed", from, failure, value }         — async failure
 --     { kind = "<declared output tag>", from, ... }         — routed output
@@ -74,10 +75,11 @@ M.__index = M
 -- Reserved emit kinds (namespaced, so they never collide with a factory's
 -- fully-qualified declared output tags). The canonical spellings live in
 -- kinds.lua; only capability.invoke stays local (a bus-bound request kind, not
--- part of the reserved completion vocabulary).
+-- part of the reserved actor lifecycle vocabulary).
 local READY = kinds.ready
 local UNIT = kinds.Unit
 local CAP_INVOKE = "capability.invoke"
+local BUSY = kinds.busy
 local COMPLETE = kinds.complete
 local FAILED = kinds.failed
 -- The sink's terminal run-complete signal (factories/sink.lua). Intercepted
@@ -239,7 +241,7 @@ function M:on_emit(id, message, generation, observation, discard_tool_batch)
   local current_generation = self.generations[id]
   local dead = not actor or actor.state ~= "alive"
   local signal_bus_envelope = self.signaling[id] and kind ~= READY
-    and kind ~= CAP_INVOKE and kind ~= COMPLETE and kind ~= FAILED
+    and kind ~= CAP_INVOKE and kind ~= BUSY and kind ~= COMPLETE and kind ~= FAILED
     and kind ~= RUN_COMPLETE
   local terminal_control_signal = kind == RUN_COMPLETE
   if generation ~= nil and not terminal_control_signal
@@ -257,6 +259,8 @@ function M:on_emit(id, message, generation, observation, discard_tool_batch)
     self:on_ready(id)
   elseif kind == CAP_INVOKE then
     self:on_capability_invoke(id, message)
+  elseif kind == BUSY then
+    self:mark_busy(id)
   elseif kind == COMPLETE then
     self:apply_completion(id, { status = "ok" })
   elseif kind == FAILED then
@@ -782,10 +786,9 @@ function M:deliver_activation(id, activation)
   return true
 end
 
--- Open the actor's busy window at activation delivery (mag.actor_busy — see
--- the activity-event comment at the top). Already busy means an overlapping
--- activation: the one open window extends, no nested busy — the busy/idle
--- alternation stays strict per actor.
+-- Open the actor's busy window (mag.actor_busy — see the activity-event
+-- comment at the top). Activation delivery and actor-reported activity reuse
+-- the open window, keeping busy/idle alternation strict per actor.
 function M:mark_busy(id)
   if self.busy[id] then
     return
