@@ -1,0 +1,28 @@
+import nefor.artifact as artifacts
+import nefor.graph as graph
+import nefor.node.{unpack_adt}
+
+type Input = Ready(Unit) | Pulse(Int) | Stop(String)
+
+let input = graph.port("wait", type_tag<Input>(), "stub.In")
+let output = graph.port("wait", type_tag<Input>(), "stub.Out")
+type EchoParams {canonical_from_message: Bool}
+let echo = graph.actor("wait", "nefor.factory.stub", [], EchoParams {canonical_from_message: true}, graph.store_port(input), [graph.store_port(output)])
+let wait = graph.node("wait", "ordinary", [echo], [], [], input, output)
+let boot = graph.source("boot", Input.Ready(()))
+let stop = unpack_adt<Input, String>("stop", "Stop")
+let terminal = graph.output<String>("result")
+
+let program = artifacts.compile_graph_value(graph.graph([
+  graph.edge(boot, wait),
+  graph.edge(wait, stop),
+  graph.edge(stop, terminal),
+]))
+
+// Checked message-only deltas are test stimuli, not a host input API.
+let deliver: fn(Input) -> Artifact = |value| =>
+  artifacts.delta(graph.delta_message(graph.delta([], [], [], []), input, value))
+
+type Fixture {program: Artifact, first: Artifact, second: Artifact, stop: Artifact}
+
+artifact(Fixture {program: program, first: deliver(Input.Pulse(17)), second: deliver(Input.Pulse(23)), stop: deliver(Input.Stop("finished"))})

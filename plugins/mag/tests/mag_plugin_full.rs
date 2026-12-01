@@ -39,6 +39,69 @@ pub mod kernel {
             host
         }
 
+        #[test]
+        fn authored_graph_waits_between_typed_activations_until_stop() {
+            use serde_json::json;
+
+            let host = shipped_host();
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let bundle = mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
+                include_str!("fixtures/idle-typed-run.mag"),
+                &root,
+                json!({"factory_contracts": host.registry_contracts().unwrap()}),
+                &[root.join("mag/lib")],
+                mag::CompilerOptions::default(),
+                mag::SyntaxMode::New,
+            )
+            .expect("compile idle graph and typed stimuli");
+            let program = crate::artifact_program(&bundle["program"]).expect("decode program");
+            let delta = |name| crate::artifact_delta(&bundle[name]).expect("decode typed stimulus");
+            let run = "idle-typed-run";
+            let assert_outcome = |expected| {
+                let events = host.drain_emits().unwrap();
+                let outputs: Vec<_> = events
+                    .iter()
+                    .filter(|e| e["kind"] == "mag.arrival" && e["from"] == "wait")
+                    .collect();
+                assert_eq!(outputs.len(), 1, "{events:?}");
+                assert_eq!(outputs[0]["run_id"], run);
+                assert_eq!(outputs[0]["value"]["value"], expected);
+            };
+            let assert_idle = || {
+                assert!(host.take_run_complete(run).unwrap().is_none());
+                assert!(host.take_run_failed(run).unwrap().is_none());
+                assert_eq!(host.run_ids().unwrap(), [run]);
+                assert!(host.drain_emits().unwrap().is_empty());
+            };
+            assert!(host.begin_run(run, run, None).unwrap().ok);
+            let started = host
+                .start_program(run, &program.initial, &program.operations)
+                .unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            assert_outcome(json!({"constructor":"Ready", "value":null}));
+            assert_idle();
+
+            for (name, value) in [("first", 17), ("second", 23)] {
+                let applied = host.apply(run, &delta(name)).unwrap();
+                assert!(applied.ok, "{name}: {:?}", applied.error);
+                assert_outcome(json!({"constructor":"Pulse", "value":value}));
+                assert_idle();
+            }
+
+            let applied = host.apply(run, &delta("stop")).unwrap();
+            assert!(applied.ok, "{:?}", applied.error);
+            let completion = host
+                .take_run_complete(run)
+                .unwrap()
+                .expect("Stop settles the run");
+            assert_eq!(completion.result.unwrap()["value"], "finished");
+            assert!(host.take_run_complete(run).unwrap().is_none());
+            assert!(host.end_run(run, TeardownReason::RunComplete).unwrap());
+            let stale = host.apply(run, &delta("first")).unwrap();
+            assert!(!stale.ok);
+            assert!(stale.error.unwrap().contains("unknown run"));
+        }
+
         // Compile the public API through the ordinary graph pipeline, then feed a
         // concrete receiver via its installed routes with controlled source arrivals.
         #[test]
