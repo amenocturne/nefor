@@ -7,7 +7,7 @@ let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(Resolve
 })
 let model = llm<_, String, Review>("model", pick, AgentConfig<Unit> {
   model: nil, system: "Return a review.", toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: []},
-}, ModelPorts {options: false, completed: false})
+}, ModelPorts {options: false, completed: false, cancelled: false})
 let prompt = source("prompt", "Review this change.")
 let result = output<Result<AgentError, Review>>("result")
 compile_topology((|graph| => add_edges(graph, [

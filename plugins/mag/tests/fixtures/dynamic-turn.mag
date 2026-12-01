@@ -6,7 +6,7 @@ let scope = Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
   model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
 })
-let model = llm<_, String, DynamicList<String>>("model", pick, AgentConfig<Unit> {model: nil, system: "Test a dynamic turn.", toolset: scope}, ModelPorts {options: false, completed: true})
+let model = llm<_, String, DynamicList<String>>("model", pick, AgentConfig<Unit> {model: nil, system: "Test a dynamic turn.", toolset: scope}, ModelPorts {options: false, completed: true, cancelled: false})
 let runner = tool_nodes.tools_with_workflow_results("tools", scope)
 let inbox = nudges_until_completion("inbox", NudgeTiming.AfterTurn)
 let start = source("prompt", "Start")

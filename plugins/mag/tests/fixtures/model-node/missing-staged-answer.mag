@@ -5,7 +5,7 @@ let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(Resolve
   model: "opus", provider: "chatgpt-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
 })
 let scope = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["echo"]}
-let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelPorts {options: false, completed: false})
+let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelPorts {options: false, completed: false, cancelled: false})
 let executor = tools("execute", scope)
 let execute = subgraph(executor, [whole_input("calls", executor)], [whole_output("results", executor)])
 let inbox = nudges("inbox")

@@ -1,0 +1,39 @@
+import core.types.{Result}
+import nefor.{*>, AgentConfig, AgentError, AuthoredModel, Cancelled, Graph, ModelPorts, NudgeTiming, PersonNudge, ResolvedModel, ShellScriptParams, TextAnswer, Timeout, ToolApprovalPolicy, ToolCalls, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, identity, llm, no_reasoning_effort, nudges_until_completion, output, script, source, subgraph, tools, whole_input, whole_output}
+
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
+  model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
+})
+let scope = Toolset {tools: ["echo"], policy: ToolApprovalPolicy.ReadOnly}
+let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Test cancel.", toolset: scope}, ModelPorts {options: false, completed: true, cancelled: true})
+let inbox = nudges_until_completion("inbox", NudgeTiming.WithFeedback)
+let runner = tools("tools", scope)
+let executor = subgraph(runner, [whole_input("calls", runner)], [whole_output("results", runner)])
+let start = source("start", "Start")
+let held = identity<ToolCalls>("held-trigger") *> source("held", "Held prompt")
+let nudge = identity<ToolCalls>("nudge-trigger") *> source("nudge", PersonNudge {text: "Held nudge"})
+// Both commands are mock-controlled barriers. Neither is executed.
+let stop = identity<ToolCalls>("stop-trigger") *> script("stop", ShellScriptParams {script: "cancel", cwd: ".", timeout: Timeout.Seconds(30)})
+let cancel = (*>)(stop, source("cancel", "user cancelled"))
+let next = identity<Cancelled>("next-trigger") *> script("next", ShellScriptParams {script: "next input", cwd: ".", timeout: Timeout.Seconds(30)})
+let fresh = (*>)(next, source("fresh", "Explicit new turn"))
+let result = output<Result<AgentError, TextAnswer>>("result")
+compile_topology((|graph| => add_edges(graph, [
+  edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "in"),
+  edge(subgraph(held, [whole_input("trigger", held)], [whole_output("out", held)]), "out", inbox, "in"),
+  edge(subgraph(nudge, [whole_input("trigger", nudge)], [whole_output("out", nudge)]), "out", inbox, "nudge"),
+  edge(model, "tool_calls", subgraph(held, [whole_input("trigger", held)], [whole_output("out", held)]), "trigger"),
+  edge(model, "tool_calls", subgraph(nudge, [whole_input("trigger", nudge)], [whole_output("out", nudge)]), "trigger"),
+  edge(model, "tool_calls", subgraph(cancel, [whole_input("trigger", cancel)], [whole_output("out", cancel)]), "trigger"),
+  edge(subgraph(cancel, [whole_input("trigger", cancel)], [whole_output("out", cancel)]), "out", model, "cancel"),
+  edge(model, "cancelled", inbox, "cancelled"),
+  edge(model, "cancelled", subgraph(fresh, [whole_input("trigger", fresh)], [whole_output("out", fresh)]), "trigger"),
+  edge(subgraph(fresh, [whole_input("trigger", fresh)], [whole_output("out", fresh)]), "out", inbox, "in"),
+  edge_case(inbox, "out", "Start", model, "prompt"),
+  edge_case(inbox, "out", "Resume", model, "tool_results"),
+  edge_case(inbox, "out", "Followup", model, "followup"),
+  edge(model, "tool_calls", executor, "calls"),
+  edge(executor, "results", inbox, "results"),
+  edge(model, "completed", inbox, "completed"),
+  edge(model, "answer", subgraph(result, [whole_input("in", result)], []), "in"),
+])) : fn(Graph) -> Graph)

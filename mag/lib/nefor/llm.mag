@@ -145,7 +145,7 @@ let agent<I, O>: fn(String, AgentSpec) -> nefor.graph.Node<I, core.types.Result<
 }
 
 // One model turn, with the prompt projection composed only for non-text input.
-type ModelPorts {options: Bool, completed: Bool}
+type ModelPorts {options: Bool, completed: Bool, cancelled: Bool}
 
 let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, config, ports| => {
   let output = type_evidence(type_tag<O>())
@@ -158,12 +158,14 @@ let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, con
   let answer = nefor.graph.port(id, outcome, "nefor.agent.Result")
   let applied = nefor.graph.port(id, type_tag<nefor.turn.GenerationSelection>(), "nefor.options.Applied")
   let completed = nefor.graph.port(id, type_tag<Unit>(), "nefor.turn.Completed")
+  let cancelled = nefor.graph.port(id, type_tag<nefor.turn.Cancelled>(), "nefor.turn.Cancelled")
   let selected = get(ports, "options")
   let completion = get(ports, "completed")
-  let outputs = concat([nefor.graph.store_port(answer)], concat(
+  let cancellation = get(ports, "cancelled")
+  let outputs = concat([nefor.graph.store_port(answer)], concat(if cancellation then [nefor.graph.store_port(cancelled)] else ([]: List<nefor.graph.StoredPort>), concat(
     if selected then [nefor.graph.store_port(applied)] else ([]: List<nefor.graph.StoredPort>), concat(
     if completion then [nefor.graph.store_port(completed)] else ([]: List<nefor.graph.StoredPort>),
-    if has_tools then [nefor.graph.store_port(calls)] else ([]: List<nefor.graph.StoredPort>))))
+    if has_tools then [nefor.graph.store_port(calls)] else ([]: List<nefor.graph.StoredPort>)))))
   let factory = if text then (if has_tools then "nefor.factory.model-turn" else "nefor.factory.model-prompt") else
     (if has_tools then "nefor.factory.structured-turn" else "nefor.factory.structured-prompt")
   let raw = if text then nefor.graph.actor(id, factory, [type_evidence(outcome)], llm_params(config, output), nefor.graph.store_port(input), outputs) else
@@ -179,12 +181,12 @@ let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, con
     let entry = nefor.graph.node(id, "ordinary", [actor], [], [], nefor.graph.input_with_steps(type_tag<nefor.contracts.ProviderInput>(), [step], input), answer)
     compose(id, projection, entry)
   }
-  let inputs = concat([named.whole_input("prompt", scope), named.input_alternative("followup", turn, "Followup")], concat(
+  let inputs = concat([named.whole_input("prompt", scope), named.input_alternative("followup", turn, "Followup")], concat(if cancellation then [named.input_alternative("cancel", turn, "Cancel")] else ([]: List<named.InputPort>), concat(
     if selected then [named.input_alternative("options", turn, "Options")] else ([]: List<named.InputPort>),
-    if has_tools then [named.input_alternative("tool_results", turn, "Right")] else ([]: List<named.InputPort>)))
-  let out_ports = concat([named.whole_output("answer", scope)], concat(
+    if has_tools then [named.input_alternative("tool_results", turn, "Right")] else ([]: List<named.InputPort>))))
+  let out_ports = concat([named.whole_output("answer", scope)], concat(if cancellation then [named.wire_output("cancelled", cancelled)] else ([]: List<named.OutputPort>), concat(
     if selected then [named.wire_output("options_applied", applied)] else ([]: List<named.OutputPort>), concat(
     if completion then [named.wire_output("completed", completed)] else ([]: List<named.OutputPort>),
-    if has_tools then [named.wire_output("tool_calls", calls)] else ([]: List<named.OutputPort>))))
+    if has_tools then [named.wire_output("tool_calls", calls)] else ([]: List<named.OutputPort>)))))
   named.subgraph(scope, inputs, out_ports)
 }

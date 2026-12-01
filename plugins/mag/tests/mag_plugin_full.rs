@@ -424,6 +424,165 @@ pub mod kernel {
         }
 
         #[test]
+        fn authored_turn_cancel_settles_without_refiring() {
+            check_authored_turn_cancel(false);
+        }
+
+        #[test]
+        fn authored_turn_drain_settles_without_refiring() {
+            check_authored_turn_cancel(true);
+        }
+
+        fn check_authored_turn_cancel(drain_actor: bool) {
+            use serde_json::json;
+            let host = shipped_host();
+            let run = "cancel-turn";
+            let graph = compile_mag_source(&host, run, include_str!("fixtures/cancel-turn.mag"));
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host.start(run, &graph).unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let drain = || drain_canonical(&host).unwrap();
+            let reply = |id: &str, result: JsonValue| {
+                assert_eq!(
+                    host.bus_response(id, Some(&result), None, None)
+                        .unwrap()
+                        .as_deref(),
+                    Some(run)
+                );
+            };
+            let initial = drain();
+            reply(
+                tool_invoke(&initial, "mock-provider")["id"]
+                    .as_str()
+                    .unwrap(),
+                json!({
+                    "finish_reason":"tool_calls", "tool_calls":[
+                        {"id":"first","name":"echo","arguments":{"slot":1}},
+                        {"id":"second","name":"echo","arguments":{"slot":2}},
+                        {"id":"third","name":"echo","arguments":{"slot":3}}
+                    ]
+                }),
+            );
+            let calls = drain();
+            let invoke = |slot: u64| {
+                calls
+                    .iter()
+                    .find(|e| e["kind"] == "tool.invoke" && e["args"]["args"]["slot"] == slot)
+                    .unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+            };
+            reply(invoke(2), json!("settled before cancel"));
+            assert!(drain()
+                .iter()
+                .all(|e| e.get("name").unwrap_or(&JsonValue::Null) != "mock-provider"));
+            let command_result =
+                json!({"stdout":"", "stderr":"", "termination":{"kind":"code","code":0}});
+            let reason = if drain_actor {
+                let drain: mlua::Function = host.kernel.get("drain").unwrap();
+                assert!(drain.call::<bool>((run, "model")).unwrap());
+                "actor_drained"
+            } else {
+                reply(
+                    tool_invoke(&calls, "shell.script")["id"].as_str().unwrap(),
+                    command_result.clone(),
+                );
+                "user cancelled"
+            };
+            let stopped = drain();
+            assert!(
+                stopped
+                    .iter()
+                    .all(
+                        |e| e.get("name").unwrap_or(&JsonValue::Null) != "mock-provider"
+                            && e.get("wire").unwrap_or(&JsonValue::Null) != "nefor.turn.Completed"
+                            && e.get("wire").unwrap_or(&JsonValue::Null) != "nefor.agent.Result"
+                    ),
+                "{stopped:?}"
+            );
+            assert_eq!(
+                stopped
+                    .iter()
+                    .filter(|e| e.get("wire").unwrap_or(&JsonValue::Null) == "nefor.turn.Cancelled")
+                    .count(),
+                1
+            );
+            let cancelled: Vec<_> = stopped
+                .iter()
+                .filter(|e| e["kind"] == "tool.cancel")
+                .map(|e| e["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(cancelled, [invoke(1), invoke(3)]);
+            let facts: Vec<_> = stopped.iter().filter_map(|e| e.get("fact")).collect();
+            let slots: Vec<_> = facts
+                .iter()
+                .filter(|f| f["kind"] == "message_started" && f["role"] == "tool")
+                .map(|f| f["tool_call_id"].as_str().unwrap())
+                .collect();
+            assert_eq!(slots, ["first", "second", "third"]);
+            let settlements: Vec<_> = facts
+                .iter()
+                .filter(|f| {
+                    matches!(
+                        f["kind"].as_str(),
+                        Some("tool_result_recorded" | "tool_error_recorded")
+                    )
+                })
+                .map(|f| {
+                    (
+                        f["kind"].as_str().unwrap(),
+                        f["result"].as_str().or(f["error"].as_str()).unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                settlements,
+                [
+                    ("tool_error_recorded", reason),
+                    ("tool_result_recorded", "settled before cancel"),
+                    ("tool_error_recorded", reason)
+                ]
+            );
+            assert_eq!(
+                facts
+                    .iter()
+                    .filter(|f| f["kind"] == "turn_interrupted")
+                    .count(),
+                1
+            );
+            assert!(host
+                .bus_response(invoke(1), Some(&json!("late")), None, None)
+                .unwrap()
+                .is_none());
+            assert!(drain().is_empty());
+            reply(
+                tool_invoke(&stopped, "shell.script")["id"]
+                    .as_str()
+                    .unwrap(),
+                command_result,
+            );
+            let next = drain();
+            if drain_actor {
+                assert!(next
+                    .iter()
+                    .all(|e| e.get("name").unwrap_or(&JsonValue::Null) != "mock-provider"));
+                return;
+            }
+            assert_eq!(
+                next.iter()
+                    .filter(|e| e["kind"] == "tool.invoke"
+                        && e.get("name").unwrap_or(&JsonValue::Null) == "mock-provider")
+                    .count(),
+                1
+            );
+            let text: Vec<_> = next
+                .iter()
+                .filter_map(|e| e.get("fact")?["chunk"]["data"].as_str())
+                .collect();
+            assert_eq!(text, ["Explicit new turn"]);
+        }
+
+        #[test]
         fn authored_model_records_workflow_result_cause_on_consumption() {
             use serde_json::json;
             let host = shipped_host();

@@ -279,6 +279,7 @@ local function construct(id, params, emit, deps, full_turn, prompt_only)
     prompt_only = prompt_only,
     prompt_intrinsics = { write_output = true, submit_output = true },
     hold_prompts_on_error = full_turn,
+    emit_turn_cancellation = deps.outputs and deps.outputs[boundary.turn_cancelled.wire],
     emit_turn_completion = deps.outputs and deps.outputs[boundary.turn_completed.wire],
     on_turn_start = function(state)
       last_output = nefor.json.decode("null")
@@ -330,9 +331,10 @@ local function construct(id, params, emit, deps, full_turn, prompt_only)
       end
       return false
     end,
-    on_error = function(state, detail)
+    on_error = function(state, detail, outcome)
       local reason = provider_error(detail)
-      state:finish_error(error_result(reason), { error = reason })
+      local finish = outcome == "interrupted" and state.finish_interrupted or state.finish_error
+      finish(state, error_result(reason), { error = reason })
     end,
     on_interrupt = full_turn and params.dynamic and function(state, detail)
       local reason = provider_error(detail)

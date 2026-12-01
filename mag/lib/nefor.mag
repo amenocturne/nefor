@@ -122,6 +122,7 @@ type NudgeTiming = nefor.nudges.NudgeTiming
 let nudges_until_completion = nefor.nudges.nudges_until_completion
 let options = nefor.options.options
 type PersonNudge = nefor.turn.PersonNudge
+type Cancelled = nefor.turn.Cancelled
 type Round = nefor.turn.Round
 type NudgeRelease = nefor.nudges.Release
 type GenerationSelection = nefor.turn.GenerationSelection

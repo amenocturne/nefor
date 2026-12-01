@@ -259,6 +259,10 @@ function M:on_emit(id, message, generation, observation, discard_tool_batch)
     self:on_ready(id)
   elseif kind == CAP_INVOKE then
     self:on_capability_invoke(id, message)
+  elseif kind == "capability.cancel" then
+    self:cancel_capabilities(id, message)
+  elseif kind == "mag.idle" then
+    self:apply_completion(id, { status = "idle" })
   elseif kind == BUSY then
     self:mark_busy(id)
   elseif kind == COMPLETE then
@@ -267,7 +271,7 @@ function M:on_emit(id, message, generation, observation, discard_tool_batch)
     self:apply_completion(id, { status = "failed", failure = message.failure, value = message.value })
   elseif kind == RUN_COMPLETE then
     self:on_run_complete(id, message)
-  elseif self.signaling[id] then
+  elseif self.signaling[id] == "kill" or (self.signaling[id] and not (self.output_port and self.output_port(id, kind))) then
     -- Final non-reserved envelopes from a signal handler are capability-bus
     -- traffic, not declared graph outputs. Bypass route_output while the
     -- instance remains bound; dispatch_kill removes it only afterward.
@@ -905,6 +909,7 @@ end
 -- context).
 function M:on_capability_invoke(id, message)
   local request_id = self.correlation:open(id, message.ref)
+  self.correlation:peek(request_id).cancel_group = message.cancel_group
   local invocation = nil
   if type(self.invocation_provenance) == "function" then
     invocation = self.invocation_provenance(id, request_id, message)
@@ -1017,20 +1022,41 @@ function M:bus_deferred_reply(reply)
   return true
 end
 
+-- Cancellation is requested by an actor, never inferred from an input.
+-- An opaque group links a tool batch to just the correlations it opened.
+function M:cancel_capabilities(id, message)
+  if message.ref then
+    local request_id = self.correlation:request_id(id, message.ref)
+        if request_id then
+      self.bus_emit({ kind = "tool.cancel", id = request_id })
+      self:bus_response({ id = request_id, error = message.reason, synthetic_interrupt = true })
+    end
+    return
+  end
+  if not message.group then return end
+  local ids = {}
+  for _, request_id in ipairs(self.correlation:pending_ids()) do
+    if self.correlation:peek(request_id).cancel_group == message.group then
+      ids[#ids + 1] = request_id
+    end
+  end
+  for _, request_id in ipairs(ids) do self.bus_emit({ kind = "tool.cancel", id = request_id }) end
+  for _, request_id in ipairs(ids) do
+    self:bus_response({ id = request_id, error = message.reason, synthetic_interrupt = true })
+  end
+end
+
 -- GRACEFUL interrupt of this run's in-flight work (NOT a kill). For every OPEN
 -- capability correlation in this run:
 --   1. emit a `tool.cancel` per correlation. Real termination first.
 --   2. settle the correlation by delivering a synthesized FAILED reply
 --      ("interrupted by user") through the EXISTING reply path (bus_response —
 --      close + reply activation). The failure lands on the emitting actor's
---      pending completion in THIS run and routes onward exactly like any tool
---      failure (run-tool → tool-result → llm re-fire; bash node → its failure
---      edge; llm → mag.failed). The run context stays alive and winds down to a
---      real final answer — the no-amnesia path.
--- Ids are snapshotted before settling: a settle may re-fire an actor and open
--- a FRESH correlation (the lead llm's next provider round), which must NOT be
--- interrupted — only the work in flight at interrupt time is. Returns the
--- number of correlations settled. A run with nothing in flight is a clean 0.
+--      pending completion in THIS run. The receiving actor decides how to
+--      settle its own work; an authored model records interrupted feedback
+--      without opening another provider round. The run context stays alive.
+-- Ids are snapshotted before settling so work opened by a reply handler is
+-- not part of this interrupt. Returns the number of correlations settled.
 function M:interrupt(failure)
   self.deferred_replies = {}
   failure = failure or "interrupted by user"
@@ -1080,7 +1106,7 @@ function M:dispatch_kill(id)
   if not instance or type(instance.handle_kill) ~= "function" then
     return #request_ids > 0
   end
-  self.signaling[id] = true
+  self.signaling[id] = "kill"
   instance.handle_kill()
   self.signaling[id] = nil
   return true
@@ -1094,7 +1120,7 @@ function M:drain(id)
   if not instance or type(instance.handle_drain) ~= "function" then
     return false
   end
-  self.signaling[id] = true
+  self.signaling[id] = "drain"
   instance.handle_drain()
   self.signaling[id] = nil
   return true

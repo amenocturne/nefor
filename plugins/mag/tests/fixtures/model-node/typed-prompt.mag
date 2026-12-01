@@ -7,7 +7,7 @@ let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(Resolve
   provider: "chatgpt-provider", model: "opus", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
 })
 let scope = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: []}
-let model = llm<_, (Task, Context), TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelPorts {options: false, completed: false})
+let model = llm<_, (Task, Context), TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelPorts {options: false, completed: false, cancelled: false})
 let prompt = source("task", Task {instruction: "Review"}) &&& source("context", Context {priority: 7})
 let terminal = output<Result<AgentError, TextAnswer>>("result")
 compile_topology((|topology| => add_edges(topology, [

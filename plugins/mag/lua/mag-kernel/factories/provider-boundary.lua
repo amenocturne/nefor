@@ -11,6 +11,7 @@ local json_data = require("nefor.json_copy")
 local policy_api = require("nefor.compaction_policy")
 local approval = require("nefor.tool_approval")
 local M = {}
+M.turn_cancelled = {wire="nefor.turn.Cancelled", type={kind="named", name="nefor.turn.Cancelled", arguments={}}, required=false}
 M.turn_completed = {wire="nefor.turn.Completed", type={kind="primitive", name="Unit"}, required=false}
 
 local function nudge_message(nudge)
@@ -214,7 +215,7 @@ function M.construct(id, params, emit, options)
 
   local draining = false
   local turn_active = false
-  local continuation_slots
+  local continuation_slots, cancel_group, stopping
   local steered_messages = {}
   local steering_deliveries = {}
   local streamed_message_id = nil
@@ -501,7 +502,7 @@ function M.construct(id, params, emit, options)
       facts:complete_turn(merge_terminal(terminal_detail))
     end
     for _, message in ipairs(messages) do state:emit(message) end
-    local release = outcome == "ok" or not options.hold_prompts_on_error
+    local release = outcome == "ok" or (outcome == "error" and not options.hold_prompts_on_error)
     if options.emit_turn_completion and outcome == "ok" then
       state:emit({ kind = M.turn_completed.wire, value = nefor.json.decode("null") })
     end
@@ -521,6 +522,9 @@ function M.construct(id, params, emit, options)
   end
   function state:finish_interrupted(message, terminal_detail)
     settle_result({message}, terminal_detail, "interrupted")
+  end
+  function state:finish_provider_interrupt(detail)
+    options.on_error(self, detail, "interrupted")
   end
   function state:finish(message, terminal_detail)
     self:finish_many({message}, terminal_detail or {
@@ -763,6 +767,9 @@ function M.construct(id, params, emit, options)
       -- Intrinsics resume this turn without opening a graph feedback wait.
       deliver_input({ value = { results = batch.calls } })
     elseif full_turn then
+      cancel_group = nefor.opaque_id()
+      metadata = metadata or {}
+      metadata.cancel_group = cancel_group
       state:emit({ kind = "nefor.tools.ToolCalls", value = { calls = batch.calls }, control_metadata = metadata })
     else
       state:emit({ kind = "generic-tool.ToolCalls", value = batch, control_metadata = metadata })
@@ -803,7 +810,36 @@ function M.construct(id, params, emit, options)
     end
   end
 
-  local cancel_wait
+  local cancel_wait, interrupt_held_batch
+  local function finish_cancel(reason)
+    interrupt_held_batch(reason)
+    cancel_wait(reason)
+    stopping, cancel_group, continuation_slots = nil, nil, nil
+    prompts, prompt_head, prompt_tail = {}, 1, 0
+    steered_messages, steering_deliveries = {}, {}
+    turn_active = false
+    facts:interrupt_turn(merge_terminal({ reason = reason }))
+    if options.emit_turn_cancellation then
+      state:emit({ kind = M.turn_cancelled.wire, value = { reason = reason } })
+    end
+    state:emit({ kind = "mag.idle" })
+  end
+
+  local function request_cancel(reason)
+    if not turn_active then return { status = "idle" } end
+    if stopping then return end
+    stopping = reason
+    if pending then
+      state:emit({ kind = "capability.cancel", ref = pending.request_id, reason = reason })
+    elseif continuation_slots then
+      -- Settlements return through the ordinary ordered feedback edge.
+      state:emit({ kind = "capability.cancel", group = cancel_group, reason = reason })
+    else
+      settle_open_native(reason)
+      interrupt_stream(reason)
+      finish_cancel(reason)
+    end
+  end
   function instance.deliver(activation)
     activation = activation or {}
     if activation.kind == "reply" then
@@ -812,8 +848,8 @@ function M.construct(id, params, emit, options)
       pending = nil
       local result = activation.result
       local interrupted = completed_request.interrupted
-      if options.on_interrupt and (activation.synthetic_interrupt or interrupted
-          or (type(result) == "table" and result.finish_reason == "interrupted")) then
+      if stopping or ((full_turn or options.on_interrupt) and (activation.synthetic_interrupt or interrupted
+          or (type(result) == "table" and result.finish_reason == "interrupted"))) then
         local detail = activation.error or (type(result) == "table" and result.error)
           or (interrupted and (interrupted.error or interrupted.message)) or "provider completion interrupted"
         cancel_wait("provider_interrupted")
@@ -826,7 +862,13 @@ function M.construct(id, params, emit, options)
           -- A partial message must not inherit the previous round's completion metadata.
           state:append({ role = "assistant", content = partial }, {})
         end
-        options.on_interrupt(state, detail)
+        if stopping or activation.synthetic_interrupt then
+          finish_cancel(stopping or detail)
+        elseif options.on_interrupt then
+          options.on_interrupt(state, detail)
+        else
+          state:finish_provider_interrupt(detail)
+        end
         return nil
       end
       local function process_terminal()
@@ -985,11 +1027,12 @@ function M.construct(id, params, emit, options)
     local incoming = (activation.messages or {})[1] or {}
     local discard = incoming.arrival and incoming.arrival.discard_tool_batch
     if not full_turn then return deliver_input(incoming.message, discard) end
-    if draining then
-      if discard then discard("feedback_after_drain") end
-      return nil
-    end
     local input = incoming.message.value
+    if input.constructor == "Cancel" then return request_cancel(input.value) end
+    if draining and not (stopping and input.constructor == "Right" and continuation_slots) then
+      if discard then discard("feedback_after_drain") end
+      return not turn_active and { status = "idle" } or nil
+    end
     if input.constructor == "Options" then
       local selection = input.value
       local effort = selection.reasoning_effort
@@ -1027,11 +1070,13 @@ function M.construct(id, params, emit, options)
       return { status = "failed", failure = kinds.Failed,
         value = { error = "Unexpected tool results: the model is not waiting for a batch" } }
     end
-    return deliver_input({ value = input.value.feedback }, discard, input.value.following)
+    local metadata = incoming.arrival and incoming.arrival.control_metadata
+    return deliver_input({ value = input.value.feedback }, discard, input.value.following,
+      stopping or (metadata and metadata.interruption))
   end
 
-  deliver_input = function(input, discard, following)
-    if draining or boundary_wait or compact_wait or next(delivery_requests) ~= nil then
+  deliver_input = function(input, discard, following, interruption)
+    if (draining and not interruption) or boundary_wait or compact_wait or next(delivery_requests) ~= nil then
       if full_turn and discard then discard("feedback_while_unavailable") end
       return nil
     end
@@ -1107,6 +1152,18 @@ function M.construct(id, params, emit, options)
       end
       continuation = results
     end
+    cancel_group = nil
+    if interruption then
+      if held_batch then
+        local ordinary = {}
+        for _, message in ipairs(continuation) do ordinary[message.tool_call_id] = message end
+        interrupt_held_batch(interruption, ordinary)
+      else
+        for _, message in ipairs(continuation) do state:append(message, nil, "continuation") end
+      end
+      finish_cancel(interruption)
+      return nil
+    end
     if held_batch then
       local batch = held_batch
       active_batch = batch
@@ -1181,13 +1238,17 @@ function M.construct(id, params, emit, options)
     pumping = false
   end
 
-  local function interrupt_held_batch(reason)
+  interrupt_held_batch = function(reason, ordinary)
     local batch = held_batch or active_batch
     if not batch or batch.finished then return end
     batch.finished = true
     for _, call in ipairs(batch.calls) do
-      if not batch.siblings_recorded or call.name == "self_compact" then state:append({ role = "tool", tool_call_id = call.id, name = call.name,
-        content = "[tool error] " .. reason, error = reason }) end
+      if not batch.siblings_recorded or call.name == "self_compact" then
+        local result = ordinary and ordinary[call.id]
+        local error = batch.errors[call.id] or reason
+        state:append(result or { role = "tool", tool_call_id = call.id, name = call.name,
+          content = "[tool error] " .. error, error = error }, nil, result and "continuation" or nil)
+      end
     end
     held_batch, active_batch = nil, nil
   end
@@ -1228,6 +1289,10 @@ function M.construct(id, params, emit, options)
   function instance.handle_drain()
     if draining then return end
     draining = true
+    if full_turn then
+      request_cancel("actor_drained")
+      return
+    end
     prompts = {}
     interrupt_held_batch("compaction_interrupted")
     if pending == nil then cancel_wait("actor_drained") end
@@ -1326,7 +1391,7 @@ function M.construct(id, params, emit, options)
         terminal_metadata.model = value.model or terminal_metadata.model
         terminal_metadata.duration_ms = value.duration_ms or terminal_metadata.duration_ms
       elseif value.kind == "interrupted" then
-        if options.on_interrupt then
+        if full_turn or options.on_interrupt then
           observed_request.interrupted = value
           return true
         end

@@ -8,6 +8,7 @@ local workflow_result = {kind="named", name="nefor.turn.WorkflowResult", argumen
 local turn_nudge = {kind="named", name="nefor.turn.TurnNudge", arguments={}}
 local input = {kind="adt", name="nefor.nudges.Input", arguments={}, constructors={
   {name="Answer", payload=answer},
+  {name="Cancelled", payload=require("factories.provider-boundary").turn_cancelled.type},
   {name="Nudge", payload=nudge},
   {name="Prompt", payload=prompt},
   {name="Results", payload=require("factories.tool-result").declaration.semantic.input},
@@ -29,8 +30,8 @@ M.declaration = {
 
 local function construct(id, emit, until_completion)
   local active, prompts, nudges = false, {}, {}
-  local function send(tag, value, observation, discard)
-    emit({kind=OUT, from=id, value={constructor=tag, value=value}}, observation, discard)
+  local function send(tag, value, observation, discard, metadata)
+    emit({kind=OUT, from=id, value={constructor=tag, value=value}, control_metadata=metadata}, observation, discard)
   end
   local function take_nudges()
     local held = nudges
@@ -46,7 +47,10 @@ local function construct(id, emit, until_completion)
     local incoming = activation.messages[1]
     local event = incoming.message.value
     local tag, value = event.constructor, event.value
-    if tag == "Prompt" then
+    if tag == "Cancelled" then
+      -- Clearing a turn is not permission to release work it held.
+      active, prompts, nudges = false, {}, {}
+    elseif tag == "Prompt" then
       if active then prompts[#prompts+1] = value else active = true; send("Start", value) end
     elseif tag == "Nudge" or tag == "WorkflowResult" then
       local origin = tag == "Nudge" and "Person" or "InternalAsyncCompletion"
@@ -57,13 +61,15 @@ local function construct(id, emit, until_completion)
       if discard then discard("feedback_without_open_inbox_turn") end
       return fail("nudges '" .. id .. "' received feedback without an open turn; route the starting input through this node")
     elseif tag == "Results" then
-      local following = until_completion and nefor.json.mark_array({}) or take_nudges()
       local arrival = incoming.arrival
+      local metadata = arrival and arrival.control_metadata
+      local hold = until_completion or (metadata and metadata.interruption)
+      local following = hold and nefor.json.mark_array({}) or take_nudges()
       local observation = arrival and arrival.observation
       if observation then
         observation = {kind=observation.kind, value={constructor="Resume", value={feedback=observation.value.value, following=following}}}
       end
-      send("Resume", {feedback=value, following=following}, observation, arrival and arrival.discard_tool_batch)
+      send("Resume", {feedback=value, following=following}, observation, arrival and arrival.discard_tool_batch, metadata)
     elseif tag == "Answer" or tag == "Completed" then
       if tag == "Answer" then emit({kind=ANSWER, from=id, value=value}) end
       if #nudges > 0 then send("Followup", take_nudges())
@@ -87,6 +93,7 @@ for _, alternative in ipairs(input.constructors) do
     table.insert(completion_input.constructors, alternative)
   end
 end
+table.sort(completion_input.constructors, function(a, b) return a.name < b.name end)
 M.until_completion = {
   declaration = {
     name = "completion-nudges", approval = M.declaration.approval,

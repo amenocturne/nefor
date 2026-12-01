@@ -6,7 +6,7 @@ let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(Resolve
 })
 let model = llm<_, String, DynamicList<String>>("model", pick, AgentConfig<Unit> {
   model: nil, system: "Test interrupted output.", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly},
-}, ModelPorts {options: false, completed: true})
+}, ModelPorts {options: false, completed: true, cancelled: false})
 let first = source("first", "Start")
 let held = source("held", "Held prompt")
 let sink = output<Result<AgentError, DynamicList<String>>>("sink")

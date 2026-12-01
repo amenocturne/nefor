@@ -155,12 +155,16 @@ function M.construct(id, params, emit, deps)
     if batch.standalone and deps.unused_tool_handle and deps.unused_tool_handle() then
       observe_unused(batch, "standalone_without_consumer")
     end
-    emit_results(results, batch.control_metadata, function(reason)
+    local metadata = batch.control_metadata
+    if batch.standalone and batch.interruption then
+      metadata.interruption = batch.interruption
+    end
+    emit_results(results, metadata, function(reason)
       observe_unused(batch, reason)
     end)
     -- Deferred completion resolves: async success so the kernel emits mag.Unit
     -- along dependency edges. The reply delivery returns nil.
-    emit(sign({ kind = kinds.complete }))
+    emit(sign({ kind = batch.cancel_group and batch.interruption and "mag.idle" or kinds.complete }))
   end
 
   -- A correlated tool answer. Fill its slot; fire only on the complete batch.
@@ -182,6 +186,7 @@ function M.construct(id, params, emit, deps)
     }
     batch.output_paths[ref.index] = activation.full_tool_output_path
     batch.interrupted[ref.index] = activation.synthetic_interrupt
+    if activation.synthetic_interrupt then batch.interruption = activation.error end
     if batch.received >= batch.expected then
       complete_batch(ref.batch, batch)
     end
@@ -200,7 +205,7 @@ function M.construct(id, params, emit, deps)
         call_refs[#call_refs + 1] = ref
       end
     end
-    local control_metadata = firing_id and { firing_id = firing_id,
+    local control_metadata = (firing_id or input_tag == PENDING_CALLS) and { firing_id = firing_id,
       tool_result_refs = #call_refs > 0 and call_refs or nil } or nil
 
     -- A degenerate empty batch has nothing to await: emit an empty handle and
@@ -214,7 +219,8 @@ function M.construct(id, params, emit, deps)
     batch_seq = batch_seq + 1
     local bid = batch_seq
     batches[bid] = { expected = #calls, received = 0, results = {}, output_paths = {}, interrupted = {}, call_refs = by_index,
-      standalone = input_tag == PENDING_CALLS, control_metadata = control_metadata }
+      standalone = input_tag == PENDING_CALLS, control_metadata = control_metadata,
+      cancel_group = metadata and metadata.cancel_group }
 
     for i, call in ipairs(calls) do
       local call_name = call.name
@@ -225,6 +231,7 @@ function M.construct(id, params, emit, deps)
       else
         emit(sign({
           kind = "capability.invoke",
+          cancel_group = metadata and metadata.cancel_group,
           capability = call_name,
           deferred_output = params.workflow_results and call_name == "mag-apply" and WORKFLOW_RESULT or nil,
           provider = provider,

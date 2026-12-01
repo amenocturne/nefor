@@ -6,7 +6,7 @@ let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(Resolve
   model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
 })
 let scope = Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}
-let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Test workflow results.", toolset: scope}, ModelPorts {options: true, completed: true})
+let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Test workflow results.", toolset: scope}, ModelPorts {options: true, completed: true, cancelled: false})
 let runner = tool_nodes.tools_with_workflow_results("tools", scope)
 let chooser = options("options")
 let inbox = nudges_until_completion("inbox", NudgeTiming.WithFeedback)
