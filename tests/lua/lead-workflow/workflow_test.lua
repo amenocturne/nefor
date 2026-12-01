@@ -3022,8 +3022,7 @@ do
   fresh()
   feed("engine", { kind = "ncp.delivery_failed", peer = "basic-tools", extent = "none",
     correlations = {{ kind = "basic-tools.capability.invoke", id = "actual-inner" }} })
-  local result = assert(tool_result("actual-inner"))
-  assert_eq(result.from, "basic-tools", "native source correlation reaches the gate")
+  assert_eq(tool_result("actual-inner"), nil, "private native correlations never settle a gate call")
 end
 
 -- A terminal delivery failure comes from surviving run authority, not a

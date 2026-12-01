@@ -59,7 +59,7 @@ function M.tools(opts)
   end
 
   local function define_action(spec)
-    spec.cancel = cancel
+    spec.cancel = opts.cancel
     return tool.define_action(spec, function(call, action)
       invoke(call, action.capability, action.args)
     end)

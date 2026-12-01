@@ -197,6 +197,47 @@ basic.from_plugin({ { type = "event", from = "basic-tools", body = {
 } } })
 eq(last_sent("tool.result", "gate-2").error, "io error", "capability error becomes tool error")
 
+-- Cancelling a routed write detaches the public waiter, not the native write.
+do
+  invoke(basic, "cancel-write", "write_file", { path = "scratch.txt", new_string = "changed" })
+  local id = native_id()
+  local request_id = assert(last_sent(action.request.kind)).id
+  local dispatched = #delivered
+  routed(basic, { kind = "basic-tools.tool.cancel", id = "cancel-write" })
+  assert(last_sent(action.cancel.kind, request_id), "routed file cancel reaches the action owner")
+  eq(#delivered, dispatched, "no attempt to cancel the native write")
+  basic.from_plugin({ { body = { kind = "capability.result", id = id, output = "written" } } })
+  eq(last_sent(action.result.kind, request_id), nil, "detached write emits no action result")
+  eq(last_sent("tool.result", "cancel-write"), nil, "late completion cannot reach the gate")
+end
+
+-- Admission fails at the checked native send. Only the public tool id may
+-- settle the gate call, even if a stale native response arrives afterwards.
+do
+  local start = #sent
+  local deliver = nefor.engine.deliver
+  local rejected
+  nefor.engine.deliver = function(_, payload)
+    rejected = json.decode(payload).body
+    error("frame_too_large")
+  end
+  invoke(basic, "public-admission", "read_file", { path = "README.md" })
+  nefor.engine.deliver = deliver
+  eq(rejected.kind, "basic-tools.capability.invoke", "checked native admission attempted")
+  assert(rejected.id ~= "public-admission")
+  basic.from_plugin({ { body = { kind = "capability.result", id = rejected.id, output = "late" } } })
+  local count = 0
+  for i = start + 1, #sent do
+    local body = sent[i].body
+    if body.kind == "tool.result" then
+      eq(body.id, "public-admission", "gate sees only the original public correlation")
+      assert(body.error:find("publication failed", 1, true))
+      count = count + 1
+    end
+  end
+  eq(count, 1, "native admission failure settles one public call")
+end
+
 local function direct(body)
   body.executor = actions.name
   actions.receive_msg(raw("mag", body))
