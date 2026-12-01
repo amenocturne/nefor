@@ -2571,6 +2571,8 @@ do
       id .. " receives terminal metadata pass-through")
   end
   assert_eq(relays, 0, "explicit waiters suppress automatic asynchronous delivery")
+  assert_eq(find_call(calls, function(c) return c.body.kind == "chat.error.append" end), nil,
+    "suppression is not a delivery error")
   _test.calls_clear()
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed" })
   relay_completion = original
@@ -2845,9 +2847,24 @@ for _, action in ipairs({ "compile", "apply" }) do
   end
 end
 
--- Parent settlement and the negative typed receipt may cross in flight. Only
--- the receipt can settle the child as undeliverable, without canceling the parent.
-for _, parent_first in ipairs({ false, true }) do
+-- Stub the TUI host only; use the shared chat controller for the transcript.
+package.preload["nefor-tui"] = function()
+  local nil_sentinel = {}
+  return { widget = {}, util = { NIL = nil_sentinel, shallow_merge = function(base, patch)
+    local result = {}
+    for key, value in pairs(base) do result[key] = value end
+    for key, value in pairs(patch) do
+      result[key] = value
+      if value == nil_sentinel then result[key] = nil end
+    end
+    return result
+  end } }
+end
+local chat = require("libs.chat.controller").default_handlers()
+
+-- Show one error if the owner is gone at completion or the delivery receipt
+-- is negative, even when the parent terminal crosses the receipt in flight.
+for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
   fresh()
   local registry = lw._internals.run_registry
   local parent_id, child_id = registry:mint_run_id(), registry:mint_run_id()
@@ -2862,21 +2879,28 @@ for _, parent_first in ipairs({ false, true }) do
   child.deferred_acknowledged = true
   local terminal = { kind = "mag.run_result", run_id = child_id,
     status = "completed", result = { text = "child result" } }
-  feed("mag", terminal)
-  assert_true(find_call(decode_calls(), function(c)
-    return c.body.kind == "mag.deferred_reply" and c.body.id == child.deferred_call_id
-  end) ~= nil, "completion uses the issuing invocation")
-  _test.calls_clear()
   local parent_terminal = { kind = "mag.run_result", run_id = parent_id,
     status = "completed", result = { text = "parent result" } }
   local receipt = { kind = "mag.deferred_reply_received", id = child.deferred_call_id, accepted = false }
   agentic_loop._internals.request_lifecycle:set_terminal({ request }, "success", "lead answer")
   local original_relay = relay_completion
   relay_completion = function() return false end
-  if parent_first then feed("mag", parent_terminal) else feed("mag", receipt) end
-  assert_eq(find_call(decode_calls(), function(c) return c.body.kind == "agentic_loop.request_completed" end), nil,
-    "neither the receipt nor the parent terminal alone completes the request")
-  if parent_first then feed("mag", receipt) else feed("mag", parent_terminal) end
+  if order == "owner-gone" then
+    feed("mag", parent_terminal)
+    feed("mag", terminal)
+    assert_eq(find_call(decode_calls(), function(c) return c.body.kind == "mag.deferred_reply" end), nil,
+      "no attempt to deliver to a gone owner")
+  else
+    feed("mag", terminal)
+    assert_true(find_call(decode_calls(), function(c)
+      return c.body.kind == "mag.deferred_reply" and c.body.id == child.deferred_call_id
+    end) ~= nil, "completion uses the issuing invocation")
+    _test.calls_clear()
+    if order == "parent-first" then feed("mag", parent_terminal) else feed("mag", receipt) end
+    assert_eq(find_call(decode_calls(), function(c) return c.body.kind == "agentic_loop.request_completed" end), nil,
+      "neither the receipt nor the parent terminal alone completes the request")
+    if order == "parent-first" then feed("mag", receipt) else feed("mag", parent_terminal) end
+  end
   relay_completion = original_relay
   feed("mag", receipt)
   feed("mag", terminal)
@@ -2889,6 +2913,37 @@ for _, parent_first in ipairs({ false, true }) do
   assert_eq(completions[1].body.answer, "lead answer")
   assert_eq(completions[1].body.error.code, "completion_undeliverable")
   assert_eq(completions[1].body.error.run_id, child_id)
+
+  local notices = find_calls(calls, function(c) return c.body.kind == "chat.error.append" end)
+  assert_eq(#notices, 1, "one visible error even after repeating the receipt and terminal")
+  assert_eq(notices[1].target, "nefor-tui")
+  local notice = notices[1].body
+  assert_true(not json.encode(notice):find("child result", 1, true), "child payload is not visible")
+  local state = chat["chat.input.submit"]({ _event_source = "startup", text = "another prompt",
+    submission_id = "next" }, { entries = {}, turn_started_at = 1 })
+  local pending_ids = state.pending_submission_ids
+  state = chat[notice.kind](notice, state)
+  assert_eq(state.entries[2].kind, "error")
+  assert_eq(state.entries[2].title, "Detached result undeliverable")
+  assert_true(state.pending and state.turn_started_at == 1 and state.pending_submission_ids == pending_ids,
+    "an unrelated submission stays pending")
+
+  local replaying = chat["sessions.replay.start"]({}, state)
+  assert_eq(chat[notice.kind](notice, replaying), replaying, "live notice is not duplicated on replay")
+
+  local project = chat["conversation.projection.delta"]
+  state = chat["conversation.active.changed"]({ kind = "conversation.active.changed", conversation_id = "lead" }, state)
+  local function delta(change)
+    state = project({ kind = "conversation.projection.delta", conversation_id = "lead", change = change }, state)
+  end
+  delta { kind = "turn_started", turn_id = "lead-turn" }
+  delta { kind = "message_started", turn_id = "lead-turn",
+    message = { id = "answer", turn_id = "lead-turn", role = "assistant" } }
+  delta { kind = "content_chunk_appended", message_id = "answer",
+    chunk = { kind = "text", data = completions[1].body.answer } }
+  delta { kind = "turn_terminal", turn_id = "lead-turn", terminal = { status = "success" } }
+  assert_true(not state.pending, "the lead terminal clears pending normally")
+  assert_eq(state.entries[#state.entries].text, "lead answer")
 end
 
 -- A gate write can fail before the OS exit is observed. This must fail the
@@ -3950,5 +4005,7 @@ do
     feed("mag", { kind = "mag.actor_resumed", run_id = parent, actor_id = body.actor_id, accepted = true })
   end
   assert_eq(root_deliveries, 0, "neither sibling may spill into root context")
+  assert_eq(find_call(decode_calls(), function(c) return c.body.kind == "chat.error.append" end), nil,
+    "accepted owner deliveries do not show errors")
   relay_completion = original_relay
 end

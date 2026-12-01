@@ -820,6 +820,11 @@ end
 local function handle_error_append(msg, state)
   local title = type(msg.title) == "string" and msg.title or "Something went wrong"
   local message = type(msg.message) == "string" and msg.message or "The operation failed."
+  -- A live delivery error is not a terminal event for the lead's current turn.
+  if msg.non_terminal == true then
+    if state.replay_chunk_active then return state, {} end
+    return transcript.push_entry(state, Entry.error(title, message, msg.retryable)), {}
+  end
   local next_state = shallow_merge(state, {
     pending = false,
     turn_started_at = NIL_SENTINEL,

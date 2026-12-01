@@ -848,6 +848,11 @@ local function new(opts, test_hooks)
       run_id = run.run_id,
     })
     settle_request_run(run)
+    emit("nefor-tui", chat_protocol.error_appended {
+      title = "Detached result undeliverable",
+      message = message,
+      non_terminal = true,
+    })
   end
 
   local function record_request_run_failure(run, body, err)
