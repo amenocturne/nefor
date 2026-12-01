@@ -263,6 +263,9 @@ local function new(options, test_hooks)
       -- announcement lets a later replay project stale authority that the fresh
       -- gate process does not hold.
       if kind == tool_protocol.set_mode.kind or kind == tool_protocol.mode_changed.kind then return end
+      -- Rejected recorded facts can diagnose after the replay frame has closed.
+      -- Diagnostics are observable on the bus but are not conversation history.
+      if kind == conversation_protocol.diagnostic.kind then return end
       if type(kind) == "string" and kind:sub(1, 13) == "conversation." then
         local canonical = kind == conversation_protocol.fact_recorded.kind
           and decoded.body.duplicate ~= true

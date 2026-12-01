@@ -678,3 +678,66 @@ async fn late_lua_tool_actors_do_not_repeat_pre_attachment_commands() {
         "catch-up must preserve gate hello but not redo settled work; new live work must still run",
     );
 }
+
+#[tokio::test]
+async fn rejected_replayed_fact_is_diagnosed_without_appending_to_history() {
+    let root = repo_root();
+    let data_dir = TempDir::new().expect("engine data tempdir");
+    write_session_fixture(data_dir.path());
+    let file = data_dir
+        .path()
+        .join("sessions")
+        .join(format!("{SESSION_ID}.jsonl"));
+    let seed = std::fs::read_to_string(&file).expect("read seed history");
+    let mut rows = seed.lines();
+    let header = rows.next().unwrap();
+    let created = rows.next().unwrap();
+    let mut rejected: JsonValue = serde_json::from_str(rows.next().unwrap()).unwrap();
+    let mut envelope: JsonValue =
+        serde_json::from_str(rejected["payload"].as_str().unwrap()).unwrap();
+    envelope["body"]["event"]["sequence"] = json!(3);
+    rejected["payload"] = json!(envelope.to_string());
+    let seed = format!("{header}\n{created}\n{rejected}\n");
+    std::fs::write(&file, &seed).expect("write history with a sequence gap");
+
+    let shared = Arc::new(Mutex::new(BrokerShared::new()));
+    let ops: Arc<dyn EngineOps> = Arc::new(BrokerOps::new(Arc::clone(&shared)));
+    let mut host = LuaHost::new(
+        Arc::new(EventBus::new()),
+        Arc::new(Mutex::new(PluginRegistry::new())),
+        ops,
+        DataDir::new(data_dir.path().to_path_buf()),
+    )
+    .expect("create real engine LuaHost");
+    host.exec_str("init.lua", &engine_init_source(&root))
+        .expect("load actors");
+    host.exec_str(
+        "observe.lua",
+        r#"
+        nefor.bus.on_event("conversation-manager.diagnostic", function(entry)
+          nefor.engine.deliver("nefor-tui", entry.payload)
+        end)
+        resume_session("cooperative-resume")
+    "#,
+    )
+    .expect("resume saved history");
+    host.cache_dispatch().expect("cache dispatch");
+    let mut broker = Broker::new(shared, host);
+    let (_writer, mut reader, transport) = transport_pair();
+    broker.attach_transport(transport, PluginName::new("nefor-tui").unwrap());
+    let shutdown = broker.shutdown_handle();
+    let broker_task = tokio::spawn(broker.run());
+    let diagnostic = read_line(&mut reader).await;
+    shutdown.shutdown(0).await;
+    broker_task.await.expect("broker task");
+
+    assert_eq!(diagnostic["body"]["code"], "noncontiguous_sequence");
+    assert_eq!(diagnostic["body"]["event_id"], "fixture-active");
+    let saved = std::fs::read_to_string(file).expect("read resumed history");
+    assert_eq!(
+        saved.strip_prefix(&seed),
+        Some(""),
+        "resume appended: {:?}",
+        saved.strip_prefix(&seed)
+    );
+}
