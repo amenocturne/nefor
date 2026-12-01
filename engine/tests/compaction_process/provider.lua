@@ -1,21 +1,39 @@
 local name = "gpt"
 local count = 0
+local model = "gpt-test"
 local function witness(kind, body)
   local f=assert(io.open(DIR.."/native.jsonl","a")); f:write(nefor.json.encode{kind=kind,body=body},"\n"); f:close()
 end
 local function event(id, event, fields)
   fields = fields or {}
-  fields.request_id=id; fields.event=event; fields.provider=name; fields.model="gpt-test"
+  fields.request_id=id; fields.event=event; fields.provider=name; fields.model=model
   nefor.emit_raw(name..".completion.event",fields)
 end
 nefor.on_ready_ok(function() nefor.emit_raw("gpt.hello",{}) end)
 nefor.on("gpt.models.list_requested",function()
-  nefor.emit_raw("gpt.models.listed",{models={"gpt-test"},context_windows=CASE=="missing" and {} or { ["gpt-test"]=100 },max_context_windows={ ["gpt-test"]=1000 }})
+  local models, windows, limits = {"gpt-test"}, { ["gpt-test"]=100 }, { ["gpt-test"]=1000 }
+  if CASE == "tool-batch" then
+    models[2], windows["gpt-changed"], limits["gpt-changed"] = "gpt-changed", 100, 1000
+  end
+  nefor.emit_raw("gpt.models.listed", {models=models,context_windows=CASE=="missing" and {} or windows,max_context_windows=limits})
 end)
 nefor.on("gpt.completion.request",function(body)
-  count=count+1
+count=count+1
   witness("request",{count=count,request=body})
   local id=body.request_id
+  if CASE == "tool-batch" then
+    model = body.model
+    if count == 2 then
+      event(id, "completed", {result={finish_reason="tool_calls",tool_calls={
+        {id="first",name="echo",arguments={}},
+        {id="second",name="echo",arguments={}},
+        {id="rejected",name="not_in_scope",arguments={}},
+      }}})
+    else
+      event(id, "completed", {result={text="mock answer",finish_reason="stop"}})
+    end
+    return
+  end
   if CASE:match("^admission%-") or CASE == "large-session" or CASE:match("^resume%-") then
     event(id,"completed",{result={text="mock answer",finish_reason="stop"}})
     return

@@ -14,7 +14,7 @@ local manager = {service=service}
 if large_session then
 manager.emit = function(payload) large_session.observe(service:reader(), payload, nefor.engine.send) end
 manager.try_emit = function(payload) return large_session.observe(service:reader(), payload, nefor.engine.try_send) end
-elseif not admission_case and not CASE:match("^resume%-") then
+elseif CASE ~= "tool-batch" and not admission_case and not CASE:match("^resume%-") then
 manager.emit = function(payload)
   local body=nefor.json.decode(payload).body
   if not held_ack and body.kind=="conversation.fact.recorded" and body.event.sequence==1 then held_ack=payload; return end
@@ -34,7 +34,15 @@ end
 actor.spawn(require("libs.conversation-manager.runtime").build(manager))
 actor.spawn(require("libs.compositors.provider").spawn_spec("gpt",{BIN.."/mock-plugin","--script",DIR.."/provider.lua","--lua-root",ROOT.."/lua"},{selected_provider=function() return "gpt" end,translator=require(CASE=="unsupported" and "openai-provider" or "chatgpt-provider").translator,tool_gate="tool-gate",conversations=service:reader()}))
 local tool=require("libs.tool")
-actor.spawn(tool.actor{gate="tool-gate",source=tool.source{name="test-tools",tools={tool.define{approval={ReadOnly={decide="safe",describe=tool.nothing},Default={decide="safe",describe=tool.nothing}},prepare=tool.nothing,name="echo",description="Deterministic sibling",parameters={type="object",properties={},additionalProperties=false},display={compact={label="echo"},expanded={label="echo",fields=nefor.json.mark_array({})},result={kind="content",fields=nefor.json.mark_array({})}},execute=function(args,call) call.ok("sibling done") end}}}})
+local first_call
+local function echo(_, call)
+  if CASE ~= "tool-batch" then call.ok("sibling done"); return end
+  if not first_call then first_call = call; return end
+  call.ok("second reply")
+  first_call.ok("first reply")
+  first_call = nil
+end
+actor.spawn(tool.actor{gate="tool-gate",source=tool.source{name="test-tools",tools={tool.define{approval={ReadOnly={decide="safe",describe=tool.nothing},Default={decide="safe",describe=tool.nothing}},prepare=tool.nothing,name="echo",description="Deterministic sibling",parameters={type="object",properties={},additionalProperties=false},display={compact={label="echo"},expanded={label="echo",fields=nefor.json.mark_array({})},result={kind="content",fields=nefor.json.mark_array({})}},execute=echo}}}})
 actor.spawn(actor.identity_spec("tool-gate",{BIN.."/tool-gate"}))
 actor.spawn(actor.identity_spec("mag",{BIN.."/mag-plugin","--lua-root",ROOT.."/lua","--tool-gate","tool-gate"}))
 if admission_case then

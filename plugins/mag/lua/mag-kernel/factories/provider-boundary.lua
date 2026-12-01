@@ -564,6 +564,12 @@ function M.construct(id, params, emit, options)
     end
   end
 
+  local function request_local_names(specs)
+    local names = nefor.json.mark_array({})
+    for _, spec in ipairs(specs) do names[#names + 1] = spec.name end
+    return names
+  end
+
   local function build_request()
     return {
       conversation_id = conversation.id,
@@ -653,6 +659,15 @@ function M.construct(id, params, emit, options)
       seq = seq + 1
       pending = { request_id = id .. "@r" .. tostring(seq), turn_id = firing_turn_id }
       local request = build_request()
+      if full_turn then
+        -- Attribute the batch to the generating request, not the next selection.
+        pending.tool_batch_context = {
+          conversation_id = request.conversation_id,
+          provider = provider,
+          model = request.model,
+          request_local_tools = request_local_names(request.tool_specs),
+        }
+      end
       request.context_watermark = view.watermark
       local notice = view.policy_state.outstanding_notice
       if notice then
@@ -740,10 +755,10 @@ function M.construct(id, params, emit, options)
 
   local deliver_input
 
-  local function emit_tool_calls(calls)
+  local function emit_tool_calls(calls, batch_context)
     local slots, refs = {}, {}
     continuation_slots = slots
-    local batch = { calls = nefor.json.mark_array({}), request_local_tools = nefor.json.mark_array({}) }
+    local batch = { calls = nefor.json.mark_array({}) }
     -- Only pending calls cross the graph. Already-known results live in this
     -- instance until the matching batch returns, in the original model order.
     for i, call in ipairs(calls) do
@@ -758,10 +773,6 @@ function M.construct(id, params, emit, options)
         end
       end
     end
-    -- The gate includes request-local names when it reports available tools.
-    for _, spec in ipairs(params.tool_specs or {}) do
-      batch.request_local_tools[#batch.request_local_tools + 1] = spec.name
-    end
     local metadata = #refs > 0 and { tool_result_refs = refs } or nil
     if options.prompt_only then
       -- Intrinsics resume this turn without opening a graph feedback wait.
@@ -770,8 +781,10 @@ function M.construct(id, params, emit, options)
       cancel_group = nefor.opaque_id()
       metadata = metadata or {}
       metadata.cancel_group = cancel_group
+      metadata.tool_batch_context = batch_context
       state:emit({ kind = "nefor.tools.ToolCalls", value = { calls = batch.calls }, control_metadata = metadata })
     else
+      batch.request_local_tools = request_local_names(params.tool_specs)
       state:emit({ kind = "generic-tool.ToolCalls", value = batch, control_metadata = metadata })
       state:emit({ kind = kinds.complete })
     end
@@ -982,7 +995,7 @@ function M.construct(id, params, emit, options)
               held_batch = { calls = calls, external = external, valid = valid, errors = errors,
                 cutoff = view and view.context.history_length }
               state:record_calls(result, calls)
-              emit_tool_calls(external)
+              emit_tool_calls(external, completed_request.tool_batch_context)
             end)
             return nil
           end
@@ -998,7 +1011,7 @@ function M.construct(id, params, emit, options)
             return nil
           end
           state:record_calls(result, calls)
-          emit_tool_calls(calls)
+          emit_tool_calls(calls, completed_request.tool_batch_context)
           return nil
         end
         if options.steerable and #steered_messages > 0 then

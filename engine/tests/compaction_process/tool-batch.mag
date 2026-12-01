@@ -1,0 +1,35 @@
+import core.map as maps
+import core.types.{Result}
+import nefor.{*>, AgentConfig, AgentError, AuthoredModel, GenerationSelection, ModelPorts, ResolvedModel, TextAnswer, ToolApprovalPolicy, ToolHandle, Toolset, add_edges, compile_topology, edge, identity, llm, no_reasoning_effort, options, output, round_edge, source, subgraph, tools, whole_input, whole_output}
+import nefor.contracts.{CompactionPolicy, CompactionThresholds, identifier}
+
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
+  provider: "gpt", model: "gpt-test", reasoning_effort: no_reasoning_effort,
+  compaction_policy: CompactionPolicy.Thresholds(CompactionThresholds {soft_percent: 60.0, step_percent: 10.0, hard_percent: 90.0}),
+})
+let scope = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["echo"]}
+let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Test tool batch context.", toolset: scope}, ModelPorts {options: true, completed: false, cancelled: false})
+let execute = tools("execute", scope)
+let executor = subgraph(execute, [whole_input("calls", execute)], [whole_output("results", execute)])
+let start = source("start", "before selection")
+let initial = subgraph(start, [], [whole_output("out", start)])
+let chooser = options("options")
+let selection = GenerationSelection {provider: "gpt", model: "gpt-changed", reasoning_effort: identifier("high"), provider_options: maps.empty<String, JsonValue>()}
+let select = identity<Result<AgentError, TextAnswer>>("selection-trigger") *> source("selection", selection)
+let settings = subgraph(select, [whole_input("trigger", select)], [whole_output("out", select)])
+let next = identity<GenerationSelection>("applied-trigger") *> source("next", "after selection")
+let prompt = subgraph(next, [whole_input("trigger", next)], [whole_output("out", next)])
+let handle = output<ToolHandle>("handle")
+let terminal = subgraph(handle, [whole_input("in", handle)], [])
+compile_topology((|graph| => add_edges(graph, [
+  edge(initial, "out", model, "prompt"),
+  edge(model, "answer", settings, "trigger"),
+  edge(settings, "out", chooser, "selection"),
+  edge(chooser, "changed", model, "options"),
+  edge(model, "options_applied", chooser, "applied"),
+  edge(model, "options_applied", prompt, "trigger"),
+  edge(prompt, "out", model, "prompt"),
+  edge(model, "tool_calls", executor, "calls"),
+  round_edge(executor, "results", model, "tool_results"),
+  edge(executor, "results", terminal, "in"),
+])) : fn(nefor.Graph) -> nefor.Graph)

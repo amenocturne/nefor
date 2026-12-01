@@ -452,6 +452,9 @@ local function new_run_context(meta)
         root_conversation_id = ctx.conversation_id,
       }
       if type(request) == "table" then
+        if type(request.conversation_id) == "string" and request.conversation_id ~= "" then
+          provenance.conversation_id = request.conversation_id
+        end
         if type(request.provider) == "string" and request.provider ~= "" then
           provenance.provider = request.provider
         end

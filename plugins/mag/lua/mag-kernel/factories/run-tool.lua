@@ -196,7 +196,13 @@ function M.construct(id, params, emit, deps)
   -- Fan a ToolCalls batch out to parallel capability.invokes; defer completion.
   local function handle_calls(message, input_tag, firing_id, metadata)
     local calls = message.calls
+    local context = metadata and metadata.tool_batch_context
     local local_tools = input_tag == PROVIDER_CALLS and message.request_local_tools
+    local conversation_id, batch_provider, batch_model = nil, provider, model
+    if context then
+      conversation_id, batch_provider, batch_model = context.conversation_id, context.provider, context.model
+      local_tools = context.request_local_tools
+    end
     local call_refs, by_index = nefor.json.mark_array({}), {}
     for _, ref in ipairs(metadata and metadata.tool_result_refs or {}) do
       local call = calls[ref.index]
@@ -234,8 +240,9 @@ function M.construct(id, params, emit, deps)
           cancel_group = metadata and metadata.cancel_group,
           capability = call_name,
           deferred_output = params.workflow_results and call_name == "mag-apply" and WORKFLOW_RESULT or nil,
-          provider = provider,
-          model = model,
+          conversation_id = conversation_id,
+          provider = batch_provider,
+          model = batch_model,
           -- Invocation args forwarded verbatim by routing as the tool.invoke
           -- payload, carrying the per-node gating alongside the tool name/args.
           request = {
