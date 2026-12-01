@@ -8,7 +8,7 @@ local function timeout(value)
     (value.present == false and value.milliseconds == 0 and natural(value.milliseconds)))
 end
 local function argv(value)
-  if type(value) ~= "table" or not nonempty(value[1]) then return false end
+  if type(value) ~= "table" or not text(value[1]) then return false end
   local count = 0
   for index, arg in pairs(value) do
     if not positive(index) or index > #value or not text(arg) then return false end
@@ -24,13 +24,13 @@ local specs = {
   write_file = { peer = "basic-tools", required = { path = text, new_string = text },
     optional = { old_string = nonempty } },
   ["shell.script"] = { peer = "basic-tools", cancellable = true,
-    required = { script = nonempty, cwd = nonempty, timeout = timeout } },
+    required = { script = text, cwd = text, timeout = timeout }, optional = { stdin = text } },
   ["process.exec"] = { peer = "basic-tools", cancellable = true,
-    required = { argv = argv, cwd = nonempty, timeout = timeout } },
+    required = { argv = argv, cwd = text, timeout = timeout }, optional = { stdin = text } },
   git_worktree_open = { peer = "git-worktree",
-    required = { repository = nonempty, path = nonempty, branch = nonempty } },
+    required = { repository = text, path = text, branch = text } },
   git_worktree_create = { peer = "git-worktree",
-    required = { repository = nonempty, path = nonempty, branch = nonempty, base = nonempty } },
+    required = { repository = text, path = text, branch = text, base = text } },
 }
 
 local M = {}

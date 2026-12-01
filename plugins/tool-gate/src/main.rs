@@ -2265,7 +2265,10 @@ mod tests {
               decide_write = { approval.unsure, "writes require approval" },
             })
             function from_gate(payload)
-              basic.to_plugin({{ from = "tool-gate", body = json.decode(payload) }})
+              local body = json.decode(payload)
+              local env = { type = "event", from = "tool-gate", body = body }
+              if body.kind == "tool-gate.hello" then basic.to_plugin({env})
+              else basic.receive_msg({ origin = "step", payload = json.encode(env) }) end
             end
             function from_native(payload)
               basic.from_plugin({{ from = "basic-tools", body = json.decode(payload) }})
@@ -2279,8 +2282,8 @@ mod tests {
                 local payload = _engine_calls[index]
                 local body = json.decode(payload).body
                 if action.is_transport(body.kind) then
-                  actions.receive_msg({ payload = payload })
-                  basic.receive_msg({ payload = payload })
+                  actions.receive_msg({ origin = "step", payload = payload })
+                  basic.receive_msg({ origin = "step", payload = payload })
                 else
                   visible[#visible + 1] = payload
                 end
@@ -2392,12 +2395,12 @@ mod tests {
             let execute = next(&mut rx);
             assert_eq!(execute["kind"], "basic-tools.tool.invoke");
             relay(execute);
-            assert_eq!(
-                one(),
-                json!({
-                    "kind": "basic-tools.capability.invoke", "id": id, "capability": name, "args": args,
-                })
-            );
+            let native = one();
+            let native_id = native["id"].as_str().unwrap();
+            assert_ne!(native_id, id.as_str().unwrap());
+            assert_eq!(native["kind"], "basic-tools.capability.invoke");
+            assert_eq!(native["capability"], name);
+            assert_eq!(native["args"], args);
             assert!(
                 rx.try_recv().is_err(),
                 "one execution and only writes prompt"
@@ -2420,7 +2423,7 @@ mod tests {
                 assert_eq!(canceled["id"], outer);
                 assert_eq!(canceled["error"], "tool invocation canceled");
             }
-            let mut reply = json!({"kind": "capability.result", "id": id});
+            let mut reply = json!({"kind": "capability.result", "id": native_id});
             reply[field] = value.clone();
             from_native.call::<()>(reply.to_string()).unwrap();
             if outer == "cancel" {

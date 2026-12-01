@@ -353,6 +353,7 @@ function M.define_action(spec, invoke)
     approval = { ReadOnly = read_only, Default = { decide = decide, describe = M.nothing } },
     prepare = M.nothing,
     execute = function(args, call) invoke(call, request(args)) end,
+    cancel = spec.cancel,
   }
   defined.permission = permission
   return defined

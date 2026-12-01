@@ -1,120 +1,148 @@
 local action = require("nefor.action_protocol")
 local native = require("nefor.tool_protocol")
 local engine = require("nefor.engine_protocol")
-local ncp = require("nefor.ncp_protocol")
 local contracts = require("libs.actions.contracts")
 local transport = require("libs.actions.client")
 local envelope = require("core.envelope")
 local event = require("core.event")
+local replay = require("libs.sessions.replay")
 local M = {}
 
 function M.new(opts)
   local name, on_loss = assert(opts.name), assert(opts.on_loss)
-  local peers, pending, used = {}, {}, {}
+  local peers, callers = {}, {}
+  local history = replay.reader()
 
   local function publish(entry, message, fields)
     fields.id, fields.caller = entry.id, entry.caller
     return envelope.checked_emit_as(name, nil, message(fields))
   end
 
-  local function settle(entry, fields)
-    pending[entry.id] = nil
-    if entry.detached then return end
-    if publish(entry, action.result, fields) then return end
-    if not publish(entry, action.result, {
+  local function remove(entry)
+    entry.backend.pending[entry.native_id] = nil
+    local active = callers[entry.caller]
+    active[entry.id] = nil
+    if not next(active) then callers[entry.caller] = nil end
+  end
+
+  local function reply(entry, fields)
+    return publish(entry, action.result, fields) or publish(entry, action.result, {
       error = "Capability response publication failed; prior effects are unknown",
       error_code = "output_rejected",
-    }) then
+    })
+  end
+
+  local function settle(entry, fields)
+    if entry.native_id then remove(entry) end
+    if not reply(entry, fields) then
       on_loss(entry.peer, "Capability response authority unavailable; accepted outcomes are unknown")
     end
   end
 
-  local function cancel(entry)
-    if entry.detached then return end
-    -- Detaching a waiter neither rolls back file/Git effects nor confirms
-    -- that a running process stopped. Keep the native obligation until reply.
-    entry.detached = true
-    if entry.cancellable and not peers[entry.peer].client.cancel(entry.id) then
-      on_loss(entry.peer, "Capability cancellation publication failed; accepted outcomes are unknown")
+  local function lose(peer, backend, message)
+    if backend.state == "lost" then return end
+    backend.state = "lost"
+    for _, entry in pairs(backend.pending) do
+      remove(entry)
+      reply(entry, { error = message })
     end
+    -- If even publication failed, the same notification reconciles that loss.
+    on_loss(peer, message)
   end
 
-  local function receive(entry, before_attachment)
-    if before_attachment or entry.replay then return end
-    local ev = event.decode(entry)
-    if not ev or ev.decoded.replay then return end
+  local function unavailable(fault)
+    return nefor.engine.error_kind and nefor.engine.error_kind(fault) == "unavailable"
+  end
+
+  local function cancel_native(entry)
+    if not entry.cancellable then return end
+    local ok, fault = entry.backend.client.cancel(entry.native_id)
+    if ok then return end
+    local message = "Capability cancellation publication failed; accepted outcomes are unknown"
+    if unavailable(fault) then lose(entry.peer, entry.backend, message)
+    else on_loss(entry.peer, message) end
+  end
+
+  local function receive(raw, before_attachment)
+    local ev = event.decode(raw)
+    if not ev or ev.decoded.type ~= "event" or (raw.target ~= nil and raw.target ~= name) then return end
     local env, body = ev.decoded, ev.body
-    if body.kind == action.request.kind and body.executor == name then
-      local id = body.id
-      if type(id) ~= "string" or id == "" or used[id] then return end
-      used[id] = true
-      local entry = { id = id, caller = env.from }
+    if raw.origin == "step" and history(body.kind) then return end
+    if before_attachment then return end
+    if raw.origin == "engine" and env.from == "engine" then
+      if body.kind == engine.plugin_transport_failed.kind or body.kind == engine.plugin_delivery_lost.kind
+          or body.kind == engine.plugin_process_terminated.kind then
+        local backend = peers[body.plugin]
+        if backend then lose(body.plugin, backend, "Capability backend lost; accepted outcomes are unknown") end
+      end
+      return
+    end
+    if raw.origin ~= "step" or body.executor ~= name then return end
+    local id, caller = body.id, env.from
+    if type(id) ~= "string" or id == "" or type(caller) ~= "string" or caller == "" then return end
+    local active = callers[caller]
+    local existing = active and active[id]
+    if body.kind == action.request.kind then
+      -- A producer can reuse an id after settlement or cancellation, but
+      -- cannot replace an outstanding request. Native replies use a fresh id.
+      if existing then return end
+      local entry = { id = id, caller = caller }
       local spec, err = contracts.validate(body.operation, body.args)
       if not spec then return settle(entry, { error = err }) end
-      local peer = peers[spec.peer]
-      entry.peer, entry.cancellable = spec.peer, spec.cancellable
-      if not peer or not peer.live then return settle(entry, { error = "Action backend is not ready" }) end
-      pending[id] = entry
-      if not peer.client.invoke(id, body.operation, body.args) then
-        settle(entry, { error = "Capability invocation publication failed; prior effects are unknown" })
+      local backend = peers[spec.peer]
+      entry.peer, entry.backend, entry.cancellable = spec.peer, backend, spec.cancellable
+      if not backend or backend.state ~= "live" then
+        return settle(entry, { error = "Action backend is not ready" })
       end
-    elseif body.kind == action.cancel.kind and body.executor == name then
-      local entry = pending[body.id]
-      if entry and entry.caller == env.from then cancel(entry) end
-    elseif env.from == "engine" then
-      if body.kind == engine.plugin_transport_failed.kind or body.kind == engine.plugin_delivery_lost.kind then
-        if not peers[body.plugin] then return end
-        peers[body.plugin].live = false
-        for _, entry in pairs(pending) do
-          if entry.peer == body.plugin then
-            settle(entry, { error = "Capability delivery failed; accepted outcomes are unknown" })
-          end
-        end
-        on_loss(body.plugin, "Capability delivery failed; accepted outcomes are unknown")
-      elseif body.kind == ncp.delivery_failed.kind and peers[body.peer] then
-        local invoke = native.addressed(body.peer, native.capability_invoke).kind
-        local recognized = body.extent == "none" and #(body.correlations or {}) > 0
-        for _, correlation in ipairs(body.correlations or {}) do
-          if correlation.kind ~= invoke then
-            recognized = false
-          elseif body.extent == "none" then
-            local entry = pending[correlation.id]
-            if entry and entry.peer == body.peer then
-              settle(entry, { error = "Invocation was not delivered; earlier effects are unknown" })
-            end
-          end
-        end
-        if not recognized then on_loss(body.peer, "Capability delivery failed; accepted outcomes are unknown") end
+      entry.native_id = envelope.next_id("native-action")
+      if not active then active = {}; callers[caller] = active end
+      active[id] = entry
+      backend.pending[entry.native_id] = entry
+      local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args)
+      if not ok then
+        local message = "Capability invocation publication failed; prior effects are unknown"
+        if delivered and unavailable(fault) then lose(spec.peer, backend, message)
+        else settle(entry, { error = message }) end
       end
+    elseif body.kind == action.cancel.kind and existing then
+      -- Dropping the waiter neither rolls back file/Git effects nor confirms
+      -- that a running process stopped. Late replies have no waiter.
+      remove(existing)
+      cancel_native(existing)
     end
   end
 
   local function bind_peer(peer)
     assert(not peers[peer], "Action backend already bound: " .. peer)
-    local backend = { client = transport.new(peer), live = false }
+    local backend = { client = transport.new(peer), state = "starting", pending = {} }
     peers[peer] = backend
     return function(envs)
       for _, env in ipairs(envs) do
         local body = env.body
         if type(body) == "table" then
-          local entry = pending[body.id]
+          local entry = backend.pending[body.id]
           if body.kind == native.capability_result.kind then
-            if entry and entry.peer == peer then
-              settle(entry, { output = body.output, error = body.error })
-            end
+            if entry then settle(entry, { output = body.output, error = body.error }) end
           elseif body.kind == native.capability_stream.kind then
-            if entry and entry.peer == peer and not entry.detached and not publish(entry, action.stream, {
+            if entry and not publish(entry, action.stream, {
               stream = body.stream, text = body.text, skipped_bytes = body.skipped_bytes,
             }) then
-              if entry.cancellable and not backend.client.cancel(entry.id) then
-                on_loss(peer, "Capability cancellation publication failed; accepted outcomes are unknown")
-              end
               settle(entry, { error_code = "output_rejected",
                 error = "Capability stream publication failed; prior effects are unknown" })
+              cancel_native(entry)
             end
           else
-            if body.kind == peer .. ".hello" then backend.live = true end
-            envelope.emit_as(peer, nil, body)
+            if body.kind == peer .. ".goodbye" then
+              lose(peer, backend, "Capability backend stopped; accepted outcomes are unknown")
+              envelope.emit_as(peer, nil, body)
+            elseif body.kind == peer .. ".hello" then
+              if backend.state ~= "lost" then
+                backend.state = "live"
+                envelope.emit_as(peer, nil, body)
+              end
+            else
+              envelope.emit_as(peer, nil, body)
+            end
           end
         end
       end

@@ -9,6 +9,7 @@ local tool_protocol = require("nefor.tool_protocol")
 local actor        = require("core.actor")
 local envelope     = require("core.envelope")
 local event = require("core.event")
+local replay = require("libs.sessions.replay")
 local gate_lib         = require("tool-gate")
 local tool             = require("libs.tool")
 local chat_emitter     = require("libs.chat-emitter")
@@ -173,21 +174,32 @@ function M.capability_tools_spec(opts)
     error("tools.capability_tools_spec: tools must be a function(capability)", 2)
   end
 
-  local pending = {}
+  local by_action, by_call = {}, {}
+  local history = replay.reader()
+  local function detach(call)
+    local id = by_call[call.id]
+    if not id then return end
+    by_call[call.id], by_action[id] = nil, nil
+    return id
+  end
+
   local capability = {}
   function capability.invoke(call, operation, args)
-    pending[call.id] = call
+    -- A replacement tool call may be admitted before a queued reply for its
+    -- predecessor is consumed. Never reuse that predecessor's action id.
+    local id = envelope.next_id("routed-action")
+    by_call[call.id], by_action[id] = id, call
     if envelope.checked_emit_as(name, nil, action_protocol.request {
-      id = call.id, executor = actions.name, operation = operation, args = args,
+      id = id, executor = actions.name, operation = operation, args = args,
     }) then return end
-    pending[call.id] = nil
+    detach(call)
     call.err("Capability invocation publication failed; prior effects are unknown")
   end
   function capability.cancel(call)
-    if not pending[call.id] then return end
-    pending[call.id] = nil
+    local id = detach(call)
+    if not id then return end
     if not envelope.checked_emit_as(name, nil, action_protocol.cancel {
-      id = call.id, executor = actions.name,
+      id = id, executor = actions.name,
     }) then
       on_capability_lost(name, "Capability cancellation publication failed; accepted outcomes are unknown")
     end
@@ -197,9 +209,8 @@ function M.capability_tools_spec(opts)
   local function publish(body)
     local admitted = envelope.checked_emit_as(name, nil, body)
     if admitted then return end
-    local call = pending[body.id]
+    local call = by_action[by_call[body.id]]
     if call and body.kind == tool_protocol.stream.kind then capability.cancel(call) end
-    pending[body.id] = nil
     if body.kind == tool_protocol.stream.kind then
       source.result(body.id, { error_code = "output_rejected",
         error = "Capability stream publication failed; prior effects are unknown" })
@@ -217,17 +228,24 @@ function M.capability_tools_spec(opts)
   end
   source = tool.source { name = name, tools = opts.tools(capability), emit = publish }
 
+  local cancel_kind = tool_protocol.addressed(name, tool_protocol.cancel).kind
   local function receive(entry, before_attachment)
-    if before_attachment or entry.replay then return end
+    if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= name) then return end
     local ev = event.decode(entry)
-    if not ev or ev.decoded.replay or ev.decoded.from ~= actions.name or ev.body.caller ~= name then return end
-    local body = ev.body
-    local call = pending[body.id]
+    if not ev or ev.decoded.type ~= "event" or history(ev.kind) or before_attachment then return end
+    local body, from = ev.body, ev.decoded.from
+    if from == gate then
+      -- The gate cannot replace a running routed call, including with a new prepare.
+      if body.kind == cancel_kind or not by_call[body.id] then source.receive(body) end
+      return
+    end
+    if from ~= actions.name or body.caller ~= name then return end
+    local call = by_action[body.id]
     if not call then return end
     if body.kind == action_protocol.result.kind then
-      pending[body.id] = nil
+      detach(call)
       if body.error_code then
-        source.result(body.id, { error = body.error, error_code = body.error_code })
+        source.result(call.id, { error = body.error, error_code = body.error_code })
       elseif tool_protocol.has_error(body) then call.err(body.error)
       else call.ok(body.output) end
     elseif body.kind == action_protocol.stream.kind then
@@ -235,15 +253,13 @@ function M.capability_tools_spec(opts)
     end
   end
 
+  -- NCP catch-up may run when the native backend readies after the gate.
+  -- Only discovery belongs there; raw live commands run in bus order above.
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
-      local body = env.body
-      if not env.replay and env.from ~= name and type(body) == "table" then
-        if body.kind == gate .. ".hello" then
-          source.advertise(gate)
-        else
-          source.receive(body)
-        end
+      if not env.replay and env.from == gate and type(env.body) == "table"
+          and env.body.kind == gate .. ".hello" then
+        source.advertise(gate)
       end
     end
   end
@@ -307,6 +323,7 @@ function M.git_worktree_actor_spec(options)
     tools = function(capability)
       return require("libs.git-worktree").tools {
         invoke = capability.invoke,
+        cancel = capability.cancel,
         decide_create = options.decide_create,
         decide_open = options.decide_open,
       }

@@ -9,7 +9,7 @@
 --   require("libs.basic-tools").tools {
 --     max_read_bytes = N,                    -- read_file cap, same as the process flag
 --     invoke = function(call, capability, args) end,
---     cancel = function(call) end,           -- process capabilities only
+--     cancel = function(call) end,           -- detach the waiter
 --     classify_command = function(policy, command) end,  -- -> result, reason
 --     classify_argv = function(policy, argv) end,        -- -> result, reason
 --     decide_write = "safe" | { result, reason } | function(args, call) end,
@@ -87,6 +87,7 @@ function M.tools(opts)
   end
 
   local function define_action(spec)
+    spec.cancel = cancel
     return tool.define_action(spec, function(call, action)
       invoke(call, action.capability, action.args)
     end)

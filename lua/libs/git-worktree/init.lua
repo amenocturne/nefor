@@ -49,7 +49,7 @@ function M.tools(opts)
     error("git-worktree.tools: decide_create and decide_open are not defined; they are what "
       .. "creating and opening a worktree mean for a Default caller", 2)
   end
-  local invoke = opts.invoke
+  local invoke, cancel = opts.invoke, opts.cancel
   local CREATES = "it creates a Git worktree and a branch"
   local function forward(capability)
     return function(args, call) invoke(call, capability, args) end
@@ -72,6 +72,7 @@ function M.tools(opts)
         Default = { decide = opts.decide_create, describe = tool.nothing },
       },
       prepare = tool.nothing,
+      cancel = cancel,
       execute = forward("git_worktree_create"),
     },
     tool.define {
@@ -91,6 +92,7 @@ function M.tools(opts)
         Default = { decide = opts.decide_open, describe = tool.nothing },
       },
       prepare = tool.nothing,
+      cancel = cancel,
       execute = forward("git_worktree_open"),
     },
   }

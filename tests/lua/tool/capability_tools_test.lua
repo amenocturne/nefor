@@ -61,10 +61,20 @@ local function hello(spec)
   return json.decode(json.encode(last_sent("tool-gate.tools.advertise")))
 end
 
+local function raw(from, body)
+  return { origin = "step", payload = json.encode { type = "event", from = from, body = body } }
+end
+
+local function routed(spec, body, before_attachment)
+  spec.receive_msg(raw("tool-gate", body), before_attachment)
+end
+
 local function invoke(spec, id, name, args)
-  spec.to_plugin({ { type = "event", from = "tool-gate", replay = false, body = {
-    kind = spec.name .. ".tool.invoke", id = id, name = name, args = args,
-  } } })
+  routed(spec, { kind = spec.name .. ".tool.invoke", id = id, name = name, args = args })
+end
+
+local function native_id()
+  return delivered[#delivered].envelope.body.id
 end
 
 -- Advertisements equal the previous Rust-owned advertisements.
@@ -134,17 +144,21 @@ same(hello(worktree), read_fixture("git-worktree-advertisement.json"))
 
 -- Deliver the mock bus in append order, with production handlers on both sides.
 local position = #sent
+local pumping
 local function pump()
+  if pumping then return end
+  pumping = true
   while position < #sent do
     position = position + 1
-    local env = { payload = json.encode(sent[position]) }
+    local env = { origin = "step", payload = json.encode(sent[position]) }
     actions.receive_msg(env)
     basic.receive_msg(env)
     worktree.receive_msg(env)
   end
+  pumping = false
 end
 for _, spec in ipairs({ basic, worktree }) do
-  for _, key in ipairs({ "to_plugin", "from_plugin" }) do
+  for _, key in ipairs({ "receive_msg", "from_plugin" }) do
     local handler = spec[key]
     spec[key] = function(...)
       handler(...)
@@ -157,9 +171,10 @@ end
 -- Replayed hello and replayed invocations are inert.
 local before = #sent
 basic.to_plugin({ { type = "event", from = "tool-gate", body = { kind = "tool-gate.hello" }, replay = true } })
-basic.to_plugin({ { type = "event", from = "tool-gate", replay = true, body = {
-  kind = "basic-tools.tool.invoke", id = "replayed", name = "read_file", args = { path = "x" },
-} } })
+basic.receive_msg(raw("sessions", { kind = "sessions.replay.start" }))
+invoke(basic, "replayed", "read_file", { path = "x" })
+basic.receive_msg(raw("sessions", { kind = "sessions.replay.end" }))
+routed(basic, { kind = "basic-tools.tool.invoke", id = "pre-attach", name = "read_file", args = { path = "x" } }, true)
 eq(#sent, before, "replayed traffic emits nothing")
 eq(#delivered, 0, "replayed traffic delivers nothing")
 
@@ -185,12 +200,12 @@ invoke(basic, "gate-1", "read_file", { path = "README.md", offset = 2 })
 local request = delivered[#delivered]
 eq(request.target, "basic-tools", "capability request delivered to the binary")
 eq(request.envelope.body.kind, "basic-tools.capability.invoke", "capability invoke kind")
-eq(request.envelope.body.id, "gate-1", "capability request reuses the invocation id")
+assert(request.envelope.body.id ~= "gate-1", "native id is private")
 eq(request.envelope.body.capability, "read_file", "capability name")
 eq(#delivered, 1, "exactly one native execution for read_file")
 eq(request.envelope.body.args.offset, 2, "validated arguments forwarded")
 basic.from_plugin({ { type = "event", from = "basic-tools", body = {
-  kind = "capability.result", id = "gate-1", output = "text",
+  kind = "capability.result", id = native_id(), output = "text",
 } } })
 local result, from = last_sent("tool.result", "gate-1")
 eq(result.output, "text", "capability output becomes tool output")
@@ -198,7 +213,7 @@ eq(from, "basic-tools", "result emitted as the source")
 
 invoke(basic, "gate-2", "write_file", { path = "x", new_string = "" })
 basic.from_plugin({ { type = "event", from = "basic-tools", body = {
-  kind = "capability.result", id = "gate-2", error = "io error",
+  kind = "capability.result", id = native_id(), error = "io error",
 } } })
 eq(last_sent("tool.result", "gate-2").error, "io error", "capability error becomes tool error")
 
@@ -217,10 +232,10 @@ do
   eq(action.kind, require("nefor.tool_protocol").capability_invoke.kind, "typed capability request")
   eq(action.request.workflow_node, true, "direct shell node is not an agent call")
   local before = #delivered
-  basic.to_plugin({ { type = "event", from = "tool-gate", body = {
+  routed(basic, {
     kind = "basic-tools.tool.invoke", id = "shell-action", name = action.capability,
     args = action.request.args, workflow_node = true,
-  } } })
+  })
   eq(#delivered, before + 1, "exactly one native execution")
   local command = delivered[#delivered]
   eq(command.target, request.target, "shell and read_file share the native endpoint")
@@ -228,7 +243,7 @@ do
   eq(command.envelope.body.args.cwd, "/explicit", "the node's explicit cwd is preserved")
   eq(command.envelope.body.workflow_node, nil, "native executor does not know the caller kind")
   basic.from_plugin({ { type = "event", from = "basic-tools", body = {
-    kind = "capability.result", id = "shell-action",
+    kind = "capability.result", id = native_id(),
     output = { stdout = "fixture", stderr = "", termination = { kind = "code", code = 0 } },
   } } })
   local terminal = assert(last_sent("tool.result", "shell-action"))
@@ -237,54 +252,88 @@ do
   eq(output[#output].value.stdout, "fixture", "typed shell result retained")
 end
 
--- The action message itself needs no gate or tool provenance. Exercise the
--- production executor with recorded replay, cancellation and repeated IDs.
+-- Scope duplicate suppression and cancellation to the originating caller.
 do
-  local function event(body)
-    return { payload = json.encode { type = "event", from = "direct-caller", ts = 0, body = body } }
+  local function request(caller, id, operation, args)
+    return raw(caller, action.request { executor = actions.name, id = id, operation = operation, args = args })
   end
-  local function request(id, operation, args)
-    return event(action.request { executor = actions.name, id = id, operation = operation, args = args })
+  local function cancel(caller, id)
+    actions.receive_msg(raw(caller, action.cancel { executor = actions.name, id = id }))
   end
   local before = #delivered
-  local open = request("direct-open", "git_worktree_open", { repository = "/r", path = "/p", branch = "b" })
+  local open = request("first", "shared", "git_worktree_open", { repository = "/r", path = "/p", branch = "" })
+  actions.receive_msg(raw("sessions", { kind = "sessions.replay.start" }), true)
+  actions.receive_msg(open)
+  actions.receive_msg(raw("sessions", { kind = "sessions.replay.end" }))
   actions.receive_msg(open, true)
-  actions.receive_msg({ payload = open.payload, replay = true })
-  eq(#delivered, before, "historical worktree request is inert")
+  eq(#delivered, before, "historical worktree requests are inert")
   actions.receive_msg(open)
+  local first = native_id()
   actions.receive_msg(open)
-  eq(#delivered, before + 1, "one native worktree dispatch")
+  eq(#delivered, before + 1, "same caller cannot replace an outstanding request")
+  actions.receive_msg(request("second", "shared", "git_worktree_open", { repository = "", path = "", branch = "b" }))
+  local second = native_id()
+  assert(first ~= second)
+  eq(#delivered, before + 2, "independent caller using same id is dispatched")
   eq(delivered[#delivered].target, "git-worktree", "worktree backend remains distinct")
-  basic.from_plugin({ { body = { kind = "capability.result", id = "direct-open", output = "wrong peer" } } })
-  eq(last_sent(action.result.kind, "direct-open"), nil, "unrelated backend cannot settle the action")
-  worktree.from_plugin({ { body = { kind = "capability.result", id = "direct-open",
-    output = { ok = true, worktree = { path = "/p", branch = "b" } },
+  basic.from_plugin({ { body = { kind = "capability.result", id = first, output = "wrong peer" } } })
+  eq(last_sent(action.result.kind, "shared"), nil, "unrelated backend cannot settle the action")
+  cancel("unrelated", "shared")
+  worktree.from_plugin({ { body = { kind = "capability.result", id = first,
+    output = { ok = false, error = { kind = "invalid_branch" } },
   } } })
-  eq(last_sent(action.result.kind, "direct-open").caller, "direct-caller", "result identifies the caller")
+  eq(last_sent(action.result.kind, "shared").caller, "first", "result identifies the caller")
+  eq(last_sent(action.result.kind, "shared").output.error.kind, "invalid_branch", "typed Git error is preserved")
+  cancel("second", "shared")
   actions.receive_msg(open)
-  eq(#delivered, before + 1, "settled id cannot dispatch again")
+  local reused = native_id()
+  assert(reused ~= first and reused ~= second)
+  local count = #sent
+  for _, late in ipairs({ first, second }) do
+    worktree.from_plugin({ { body = { kind = "capability.result", id = late, output = "late" } } })
+  end
+  eq(#sent, count, "late replies cannot settle a reused id")
+  worktree.from_plugin({ { body = { kind = "capability.result", id = reused, output = "new" } } })
+  eq(last_sent(action.result.kind, "shared").output, "new", "reuse after settlement works")
 
-  local shell = request("direct-shell", "shell.script", { cwd = "/p", script = "printf fixture",
-    timeout = { present = true, milliseconds = 100 } })
-  actions.receive_msg(shell)
-  eq(#delivered, before + 2, "direct shell uses the same executor")
-  local cancel_shell = event(action.cancel { executor = actions.name, id = "direct-shell" })
-  actions.receive_msg(cancel_shell)
-  actions.receive_msg(cancel_shell)
-  eq(#delivered, before + 3, "a duplicate cancel sends only one real cancel")
-  eq(delivered[#delivered].envelope.body.kind, "basic-tools.capability.cancel", "process cancellation reached native peer")
-  basic.from_plugin({ { body = { kind = "capability.result", id = "direct-shell", error = "cancelled" } } })
-  actions.receive_msg(shell)
-  eq(last_sent(action.result.kind, "direct-shell"), nil, "late process result cannot settle detached waiter")
-  eq(#delivered, before + 3, "repeated shell request cannot rerun work")
+  local timeout = { present = true, milliseconds = 100 }
+  for _, process in ipairs({
+    { "shell.script", { cwd = "/p", script = "cat", timeout = timeout, stdin = "shell input" } },
+    { "process.exec", { cwd = "/p", argv = { "cat" }, timeout = timeout, stdin = "argv input" } },
+  }) do
+    local before = #delivered
+    actions.receive_msg(request("first", "process", process[1], process[2]))
+    eq(#delivered, before + 1, "direct invocation uses the process backend")
+    eq(delivered[#delivered].envelope.body.args.stdin, process[2].stdin, "optional stdin survives validation")
+    local id = native_id()
+    cancel("second", "process")
+    eq(#delivered, before + 1, "wrong caller cannot cancel")
+    cancel("first", "process")
+    cancel("first", "process")
+    eq(#delivered, before + 2, "duplicate cancel sends one native cancel")
+    eq(native_id(), id, "process cancel uses the native correlation")
+    basic.from_plugin({ { body = { kind = "capability.result", id = id, error = "cancelled" } } })
+    eq(last_sent(action.result.kind, "process"), nil, "late process result cannot settle detached waiter")
+  end
 
-  invoke(basic, "detach-write", "write_file", { path = "fixture", new_string = "value" })
-  basic.source.cancel({ id = "detach-write" })
-  pump()
-  eq(#delivered, before + 4, "detaching a write does not send a native rollback or interrupt")
-  basic.from_plugin({ { body = { kind = "capability.result", id = "detach-write", output = "written" } } })
-  eq(last_sent("tool.result", "detach-write"), nil, "late write cannot settle a cancelled tool")
+  for _, tool_call in ipairs({
+    { basic, "write_file", { path = "fixture", new_string = "value" } },
+    { worktree, "git_worktree_open", { repository = "/r", path = "/p", branch = "b" } },
+  }) do
+    local spec = tool_call[1]
+    local before = #delivered
+    invoke(spec, "detach", tool_call[2], tool_call[3])
+    local id = native_id()
+    routed(spec, { kind = spec.name .. ".tool.cancel", id = "detach" })
+    eq(#delivered, before + 1, "file/Git detachment never sends a native cancel")
+    local cancel_msg = assert(last_sent(action.cancel.kind))
+    local count = #sent
+    spec.from_plugin({ { body = { kind = "capability.result", id = id, output = "late" } } })
+    eq(#sent, count, "file/Git cancellation drops correlation at the actor, not just tool result")
+    eq(last_sent(action.result.kind, cancel_msg.id), nil, "no action settlement for a detached result")
+  end
 
+  before = #delivered
   for index, invalid in ipairs({
     { "git_worktree_open", { repository = "/r", branch = "b" } },
     { "shell.script", { cwd = "/p", script = "true", timeout = { present = false, milliseconds = 1 } } },
@@ -294,14 +343,14 @@ do
     { "write_file", { path = "x" } },
   }) do
     local id = "bad-action-" .. index
-    actions.receive_msg(request(id, invalid[1], invalid[2]))
+    actions.receive_msg(request("first", id, invalid[1], invalid[2]))
     assert(last_sent(action.result.kind, id).error)
   end
-  eq(#delivered, before + 4, "malformed actions never dispatch")
+  eq(#delivered, before, "malformed actions never dispatch")
 
   local image = { media_type = "image/png", filename = "fixture.png", data = "YQ==" }
   invoke(basic, "image", "read_image", { path = "fixture.png" })
-  basic.from_plugin({ { body = { kind = "capability.result", id = "image", output = image } } })
+  basic.from_plugin({ { body = { kind = "capability.result", id = native_id(), output = image } } })
   same(last_sent("tool.result", "image").output, image)
 end
 
@@ -324,21 +373,22 @@ end
 invoke(basic, "gate-3", "shell.script", { script = "sleep 9", cwd = ".",
   timeout = { present = false, milliseconds = 0 } })
 basic.from_plugin({ { type = "event", from = "basic-tools", body = {
-  kind = "capability.stream", id = "gate-3", stream = "stdout", text = "partial", skipped_bytes = 17,
+  kind = "capability.stream", id = native_id(), stream = "stdout", text = "partial", skipped_bytes = 17,
 } } })
+local process_id = native_id()
 local stream = last_sent("tool.stream", "gate-3")
 eq(stream.text, "partial", "capability stream becomes tool.stream")
 eq(stream.stream, "stdout", "stream channel preserved")
 eq(stream.skipped_bytes, 17, "preview byte loss survives the capability wrapper")
-basic.to_plugin({ { type = "event", from = "tool-gate", replay = false, body = {
+routed(basic, {
   kind = "basic-tools.tool.cancel", id = "gate-3",
-} } })
+})
 local cancel = delivered[#delivered].envelope.body
 eq(cancel.kind, "basic-tools.capability.cancel", "cancel delivered to the binary")
-eq(cancel.id, "gate-3", "cancel names the invocation")
+eq(cancel.id, process_id, "cancel names the native invocation")
 local count = #sent
 basic.from_plugin({ { type = "event", from = "basic-tools", body = {
-  kind = "capability.result", id = "gate-3", error = "cancelled",
+  kind = "capability.result", id = native_id(), error = "cancelled",
 } } })
 eq(#sent, count, "a cancelled invocation's late result is dropped")
 
@@ -346,7 +396,7 @@ eq(#sent, count, "a cancelled invocation's late result is dropped")
 invoke(worktree, "gate-4", "git_worktree_open", { repository = "/r", path = "/p", branch = "b" })
 eq(delivered[#delivered].envelope.body.kind, "git-worktree.capability.invoke", "worktree capability kind")
 worktree.from_plugin({ { type = "event", from = "git-worktree", body = {
-  kind = "capability.result", id = "gate-4", output = { ok = false, error = { kind = "git-failed" } },
+  kind = "capability.result", id = native_id(), output = { ok = false, error = { kind = "git-failed" } },
 } } })
 eq(last_sent("tool.result", "gate-4").output.error.kind, "git-failed", "structured output preserved")
 
@@ -354,9 +404,9 @@ eq(last_sent("tool.result", "gate-4").output.error.kind, "git-failed", "structur
 -- with a prepare request; nothing reaches the capability while it decides.
 do
   local function prepare(spec, id, name, args, policy)
-    spec.to_plugin({ { type = "event", from = "tool-gate", replay = false, body = {
+    routed(spec, {
       kind = spec.name .. ".tool.prepare", id = id, name = name, args = args, approval_policy = policy,
-    } } })
+    })
     local prepared = last_sent("tool.prepared", id)
     assert(prepared, name .. " answers the prepare request under " .. policy)
     return prepared.decision, prepared.reason
@@ -408,28 +458,28 @@ do
   -- A prepared call that is then invoked runs on the same id.
   prepare(basic, "prepared-run", "read_file", { path = "README.md" }, "ReadOnly")
   eq(#delivered, delivered_before, "still nothing before the invoke")
-  basic.to_plugin({ { type = "event", from = "tool-gate", replay = false, body = {
+  routed(basic, {
     kind = "basic-tools.tool.invoke", id = "prepared-run", name = "read_file",
     args = { path = "README.md" }, approval_policy = "ReadOnly",
-  } } })
-  eq(delivered[#delivered].envelope.body.id, "prepared-run", "the invoke reaches the capability")
+  })
+  eq(delivered[#delivered].envelope.body.capability, "read_file", "the invoke reaches the capability")
   basic.from_plugin({ { type = "event", from = "basic-tools", body = {
-    kind = "capability.result", id = "prepared-run", output = "text",
+    kind = "capability.result", id = native_id(), output = "text",
   } } })
   -- Cancelling a prepared call that never ran sends no capability cancel.
   prepare(basic, "prepared-dropped", "shell.script", { script = "ls", cwd = ".", timeout = timeout }, "Default")
   -- A prepare request that names no policy is an error, not a Default caller.
-  basic.to_plugin({ { type = "event", from = "tool-gate", replay = false, body = {
+  routed(basic, {
     kind = "basic-tools.tool.prepare", id = "no-policy", name = "read_file", args = { path = "x" },
-  } } })
+  })
   eq(last_sent("tool.prepared", "no-policy"), nil, "nothing is decided without a policy")
   eq(last_sent("tool.result", "no-policy").error,
     "read_file: this call could not be decided: no approval policy `nil`; the caller must state one of ReadOnly, Default",
     "the caller is told what is missing")
   local before_cancel = #delivered
-  basic.to_plugin({ { type = "event", from = "tool-gate", replay = false, body = {
+  routed(basic, {
     kind = "basic-tools.tool.cancel", id = "prepared-dropped",
-  } } })
+  })
   eq(#delivered, before_cancel, "a call that never executed has nothing to cancel in the binary")
 end
 
@@ -448,13 +498,13 @@ end
 invoke(basic, "rejected-stream", "shell.script", { script = "sleep 9", cwd = ".",
   timeout = { present = false, milliseconds = 0 } })
 basic.from_plugin({ { type = "event", body = {
-  kind = "capability.stream", id = "rejected-stream", stream = "stdout", text = "rejected",
+  kind = "capability.stream", id = native_id(), stream = "stdout", text = "rejected",
 } } })
 eq(delivered[#delivered].envelope.body.kind, "basic-tools.capability.cancel", "rejection cancels owned process")
 eq(last_sent("tool.result", "rejected-stream").error_code, "output_rejected", "bounded owner failure")
 eq(basic.source.cancel({ id = "rejected-stream" }), nil, "source settlement releases invocation ownership")
 local settled_count = #sent
-basic.from_plugin({ { type = "event", body = { kind = "capability.result", id = "rejected-stream", output = "late" } } })
+basic.from_plugin({ { type = "event", body = { kind = "capability.result", id = native_id(), output = "late" } } })
 eq(#sent, settled_count, "no duplicate terminal")
 nefor.engine.send = send
 
@@ -494,7 +544,7 @@ for _, stream_failure in ipairs({ false, true }) do
       return send(payload)
     end
     basic.from_plugin({ { body = {
-      kind = "capability.stream", id = id, stream = "stdout", text = "rejected",
+      kind = "capability.stream", id = native_id(), stream = "stdout", text = "rejected",
     } } })
     eq(last_sent("tool.result", id).error_code, "output_rejected", "stream failure still settles actual id")
     eq(result_count(id), 1, "one physical stream-failure terminal")
@@ -508,7 +558,7 @@ for _, stream_failure in ipairs({ false, true }) do
   assert(losses[#losses].message:find("outcomes are unknown", 1, true))
   eq(basic.source.cancel({ id = id }), nil, "invocation ownership released")
   local before_late = #sent
-  basic.from_plugin({ { body = { kind = "capability.result", id = id, output = "late" } } })
+  basic.from_plugin({ { body = { kind = "capability.result", id = native_id(), output = "late" } } })
   eq(#sent, before_late, "late result cannot duplicate settlement after cancel rejection")
   nefor.engine.deliver, nefor.engine.send = deliver, send
 end
