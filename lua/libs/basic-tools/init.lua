@@ -86,11 +86,7 @@ function M.tools(opts)
     return function(args, call) invoke(call, capability, args) end
   end
 
-  local function request_action(name)
-    return function(args) return { capability = name, args = args } end
-  end
   local function define_action(spec)
-    spec.request = request_action(spec.name)
     return tool.define_action(spec, function(call, action)
       invoke(call, action.capability, action.args)
     end)
@@ -107,6 +103,11 @@ function M.tools(opts)
   return {
     define_action {
       name = "read_file",
+      request = function(args)
+        return { capability = "read_file", args = {
+          path = args.path, cwd = args.cwd, offset = args.offset, max_bytes = args.max_bytes,
+        } }
+      end,
       description = "Read the UTF-8 contents of a regular file. Returns the file's text content or an error.",
       parameters = {
         type = "object",
@@ -134,6 +135,11 @@ function M.tools(opts)
     },
     define_action {
       name = "read_image",
+      request = function(args)
+        return { capability = "read_image", args = {
+          path = args.path, cwd = args.cwd,
+        } }
+      end,
       description = "Read a regular image file for visual inspection. Returns image bytes and metadata; only vision-capable models can use the result.",
       parameters = {
         type = "object",
@@ -155,6 +161,11 @@ function M.tools(opts)
     },
     define_action {
       name = "write_file",
+      request = function(args)
+        return { capability = "write_file", args = {
+          path = args.path, old_string = args.old_string, new_string = args.new_string,
+        } }
+      end,
       description = "Write a complete text file, or edit an existing text file by replacing one exact unique string. Without old_string, new_string becomes the complete file contents and existing content is overwritten. With old_string, exactly one match is replaced. Empty new_string is allowed.",
       parameters = {
         type = "object",

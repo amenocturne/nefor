@@ -2243,6 +2243,193 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn starter_files_round_trip_through_gate_and_native_action_client() {
+        let lua = production_lua();
+        lua.load(
+            r#"
+            local json, engine = nefor.json, nefor.engine
+            engine.deliver = function(peer, payload)
+              assert(peer == "basic-tools")
+              engine.send(payload)
+            end
+            local approval = require("nefor.tool_approval")
+            local basic = assert(require("libs.compositors.tools").basic_actor_spec {
+              binary = "unused-mock-native", gate = "tool-gate", max_read_bytes = 32768,
+              on_capability_lost = function() error("unexpected capability loss") end,
+              classify_command = function() error("unexpected command") end,
+              classify_argv = function() error("unexpected argv") end,
+              decide_write = { approval.unsure, "writes require approval" },
+            })
+            function from_gate(payload)
+              basic.to_plugin({{ from = "tool-gate", body = json.decode(payload) }})
+            end
+            function from_native(payload)
+              basic.from_plugin({{ from = "basic-tools", body = json.decode(payload) }})
+            end
+            function take()
+              local calls = _engine_calls
+              _engine_calls = {}
+              return calls
+            end
+        "#,
+        )
+        .exec()
+        .unwrap();
+        let from_gate: Function = lua.globals().get("from_gate").unwrap();
+        let from_native: Function = lua.globals().get("from_native").unwrap();
+        let take: Function = lua.globals().get("take").unwrap();
+        let drain = || -> Vec<Value> {
+            let trace: Table = take.call(()).unwrap();
+            trace
+                .sequence_values::<String>()
+                .map(|wire| serde_json::from_str::<Value>(&wire.unwrap()).unwrap()["body"].clone())
+                .collect()
+        };
+        let one = || {
+            let mut messages = drain();
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            messages.pop().unwrap()
+        };
+        let relay = |body: Value| from_gate.call::<()>(body.to_string()).unwrap();
+        relay(json!({"kind": "tool-gate.hello"}));
+        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let mut state = make_state();
+        handle_tools_advertise(&tx, one().as_object().unwrap(), &mut state)
+            .await
+            .unwrap();
+        assert_eq!(next(&mut rx)["kind"], "tool.register");
+
+        let image = json!({
+            "type": "media", "media_type": "image/png", "data": "AA==",
+            "filename": "photo.png", "debug_path": "/mock/photo.png",
+        });
+        for (outer, name, policy, args, field, value) in [
+            (
+                "read",
+                "read_file",
+                "ReadOnly",
+                json!({"path":"sample", "cwd":"/mock", "offset":0, "max_bytes":12}),
+                "output",
+                json!("héllo\n"),
+            ),
+            (
+                "image",
+                "read_image",
+                "ReadOnly",
+                json!({"path":"photo.png", "cwd":"/mock"}),
+                "output",
+                image.clone(),
+            ),
+            (
+                "write",
+                "write_file",
+                "Default",
+                json!({"path":"sample", "old_string":"x", "new_string":""}),
+                "output",
+                json!("edited sample"),
+            ),
+            (
+                "failure",
+                "write_file",
+                "Default",
+                json!({"path":"sample", "new_string":"y"}),
+                "error",
+                json!("mock I/O error"),
+            ),
+            (
+                "cancel",
+                "read_image",
+                "ReadOnly",
+                json!({"path":"photo.png"}),
+                "output",
+                image,
+            ),
+        ] {
+            let invoke = json!({
+                "kind": "tool-gate.tool.invoke", "id": outer, "name": name,
+                "args": args, "approval_policy": policy, "allowlist": [name],
+            });
+            handle_tool_invoke(&tx, invoke.as_object().unwrap(), &mut state)
+                .await
+                .unwrap();
+            let prepare = next(&mut rx);
+            let id = prepare["id"].clone();
+            assert_eq!(prepare["kind"], "basic-tools.tool.prepare");
+            relay(prepare);
+            let prepared = one();
+            assert_eq!(prepared["kind"], "tool.prepared");
+            handle_tool_prepared(&tx, prepared.as_object().unwrap(), &mut state)
+                .await
+                .unwrap();
+            if name == "write_file" {
+                let prompt = next(&mut rx);
+                assert_eq!(prompt["kind"], "chat.tool.permission_request");
+                assert_eq!(prompt["id"], outer);
+                assert!(rx.try_recv().is_err() && drain().is_empty());
+                let approve = json!({"id": outer, "decision": "approve"});
+                handle_permission_response(&tx, approve.as_object().unwrap(), &mut state)
+                    .await
+                    .unwrap();
+            }
+            let execute = next(&mut rx);
+            assert_eq!(execute["kind"], "basic-tools.tool.invoke");
+            relay(execute);
+            assert_eq!(
+                one(),
+                json!({
+                    "kind": "basic-tools.capability.invoke", "id": id, "capability": name, "args": args,
+                })
+            );
+            assert!(
+                rx.try_recv().is_err(),
+                "one execution and only writes prompt"
+            );
+
+            if outer == "cancel" {
+                let cancel = json!({"id": outer});
+                handle_tool_cancel(&tx, cancel.as_object().unwrap(), &mut state)
+                    .await
+                    .unwrap();
+                let forwarded = next(&mut rx);
+                assert_eq!(forwarded["kind"], "basic-tools.tool.cancel");
+                assert_eq!(forwarded["id"], id);
+                relay(forwarded);
+                assert!(
+                    drain().is_empty(),
+                    "file actions do not claim native cancellation"
+                );
+                let canceled = next(&mut rx);
+                assert_eq!(canceled["id"], outer);
+                assert_eq!(canceled["error"], "tool invocation canceled");
+            }
+            let mut reply = json!({"kind": "capability.result", "id": id});
+            reply[field] = value.clone();
+            from_native.call::<()>(reply.to_string()).unwrap();
+            if outer == "cancel" {
+                assert!(
+                    drain().is_empty(),
+                    "late reply cannot publish after cancellation"
+                );
+            } else {
+                let result = one();
+                assert_eq!(result["id"], id);
+                handle_tool_result(&tx, result.as_object().unwrap(), &mut state)
+                    .await
+                    .unwrap();
+                let settled = next(&mut rx);
+                assert_eq!(settled["id"], outer);
+                assert_eq!(settled[field], value);
+                from_native.call::<()>(reply.to_string()).unwrap();
+                assert!(
+                    drain().is_empty(),
+                    "duplicate native reply cannot settle twice"
+                );
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn workflow_readiness_only_includes_routable_actions() {
         let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
         let mut state = make_state();

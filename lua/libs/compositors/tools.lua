@@ -255,7 +255,8 @@ function M.capability_tools_spec(opts)
         local call = pending[body.id]
         pending[body.id] = nil
         if call then
-          if tool_protocol.has_error(body) then call.err(body.error) else call.ok(body.output) end
+          local ok, value = action_client.reply(body)
+          if ok then call.ok(value) else call.err(value) end
         end
       elseif type(body) == "table" and body.kind == tool_protocol.capability_stream.kind then
         local call = pending[body.id]
