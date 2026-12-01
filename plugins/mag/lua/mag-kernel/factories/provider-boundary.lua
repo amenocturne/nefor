@@ -818,7 +818,9 @@ function M.construct(id, params, emit, options)
           or (interrupted and (interrupted.error or interrupted.message)) or "provider completion interrupted"
         cancel_wait("provider_interrupted")
         settle_open_native(detail)
-        local partial = M.answer_text(result)
+        -- The interrupted event carries the full partial answer; the bridge's error reply does not.
+        local partial = M.answer_text(interrupted)
+        if partial == nil or partial == "" then partial = M.answer_text(result) end
         if partial == nil or partial == "" then partial = streamed_text end
         if streamed_message_id ~= nil or partial ~= "" then
           -- A partial message must not inherit the previous round's completion metadata.

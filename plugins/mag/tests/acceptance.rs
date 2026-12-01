@@ -451,6 +451,141 @@ fn completed(request_id: &str, fields: Value) -> Map<String, Value> {
 }
 
 #[tokio::test]
+async fn interrupted_authored_stream_keeps_terminal_suffix() {
+    check_interrupted_authored_stream(Some("Partial answer"), "Partial answer — terminal suffix\n")
+        .await;
+}
+
+#[tokio::test]
+async fn interrupted_authored_stream_keeps_terminal_only_text() {
+    check_interrupted_authored_stream(None, "  Terminal-only answer\n").await;
+}
+
+async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scratch = tempfile::tempdir_in(&manifest).expect("test data dir");
+    std::fs::write(scratch.path().join("mag.toml"), "version = 1\n").unwrap();
+    std::fs::write(
+        scratch.path().join("main.mag"),
+        include_str!("fixtures/interrupted-stream.mag"),
+    )
+    .unwrap();
+    let mut child = spawn_mag(scratch.path(), Some(&scratch.path().join("sessions"))).await;
+    let (mut stdin, mut reader) =
+        regression_conversation_process::attach(&mut child, PROVIDER, None);
+    let ready = read_outgoing(&mut reader, "system ready").await;
+    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
+    write_env(
+        &mut stdin,
+        Envelope::system(
+            PluginName::engine(),
+            Timestamp::now(),
+            SystemBody::ReadyOk {
+                engine_version: "test".into(),
+            },
+        ),
+    )
+    .await;
+    let object = |value: Value| value.as_object().expect("event object").clone();
+    send_event(&mut stdin, object(json!({
+        "kind": "mag.build", "id": "build-interrupted", "project_root": scratch.path(),
+        "cache_dir": scratch.path().join("cache"), "entry": "main.mag",
+        "module_roots": [manifest.join("../../mag/lib"), manifest.join("../../examples/nefor-agent/mag/lib")],
+    }))).await;
+    let artifact = loop {
+        let event = read_outgoing(&mut reader, "mag.loaded").await;
+        let body = event_body(&event).expect("build event");
+        if body_kind(body) != Some("mag.hello") {
+            assert_eq!(body_kind(body), Some("mag.loaded"), "{body:?}");
+            break body["artifact"].clone();
+        }
+    };
+    send_event(
+        &mut stdin,
+        object(json!({
+            "kind": "mag.execute", "id": "exec-interrupted", "run_id": RUN_NAME,
+            "session_id": SESSION_ID, "artifact": artifact,
+        })),
+    )
+    .await;
+
+    let mut facts = Vec::new();
+    let mut request_id = None;
+    let result = loop {
+        let event = read_outgoing(&mut reader, "interrupted turn result").await;
+        let body = event_body(&event).expect("runtime event");
+        assert_ne!(
+            body.get("wire").and_then(Value::as_str),
+            Some("nefor.turn.Completed")
+        );
+        match body_kind(body) {
+            Some("mag.error") => panic!("interrupted graph rejected: {body:?}"),
+            Some("conversation.provider.invoke.request") => {
+                let id = body["request_id"].as_str().unwrap();
+                assert!(
+                    request_id.replace(id.to_owned()).is_none(),
+                    "provider refired: {body:?}"
+                );
+                if let Some(delta) = delta {
+                    send_event(
+                        &mut stdin,
+                        completion_event(id, "text_delta", object(json!({"text": delta}))),
+                    )
+                    .await;
+                }
+                // The runtime observes the whole event, then the bridge replies with only the error.
+                send_event(
+                    &mut stdin,
+                    completion_event(
+                        id,
+                        "interrupted",
+                        object(json!({
+                            "message": "mock interrupt", "text": text,
+                        })),
+                    ),
+                )
+                .await;
+            }
+            Some("conversation.fact.append") => facts.push(body["fact"].clone()),
+            Some("mag.run_result") => break body.clone(),
+            _ => {}
+        }
+    };
+    assert!(request_id.is_some());
+    assert_eq!(result["status"], "completed", "{result:?}");
+    assert_eq!(result["result"]["value"]["constructor"], "Error");
+    let reason = &result["result"]["value"]["value"]["reason"];
+    assert_eq!(reason["constructor"], "ProviderError");
+    assert_eq!(reason["value"]["message"], "mock interrupt");
+    assert!(result["result"].get("dynamic").is_none());
+    let kinds = |kind: &'static str| facts.iter().filter(move |fact| fact["kind"] == kind);
+    assert_eq!(kinds("turn_started").count(), 1, "{facts:?}");
+    assert_eq!(kinds("turn_interrupted").count(), 1, "{facts:?}");
+    assert_eq!(kinds("turn_completed").count(), 0, "{facts:?}");
+    assert_eq!(kinds("turn_failed").count(), 0, "{facts:?}");
+    let assistants: Vec<_> = kinds("message_started")
+        .filter(|fact| fact["role"] == "assistant")
+        .collect();
+    assert_eq!(assistants.len(), 1, "{facts:?}");
+    let assistant = &assistants[0]["message_id"];
+    assert_eq!(
+        kinds("message_completed")
+            .filter(|f| f["message_id"] == *assistant)
+            .count(),
+        1
+    );
+    let chunks: Vec<_> = kinds("content_chunk_appended")
+        .filter(|f| f["message_id"] == *assistant && f["chunk"]["kind"] == "text")
+        .map(|f| f["chunk"]["data"].as_str().unwrap())
+        .collect();
+    let expected = match delta {
+        Some(delta) => vec![delta, text.strip_prefix(delta).unwrap()],
+        None => vec![text],
+    };
+    assert_eq!(chunks, expected);
+}
+
+#[tokio::test]
 async fn two_agents_one_killed_mid_flight_the_other_completes() {
     assert_persisted_survivor(true, ResultShape::Direct).await;
 }
