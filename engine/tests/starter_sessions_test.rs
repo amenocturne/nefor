@@ -275,6 +275,13 @@ fn inbound_outbound_cycle_lands_in_jsonl() {
             { kind = "chat.message.append", role = "user", text = "hello" }))
         sessions_test._persist_envelope(entry("ollama", nil,
             { kind = "chat.stream.end", chat_id = "c1" }))
+        local chat = require("nefor.chat_protocol")
+        sessions_test._persist_envelope(entry("step", "nefor-tui", chat.error_appended {
+            title = "Detached result undeliverable", message = "No recipient", non_terminal = true,
+        }))
+        sessions_test._persist_envelope(entry("step", "nefor-tui", chat.error_appended {
+            title = "Provider unavailable", message = "No reply",
+        }))
         "#,
     )
     .exec()
@@ -282,13 +289,18 @@ fn inbound_outbound_cycle_lands_in_jsonl() {
 
     let body = std::fs::read_to_string(&session_path).expect("read jsonl");
     let lines: Vec<&str> = body.lines().collect();
-    // Header + 3 entries.
+    // Header + four entries; the live notice is not session history.
     assert_eq!(
         lines.len(),
-        4,
-        "expected header + 3 entries, got {}: {body}",
+        5,
+        "expected header + 4 entries, got {}: {body}",
         lines.len()
     );
+    let error_row: serde_json::Value = serde_json::from_str(lines[4]).unwrap();
+    let envelope: serde_json::Value =
+        serde_json::from_str(error_row["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(envelope["body"]["kind"], "chat.error.append");
+    assert_eq!(envelope["body"]["title"], "Provider unavailable");
     // Header carries the marker.
     assert!(
         lines[0].contains("\"_session\":true"),

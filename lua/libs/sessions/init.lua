@@ -268,6 +268,8 @@ local function new(options, test_hooks)
       -- Rejected recorded facts can diagnose after the replay frame has closed.
       -- Diagnostics are observable on the bus but are not conversation history.
       if kind == conversation_protocol.diagnostic.kind then return end
+      -- The detached-result notice is live-only; the request outcome is recorded separately.
+      if kind == chat_protocol.error_appended.kind and decoded.body.non_terminal == true then return end
       if type(kind) == "string" and kind:sub(1, 13) == "conversation." then
         local canonical = kind == conversation_protocol.fact_recorded.kind
           and decoded.body.duplicate ~= true
