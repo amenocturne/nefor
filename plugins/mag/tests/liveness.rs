@@ -166,3 +166,230 @@ async fn handshakes_loads_kernel_and_answers_ping() {
     drop(stdin);
     let _ = timeout(Duration::from_secs(10), child.wait()).await;
 }
+
+#[tokio::test]
+async fn named_host_ports_rearm_on_the_real_process_wire() {
+    use serde_json::json;
+
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scratch = manifest.join("../../tmp");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = tempfile::tempdir_in(scratch).unwrap();
+    let mut child = tokio::process::Command::new(binary_path())
+        .arg("--kernel")
+        .arg(kernel_path())
+        .env("NEFOR_DATA_DIR", scratch.path())
+        .env("NEFOR_SESSIONS_DIR", scratch.path().join("sessions"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut seen = Vec::new();
+    assert!(matches!(
+        read_outgoing(&mut reader, "ready").await.body,
+        Body::System(SystemBody::Ready { .. })
+    ));
+    send_ready_ok(&mut stdin).await;
+
+    async fn send(stdin: &mut ChildStdin, body: Value) {
+        send_event(stdin, body.as_object().unwrap().clone()).await;
+    }
+
+    async fn receive(
+        reader: &mut BufReader<tokio::process::ChildStdout>,
+        seen: &mut Vec<Value>,
+        field: &str,
+        value: &str,
+    ) -> Value {
+        loop {
+            let out = read_outgoing(reader, value).await;
+            if let Body::Event(map) = out.body {
+                let event = Value::Object(map);
+                let matches = event[field] == value;
+                if field == "kind" && value == "mag.host.outcome" {
+                    assert_ne!(event["kind"], "mag.run_result", "{event}");
+                }
+                seen.push(event.clone());
+                if matches {
+                    return event;
+                }
+            }
+        }
+    }
+
+    send(
+        &mut stdin,
+        json!({"kind":"mag.load", "id":"load", "source_dir":manifest.join("tests/fixtures"),
+        "module_roots":[manifest.join("../../mag/lib")], "entry":"host-ports.mag"}),
+    )
+    .await;
+    let loaded = receive(&mut reader, &mut seen, "in_reply_to", "load").await;
+    assert_eq!(loaded["kind"], "mag.loaded", "{loaded}");
+    let start = |id, session, run, binding| {
+        json!({"kind":"mag.execute", "id":id, "session_id":session,
+        "run_id":run, "host_binding":binding, "artifact":loaded["artifact"]})
+    };
+    let command = |id, session, run, binding, port, occurrence, constructor, value| {
+        json!({
+        "kind":"mag.host.input", "id":id, "session_id":session, "run_id":run, "host_binding":binding,
+        "port":port, "packet":{"occurrence":occurrence,"value":{"constructor":constructor,"value":value}}})
+    };
+
+    send(&mut stdin, start("execute", "a", "one", "bind-a")).await;
+    let ready = receive(&mut reader, &mut seen, "kind", "mag.host.outcome").await;
+    assert_eq!(
+        ready["packet"],
+        json!({"occurrence":0,"value":{"constructor":"Ready","value":null}})
+    );
+    let type_id = ready["semantic_type_id"].clone();
+    assert!(type_id.as_str().unwrap().starts_with("sha256:"));
+
+    for (id, session, binding, port, seq, value) in [
+        ("stale", "a", "old", "commands", 1, json!(11)),
+        ("wrong-session", "b", "bind-a", "commands", 1, json!(11)),
+        ("unknown-port", "a", "bind-a", "in-actor", 1, json!(11)),
+        (
+            "bad-type",
+            "a",
+            "bind-a",
+            "commands",
+            1,
+            json!("not an int"),
+        ),
+        ("gap", "a", "bind-a", "commands", 2, json!(11)),
+    ] {
+        send(
+            &mut stdin,
+            command(id, session, "one", binding, port, seq, "Pulse", value),
+        )
+        .await;
+        let reply = receive(&mut reader, &mut seen, "in_reply_to", id).await;
+        assert_eq!(reply["kind"], "mag.host.admitted", "{reply}");
+        assert_eq!(reply["ok"], false, "{reply}");
+    }
+    for (id, seq, number) in [("first", 1, 17), ("second", 2, 23)] {
+        let body = command(
+            id,
+            "a",
+            "one",
+            "bind-a",
+            "commands",
+            seq,
+            "Pulse",
+            json!(number),
+        );
+        send(&mut stdin, body.clone()).await;
+        assert_eq!(
+            receive(&mut reader, &mut seen, "in_reply_to", id).await["ok"],
+            true
+        );
+        let outcome = receive(&mut reader, &mut seen, "kind", "mag.host.outcome").await;
+        assert_eq!(outcome["run_id"], "one");
+        assert_eq!(outcome["port"], "outcomes");
+        assert_eq!(outcome["host_binding"], "bind-a");
+        assert_eq!(outcome["semantic_type_id"], type_id);
+        assert_eq!(outcome["packet"], body["packet"]);
+        send(&mut stdin, body).await;
+        assert_eq!(
+            receive(&mut reader, &mut seen, "in_reply_to", id).await["ok"],
+            false
+        );
+    }
+    assert_eq!(
+        seen.iter()
+            .filter(|e| e["kind"] == "mag.run_started")
+            .count(),
+        1
+    );
+    assert_eq!(
+        seen.iter()
+            .filter(|e| e["kind"] == "mag.host.outcome")
+            .count(),
+        3
+    );
+    assert!(!seen.iter().any(|e| e["kind"] == "mag.run_result"));
+
+    let mut unbound = start("unbound", "b", "two", "bind-b");
+    unbound.as_object_mut().unwrap().remove("host_binding");
+    send(&mut stdin, unbound).await;
+    let rejected = receive(&mut reader, &mut seen, "in_reply_to", "unbound").await;
+    assert_eq!(rejected["kind"], "mag.error", "{rejected}");
+    assert!(!seen.iter().any(|e| e["kind"] == "mag.run_result"));
+    send(&mut stdin, start("handover", "b", "two", "bind-b")).await;
+    let reaped = receive(&mut reader, &mut seen, "in_reply_to", "execute").await;
+    assert_eq!(reaped["kind"], "mag.run_result", "{reaped}");
+    let ready = receive(&mut reader, &mut seen, "kind", "mag.host.outcome").await;
+    assert_eq!(ready["run_id"], "two");
+    send(
+        &mut stdin,
+        command(
+            "late",
+            "a",
+            "one",
+            "bind-a",
+            "commands",
+            3,
+            "Pulse",
+            json!(99),
+        ),
+    )
+    .await;
+    assert_eq!(
+        receive(&mut reader, &mut seen, "in_reply_to", "late").await["ok"],
+        false
+    );
+    send(
+        &mut stdin,
+        command(
+            "fatal",
+            "b",
+            "two",
+            "bind-b",
+            "commands",
+            1,
+            "Fatal",
+            json!("authority lost"),
+        ),
+    )
+    .await;
+    assert_eq!(
+        receive(&mut reader, &mut seen, "in_reply_to", "fatal").await["ok"],
+        true
+    );
+    let terminal = receive(&mut reader, &mut seen, "in_reply_to", "handover").await;
+    assert_eq!(terminal["kind"], "mag.run_result", "{terminal}");
+    assert_eq!(terminal["result"]["value"], "authority lost", "{terminal}");
+    send(
+        &mut stdin,
+        command(
+            "after",
+            "b",
+            "two",
+            "bind-b",
+            "commands",
+            2,
+            "Pulse",
+            json!(99),
+        ),
+    )
+    .await;
+    assert_eq!(
+        receive(&mut reader, &mut seen, "in_reply_to", "after").await["ok"],
+        false
+    );
+    assert_eq!(
+        seen.iter()
+            .filter(|e| e["kind"] == "mag.run_result" && e["run_id"] == "two")
+            .count(),
+        1
+    );
+    drop(stdin);
+    assert!(timeout(Duration::from_secs(10), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+}

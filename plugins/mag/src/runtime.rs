@@ -79,6 +79,33 @@ const EXECUTE_KIND: &str = "mag.execute";
 /// carries the sink's result rather than forcing a read-back through the path.
 const RUN_RESULT_KIND: &str = "mag.run_result";
 
+async fn handle_host_input(
+    out_tx: &mpsc::Sender<PluginOutgoing>,
+    body: &Map<String, Value>,
+    in_reply_to: Option<&str>,
+    host: &LuaHost,
+    active: &mut ActiveExecutes,
+    bridge: &mut CapabilityBridge,
+) -> Result<(), MagError> {
+    let field = |key| body.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let (Some(run_id), Some(session_id), Some(binding), Some(port), Some(packet), Some(request_id)) = (
+        field("run_id"), field("session_id"), field("host_binding"), field("port"), body.get("packet"), in_reply_to,
+    ) else {
+        return send_event(out_tx, error_body(in_reply_to, "mag.host.input requires id, run_id, session_id, host_binding, port and packet")).await;
+    };
+    let outcome = host.host_input(run_id, session_id, binding, port, packet)?;
+    let mut reply = Map::from_iter([
+        ("kind".into(), Value::from("mag.host.admitted")),
+        ("in_reply_to".into(), Value::from(request_id)),
+        ("run_id".into(), Value::from(run_id)),
+        ("ok".into(), Value::Bool(outcome.ok)),
+    ]);
+    if let Some(error) = outcome.error { reply.insert("error".into(), Value::from(error)); }
+    send_event(out_tx, reply).await?;
+    if outcome.ok { settle_run(out_tx, host, active, bridge, run_id).await?; }
+    Ok(())
+}
+
 /// Apply one graph modification directly to the kernel — the
 /// control plane's direct kernel op (docs/ir.md, "Kernel
 /// operations": the control plane reaches `actors`/`kills`/`messages`
@@ -717,6 +744,7 @@ async fn handle_event(
     }
     let in_reply_to = body.get("id").and_then(Value::as_str);
     match kind {
+        "mag.host.input" => handle_host_input(out_tx, body, in_reply_to, host, active, bridge).await,
         PING_KIND => send_event(out_tx, pong_body(in_reply_to)).await,
         LOAD_KIND => handle_load(out_tx, body, in_reply_to, host).await,
         BUILD_KIND => handle_build(out_tx, body, in_reply_to, host).await,
@@ -1114,7 +1142,12 @@ async fn handle_execute(
     if let Err(error) = preflight_output_schemas(&execution) {
         return send_event(out_tx, error_body(in_reply_to, &error)).await;
     }
-    let preflight = host.preflight_program(&execution.initial, &execution.operations)?;
+    let binding = match body.get("host_binding") {
+        None => None,
+        Some(Value::String(binding)) if !binding.is_empty() => Some(binding.as_str()),
+        Some(_) => return send_event(out_tx, error_body(in_reply_to, "host_binding must be a non-empty string")).await,
+    };
+    let preflight = host.preflight_execute(&execution.initial, &execution.operations, binding)?;
     if !preflight.ok {
         return send_event(
             out_tx,
@@ -1188,7 +1221,7 @@ async fn handle_execute(
     if host.output_failed(&run_id)? {
         return settle_run(out_tx, host, active, bridge, &run_id).await;
     }
-    let outcome = host.start_program(&run_id, &execution.initial, &execution.operations)?;
+    let outcome = host.start_bound_program(&run_id, &execution.initial, &execution.operations, binding)?;
     if !outcome.ok {
         let msg = outcome.error.unwrap_or_else(|| "start failed".into());
         host.end_run(&run_id, TeardownReason::RunFailed)?;

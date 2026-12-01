@@ -452,3 +452,33 @@ kind.
 | Operation preflight, expression evaluation, template materialization/relocation, the atomic fold, firing, routing, lifecycle, settlement | Kernel (this plugin's Lua)      |
 | What an actor actually does with a message                                                                                               | The factory, entirely           |
 | Capability quirks (provider protocols, aborts)                                                                                           | The capability plugin's own API |
+
+### Named host ports
+
+A composition can start a program once and deliver typed values to that live
+run without producing new artifacts. The initial graph declares the names
+with `nefor.host.input<T>(node_id, name)` and
+`nefor.host.outcome<T>(node_id, name)`. Both relay `Packet<T>` (the product
+`(Int, T)`). The outcome additionally publishes the packet to the host. The
+ordinary graph still has one result boundary; an outcome does not settle it.
+Connect input relays into the graph as ordinary nodes, including an authored
+bootstrap path for graph validation; an authored bootstrap can use occurrence
+zero, which is not valid for host delivery.
+
+The composition supplies a fresh non-empty `host_binding` with `mag.execute`
+and retains it alongside `session_id` and `run_id`. It routes `mag.host.input`
+with those three fields, a unique request `id`, the declared `port` name, and a
+`packet` object containing `occurrence` and `value`. This binding fences run
+incarnations; it is not sender identity or a permission grant. Composition
+routing determines who can send. There is one contiguous occurrence sequence
+per run, starting at one across all its input ports. Invalid, stale and
+duplicate packets do not advance the sequence or fire the graph.
+
+`mag.host.admitted` replies by `in_reply_to` with `ok` and optional `error`.
+Admission says only that the graph received the packet. `mag.host.outcome`
+reports `session_id`, `run_id`, `host_binding`, the outcome `port`, the packet
+and its MAG product `semantic_type` and `semantic_type_id`. The graph explicitly
+carries the occurrence in its outputs; it may report more than one observation
+for an occurrence. `mag.run_result` remains the only terminal reply to the
+execute request. After termination or session handover, deliveries to the old
+binding are rejected. Host input is not a delta or replay log.

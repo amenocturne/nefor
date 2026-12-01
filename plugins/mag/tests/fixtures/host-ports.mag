@@ -1,0 +1,21 @@
+import nefor.artifact as artifacts
+import nefor.graph as graph
+import nefor.host as host
+import nefor.node.{project, unpack_adt}
+
+type Command = Ready(Unit) | Pulse(Int) | Fatal(String)
+
+let boot = graph.source("boot", (0, Command.Ready(())))
+let input = host.input<Command>("in-actor", "commands")
+let observation = host.outcome<Command>("out-actor", "outcomes")
+let payload = project<host.Packet<Command>, Command>("payload", 1)
+let fatal = unpack_adt<Command, String>("fatal", "Fatal")
+let terminal = graph.output<String>("result")
+
+artifacts.compile_graph_value(graph.graph([
+  graph.edge(boot, input),
+  graph.edge(input, observation),
+  graph.edge(observation, payload),
+  graph.edge(payload, fatal),
+  graph.edge(fatal, terminal),
+]))

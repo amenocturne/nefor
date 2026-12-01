@@ -1,0 +1,15 @@
+// Named messages crossing the process boundary of a live program.
+import nefor.graph as graph
+
+type Packet<T> = (Int, T)
+type PortParams {name: String, direction: String}
+
+let relay<T>: fn(String, String, String) -> graph.Node<Packet<T>, Packet<T>> = |id, name, direction| => {
+  let input = graph.port(id, type_tag<Packet<T>>(), "nefor.graph.Value")
+  let output = graph.port(id, type_tag<Packet<T>>(), "nefor.graph.Value")
+  let actor = graph.actor(id, "nefor.factory.host-port", [type_evidence(type_tag<Packet<T>>())], PortParams {name: name, direction: direction}, graph.store_port(input), [graph.store_port(output)])
+  graph.node(id, "ordinary", [actor], [], [], input, output)
+}
+
+let input<T>: fn(String, String) -> graph.Node<Packet<T>, Packet<T>> = |id, name| => relay<T>(id, name, "input")
+let outcome<T>: fn(String, String) -> graph.Node<Packet<T>, Packet<T>> = |id, name| => relay<T>(id, name, "outcome")

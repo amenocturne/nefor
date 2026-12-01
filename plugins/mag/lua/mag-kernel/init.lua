@@ -74,6 +74,8 @@ end
 
 -- Build the registry and seed the factories shipped with the kernel. The
 -- registry is read-only after seeding and shared by every run context.
+local host_ports = require("host-ports")
+
 local function build_registry()
   local reg = Registry.new()
   local function seed(mod)
@@ -85,6 +87,7 @@ local function build_registry()
   seed(stub)
   seed(sink)
   seed(source)
+  seed(require("factories.host-port"))
   seed(llm)
   seed(llm.full_turn)
   seed(llm.prompt_only)
@@ -477,6 +480,7 @@ local function new_run_context(meta)
       end)
     end,
     observe_output = function(actor, wire, output, arrival, persist_occurrence)
+      if not host_ports.observe(ctx, actor, output, bus_emit) then return false end
       local accepted = observe_typed_output({constructor="ActorEndpoint",value={id=actor}}, wire, output, arrival.collection_seq)
       if accepted == false then return false end
       return true, topo:observe_result({constructor="ActorEndpoint",value={id=actor}}, wire, arrival,
@@ -918,6 +922,9 @@ apply_typed_delta = function(ctx, mod, collection_seq)
   local prepared = plain_data.copy(mod)
   local index_sequences = {}
   for _, spec in ipairs(prepared.actors or {}) do
+    if host_ports.is_port(spec) or (ctx.host_ports and ctx.host_ports.members[spec.id]) then
+      return {ok=false,error="host ports must be declared in the initial program and cannot be replaced"}
+    end
     spec.semantic_strict = true
     if spec.factory == "nefor.factory.dynamic-index" or spec.factory == "dynamic-index" then
       index_sequences[spec.id] = collection_seq
@@ -984,13 +991,19 @@ return {
   -- Validate the complete immutable program before a run exists. This is also
   -- used by mag.load, so an artifact remains executable after its compiler
   -- source has been discarded.
-  preflight_program = function(initial, program_operations)
+  preflight_program = function(initial, program_operations, execution, binding)
     local checked, err = operations.preflight(initial, program_operations or {}, registry)
     if not checked then return { ok = false, error = err } end
     local logical_ok, logical_error = validate_logical_nodes({logical_paths={},logical_actors={}}, initial)
     if not logical_ok then return {ok=false,error=logical_error} end
     local valid, topology_error = preflight_topology(initial)
     if not valid then return {ok=false,error=topology_error} end
+    local ports, port_error = host_ports.compile(initial.actors)
+    if not ports then return {ok=false,error=port_error} end
+    if execution then
+      local bound, binding_error = host_ports.bind(ports, binding)
+      if not bound then return {ok=false,error=binding_error} end
+    end
     return { ok = true }
   end,
 
@@ -1004,13 +1017,18 @@ return {
   -- starting from NullGraph; no sweep, and a run starting mid-another-run
   -- touches nothing outside its own context. Returns the fold's verbatim
   -- { ok = true } | { ok = false, error = "..." }.
-  start = function(run_id, mod, program_operations)
+  start = function(run_id, mod, program_operations, binding)
     local ctx, err = context_of(run_id)
     if not ctx then
       return { ok = false, error = err }
     end
     local checked, operation_error = operations.preflight(mod, program_operations or {}, registry)
     if not checked then return { ok = false, error = operation_error } end
+    local ports, port_error = host_ports.compile(mod.actors)
+    if not ports then return {ok=false,error=port_error} end
+    local bound, binding_error = host_ports.bind(ports, binding)
+    if not bound then return {ok=false,error=binding_error} end
+    ctx.host_ports = ports
     ctx.operations = checked
     local boundary = mod and mod.result and mod.result.from
     if type(boundary) ~= "table" or type(boundary.type) ~= "table"
@@ -1041,6 +1059,12 @@ return {
       ctx.drain_operations()
     end
     return outcome
+  end,
+
+  host_input = function(run_id, session_id, binding, port, packet)
+    local ctx, err = context_of(run_id)
+    if not ctx then return {ok=false,error=err} end
+    return host_ports.deliver(ctx, session_id, binding, port, packet)
   end,
 
   -- Apply one graph modification through a run's fold. Strictly serialized

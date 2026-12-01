@@ -348,10 +348,29 @@ impl LuaHost {
         initial: &JsonValue,
         operations: &[JsonValue],
     ) -> Result<ApplyOutcome, MagError> {
+        self.preflight(initial, operations, false, None)
+    }
+
+    pub fn preflight_execute(
+        &self,
+        initial: &JsonValue,
+        operations: &[JsonValue],
+        binding: Option<&str>,
+    ) -> Result<ApplyOutcome, MagError> {
+        self.preflight(initial, operations, true, binding)
+    }
+
+    fn preflight(
+        &self,
+        initial: &JsonValue,
+        operations: &[JsonValue],
+        execution: bool,
+        binding: Option<&str>,
+    ) -> Result<ApplyOutcome, MagError> {
         let initial = self.lua.to_value(initial)?;
         let operations = self.lua.to_value(operations)?;
         let f: Function = self.kernel.get("preflight_program")?;
-        let res: Table = f.call::<Table>((initial, operations))?;
+        let res: Table = f.call::<Table>((initial, operations, execution, binding))?;
         apply_outcome(&res)
     }
 
@@ -361,16 +380,27 @@ impl LuaHost {
         self.start_program(run_id, modification, &[])
     }
 
+    #[cfg(test)]
     pub fn start_program(
         &self,
         run_id: &str,
         modification: &JsonValue,
         operations: &[JsonValue],
     ) -> Result<ApplyOutcome, MagError> {
+        self.start_bound_program(run_id, modification, operations, None)
+    }
+
+    pub fn start_bound_program(
+        &self,
+        run_id: &str,
+        modification: &JsonValue,
+        operations: &[JsonValue],
+        binding: Option<&str>,
+    ) -> Result<ApplyOutcome, MagError> {
         let mod_val = self.lua.to_value(modification)?;
         let operations = self.lua.to_value(operations)?;
         let f: Function = self.kernel.get("start")?;
-        let res: Table = f.call::<Table>((run_id, mod_val, operations))?;
+        let res: Table = f.call::<Table>((run_id, mod_val, operations, binding))?;
         apply_outcome(&res)
     }
 
@@ -385,6 +415,20 @@ impl LuaHost {
         let mod_val = self.lua.to_value(modification)?;
         let f: Function = self.kernel.get("apply")?;
         let res: Table = f.call::<Table>((run_id, mod_val))?;
+        apply_outcome(&res)
+    }
+
+    pub fn host_input(
+        &self,
+        run_id: &str,
+        session_id: &str,
+        binding: &str,
+        port: &str,
+        packet: &JsonValue,
+    ) -> Result<ApplyOutcome, MagError> {
+        let packet = self.lua.to_value(packet)?;
+        let f: Function = self.kernel.get("host_input")?;
+        let res: Table = f.call((run_id, session_id, binding, port, packet))?;
         apply_outcome(&res)
     }
 
