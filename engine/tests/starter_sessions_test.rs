@@ -254,12 +254,11 @@ fn inbound_outbound_cycle_lands_in_jsonl() {
         .eval()
         .expect("current_path");
 
-    // Three realistic envelopes the broker would have stamped + handed
-    // to dispatch_subscriptions: an inbound chat.input.submit, an
-    // outbound (Origin::Step) chat.input.echo, and another inbound
-    // chat.message.append. The persistence hook receives them as the
-    // same log-entry shape the engine used to clone into the session
-    // writer.
+    // Whitespace, key order and escape spelling are part of the stored payload bytes.
+    let noncanonical_payload = r#" { "body" : { "text" : "h\u0065llo", "role" : "user", "kind" : "chat.message.append" }, "type" : "event" } "#;
+    lua.globals()
+        .set("noncanonical_payload", noncanonical_payload)
+        .unwrap();
     lua.load(
         r#"
         local json = nefor.json
@@ -271,8 +270,10 @@ fn inbound_outbound_cycle_lands_in_jsonl() {
         end
         sessions_test._persist_envelope(entry("nefor-tui", nil,
             { kind = "chat.input.submit", text = "hello" }))
-        sessions_test._persist_envelope(entry("step", "nefor-tui",
-            { kind = "chat.message.append", role = "user", text = "hello" }))
+        sessions.receive_msg {
+            origin = "step", target = "nefor-tui", ts = "2026-05-04T00:00:00.001Z",
+            payload = noncanonical_payload,
+        }
         sessions_test._persist_envelope(entry("ollama", nil,
             { kind = "chat.stream.end", chat_id = "c1" }))
         local chat = require("nefor.chat_protocol")
@@ -316,12 +317,13 @@ fn inbound_outbound_cycle_lands_in_jsonl() {
         "inbound entry shape wrong: {}",
         lines[1]
     );
-    assert!(
-        lines[2].contains("\"origin\":\"step\"")
-            && lines[2].contains("\"target\":\"nefor-tui\"")
-            && lines[2].contains("chat.message.append"),
-        "outbound entry shape wrong: {}",
-        lines[2]
+    let targeted_row: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
+    assert_eq!(targeted_row["origin"], "step");
+    assert_eq!(targeted_row["target"], "nefor-tui");
+    assert_eq!(targeted_row["ts"], "2026-05-04T00:00:00.001Z");
+    assert_eq!(
+        targeted_row["payload"].as_str().unwrap().as_bytes(),
+        noncanonical_payload.as_bytes()
     );
     assert!(
         lines[3].contains("\"origin\":\"ollama\"") && lines[3].contains("chat.stream.end"),
@@ -1591,15 +1593,36 @@ fn headless_persistence_filters_display_and_reports_flush_failure() {
         sessions.receive_msg { origin = "engine", payload = nefor.json.encode({ from = "test", body = body }) }
       end
       deliver { kind = "chat.input.submit", text = "test", submission_id = "request-1" }
-      deliver { kind = "tools.advertise", tools = { { name = "test", display = { marker = "not-canonical" }, input_schema = {} } } }
+      local json = nefor.json
+      local function advertise(kind, target)
+        local original = json.encode { from = "test", body = { kind = kind, tools = {
+          { name = "test", display = { marker = "not-canonical" }, input_schema = { type = "object" } },
+        } } }
+        local entry = { origin = "step", target = target, ts = "2026-05-04T00:00:00.001Z", payload = original }
+        sessions.receive_msg(entry)
+        assert(entry.payload == original and entry.target == target)
+        assert(json.decode(entry.payload).body.tools[1].display.marker == "not-canonical")
+      end
+      advertise("tools.advertise", nil)
+      advertise("tool-gate.tools.advertise", "tool-gate")
       deliver { kind = "tool.register", tools = { { name = "test", display = { marker = "not-canonical" } } } }
       deliver { kind = "sessions.flush_request", request_id = "request-1" }
       assert(sent[#sent].kind == "sessions.flush_done" and sent[#sent].error == nil)
       local file = assert(io.open(sessions.current_path(), "r"))
-      local contents = file:read("*a"); file:close()
-      assert(contents:find("tools.advertise", 1, true))
-      assert(not contents:find("not-canonical", 1, true))
-      assert(not contents:find("tool.register", 1, true))
+      assert(json.decode(file:read("*l"))._session)
+      assert(json.decode(json.decode(file:read("*l")).payload).body.kind == "chat.input.submit")
+      local function check_advert(kind, target)
+        local row = json.decode(assert(file:read("*l")))
+        assert(row.origin == "step" and row.target == target and row.ts == "2026-05-04T00:00:00.001Z")
+        local envelope = json.decode(row.payload)
+        assert(envelope.from == "test" and envelope.body.kind == kind)
+        local tool = envelope.body.tools[1]
+        assert(tool.display == nil and tool.name == "test" and tool.input_schema.type == "object")
+      end
+      check_advert("tools.advertise", nil)
+      check_advert("tool-gate.tools.advertise", "tool-gate")
+      assert(file:read("*l") == nil) -- Neither register nor flush is recorded.
+      file:close()
       local state = sessions._internals.state
       state.current_session_file:close()
       state.current_session_file = {

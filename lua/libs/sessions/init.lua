@@ -84,6 +84,43 @@ local function uuid_v4()
   )
 end
 
+-- Persistence keeps semantic facts and provenance, never a frontend catalog.
+---@param payload string
+---@return string? payload The original or rewritten payload, or nil to drop it.
+---@return boolean? is_user_submit
+local function select_persisted_payload(payload)
+  local ok, decoded = pcall(json_decode.owned, payload)
+  if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then
+    return payload, false
+  end
+
+  local kind = decoded.body.kind
+  if action_protocol.is_transport(kind) then return end
+  if kind == tool_protocol.registered.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.registered)) then return end
+  if kind == tool_protocol.advertise.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.advertise)) then
+    for _, schema in ipairs(decoded.body.tools or {}) do schema.display = nil end
+    payload = json.encode(decoded)
+  end
+  if type(kind) == "string" and kind:sub(1, 9) == "sessions." then return end
+  -- Permission mode is process/session-scoped runtime authority, not
+  -- conversation history. Persisting either the request or the gate's UI
+  -- announcement lets a later replay project stale authority that the fresh
+  -- gate process does not hold.
+  if kind == tool_protocol.set_mode.kind or kind == tool_protocol.mode_changed.kind then return end
+  -- Rejected recorded facts can diagnose after the replay frame has closed.
+  -- Diagnostics are observable on the bus but are not conversation history.
+  if kind == conversation_protocol.diagnostic.kind then return end
+  -- The detached-result notice is live-only; the request outcome is recorded separately.
+  if kind == chat_protocol.error_appended.kind and decoded.body.non_terminal == true then return end
+  if type(kind) == "string" and kind:sub(1, 13) == "conversation." then
+    local canonical = kind == conversation_protocol.fact_recorded.kind
+      and decoded.body.duplicate ~= true
+    if not canonical then return end
+  end
+  if type(kind) == "string" and kind:match("^conversation%.usage%.") then return end
+  return payload, kind == chat_protocol.submitted.kind
+end
+
 local function new(options, test_hooks)
   local sessions_dir = type(options) == "table" and options.root
   if type(sessions_dir) ~= "string" or sessions_dir == "" then
@@ -237,53 +274,12 @@ local function new(options, test_hooks)
     })
   end
 
-  -- Persistence keeps semantic facts and provenance, never a frontend catalog.
   ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
   local function persist_envelope(entry)
-    -- Drop everything inside the replay window. Pure-Lua actors process
-    -- replayed envelopes (via bus.on_event) and may emit derived ones —
-    -- persisting those would duplicate state on next resume. The window
-    -- is bounded by `sessions.replay.start` / `sessions.replay.end`,
-    -- which receive_msg uses to toggle `reading_history`. The markers
-    -- themselves fall through to the `sessions.*` filter below.
     if state.reading_history then return end
 
-    -- Drop sessions.* control events. They're starter-internal lifecycle
-    -- signals, not session content.
-    local ok, decoded = pcall(json_decode.owned, entry.payload)
-    if ok and type(decoded) == "table" and type(decoded.body) == "table" then
-      local kind = decoded.body.kind
-      if action_protocol.is_transport(kind) or kind == "basic-tools.file.assess"
-          or kind == "basic-tools.file.execute" or kind == "basic-tools.file.detach"
-          or kind == "tool.file_allowed" then return end
-      if kind == tool_protocol.registered.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.registered)) then return end
-      if kind == tool_protocol.advertise.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.advertise)) then
-        for _, schema in ipairs(decoded.body.tools or {}) do schema.display = nil end
-        entry = { ts = entry.ts, origin = entry.origin, target = entry.target, payload = json.encode(decoded) }
-      end
-      if type(kind) == "string" and kind:sub(1, 9) == "sessions." then return end
-      -- Permission mode is process/session-scoped runtime authority, not
-      -- conversation history. Persisting either the request or the gate's UI
-      -- announcement lets a later replay project stale authority that the fresh
-      -- gate process does not hold.
-      if kind == tool_protocol.set_mode.kind or kind == tool_protocol.mode_changed.kind then return end
-      -- Rejected recorded facts can diagnose after the replay frame has closed.
-      -- Diagnostics are observable on the bus but are not conversation history.
-      if kind == conversation_protocol.diagnostic.kind then return end
-      -- The detached-result notice is live-only; the request outcome is recorded separately.
-      if kind == chat_protocol.error_appended.kind and decoded.body.non_terminal == true then return end
-      if type(kind) == "string" and kind:sub(1, 13) == "conversation." then
-        local canonical = kind == conversation_protocol.fact_recorded.kind
-          and decoded.body.duplicate ~= true
-        if not canonical then return end
-      end
-      if type(kind) == "string" and kind:match("^conversation%.usage%.") then return end
-    end
-
-    local is_user_submit = ok
-        and type(decoded) == "table"
-        and type(decoded.body) == "table"
-        and decoded.body.kind == chat_protocol.submitted.kind
+    local payload, is_user_submit = select_persisted_payload(entry.payload)
+    if payload == nil then return end
 
     if not state.current_session_file and not is_user_submit then return end
     local fh = ensure_current_session_file()
@@ -292,7 +288,7 @@ local function new(options, test_hooks)
     local row = {
       ts      = entry.ts or nefor.engine.now(),
       origin  = entry.origin or "unknown",
-      payload = entry.payload,
+      payload = payload,
     }
     if entry.target then row.target = entry.target end
 
