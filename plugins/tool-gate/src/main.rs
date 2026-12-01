@@ -248,6 +248,7 @@ struct ToolSpec {
     parameters: Value,
     display: Value,
     execution: ToolExecution,
+    workflow_only: bool,
     /// Text the tool adds to its description for an agent with a given
     /// approval policy, keyed by policy name. Carried to the public registry
     /// unchanged; whoever assembles an agent's request appends it.
@@ -294,6 +295,7 @@ struct GateState {
     /// Execution authority by tool name. Kept beside owner lookup so direct
     /// gate invocation can fail closed before permission policy is consulted.
     tool_execution: HashMap<String, ToolExecution>,
+    workflow_only: std::collections::HashSet<String>,
     /// Active forwards keyed by gate-minted inner id.
     pending: HashMap<String, PendingForward>,
     /// Calls whose source is preparing them, keyed by gate-minted inner id.
@@ -314,6 +316,7 @@ impl GateState {
             advertised: HashMap::new(),
             tool_owner: HashMap::new(),
             tool_execution: HashMap::new(),
+            workflow_only: std::collections::HashSet::new(),
             pending: HashMap::new(),
             preparing: HashMap::new(),
             awaiting_approval: HashMap::new(),
@@ -326,9 +329,13 @@ impl GateState {
     fn rebuild_owner_map(&mut self) {
         self.tool_owner.clear();
         self.tool_execution.clear();
+        self.workflow_only.clear();
         for (source, tools) in &self.advertised {
             for tool in tools {
                 self.tool_owner.insert(tool.name.clone(), source.clone());
+                if tool.workflow_only {
+                    self.workflow_only.insert(tool.name.clone());
+                }
                 self.tool_execution
                     .insert(tool.name.clone(), tool.execution.clone());
             }
@@ -746,6 +753,15 @@ async fn handle_tools_advertise(
                 .map_err(|e| "invalid execution for ".to_owned() + &name + ": " + &e)?;
             let policy_descriptions = parse_policy_descriptions(t.get("policy_descriptions"))
                 .map_err(|e| "invalid policy_descriptions for ".to_owned() + &name + ": " + &e)?;
+            let workflow_only = match t.get("workflow_only") {
+                None => false,
+                Some(Value::Bool(true)) => true,
+                _ => {
+                    return Err(format!(
+                        "workflow_only for `{name}` must be true when present"
+                    ))
+                }
+            };
             Ok(ToolSpec {
                 name,
                 description,
@@ -753,6 +769,7 @@ async fn handle_tools_advertise(
                 display,
                 execution,
                 policy_descriptions,
+                workflow_only,
             })
         })
         .collect::<Result<_, _>>();
@@ -834,13 +851,33 @@ async fn handle_tool_invoke(
     let invoking_from = body.get("from").and_then(Value::as_str).map(str::to_owned);
     let invocation = body.get("invocation").cloned();
 
+    let workflow_node = match body.get("workflow_node") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => {
+            send_event(
+                out_tx,
+                tool_result_error_body(
+                    &outer_id,
+                    "tool.invoke field `workflow_node` must be `true` when present",
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+    };
     // A name outside the invocation's allowlist and a name no source
     // advertises get the same answer: the caller learns only which tools it
     // can call, not which other tools exist.
     let allowed = allowed_names
         .as_ref()
         .is_none_or(|names| names.contains(&name.as_str()));
-    let source = match state.tool_owner.get(&name).filter(|_| allowed).cloned() {
+    let source = match state
+        .tool_owner
+        .get(&name)
+        .filter(|_| allowed && (workflow_node || !state.workflow_only.contains(&name)))
+        .cloned()
+    {
         Some(s) => s,
         None => {
             let available = available_tools(state, allowed_names.as_deref(), &request_local_tools);
@@ -866,21 +903,6 @@ async fn handle_tool_invoke(
         return Ok(());
     }
 
-    let workflow_node = match body.get("workflow_node") {
-        None => false,
-        Some(Value::Bool(true)) => true,
-        Some(_) => {
-            send_event(
-                out_tx,
-                tool_result_error_body(
-                    &outer_id,
-                    "tool.invoke field `workflow_node` must be `true` when present",
-                ),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
     let stated_policy = body.get("approval_policy");
     if workflow_node {
         if stated_policy.is_some() {
@@ -1279,6 +1301,7 @@ fn tool_register_body(state: &GateState) -> Map<String, Value> {
         .advertised
         .iter()
         .flat_map(|(owner, tools)| tools.iter().map(move |tool| (owner, tool)))
+        .filter(|(_, tool)| !tool.workflow_only)
         .collect::<Vec<_>>();
     specs.sort_unstable_by(|(_, left), (_, right)| left.name.cmp(&right.name));
     let mut tools: Vec<Value> = Vec::new();
@@ -1298,6 +1321,11 @@ fn tool_register_body(state: &GateState) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("kind".into(), Value::String("tool.register".into()));
     m.insert("tools".into(), Value::Array(tools));
+    if !state.workflow_only.is_empty() {
+        let mut actions = state.workflow_only.iter().cloned().collect::<Vec<_>>();
+        actions.sort_unstable();
+        m.insert("workflow_actions".into(), serde_json::json!(actions));
+    }
     m
 }
 
@@ -1357,13 +1385,22 @@ fn available_tools(
     match allowlist {
         Some(allowlist) => {
             for name in allowlist {
-                if state.tool_owner.contains_key(*name) && !available.iter().any(|n| n == name) {
+                if state.tool_owner.contains_key(*name)
+                    && !state.workflow_only.contains(*name)
+                    && !available.iter().any(|n| n == name)
+                {
                     available.push((*name).to_owned());
                 }
             }
         }
         None => {
-            available.extend(state.tool_owner.keys().cloned());
+            available.extend(
+                state
+                    .tool_owner
+                    .keys()
+                    .filter(|name| !state.workflow_only.contains(*name))
+                    .cloned(),
+            );
             available.sort_unstable();
         }
     }
@@ -4022,6 +4059,40 @@ mod tests {
         assert_eq!(next(&mut rx)["error"], "tool invocation canceled");
         answer_prepared(&tx, &mut state, &prepare, json!({"decision": "safe"})).await;
         assert!(rx.try_recv().is_err(), "a cancelled call is never executed");
+    }
+
+    #[tokio::test]
+    async fn workflow_only_capabilities_cannot_be_granted_to_agents() {
+        for mode in [GateMode::Safe, GateMode::Auto, GateMode::Yolo] {
+            let (mut state, tx, mut rx) = gate_with_tool(mode, false).await;
+            let action = advertise_body(TOOLS, json!([{"name": "tool", "workflow_only": true}]));
+            handle_tools_advertise(&tx, &action, &mut state)
+                .await
+                .unwrap();
+            let register = next(&mut rx);
+            assert_eq!(register["tools"], json!([]));
+            assert_eq!(register["workflow_actions"], json!(["tool"]));
+
+            for policy in ["ReadOnly", "Default"] {
+                let invoke = call("agent", Some(policy));
+                handle_tool_invoke(&tx, &invoke, &mut state).await.unwrap();
+                let refusal = next(&mut rx);
+                assert_eq!(refusal["id"], "agent");
+                assert!(refusal["error"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("no tools are available"));
+                assert!(rx.try_recv().is_err(), "no prepare or dispatch");
+            }
+
+            let mut invoke = call("node", None);
+            invoke.insert("workflow_node".into(), json!(true));
+            handle_tool_invoke(&tx, &invoke, &mut state).await.unwrap();
+            let dispatch = next(&mut rx);
+            assert_eq!(dispatch["kind"], "tools.tool.invoke");
+            assert_eq!(dispatch["caller_id"], "node");
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[tokio::test]

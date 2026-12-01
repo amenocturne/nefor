@@ -30,9 +30,10 @@ end
 local function new_barrier(opts)
   opts = opts or {}
   local required_tools = set(opts.required_tools)
+  local required_actions = set(opts.required_actions)
   local tool_sources = opts.tool_sources or {}
   local live_plugins = {}
-  local advertised_tools = {}
+  local advertised_tools, advertised_actions = {}, {}
   local settled = false
 
   local function missing(required, observed)
@@ -75,6 +76,8 @@ local function new_barrier(opts)
   local function snapshot()
     local plugins = missing(required_plugin_set(), live_plugins)
     local tools = missing(required_tools, advertised_tools)
+    for _, action in ipairs(missing(required_actions, advertised_actions)) do tools[#tools + 1] = action end
+    table.sort(tools)
     return {
       ready = #plugins == 0 and #tools == 0 and (opts.is_ready == nil or opts.is_ready()),
       missing_plugins = plugins,
@@ -108,6 +111,7 @@ local function new_barrier(opts)
         end
       end
       advertised_tools = replacement
+      advertised_actions = set(body.workflow_actions)
     end
     maybe_ready()
   end

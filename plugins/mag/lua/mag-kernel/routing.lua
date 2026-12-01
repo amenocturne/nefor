@@ -65,6 +65,7 @@
 local firing = require("firing")
 local correlation = require("correlation")
 local kinds = require("kinds")
+local tool_protocol = require("nefor.tool_protocol")
 local graph_protocol = require("nefor.graph_protocol")
 local typed_value = require("typed-value")
 local plain_data = require("plain-data")
@@ -938,8 +939,7 @@ function M:on_capability_invoke(id, message)
   if invocation and message.tool_slot then
     invocation.tool_slot = plain_data.copy(message.tool_slot)
   end
-  self.bus_emit({
-    kind = "tool.invoke",
+  self.bus_emit(tool_protocol.invoke {
     class = message.class,
     id = request_id,
     from = id,
@@ -1039,7 +1039,7 @@ function M:cancel_capabilities(id, message)
   if message.ref then
     local request_id = self.correlation:request_id(id, message.ref)
         if request_id then
-      self.bus_emit({ kind = "tool.cancel", id = request_id })
+      self.bus_emit(tool_protocol.cancel { id = request_id })
       self:bus_response({ id = request_id, error = message.reason, synthetic_interrupt = true })
     end
     return
@@ -1051,7 +1051,7 @@ function M:cancel_capabilities(id, message)
       ids[#ids + 1] = request_id
     end
   end
-  for _, request_id in ipairs(ids) do self.bus_emit({ kind = "tool.cancel", id = request_id }) end
+  for _, request_id in ipairs(ids) do self.bus_emit(tool_protocol.cancel { id = request_id }) end
   for _, request_id in ipairs(ids) do
     self:bus_response({ id = request_id, error = message.reason, synthetic_interrupt = true })
   end
@@ -1074,7 +1074,7 @@ function M:interrupt(failure)
   local ids = self.correlation:pending_ids()
   -- Phase 1: real termination requests for every open correlation.
   for _, request_id in ipairs(ids) do
-    self.bus_emit({ kind = "tool.cancel", id = request_id })
+    self.bus_emit(tool_protocol.cancel { id = request_id })
   end
   -- Phase 2: synthetic failed settle, reusing the reply-delivery path.
   local settled = 0
@@ -1110,7 +1110,7 @@ end
 function M:dispatch_kill(id)
   local request_ids = self.correlation:take_requester(id)
   for _, request_id in ipairs(request_ids) do
-    self.bus_emit({ kind = "tool.cancel", id = request_id })
+    self.bus_emit(tool_protocol.cancel { id = request_id })
   end
 
   local instance = self.instances[id]

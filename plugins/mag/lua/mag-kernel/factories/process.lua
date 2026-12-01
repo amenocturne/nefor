@@ -1,4 +1,5 @@
 local kinds = require("kinds")
+local action_invoke = require("nefor.tool_protocol").capability_invoke
 
 local M = {}
 
@@ -164,8 +165,7 @@ local function factory(config)
       for key, value in pairs(config_args.request) do request_args[key] = value end
       seq = seq + 1
       pending[seq] = true
-      emit(sign({
-        kind = "capability.invoke",
+      emit(sign(action_invoke {
         capability = config.capability,
         -- A node's own work, not a model's tool call: the workflow that
         -- declares this node was approved as a unit before it ran, so the

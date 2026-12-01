@@ -32,11 +32,16 @@ fn capability_tools_advertise_validate_and_forward() {
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
     let gate_lua = root.join("plugins/tool-gate/lua").display().to_string();
+    let kernel_lua = root
+        .join("plugins/mag/lua/mag-kernel")
+        .display()
+        .to_string();
     let fixtures = root.join("tests/lua/tool/fixtures").display().to_string();
     lua.load(format!(
         r#"
         package.path = table.concat({{
           "{lua_root}/?.lua", "{lua_root}/?/init.lua",
+          "{kernel_lua}/?.lua",
           "{gate_lua}/?.lua", "{gate_lua}/?/init.lua",
           package.path,
         }}, ";")

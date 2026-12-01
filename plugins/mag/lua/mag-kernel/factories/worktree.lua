@@ -1,4 +1,5 @@
 local kinds = require("kinds")
+local action_invoke = require("nefor.tool_protocol").capability_invoke
 
 local M = {}
 
@@ -121,8 +122,7 @@ function M.build(config)
         return handle_reply(activation)
       end
       pending = true
-      emit(sign({
-        kind = "capability.invoke",
+      emit(sign(action_invoke {
         capability = config.tool,
         -- A node's own work: approved with its workflow, transported by the gate.
         request = { name = config.tool, args = params, workflow_node = true },

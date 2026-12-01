@@ -57,6 +57,7 @@ function M.tools(opts)
   return {
     tool.define {
       name = "git_worktree_create",
+      workflow_only = true,
       description = "Create a fresh Git worktree; existing paths or branches are errors.",
       parameters = {
         type = "object",
@@ -75,6 +76,7 @@ function M.tools(opts)
     },
     tool.define {
       name = "git_worktree_open",
+      workflow_only = true,
       description = "Open and validate an explicitly named existing Git worktree.",
       parameters = {
         type = "object",

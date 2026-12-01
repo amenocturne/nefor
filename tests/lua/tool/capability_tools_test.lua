@@ -161,6 +161,7 @@ eq(request.target, "basic-tools", "capability request delivered to the binary")
 eq(request.envelope.body.kind, "basic-tools.capability.invoke", "capability invoke kind")
 eq(request.envelope.body.id, "gate-1", "capability request reuses the invocation id")
 eq(request.envelope.body.capability, "read_file", "capability name")
+eq(#delivered, 1, "exactly one native execution for read_file")
 eq(request.envelope.body.args.offset, 2, "validated arguments forwarded")
 basic.from_plugin({ { type = "event", from = "basic-tools", body = {
   kind = "capability.result", id = "gate-1", output = "text",
@@ -174,6 +175,56 @@ basic.from_plugin({ { type = "event", from = "basic-tools", body = {
   kind = "capability.result", id = "gate-2", error = "io error",
 } } })
 eq(last_sent("tool.result", "gate-2").error, "io error", "capability error becomes tool error")
+
+-- Activate the actual shell factory, then relay it through the existing gate
+-- transport shape (gate behavior is separately tested in Rust). The same
+-- action endpoint handled the file tool above, without a second execution.
+do
+  local output = {}
+  local shell = require("factories.process").script
+  local instance = assert(shell.construct("shell-node", {
+    script = "printf fixture", cwd = "/explicit",
+    timeout = { present = false, milliseconds = 0 },
+  }, function(body) output[#output + 1] = body end))
+  eq(instance.deliver({}).status, "pending", "shell node starts a pending action")
+  local action = output[#output]
+  eq(action.kind, require("nefor.tool_protocol").capability_invoke.kind, "typed capability request")
+  eq(action.request.workflow_node, true, "direct shell node is not an agent call")
+  local before = #delivered
+  basic.to_plugin({ { type = "event", from = "tool-gate", body = {
+    kind = "basic-tools.tool.invoke", id = "shell-action", name = action.capability,
+    args = action.request.args, workflow_node = true,
+  } } })
+  eq(#delivered, before + 1, "exactly one native execution")
+  local command = delivered[#delivered]
+  eq(command.target, request.target, "shell and read_file share the native endpoint")
+  eq(command.envelope.body.kind, request.envelope.body.kind, "same typed native request")
+  eq(command.envelope.body.args.cwd, "/explicit", "the node's explicit cwd is preserved")
+  eq(command.envelope.body.workflow_node, nil, "native executor does not know the caller kind")
+  basic.from_plugin({ { type = "event", from = "basic-tools", body = {
+    kind = "capability.result", id = "shell-action",
+    output = { stdout = "fixture", stderr = "", termination = { kind = "code", code = 0 } },
+  } } })
+  local terminal = assert(last_sent("tool.result", "shell-action"))
+  eq(instance.deliver({ kind = "reply", ref = action.ref, result = terminal.output }).status,
+    "ok", "native result settles the shell node")
+  eq(output[#output].value.stdout, "fixture", "typed shell result retained")
+end
+
+-- Definition-time permission and mandatory decision checks.
+do
+  local tool = require("libs.tool")
+  eq(basic.source.get("read_file").permission, "ReadOnly", "read_file permission")
+  eq(basic.source.get("write_file").permission, "Default", "write_file permission")
+  for _, case in ipairs({
+    { { name = "invalid", permission = "typo" }, "valid permission" },
+    { { name = "invalid", permission = "ReadOnly" }, "decide(arguments)" },
+  }) do
+    local ok, err = pcall(tool.define_action, case[1], function() end)
+    eq(ok, false, "invalid action definition refused")
+    assert(tostring(err):find(case[2], 1, true), tostring(err))
+  end
+end
 
 -- Process streams map to tool.stream; cancellation reaches the capability.
 invoke(basic, "gate-3", "shell.script", { script = "sleep 9", cwd = ".",
@@ -365,6 +416,22 @@ for _, stream_failure in ipairs({ false, true }) do
   basic.from_plugin({ { body = { kind = "capability.result", id = id, output = "late" } } })
   eq(#sent, before_late, "late result cannot duplicate settlement after cancel rejection")
   nefor.engine.deliver, nefor.engine.send = deliver, send
+end
+
+-- Workflow-only registration is not a model tool, but CLI startup must wait
+-- until the gate can actually route it, not just for its process hello.
+do
+  local barrier = require("libs.startup-readiness")._new {
+    required_plugins = { "git-worktree" }, required_actions = { "git_worktree_open" },
+  }
+  barrier.observe({ kind = "git-worktree.hello" }, false)
+  assert(not barrier.snapshot().ready)
+  barrier.observe({ kind = "tool.register", tools = { { name = "git_worktree_open" } } }, false)
+  assert(not barrier.snapshot().ready)
+  barrier.observe({ kind = "tool.register", tools = {}, workflow_actions = { "git_worktree_open" } }, true)
+  assert(not barrier.snapshot().ready)
+  barrier.observe({ kind = "tool.register", tools = {}, workflow_actions = { "git_worktree_open" } }, false)
+  assert(barrier.snapshot().ready)
 end
 
 return true

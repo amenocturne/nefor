@@ -202,28 +202,18 @@ function M.capability_tools_spec(opts)
   end
 
   local pending = {}
-  local function deliver(body)
-    nefor.engine.deliver(name, json.encode({
-      type = "event", from = name, ts = nefor.engine.now(), body = body,
-    }))
-  end
-  local invoke_capability = tool_protocol.addressed(name, tool_protocol.capability_invoke)
-  local cancel_capability = tool_protocol.addressed(name, tool_protocol.capability_cancel)
+  local action_client = require("libs.actions.client").new(name)
   local capability = {}
   function capability.invoke(call, capability_name, args)
     pending[call.id] = call
-    local encoded, payload = pcall(json.encode, { type = "event", from = name,
-      ts = nefor.engine.now(), body = invoke_capability {
-        id = call.id, capability = capability_name, args = args } })
-    local admitted, fault
-    if encoded then admitted, fault = pcall(nefor.engine.deliver, name, payload) end
+    local admitted, fault, encoded = action_client.invoke(call.id, capability_name, args)
     if admitted then return end
     pending[call.id] = nil
     if encoded and not (nefor.engine.error_kind and nefor.engine.error_kind(fault)) then error(fault, 0) end
     call.err("Capability invocation publication failed; prior effects are unknown")
   end
   function capability.cancel(call)
-    local admitted, fault = pcall(deliver, cancel_capability { id = call.id })
+    local admitted, fault = action_client.cancel(call.id)
     if not admitted then
       if not (nefor.engine.error_kind and nefor.engine.error_kind(fault)) then error(fault, 0) end
       -- A rejected cancel cannot prove that the native operation stopped.

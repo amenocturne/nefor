@@ -86,10 +86,26 @@ function M.tools(opts)
     return function(args, call) invoke(call, capability, args) end
   end
 
-  local WRITES_A_FILE = "it writes a file"
+  local function request_action(name)
+    return function(args) return { capability = name, args = args } end
+  end
+  local function define_action(spec)
+    spec.request = request_action(spec.name)
+    return tool.define_action(spec, function(call, action)
+      invoke(call, action.capability, action.args)
+    end)
+  end
+  local write_decision = decide_write
+  if type(decide_write) ~= "function" then
+    local result, reason = decide_write, nil
+    if type(decide_write) == "table" then result, reason = decide_write[1], decide_write[2] end
+    local problem = approval.check_decision(result, reason)
+    if problem then error("basic-tools.tools: invalid decide_write: " .. problem, 2) end
+    write_decision = function() return result, reason end
+  end
 
   return {
-    tool.define {
+    define_action {
       name = "read_file",
       description = "Read the UTF-8 contents of a regular file. Returns the file's text content or an error.",
       parameters = {
@@ -113,14 +129,10 @@ function M.tools(opts)
         field("content", "result", "$", "text", { max_lines = 20, max_bytes = 1600 }),
       }) }),
       context = file_path_context("cwd"),
-      approval = {
-        ReadOnly = { decide = "safe", describe = tool.nothing },
-        Default = { decide = "safe", describe = tool.nothing },
-      },
-      prepare = tool.nothing,
-      execute = forward("read_file"),
+      permission = approval.ReadOnly,
+      decide = function() return approval.safe end,
     },
-    tool.define {
+    define_action {
       name = "read_image",
       description = "Read a regular image file for visual inspection. Returns image bytes and metadata; only vision-capable models can use the result.",
       parameters = {
@@ -138,14 +150,10 @@ function M.tools(opts)
           field("encoded bytes", "result", "data", "bytes", { omit = "missing" }),
         }) }),
       context = file_path_context("cwd"),
-      approval = {
-        ReadOnly = { decide = "safe", describe = tool.nothing },
-        Default = { decide = "safe", describe = tool.nothing },
-      },
-      prepare = tool.nothing,
-      execute = forward("read_image"),
+      permission = approval.ReadOnly,
+      decide = function() return approval.safe end,
     },
-    tool.define {
+    define_action {
       name = "write_file",
       description = "Write a complete text file, or edit an existing text file by replacing one exact unique string. Without old_string, new_string becomes the complete file contents and existing content is overwritten. With old_string, exactly one match is replaced. Empty new_string is allowed.",
       parameters = {
@@ -167,15 +175,13 @@ function M.tools(opts)
       display = display("write file", field("path", "args", "path", "path"), {},
         { kind = "receipt", text = "file written", fields = tool_display.fields({}) }),
       context = file_path_context(nil),
-      approval = {
-        ReadOnly = { decide = { "denied", WRITES_A_FILE }, describe = approval.read_only_rejection(WRITES_A_FILE) },
-        Default = { decide = decide_write, describe = tool.nothing },
-      },
-      prepare = tool.nothing,
-      execute = forward("write_file"),
+      permission = approval.Default,
+      decide = write_decision,
+      read_only_rejection = "it writes a file",
     },
     tool.define {
       name = "process.exec",
+      workflow_only = true,
       description = "Execute a program from a structured argv without shell interpretation.",
       parameters = {
         type = "object",
@@ -211,6 +217,7 @@ function M.tools(opts)
     },
     tool.define {
       name = "shell.script",
+      workflow_only = true,
       description = "Execute a script through /bin/sh -c.",
       parameters = {
         type = "object",

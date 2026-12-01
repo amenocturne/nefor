@@ -231,6 +231,7 @@
     },
     {
       "name": "process.exec",
+      "workflow_only": true,
       "description": "Execute a program from a structured argv without shell interpretation.",
       "policy_descriptions": {
         "ReadOnly": "Your approval policy is ReadOnly: a program that is not shown to be read-only is rejected."
@@ -310,6 +311,7 @@
     },
     {
       "name": "shell.script",
+      "workflow_only": true,
       "description": "Execute a script through /bin/sh -c.",
       "policy_descriptions": {
         "ReadOnly": "Your approval policy is ReadOnly: a script that is not shown to be read-only is rejected."

@@ -137,7 +137,7 @@ M.deferred = setmetatable({}, { __tostring = function() return "tool.deferred" e
 local DEFINITION_FIELDS = {
   name = true, description = true, parameters = true, display = true,
   context = true, execution = true, approval = true, validate = true,
-  prepare = true, execute = true, cancel = true,
+  prepare = true, execute = true, cancel = true, workflow_only = true,
 }
 
 local function mark_array(value)
@@ -170,6 +170,9 @@ function M.define(spec)
   if type(name) ~= "string" or name == "" then fail(nil, "name must be a non-empty string") end
   for key in pairs(spec) do
     if not DEFINITION_FIELDS[key] then fail(name, "unknown field `" .. tostring(key) .. "`") end
+  end
+  if spec.workflow_only ~= nil and spec.workflow_only ~= true then
+    fail(name, "workflow_only must be true when present")
   end
   local description = spec.description
   if type(description) ~= "string" and type(description) ~= "function" then
@@ -284,6 +287,7 @@ function M.define(spec)
     end
     return {
       name = name,
+      workflow_only = spec.workflow_only,
       description = text,
       parameters = json_data.copy(parameters),
       display = json_data.copy(definition.display),
@@ -327,6 +331,33 @@ end
 -- The one answer to a call naming a tool its caller cannot use. `available`
 -- lists the names that caller can call, in the order its model was offered
 -- them. The tool gate words the same message; keep the two identical.
+-- Adapt a declarative action-backed tool to the existing source protocol.
+-- The source still validates arguments, and the gate still applies the mode.
+function M.define_action(spec, invoke)
+  local name = spec.name
+  local permission = spec.permission
+  local decide = spec.decide
+  local request = spec.request
+  if not approval.is_policy(permission) then fail(name, "an action tool needs a valid permission") end
+  if type(decide) ~= "function" then fail(name, "an action tool needs decide(arguments)") end
+  if type(request) ~= "function" then fail(name, "an action tool needs request(arguments)") end
+  local read_only = { decide = decide, describe = M.nothing }
+  if permission == approval.Default then
+    local reason = spec.read_only_rejection
+    if type(reason) ~= "string" or reason == "" then fail(name, "a write-capable tool needs a rejection reason") end
+    read_only = { decide = { approval.denied, reason }, describe = approval.read_only_rejection(reason) }
+  end
+  local defined = M.define {
+    name = name, description = spec.description, parameters = spec.parameters,
+    display = spec.display, context = spec.context,
+    approval = { ReadOnly = read_only, Default = { decide = decide, describe = M.nothing } },
+    prepare = M.nothing,
+    execute = function(args, call) invoke(call, request(args)) end,
+  }
+  defined.permission = permission
+  return defined
+end
+
 function M.unknown_tool_message(name, available)
   local head = "unknown tool `" .. tostring(name) .. "`; "
   if #available == 0 then return head .. "no tools are available" end

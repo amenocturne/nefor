@@ -534,11 +534,11 @@ if startup.frontend == "cli" then
     },
     required_provider = function() return agentic_loop.model_snapshot().provider end,
     required_tools = {
-      "read_file", "read_image", "write_file", "process.exec", "shell.script",
-      "git_worktree_create", "git_worktree_open",
+      "read_file", "read_image", "write_file",
       "discover_instruction_files", "skill", "mag-status", "mag-await",
       "mag-terminate", "mag-write-file", "mag-preview", "mag-apply",
     },
+    required_actions = { "process.exec", "shell.script", "git_worktree_create", "git_worktree_open" },
     tool_sources = {
       [tool_settings.basic_tools] = { "read_file", "read_image", "write_file", "process.exec", "shell.script" },
       [tool_settings.git_worktree] = { "git_worktree_create", "git_worktree_open" },
