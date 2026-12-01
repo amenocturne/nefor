@@ -58,49 +58,64 @@ local function run(decode)
   decoder.owned = decode
   sessions._internals.reset_state()
   local manager = require("libs.conversation-manager.runtime").build()
-  local sent, replayed = {}, {}
+  local sent = {}
   nefor.engine.send = function(payload, target)
     sent[#sent + 1] = { payload = payload, target = target }
   end
   sessions.init("equivalence", "request", "opening-under-comparison")
-  local cursor = 1
+  local cursor, replayed, closed_frames = 1, 0, 0
+  local in_frame, completed = false, false
   while cursor <= #sent do
     local entry = sent[cursor]
     local env = json.decode(entry.payload)
-    local kind = env.body.kind
+    local body = env.body
+    local kind = body.kind
     assert(kind ~= session.new_requested.kind and kind ~= session.resume_requested.kind
       and kind ~= session.flush_requested.kind and kind ~= actor.shutdown.kind,
       "saved lifecycle command reached the bus: " .. kind)
-    if kind == session.replay_start.kind or kind == session.replay_end.kind then
-      assert(env.body.request_id == "request", "saved framing reached the bus")
-    elseif kind == session.resume_ended.kind then
-      assert(env.body.replayed == #expected, "completion counts only delivered records")
-      assert(env.body.resume_id == "opening-under-comparison")
-    elseif env.from == "fixture" or kind == "conversation.fact.recorded" then
-      replayed[#replayed + 1] = entry
+    if kind == session.session_start.kind or kind == session.replay_start.kind
+        or kind == session.replay_end.kind or kind == session.resume_ended.kind then
+      assert(env.from == "sessions" and body.session_id == "equivalence" and body.request_id == "request",
+        "replay lifecycle message belongs to the wrong opening")
     end
+    if kind == session.session_start.kind then
+      assert(cursor == 1 and body.from_resume and body.resume_id == "opening-under-comparison")
+    elseif kind == session.replay_start.kind then
+      assert(not in_frame and not completed, "nested replay frame or frame after completion")
+      in_frame = true
+    elseif kind == session.replay_end.kind then
+      assert(in_frame, "replay end without a matching start")
+      in_frame = false
+      closed_frames = closed_frames + 1
+    elseif kind == session.resume_ended.kind then
+      assert(not completed and not in_frame and closed_frames > 0 and replayed == #expected,
+        "resume must complete once, after all recorded deliveries and the last replay end")
+      assert(body.replayed == #expected, "completion counts only delivered records")
+      assert(body.resume_id == "opening-under-comparison")
+      completed = true
+    elseif in_frame then
+      -- The frame, not the payload's bytes, identifies a stored delivery.
+      replayed = replayed + 1
+      local original = assert(expected[replayed], "unexpected recorded delivery")
+      assert(entry.payload == original.payload, "recorded payload bytes changed at record " .. replayed)
+      assert(entry.target == original.target, "recorded target changed at record " .. replayed)
+      entry.recorded = true
+    else
+      assert(env.from ~= "fixture" and kind ~= "conversation.fact.recorded",
+        "recorded delivery outside a replay frame")
+    end
+    if cursor == 1 then assert(kind == session.session_start.kind, "missing session start") end
     sessions.receive_msg(entry)
     manager.receive_msg(entry)
     cursor = cursor + 1
   end
+  assert(completed and not in_frame, "replay did not close and complete")
   assert(sessions.ready())
-  assert(#replayed == #expected)
-  for index, entry in ipairs(replayed) do
-    assert(entry.payload == expected[index].payload, "raw recorded event order/value changed")
-    assert(entry.target == expected[index].target, "recorded target changed")
-  end
   local state = manager._internals.get("c")
   assert(state, "canonical conversation must reconstruct")
   return sent, json.encode(state)
 end
-local baseline, baseline_state = run(json.decode)
-local optimized, optimized_state = run(owned)
-assert(#baseline == #optimized)
-for index, entry in ipairs(baseline) do
-  assert(entry.payload == optimized[index].payload, "replay framing or output changed")
-  assert(entry.target == optimized[index].target)
-end
--- Encoding table key order is unspecified; compare the canonical values.
+-- Object member order is unspecified. Array indices and container types still matter.
 local function same(a, b)
   if type(a) ~= type(b) then return false end
   if type(a) ~= "table" then return a == b end
@@ -108,6 +123,19 @@ local function same(a, b)
   for k, v in pairs(a) do if not same(v, b[k]) then return false end end
   for k in pairs(b) do if a[k] == nil then return false end end
   return true
+end
+local baseline, baseline_state = run(json.decode)
+local optimized, optimized_state = run(owned)
+assert(#baseline == #optimized, "total emission count changed")
+for index, entry in ipairs(baseline) do
+  local other = optimized[index]
+  assert(entry.recorded == other.recorded, "recorded delivery position changed at emission " .. index)
+  assert(entry.target == other.target, "target changed at emission " .. index)
+  -- Stored deliveries in both runs already matched the original bytes in record order.
+  if not entry.recorded then
+    assert(same(json.decode(entry.payload), json.decode(other.payload)),
+      "regenerated message changed at emission " .. index)
+  end
 end
 assert(same(json.decode(baseline_state), json.decode(optimized_state)))
 sessions._internals.reset_state()
