@@ -175,3 +175,6 @@ async fn actions_detach_work_on_abrupt_requester_exit() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[path = "file_approval_order/oracle.rs"]
+mod file_approval_order;

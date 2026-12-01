@@ -1,0 +1,18 @@
+local round = 0
+nefor.on_ready_ok(function() nefor.emit_raw("gpt.hello", {}) end)
+nefor.on("gpt.models.list_requested", function()
+  nefor.emit_raw("gpt.models.listed", { models = { "gpt-test" }, context_windows = { ["gpt-test"] = 10000 } })
+end)
+nefor.on("gpt.completion.request", function(body)
+  round = round + 1
+  local f = assert(io.open(DIR .. "/model.jsonl", "a"))
+  assert(f:write(nefor.json.encode(body), "\n"))
+  assert(f:close())
+  local result = { text = "done", finish_reason = "stop" }
+  if round == 1 then
+    result = { finish_reason = "tool_calls", tool_calls = { { id = "write-occurrence", name = "write_file",
+      arguments = { path = DIR .. "/original.txt", new_string = "unapproved" } } } }
+  end
+  nefor.emit_raw("gpt.completion.event", { request_id = body.request_id, provider = "gpt", model = "gpt-test",
+    event = "completed", result = result })
+end)

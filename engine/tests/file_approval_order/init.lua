@@ -1,0 +1,151 @@
+package.path = table.concat({ ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
+  ROOT .. "/plugins/openai-provider/lua/?/init.lua", ROOT .. "/plugins/tool-gate/lua/?.lua", ROOT .. "/plugins/tool-gate/lua/?/init.lua", package.path }, ";")
+local actor = require("core.actor")
+local ncp = require("core.ncp")
+function dispatch(log) ncp.dispatch(log) end
+function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
+actor.install()
+require("libs.generic-provider").declare()
+require("libs.generic-tool").declare()
+
+local service = require("libs.conversation-manager.service").new()
+actor.spawn(require("libs.conversation-manager.runtime").build { service = service })
+actor.spawn(require("libs.compositors.provider").spawn_spec("gpt",
+  { BIN .. "/mock-plugin", "--script", DIR .. "/provider.lua", "--lua-root", ROOT .. "/lua" },
+  { selected_provider = function() return "gpt" end, translator = require("openai-provider").translator,
+    tool_gate = "tool-gate", conversations = service:reader() }))
+actor.spawn(actor.identity_spec("tool-gate", { BIN .. "/tool-gate" }))
+
+local function emit(body)
+  require("core.envelope").emit_as("test-driver", nil, body)
+end
+local function witness(body)
+  local file = assert(io.open(DIR .. "/trace.jsonl", "a"))
+  assert(file:write(nefor.json.encode(body), "\n"))
+  assert(file:close())
+end
+local function kill()
+  emit { kind = "mag.kill_run", id = "kill", run_id = "approval-order" }
+end
+
+local mag = actor.identity_spec("mag", { BIN .. "/mag-plugin", "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate" })
+local mag_delivery, delayed_approvals = mag.to_plugin, {}
+local canceled, detached = false, false
+mag.to_plugin = function(envs)
+  for _, env in ipairs(envs) do
+    -- Approval was already processed in the gate. Exercise the schedule where
+    -- a separate approval notification does not reach the node before cancel.
+    if CASE == "approval-first" and not canceled and env.body.kind == "tool.approved" then
+      delayed_approvals[#delayed_approvals + 1] = env
+    else
+      mag_delivery { env }
+    end
+  end
+end
+actor.spawn(mag)
+local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() end }
+actor.spawn(actions)
+local basic = assert(require("libs.compositors.tools").basic_actor_spec {
+  binary = BIN .. "/basic-tools", actions = actions, gate = "tool-gate", max_read_bytes = 1024,
+  decide_write = { "unsure", "it writes a file" }, on_capability_lost = function() end,
+})
+local basic_publish, held_results = basic.from_plugin, {}
+local function release_results()
+  basic_publish(held_results)
+  held_results = {}
+end
+basic.from_plugin = function(envs)
+  for _, env in ipairs(envs) do
+    if env.body.kind == "capability.result" then
+      -- The actual native process has executed; delay only the acknowledgement.
+      witness(env.body)
+      emit { kind = "test.native_seen" }
+      held_results[#held_results + 1] = env
+      if CASE == "after-dispatch" then kill() end
+      if CASE == "settles" or detached then release_results() end
+    else
+      basic_publish { env }
+    end
+  end
+end
+actor.spawn(basic)
+
+local popup, ready, registered, started, killed, drained = nil, false, false, false, false, false
+local source_dispatches, native_results = 0, 0
+local function approve()
+  emit { kind = "tool.permission_response", id = assert(popup).id, decision = "approve",
+    args = { path = DIR .. "/edited.txt", old_string = "seed", new_string = "seed+edited" } }
+end
+local function finish()
+  emit { kind = "test.finish" }
+end
+local function finish_cancel()
+  if killed and drained and native_results == source_dispatches
+      and (source_dispatches == 0 or detached) then finish() end
+end
+actor.spawn { name = "test-driver", receive_msg = function(entry)
+  local ev = require("core.event").decode(entry)
+  if not ev then return end
+  local b = ev.body
+  if b.kind == "mag.hello" then
+    ready = true
+  elseif b.kind == "tool.register" then
+    for _, tool in ipairs(b.tools) do
+      if tool.name == "write_file" then registered = true end
+    end
+  elseif b.kind == "mag.loaded" then
+    emit { kind = "mag.execute", id = "execute", run_id = "approval-order", run_name = "approval-order",
+      session_id = "fixture", principal = "lead", artifact = b.artifact,
+      model_snapshot = { provider = "gpt", model = "gpt-test", compaction_policy = { kind = "Disabled" },
+        profiles = { worker = { provider = "gpt", model = "gpt-test", compaction_policy = { kind = "Disabled" } } } } }
+  elseif b.kind == "chat.tool.permission_request" then
+    witness(b)
+    popup = b
+    if CASE ~= "cancel-first" then approve() end
+    if CASE == "approval-first" or CASE == "cancel-first" then kill() end
+  elseif b.kind == "basic-tools.tool.invoke" then
+    witness(b)
+    source_dispatches = source_dispatches + 1
+  elseif b.kind == "action.cancel" then
+    witness(b)
+    emit { kind = "test.detached" }
+  elseif b.kind == "test.detached" then
+    detached = true
+    release_results()
+    finish_cancel()
+  elseif b.kind == "conversation.fact.recorded" then
+    if b.event.kind == "tool_result_recorded" or b.event.kind == "tool_error_recorded" then witness(b) end
+  elseif b.kind == "tool.approved" or b.kind == "tool-gate.tool.cancel" or b.kind == "action.request"
+      or b.kind == "action.result" or b.kind == "tool.permission_response" or b.kind == "mag.kill_run" then
+    witness(b)
+  elseif b.kind == "tool.result" then
+    witness(b)
+    if popup and b.id == popup.id and b.error == "tool invocation canceled" then
+      canceled = true
+      mag_delivery(delayed_approvals)
+      delayed_approvals = {}
+      -- Duplicate allow (or stale first allow), then a gate FIFO barrier.
+      approve()
+      emit { kind = "tool-gate.set_mode", mode = "safe" }
+    end
+  elseif b.kind == "tool-gate.mode_changed" and canceled then
+    drained = true
+    finish_cancel()
+  elseif b.kind == "mag.run_result" then
+    witness(b)
+    if b.status == "killed" then killed = true; finish_cancel() else finish() end
+  elseif b.kind == "test.native_seen" then
+    native_results = native_results + 1
+    finish_cancel()
+  elseif b.kind == "test.finish" then
+    nefor.engine.shutdown { code = 0, reason = "approval-order fixture complete", grace_ms = 100 }
+  elseif b.kind == "actor.handler_failed" or b.kind == "mag.error" then
+    witness(b)
+    nefor.engine.shutdown { code = 1, reason = "approval-order fixture failed", grace_ms = 100 }
+  end
+  if ready and registered and not started then
+    started = true
+    emit { kind = "mag.load", id = "load", source_dir = DIR, entry = "program.mag",
+      module_roots = { ROOT .. "/mag/lib", ROOT .. "/examples/nefor-agent/mag/lib" } }
+  end
+end }
