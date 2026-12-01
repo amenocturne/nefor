@@ -321,13 +321,13 @@ fn production_compaction_process() {
             assert!(
                 events.iter().any(|event| {
                     event["body"]["kind"] == "mag.arrival"
-                        && event["body"]["wire"] == "generic-tool.ToolCalls"
-                        && event["body"]["semantic_type"]["name"] == "nefor.wire.ToolCalls"
+                        && event["body"]["wire"] == "nefor.tools.ToolCalls"
+                        && event["body"]["semantic_type"]["name"] == "nefor.tools.ToolCalls"
                         && event["body"]["value"]["value"]["calls"]
                             .as_array()
                             .is_some_and(Vec::is_empty)
                 }),
-                "self-only output must cross the real semantic boundary as [], not {{}}"
+                "{case}: expected a self-only nefor.tools.ToolCalls arrival with calls: [], not {{}}"
             );
         }
         for event in events {
