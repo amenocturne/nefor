@@ -1063,16 +1063,83 @@ do
   local cancel = assert(find_kind(decode_calls(), "mag.host.input")).body
   manager_delta({ kind = "turn_completed", turn_id = first.id, run_id = first.run_id })
   outcome(first, { constructor = "Settled", value = { constructor = "Ok", value = "A done" } })
+  local loop = agentic_loop._internals.state
+  assert_eq(loop.current_turn, nil, "A is already settled")
+  assert_eq(loop.lead_program.admission.id, cancel.id, "A's Cancel receipt is outstanding")
   _test.calls_clear()
-  agentic_loop.submit("B", { submission_id = "waiting" })
-  raw_send_to_loop("mag", { kind = "mag.run_result", run_id = first.run_id, status = "failed", error = "lost" })
+
+  -- Run the shipped starter submit reducer, controller and view. Replace
+  -- only the native drawing primitives and prompt-history disk writes.
+  local widgets = _starter_dir .. "/../../plugins/nefor-tui/lua/"
+  package.preload["nefor-tui"] = assert(loadfile(widgets .. "init.lua"))
+  package.preload["nefor-tui.util"] = assert(loadfile(widgets .. "util.lua"))
+  for _, name in ipairs({ "prompt", "chat", "text_pane", "popup", "picker", "toast" }) do
+    package.preload["nefor-tui.widget." .. name] = assert(loadfile(widgets .. "widget/" .. name .. ".lua"))
+  end
+  local previous_tui = tui
+  tui = {
+    now_ms = function() return 0 end,
+    dimensions = function() return { width = 80, height = 24 } end,
+    measure = function() return 1 end,
+    scroll_into_view = function() end,
+  }
+  for _, name in ipairs({ "animation", "column", "constrained", "expanded", "fill", "padding",
+      "row", "scrollable", "stack", "text", "text_input" }) do
+    tui[name] = function(opts) return opts end
+  end
+  local history = require("libs.chat.history")
+  local previous_persist = history.persist
+  history.persist = function() end
+  local dispatch = require("libs.chat.dispatch")
+  local update = require("libs.chat.controller").build { handler_groups = {
+    dispatch.group("starter commands", { ["input.submit"] = require("chat.commands") }),
+  } }
+  local view = require("libs.chat.view").build {
+    statusline = { view = function() end }, slash = require("chat.slash"),
+  }
+  local function count_text(node, text)
+    if type(node) ~= "table" then return 0 end
+    local count = node.content == text and 1 or 0
+    for _, child in ipairs(node.children or {}) do count = count + count_text(child, text) end
+    return count + count_text(node.child, text)
+  end
+  local chat, effects = update({ kind = "input.submit", value = "B" }, { entries = {}, runs = {} })
+  history.persist = previous_persist
+  local submission = effects[1].body
+  assert_eq(chat.pending_submission_ids[1], submission.submission_id)
+  assert_eq(count_text(view(chat), "[thinking...]"), 1)
+  raw_send_to_loop("nefor-tui", submission)
+  assert_eq(loop.pending_user_inputs[1].submission_ids[1], submission.submission_id)
+  assert_eq(#decode_calls(), 0, "B waits behind admission without starting or settling")
+
+  local loss = { kind = "mag.run_result", run_id = first.run_id, status = "failed", error = "lost" }
+  raw_send_to_loop("mag", loss)
   admit(cancel, false)
-  local calls = decode_calls()
-  local completed = assert(find_kind(calls, "agentic_loop.request_completed")).body
-  assert_eq(completed.request_id, "waiting")
-  assert_eq(completed.error.code, "lead_run_ended")
-  assert_eq(find_kind(calls, "mag.host.input"), nil)
-  assert_eq(find_kind(calls, "mag.execute"), nil)
+  raw_send_to_loop("mag", loss)
+  local completions, rejections = 0, 0
+  for _, call in ipairs(decode_calls()) do
+    local body = call.body
+    assert(body.kind ~= "mag.host.input" and body.kind ~= "mag.execute", "dead host cannot restart or promote")
+    if body.kind == "agentic_loop.request_completed" then
+      assert_eq(body.request_id, submission.submission_id)
+      assert_eq(body.status, "error")
+      assert_eq(body.error.code, "lead_run_ended")
+      completions = completions + 1
+    elseif call.target == "nefor-tui" then
+      if body.kind == "chat.error.append" then
+        assert_eq(body.submission_id, submission.submission_id)
+        assert_eq(body.retryable, false)
+        rejections = rejections + 1
+      end
+      chat = update(body, chat)
+    end
+  end
+  assert_eq(completions, 1)
+  local settled_view = view(chat)
+  assert_eq(count_text(settled_view, "[thinking...]"), 0, "B must visibly stop waiting after host loss")
+  assert_eq(count_text(settled_view, "  Lead host has ended; open a new session"), 1)
+  assert_eq(rejections, 1)
+  tui = previous_tui
 end
 
 -- Graph death before Begin has no canonical turn. With a Begin outstanding,

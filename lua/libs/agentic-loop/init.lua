@@ -962,7 +962,13 @@ local function new(opts, test_hooks)
     nefor.log.info("agentic-loop.set_mode: tool-gate mode requested", { mode = mode })
   end
 
-  local function handle_chat_input_submit(body)
+  local lead_ended_message = "Lead host has ended; open a new session"
+  local function reject_chat_submission(submission_id)
+    emit("nefor-tui", chat_protocol.error_appended { submission_id = submission_id,
+      title = "Lead unavailable", message = lead_ended_message, retryable = false })
+  end
+
+  local function handle_chat_input_submit(body, chat_submission)
     local text = body.text or ""
     if type(text) ~= "string" or #text == 0 then return end
     local request_id = type(body.submission_id) == "string" and body.submission_id
@@ -973,15 +979,13 @@ local function new(opts, test_hooks)
     request_lifecycle:acquire(request_id, "input:" .. request_id, current_session_id())
 
     if state.lead_program.failed then
-      local message = "Lead host has ended; open a new session"
-      emit("nefor-tui", chat_protocol.error_appended { submission_id = request_id,
-        title = "Lead unavailable", message = message, retryable = false })
-      request_lifecycle:set_terminal(submission_ids, "error", "", { code = "lead_run_ended", message = message })
+      reject_chat_submission(request_id)
+      request_lifecycle:set_terminal(submission_ids, "error", "", { code = "lead_run_ended", message = lead_ended_message })
       request_lifecycle:release_all(submission_ids, "input:" .. request_id)
       return
     end
     state.delivery_paused = false
-    enqueue(state.pending_user_inputs, { text = text, submission_ids = submission_ids })
+    enqueue(state.pending_user_inputs, { text = text, submission_ids = submission_ids, chat_submission = chat_submission })
     if state.opening_failed then discard_pending_inputs(); return end
     if opening_blocks_work() then return end
 
@@ -1272,11 +1276,22 @@ local function new(opts, test_hooks)
     return true
   end
 
+  local function fail_host_requests(loss)
+    -- Still-queued chat input will never get a canonical echo. Settle the
+    -- optimistic TUI submit as well as its backend request.
+    for _, input in ipairs(state.pending_user_inputs) do
+      if input.chat_submission then
+        for _, submission_id in ipairs(input.submission_ids) do reject_chat_submission(submission_id) end
+      end
+    end
+    fail_open_requests(loss)
+  end
+
   local function finish_fenced_turn(turn)
     finish_mag_run_result(turn.result_body)
     -- Reconciliation may have restored undelivered work. A dead host can
     -- neither accept that work nor promote the queue to another Begin.
-    if turn.host_loss then fail_open_requests(turn.host_loss) end
+    if turn.host_loss then fail_host_requests(turn.host_loss) end
   end
 
   local function join_turn_result(body)
@@ -1301,7 +1316,7 @@ local function new(opts, test_hooks)
     p.failed, p.scope, p.admission = true, nil, nil
     local loss = { code = "lead_run_ended", message = tostring(body.error or body.status) }
     local turn = state.current_turn
-    if not turn then fail_open_requests(loss); return end
+    if not turn then fail_host_requests(loss); return end
     turn.host_loss = loss
     if not turn.result_body then
       join_turn_result({ run_id = p.run_id, status = "failed", error = loss.message })
@@ -1902,7 +1917,7 @@ local function new(opts, test_hooks)
   function M.history() return conversation_history() end
 
   local input_handler = require("nefor.message_type").receiver {
-    [chat_protocol.submitted] = handle_chat_input_submit,
+    [chat_protocol.submitted] = function(body) handle_chat_input_submit(body, true) end,
     [chat_protocol.nudged] = function() steer_pending_inputs() end,
     [chat_protocol.cancel_requested] = function(body) cancel(body.drop_queued == true, body.turn_id) end,
     [chat_protocol.interrupt_all] = function(body)
