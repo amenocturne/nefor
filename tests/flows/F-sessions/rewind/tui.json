@@ -39,8 +39,13 @@
     },
     {
       "kind": "wait_regex",
-      "regex": "(?s)Original ending[.].*tok/s",
+      "regex": "(?m)│ +○ idle lead \\([^\\n]*\\)[^\\n]*\\n(?:[^\\n]*\\n)*^Original ending[.] *│[^\\n]*\\n(?:^ *│[^\\n]*\\n)?^▣ mock-model · [^\\n]* tok/s[^\\n]*\\n[^\\n]*\\n^╭─+╮[^\\n]*\\n^│ +│[^\\n]*\\n^╰─+╯[^\\n]*\\n^SAFE │ mock-model",
       "timeout_ms": 30000
+    },
+    {
+      "kind": "wait_idle",
+      "idle_ms": 500,
+      "timeout_ms": 10000
     },
     {
       "kind": "type",
