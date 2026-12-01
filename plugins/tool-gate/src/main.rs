@@ -2451,6 +2451,133 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejected_routed_prepare_settles_without_invoking() {
+        let lua = production_lua();
+        let fault_case: Function = lua
+            .load(
+                r#"
+            local json, engine = nefor.json, nefor.engine
+            return function(payload, deferred, reject_terminal)
+              local prepare = json.decode(payload)
+              local call, losses, rejected, sent = nil, 0, {}, {}
+              local actions = require("libs.actions.actor").new {
+                name = "actions", on_loss = function() error("unexpected action loss") end,
+              }
+              local source = assert(require("libs.compositors.tools").basic_actor_spec {
+                binary = "unused-mock-native", gate = "tool-gate", max_read_bytes = 32768, actions = actions,
+                on_capability_lost = function(peer)
+                  assert(peer == "basic-tools")
+                  losses = losses + 1
+                end,
+                classify_command = function() error("unexpected command") end,
+                classify_argv = function() error("unexpected argv") end,
+                decide_write = function(_, pending)
+                  call = pending
+                  if deferred then return require("libs.tool").deferred end
+                  return "safe"
+                end,
+              })
+              engine.send = function(wire)
+                local body = json.decode(wire).body
+                if body.kind == "tool.prepared" or (reject_terminal and body.kind == "tool.result") then
+                  assert(body.id == prepare.id)
+                  rejected[#rejected + 1] = body.kind
+                  error("injected admission rejection", 0)
+                end
+                sent[#sent + 1] = json.encode(body)
+              end
+              local ok, raised = pcall(function()
+                source.receive_msg({ origin = "step", payload = json.encode {
+                  type = "event", from = "tool-gate", body = prepare,
+                } })
+                if deferred then
+                  assert(not call.settled() and #rejected == 0 and #sent == 0)
+                  call.decided("safe")
+                end
+              end)
+              assert(rejected[1] == "tool.prepared", "prepare publication was not rejected")
+              assert(ok, "prepare rejection escaped as " ..
+                (type(raised) == "table" and raised.kind or tostring(raised)))
+              assert(call.settled(), "source retained a rejected prepare")
+              call.decided("safe")
+              call.err("late callback")
+              return sent, rejected, losses
+            end
+        "#,
+            )
+            .eval()
+            .unwrap();
+
+        for deferred in [false, true] {
+            for reject_terminal in [false, true] {
+                let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+                let mut state = make_state();
+                let advertised = advertise_body("basic-tools", json!([{ "name": "write_file" }]));
+                handle_tools_advertise(&tx, &advertised, &mut state)
+                    .await
+                    .unwrap();
+                assert_eq!(next(&mut rx)["kind"], "tool.register");
+                let invoke = json!({
+                    "id": "outer", "name": "write_file", "approval_policy": "Default",
+                    "args": {"path": "unused", "new_string": "mock"}, "allowlist": ["write_file"],
+                });
+                handle_tool_invoke(&tx, invoke.as_object().unwrap(), &mut state)
+                    .await
+                    .unwrap();
+                let prepare = next(&mut rx);
+                assert_eq!(prepare["kind"], "basic-tools.tool.prepare");
+                let (sent, rejected, losses): (Table, Table, u32) = fault_case
+                    .call((prepare.to_string(), deferred, reject_terminal))
+                    .unwrap();
+                let rejected = rejected
+                    .sequence_values::<String>()
+                    .collect::<mlua::Result<Vec<_>>>()
+                    .unwrap();
+                if reject_terminal {
+                    assert_eq!(rejected, ["tool.prepared", "tool.result", "tool.result"]);
+                    assert_eq!(
+                        sent.len().unwrap(),
+                        0,
+                        "no action request or terminal escaped"
+                    );
+                    assert_eq!(losses, 1);
+                    // The loss callback is mocked. Model the surviving caller's
+                    // cleanup by driving the real gate cancellation handler.
+                    handle_tool_cancel(&tx, invoke.as_object().unwrap(), &mut state)
+                        .await
+                        .unwrap();
+                    let cancel = next(&mut rx);
+                    assert_eq!(cancel["kind"], "basic-tools.tool.cancel");
+                    assert_eq!(cancel["id"], prepare["id"]);
+                } else {
+                    assert_eq!(rejected, ["tool.prepared"]);
+                    assert_eq!(
+                        sent.len().unwrap(),
+                        1,
+                        "only the source failure, no action request"
+                    );
+                    assert_eq!(losses, 0);
+                    let wire: String = sent.get(1).unwrap();
+                    let result: Value = serde_json::from_str(&wire).unwrap();
+                    assert_eq!(result["kind"], "tool.result");
+                    assert_eq!(result["id"], prepare["id"]);
+                    assert_eq!(result["error_code"], "output_rejected");
+                    handle_tool_result(&tx, result.as_object().unwrap(), &mut state)
+                        .await
+                        .unwrap();
+                }
+                let failure = next(&mut rx);
+                assert_eq!(failure["kind"], "tool.result");
+                assert_eq!(failure["id"], "outer");
+                assert!(failure["error"].is_string());
+                assert!(state.pending.is_empty() && state.preparing.is_empty());
+                assert!(state.awaiting_approval.is_empty());
+                assert!(rx.try_recv().is_err(), "no invoke or duplicate terminal");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn workflow_readiness_only_includes_routable_actions() {
         let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
         let mut state = make_state();
