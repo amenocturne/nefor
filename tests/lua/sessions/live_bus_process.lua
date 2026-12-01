@@ -15,6 +15,25 @@ function dispatch(log)
   cursor = #log
 end
 
+-- The peer's stdin/stdout is not itself the canonical bus. Publish just
+-- the second line, unchanged, through the same admission used by wrappers.
+local received = 0
+function invoke_from_plugin_batch(source, lines)
+  assert(source == "fixture-wire")
+  for _, line in ipairs(lines) do
+    received = received + 1
+    if received == 1 then
+      assert(line == "private ingress")
+    else
+      assert(received == 2)
+      assert(not nefor.fs.exists(sessions.current_path()), "startup traffic created a file")
+      nefor.engine.send(line)
+      emit("fixture", nil, { kind = "chat.input.submit", submission_id = "first-input", text = "test" })
+      emit("fixture", nil, protocol.flush_requested { request_id = "first-input" })
+    end
+  end
+end
+
 local before_actor = [[ { "type": "event", "from": "fixture", "body": { "kind": "fixture.earliest", "id": "pre-attach" } } ]]
 nefor.engine.send(before_actor)
 runtime.install()
@@ -24,11 +43,7 @@ runtime.spawn {
   receive_msg = function(entry)
     local event = require("core.event").decode(entry)
     if not event then return end
-    if event.kind == "engine.plugin_process_terminated" and event.body.plugin == "quick" then
-      assert(not nefor.fs.exists(sessions.current_path()), "startup traffic created a file")
-      emit("fixture", nil, { kind = "chat.input.submit", submission_id = "first-input", text = "test" })
-      emit("fixture", nil, protocol.flush_requested { request_id = "first-input" })
-    elseif event.kind == protocol.flush_done.kind then
+    if event.kind == protocol.flush_done.kind then
       assert(event.body.request_id == "first-input" and not event.body.error)
       local file = assert(io.open(sessions.current_path(), "r"))
       local text = assert(file:read("*a"))
@@ -43,7 +58,10 @@ runtime.spawn {
   end,
 }
 assert(sessions.init())
-nefor.plugins.spawn { name = "quick", command = { "/usr/bin/true" } }
+nefor.plugins.spawn {
+  name = "fixture-wire",
+  command = { "/bin/sh", "-c", [=[printf '%s\n' 'private ingress' ' {  "body": { "id": "wire-1" }, "type": "event" } '; exec /bin/cat]=] },
+}
 nefor.plugins.spawn { name = "idle", command = { "/bin/cat" } }
 nefor.engine.send([[ { "body" : { "kind": "chat.error.append", "non_terminal": true, "request_id": "detached" }, "type": "event", "from": "fixture" } ]], "nefor-tui")
 emit("fixture-provider", nil, { kind = "conversation.provider.request", request_id = "provider-1" })

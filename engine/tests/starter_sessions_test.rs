@@ -1728,6 +1728,7 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
     for _ in 0..4 {
         let witness = data.join("openings");
         std::fs::write(&witness, "").unwrap();
+        let mut seeds = Vec::new();
         for id in ["first", "second"] {
             // A previous opening marker must not release this opening.
             let transcript = record(serde_json::json!({
@@ -1737,13 +1738,19 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
                 "request_id": if id == "first" { "boot" } else { "switch" },
                 "message": "saved opening failure must not be replayed",
             })) + &record(
+                serde_json::json!({"kind": "sessions.replay.end", "session_id": id}),
+            ) + &record(serde_json::json!({
+                "kind": "tool-gate.set_mode", "id": "stale-mode", "mode": "yolo",
+            })) + &record(
                 serde_json::json!({"kind": "chat.input.submit", "text": "old turn",
                 "submission_id": "old-turn"}),
             ) + &record(serde_json::json!({"kind": "fixture.history"})).repeat(64)
                 + &record(serde_json::json!({
                     "kind": "chat.tool.permission_request", "id": "historic", "tool": "read_file",
                 }));
-            std::fs::write(sessions.join(format!("{id}.jsonl")), transcript).unwrap();
+            let path = sessions.join(format!("{id}.jsonl"));
+            std::fs::write(&path, &transcript).unwrap();
+            seeds.push((path, transcript));
         }
         let output = tokio::time::timeout(
             Duration::from_secs(10),
@@ -1771,6 +1778,16 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
             "{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        for (path, seed) in seeds {
+            let persisted = std::fs::read_to_string(path).unwrap();
+            let tail = persisted
+                .strip_prefix(&seed)
+                .expect("resume rewrote saved bytes");
+            assert!(!tail.is_empty(), "resume did not record its live traffic");
+            for historical in ["old-turn", "stale-mode", "saved opening failure"] {
+                assert!(!tail.contains(historical), "copied saved row: {historical}");
+            }
+        }
         let witness = std::fs::read_to_string(witness).unwrap();
         let openings: Vec<_> = witness.lines().collect();
         assert_eq!(
@@ -1835,7 +1852,20 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
     assert_eq!(decode(lines.next().unwrap())["_session"], true);
     let rows = lines.map(decode).collect::<Vec<_>>();
     assert_eq!(rows, witness.lines().map(decode).collect::<Vec<_>>());
-    assert!(rows[0]["payload"].as_str().unwrap().contains("pre-attach"));
+    assert_eq!(
+        rows[0]["payload"],
+        r#" { "type": "event", "from": "fixture", "body": { "kind": "fixture.earliest", "id": "pre-attach" } } "#
+    );
+    assert!(rows.iter().any(|row| row["origin"] == "step"
+        && row["target"].is_null()
+        && row["payload"] == r#" {  "body": { "id": "wire-1" }, "type": "event" } "#));
+    assert!(rows.iter().any(|row| row["origin"] == "step"
+        && row["target"] == "nefor-tui"
+        && row["payload"] == r#" { "body" : { "kind": "chat.error.append", "non_terminal": true, "request_id": "detached" }, "type": "event", "from": "fixture" } "#));
+    assert!(rows
+        .iter()
+        .all(|row| row["ts"].as_str().is_some_and(|ts| !ts.is_empty())));
+    assert!(!rows.iter().any(|row| row["payload"] == "private ingress"));
     for required in [
         "opaque before submit",
         "opaque tail",
@@ -1848,9 +1878,11 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
             "{required}"
         );
     }
-    assert!(rows.iter().any(|row| row["origin"] == "engine"
-        && row["payload"]
-            .as_str()
-            .unwrap()
-            .contains("engine.plugin_process_terminated")));
+    assert!(rows.iter().any(|row| {
+        row["origin"] == "engine"
+            && row["payload"]
+                .as_str()
+                .unwrap()
+                .contains("engine.plugin_process_terminated")
+    }));
 }
