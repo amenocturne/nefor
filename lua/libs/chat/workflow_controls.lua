@@ -29,10 +29,10 @@ local function arm_escape(state, now_ms, count)
   }
 end
 
-function M.hard_stop_lead(state)
+function M.hard_stop_lead(state, turn_id)
   local next_state, restored_queue = queued_input.restore(state)
   next_state = clear_escape(next_state)
-  return next_state, { { kind = "hard_stop_lead" } }, { restored_queue = restored_queue }
+  return next_state, { { kind = "hard_stop_lead", turn_id = turn_id } }, { restored_queue = restored_queue }
 end
 
 function M.terminate_all(state)
@@ -86,7 +86,12 @@ function M.confirm_termination(state, request)
   if request.scope == "one" then
     local run = (state.runs or {})[request.run_id]
     if not active(run) then return copy_table(state), {}, { restored_queue = false } end
-    if run.principal == "lead" then return M.hard_stop_lead(state) end
+    if run.principal == "lead" then
+      if request.turn_id == nil or request.turn_id ~= state.active_turn_id then
+        return copy_table(state), {}, { restored_queue = false }
+      end
+      return M.hard_stop_lead(state, request.turn_id)
+    end
     return copy_table(state), {
       { kind = "terminate_workflow", run_id = request.run_id },
     }, { restored_queue = false }

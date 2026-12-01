@@ -74,9 +74,22 @@ local runs = {
   worker = { principal = "subagent" },
   done = { principal = "subagent", completed_at_ms = 42 },
 }
-local one_lead, one_lead_decisions = controls.confirm_termination(
-  state({ runs = runs }), { scope = "one", run_id = "lead" })
+local lead_request = { scope = "one", run_id = "lead", turn_id = "turn-a" }
+local _, one_lead_decisions = controls.confirm_termination(
+  state({ runs = runs, active_turn_id = "turn-a" }), lead_request)
+eq(#one_lead_decisions, 1, "lead stop emits only a turn decision")
 eq(one_lead_decisions[1].kind, "hard_stop_lead")
+eq(one_lead_decisions[1].turn_id, "turn-a")
+
+local next_turn = queued_input.submit(state({
+  runs = runs, active_turn_id = "turn-b", pending = true, input_value = "draft",
+}), "next", true)
+local stale_lead, stale_lead_decisions = controls.confirm_termination(next_turn, lead_request)
+eq(#stale_lead_decisions, 0, "an old confirmation cannot stop the next turn on the same host")
+eq(stale_lead.queued_entry_id, next_turn.queued_entry_id, "stale confirmation leaves next turn's queue alone")
+eq(stale_lead.input_value, next_turn.input_value)
+local _, idle_lead_decisions = controls.confirm_termination(state({ runs = runs }), lead_request)
+eq(#idle_lead_decisions, 0, "an idle host is not an active turn")
 
 local _, one_worker_decisions = controls.confirm_termination(
   state({ runs = runs }), { scope = "one", run_id = "worker" })
@@ -102,6 +115,6 @@ local _, unconditional_all = controls.confirm_termination(state(), { scope = "al
 eq(unconditional_all[1].kind, "hard_stop_lead",
   "terminate-all always takes the shared lead hard-stop path")
 eq(unconditional_all[2].kind, "terminate_all_workflows",
-  "terminate-all always emits the global MAG kill even without tracked runs")
+  "terminate-all asks the workflow owner even without visible sidebar rows")
 
 print("workflow_controls_test: all assertions passed")

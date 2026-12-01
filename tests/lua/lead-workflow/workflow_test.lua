@@ -2127,6 +2127,19 @@ do
   assert_eq(lw._internals.state.active_runs[run_ids[2]].terminate_reason,
     "user-tui-termination", "TUI provenance classifies every live run")
 
+  local stopped = {}
+  for _, call in ipairs(decode_calls()) do
+    assert_true(call.body.kind ~= "mag.kill_all_runs", "bulk stop must not kill the lead host")
+    if call.target == "mag" and call.body.kind == "mag.kill_run" then
+      stopped[#stopped + 1] = call.body.run_id
+    end
+  end
+  local expected = { table.unpack(run_ids) }; table.sort(expected)
+  assert_eq(#stopped, #run_ids, "owner terminates exactly its own runs")
+  for i, run_id in ipairs(run_ids) do
+    assert_eq(stopped[i], expected[i])
+  end
+
   for i, run_id in ipairs(run_ids) do
     feed("mag", { kind = "mag.run_result", run_id = run_id,
       status = "killed", error = "run killed" })

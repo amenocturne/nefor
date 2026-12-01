@@ -418,15 +418,12 @@ local function apply_control_decisions(state, decisions, metadata)
       state = close_and_flush_lead_unit(state)
       effects[#effects + 1] = {
         kind = "send_to", target = "engine",
-        body = chat_protocol.cancel_requested { drop_queued = true },
+        body = chat_protocol.cancel_requested { drop_queued = true, turn_id = decision.turn_id },
       }
     elseif decision.kind == "terminate_all_workflows" then
       effects[#effects + 1] = {
         kind = "send_to", target = "engine",
         body = chat_protocol.workflows_terminate_requested { scope = "all" },
-      }
-      effects[#effects + 1] = {
-        kind = "send_to", target = "mag", body = graph_protocol.kill_all_runs {},
       }
     elseif decision.kind == "terminate_workflow" then
       effects[#effects + 1] = {
@@ -2027,11 +2024,17 @@ local function route_keys_and_popups(msg, state)
       if row == nil then return state, {} end
       local run = (state.runs or {})[row.run_id]
       if not run or run.completed_at_ms ~= nil then return state, {} end
+      local turn_id
+      if run.principal == "lead" then
+        turn_id = state.active_turn_id
+        if turn_id == nil then return state, {} end
+      end
       return shallow_merge(state, {
         popup = {
           variant = "terminate_workflow",
           scope = "one",
           run_id = row.run_id,
+          turn_id = turn_id,
           label = run.run_name or row.run_id,
         },
       }), {}

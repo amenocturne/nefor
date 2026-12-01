@@ -870,7 +870,9 @@ local function new(opts, test_hooks)
     request_lifecycle:recheck_all()
   end
 
-  local function cancel(drop_queued)
+  local function cancel(drop_queued, turn_id)
+    if turn_id ~= nil and (not state.current_turn or state.current_turn.turn_id ~= turn_id
+        or state.current_turn.manager_terminal) then return end
     state.delivery_paused = true
     if state.current_turn then state.current_turn.stopping = true end
     if drop_queued or state.current_run_id == nil then discard_pending_inputs() end
@@ -2085,7 +2087,7 @@ local function new(opts, test_hooks)
   local input_handler = require("nefor.message_type").receiver {
     [chat_protocol.submitted] = handle_chat_input_submit,
     [chat_protocol.nudged] = function() steer_pending_inputs() end,
-    [chat_protocol.cancel_requested] = function(body) cancel(body.drop_queued == true) end,
+    [chat_protocol.cancel_requested] = function(body) cancel(body.drop_queued == true, body.turn_id) end,
     [chat_protocol.interrupt_all] = function(body)
       -- The TUI may have received resume_done while the context query is
       -- still outstanding. Only a successful takeover may cancel that queue.

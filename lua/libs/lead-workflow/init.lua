@@ -2197,6 +2197,7 @@ local function new(opts, test_hooks)
     table.sort(ids)
     for _, run_id in ipairs(ids) do
       run_registry:mark_terminating(run_id, "user-tui-termination")
+      emit_as(SOURCE_NAME, "mag", graph_protocol.kill_run { run_id = run_id })
     end
   end
 
