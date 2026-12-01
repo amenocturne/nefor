@@ -34,8 +34,21 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
         format!("{preamble}{}", include_str!("provider.lua")),
     )
     .unwrap();
-    fs::write(dir.join("program.mag"), include_str!("program.mag")).unwrap();
+    let program = include_str!("program.mag");
+    let read_only_program;
+    let program = if case == "read-only" {
+        read_only_program = program
+            .replace("ToolApprovalPolicy.Default", "ToolApprovalPolicy.ReadOnly")
+            .replace("[\"write_file\"]", "[\"write_file\", \"read_file\"]");
+        &read_only_program
+    } else {
+        program
+    };
+    fs::write(dir.join("program.mag"), program).unwrap();
     fs::write(dir.join("edited.txt"), "seed").unwrap();
+    if case == "read-only" {
+        fs::write(dir.join("sibling.txt"), "read-only payload").unwrap();
+    }
     let stderr = fs::File::create(dir.join("stderr.log")).unwrap();
     let mut engine = tokio::process::Command::new(bin.join("nefor"));
     engine
@@ -69,8 +82,8 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
             .filter(|row| row["kind"] == kind)
             .collect::<Vec<_>>()
     };
-    if case == "mixed" {
-        check_mixed(mode, dir, &events);
+    if case == "mixed" || case == "read-only" {
+        check_mixed(mode, dir, &events, case == "read-only");
         return;
     }
     let popup = rows("chat.tool.permission_request");
@@ -193,7 +206,7 @@ async fn approved_control_settles_to_the_model() {
     check("settles", 1, true, "safe").await;
 }
 
-fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value]) {
+fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value], read_only: bool) {
     let rows = |kind: &str| {
         events
             .iter()
@@ -201,7 +214,7 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value]) {
             .collect::<Vec<_>>()
     };
     let trace = || serde_json::to_string_pretty(events).unwrap();
-    let manual = mode == "safe";
+    let manual = mode == "safe" && !read_only;
     for (kind, count) in [
         ("tool-gate.tool.invoke", 2),
         ("basic-tools.tool.prepare", 2),
@@ -240,7 +253,14 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value]) {
     let invalid = result("original.txt");
     let sibling = result("sibling.txt");
     let error = invalid["error"].as_str().unwrap();
-    assert!(error.contains("new_string"), "{mode}: {invalid}");
+    let refusal = if read_only {
+        "approval policy is ReadOnly"
+    } else {
+        "new_string"
+    };
+    assert!(error.contains(refusal), "{mode}: {invalid}");
+    let expected_action = if read_only { "read_file" } else { "write_file" };
+    assert_eq!(rows("basic-tools.tool.invoke")[0]["name"], expected_action);
     assert!(sibling["error"].is_null(), "{mode}: {sibling}");
     assert_eq!(
         rows("action.request")[0]["args"]["path"],
@@ -258,10 +278,17 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value]) {
         );
     }
     assert_eq!(rows("mag.run_result")[0]["status"], "completed");
-    assert_eq!(
-        fs::read_to_string(dir.join("sibling.txt")).unwrap(),
-        "sibling content"
-    );
+    if read_only {
+        assert_eq!(
+            fs::read_to_string(dir.join("sibling.txt")).unwrap(),
+            "read-only payload"
+        );
+    } else {
+        assert_eq!(
+            fs::read_to_string(dir.join("sibling.txt")).unwrap(),
+            "sibling content"
+        );
+    }
     assert_eq!(fs::read_to_string(dir.join("edited.txt")).unwrap(), "seed");
     assert!(!dir.join("original.txt").exists());
     let model = fs::read_to_string(dir.join("model.jsonl")).unwrap();
@@ -290,7 +317,11 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value]) {
         "{mode}: {model}"
     );
     assert!(
-        feedback[1]["content"].to_string().contains("sibling.txt"),
+        feedback[1]["content"].to_string().contains(if read_only {
+            "read-only payload"
+        } else {
+            "sibling.txt"
+        }),
         "{mode}: {model}"
     );
 }
@@ -306,4 +337,11 @@ async fn auto_runs_unsure_write_but_rejects_invalid_arguments() {
 #[tokio::test]
 async fn yolo_runs_unsure_write_but_rejects_invalid_arguments() {
     check("mixed", 1, true, "yolo").await;
+}
+
+#[tokio::test]
+async fn read_only_denies_write_and_runs_read_in_every_mode() {
+    for mode in ["safe", "auto", "yolo"] {
+        check("read-only", 1, true, mode).await;
+    }
 }

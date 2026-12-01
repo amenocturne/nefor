@@ -62,7 +62,7 @@ basic.from_plugin = function(envs)
       emit { kind = "test.native_seen" }
       held_results[#held_results + 1] = env
       if CASE == "after-dispatch" then kill() end
-      if CASE == "settles" or CASE == "mixed" or detached then release_results() end
+      if CASE == "settles" or CASE == "mixed" or CASE == "read-only" or detached then release_results() end
     else
       basic_publish { env }
     end
@@ -72,7 +72,7 @@ actor.spawn(basic)
 
 local popup, ready, registered, started, killed, drained = nil, false, false, false, false, false
 local mixed_first, mixed_sibling, sibling_settled
-local mode_ready = CASE ~= "mixed"
+local mode_ready = CASE ~= "mixed" and CASE ~= "read-only"
 local function release_invalid_edit()
   -- Deliberately settle slot 2 before even approving slot 1.
   if mixed_first and sibling_settled then
@@ -157,7 +157,7 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
   elseif b.kind == "tool-gate.mode_changed" and canceled then
     drained = true
     finish_cancel()
-  elseif b.kind == "tool-gate.mode_changed" and CASE == "mixed" and b.mode == MODE then
+  elseif b.kind == "tool-gate.mode_changed" and not mode_ready and b.mode == MODE then
     witness(b)
     mode_ready = true
   elseif b.kind == "mag.run_result" then

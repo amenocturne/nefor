@@ -19,6 +19,10 @@ nefor.on("gpt.completion.request", function(body)
     result.tool_calls[2] = { id = "sibling-occurrence", name = "write_file",
       arguments = { path = DIR .. "/sibling.txt", new_string = "sibling content" } }
   end
+  if round == 1 and CASE == "read-only" then
+    result.tool_calls[2] = { id = "sibling-occurrence", name = "read_file",
+      arguments = { path = DIR .. "/sibling.txt" } }
+  end
   nefor.emit_raw("gpt.completion.event", { request_id = body.request_id, provider = "gpt", model = "gpt-test",
     event = "completed", result = result })
 end)
