@@ -70,8 +70,12 @@ end
 -- Advertisements equal the previous Rust-owned advertisements.
 local classified = {}
 local losses = {}
+local actions = require("libs.actions.actor").new { name = "actions", on_loss = function(peer, message)
+  losses[#losses + 1] = { peer = peer, message = message }
+end }
+local action = require("nefor.action_protocol")
 local basic = tools.basic_actor_spec {
-  gate = "tool-gate", binary = "/bin/basic-tools",
+  gate = "tool-gate", binary = "/bin/basic-tools", actions = actions,
   on_capability_lost = function(peer, message)
     losses[#losses + 1] = { peer = peer, message = message }
   end,
@@ -97,15 +101,15 @@ eq(missing_spec, nil, "missing binary returns no capability spec")
 eq(missing_err.code, "invalid_setting", "missing binary returns a settings error")
 do
   local classify = function() return "safe" end
-  local ok, err = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", max_read_bytes = 1, classify_command = classify, classify_argv = classify, on_capability_lost = function() end })
+  local ok, err = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions, max_read_bytes = 1, classify_command = classify, classify_argv = classify, on_capability_lost = function() end })
   eq(ok, false, "write_file's Default decision must be chosen by the composition")
   assert(tostring(err):find("decide_write is not defined", 1, true), tostring(err))
-  ok, err = pcall(tools.git_worktree_actor_spec, { gate = "tool-gate", binary = "/bin/git-worktree", on_capability_lost = function() end })
+  ok, err = pcall(tools.git_worktree_actor_spec, { gate = "tool-gate", binary = "/bin/git-worktree", actions = actions, on_capability_lost = function() end })
   eq(ok, false, "the worktree tools' Default decisions must be chosen by the composition")
   assert(tostring(err):find("decide_create and decide_open are not defined", 1, true), tostring(err))
 end
 for _, case in ipairs({
-  { build = tools.basic_actor_spec, opts = { gate = "tool-gate", binary = "/bin/basic-tools", max_read_bytes = 1 } },
+  { build = tools.basic_actor_spec, opts = { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions, max_read_bytes = 1 } },
   { build = tools.git_worktree_actor_spec, opts = { gate = "tool-gate", binary = "/bin/git-worktree" } },
 }) do
   for _, value in ipairs({ false, "not a callback" }) do
@@ -121,12 +125,34 @@ eq(table.concat(basic.command, " "), "/bin/basic-tools --read-file-max-bytes 123
   "binary receives the read cap and no gate flag")
 same(hello(basic), read_fixture("basic-tools-advertisement.json"))
 local worktree = tools.git_worktree_actor_spec {
-  gate = "tool-gate", binary = "/bin/git-worktree", on_capability_lost = function() end,
+  gate = "tool-gate", binary = "/bin/git-worktree", actions = actions, on_capability_lost = function() end,
   decide_create = { "unsure", "it creates a Git worktree and a branch" },
   decide_open = "safe",
 }
 eq(table.concat(worktree.command, " "), "/bin/git-worktree", "git-worktree has no gate flag")
 same(hello(worktree), read_fixture("git-worktree-advertisement.json"))
+
+-- Deliver the mock bus in append order, with production handlers on both sides.
+local position = #sent
+local function pump()
+  while position < #sent do
+    position = position + 1
+    local env = { payload = json.encode(sent[position]) }
+    actions.receive_msg(env)
+    basic.receive_msg(env)
+    worktree.receive_msg(env)
+  end
+end
+for _, spec in ipairs({ basic, worktree }) do
+  for _, key in ipairs({ "to_plugin", "from_plugin" }) do
+    local handler = spec[key]
+    spec[key] = function(...)
+      handler(...)
+      pump()
+    end
+  end
+  spec.from_plugin({ { body = { kind = spec.name .. ".hello" } } })
+end
 
 -- Replayed hello and replayed invocations are inert.
 local before = #sent
@@ -209,6 +235,74 @@ do
   eq(instance.deliver({ kind = "reply", ref = action.ref, result = terminal.output }).status,
     "ok", "native result settles the shell node")
   eq(output[#output].value.stdout, "fixture", "typed shell result retained")
+end
+
+-- The action message itself needs no gate or tool provenance. Exercise the
+-- production executor with recorded replay, cancellation and repeated IDs.
+do
+  local function event(body)
+    return { payload = json.encode { type = "event", from = "direct-caller", ts = 0, body = body } }
+  end
+  local function request(id, operation, args)
+    return event(action.request { executor = actions.name, id = id, operation = operation, args = args })
+  end
+  local before = #delivered
+  local open = request("direct-open", "git_worktree_open", { repository = "/r", path = "/p", branch = "b" })
+  actions.receive_msg(open, true)
+  actions.receive_msg({ payload = open.payload, replay = true })
+  eq(#delivered, before, "historical worktree request is inert")
+  actions.receive_msg(open)
+  actions.receive_msg(open)
+  eq(#delivered, before + 1, "one native worktree dispatch")
+  eq(delivered[#delivered].target, "git-worktree", "worktree backend remains distinct")
+  basic.from_plugin({ { body = { kind = "capability.result", id = "direct-open", output = "wrong peer" } } })
+  eq(last_sent(action.result.kind, "direct-open"), nil, "unrelated backend cannot settle the action")
+  worktree.from_plugin({ { body = { kind = "capability.result", id = "direct-open",
+    output = { ok = true, worktree = { path = "/p", branch = "b" } },
+  } } })
+  eq(last_sent(action.result.kind, "direct-open").caller, "direct-caller", "result identifies the caller")
+  actions.receive_msg(open)
+  eq(#delivered, before + 1, "settled id cannot dispatch again")
+
+  local shell = request("direct-shell", "shell.script", { cwd = "/p", script = "printf fixture",
+    timeout = { present = true, milliseconds = 100 } })
+  actions.receive_msg(shell)
+  eq(#delivered, before + 2, "direct shell uses the same executor")
+  local cancel_shell = event(action.cancel { executor = actions.name, id = "direct-shell" })
+  actions.receive_msg(cancel_shell)
+  actions.receive_msg(cancel_shell)
+  eq(#delivered, before + 3, "a duplicate cancel sends only one real cancel")
+  eq(delivered[#delivered].envelope.body.kind, "basic-tools.capability.cancel", "process cancellation reached native peer")
+  basic.from_plugin({ { body = { kind = "capability.result", id = "direct-shell", error = "cancelled" } } })
+  actions.receive_msg(shell)
+  eq(last_sent(action.result.kind, "direct-shell"), nil, "late process result cannot settle detached waiter")
+  eq(#delivered, before + 3, "repeated shell request cannot rerun work")
+
+  invoke(basic, "detach-write", "write_file", { path = "fixture", new_string = "value" })
+  basic.source.cancel({ id = "detach-write" })
+  pump()
+  eq(#delivered, before + 4, "detaching a write does not send a native rollback or interrupt")
+  basic.from_plugin({ { body = { kind = "capability.result", id = "detach-write", output = "written" } } })
+  eq(last_sent("tool.result", "detach-write"), nil, "late write cannot settle a cancelled tool")
+
+  for index, invalid in ipairs({
+    { "git_worktree_open", { repository = "/r", branch = "b" } },
+    { "shell.script", { cwd = "/p", script = "true", timeout = { present = false, milliseconds = 1 } } },
+    { "process.exec", { cwd = "/p", argv = { "ls", false }, timeout = { present = false, milliseconds = 0 } } },
+    { "read_file", { path = "x", offset = -1 } },
+    { "read_image", { path = "x", root = "/implicit" } },
+    { "write_file", { path = "x" } },
+  }) do
+    local id = "bad-action-" .. index
+    actions.receive_msg(request(id, invalid[1], invalid[2]))
+    assert(last_sent(action.result.kind, id).error)
+  end
+  eq(#delivered, before + 4, "malformed actions never dispatch")
+
+  local image = { media_type = "image/png", filename = "fixture.png", data = "YQ==" }
+  invoke(basic, "image", "read_image", { path = "fixture.png" })
+  basic.from_plugin({ { body = { kind = "capability.result", id = "image", output = image } } })
+  same(last_sent("tool.result", "image").output, image)
 end
 
 -- Definition-time permission and mandatory decision checks.
@@ -406,6 +500,7 @@ for _, stream_failure in ipairs({ false, true }) do
     eq(result_count(id), 1, "one physical stream-failure terminal")
   else
     basic.source.cancel({ id = id })
+    pump()
     eq(result_count(id), 0, "cancel authority loss is not fabricated completion")
   end
   eq(#losses, before_losses + 1, "cancel rejection reconciles once through surviving authority")

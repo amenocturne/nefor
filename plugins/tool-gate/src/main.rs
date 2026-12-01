@@ -2243,7 +2243,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn starter_files_round_trip_through_gate_and_native_action_client() {
+    async fn starter_files_round_trip_through_gate_and_actions_actor() {
         let lua = production_lua();
         lua.load(
             r#"
@@ -2252,9 +2252,13 @@ mod tests {
               assert(peer == "basic-tools")
               engine.send(payload)
             end
+            local actions = require("libs.actions.actor").new {
+              name = "actions", on_loss = function() error("unexpected capability loss") end,
+            }
+            local action = require("nefor.action_protocol")
             local approval = require("nefor.tool_approval")
             local basic = assert(require("libs.compositors.tools").basic_actor_spec {
-              binary = "unused-mock-native", gate = "tool-gate", max_read_bytes = 32768,
+              binary = "unused-mock-native", gate = "tool-gate", max_read_bytes = 32768, actions = actions,
               on_capability_lost = function() error("unexpected capability loss") end,
               classify_command = function() error("unexpected command") end,
               classify_argv = function() error("unexpected argv") end,
@@ -2266,10 +2270,24 @@ mod tests {
             function from_native(payload)
               basic.from_plugin({{ from = "basic-tools", body = json.decode(payload) }})
             end
+            basic.from_plugin({{ body = { kind = "basic-tools.hello" } }})
+            _engine_calls = {}
             function take()
-              local calls = _engine_calls
+              local visible = {}
+              local index = 1
+              while index <= #_engine_calls do
+                local payload = _engine_calls[index]
+                local body = json.decode(payload).body
+                if action.is_transport(body.kind) then
+                  actions.receive_msg({ payload = payload })
+                  basic.receive_msg({ payload = payload })
+                else
+                  visible[#visible + 1] = payload
+                end
+                index = index + 1
+              end
               _engine_calls = {}
-              return calls
+              return visible
             end
         "#,
         )

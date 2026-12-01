@@ -232,8 +232,6 @@ local function new(opts, test_hooks)
   local tool_delivery_invocations = {
     [tool_gate] = tool_protocol.addressed(tool_gate, tool_protocol.invoke).kind,
     [SOURCE_NAME] = invoke_kind,
-    ["basic-tools"] = tool_protocol.addressed("basic-tools", tool_protocol.capability_invoke).kind,
-    ["git-worktree"] = tool_protocol.addressed("git-worktree", tool_protocol.capability_invoke).kind,
   }
 
   local register_active_run
@@ -2469,6 +2467,7 @@ local function new(opts, test_hooks)
   end
 
   local M = {
+    interrupt_active_runs = interrupt_active_runs,
     name        = "lead-workflow",
     receive_msg = receive_msg,
     send_msg    = function(_) end,

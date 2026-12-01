@@ -18,10 +18,6 @@ function M.new(peer)
       local admitted, fault = pcall(nefor.engine.deliver, peer, payload)
       return admitted, fault, true
     end,
-    reply = function(body)
-      if protocol.has_error(body) then return false, body.error end
-      return true, body.output
-    end,
     cancel = function(id)
       return pcall(function() nefor.engine.deliver(peer, encode(cancel { id = id })) end)
     end,

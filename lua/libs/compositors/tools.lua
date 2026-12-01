@@ -1,34 +1,14 @@
 -- lua/libs/compositors/tools.lua — engine-side actors for the tools domain.
--- Exposes two spawn specs:
---
---   tools.gate_spec(gate_name, command, { instruction_cwd = ... })
---     Wraps the tool-gate Rust binary. Threads the plugin lib's
---     translation primitives with the dump-to-file swap and AGENTS.md
---     emission ordering.
---
---   tools.capability_tools_spec { name, command, gate, on_capability_lost, tools }
---     Wraps a capability-provider binary as a tool source: Lua tool
---     definitions (`libs.tool`) are advertised to the gate under the actor
---     name, calls are prepared, decided and validated in Lua, and `execute` reaches the binary
---     through `<name>.capability.invoke` / `<name>.capability.cancel`.
---
---   tools.basic_actor_spec { binary = path, max_read_bytes = N, gate = "tool-gate",
---                            classify_command = f, classify_argv = f, decide_write = d }
---     The basic-tools capability binary with the `libs.basic-tools` tools.
---     The composition must supply the read_file maximum explicitly, and the
---     command classification its command tools decide from
---     (`libs.tool-validator`'s `classify_command` / `classify_argv`).
---
---   tools.git_worktree_actor_spec { binary = path, gate = "tool-gate", decide_create = d, decide_open = d }
---     The git-worktree capability binary with the `libs.git-worktree` tools,
---     used by MAG's worktree factories.
+-- Wraps the approval gate and builds tool sources backed by actions.
 
 local json = nefor.json
 
+local action_protocol = require("nefor.action_protocol")
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local actor        = require("core.actor")
 local envelope     = require("core.envelope")
+local event = require("core.event")
 local gate_lib         = require("tool-gate")
 local tool             = require("libs.tool")
 local chat_emitter     = require("libs.chat-emitter")
@@ -172,17 +152,8 @@ function M.gate_spec(gate_name, command, opts)
   }
 end
 
--- A capability provider binary wrapped as a tool source.
---
--- `tools(capability)` returns `libs.tool` definitions; `capability.invoke(call,
--- name, args)` delivers `<name>.capability.invoke { id, capability, args }` to
--- the binary and `capability.cancel(call)` delivers `<name>.capability.cancel
--- { id }`. The binary answers `capability.result { id, output | error }` and
--- may report `capability.stream { id, stream, text }`; both settle or update
--- the pending call, which emits `tool.result` / `tool.stream` as this actor.
---
--- to_plugin only runs once the binary is ready, so advertising on
--- `<gate>.hello` there implies the capabilities can be served.
+-- Registration still waits for the native plugin to be ready (the NCP egress
+-- hook only runs for a ready plugin). Execution is exclusively an action request.
 function M.capability_tools_spec(opts)
   if type(opts) ~= "table" then error("tools.capability_tools_spec: options must be a table", 2) end
   local on_capability_lost = opts.on_capability_lost
@@ -190,6 +161,7 @@ function M.capability_tools_spec(opts)
     return nil, settings.invalid("tools.capability_tools_spec: on_capability_lost must be a function")
   end
   local name, command, gate = opts.name, opts.command, opts.gate
+  local actions = assert(opts.actions, "Missing actions actor")
   if type(name) ~= "string" or name == "" then
     error("tools.capability_tools_spec: name must be a non-empty string", 2)
   end
@@ -202,26 +174,23 @@ function M.capability_tools_spec(opts)
   end
 
   local pending = {}
-  local action_client = require("libs.actions.client").new(name)
   local capability = {}
-  function capability.invoke(call, capability_name, args)
+  function capability.invoke(call, operation, args)
     pending[call.id] = call
-    local admitted, fault, encoded = action_client.invoke(call.id, capability_name, args)
-    if admitted then return end
+    if envelope.checked_emit_as(name, nil, action_protocol.request {
+      id = call.id, executor = actions.name, operation = operation, args = args,
+    }) then return end
     pending[call.id] = nil
-    if encoded and not (nefor.engine.error_kind and nefor.engine.error_kind(fault)) then error(fault, 0) end
     call.err("Capability invocation publication failed; prior effects are unknown")
   end
   function capability.cancel(call)
-    local admitted, fault = action_client.cancel(call.id)
-    if not admitted then
-      if not (nefor.engine.error_kind and nefor.engine.error_kind(fault)) then error(fault, 0) end
-      -- A rejected cancel cannot prove that the native operation stopped.
-      -- Reconcile through request authority before releasing its waiter.
-      on_capability_lost(name,
-        "Capability cancellation publication failed; accepted outcomes are unknown")
-    end
+    if not pending[call.id] then return end
     pending[call.id] = nil
+    if not envelope.checked_emit_as(name, nil, action_protocol.cancel {
+      id = call.id, executor = actions.name,
+    }) then
+      on_capability_lost(name, "Capability cancellation publication failed; accepted outcomes are unknown")
+    end
   end
 
   local source
@@ -248,24 +217,21 @@ function M.capability_tools_spec(opts)
   end
   source = tool.source { name = name, tools = opts.tools(capability), emit = publish }
 
-  local function from_plugin(envs)
-    for _, env in ipairs(envs) do
-      local body = env.body
-      if type(body) == "table" and body.kind == tool_protocol.capability_result.kind then
-        local call = pending[body.id]
-        pending[body.id] = nil
-        if call then
-          local ok, value = action_client.reply(body)
-          if ok then call.ok(value) else call.err(value) end
-        end
-      elseif type(body) == "table" and body.kind == tool_protocol.capability_stream.kind then
-        local call = pending[body.id]
-        if call then call.stream(body.stream, body.text, { skipped_bytes = body.skipped_bytes }) end
-      elseif type(body) == "table" then
-        nefor.engine.send(json.encode({
-          type = "event", from = env.from or name, ts = nefor.engine.now(), body = body,
-        }))
-      end
+  local function receive(entry, before_attachment)
+    if before_attachment or entry.replay then return end
+    local ev = event.decode(entry)
+    if not ev or ev.decoded.replay or ev.decoded.from ~= actions.name or ev.body.caller ~= name then return end
+    local body = ev.body
+    local call = pending[body.id]
+    if not call then return end
+    if body.kind == action_protocol.result.kind then
+      pending[body.id] = nil
+      if body.error_code then
+        source.result(body.id, { error = body.error, error_code = body.error_code })
+      elseif tool_protocol.has_error(body) then call.err(body.error)
+      else call.ok(body.output) end
+    elseif body.kind == action_protocol.stream.kind then
+      call.stream(body.stream, body.text, { skipped_bytes = body.skipped_bytes })
     end
   end
 
@@ -286,10 +252,10 @@ function M.capability_tools_spec(opts)
     name        = name,
     command     = command,
     source      = source,
-    from_plugin = from_plugin,
+    from_plugin = actions.bind_peer(name),
     to_plugin   = to_plugin,
     to_plugin_readonly = true,
-    receive_msg = function(_) end,
+    receive_msg = receive,
   }
 end
 
@@ -312,6 +278,7 @@ function M.basic_actor_spec(options)
     },
     gate = gate,
     on_capability_lost = options.on_capability_lost,
+    actions = options.actions,
     tools = function(capability)
       return require("libs.basic-tools").tools {
         max_read_bytes = max_read_bytes,
@@ -336,6 +303,7 @@ function M.git_worktree_actor_spec(options)
     command = { binary },
     gate = gate,
     on_capability_lost = options.on_capability_lost,
+    actions = options.actions,
     tools = function(capability)
       return require("libs.git-worktree").tools {
         invoke = capability.invoke,

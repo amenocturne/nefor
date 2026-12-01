@@ -355,8 +355,16 @@ local tool_validator = require("tool-validator").build {
   classifier = SHELL_CLASSIFIER,
   classifier_check = function(path) return require("libs.tool-validator.da").verify_version(path, specs.classifier_version) end,
 }
+local actions = require("libs.actions.actor").new {
+  name = "actions",
+  on_loss = function(peer, message)
+    agentic_loop.capability_lost(peer, message)
+    lead_workflow.interrupt_active_runs()
+  end,
+}
 local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
   binary = executables["git-worktree"],
+  actions = actions,
   gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
   decide_create = { "unsure", "it creates a Git worktree and a branch" },
@@ -365,6 +373,7 @@ local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
 if git_worktree_err then return stop_startup(git_worktree_err) end
 local basic_tools, basic_tools_err = tools.basic_actor_spec {
   binary = executables["basic-tools"],
+  actions = actions,
   gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
   max_read_bytes = model_context_policy.item_limit,
@@ -512,6 +521,7 @@ actor.spawn(lead_workflow)
 actor.spawn(read_tools)
 actor.spawn(tool_validator)
 actor.spawn(gate_spec)
+actor.spawn(actions)
 actor.spawn(git_worktree_tools)
 actor.spawn(basic_tools)
 if startup.frontend == "tui" then
