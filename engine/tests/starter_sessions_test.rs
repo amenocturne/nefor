@@ -1577,7 +1577,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
 }
 
 #[test]
-fn headless_persistence_filters_display_and_reports_flush_failure() {
+fn headless_persistence_preserves_advertisements_and_reports_flush_failure() {
     std::fs::create_dir_all(repo_root().join("tmp")).unwrap();
     let tempdir = tempfile::tempdir_in(repo_root().join("tmp")).unwrap();
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
@@ -1594,35 +1594,62 @@ fn headless_persistence_filters_display_and_reports_flush_failure() {
       end
       deliver { kind = "chat.input.submit", text = "test", submission_id = "request-1" }
       local json = nefor.json
-      local function advertise(kind, target)
-        local original = json.encode { from = "test", body = { kind = kind, tools = {
-          { name = "test", display = { marker = "not-canonical" }, input_schema = { type = "object" } },
-        } } }
-        local entry = { origin = "step", target = target, ts = "2026-05-04T00:00:00.001Z", payload = original }
-        sessions.receive_msg(entry)
-        assert(entry.payload == original and entry.target == target)
-        assert(json.decode(entry.payload).body.tools[1].display.marker == "not-canonical")
+      local function advert(kind, target, request_id)
+        local original = ([[ { "body" : { "kind": "%s", "request_id": "%s", "tools": ]] ..
+          [[[ { "display": { "marker": "\u0074est" }, "name": "test" } ] }, "from": "test", "type": "event" } ]])
+          :format(kind, request_id)
+        return { origin = "step", target = target, ts = "2026-05-04T00:00:00.001Z", payload = original }
       end
-      advertise("tools.advertise", nil)
-      advertise("tool-gate.tools.advertise", "tool-gate")
+      local entries = {
+        advert("tools.advertise", nil, "advert-1"),
+        advert("tool-gate.tools.advertise", "tool-gate", "advert-2"),
+      }
+      for _, entry in ipairs(entries) do
+        sessions.receive_msg { origin = entry.origin, target = entry.target, ts = entry.ts, payload = entry.payload }
+      end
       deliver { kind = "tool.register", tools = { { name = "test", display = { marker = "not-canonical" } } } }
       deliver { kind = "sessions.flush_request", request_id = "request-1" }
       assert(sent[#sent].kind == "sessions.flush_done" and sent[#sent].error == nil)
-      local file = assert(io.open(sessions.current_path(), "r"))
-      assert(json.decode(file:read("*l"))._session)
-      assert(json.decode(json.decode(file:read("*l")).payload).body.kind == "chat.input.submit")
-      local function check_advert(kind, target)
-        local row = json.decode(assert(file:read("*l")))
-        assert(row.origin == "step" and row.target == target and row.ts == "2026-05-04T00:00:00.001Z")
-        local envelope = json.decode(row.payload)
-        assert(envelope.from == "test" and envelope.body.kind == kind)
-        local tool = envelope.body.tools[1]
-        assert(tool.display == nil and tool.name == "test" and tool.input_schema.type == "object")
+      local path, id = sessions.current_path(), sessions.current_id()
+      local function read_log()
+        local file = assert(io.open(path, "r"))
+        local bytes = assert(file:read("*a"))
+        file:close()
+        return bytes
       end
-      check_advert("tools.advertise", nil)
-      check_advert("tool-gate.tools.advertise", "tool-gate")
-      assert(file:read("*l") == nil) -- Neither register nor flush is recorded.
-      file:close()
+      local stored = read_log()
+      local lines = stored:gmatch("([^\n]+)\n")
+      assert(json.decode(lines()).session_id == id)
+      assert(json.decode(json.decode(lines()).payload).body.submission_id == "request-1")
+      for _, entry in ipairs(entries) do
+        local row = json.decode(assert(lines()))
+        assert(row.origin == entry.origin and row.target == entry.target and row.ts == entry.ts)
+        assert(row.payload == entry.payload, "append changed the original advertisement bytes")
+      end
+      assert(lines() == nil) -- Neither register nor flush is recorded.
+
+      sessions._internals.state.current_session_file:close()
+      local resumed = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+      local replayed = {}
+      nefor.engine.send = function(payload, target)
+        replayed[#replayed + 1] = { payload = payload, target = target, body = json.decode(payload).body }
+        resumed.receive_msg { origin = "step", target = target, payload = payload }
+      end
+      assert(resumed.init(id, "open-request", "opening-1") == id)
+      assert(#replayed == 6)
+      assert(replayed[1].body.kind == "sessions.session_start")
+      assert(replayed[2].body.kind == "sessions.replay.start")
+      for i, entry in ipairs(entries) do
+        local frame = replayed[i + 2]
+        assert(frame.payload == entry.payload and frame.target == entry.target)
+      end
+      assert(replayed[5].body.kind == "sessions.replay.end")
+      local done = replayed[6].body
+      assert(done.kind == "sessions.resume_done" and done.replayed == #entries)
+      assert(done.session_id == id and done.request_id == "open-request" and done.resume_id == "opening-1")
+      assert(read_log() == stored, "resume re-appended recorded frames")
+      nefor.engine.send = function(payload) sent[#sent + 1] = json.decode(payload).body end
+      sessions = resumed
       local state = sessions._internals.state
       state.current_session_file:close()
       state.current_session_file = {

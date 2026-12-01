@@ -84,23 +84,19 @@ local function uuid_v4()
   )
 end
 
--- Persistence keeps semantic facts and provenance, never a frontend catalog.
+-- The remaining selection rules decide admission only, not the bytes to write.
 ---@param payload string
----@return string? payload The original or rewritten payload, or nil to drop it.
+---@return boolean? selected
 ---@return boolean? is_user_submit
-local function select_persisted_payload(payload)
+local function select_for_persistence(payload)
   local ok, decoded = pcall(json_decode.owned, payload)
   if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then
-    return payload, false
+    return true, false
   end
 
   local kind = decoded.body.kind
   if action_protocol.is_transport(kind) then return end
   if kind == tool_protocol.registered.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.registered)) then return end
-  if kind == tool_protocol.advertise.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.advertise)) then
-    for _, schema in ipairs(decoded.body.tools or {}) do schema.display = nil end
-    payload = json.encode(decoded)
-  end
   if type(kind) == "string" and kind:sub(1, 9) == "sessions." then return end
   -- Permission mode is process/session-scoped runtime authority, not
   -- conversation history. Persisting either the request or the gate's UI
@@ -118,7 +114,7 @@ local function select_persisted_payload(payload)
     if not canonical then return end
   end
   if type(kind) == "string" and kind:match("^conversation%.usage%.") then return end
-  return payload, kind == chat_protocol.submitted.kind
+  return true, kind == chat_protocol.submitted.kind
 end
 
 local function new(options, test_hooks)
@@ -278,8 +274,8 @@ local function new(options, test_hooks)
   local function persist_envelope(entry)
     if state.reading_history then return end
 
-    local payload, is_user_submit = select_persisted_payload(entry.payload)
-    if payload == nil then return end
+    local selected, is_user_submit = select_for_persistence(entry.payload)
+    if not selected then return end
 
     if not state.current_session_file and not is_user_submit then return end
     local fh = ensure_current_session_file()
@@ -288,7 +284,7 @@ local function new(options, test_hooks)
     local row = {
       ts      = entry.ts or nefor.engine.now(),
       origin  = entry.origin or "unknown",
-      payload = payload,
+      payload = entry.payload,
     }
     if entry.target then row.target = entry.target end
 
