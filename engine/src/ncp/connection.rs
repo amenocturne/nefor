@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::ncp::transport::{ExitOutcome, ExitWatcher};
 
@@ -273,10 +273,14 @@ pub async fn run_writer_observed(
     writer: Pin<Box<dyn AsyncWrite + Send + Unpin>>,
     rx: mpsc::UnboundedReceiver<ConnectionOutbound>,
     cap: usize,
-    notices: mpsc::Sender<(ConnectionId, WriterEnd)>,
+    failure: oneshot::Sender<WriterEnd>,
+    notices: mpsc::Sender<ConnectionId>,
 ) {
     if let Err(reason) = run_writer(writer, rx, cap).await {
-        let _ = notices.send((id, reason)).await;
+        // Commit the outcome before awaiting space in the broker's wakeup channel.
+        if failure.send(reason).is_ok() {
+            let _ = notices.send(id).await;
+        }
     }
 }
 
@@ -463,6 +467,7 @@ mod tests {
         for flush in [false, true] {
             let (tx, rx) = mpsc::unbounded_channel();
             let (notices, mut got) = mpsc::channel(4);
+            let (failure, outcome) = oneshot::channel();
             tx.send(ConnectionOutbound::Send("message\n".into()))
                 .unwrap();
             run_writer_observed(
@@ -470,10 +475,12 @@ mod tests {
                 Box::pin(FaultWriter(flush)),
                 rx,
                 4,
+                failure,
                 notices,
             )
             .await;
-            let (_, fault) = got.recv().await.unwrap();
+            got.recv().await.unwrap();
+            let fault = outcome.await.unwrap();
             assert_eq!(fault.phase(), if flush { "flush" } else { "write" });
             assert!(got.recv().await.is_none());
             assert!(tx.send(ConnectionOutbound::Send("late\n".into())).is_err());

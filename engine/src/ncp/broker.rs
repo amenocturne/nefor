@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nefor_protocol::{PluginName, Timestamp};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::event_log::{LogEntry, Origin};
 use crate::events::{EventBus, EventName, EventPayload, SHUTDOWN};
@@ -284,6 +284,7 @@ struct ConnectionRecord {
     pending_exit: Option<ExitOutcome>,
     reader: tokio::task::JoinHandle<()>,
     writer: tokio::task::JoinHandle<()>,
+    writer_failure: oneshot::Receiver<WriterEnd>,
     stderr: Option<tokio::task::JoinHandle<()>>,
     terminate: Option<tokio::sync::oneshot::Sender<()>>,
 }
@@ -306,8 +307,8 @@ pub struct Broker {
     /// Shared channel all per-connection exit watchers drop outcomes onto.
     exit_tx: mpsc::Sender<(ConnectionId, ExitOutcome)>,
     exit_rx: mpsc::Receiver<(ConnectionId, ExitOutcome)>,
-    writer_tx: mpsc::Sender<(ConnectionId, WriterEnd)>,
-    writer_rx: mpsc::Receiver<(ConnectionId, WriterEnd)>,
+    writer_tx: mpsc::Sender<ConnectionId>,
+    writer_rx: mpsc::Receiver<ConnectionId>,
     /// Triggered only after Lua composition has completed its shutdown policy.
     shutdown_rx: mpsc::Receiver<ShutdownRequest>,
     shutdown_tx: mpsc::Sender<ShutdownRequest>,
@@ -518,11 +519,13 @@ impl Broker {
         let id = ConnectionId::next();
         let log_label = name.as_str().to_owned();
         let (send_tx, send_rx) = mpsc::unbounded_channel::<ConnectionOutbound>();
+        let (failure_tx, writer_failure) = oneshot::channel();
         let writer = tokio::spawn(run_writer_observed(
             id,
             transport.writer,
             send_rx,
             DEFAULT_QUEUE_CAPACITY,
+            failure_tx,
             self.writer_tx.clone(),
         ));
         let reader = tokio::spawn(run_reader(id, transport.reader, self.inbound_tx.clone()));
@@ -547,6 +550,7 @@ impl Broker {
                 pending_exit: None,
                 reader,
                 writer,
+                writer_failure,
                 stderr,
                 terminate: transport.terminate,
             },
@@ -647,8 +651,8 @@ impl Broker {
                     };
                     self.handle_inbound_tick(id, msg).await;
                 }
-                while let Ok((id, reason)) = self.writer_rx.try_recv() {
-                    self.transport_failed(id, reason.phase(), reason.kind());
+                while let Ok(id) = self.writer_rx.try_recv() {
+                    self.settle_writer_failure(id);
                 }
             }
             self.observe_local_deadlines();
@@ -730,8 +734,8 @@ impl Broker {
                 Some((conn_id, msg)) = self.inbound_rx.recv() => {
                     self.handle_inbound_tick(conn_id, msg).await;
                 }
-                Some((conn_id, reason)) = self.writer_rx.recv() => {
-                    self.transport_failed(conn_id, reason.phase(), reason.kind());
+                Some(conn_id) = self.writer_rx.recv() => {
+                    self.settle_writer_failure(conn_id);
                 }
                 Some((conn_id, outcome)) = self.exit_rx.recv() => {
                     self.handle_exit(conn_id, outcome).await;
@@ -960,6 +964,7 @@ impl Broker {
                     .get(&id)
                     .is_some_and(|record| !record.has_watcher)
                 {
+                    self.settle_writer_failure(id);
                     if let Some(record) = self.conns_by_id.remove(&id) {
                         record.reader.abort();
                         record.writer.abort();
@@ -974,7 +979,23 @@ impl Broker {
             ReaderEnd::InvalidUtf8 => "invalid_utf8",
             ReaderEnd::LineTooLong => "frame_too_large",
         };
-        self.transport_failed(id, "read", kind);
+        if !self.settle_writer_failure(id) {
+            self.transport_failed(id, "read", kind);
+        }
+    }
+
+    fn settle_writer_failure(&mut self, id: ConnectionId) -> bool {
+        let Some(record) = self.conns_by_id.get_mut(&id) else {
+            return false;
+        };
+        // Teardown and the writer's send race at close: a committed failure
+        // remains readable even if the wakeup is delayed or already consumed.
+        record.writer_failure.close();
+        let Ok(reason) = record.writer_failure.try_recv() else {
+            return false;
+        };
+        self.transport_failed(id, reason.phase(), reason.kind());
+        true
     }
 
     fn transport_failed(&mut self, id: ConnectionId, phase: &str, kind: &str) {
@@ -1012,28 +1033,34 @@ impl Broker {
     }
 
     fn observe_local_deadlines(&mut self) {
-        let mut transport_only = Vec::new();
-        for (id, record) in &mut self.conns_by_id {
-            if record
-                .close_deadline
-                .is_some_and(|deadline| Instant::now() >= deadline)
-            {
-                record.close_deadline = None;
-                record.reader.abort();
-                record.writer.abort();
-                if let Some(stderr) = &record.stderr {
-                    stderr.abort();
-                }
-                if let Some(terminate) = record.terminate.take() {
-                    let _ = terminate.send(());
-                }
-                if !record.has_watcher {
-                    transport_only.push(*id);
-                }
+        let now = Instant::now();
+        let expired: Vec<_> = self
+            .conns_by_id
+            .iter()
+            .filter_map(|(id, record)| {
+                record
+                    .close_deadline
+                    .filter(|deadline| now >= *deadline)
+                    .map(|_| *id)
+            })
+            .collect();
+        for id in expired {
+            self.settle_writer_failure(id);
+            let Some(record) = self.conns_by_id.get_mut(&id) else {
+                continue;
+            };
+            record.close_deadline = None;
+            record.reader.abort();
+            record.writer.abort();
+            if let Some(stderr) = &record.stderr {
+                stderr.abort();
             }
-        }
-        for id in transport_only {
-            self.conns_by_id.remove(&id);
+            if let Some(terminate) = record.terminate.take() {
+                let _ = terminate.send(());
+            }
+            if !record.has_watcher {
+                self.conns_by_id.remove(&id);
+            }
         }
     }
 
@@ -1058,6 +1085,7 @@ impl Broker {
     }
 
     fn account_exit(&mut self, id: ConnectionId) {
+        self.settle_writer_failure(id);
         let Some(record) = self.conns_by_id.remove(&id) else {
             return;
         };
@@ -1111,8 +1139,12 @@ impl Broker {
 
     fn force_terminate_all(&mut self) {
         self.host.terminate_runtime_processes();
-        let mut transport_only = Vec::new();
-        for (id, record) in &mut self.conns_by_id {
+        let ids: Vec<_> = self.conns_by_id.keys().copied().collect();
+        for id in ids {
+            self.settle_writer_failure(id);
+            let Some(record) = self.conns_by_id.get_mut(&id) else {
+                continue;
+            };
             if let Some(terminate) = record.terminate.take() {
                 let _ = terminate.send(());
             }
@@ -1121,21 +1153,19 @@ impl Broker {
             if let Some(stderr) = &record.stderr {
                 stderr.abort();
             }
+            // In-memory transports have no process or exit watcher to reap.
             if !record.has_watcher {
-                transport_only.push((*id, record.name.clone()));
+                let name = record.name.clone();
+                self.conns_by_id.remove(&id);
+                lock_shared(&self.shared).conns.remove(&name);
             }
-        }
-        // In-memory transports have no owned OS process or exit watcher to
-        // reap. Their writer was already closed at begin_shutdown.
-        for (id, name) in transport_only {
-            self.conns_by_id.remove(&id);
-            lock_shared(&self.shared).conns.remove(&name);
         }
     }
 
     fn account_unreaped_processes(&mut self) {
         let ids: Vec<ConnectionId> = self.conns_by_id.keys().copied().collect();
         for id in ids {
+            self.settle_writer_failure(id);
             let Some(record) = self.conns_by_id.remove(&id) else {
                 continue;
             };
@@ -1709,6 +1739,114 @@ mod tests {
         drop(slow);
         shutdown.shutdown(0).await;
         run.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn overflow_survives_eof_from_the_last_transport_without_a_watcher() {
+        let shared = shared_state();
+        let host = build_host(
+            &shared,
+            r#"
+            function dispatch(log)
+                local entry = log[#log]
+                if entry.origin ~= "engine" then return end
+                local env = nefor.json.decode(entry.payload)
+                if env.body.kind == "engine.plugin_transport_failed" then
+                    nefor.engine.send("overflow observed by dispatch")
+                end
+            end
+            "#,
+        );
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let (mut peer, transport) = make_transport_buf(1);
+        let id = broker.attach_transport(transport, pn("slow"));
+        let ops = BrokerOps::new(Arc::clone(&shared));
+        for _ in 0..=DEFAULT_QUEUE_CAPACITY {
+            ops.deliver(pn("slow"), "payload".into()).unwrap();
+        }
+        peer.writer.shutdown().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while broker.writer_rx.is_empty() || broker.inbound_rx.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("writer notice and reader EOF must both be pending");
+
+        // Exercise the inbound arm first without depending on select ordering.
+        let (closed_id, msg) = broker.inbound_rx.try_recv().unwrap();
+        assert_eq!(closed_id, id);
+        assert!(matches!(
+            msg,
+            ConnectionInbound::Closed {
+                reason: ReaderEnd::Eof
+            }
+        ));
+        broker.handle_inbound_tick(id, msg).await;
+        assert_eq!(broker.run().await, BrokerStopReason::AllPluginsGone);
+        let facts = engine_facts(&shared);
+        assert_eq!(
+            facts,
+            vec![serde_json::json!({
+                "kind": "engine.plugin_transport_failed",
+                "plugin": "slow", "phase": "write", "reason": {"kind": "queue_overflow"}
+            })]
+        );
+        assert!(lock_shared(&shared)
+            .event_log
+            .iter()
+            .any(|entry| entry.payload == "overflow observed by dispatch"));
+    }
+
+    #[tokio::test]
+    async fn overflow_is_reported_before_forced_termination() {
+        for global_shutdown in [false, true] {
+            let shared = shared_state();
+            let host = build_host(&shared, "function dispatch(log) end");
+            let mut broker = Broker::new(Arc::clone(&shared), host);
+            let (_peer, mut transport, exit) = make_transport_with_exit();
+            let (terminate, mut termination) = oneshot::channel();
+            transport.terminate = Some(terminate);
+            let id = broker.attach_transport(transport, pn("slow"));
+            let ops = BrokerOps::new(Arc::clone(&shared));
+            for _ in 0..=DEFAULT_QUEUE_CAPACITY {
+                ops.deliver(pn("slow"), "payload".into()).unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while broker.writer_rx.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("writer notice must be pending");
+
+            // Take the deadline path while the broker has yet to handle the wakeup.
+            if global_shutdown {
+                broker.begin_shutdown();
+                broker.force_terminate_all();
+            } else {
+                broker.force_close(id);
+                broker.conns_by_id.get_mut(&id).unwrap().close_deadline = Some(Instant::now());
+                broker.observe_local_deadlines();
+            }
+            assert_eq!(termination.try_recv(), Ok(()));
+            let facts = engine_facts(&shared);
+            assert_eq!(facts.len(), 1);
+            assert_eq!(facts[0]["kind"], "engine.plugin_transport_failed");
+            assert_eq!(facts[0]["reason"]["kind"], "queue_overflow");
+
+            exit.send(ExitOutcome::CleanExit).unwrap();
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(3), broker.run())
+                    .await
+                    .unwrap(),
+                BrokerStopReason::AllPluginsGone
+            );
+            let after_exit = engine_facts(&shared);
+            assert_eq!(after_exit.len(), 2);
+            assert_eq!(after_exit[0], facts[0]);
+            assert_eq!(after_exit[1]["kind"], "engine.plugin_process_terminated");
+        }
     }
 
     #[tokio::test]
