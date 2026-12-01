@@ -875,8 +875,8 @@ function M.construct(id, params, emit, options)
           -- A partial message must not inherit the previous round's completion metadata.
           state:append({ role = "assistant", content = partial }, {})
         end
-        if stopping or activation.synthetic_interrupt then
-          finish_cancel(stopping or detail)
+        if stopping then
+          finish_cancel(stopping)
         elseif options.on_interrupt then
           options.on_interrupt(state, detail)
         else
