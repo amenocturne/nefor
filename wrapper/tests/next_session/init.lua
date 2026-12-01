@@ -285,7 +285,7 @@ if resume then
     assert(fh:close())
   end
   if large then snapshot(path, "before.jsonl") end
-  if not sessions.init_import(resume, nil, opening) then
+  if not sessions.init_import(resume, nil, opening, conversation_runtime.validate_import) then
     nefor.engine.defer(function() fail("session startup import failed") end)
   elseif large then
     -- Startup has seeded the entire batch but no live callback has run yet.

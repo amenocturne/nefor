@@ -2734,6 +2734,39 @@ fn detached_worker_result_does_not_stop_the_lead() {
     );
 }
 
+fn stage_starter_cold_import(dir: &Path) {
+    // Keep the installed starter unchanged. In its copy, register the real
+    // headless frontend early so it supplies the actual request ID to import.
+    let init = dir.join("fixture-config/init.lua");
+    let source = std::fs::read_to_string(&init).unwrap();
+    let manager = "  service = conversation_service,\n";
+    let lead = "local agentic_loop, loop_err = require(\"libs.agentic-loop\").new {\n";
+    let boot = "require(\"libs.generic-provider\").declare()";
+    let cli = "local startup_request_id\nif startup.frontend == \"cli\" then";
+    let after_cli = "-- Register all replay consumers";
+    let ordinary =
+        "local active_session = sessions.init(startup.session_id, startup_request_id, resume_id)";
+    for marker in [manager, lead, boot, cli, after_cli, ordinary] {
+        assert_eq!(source.matches(marker).count(), 1, "{marker}");
+    }
+    let cli = &source[source.find(cli).unwrap()..source.find(after_cli).unwrap()];
+    let import = r#"
+local active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id,
+  require("libs.conversation-manager.runtime").validate_import)
+"#;
+    let trace = include_str!("agentic_cli_mock_e2e/startup_import_trace.lua");
+    std::fs::write(
+        &init,
+        source
+            .replace(cli, "")
+            .replace(manager, &format!("{manager}  read_imported = true,\n"))
+            .replace(lead, &format!("{lead}  read_imported = true,\n"))
+            .replace(boot, &format!("{cli}{trace}\n{import}\n{boot}"))
+            .replace(ordinary, ""),
+    )
+    .unwrap();
+}
+
 #[test]
 fn starter_dispatch_preserves_file_order_across_authentic_process_exit() {
     for case in ["verdict-first", "loss-first", "result-first"] {
@@ -2949,24 +2982,7 @@ fn starter_cold_import_supplies_context_to_first_fresh_mock_turn() {
     drop(file);
     let before = fs::read(&path).unwrap();
 
-    // Exercise the real starter with only the staged composition choice
-    // changed: opt the manager and lead into import and activate before the
-    // first boot publication. The shipping launcher and TUI are untouched.
-    let config = dir.join("fixture-config");
-    let init = config.join("init.lua");
-    let source = fs::read_to_string(&init).unwrap();
-    let manager = "  service = conversation_service,\n";
-    let lead = "local agentic_loop, loop_err = require(\"libs.agentic-loop\").new {\n";
-    let boot = "require(\"libs.generic-provider\").declare()";
-    let ordinary =
-        "local active_session = sessions.init(startup.session_id, startup_request_id, resume_id)";
-    for marker in [manager, lead, boot, ordinary] {
-        assert_eq!(source.matches(marker).count(), 1, "{marker}");
-    }
-    fs::write(&init, source.replace(manager, &format!("{manager}  read_imported = true,\n"))
-            .replace(lead, &format!("{lead}  read_imported = true,\n"))
-        .replace(boot, &format!("local active_session = assert(sessions.init_import(startup.session_id, nil, resume_id))\n{boot}"))
-        .replace(ordinary, "")).unwrap();
+    stage_starter_cold_import(&dir);
 
     let resumed = run(
         &dir,
@@ -3020,5 +3036,117 @@ fn starter_cold_import_supplies_context_to_first_fresh_mock_turn() {
         "conversation.diagnostic",
     ] {
         assert_eq!(matching(kind).count(), 0, "unexpected {kind}");
+    }
+}
+
+#[test]
+fn starter_cold_import_rejects_bad_rows_before_activation() {
+    use serde_json::{json, Value};
+    use std::fs;
+
+    let dir = isolated_starter("starter-cold-reject-");
+    fs::write(
+        dir.join("fixture-config/mock-provider/acceptance.lua"),
+        include_str!("agentic_cli_mock_e2e/startup_import_provider.lua"),
+    )
+    .unwrap();
+    stage_starter_cold_import(&dir);
+    let sessions = dir.join("data/nefor/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let id = "cold-import-rejected";
+    let path = sessions.join(format!("{id}.jsonl"));
+    let row = |body: Value| {
+        json!({"origin": "engine", "ts": "2026-04-23T12:34:56.000Z",
+            "payload": json!({"type": "event", "from": "fixture", "ts": 1, "body": body}).to_string()})
+    };
+    let good = row(json!({"kind": "fixture.valid_prefix"}));
+    let mut bad_fact = row(json!({"kind": "conversation.fact.recorded", "event": {
+        "kind": "active_selected", "event_id": "saved-bad", "conversation_id": "saved", "sequence": 2
+    }}));
+    // A JSON null target deserializes to an untargeted engine entry.
+    bad_fact["target"] = Value::Null;
+    let header = json!({"_session": true, "session_id": id});
+    let prefix = format!("{header}\n{good}\n");
+    let cases = [
+        (
+            "structural",
+            "{\"payload\":\"missing required fields\"}\n".to_owned(),
+            "missing field",
+            1,
+        ),
+        (
+            "semantic",
+            format!("{bad_fact}\n"),
+            "conversation fact rejected at line 3: noncontiguous_sequence",
+            1,
+        ),
+        (
+            "unterminated",
+            good.to_string(),
+            "unterminated session JSONL row",
+            2,
+        ),
+    ];
+    let mut identities = std::collections::BTreeSet::new();
+    for (name, suffix, reason, repeats) in cases {
+        let before = format!("{prefix}{suffix}");
+        fs::write(&path, &before).unwrap();
+        for _ in 0..repeats {
+            let trace = dir.join("startup-import-trace.jsonl");
+            if trace.exists() {
+                fs::remove_file(&trace).unwrap();
+            }
+            let rejected = run(
+                &dir,
+                &[
+                    "--frontend",
+                    "cli",
+                    "--format",
+                    "json",
+                    "--resume",
+                    id,
+                    "--prompt",
+                    "must not dispatch this prompt",
+                ],
+            );
+            let stderr = String::from_utf8_lossy(&rejected.stderr);
+            let stdout = String::from_utf8_lossy(&rejected.stdout);
+            assert_eq!(rejected.status.code(), Some(1), "{name}: {stderr} {stdout}");
+            let outcome: Value = serde_json::from_str(&stdout)
+                .unwrap_or_else(|e| panic!("{name}: {e}: {stderr} {stdout}"));
+            assert_eq!(outcome["status"], "error");
+            assert_eq!(outcome["error"]["code"], "session_failure");
+            assert!(outcome["session_id"].is_null());
+            let observed: Vec<Value> = fs::read_to_string(trace)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(observed.len(), 3, "{name}: {observed:?}");
+            let [opening, failure, late] = observed.as_slice() else {
+                unreachable!()
+            };
+            assert_eq!(opening["kind"], "opening");
+            assert_eq!(failure["kind"], "sessions.transition_failed");
+            assert_eq!(failure["session_id"], id);
+            assert_eq!(failure["operation"], "resume");
+            assert_eq!(failure["request_id"], outcome["request_id"]);
+            assert_eq!(failure["request_id"], opening["request_id"]);
+            assert_eq!(failure["resume_id"], opening["resume_id"]);
+            for key in ["request_id", "resume_id"] {
+                let value = failure[key].as_str().filter(|s| !s.is_empty()).unwrap();
+                assert!(
+                    identities.insert(value.to_owned()),
+                    "duplicate {key}: {value}"
+                );
+            }
+            let message = failure["message"].as_str().unwrap();
+            assert!(message.contains(reason), "{name}: {message}");
+            assert_eq!(outcome["error"]["message"], message);
+            assert_eq!(late["kind"], "late fold saw opening failure");
+            assert_eq!(late["resume_id"], opening["resume_id"]);
+            assert_eq!(fs::read(&path).unwrap(), before.as_bytes(), "{name}");
+            assert!(!dir.join("import-provider.jsonl").exists(), "{name}");
+        }
     }
 }

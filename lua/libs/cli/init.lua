@@ -128,9 +128,15 @@ function M.start(opts)
       interrupt()
     elseif kind == engine_protocol.plugin_process_terminated.kind and required_plugin(body.plugin) then
       fail("plugin_terminated", "Required runtime process terminated: " .. tostring(body.plugin))
-    elseif (kind == session_protocol.transition_failed.kind and body.request_id == request_id)
-        or (kind == session_protocol.persistence_failed.kind
-          and (phase ~= "flushing" or body.request_id == request_id)) then
+    elseif kind == session_protocol.transition_failed.kind and body.request_id == request_id then
+      if phase == "starting" and session_id == nil and body.before_activation == true then
+        -- An opening rejected before activation has no transcript to flush.
+        finish { status = "error", error = { code = "session_failure", message = body.message } }
+      else
+        fail("session_failure", body.message)
+      end
+    elseif kind == session_protocol.persistence_failed.kind
+        and (phase ~= "flushing" or body.request_id == request_id) then
       fail("session_failure", body.message)
     elseif phase == "submitted" and kind == approval_protocol.permission_requested.kind then
       envelope.emit_as("cli", nil, approval_protocol.permission_decided {

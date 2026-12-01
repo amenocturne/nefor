@@ -27,6 +27,30 @@ local function nonempty(value)
   return type(value) == "string" and value ~= ""
 end
 
+local function imported_fact(entry, body, json_null)
+  return (entry.target == nil or entry.target == json_null)
+    and type(body) == "table" and body.kind == conversation_protocol.fact_recorded.kind
+end
+
+-- Use the same reducer as the bus fold, but do not expose partial state if
+-- any row is rejected. After admission, each subscriber folds the bus itself.
+function M.validate_import(rows)
+  local json_null = nefor.json.decode("null")
+  local store = manager.new()
+  for index, entry in ipairs(rows) do
+    if type(entry.payload) == "string" and entry.payload ~= "" then
+      local ok, decoded = pcall(json_decode.owned, entry.payload)
+      local body = ok and type(decoded) == "table" and decoded.body
+      if imported_fact(entry, body, json_null) then
+        local _, err = store:apply_recorded(body.event)
+        if err then
+          error(string.format("conversation fact rejected at line %d: %s", index + 1, err.code), 0)
+        end
+      end
+    end
+  end
+end
+
 function M.build(options)
   options = options or {}
   local json = options.json or nefor.json
@@ -166,7 +190,7 @@ function M.build(options)
   local function handle_recorded(body, imported)
     local event = body.event
     local conversation, e, duplicate = store:apply_recorded(event)
-    if e then diagnose(body.event, e) end
+    if e and not imported then diagnose(body.event, e) end
     if not conversation or duplicate then return end
     local selected = event.kind == "active_selected"
     if selected then active_conversation_id = event.conversation_id end
@@ -972,7 +996,7 @@ function M.build(options)
     if entry.historical then
       -- Imported controls and requests never enter the legacy chunk reader
       -- or any live handler. The original bus already contains the facts.
-      if import_opening and entry.target == nil and body.kind == conversation_protocol.fact_recorded.kind then
+      if import_opening and imported_fact(entry, body) then
         handle_recorded(body, true)
       end
       return

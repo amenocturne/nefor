@@ -462,13 +462,14 @@ local function new(options, test_hooks)
     return { ok = true, path = path }
   end
 
-  transition_failed = function(operation, request_id, session_id, message, resume_id)
+  transition_failed = function(operation, request_id, session_id, message, resume_id, before_activation)
     send_control(session_protocol.transition_failed {
       operation = operation,
       request_id = request_id,
       session_id = session_id,
       message = message or "Failed to acquire the requested session.",
       resume_id = resume_id,
+      before_activation = before_activation,
     })
   end
 
@@ -476,8 +477,11 @@ local function new(options, test_hooks)
   ---@param show_loading boolean|nil
   ---@param request_id string|nil
   ---@param resume_id string|nil Opening identity supplied by the startup composition, if already allocated.
-  local function do_resume(target_session_id, show_loading, request_id, resume_id, import_at_startup)
+  local function do_resume(target_session_id, show_loading, request_id, resume_id, validate_import)
     if show_loading == nil then show_loading = true end
+    local function reject(message)
+      transition_failed("resume", request_id, target_session_id, message, resume_id, validate_import and true or nil)
+    end
 
     local acquired
     if state.current_session_id == target_session_id and state.current_session_path then
@@ -486,7 +490,7 @@ local function new(options, test_hooks)
       local error_message
       acquired, error_message = acquire_session("resume", target_session_id)
       if not acquired then
-        transition_failed("resume", request_id, target_session_id, error_message, resume_id)
+        reject(error_message)
         return nil
       end
     end
@@ -497,27 +501,33 @@ local function new(options, test_hooks)
     if reader then total, read_error = file_size(reader) end
     if not reader or total == nil then
       if reader then reader:close() end
-      transition_failed("resume", request_id, target_session_id,
-        "Failed to acquire session reader: " .. tostring(read_error), resume_id)
+      reject("Failed to acquire session reader: " .. tostring(read_error))
       return nil
     end
     local originals
-    if import_at_startup then
+    if validate_import then
       local ok, rows = pcall(function()
-        local header = json.decode(assert(reader:read("*l")))
+        -- The append-only writer assumes a complete, newline-terminated prefix.
+        local function read_row()
+          local line = assert(reader:read("*L"))
+          assert(line:sub(-1) == "\n", "unterminated session JSONL row")
+          return json.decode(line)
+        end
+        local header = read_row()
         assert(header._session == true and header.session_id == target_session_id, "invalid session header")
         local entries = {}
         while assert(reader:seek()) < total do
-          local row = json.decode(assert(reader:read("*l")))
+          local row = read_row()
           assert(type(row) == "table", "expected a session row")
           entries[#entries + 1] = row
         end
         assert(reader:seek() == total, "session file changed during import")
+        validate_import(entries)
         return entries
       end)
       reader:close()
       if not ok then
-        transition_failed("resume", request_id, target_session_id, "Session import failed: " .. tostring(rows), resume_id)
+        reject("Session import failed: " .. tostring(rows))
         return nil
       end
       originals = rows
@@ -528,15 +538,14 @@ local function new(options, test_hooks)
       if nefor.log then nefor.log.error("sessions.resume: failed to open session file", {
         path = acquired.path, error = err,
       }) end
-      transition_failed("resume", request_id, target_session_id, tostring(err), resume_id)
+      reject(tostring(err))
       return nil
     end
     if originals then
       local ok, seed_error = pcall(nefor.engine.seed_log, originals)
       if not ok then
         fh:close()
-        transition_failed("resume", request_id, target_session_id,
-          "Session import failed: " .. tostring(seed_error), resume_id)
+        reject("Session import failed: " .. tostring(seed_error))
         return nil
       end
     end
@@ -605,7 +614,7 @@ local function new(options, test_hooks)
   ---@param target_session_id string|nil
   ---@param request_id string|nil
   ---@param resume_id string|nil
-  local function do_init(target_session_id, request_id, resume_id, import_at_startup)
+  local function do_init(target_session_id, request_id, resume_id, validate_import)
     if state.initialised then
       if nefor.log then
         nefor.log.warn("sessions.init: already initialised; ignoring", {
@@ -618,7 +627,7 @@ local function new(options, test_hooks)
     state.initialised = true
 
     if target_session_id and target_session_id ~= "" then
-      local resumed = do_resume(target_session_id, false, request_id, resume_id, import_at_startup)
+      local resumed = do_resume(target_session_id, false, request_id, resume_id, validate_import)
       if not resumed then state.initialised = false end
       return resumed
     end
@@ -693,8 +702,9 @@ local function new(options, test_hooks)
 
     -- public Lua API
     init             = do_init,
-    init_import      = function(id, request_id, resume_id)
-      return do_init(id, request_id, resume_id, true)
+    init_import      = function(id, request_id, resume_id, validate_import)
+      assert(type(validate_import) == "function", "init_import requires a session import validator")
+      return do_init(id, request_id, resume_id, validate_import)
     end,
     resume           = do_resume,
     new              = do_new,
