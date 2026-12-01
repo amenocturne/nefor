@@ -189,7 +189,8 @@ local function dispatch_lifecycle(current_log)
   local tail = #current_log
   for i = lifecycle_hwm + 1, tail do
     local entry = current_log[i]
-    if entry.origin == "engine" then
+    -- A saved transport fault or termination cannot affect this process.
+    if not entry.historical and entry.origin == "engine" then
       local ok, decoded = pcall(nefor.json.decode, entry.payload)
       local body = ok and type(decoded) == "table" and decoded.body or nil
       if type(body) == "table" then

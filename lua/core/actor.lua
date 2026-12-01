@@ -31,8 +31,8 @@
 --     }
 --
 -- `init.lua` then calls `actor.spawn(sessions)` to register
--- it. The runtime never inspects fields beyond `name` and `receive_msg`;
--- everything else is plugin-internal.
+-- it. `read_imported = true` selects the provenance-aware fold subscription.
+-- Such an actor must handle imported rows as state, not as live effects.
 --
 -- Each actor subscribes separately. The bus reads the same ordered log
 -- from index zero for a new subscriber, then follows the live tail.
@@ -103,6 +103,10 @@ function M.spawn(spec)
   end
   if spec.to_plugin_readonly ~= nil and type(spec.to_plugin_readonly) ~= "boolean" then
     error("actor.spawn: spec.to_plugin_readonly must be a boolean or nil", 2)
+  end
+
+  if spec.read_imported ~= nil and type(spec.read_imported) ~= "boolean" then
+    error("actor.spawn: spec.read_imported must be a boolean or nil", 2)
   end
 
   M.actors[#M.actors + 1] = spec
@@ -182,7 +186,9 @@ local function deliver(a, envelope, before_attachment)
 end
 
 subscribe = function(spec)
-  if spec.read_all_entries then
+  if spec.read_imported then
+    nefor.bus.on_fold(function(entry, before_attachment) deliver(spec, entry, before_attachment) end)
+  elseif spec.read_all_entries then
     nefor.bus.on_entry(function(entry, before_attachment) deliver(spec, entry, before_attachment) end)
   elseif nefor.bus and nefor.bus.on_event then
     nefor.bus.on_event("*", function(entry, before_attachment) deliver(spec, entry, before_attachment) end)

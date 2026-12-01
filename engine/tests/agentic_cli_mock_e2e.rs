@@ -2865,3 +2865,160 @@ fn starter_dispatch_preserves_file_order_across_authentic_process_exit() {
         }
     }
 }
+
+#[test]
+fn starter_cold_import_supplies_context_to_first_fresh_mock_turn() {
+    use serde_json::{json, Value};
+    use std::{fs, io::Write};
+
+    let dir = isolated_starter("starter-cold-import-");
+    fs::write(
+        dir.join("fixture-config")
+            .join("mock-provider/acceptance.lua"),
+        include_str!("agentic_cli_mock_e2e/startup_import_provider.lua"),
+    )
+    .unwrap();
+    let first = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--format",
+            "json",
+            "--prompt",
+            "seed import witness",
+        ],
+    );
+    let result: Value = serde_json::from_str(&success(&first)).unwrap();
+    let id = result["session_id"].as_str().unwrap();
+    let path = dir.join("data/nefor/sessions").join(format!("{id}.jsonl"));
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    for (kind, fields) in [
+        (
+            "sessions.session_start",
+            json!({"session_id": id, "resume_id": "old", "from_resume": true}),
+        ),
+        ("sessions.replay.start", json!({"resume_id": "old"})),
+        (
+            "sessions.resume_done",
+            json!({"session_id": id, "resume_id": "old"}),
+        ),
+        ("sessions.replay.end", json!({"resume_id": "old"})),
+        (
+            "sessions.transition_failed",
+            json!({"resume_id": "older", "message": "historical failure"}),
+        ),
+        (
+            "chat.input.submit",
+            json!({"text": "historical poison", "submission_id": "historical"}),
+        ),
+        (
+            "conversation.provider.invoke.request",
+            json!({"request_id": "historical"}),
+        ),
+        (
+            "conversation.provider.invoke",
+            json!({"request_id": "historical", "provider": "mock-plugin"}),
+        ),
+        (
+            "tool.invoke",
+            json!({"id": "historical", "name": "write_file", "arguments": {"path": "historical-file", "text": "must not run"}}),
+        ),
+        (
+            "tool.permission_response",
+            json!({"id": "historical", "decision": "approve"}),
+        ),
+        ("chat.tool.popup_request", json!({"id": "historical"})),
+        (
+            "tool-gate.set_mode",
+            json!({"mode": "yolo", "request_id": "historical"}),
+        ),
+        ("sessions.session_end", json!({"session_id": id})),
+    ] {
+        let mut body = fields;
+        body["kind"] = json!(kind);
+        body["import_witness"] = json!(true);
+        let payload = json!({"type": "event", "from": "fixture", "ts": 1, "body": body});
+        writeln!(
+            file,
+            "{}",
+            json!({"origin": "engine", "ts": "2026-04-23T12:34:56.000Z", "payload": payload.to_string()})
+        )
+        .unwrap();
+    }
+    drop(file);
+    let before = fs::read(&path).unwrap();
+
+    // Exercise the real starter with only the staged composition choice
+    // changed: opt the manager and lead into import and activate before the
+    // first boot publication. The shipping launcher and TUI are untouched.
+    let config = dir.join("fixture-config");
+    let init = config.join("init.lua");
+    let source = fs::read_to_string(&init).unwrap();
+    let manager = "  service = conversation_service,\n";
+    let lead = "local agentic_loop, loop_err = require(\"libs.agentic-loop\").new {\n";
+    let boot = "require(\"libs.generic-provider\").declare()";
+    let ordinary =
+        "local active_session = sessions.init(startup.session_id, startup_request_id, resume_id)";
+    for marker in [manager, lead, boot, ordinary] {
+        assert_eq!(source.matches(marker).count(), 1, "{marker}");
+    }
+    fs::write(&init, source.replace(manager, &format!("{manager}  read_imported = true,\n"))
+            .replace(lead, &format!("{lead}  read_imported = true,\n"))
+        .replace(boot, &format!("local active_session = assert(sessions.init_import(startup.session_id, nil, resume_id))\n{boot}"))
+        .replace(ordinary, "")).unwrap();
+
+    let resumed = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--resume",
+            id,
+            "--prompt",
+            "fresh import witness",
+        ],
+    );
+    assert_eq!(
+        success(&resumed).trim(),
+        "restored context reached the provider"
+    );
+    let requests = fs::read_to_string(dir.join("import-provider.jsonl")).unwrap();
+    assert_eq!(requests.lines().count(), 1);
+    assert!(!requests.contains("historical poison"));
+    assert!(!dir.join("historical-file").exists());
+
+    let after = fs::read(&path).unwrap();
+    let tail = std::str::from_utf8(after.strip_prefix(before.as_slice()).unwrap()).unwrap();
+    let bodies: Vec<_> = tail
+        .lines()
+        .filter_map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let env: Value = serde_json::from_str(row["payload"].as_str()?).ok()?;
+            Some(env["body"].clone())
+        })
+        .collect();
+    assert!(!bodies
+        .iter()
+        .any(|b| b["import_witness"] == true || b["mode"] == "yolo"));
+    let matching = |kind: &str| {
+        let kind = kind.to_owned();
+        bodies.iter().filter(move |b| b["kind"] == kind)
+    };
+    let start = matching("sessions.session_start").next().unwrap();
+    let done: Vec<_> = matching("sessions.resume_done").collect();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0]["resume_id"], start["resume_id"]);
+    assert_ne!(done[0]["resume_id"], "old");
+    let submits: Vec<_> = matching("chat.input.submit").collect();
+    assert_eq!(submits.len(), 1);
+    assert_eq!(submits[0]["text"], "fresh import witness");
+    for kind in [
+        "tool.invoke",
+        "tool.permission_response",
+        "chat.tool.popup_request",
+        "conversation.diagnostic",
+    ] {
+        assert_eq!(matching(kind).count(), 0, "unexpected {kind}");
+    }
+}

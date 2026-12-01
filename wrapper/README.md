@@ -22,8 +22,16 @@ NCP peer readies after startup and receives fresh activity, but none of the
 imported events enter its writer queue. Early and late folds see exact original
 rows; the file is unchanged during seeding. `large-invalid-tail` rejects a
 malformed canonical row after the valid prefix, without exposing that prefix
-or appending to the file. The fixture also feeds only imported canonical facts
-into the starter's conversation runtime, captures its output off-bus, and
-compares its read-only transcript and context with the original. The ordinary
-starter subscription still cannot see imported facts. This is not a starter
-adapter or a TUI switch test.
+or appending to the file. Early and late conversation-manager actors use the
+same production fold as the starter and restore the same projection and model
+context without publishing replacement facts or deltas. An ordinary actor
+subscription still cannot see imported facts.
+
+The starter's cold-import CLI process test stages two composition choices:
+set `read_imported` on the conversation manager and the lead, and call
+`sessions.init_import` before the first boot publication. The existing context
+query and lead projection then supply the first fresh provider turn. The
+installed launcher and existing TUI still use the legacy startup/switch path.
+The wrapper cutover needs the light TUI actor to fold the prefix from the same
+bus, forward its display subset over the private channel, and report a failed
+import without starting a turn.

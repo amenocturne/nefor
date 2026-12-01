@@ -132,14 +132,17 @@ local conversation_runtime = require("libs.conversation-manager.runtime")
 local starter_service = service_lib.new()
 local conversation_id = "fixture-conversation"
 
+local opening = require("libs.sessions").new_resume_id()
+
 local function observe_fold(label)
   local texts, count = {}, 0
   local conversation = service_lib.new()
   local emitted = {}
   local runtime = conversation_runtime.build {
-    service = conversation,
+    service = conversation, resume_id = opening, read_imported = true,
     emit = function(payload) emitted[#emitted + 1] = json.decode(payload).body.kind end,
   }
+  actor.spawn(runtime)
   local fh = resume and assert(io.open("fold-" .. label .. ".jsonl", "w"))
   nefor.bus.on_fold(function(entry, attached)
     if entry.historical then
@@ -153,10 +156,6 @@ local function observe_fold(label)
     if not event then return end
     if event.kind == chat.submitted.kind then
       texts[#texts + 1] = event.body.text
-    elseif event.kind == "conversation.fact.recorded" then
-      -- The actual starter runtime sees only imported canonical facts here;
-      -- its existing publication path is captured, never sent to the bus.
-      if resume and entry.historical then runtime.receive_msg(entry, true) end
     elseif event.kind == protocol.transition_failed.kind and corrupt and resume then
       assert(not entry.historical and count == 0)
       assert(fh:close())
@@ -178,7 +177,6 @@ local function observe_fold(label)
 end
 if resume then observe_fold("early") end
 
-local opening = require("libs.sessions").new_resume_id()
 local effect_count, current_openings = 0, 0
 local flushed, peer_saw_live = false, not (resume and large)
 local function stop_when_done()

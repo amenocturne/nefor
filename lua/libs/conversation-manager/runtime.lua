@@ -47,6 +47,9 @@ function M.build(options)
   local reader = service:reader()
   local session_id = nil
   local usage_resume = options.resume_id and { kind = "pending", id = options.resume_id }
+  -- Only the fresh opening may adopt the already-folded prefix. Later
+  -- in-process switches still reset the store and use chunk replay.
+  local import_opening = options.read_imported and options.resume_id
   local active_conversation_id = nil
   local active_invocations = {}
   local usage_owners = {}
@@ -160,15 +163,18 @@ function M.build(options)
     append_fact(body.fact)
   end
 
-  local function handle_recorded(body)
+  local function handle_recorded(body, imported)
     local event = body.event
     local conversation, e, duplicate = store:apply_recorded(event)
     if e then diagnose(body.event, e) end
-    if conversation and not duplicate and replay_active() and event.kind ~= "context_compaction_requested" then
+    if not conversation or duplicate then return end
+    local selected = event.kind == "active_selected"
+    if selected then active_conversation_id = event.conversation_id end
+    if imported then return end
+    if replay_active() and event.kind ~= "context_compaction_requested" then
       send(projection_delta(event, projection.change(conversation, event), true))
     end
-    if conversation and not duplicate and event.kind == "active_selected" then
-      active_conversation_id = event.conversation_id
+    if selected then
       send(conversation_protocol.active_changed {
         session_id = session_id,
         conversation_id = active_conversation_id,
@@ -917,7 +923,7 @@ function M.build(options)
   }
 
   local catch_up_handler = require("nefor.message_type").receiver {
-    [conversation_protocol.fact_recorded] = handle_recorded,
+    [conversation_protocol.fact_recorded] = function(body) handle_recorded(body) end,
     [conversation_protocol.usage_expose] = handle_usage_expose,
   }
 
@@ -963,18 +969,32 @@ function M.build(options)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
 
+    if entry.historical then
+      -- Imported controls and requests never enter the legacy chunk reader
+      -- or any live handler. The original bus already contains the facts.
+      if import_opening and entry.target == nil and body.kind == conversation_protocol.fact_recorded.kind then
+        handle_recorded(body, true)
+      end
+      return
+    end
     historical = history(body.kind, body)
 
     if body.kind == session_protocol.session_end.kind then
       if not replay_active() then
         if usage_resume then usage_resume = { kind = "blocked" } end
+        import_opening = nil
         reset(nil)
       end
       return
     end
     if body.kind == session_protocol.session_start.kind then
       if replay_active() then return end
-      reset(body.session_id)
+      if import_opening and body.resume_id == import_opening then
+        session_id = body.session_id
+      else
+        reset(body.session_id)
+      end
+      import_opening = nil
       usage_resume = body.resume_id and { kind = "pending", id = body.resume_id }
       if not usage_resume then refresh_usage_subscriptions() end
       return
@@ -1011,6 +1031,7 @@ function M.build(options)
       cancel_compaction = handle_compaction_cancel,
     },
     name = "conversation-manager",
+    read_imported = options.read_imported == true,
     receive_msg = receive_msg,
     send_msg = function(_) end,
     _internals = {

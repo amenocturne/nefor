@@ -55,6 +55,7 @@ local function new(opts, test_hooks)
   local cancel_workflow_request = opts.cancel_workflow_request
   local M = {}
   local workspace_store
+  local read_imported = opts.read_imported == true
 
   local state = {
     resume_id = opts.resume_id,
@@ -1923,11 +1924,12 @@ local function new(opts, test_hooks)
     if entry.origin == "step" and entry.target ~= nil then return end
 
     local ok, decoded = pcall(json_decode.owned, entry.payload)
-    if not ok then return end
+    if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
     local kind = body.kind
 
-    historical = history(kind, body)
+    if entry.historical and (entry.target ~= nil or kind ~= conversation_protocol.fact_recorded.kind) then return end
+    if not entry.historical then historical = history(kind, body) end
     -- Engine shutdown — sessions handles persistence; nothing for us.
     if kind == actor_protocol.shutdown.kind then return end
 
@@ -2096,6 +2098,7 @@ local function new(opts, test_hooks)
   if not configured then return nil, err end
   local initial_provider, initial_gate, initial_login = state.config.provider, state.config.tool_gate, state.config.login_message
   local initial_source, initial_entry = state.lead_program.source_dir, state.lead_program.entry
+  M.read_imported = read_imported
   opts = nil
 
 
