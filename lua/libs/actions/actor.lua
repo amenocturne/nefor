@@ -48,12 +48,14 @@ function M.new(opts)
   local function lose(peer, backend, message)
     if backend.state == "lost" then return end
     backend.state = "lost"
+    local unpublished = false
     for _, entry in pairs(backend.pending) do
       remove(entry)
-      reply(entry, { error = message })
+      if not reply(entry, { error = message }) then unpublished = true end
     end
-    -- If even publication failed, the same notification reconciles that loss.
-    on_loss(peer, message)
+    if unpublished or not (opts.settle_loss and opts.settle_loss(peer)) then
+      on_loss(peer, message)
+    end
   end
 
   local function unavailable(fault)

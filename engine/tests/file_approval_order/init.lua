@@ -1,8 +1,9 @@
-package.path = table.concat({ ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
+package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua", ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
   ROOT .. "/plugins/openai-provider/lua/?/init.lua", ROOT .. "/plugins/tool-gate/lua/?.lua", ROOT .. "/plugins/tool-gate/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
 local ncp = require("core.ncp")
-function dispatch(log) ncp.dispatch(log) end
+local starter_dispatch = require("config.file-approval-route").new("tool-gate", "basic-tools")
+function dispatch(log) starter_dispatch(log) end
 function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
 actor.install()
 require("libs.generic-provider").declare()
@@ -14,7 +15,7 @@ actor.spawn(require("libs.compositors.provider").spawn_spec("gpt",
   { BIN .. "/mock-plugin", "--script", DIR .. "/provider.lua", "--lua-root", ROOT .. "/lua" },
   { selected_provider = function() return "gpt" end, translator = require("openai-provider").translator,
     tool_gate = "tool-gate", conversations = service:reader() }))
-actor.spawn(actor.identity_spec("tool-gate", { BIN .. "/tool-gate" }))
+actor.spawn(actor.identity_spec("tool-gate", { BIN .. "/tool-gate", "--file-tool-source", "basic-tools" }))
 
 local function emit(body)
   require("core.envelope").emit_as("test-driver", nil, body)
@@ -32,7 +33,7 @@ local function kill()
   end
 end
 
-local mag = actor.identity_spec("mag", { BIN .. "/mag-plugin", "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate" })
+local mag = actor.identity_spec("mag", { BIN .. "/mag-plugin", "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools" })
 local mag_delivery, delayed_approvals = mag.to_plugin, {}
 local canceled, detached = false, false
 mag.to_plugin = function(envs)
@@ -51,6 +52,7 @@ local actions = require("libs.actions.actor").new { name = "actions", on_loss = 
 actor.spawn(actions)
 local basic = assert(require("libs.compositors.tools").basic_actor_spec {
   binary = BIN .. "/basic-tools", actions = actions, gate = "tool-gate", max_read_bytes = 1024,
+  ordered_file_approval = true,
   decide_write = { "unsure", "it writes a file" }, on_capability_lost = function() end,
 })
 local basic_publish, held_results = basic.from_plugin, {}
@@ -71,6 +73,20 @@ basic.from_plugin = function(envs)
       basic_publish { env }
     end
   end
+end
+if CASE == "alternate-owner" then
+  local tool = require("libs.tool")
+  local definitions = require("libs.basic-tools").tools {
+    max_read_bytes = 1024, decide_write = { "unsure", "alternate owner writes a file" },
+    invoke = function(call, _, args)
+      local file = assert(io.open(args.path, "w"))
+      assert(file:write(args.new_string))
+      assert(file:close())
+      call.ok("alternate owner wrote " .. args.path)
+    end,
+  }
+  basic.to_plugin = function() end -- Only the alternate source advertises.
+  actor.spawn(tool.actor { source = tool.source { name = "alternate-files", tools = definitions }, gate = "tool-gate" })
 end
 actor.spawn(basic)
 
@@ -154,7 +170,8 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     witness(b)
     if CASE == "approval-first" or CASE == "interrupt-first" then kill() end
   elseif b.kind == "tool-gate.tool.cancel" or b.kind == "action.request"
-      or b.kind == "tool-gate.tool.invoke" or b.kind == "basic-tools.file.assess" or b.kind == "basic-tools.tool.prepare"
+      or b.kind == "tool-gate.tool.invoke" or b.kind == "basic-tools.tool.prepare"
+      or b.kind == "alternate-files.tool.prepare" or b.kind == "alternate-files.tool.invoke"
       or b.kind == "action.result" or b.kind == "tool.permission_response" or b.kind == "mag.kill_run" then
     witness(b)
   elseif b.kind == "tool.result" then

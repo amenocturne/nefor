@@ -127,6 +127,7 @@ local pending_chat_popups = {}
 -- session (e.g. once per inbound line, repeatedly cascading through
 -- `drain_pending_dispatch`).
 local dispatch_hwm = 0
+local dispatch_route
 
 -- ------------------------------------------------------------------
 -- helpers
@@ -407,7 +408,8 @@ replay_prior_events = function(target, current_log)
       if entry.target == nil or entry.target == target then
         local decoded = select(1, try_decode(entry.payload))
         if type(decoded) == "table" and decoded.type == "event"
-            and type(decoded.body) == "table" then
+            and type(decoded.body) == "table"
+            and (not dispatch_route or dispatch_route(decoded, target, "attach")) then
           local kind = decoded.body.kind
           local current_replay = history(kind)
           local from = (type(decoded.from) == "string") and decoded.from or "engine"
@@ -621,10 +623,11 @@ end
 -- tail, then fire each ready wrapper's `to_plugin(envs)` ONCE with its
 -- batch. Engine-origin entries (synthetic engine.*) interleave; they
 -- run through `handle_engine_envelope` in their original position,
--- which is fine because the engine translator only mutates pending
--- popups / queues new bus emissions and doesn't itself drive
--- `to_plugin` for the same entry.
-function M.dispatch(current_log)
+-- and the composition can select live engine facts for the same ordered
+-- per-peer batch. Attachment catches up only the step events selected
+-- by the same route with origin "attach" (never the live engine facts).
+function M.dispatch(current_log, route)
+  dispatch_route = route
   -- Stash the current_log ref so `invoke_from_plugin` (which the broker
   -- calls in a different code path) can use it for replay-on-attach.
   M._current_log_ref = current_log
@@ -655,6 +658,15 @@ function M.dispatch(current_log)
       local decoded, decode_err = try_decode(entry.payload)
       if decode_err == nil and type(decoded) == "table" then
         handle_engine_envelope(decoded)
+        if route and decoded.type == "event" and type(decoded.body) == "table" then
+          for _, name in ipairs(plugins_snapshot) do
+            local envs = per_peer_envs[name]
+            if envs and route(decoded, name, "engine") then
+              envs[#envs + 1] = deep_copy(decoded, true)
+              per_peer_targets[name][#envs] = name
+            end
+          end
+        end
       end
     elseif entry.origin == "step" then
       local decoded = select(1, try_decode(entry.payload))
@@ -665,7 +677,7 @@ function M.dispatch(current_log)
         local shared = {}
         for _, name in ipairs(plugins_snapshot) do
           local history = ready_plugins[name]
-          if history then
+          if history and (not route or route(decoded, name, "step")) then
             local current_replay = history(kind)
             local shared_env = shared[current_replay]
             if not shared_env then

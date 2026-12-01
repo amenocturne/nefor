@@ -1,0 +1,39 @@
+local engine = require("nefor.engine_protocol")
+
+local M = {}
+
+function M.new(gate, source, after_dispatch)
+  local function route(env, peer, origin)
+    local body = env.body
+    local loss = body.kind == engine.plugin_transport_failed.kind
+        or body.kind == engine.plugin_process_terminated.kind
+        or body.kind == engine.plugin_delivery_lost.kind
+    if origin == "engine" then
+      return env.from == "engine" and loss and ((peer == "mag" and body.plugin == gate)
+        or ((peer == "mag" or peer == gate) and body.plugin == source))
+    end
+    if loss then return false end
+    if body.kind == "tool.file_allowed" or body.file_approval_id then
+      return origin == "step" and env.from == gate and peer == "mag"
+    end
+    if body.kind == "chat.tool.permission_closed" then
+      return origin == "step" and (env.from == gate or env.from == "mag") and peer == "nefor-tui"
+    end
+    if env.from == "mag" and body.kind == gate .. ".tool.invoke" and body.file_approval then
+      return origin == "step" and peer == gate
+    end
+    if body.kind == source .. ".file.execute"
+        or body.kind == source .. ".file.detach" then
+      -- Only the Lua source consumes these from the ordered log.
+      return false
+    end
+    return true
+  end
+  local ncp = require("core.ncp")
+  return function(log)
+    ncp.dispatch(log, route)
+    if after_dispatch then after_dispatch(log) end
+  end
+end
+
+return M

@@ -382,6 +382,7 @@ async fn run_dispatch_loop(
     let mut active: ActiveExecutes = HashMap::new();
     // The bridge selects the composition endpoints for each capability contract.
     let mut bridge = CapabilityBridge::new(resolve_gate_target(), arg_value("--actions").unwrap_or_else(|| "actions".to_owned()));
+    bridge.file_source = arg_value("--file-tool-source");
     // Only the dispatch loop can start a compile or publish its result. Do not
     // join a running blocking task on shutdown: the process owns its lifetime.
     let mut compiler = CompilerQueue::default();
@@ -818,6 +819,14 @@ async fn handle_event(
         BASH_STREAM_KIND if !active.is_empty() && !in_reply_to.is_some_and(|id| bridge.owns_action(id)) => {
             handle_tool_stream(out_tx, body, host, bridge).await
         }
+        _ if body.contains_key("file_approval_id") => {
+            if let Some(id) = bridge.select_file(source, kind, body) {
+                let advanced = host.bus_response(&id, None, Some("File service unavailable before approval"), None)?;
+                flush_emits(out_tx, host, bridge).await?;
+                if let Some(run_id) = advanced { settle_run(out_tx, host, active, bridge, &run_id).await?; }
+            }
+            Ok(())
+        }
         bridge::FILE_ALLOWED => {
             if let Some(command) = bridge.file_allowed(source, body) {
                 if let Err(error) = send_event(out_tx, command).await {
@@ -834,10 +843,19 @@ async fn handle_event(
             }
             Ok(())
         }
-        "engine.plugin_transport_failed" | "engine.plugin_process_terminated" if source == "engine" => {
+        "engine.plugin_transport_failed" | "engine.plugin_process_terminated" | "engine.plugin_delivery_lost" if source == "engine" => {
             if let Some(peer) = body.get("plugin").and_then(Value::as_str) {
-                for id in bridge.file_service_lost(peer) {
-                    let advanced = host.bus_response(&id, None, Some("File service unavailable; outcome may be unknown"), None)?;
+                for (id, subscribed, close_popup) in bridge.file_service_lost(peer) {
+                    if close_popup {
+                        let closed = Map::from_iter([
+                            ("kind".into(), "chat.tool.permission_closed".into()), ("id".into(), id.clone().into()),
+                        ]);
+                        if let Err(error) = send_event(out_tx, closed).await {
+                            if !admission_rejection(&error) { return Err(error); }
+                        }
+                    }
+                    if !subscribed { continue; }
+                    let advanced = host.bus_response(&id, None, Some("Tool service unavailable; outcome may be unknown"), None)?;
                     flush_emits(out_tx, host, bridge).await?;
                     if let Some(run_id) = advanced {
                         settle_run(out_tx, host, active, bridge, &run_id).await?;

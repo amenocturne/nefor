@@ -154,20 +154,13 @@ function M.gate_spec(gate_name, command, opts)
             reason = emitter.validation_error(),
           })
         end
-        if env.from == "mag" and invocation and env.body.kind == "basic-tools.file.execute" then
-          publish_scope(env.body, env.body.name)
-        end
         gate_lib.agents_md_emit_for_invoke(instructions, translator, env, emitter, instruction_cwd)
-        local kind = type(env.body) == "table" and env.body.kind
-        if kind ~= "basic-tools.file.assess" and kind ~= "basic-tools.file.execute"
-            and kind ~= "basic-tools.file.detach" then
-          nefor.engine.deliver(gate_name, json.encode({
-            type = env.type,
-            from = env.from,
-            ts   = env.ts,
-            body = env.body,
-          }))
-        end
+        nefor.engine.deliver(gate_name, json.encode({
+          type = env.type,
+          from = env.from,
+          ts   = env.ts,
+          body = env.body,
+        }))
       end
     end
   end
@@ -280,14 +273,8 @@ function M.capability_tools_spec(opts)
     local ev = event.decode(entry)
     if not ev or ev.decoded.type ~= "event" or history(ev.kind) or before_attachment then return end
     local body, from = ev.body, ev.decoded.from
-    if name == "basic-tools" and from == "mag" then
-      if body.kind == "basic-tools.file.assess" then
-        source.prepare(body)
-        -- The basic file tools assess synchronously and retain no execution state.
-        source.cancel(body)
-        return
-      end
-      if body.kind == "basic-tools.file.detach" then
+    if opts.ordered_file_approval and from == "mag" then
+      if body.kind == name .. ".file.detach" then
         local id = body.id
         if file_subscribers[id] ~= nil then
           source.cancel(body) -- Detach from the action without stopping it.
@@ -295,7 +282,7 @@ function M.capability_tools_spec(opts)
         end
         return
       end
-      if body.kind == "basic-tools.file.execute" then
+      if body.kind == name .. ".file.execute" then
         local sequence = math.tointeger(body.sequence)
         local invocation = body.invocation
         if not sequence or sequence <= last_file_dispatch or type(body.id) ~= "string"
@@ -304,6 +291,11 @@ function M.capability_tools_spec(opts)
             or (body.name ~= "read_file" and body.name ~= "read_image" and body.name ~= "write_file") then return end
         last_file_dispatch = sequence
         file_subscribers[body.id] = body.subscribed == true and body.name or false
+        if opts.observe_file_dispatch then
+          local ok, err = pcall(opts.observe_file_dispatch, { body = { kind = body.kind, id = body.id,
+            from = body.from, invocation = body.invocation, operation = body.name, args = body.args } })
+          if not ok then nefor.log.warn("File instruction scope observation failed", { error = tostring(err) }) end
+        end
         source.invoke(body) -- Reuse the same schema check and action executor for edited args.
         if not body.subscribed and file_subscribers[body.id] ~= nil then
           source.cancel(body)
@@ -313,6 +305,11 @@ function M.capability_tools_spec(opts)
       end
     end
     if from == gate then
+      if opts.ordered_file_approval and body.kind == name .. ".tool.prepare" and body.file_approval_id then
+        source.prepare(body)
+        source.cancel(body) -- Assessment retains no execution state on this route.
+        return
+      end
       -- The gate cannot replace a running routed call, including with a new prepare.
       if body.kind == cancel_kind or not by_call[body.id] then source.receive(body) end
       return
@@ -371,6 +368,8 @@ function M.basic_actor_spec(options)
       "--read-file-max-bytes", tostring(max_read_bytes),
     },
     gate = gate,
+    ordered_file_approval = options.ordered_file_approval,
+    observe_file_dispatch = options.observe_file_dispatch,
     on_capability_lost = options.on_capability_lost,
     actions = options.actions,
     tools = function(capability)

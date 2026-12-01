@@ -1236,6 +1236,23 @@ local function handle_tool_popup_request(msg, state)
   return enqueue_permission_popup(state, new_popup), {}
 end
 
+local function handle_tool_permission_closed(msg, state)
+  local function matches(popup)
+    return is_permission_popup(popup) and popup.id == msg.id
+  end
+  local queue = {}
+  for _, popup in ipairs(state.popup_queue or {}) do
+    if not matches(popup) then queue[#queue + 1] = popup end
+  end
+  if matches(state.popup) then
+    local next_popup = table.remove(queue, 1)
+    return shallow_merge(state, { popup = next_popup or NIL_SENTINEL,
+      popup_queue = #queue > 0 and queue or NIL_SENTINEL }), {}
+  end
+  if #queue == #(state.popup_queue or {}) then return state, {} end
+  return shallow_merge(state, { popup_queue = #queue > 0 and queue or NIL_SENTINEL }), {}
+end
+
 local function handle_gate_mode_changed(msg, state)
   -- The gate's live mode can change between replay chunks. Ignore only
   -- announcements inside the replay frame, not the whole loading period.
@@ -1831,6 +1848,7 @@ local default_handlers = {
   [chat_protocol.models_listed.kind] = handle_models_listed,
   [chat_protocol.auth_status.kind] = handle_auth_status,
   [approval_protocol.permission_requested.kind] = handle_tool_popup_request,
+  [approval_protocol.permission_closed.kind] = handle_tool_permission_closed,
   [tool_protocol.mode_changed.kind]      = handle_gate_mode_changed,
   [graph_protocol.run_started.kind] = handle_mag_run_started,
   [graph_protocol.nodes_declared.kind] = handle_mag_nodes_declared,

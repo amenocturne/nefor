@@ -106,9 +106,9 @@ async fn main() {
         )
         .init();
 
-    let policy = parse_args();
+    let (policy, file_source) = parse_args();
 
-    if let Err(e) = run(policy).await {
+    if let Err(e) = run(policy, file_source).await {
         tracing::error!(error = %e, "tool-gate exited with error");
         eprintln!("tool-gate: {e}");
         std::process::exit(1);
@@ -116,7 +116,7 @@ async fn main() {
     std::process::exit(0);
 }
 
-fn parse_args() -> Denied {
+fn parse_args() -> (Denied, Option<String>) {
     use clap::{Arg, ArgAction, Command};
     let m = Command::new("tool-gate")
         .arg(
@@ -125,15 +125,16 @@ fn parse_args() -> Denied {
                 .action(ArgAction::Append)
                 .help("Deny every call of <tool>, whatever the tool says."),
         )
+        .arg(Arg::new("file-tool-source").long("file-tool-source"))
         .get_matches();
     let mut denied = Denied::default();
     for tool in m.get_many::<String>("deny").into_iter().flatten() {
         denied.deny(tool.clone());
     }
-    denied
+    (denied, m.get_one::<String>("file-tool-source").cloned())
 }
 
-async fn run(policy: Denied) -> Result<(), TransportError> {
+async fn run(policy: Denied, file_source: Option<String>) -> Result<(), TransportError> {
     let (out_tx, writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
     let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
     let _reader_handle = spawn_stdin_reader(in_tx);
@@ -148,6 +149,7 @@ async fn run(policy: Denied) -> Result<(), TransportError> {
     send_event(&out_tx, hello_body()).await?;
 
     let mut state = GateState::new(policy);
+    state.file_source = file_source;
     // Announce the initial mode so any UI that comes up after us still sees it.
     send_event(&out_tx, mode_changed_body(state.mode)).await?;
     let mut result = run_dispatch_loop(&out_tx, &mut in_rx, &mut state).await;
@@ -285,6 +287,8 @@ struct PendingApproval {
 
 struct GateState {
     last_file_approval: u64,
+    file_source: Option<String>,
+    file_source_lost: bool,
     /// Per-source advertised tools. Key: source plugin name.
     advertised: HashMap<String, Vec<ToolSpec>>,
     /// Reverse lookup: tool name → source plugin name. Rebuilt from
@@ -312,6 +316,8 @@ impl GateState {
     fn new(denied: Denied) -> Self {
         Self {
             last_file_approval: 0,
+            file_source: None,
+            file_source_lost: false,
             advertised: HashMap::new(),
             tool_owner: HashMap::new(),
             tool_execution: HashMap::new(),
@@ -421,6 +427,41 @@ async fn dispatch_from(
         return Ok(());
     }
     let approved = match kind {
+        "engine.plugin_transport_failed"
+        | "engine.plugin_process_terminated"
+        | "engine.plugin_delivery_lost"
+            if source == "engine"
+                && state.file_source.as_deref().is_some_and(|peer| {
+                    body.get("plugin").and_then(Value::as_str) == Some(peer)
+                }) =>
+        {
+            state.file_source_lost = true;
+            let mut ids: Vec<_> = state
+                .pending
+                .values()
+                .filter(|call| call.file_only)
+                .map(|call| call.outer_id.clone())
+                .collect();
+            ids.sort_unstable();
+            for id in ids {
+                let popup = state.awaiting_approval.remove(&id);
+                let inner = format!("file-assessment/{id}");
+                state.pending.remove(&inner);
+                state.preparing.remove(&inner);
+                if popup.is_some() {
+                    send_event(
+                        out_tx,
+                        Map::from_iter([
+                            ("kind".into(), "chat.tool.permission_closed".into()),
+                            ("id".into(), id.into()),
+                        ]),
+                    )
+                    .await?;
+                }
+            }
+            return Ok(());
+        }
+
         "tool.prepared" => settle_prepared(out_tx, body, state).await?,
         "tool.permission_response" => settle_permission_response(out_tx, body, state).await?,
         _ if kind == advertise_kind => return handle_tools_advertise(out_tx, body, state).await,
@@ -983,14 +1024,13 @@ async fn handle_tool_invoke(
         .await?;
         return Ok(());
     }
-    let file_only = body.contains_key("file_approval");
-    if file_only
-        && (source != "basic-tools"
-            || !matches!(name.as_str(), "read_file" | "read_image" | "write_file"))
-    {
+    let file_only = body.contains_key("file_approval")
+        && state.file_source.as_deref() == Some(source.as_str())
+        && matches!(name.as_str(), "read_file" | "read_image" | "write_file");
+    if file_only && state.file_source_lost {
         return send_event(
             out_tx,
-            tool_result_error_body(&outer_id, "file tool has no file executor"),
+            tool_result_error_body(&outer_id, "File service unavailable before approval"),
         )
         .await;
     }
@@ -1035,11 +1075,11 @@ async fn prepare(
             name: call.name.clone(),
         },
     );
+    let mut request = source_request_body("prepare", &call);
     if call.file_only {
-        state.preparing.insert(call.inner_id.clone(), call);
-        return Ok(()); // The tools node requests assessment from the file tool directly.
+        request.insert("file_approval_id".into(), call.outer_id.clone().into());
     }
-    let result = send_event(out_tx, source_request_body("prepare", &call)).await;
+    let result = send_event(out_tx, request).await;
     if let Err(error) = result {
         state.pending.remove(&call.inner_id);
         return admission_failure(out_tx, &call.outer_id, error).await;

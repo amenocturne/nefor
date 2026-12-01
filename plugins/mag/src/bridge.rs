@@ -25,7 +25,6 @@ const PROVIDER_EVENT: &str = "conversation.provider.event";
 const CONVERSATION_MANAGER: &str = "conversation-manager";
 
 pub const FILE_ALLOWED: &str = "tool.file_allowed";
-const FILE_SOURCE: &str = "basic-tools";
 
 // A node's right to dispatch once outlives its subscription. No Lua actor,
 // run context, or original argument payload is retained here.
@@ -37,7 +36,7 @@ struct FileContinuation {
 }
 
 enum FilePhase {
-    Deciding { subscribed: bool },
+    Deciding { subscribed: bool, selected: bool },
     Dispatched,
 }
 
@@ -61,11 +60,13 @@ pub struct CapabilityBridge {
     gate: String,
     actions: String,
     pending_actions: HashSet<String>,
+    gate_calls: HashSet<String>,
     files: HashMap<String, FileContinuation>,
     file_sequence: u64,
     file_dispatch_sequence: u64,
     gate_lost: bool,
     file_source_lost: bool,
+    pub file_source: Option<String>,
 }
 
 impl CapabilityBridge {
@@ -75,23 +76,27 @@ impl CapabilityBridge {
             gate: gate.into(),
             actions: actions.into(),
             pending_actions: HashSet::new(),
+            gate_calls: HashSet::new(),
             files: HashMap::new(),
             file_sequence: 0,
             file_dispatch_sequence: 0,
             gate_lost: false,
             file_source_lost: false,
+            file_source: None,
         }
     }
 
     pub fn forget(&mut self, request_id: &str) {
         self.pending_providers.remove(request_id);
         self.pending_actions.remove(request_id);
+        self.gate_calls.remove(request_id);
         self.files.remove(request_id);
     }
 
     pub fn clear(&mut self) {
         self.pending_providers.clear();
         self.pending_actions.clear();
+        self.gate_calls.clear();
         self.files.clear();
     }
 
@@ -112,12 +117,16 @@ impl CapabilityBridge {
             }
             Some(TOOL_INVOKE) if is_provider_invoke(&body) => self.translate_provider_invoke(body),
             Some(TOOL_INVOKE) => {
-                if body
-                    .get("args")
-                    .and_then(Value::as_object)
-                    .is_some_and(|request| request.contains_key(RETIRED_MARKER))
+                if self.file_source.is_some()
+                    && body
+                        .get("args")
+                        .and_then(Value::as_object)
+                        .is_some_and(|request| request.contains_key(RETIRED_MARKER))
                 {
                     return Err(REJECTION);
+                }
+                if self.gate_lost {
+                    return Err("Tool gate unavailable");
                 }
                 let mut request = gate_invoke(&self.gate, &body);
                 if body
@@ -126,8 +135,9 @@ impl CapabilityBridge {
                     == Some(&Value::Bool(true))
                 {
                     self.register_file(&mut request)?;
-                    if let Some(assessment) = file_assessment(&request) {
-                        return Ok(vec![request, assessment]);
+                } else if self.file_source.is_some() {
+                    if let Some(id) = request.get("id").and_then(Value::as_str) {
+                        self.gate_calls.insert(id.to_owned());
                     }
                 }
                 vec![request]
@@ -137,7 +147,7 @@ impl CapabilityBridge {
     }
 
     fn register_file(&mut self, request: &mut Map<String, Value>) -> Result<(), &'static str> {
-        if self.gate_lost || self.file_source_lost {
+        if self.gate_lost {
             return Err("File approval service or executor unavailable");
         }
         let invalid = "invalid file continuation provenance";
@@ -161,12 +171,47 @@ impl CapabilityBridge {
                 name: name.to_owned(),
                 from: from.clone(),
                 invocation: invocation.clone(),
-                phase: FilePhase::Deciding { subscribed: true },
+                phase: FilePhase::Deciding {
+                    subscribed: true,
+                    selected: false,
+                },
             },
         );
         self.file_sequence += 1;
         request.insert("file_approval".into(), self.file_sequence.into());
         Ok(())
+    }
+
+    // The gate selects the current advertised owner for this occurrence.
+    pub fn select_file(
+        &mut self,
+        source: &str,
+        kind: &str,
+        body: &Map<String, Value>,
+    ) -> Option<String> {
+        let file_source = self.file_source.as_deref()?;
+        if source != self.gate || kind != format!("{file_source}.tool.prepare") {
+            return None;
+        }
+        let id = body.get("file_approval_id")?.as_str()?;
+        let file = self.files.get_mut(id)?;
+        let FilePhase::Deciding {
+            subscribed,
+            selected,
+        } = &mut file.phase
+        else {
+            return None;
+        };
+        if *selected {
+            return None;
+        }
+        *selected = true;
+        if self.file_source_lost {
+            let subscribed = *subscribed;
+            self.files.remove(id);
+            return subscribed.then(|| id.to_owned());
+        }
+        None
     }
 
     pub fn file_allowed(
@@ -180,12 +225,19 @@ impl CapabilityBridge {
         let id = body.get("id")?.as_str()?;
         let args = body.get("args")?;
         let continuation = self.files.get_mut(id)?;
-        let FilePhase::Deciding { subscribed } = continuation.phase else {
+        let FilePhase::Deciding {
+            subscribed,
+            selected: true,
+        } = continuation.phase
+        else {
             return None;
         };
         self.file_dispatch_sequence += 1;
         let command = Map::from_iter([
-            ("kind".into(), "basic-tools.file.execute".into()),
+            (
+                "kind".into(),
+                format!("{}.file.execute", self.file_source.as_deref()?).into(),
+            ),
             ("id".into(), id.into()),
             ("name".into(), continuation.name.clone().into()),
             ("from".into(), continuation.from.clone()),
@@ -204,11 +256,14 @@ impl CapabilityBridge {
 
     pub fn accept_tool_result(&mut self, source: &str, id: &str) -> bool {
         let Some(file) = self.files.get(id) else {
-            return source != FILE_SOURCE;
+            if self.gate_calls.contains(id) {
+                return source == self.gate && self.gate_calls.remove(id);
+            }
+            return Some(source) != self.file_source.as_deref();
         };
         let (expected, subscribed) = match file.phase {
-            FilePhase::Deciding { subscribed } => (self.gate.as_str(), subscribed),
-            FilePhase::Dispatched => (FILE_SOURCE, true),
+            FilePhase::Deciding { subscribed, .. } => (self.gate.as_str(), subscribed),
+            FilePhase::Dispatched => (self.file_source.as_deref().unwrap_or_default(), true),
         };
         if source != expected {
             return false;
@@ -217,25 +272,28 @@ impl CapabilityBridge {
         subscribed
     }
 
-    pub fn file_service_lost(&mut self, peer: &str) -> Vec<String> {
+    pub fn file_service_lost(&mut self, peer: &str) -> Vec<(String, bool, bool)> {
         if peer == self.gate {
             self.gate_lost = true;
         }
-        if peer == FILE_SOURCE {
+        let source_lost = Some(peer) == self.file_source.as_deref();
+        if source_lost {
             self.file_source_lost = true;
         }
         let mut settle = Vec::new();
+        if peer == self.gate {
+            settle.extend(self.gate_calls.drain().map(|id| (id, true, true)));
+        }
         self.files.retain(|id, file| match file.phase {
-            FilePhase::Deciding { subscribed } if peer == self.gate || peer == FILE_SOURCE => {
-                if subscribed {
-                    settle.push(id.clone());
-                }
+            FilePhase::Deciding {
+                subscribed,
+                selected,
+            } if peer == self.gate || (source_lost && selected) => {
+                settle.push((id.clone(), subscribed, peer == self.gate));
                 false
             }
-            FilePhase::Dispatched if peer == FILE_SOURCE => {
-                settle.push(id.clone());
-                false
-            }
+            // The Lua source remains live after native backend loss. Its
+            // accepted requests settle via the actions authority, not here.
             _ => true,
         });
         settle.sort_unstable();
@@ -338,14 +396,21 @@ impl CapabilityBridge {
         };
         if let Some(file) = self.files.get_mut(request_id) {
             match &mut file.phase {
-                FilePhase::Deciding { subscribed } => {
+                FilePhase::Deciding { subscribed, .. } => {
                     *subscribed = false;
                     return vec![gate_cancel(&self.gate, request_id)];
                 }
                 FilePhase::Dispatched => {
                     self.files.remove(request_id);
                     return vec![Map::from_iter([
-                        ("kind".into(), "basic-tools.file.detach".into()),
+                        (
+                            "kind".into(),
+                            format!(
+                                "{}.file.detach",
+                                self.file_source.as_deref().unwrap_or_default()
+                            )
+                            .into(),
+                        ),
                         ("id".into(), request_id.into()),
                     ])];
                 }
@@ -365,6 +430,7 @@ impl CapabilityBridge {
             out.insert("request_id".into(), Value::String(request_id.to_owned()));
             return vec![out];
         }
+        self.gate_calls.remove(request_id);
         vec![gate_cancel(&self.gate, request_id)]
     }
 
@@ -471,24 +537,6 @@ impl CapabilityBridge {
             error: None,
         })
     }
-}
-
-fn file_assessment(request: &Map<String, Value>) -> Option<Map<String, Value>> {
-    let name = request.get("name")?;
-    if !request.get("allowlist")?.as_array()?.contains(name) {
-        return None;
-    }
-    let id = request.get("id")?.as_str()?;
-    Some(Map::from_iter([
-        ("kind".into(), "basic-tools.file.assess".into()),
-        ("id".into(), format!("file-assessment/{id}").into()),
-        ("name".into(), name.clone()),
-        ("args".into(), request.get("args")?.clone()),
-        (
-            "approval_policy".into(),
-            request.get("approval_policy")?.clone(),
-        ),
-    ]))
 }
 
 fn is_provider_invoke(body: &Map<String, Value>) -> bool {

@@ -2728,3 +2728,111 @@ fn detached_worker_result_does_not_stop_the_lead() {
         "a detached child result must not reach any conversation"
     );
 }
+
+#[test]
+fn starter_dispatch_preserves_file_order_across_authentic_process_exit() {
+    for case in ["verdict-first", "loss-first", "result-first"] {
+        let dir = isolated_starter("ordered-file-loss-");
+        let config = dir.join("fixture-config");
+        std::fs::write(dir.join("edited.txt"), "seed").unwrap();
+        std::fs::write(
+            dir.join("file-loss.mag"),
+            include_str!("file_approval_order/program.mag"),
+        )
+        .unwrap();
+        std::fs::write(
+            config.join("file-loss-driver.lua"),
+            include_str!("file_approval_order/starter_driver.lua"),
+        )
+        .unwrap();
+        std::fs::write(
+            config.join("mock-provider/acceptance.lua"),
+            include_str!("file_approval_order/starter_provider.lua"),
+        )
+        .unwrap();
+        let init = config.join("init.lua");
+        let original = std::fs::read_to_string(&init).unwrap();
+        // Drive the real starter without the noninteractive frontend's auto-deny.
+        let interface = "require(\"libs.cli\").start {";
+        assert_eq!(original.matches(interface).count(), 1);
+        let source = original.replace(interface, "(function() return 'fixture-frontend' end) {");
+        std::fs::write(&init, format!("{source}\nassert(loadfile(STARTER_ROOT .. '/file-loss-driver.lua'))()({case:?}, active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name)\n")).unwrap();
+        let output = run(
+            &dir,
+            &[
+                "--frontend",
+                "cli",
+                "--mode",
+                "safe",
+                "--prompt",
+                "file loss fixture",
+            ],
+        );
+        let trace = std::fs::read_to_string(dir.join("file-loss-trace.jsonl")).unwrap_or_default();
+        assert!(
+            output.status.success(),
+            "{case}: {}\n{trace}\n{}",
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let rows: Vec<serde_json::Value> = trace
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let positions = |kind: &str| {
+            rows.iter()
+                .enumerate()
+                .filter(|(_, row)| row["kind"] == kind)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        };
+        let one = |kind: &str| {
+            let matches = positions(kind);
+            assert_eq!(matches.len(), 1, "{case}: {kind}\n{trace}");
+            matches[0]
+        };
+        let result = one("mag.run_result");
+        assert_eq!(rows[result]["status"], "completed", "{trace}");
+        let exit = one("engine.plugin_process_terminated");
+        let allowed = one("tool.file_allowed");
+        let canonical = one("conversation.fact.recorded");
+        let feedback = std::fs::read_to_string(dir.join("file-loss-feedback.json")).unwrap();
+        let edited = std::fs::read_to_string(dir.join("edited.txt")).unwrap();
+        assert!(!dir.join("original.txt").exists());
+        if case == "loss-first" {
+            assert!(exit < allowed && allowed < canonical, "{trace}");
+            let popup = one("chat.tool.permission_request");
+            assert_eq!(
+                rows[one("chat.tool.permission_closed")]["id"],
+                rows[popup]["id"]
+            );
+            one("tool-gate.mode_changed");
+            assert!(
+                positions("basic-tools.file.execute").is_empty()
+                    && positions("tool.result").is_empty(),
+                "{trace}"
+            );
+            assert_eq!(edited, "seed");
+            assert!(feedback.contains("service unavailable"), "{feedback}");
+        } else {
+            let dispatch = one("basic-tools.file.execute");
+            let receipt = one("tool.result");
+            one("action.request");
+            assert!(rows[receipt]["error"].is_null(), "{trace}");
+            assert_eq!(
+                rows[canonical]["event"]["kind"], "tool_result_recorded",
+                "{trace}"
+            );
+            assert!(
+                if case == "verdict-first" {
+                    allowed < exit && exit < dispatch
+                } else {
+                    receipt < exit && exit < canonical
+                },
+                "{trace}"
+            );
+            assert_eq!(edited, "seed+edited");
+            assert!(feedback.contains("edited.txt"), "{feedback}");
+        }
+    }
+}

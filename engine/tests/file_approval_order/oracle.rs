@@ -86,6 +86,10 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
         check_mixed(mode, dir, &events, case == "read-only");
         return;
     }
+    if case == "alternate-owner" {
+        check_alternate_owner(dir, &events, &trace);
+        return;
+    }
     let popup = rows("chat.tool.permission_request");
     assert_eq!(popup.len(), 1, "{case}: {trace}");
     assert_eq!(
@@ -228,8 +232,7 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value], read_only: b
     let manual = mode == "safe" && !read_only;
     for (kind, count) in [
         ("tool-gate.tool.invoke", 2),
-        ("basic-tools.file.assess", 2),
-        ("basic-tools.tool.prepare", 0),
+        ("basic-tools.tool.prepare", 2),
         ("chat.tool.permission_request", if manual { 2 } else { 0 }),
         ("tool.permission_response", if manual { 2 } else { 0 }),
         ("basic-tools.file.execute", if manual { 2 } else { 1 }),
@@ -357,4 +360,53 @@ async fn read_only_denies_write_and_runs_read_in_every_mode() {
     for mode in ["safe", "auto", "yolo"] {
         check("read-only", 1, true, mode).await;
     }
+}
+
+fn check_alternate_owner(dir: &std::path::Path, events: &[Value], trace: &str) {
+    let rows = |kind: &str| {
+        events
+            .iter()
+            .filter(|row| row["kind"] == kind)
+            .collect::<Vec<_>>()
+    };
+    let one = |kind: &str| {
+        let matches = rows(kind);
+        assert_eq!(matches.len(), 1, "{kind}: {trace}");
+        matches[0]
+    };
+    assert_eq!(one("mag.run_result")["status"], "completed", "{trace}");
+    let popup = one("chat.tool.permission_request");
+    assert_eq!(
+        one("conversation.fact.recorded")["event"]["kind"],
+        "tool_result_recorded"
+    );
+    assert!(!dir.join("original.txt").exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("edited.txt")).unwrap(),
+        "seed+edited"
+    );
+    let outer: Vec<_> = rows("tool.result")
+        .into_iter()
+        .filter(|row| row["id"] == popup["id"])
+        .collect();
+    assert_eq!(outer.len(), 1, "{trace}");
+    assert!(outer[0]["error"].is_null(), "{trace}");
+    one("alternate-files.tool.prepare");
+    assert_eq!(
+        one("alternate-files.tool.invoke")["args"]["new_string"],
+        "seed+edited"
+    );
+    for kind in [
+        "basic-tools.tool.prepare",
+        "basic-tools.file.execute",
+        "tool.file_allowed",
+        "action.request",
+    ] {
+        assert!(rows(kind).is_empty(), "{trace}");
+    }
+}
+
+#[tokio::test]
+async fn alternate_advertised_file_owner_keeps_legacy_route() {
+    check("alternate-owner", 0, true, "safe").await;
 }

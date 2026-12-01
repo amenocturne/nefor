@@ -179,12 +179,13 @@ if instruction_cwd == nil or instruction_cwd == "" then instruction_cwd = "." en
 local project_skills = skill_tools.project_notice(skills_folders, nefor.engine.cwd())
 local prompts        = require("config.prompts").load(STARTER_ROOT)
 
-local file_approval_gate
+local file_backend
+local file_gate
 local lifecycle_hwm = 0
 local overflowed = {}
 local provider_peers = {}
 
-function dispatch(current_log)
+local function dispatch_lifecycle(current_log)
   local tail = #current_log
   for i = lifecycle_hwm + 1, tail do
     local entry = current_log[i]
@@ -192,11 +193,6 @@ function dispatch(current_log)
       local ok, decoded = pcall(nefor.json.decode, entry.payload)
       local body = ok and type(decoded) == "table" and decoded.body or nil
       if type(body) == "table" then
-        if (body.kind == engine_protocol.plugin_transport_failed.kind
-            or body.kind == engine_protocol.plugin_process_terminated.kind)
-            and (body.plugin == file_approval_gate or body.plugin == "basic-tools") then
-          pcall(nefor.engine.deliver, "mag", entry.payload)
-        end
         if body.kind == engine_protocol.plugin_transport_failed.kind and body.phase == "write"
             and type(body.reason) == "table" and body.reason.kind == "queue_overflow"
             and (body.plugin == "mag" or provider_peers[body.plugin]) then
@@ -220,7 +216,6 @@ function dispatch(current_log)
     end
   end
   lifecycle_hwm = tail
-  ncp.dispatch(current_log)
 end
 
 function invoke_from_plugin(source, payload)
@@ -230,6 +225,7 @@ end
 -- Ordinary interactive exits tear down immediately; the CLI settles first.
 -- After a handled overflow, keep the TUI up to show the settled error.
 function plugin_process_terminated(fact)
+  if fact.plugin == file_backend or fact.plugin == file_gate then return end
   if overflowed[fact.plugin] then
     overflowed[fact.plugin] = nil
     return
@@ -370,9 +366,8 @@ local model_context_policy = require("libs.model-context-policy")
 -- The gate decides every call from the caller's approval policy, the tool's
 -- own assessment and the permission mode. What a call means is defined by
 -- each tool, below where the tools are built; the gate has no per-tool
--- settings except `--deny <tool>`, an explicit restriction this starter does
--- not use.
-file_approval_gate = tool_settings.gate
+-- settings except configured route selection and an optional `--deny <tool>`
+-- restriction this starter does not use.
 local tool_gate_argv = { executables["tool-gate"] }
 
 -- Tool-validator owns command classification: what running a command means
@@ -388,6 +383,7 @@ local tool_validator = require("tool-validator").build {
 local observe_action_scope
 local actions = require("libs.actions.actor").new {
   name = "actions",
+  settle_loss = function(peer) return peer == file_backend end,
   on_dispatch = function(env) observe_action_scope(env) end,
   on_loss = function(peer, message)
     agentic_loop.capability_lost(peer, message)
@@ -404,10 +400,18 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   actions = actions,
   gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
+  observe_file_dispatch = function(env) observe_action_scope(env) end,
   max_read_bytes = model_context_policy.item_limit,
   decide_write = { "unsure", "it writes a file" },
+  ordered_file_approval = true,
 }
 if basic_tools_err then return stop_startup(basic_tools_err) end
+file_backend = basic_tools.name
+file_gate = tool_settings.gate
+tool_gate_argv[#tool_gate_argv + 1] = "--file-tool-source"
+tool_gate_argv[#tool_gate_argv + 1] = file_backend
+dispatch = require("config.file-approval-route").new(file_gate, file_backend, dispatch_lifecycle)
+
 -- Build the approval decision before spawning; the gate's first hello can
 -- trigger workflow tool advertisement immediately.
 local review = require("libs.git-worktree").review {
@@ -419,6 +423,7 @@ review["process.exec"] = function(policy, args) return tool_validator.classify_a
 local workflow_err
 lead_workflow, workflow_err = require("libs.lead-workflow").new {
   tool_gate = tool_settings.gate,
+  ordered_gate_loss = true,
   sessions_root = sessions_root,
   current_session_id = sessions.current_id,
   project_build = MAG_PROJECT_BUILD,
@@ -552,6 +557,7 @@ local mag = actor.identity_spec("mag", {
   executables["mag-plugin"],
   "--tool-gate", tool_settings.gate,
   "--actions", actions.name,
+  "--file-tool-source", file_backend,
   "--lua-root", LUA_ROOT,
   "--data-root=" .. nefor.fs.data_root(),
   "--sessions-root", sessions_root,

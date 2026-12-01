@@ -2290,6 +2290,13 @@ local function new(opts, test_hooks)
       local peer = body.plugin
       if kind == ncp_protocol.delivery_failed.kind then peer = body.peer end
       -- Select the failed destination, not the actor reporting failure.
+      -- The starter's surviving MAG loop correlates gate loss in bus order.
+      if opts.ordered_gate_loss and peer == tool_gate then
+        -- A closed writer is followed by the broker's ordered loss fact.
+        -- The egress diagnostic may describe an already-admitted prefix.
+        if entry.origin == "engine" or body.error_kind == "unavailable"
+            or body.error_kind == "writer_closed" then return end
+      end
       local invoke_kind = tool_delivery_invocations[peer]
       if not invoke_kind then return end
       local identified = false
