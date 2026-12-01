@@ -686,7 +686,7 @@ function M.actor(opts)
     if type(payload) ~= "string" or payload == "" then return end
     local ok, decoded = pcall(json_decode.owned, payload)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
-    if history(decoded.body.kind) then return end
+    if history(decoded.body.kind, decoded.body) then return end
     local body = decoded.body
     if body.kind == gate .. ".hello" then
       source.advertise(gate)

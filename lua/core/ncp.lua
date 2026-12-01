@@ -411,7 +411,7 @@ replay_prior_events = function(target, current_log)
             and type(decoded.body) == "table"
             and (not dispatch_route or dispatch_route(decoded, target, "attach")) then
           local kind = decoded.body.kind
-          local current_replay = history(kind)
+          local current_replay = history(kind, decoded.body)
           local from = (type(decoded.from) == "string") and decoded.from or "engine"
           local transform = plugin_transforms[target]
           local pure = transform == nil or transform.to_plugin == nil
@@ -678,7 +678,7 @@ function M.dispatch(current_log, route)
         for _, name in ipairs(plugins_snapshot) do
           local history = ready_plugins[name]
           if history and (not route or route(decoded, name, "step")) then
-            local current_replay = history(kind)
+            local current_replay = history(kind, decoded.body)
             local shared_env = shared[current_replay]
             if not shared_env then
               shared_env = { type = decoded.type, from = from, ts = decoded.ts,

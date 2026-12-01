@@ -225,7 +225,7 @@ local function build(opts)
     -- a future replay shape change.
 
     local evt = event.decode(entry)
-    if evt == nil or history(evt.kind) or before_attachment then return end
+    if evt == nil or history(evt.kind, evt.body) or before_attachment then return end
     local body = evt.body
     if evt.kind ~= approval_protocol.gate_permission_requested.kind then return end
     handle_permission_request(body)

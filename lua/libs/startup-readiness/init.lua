@@ -152,7 +152,7 @@ function M.wait(opts)
     if type(payload) ~= "string" then return end
     local ok, env = pcall(json_decode.owned, payload)
     if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
-    barrier.observe(env.body, history(env.body.kind))
+    barrier.observe(env.body, history(env.body.kind, env.body))
   end)
 
   local timeout_ms = tonumber(opts.timeout_ms) or 10000

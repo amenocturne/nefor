@@ -963,7 +963,7 @@ function M.build(options)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
 
-    historical = history(body.kind)
+    historical = history(body.kind, body)
 
     if body.kind == session_protocol.session_end.kind then
       if not replay_active() then

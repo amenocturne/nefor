@@ -271,7 +271,7 @@ function M.capability_tools_spec(opts)
   local function receive(entry, before_attachment)
     if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= name) then return end
     local ev = event.decode(entry)
-    if not ev or ev.decoded.type ~= "event" or history(ev.kind) or before_attachment then return end
+    if not ev or ev.decoded.type ~= "event" or history(ev.kind, ev.body) or before_attachment then return end
     local body, from = ev.body, ev.decoded.from
     if opts.ordered_file_approval and from == "mag" then
       if body.kind == name .. ".file.detach" then

@@ -1104,16 +1104,16 @@ fn resume_loading_is_immediate_monotonic_and_clears_only_when_done() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.start", "session_id": "resume-1", "count": 200 }),
+        json!({ "kind": "sessions.replay.start", "session_id": "resume-1", "resume_id": "opening-1", "count": 200 }),
     );
     fixture_message(&mut engine, "user", "concealed replay fixture");
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.progress", "session_id": "resume-1", "replayed": 64, "total": 200 }),
+        json!({ "kind": "sessions.replay.progress", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 64, "total": 200 }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.progress", "session_id": "resume-1", "replayed": 32, "total": 200 }),
+        json!({ "kind": "sessions.replay.progress", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 32, "total": 200 }),
     );
     let progress = render_str(&mut engine);
     assert!(
@@ -1127,11 +1127,11 @@ fn resume_loading_is_immediate_monotonic_and_clears_only_when_done() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.end", "session_id": "resume-1" }),
+        json!({ "kind": "sessions.replay.end", "session_id": "resume-1", "resume_id": "opening-1" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.progress", "session_id": "resume-1", "replayed": 96, "total": 200 }),
+        json!({ "kind": "sessions.replay.progress", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 96, "total": 200 }),
     );
     let draining = render_str(&mut engine);
     assert!(
@@ -2639,10 +2639,15 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_loading", "session_id": "resume-c",
+        json!({ "kind": "sessions.resume_loading", "session_id": "resume-c", "resume_id": "opening-c",
             "request_id": "chat-transition-2" }),
     );
 
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.replay.start", "session_id": "resume-c",
+            "resume_id": "opening-c", "request_id": "chat-transition-2", "count": 100 }),
+    );
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.resume_done", "session_id": "resume-a",
@@ -2653,24 +2658,41 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.replay.end", "session_id": "resume-c",
-        "request_id": "chat-transition-2" }),
+        "resume_id": "previous-opening", "request_id": "chat-transition-2" }),
     );
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "tool-gate.mode_changed", "mode": "yolo" }),
+    );
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "chat.tool.popup_request", "id": "saved-popup", "tool": "saved-tool" }),
+    );
+    {
+        let state = engine.state_table().expect("state");
+        assert!(state.get::<bool>("replay_chunk_active").unwrap());
+        assert_ne!(
+            state.get::<Option<String>>("gate_mode").unwrap().as_deref(),
+            Some("yolo")
+        );
+        assert!(state.get::<Option<mlua::Table>>("popup").unwrap().is_none());
+    }
     let _ = render_str(&mut engine);
     assert!(engine.snapshot().contains("loading session"));
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "resume-c",
-        "resume_id": "opening-c", "request_id": "chat-transition-2", "replayed": 1 }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "resume-c",
-        "resume_id": "opening-c", "request_id": "chat-transition-2", "replayed": 1 }),
-    );
-    dispatch_event(
-        &mut engine,
         json!({ "kind": "sessions.replay.end", "session_id": "resume-c",
-        "request_id": "chat-transition-2" }),
+        "resume_id": "opening-c", "request_id": "chat-transition-2" }),
+    );
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.resume_done", "session_id": "resume-c",
+        "resume_id": "opening-c", "request_id": "chat-transition-2", "replayed": 1 }),
+    );
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.resume_done", "session_id": "resume-c",
+        "resume_id": "opening-c", "request_id": "chat-transition-2", "replayed": 1 }),
     );
     let snapshot = render_str(&mut engine);
     assert!(!snapshot.contains("loading session"), "{snapshot}");

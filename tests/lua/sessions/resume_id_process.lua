@@ -33,26 +33,44 @@ local loop = assert(require("libs.agentic-loop").new {
 loop.install()
 runtime.spawn(loop)
 
--- An old end marker is indistinguishable from the current end to existing
--- readers. Blindly republishing whole logs would make the next old input live.
-local replay_reader = require("libs.sessions.replay").reader()
-assert(replay_reader(protocol.replay_start.kind))
-assert(not replay_reader(protocol.replay_end.kind))
-assert(not replay_reader("chat.input.submit"))
+-- Exercise the counterexample at the current send boundary without expanding
+-- reconstruction's production projection. Forward the saved end immediately
+-- before the saved submit, exactly as a less selective importer would.
+local original_send = nefor.engine.send
+nefor.engine.send = function(payload, target)
+  local ev = event.decode { payload = payload }
+  if ev and ev.body.submission_id == "old-turn" then
+    local file = assert(io.open(nefor.fs.data_root() .. "/sessions/" .. sessions.current_id() .. ".jsonl", "r"))
+    for line in file:lines() do
+      local row = nefor.json.decode(line)
+      local saved = event.decode(row)
+      if saved and saved.body.fixture_stale_frame then
+        original_send(row.payload, row.target)
+      end
+    end
+    assert(file:close())
+  end
+  return original_send(payload, target)
+end
 
 local live_reader = require("libs.sessions.replay").reader()
 local context_requests = 0
 local opening, historic, stale, completed = nil, 0, 0, 0
 local ids = {}
+local stale_frames = 0
 runtime.spawn {
   name = "resume-fixture",
   receive_msg = function(entry)
     local evt = event.decode(entry)
     if not evt then return end
     local kind, body = evt.kind, evt.body
-    local historical = live_reader(kind)
-    if body.submission_id == "old-turn" then
-      assert(historical, "historic submit became live")
+    local historical = live_reader(kind, body)
+    if body.fixture_stale_frame then
+      assert(historical, "saved end disturbed current replay")
+      stale_frames = stale_frames + 1
+    end
+    if body.submission_id == "old-turn" or body.id == "old-invoke" then
+      assert(historical, "historic command became live")
     end
     assert(body.id ~= "stale-mode", "resume delivered historical mode authority")
     if kind == "conversation.context.request" then
@@ -75,7 +93,8 @@ runtime.spawn {
         stale = stale + 1
         return
       end
-      assert(stale == 1 and historic == 1 and body.replayed == 67)
+      assert(stale == 1 and historic == 1 and body.replayed == 68)
+      assert(stale_frames == 2 * (completed + 1))
       completed = completed + 1
       local witness = assert(io.open(nefor.fs.data_root() .. "/openings", "a"))
       assert(witness:write(opening .. "\n"))

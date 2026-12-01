@@ -1352,7 +1352,7 @@ function M.spawn_spec(name, command, opts)
       if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
       local body = env.body
       if (not before_attachment and entry.origin == "engine" and body.plugin == name and is_overflow(body))
-          or (not history(body.kind) and body.kind == ncp_protocol.delivery_failed.kind and body.peer == name) then
+          or (not history(body.kind, body) and body.kind == ncp_protocol.delivery_failed.kind and body.peer == name) then
         to_plugin({ env })
       end
     end,

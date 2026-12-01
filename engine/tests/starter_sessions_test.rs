@@ -1731,20 +1731,23 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
         let mut seeds = Vec::new();
         for id in ["first", "second"] {
             // A previous opening marker must not release this opening.
-            let transcript = record(serde_json::json!({
-                "kind": "sessions.resume_done", "session_id": id, "resume_id": previous,
-            })) + &record(serde_json::json!({
-                "kind": "sessions.transition_failed", "operation": "resume", "session_id": id,
-                "request_id": if id == "first" { "boot" } else { "switch" },
-                "message": "saved opening failure must not be replayed",
-            })) + &record(
-                serde_json::json!({"kind": "sessions.replay.end", "session_id": id}),
-            ) + &record(serde_json::json!({
-                "kind": "tool-gate.set_mode", "id": "stale-mode", "mode": "yolo",
-            })) + &record(
-                serde_json::json!({"kind": "chat.input.submit", "text": "old turn",
-                "submission_id": "old-turn"}),
-            ) + &record(serde_json::json!({"kind": "fixture.history"})).repeat(64)
+            let transcript = [
+                serde_json::json!({"kind": "sessions.resume_done", "session_id": id, "resume_id": previous}),
+                serde_json::json!({
+                    "kind": "sessions.transition_failed", "operation": "resume", "session_id": id,
+                    "request_id": if id == "first" { "boot" } else { "switch" },
+                    "message": "saved opening failure must not be replayed",
+                }),
+                serde_json::json!({"kind": "sessions.replay.end", "session_id": id, "fixture_stale_frame": true}),
+                serde_json::json!({
+                    "kind": "sessions.replay.end", "session_id": id, "resume_id": previous,
+                    "fixture_stale_frame": true,
+                }),
+                serde_json::json!({"kind": "tool-gate.set_mode", "id": "stale-mode", "mode": "yolo"}),
+                serde_json::json!({"kind": "chat.input.submit", "text": "old turn", "submission_id": "old-turn"}),
+                serde_json::json!({"kind": "tool.invoke", "id": "old-invoke", "name": "read_file"}),
+            ].into_iter().map(&record).collect::<String>()
+                + &record(serde_json::json!({"kind": "fixture.history"})).repeat(64)
                 + &record(serde_json::json!({
                     "kind": "chat.tool.permission_request", "id": "historic", "tool": "read_file",
                 }));
@@ -1784,7 +1787,13 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
                 .strip_prefix(&seed)
                 .expect("resume rewrote saved bytes");
             assert!(!tail.is_empty(), "resume did not record its live traffic");
-            for historical in ["old-turn", "stale-mode", "saved opening failure"] {
+            for historical in [
+                "old-turn",
+                "old-invoke",
+                "stale-mode",
+                "saved opening failure",
+                "fixture_stale_frame",
+            ] {
                 assert!(!tail.contains(historical), "copied saved row: {historical}");
             }
         }

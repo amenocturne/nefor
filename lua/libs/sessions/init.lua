@@ -16,10 +16,10 @@
 --   sessions.session_start { session_id, from_resume?, request_id?, resume_id? }
 --   sessions.session_end   { session_id }
 --   sessions.transition_failed { operation, request_id?, session_id?, message, resume_id? }
---   sessions.resume_loading { session_id, request_id? }
---   sessions.replay.start   { session_id, request_id?, count }
---   sessions.replay.progress { session_id, request_id?, replayed, total }
---   sessions.replay.end     { session_id, request_id? }
+--   sessions.resume_loading { session_id, request_id?, resume_id }
+--   sessions.replay.start   { session_id, request_id?, resume_id, count }
+--   sessions.replay.progress { session_id, request_id?, resume_id, replayed, total }
+--   sessions.replay.end     { session_id, request_id?, resume_id }
 --   sessions.resume_done    { session_id, request_id?, replayed, resume_id }
 --     ↑ emitted
 --
@@ -47,6 +47,7 @@ local actor_protocol = require("nefor.actor_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json = nefor.json
 local event = require("core.event")
+local replay = require("libs.sessions.replay")
 
 -- Lifecycle commands, failure notices and chunk framing only take effect on live delivery.
 -- Completion markers can still be replayed; consumers match the opening ID.
@@ -84,8 +85,9 @@ end
 
 -- Temporary reconstruction projection: the old persistence selection is
 -- applied only when reading. Sending every row through ordinary engine.send
--- is not a safe import: old replay.end opens the effect path mid-chunk, and
--- replay would restamp the saved entries. This never governs disk membership.
+-- is not a safe import: current live routing would restamp saved entries and
+-- not all recipients can fold arbitrary historical rows. This never governs
+-- disk membership.
 local function reconstructive_payload(saved)
   if not saved then return false end
   local decoded, kind = saved.decoded, saved.kind
@@ -132,7 +134,6 @@ local function new(options, test_hooks)
     initialised = false,
 
     -- Only imports of already-written rows occupy these synchronous chunks.
-    reading_history = false,
 
     -- Monotonic owner token for cooperative replay continuations. Session
     -- switches and shutdown invalidate queued work before touching files.
@@ -273,7 +274,7 @@ local function new(options, test_hooks)
   end
 
   local function persist_envelope(entry, kind)
-    if state.reading_history or not state.current_session_path or persistence_error then return end
+    if not state.current_session_path or persistence_error then return end
     local fh = state.current_session_file
     local pending = state.pending
     if not fh then
@@ -325,7 +326,6 @@ local function new(options, test_hooks)
       state.replay_file:close()
       state.replay_file = nil
     end
-    state.reading_history = false
     state.replay_session_id = nil
     state.replay_generation = state.replay_generation + 1
   end
@@ -406,7 +406,7 @@ local function new(options, test_hooks)
       -- lossless for valid JSONL, so one unusually large record may make a
       -- single chunk larger than REPLAY_CHUNK_BYTES.
       send_control(session_protocol.replay_start {
-        session_id = session_id, request_id = request_id,
+        session_id = session_id, request_id = request_id, resume_id = resume_id,
         count = total,
       })
       for _, decoded in ipairs(replay_entries) do
@@ -414,12 +414,12 @@ local function new(options, test_hooks)
         delivered = delivered + 1
       end
       send_control(session_protocol.replay_end {
-        session_id = session_id, request_id = request_id,
+        session_id = session_id, request_id = request_id, resume_id = resume_id,
       })
 
       if progress_due then
         send_control(session_protocol.replay_progress {
-          session_id = session_id, request_id = request_id,
+          session_id = session_id, request_id = request_id, resume_id = resume_id,
           replayed = replayed, total = total,
         })
         next_progress = replayed + progress_step
@@ -525,7 +525,7 @@ local function new(options, test_hooks)
       session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
     })
     if show_loading then
-      send_control(session_protocol.resume_loading { session_id = target_session_id, request_id = request_id })
+      send_control(session_protocol.resume_loading { session_id = target_session_id, request_id = request_id, resume_id = resume_id })
     end
     local generation = state.replay_generation
     begin_replay(reader, total, target_session_id, request_id, resume_id, show_loading, generation, function(replayed)
@@ -601,13 +601,16 @@ local function new(options, test_hooks)
     return id
   end
 
+  local history = replay.reader()
+
   -- receive_msg — runtime-driven inbound handler.
   ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
   local function receive_msg(entry, before_attachment)
     local saved = event.decode(entry)
     local kind = saved and saved.kind
-    if kind == session_protocol.replay_end.kind then state.reading_history = false end
-    persist_envelope(entry, kind)
+    local historical, frame = history(kind, saved and saved.body)
+    if not historical or frame == "start" then persist_envelope(entry, kind) end
+    if historical then return end
     if not saved then return end
     local decoded = saved.decoded
 
@@ -625,11 +628,6 @@ local function new(options, test_hooks)
     if kind == session_protocol.new_requested.kind then
       if before_attachment then return end
       do_new(decoded.body.request_id)
-      return
-    end
-
-    if kind == session_protocol.replay_start.kind then
-      state.reading_history = true
       return
     end
 
@@ -689,7 +687,6 @@ local function new(options, test_hooks)
         state.current_session_path  = nil
         state.should_prune_session  = true
         state.initialised           = false
-        state.reading_history      = false
         cancel_replay()
       end,
     }

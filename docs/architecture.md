@@ -309,6 +309,27 @@ Structured message content remains the canonical stored value. A producer that o
 
 Dynamic provider compositions may supply `agentic_loop.configure { resolve_provider_readiness = function(provider) ... end }`. The resolver returns `{ status = "pending" }`, `{ status = "ready" }`, or `{ status = "failed", message = ... }` for the selected provider. Composition calls `agentic_loop.provider_readiness_changed(provider)` after changing that state. Accepted inputs remain queued while pending, terminal initialization failure settles them without invoking a provider, and the strict model snapshot is captured only at actual run admission. Cancellation/reset removes waiting input rather than retaining it in a readiness callback. Static compositions without a dynamic readiness resolver retain immediate snapshot admission. This barrier is distinct from process liveness below.
 
+An opening has a fresh `resume_id`. The session actor tags each cooperative
+chunk and its progress with that ID; readers follow the opening and chunk in
+their own delivery order. A saved end marker cannot close the current chunk.
+Live rows between chunks are still live, and the frontend remains in resume
+mode until the matching `sessions.resume_done`. The session writer appends
+live bus rows, not copies of reconstructed rows.
+
+This is not a full historical import. The reader still projects the stored
+log for reconstruction. `engine.send` creates a new step-origin row with a new
+outer timestamp; `deliver` and `deliver_batch` go to a peer's stdin without
+appending to the canonical bus. NCP catch-up reconstructs only selected
+step-origin event routes, and native wrappers drop or translate history before
+it reaches the process. Replacing the projection needs an ordered original-row
+input for actor adapters (with opening provenance separate from row bytes),
+explicit state and effect handling by each recipient, and parity for live and
+late readers. That can first be proved in a fresh process with a config-owned
+reader; inserting original rows into the shared engine log would instead
+require a generic ordered append interface, not an engine session feature.
+In-process switching currently shares the old log and relies on actor resets;
+the process-per-session cutover removes that dependency before full import.
+
 Prompt-bearing frontends use `libs.startup-readiness` as a live-process barrier. A composition supplies `required_provider` as a function over the agentic loop's acknowledged model snapshot, so resume can change the required provider before activation completes. Only a current, non-replay `<provider>.hello` establishes provider liveness; persisted or reconstruction-authored `chat.model.set_ack` events describe selection and cannot release startup.
 
 Continuation settlement deltas describe exchange identity and status, not the raw settlement body. Text-bearing tool messages expose the shared-budget render only once it is final. Image tool messages in completion and release deltas carry media type but no image content; the provider reads the original image from local canonical context.

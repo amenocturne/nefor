@@ -1927,7 +1927,7 @@ local function new(opts, test_hooks)
     local body = decoded.body
     local kind = body.kind
 
-    historical = history(kind)
+    historical = history(kind, body)
     -- Engine shutdown — sessions handles persistence; nothing for us.
     if kind == actor_protocol.shutdown.kind then return end
 

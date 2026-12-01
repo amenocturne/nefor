@@ -677,7 +677,7 @@ local function replay_event_is_current(msg, state)
 end
 
 local function handle_resume_loading(msg, state)
-  if not replay_event_is_current(msg, state) then return state, {} end
+  if msg.resume_id ~= state.resume_id or not replay_event_is_current(msg, state) then return state, {} end
   return shallow_merge(state, {
     resume_loading = {
       session_id = msg.session_id,
@@ -689,7 +689,8 @@ local function handle_resume_loading(msg, state)
 end
 
 local function handle_replay_start(msg, state)
-  if not replay_event_is_current(msg, state) then return state, {} end
+  if state.replay_chunk_active or msg.resume_id ~= state.resume_id
+      or not replay_event_is_current(msg, state) then return state, {} end
   if state.resume_loading == nil then
     return shallow_merge(state, { replay_mode = true, replay_chunk_active = true }), {}
   end
@@ -707,7 +708,7 @@ local function handle_replay_start(msg, state)
 end
 
 local function handle_replay_progress(msg, state)
-  if not replay_event_is_current(msg, state) or state.resume_loading == nil then
+  if msg.resume_id ~= state.resume_id or not replay_event_is_current(msg, state) or state.resume_loading == nil then
     return state, {}
   end
   local previous = state.resume_loading.replayed or 0
@@ -723,9 +724,10 @@ local function handle_replay_progress(msg, state)
 end
 
 local function handle_replay_end(msg, state)
-  if not replay_event_is_current(msg, state) then return state, {} end
+  if not state.replay_chunk_active or msg.resume_id ~= state.resume_id
+      or not replay_event_is_current(msg, state) then return state, {} end
   local patch = { replay_chunk_active = NIL_SENTINEL }
-  if state.resume_loading == nil then patch.replay_mode = NIL_SENTINEL end
+  if state.resume_loading == nil and state.resume_id == nil then patch.replay_mode = NIL_SENTINEL end
   return shallow_merge(state, patch), {}
 end
 

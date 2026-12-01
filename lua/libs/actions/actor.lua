@@ -91,7 +91,7 @@ function M.new(opts)
     local ev = event.decode(raw)
     if not ev or ev.decoded.type ~= "event" or (raw.target ~= nil and raw.target ~= name) then return end
     local env, body = ev.decoded, ev.body
-    if raw.origin == "step" and history(body.kind) then return end
+    if raw.origin == "step" and history(body.kind, body) then return end
     if before_attachment then return end
     if raw.origin == "engine" and env.from == "engine" then
       local disconnected = body.kind == engine.plugin_transport_failed.kind
