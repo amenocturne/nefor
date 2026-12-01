@@ -84,6 +84,10 @@ If no `init.lua` is found, the engine prints a friendly error pointing at the RE
 - `just fmt` — rustfmt.
 - `just build` — release build into `target/release/`.
 
+Development builds omit debug information for workspace crates and dependencies.
+For source-level backtraces, opt in with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`;
+for full debugger information, use `CARGO_PROFILE_DEV_DEBUG=2`.
+
 ## Protocol docs
 
 - Current NCP behavior: `docs/protocol.md`.

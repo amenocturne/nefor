@@ -32,9 +32,9 @@ time = { version = "0.3", features = ["formatting", "parsing", "serde", "serde-w
 semver = "1"
 
 [profile.dev]
-# Line tables preserve source-level backtraces while avoiding the cost and disk
-# footprint of full local-variable debug information in routine development.
-debug = 1
+# Keep routine builds smaller and faster. Opt in with
+# CARGO_PROFILE_DEV_DEBUG=line-tables-only or CARGO_PROFILE_DEV_DEBUG=2.
+debug = false
 
 # MAG evaluates workflow libraries at runtime, including on every fresh lead
 # session. Keep that interpreter responsive in otherwise unoptimized builds.
