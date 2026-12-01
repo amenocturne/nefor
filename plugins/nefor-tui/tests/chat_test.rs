@@ -1985,7 +1985,7 @@ fn single_escape_waits_then_steers_only_when_a_message_is_queued() {
 }
 
 #[test]
-fn mag_overflow_discards_only_the_queued_row_and_shows_the_error() {
+fn mag_overflow_discards_the_queued_row_and_leaves_turn_controls_idle() {
     let mut engine = Engine::new(80, 24).expect("engine");
     load_chat_scenario(&mut engine);
     let _ = render_str(&mut engine);
@@ -1999,7 +1999,17 @@ fn mag_overflow_discards_only_the_queued_row_and_shows_the_error() {
         &[submission_id(&submitted)],
     );
     let _ = render_str(&mut engine);
+    let turn = fixture_turn(&mut engine);
+    assert_eq!(
+        engine
+            .state_table()
+            .expect("state")
+            .get::<String>("active_turn_id")
+            .expect("projected active turn"),
+        turn.turn_id
+    );
     submit_text(&mut engine, "discarded-follow-up");
+    let _ = engine.take_emit_queue();
     let _ = render_str(&mut engine);
     type_text(&mut engine, "unsent-draft");
     let before = render_snapshot(&mut engine);
@@ -2022,6 +2032,25 @@ fn mag_overflow_discards_only_the_queued_row_and_shows_the_error() {
     assert!(after.contains("MAG delivery queue overflowed"), "{after}");
     assert!(after.contains("Its outcome is unknown."), "{after}");
     assert!(!after.contains("[thinking..."), "{after}");
+
+    for _ in "unsent-draft".chars() {
+        engine.handle_key(key("backspace")).expect("clear draft");
+    }
+    submit_text(&mut engine, "/stop");
+    let stop_emits = engine.take_emit_queue();
+    engine.handle_key(key("escape")).expect("first escape");
+    engine.handle_key(key("escape")).expect("second escape");
+    let escape_emits = engine.take_emit_queue();
+    let rewind = render_snapshot(&mut engine);
+
+    assert!(
+        escape_emits.is_empty() && stop_emits.is_empty(),
+        "idle controls must not send requests: Esc={escape_emits:?}, /stop={stop_emits:?}"
+    );
+    assert!(
+        rewind.contains("rewind to a prompt"),
+        "double Esc should open rewind: {rewind}"
+    );
 }
 
 #[test]

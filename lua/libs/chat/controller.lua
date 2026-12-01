@@ -839,6 +839,9 @@ local function handle_error_append(msg, state)
     next_state = shallow_merge(next_state, {
       runs = runs,
       in_flight = NIL_SENTINEL,
+      active_turn_id = NIL_SENTINEL,
+      active_turn_entry_start = NIL_SENTINEL,
+      turn_discarded_assistant = NIL_SENTINEL,
     })
     next_state = queued_input.discard(next_state)
     next_state = preview_state.prune(next_state, runs)
