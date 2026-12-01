@@ -1583,6 +1583,19 @@ compile_graph(left &&& right)"#,
             }
         }
         assert_eq!(calls.len(), 2);
+        let unrelated = json!({"kind": "action.result", "caller": "basic-tools", "id": calls[0], "error": "wrong caller"});
+        handle_event(
+            &tx,
+            "actions",
+            unrelated.as_object().unwrap(),
+            &host,
+            &mut active,
+            &mut bridge,
+        )
+        .await
+        .unwrap();
+        assert!(bridge.owns_action(&calls[0]));
+        assert!(!active.is_empty());
         let reply = json!({"kind": "action.result", "caller": "mag", "id": calls[0], "output": {"stdout": "x".repeat(16 * 1024 * 1024), "stderr": "", "termination": {"kind":"code","code":0}}});
         handle_event(
             &tx,

@@ -32,11 +32,17 @@ function M.new(opts)
     })
   end
 
-  local function settle(entry, fields)
+  local function terminal(entry, fields)
     if entry.native_id then remove(entry) end
-    if not reply(entry, fields) then
-      on_loss(entry.peer, "Capability response authority unavailable; accepted outcomes are unknown")
-    end
+    return reply(entry, fields)
+  end
+
+  local function response_lost(entry)
+    on_loss(entry.peer, "Capability response authority unavailable; accepted outcomes are unknown")
+  end
+
+  local function settle(entry, fields)
+    if not terminal(entry, fields) then response_lost(entry) end
   end
 
   local function lose(peer, backend, message)
@@ -55,12 +61,13 @@ function M.new(opts)
   end
 
   local function cancel_native(entry)
-    if not entry.cancellable then return end
+    if not entry.cancellable then return true end
     local ok, fault = entry.backend.client.cancel(entry.native_id)
-    if ok then return end
+    if ok then return true end
     local message = "Capability cancellation publication failed; accepted outcomes are unknown"
     if unavailable(fault) then lose(entry.peer, entry.backend, message)
     else on_loss(entry.peer, message) end
+    return false
   end
 
   local function receive(raw, before_attachment)
@@ -129,9 +136,10 @@ function M.new(opts)
             if entry and not publish(entry, action.stream, {
               stream = body.stream, text = body.text, skipped_bytes = body.skipped_bytes,
             }) then
-              settle(entry, { error_code = "output_rejected",
+              local replied = terminal(entry, { error_code = "output_rejected",
                 error = "Capability stream publication failed; prior effects are unknown" })
-              cancel_native(entry)
+              -- Cancellation failure already reports loss, even if the reply also failed.
+              if cancel_native(entry) and not replied then response_lost(entry) end
             end
           else
             if body.kind == peer .. ".goodbye" then

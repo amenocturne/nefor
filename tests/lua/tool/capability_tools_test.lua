@@ -533,6 +533,26 @@ for _, stream_failure in ipairs({ false, true }) do
   nefor.engine.deliver, nefor.engine.send = deliver, send
 end
 
+-- Even when stream, terminal (including fallback), and cancel all fail,
+-- report the loss once and never let a late native reply recreate the waiter.
+direct(action.request { id = "multiple-rejections", operation = "shell.script", args = {
+  script = "sleep 9", cwd = ".", timeout = { present = false, milliseconds = 0 },
+} })
+local rejected_native_id = native_id()
+local before_losses = #losses
+nefor.engine.send = function(payload)
+  local kind = json.decode(payload).body.kind
+  if kind == action.stream.kind or kind == action.result.kind then error("frame_too_large") end
+  return send(payload)
+end
+nefor.engine.deliver = function() error("typed_admission", 0) end
+basic.from_plugin({ { body = { kind = "capability.stream", id = rejected_native_id,
+  stream = "stdout", text = "rejected" } } })
+eq(#losses, before_losses + 1, "combined stream, terminal, and cancel failure signals loss once")
+nefor.engine.deliver, nefor.engine.send = deliver, send
+basic.from_plugin({ { body = { kind = "capability.result", id = rejected_native_id, output = "late" } } })
+eq(result_count("multiple-rejections"), 0, "late reply is inert even after combined rejection")
+
 -- Native readiness is independent of tool advertisements, in either order.
 do
   local barrier = require("libs.startup-readiness")._new {

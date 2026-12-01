@@ -755,10 +755,10 @@ async fn handle_event(
         // A capability response correlated to a kernel-minted request id.
         // Unknown ids are dropped inside the kernel (no open correlation), so
         // forwarding every tool.result while any run is live is safe.
-        bridge::ACTION_STREAM if bridge.action_reply(source, body, false) => {
+        bridge::ACTION_STREAM if bridge.action_reply(source, PLUGIN_NAME, body, false) => {
             handle_tool_stream(out_tx, body, host, bridge).await
         }
-        bridge::ACTION_RESULT if bridge.action_reply(source, body, true) => {
+        bridge::ACTION_RESULT if bridge.action_reply(source, PLUGIN_NAME, body, true) => {
             let id = in_reply_to.unwrap_or_default();
             let advanced = host.bus_response(id, body.get("output"), body.get("error").and_then(Value::as_str), None)?;
             flush_emits(out_tx, host, bridge).await?;

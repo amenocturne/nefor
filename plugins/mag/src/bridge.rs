@@ -100,10 +100,11 @@ impl CapabilityBridge {
     pub fn action_reply(
         &mut self,
         source: &str,
+        caller: &str,
         body: &Map<String, Value>,
         terminal: bool,
     ) -> bool {
-        if source != self.actions || body.get("caller").and_then(Value::as_str).is_none() {
+        if source != self.actions || body.get("caller").and_then(Value::as_str) != Some(caller) {
             return false;
         }
         let Some(id) = body.get("id").and_then(Value::as_str) else {
