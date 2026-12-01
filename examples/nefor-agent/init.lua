@@ -179,6 +179,7 @@ if instruction_cwd == nil or instruction_cwd == "" then instruction_cwd = "." en
 local project_skills = skill_tools.project_notice(skills_folders, nefor.engine.cwd())
 local prompts        = require("config.prompts").load(STARTER_ROOT)
 
+local file_approval_gate
 local lifecycle_hwm = 0
 local overflowed = {}
 local provider_peers = {}
@@ -191,6 +192,11 @@ function dispatch(current_log)
       local ok, decoded = pcall(nefor.json.decode, entry.payload)
       local body = ok and type(decoded) == "table" and decoded.body or nil
       if type(body) == "table" then
+        if (body.kind == engine_protocol.plugin_transport_failed.kind
+            or body.kind == engine_protocol.plugin_process_terminated.kind)
+            and (body.plugin == file_approval_gate or body.plugin == "basic-tools") then
+          pcall(nefor.engine.deliver, "mag", entry.payload)
+        end
         if body.kind == engine_protocol.plugin_transport_failed.kind and body.phase == "write"
             and type(body.reason) == "table" and body.reason.kind == "queue_overflow"
             and (body.plugin == "mag" or provider_peers[body.plugin]) then
@@ -366,6 +372,7 @@ local model_context_policy = require("libs.model-context-policy")
 -- each tool, below where the tools are built; the gate has no per-tool
 -- settings except `--deny <tool>`, an explicit restriction this starter does
 -- not use.
+file_approval_gate = tool_settings.gate
 local tool_gate_argv = { executables["tool-gate"] }
 
 -- Tool-validator owns command classification: what running a command means

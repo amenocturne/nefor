@@ -95,7 +95,13 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
     assert_eq!(rows("mag.run_result").len(), 1, "{case}: {trace}");
     assert_eq!(
         rows("mag.run_result")[0]["status"],
-        if completes { "completed" } else { "killed" },
+        if completes {
+            "completed"
+        } else if case == "interrupt-first" {
+            "failed"
+        } else {
+            "killed"
+        },
         "{case}: {trace}"
     );
     let model = fs::read_to_string(dir.join("model.jsonl")).unwrap();
@@ -115,7 +121,7 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
         );
     }
     let position = |row: &Value| events.iter().position(|event| event == row).unwrap();
-    let source = rows("basic-tools.tool.invoke");
+    let source = rows("basic-tools.file.execute");
     let native = rows("capability.result");
     let actions = rows("action.request");
     let edited = fs::read_to_string(dir.join("edited.txt")).unwrap();
@@ -148,50 +154,52 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
         .into_iter()
         .filter(|row| row["id"] == popup[0]["id"])
         .collect();
-    assert_eq!(outer.len(), 1, "{case}: {trace}");
+    assert!(rows("basic-tools.tool.invoke").is_empty(), "{trace}");
+    let cancel = rows("tool-gate.tool.cancel");
+    let allow = rows("tool.permission_response");
+    let verdict = rows("tool.file_allowed");
+    assert!(rows("action.cancel").is_empty(), "{trace}");
     if completes {
-        assert!(outer[0]["error"].is_null(), "{case}: {trace}");
-    } else {
+        assert_eq!(outer.len(), 1, "{trace}");
+        assert!(outer[0]["error"].is_null(), "{trace}");
+    } else if case == "cancel-first" {
         assert_eq!(
-            outer[0]["error"], "tool invocation canceled",
-            "{case}: {trace}"
+            (cancel.len(), outer.len(), allow.len(), verdict.len()),
+            (1, 1, 1, 0),
+            "{trace}"
         );
-        let cancel = rows("tool-gate.tool.cancel");
-        let allow = rows("tool.permission_response");
-        assert_eq!(cancel.len(), 1, "{case}: {trace}");
+        assert_eq!(outer[0]["error"], "tool invocation canceled", "{trace}");
         assert_eq!(cancel[0]["id"], popup[0]["id"]);
-        assert_eq!(
-            allow.len(),
-            if case == "cancel-first" { 1 } else { 2 },
-            "{case}: {trace}"
-        );
-        for response in &allow {
-            assert_eq!(response["id"], popup[0]["id"]);
-        }
-        if case == "cancel-first" {
-            assert!(
-                position(cancel[0]) < position(outer[0]) && position(outer[0]) < position(allow[0])
-            );
-        } else {
-            assert!(
-                position(allow[0]) < position(cancel[0])
-                    && position(source[0]) < position(outer[0])
-            );
-            if case == "after-dispatch" {
-                assert!(position(native[0]) < position(cancel[0]));
-            }
-        }
-        assert_eq!(rows("action.cancel").len(), dispatches, "{case}: {trace}");
+        assert_eq!(allow[0]["id"], popup[0]["id"]);
         assert!(
-            rows("action.result").is_empty(),
-            "{case}: late native reply reached the waiter: {trace}"
+            position(cancel[0]) < position(outer[0]) && position(outer[0]) < position(allow[0])
         );
+    } else {
+        assert!(outer.is_empty(), "detached tool reply escaped: {trace}");
+        assert_eq!((allow.len(), verdict.len()), (2, 1), "{trace}");
+        assert_eq!(verdict[0]["id"], popup[0]["id"]);
+        assert!(allow.iter().all(|body| body["id"] == popup[0]["id"]));
+        if matches!(case, "approval-first" | "interrupt-first") {
+            assert_eq!(cancel.len(), 1, "{trace}");
+            assert_eq!(source[0]["subscribed"], false);
+            assert!(position(allow[0]) < position(cancel[0]));
+            assert!(position(rows("mag.run_result")[0]) < position(source[0]));
+        } else {
+            let detach = rows("basic-tools.file.detach");
+            assert_eq!(detach.len(), 1, "{trace}");
+            assert_eq!(source[0]["subscribed"], true);
+            assert!(position(native[0]) < position(detach[0]));
+        }
     }
 }
 
 #[tokio::test]
 async fn approval_first_commits_the_edited_file_once() {
     check("approval-first", 1, false, "safe").await;
+}
+#[tokio::test]
+async fn approval_first_survives_terminating_interrupt() {
+    check("interrupt-first", 1, false, "safe").await;
 }
 #[tokio::test]
 async fn cancel_first_prevents_dispatch() {
@@ -217,10 +225,12 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value], read_only: b
     let manual = mode == "safe" && !read_only;
     for (kind, count) in [
         ("tool-gate.tool.invoke", 2),
-        ("basic-tools.tool.prepare", 2),
+        ("basic-tools.file.assess", 2),
+        ("basic-tools.tool.prepare", 0),
         ("chat.tool.permission_request", if manual { 2 } else { 0 }),
         ("tool.permission_response", if manual { 2 } else { 0 }),
-        ("basic-tools.tool.invoke", if manual { 2 } else { 1 }),
+        ("basic-tools.file.execute", if manual { 2 } else { 1 }),
+        ("basic-tools.tool.invoke", 0),
         ("action.request", 1),
         ("capability.result", 1),
         ("action.result", 1),
@@ -260,7 +270,7 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value], read_only: b
     };
     assert!(error.contains(refusal), "{mode}: {invalid}");
     let expected_action = if read_only { "read_file" } else { "write_file" };
-    assert_eq!(rows("basic-tools.tool.invoke")[0]["name"], expected_action);
+    assert_eq!(rows("basic-tools.file.execute")[0]["name"], expected_action);
     assert!(sibling["error"].is_null(), "{mode}: {sibling}");
     assert_eq!(
         rows("action.request")[0]["args"]["path"],
@@ -269,7 +279,7 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value], read_only: b
     if manual {
         let responses = rows("tool.permission_response");
         assert_eq!(&responses[1]["id"], outer("original.txt"));
-        let invokes = rows("basic-tools.tool.invoke");
+        let invokes = rows("basic-tools.file.execute");
         assert_eq!(invokes[1]["args"]["path"], path("edited.txt"));
         assert_eq!(invokes[1]["args"]["new_string"], 42);
         assert!(

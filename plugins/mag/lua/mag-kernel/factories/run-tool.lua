@@ -1,5 +1,5 @@
--- The node holds each call open through approval and dispatch. The gate
--- supplies the verdict (including any permission response or argument edit).
+-- File slots register a one-shot continuation with the MAG host. The gate
+-- orders approval against cancellation; the graph only subscribes to the result.
 -- The factory forwards the agent's policy and tool scope, then
 -- emits one handle for the batch so the next turn sees all answers together.
 
@@ -225,7 +225,7 @@ function M.construct(id, params, emit, deps)
 
     batch_seq = batch_seq + 1
     local bid = batch_seq
-    batches[bid] = { expected = #calls, received = 0, results = {}, output_paths = {}, interrupted = {}, dispatched = {}, call_refs = by_index,
+    batches[bid] = { expected = #calls, received = 0, results = {}, output_paths = {}, interrupted = {}, call_refs = by_index,
       standalone = input_tag == PENDING_CALLS, control_metadata = control_metadata,
       cancel_group = metadata and metadata.cancel_group }
 
@@ -255,7 +255,8 @@ function M.construct(id, params, emit, deps)
             allowlist = allowlist,
             request_local_tools = local_tools and #local_tools > 0 and local_tools or nil,
             approval_policy = approval_policy,
-            caller_dispatch = true,
+            file_continuation = (call_name == "read_file" or call_name == "read_image"
+              or call_name == "write_file") or nil,
           },
           -- Opaque correlation ref, echoed back on the reply: which batch + slot,
           -- plus the model's call id / name for the assembled result entry.
@@ -280,14 +281,6 @@ function M.construct(id, params, emit, deps)
     local input = activation.messages[1]
     return handle_calls(input.message.value, input.tag, activation.firing_id,
       input.arrival and input.arrival.control_metadata)
-  end
-
-  function instance.handle_observation(observation, ref)
-    if observation.operation ~= "tool_approved" or not ref then return end
-    local batch = batches[ref.batch]
-    if not batch or batch.results[ref.index] or batch.dispatched[ref.index] then return end
-    batch.dispatched[ref.index] = true
-    emit(sign({ kind = "tool.execute_approved", id = observation.id }))
   end
 
   -- Routing cancels in-flight tool requests before this handler drops batches.

@@ -25,7 +25,11 @@ local function witness(body)
   assert(file:close())
 end
 local function kill()
-  emit { kind = "mag.kill_run", id = "kill", run_id = "approval-order" }
+  if CASE == "interrupt-first" then
+    emit { kind = "mag.interrupt_run", terminate = true, run_id = "approval-order" }
+  else
+    emit { kind = "mag.kill_run", id = "kill", run_id = "approval-order" }
+  end
 end
 
 local mag = actor.identity_spec("mag", { BIN .. "/mag-plugin", "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate" })
@@ -35,7 +39,7 @@ mag.to_plugin = function(envs)
   for _, env in ipairs(envs) do
     -- Approval was already processed in the gate. Exercise the schedule where
     -- a separate approval notification does not reach the node before cancel.
-    if CASE == "approval-first" and not canceled and env.body.kind == "tool.approved" then
+    if (CASE == "approval-first" or CASE == "interrupt-first") and not canceled and env.body.kind == "tool.file_allowed" then
       delayed_approvals[#delayed_approvals + 1] = env
     else
       mag_delivery { env }
@@ -90,7 +94,7 @@ local function finish()
   emit { kind = "test.finish" }
 end
 local function finish_cancel()
-  if killed and drained and native_results == source_dispatches
+  if killed and drained and source_dispatches == (CASE == "cancel-first" and 0 or 1) and native_results == source_dispatches
       and (source_dispatches == 0 or detached) then finish() end
 end
 actor.spawn { name = "test-driver", receive_msg = function(entry)
@@ -122,12 +126,22 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     else
       popup = b
       if CASE ~= "cancel-first" then approve() end
-      if CASE == "approval-first" or CASE == "cancel-first" then kill() end
+      if CASE == "approval-first" or CASE == "interrupt-first" or CASE == "cancel-first" then kill() end
     end
+  elseif b.kind == "basic-tools.file.execute" then
+    if CASE == "approval-first" and not b.test_duplicate then
+      local duplicate = nefor.json.decode(nefor.json.encode(b))
+      duplicate.test_duplicate = true
+      require("core.envelope").emit_as("mag", nil, duplicate)
+    end
+    if b.test_duplicate then return end
+    witness(b)
+    source_dispatches = source_dispatches + 1
+    if not b.subscribed then emit { kind = "test.detached" } end
   elseif b.kind == "basic-tools.tool.invoke" then
     witness(b)
     source_dispatches = source_dispatches + 1
-  elseif b.kind == "action.cancel" then
+  elseif b.kind == "basic-tools.file.detach" then
     witness(b)
     emit { kind = "test.detached" }
   elseif b.kind == "test.detached" then
@@ -136,8 +150,8 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     finish_cancel()
   elseif b.kind == "conversation.fact.recorded" then
     if b.event.kind == "tool_result_recorded" or b.event.kind == "tool_error_recorded" then witness(b) end
-  elseif b.kind == "tool.approved" or b.kind == "tool-gate.tool.cancel" or b.kind == "action.request"
-      or b.kind == "tool-gate.tool.invoke" or b.kind == "basic-tools.tool.prepare"
+  elseif b.kind == "tool.file_allowed" or b.kind == "tool-gate.tool.cancel" or b.kind == "action.request"
+      or b.kind == "tool-gate.tool.invoke" or b.kind == "basic-tools.file.assess" or b.kind == "basic-tools.tool.prepare"
       or b.kind == "action.result" or b.kind == "tool.permission_response" or b.kind == "mag.kill_run" then
     witness(b)
   elseif b.kind == "tool.result" then
@@ -148,8 +162,6 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     end
     if popup and b.id == popup.id and b.error == "tool invocation canceled" then
       canceled = true
-      mag_delivery(delayed_approvals)
-      delayed_approvals = {}
       -- Duplicate allow (or stale first allow), then a gate FIFO barrier.
       approve()
       emit { kind = "tool-gate.set_mode", mode = "safe" }
@@ -162,7 +174,17 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     mode_ready = true
   elseif b.kind == "mag.run_result" then
     witness(b)
-    if b.status == "killed" then killed = true; finish_cancel() else finish() end
+    if b.status == "killed" or (CASE == "interrupt-first" and b.status == "failed") then
+      killed = true
+      if CASE ~= "cancel-first" then
+        canceled = true
+        for _, verdict in ipairs(delayed_approvals) do mag_delivery { verdict, verdict } end
+        delayed_approvals = {}
+        approve()
+        emit { kind = "tool-gate.set_mode", mode = "safe" }
+      end
+      finish_cancel()
+    else finish() end
   elseif b.kind == "test.native_seen" then
     native_results = native_results + 1
     finish_cancel()

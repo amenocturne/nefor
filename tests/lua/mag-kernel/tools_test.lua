@@ -166,25 +166,12 @@ do
   for _, arrival in ipairs(collect_kind(events, "mag.arrival")) do
     assert_eq(arrival.control_metadata, nil, "no conversation lookup for standalone calls")
   end
-  assert_eq(count_kind(bus, "tool.execute_approved"), 0, "no execution before allow")
-  assert_true(not router:bus_observation({ id = "unknown", operation = "tool_approved" }))
-  for _ = 1, 2 do
-    assert_true(router:bus_observation({ id = requests[2].id, operation = "tool_approved" }))
-  end
-  local dispatches = collect_kind(bus, "tool.execute_approved")
-  assert_eq(#dispatches, 1, "duplicate allow does not dispatch twice")
-  assert_eq(dispatches[1].id, requests[2].id, "dispatch reuses the second batch correlation")
-  assert_eq(#handles, 0, "allow is not a terminal result")
   for index, label in ipairs({ "second", "first" }) do
     assert_true(router:bus_response({ id = requests[3 - index].id, result = { output = label } }))
     assert_eq(#handles, index, "each reply completes only its own batch")
     assert_eq(#handles[index].results, 1, "one result in each batch")
     assert_eq(handles[index].results[1].id, "same-id")
     assert_eq(handles[index].results[1].output.output, label)
-    assert_true(not router:bus_observation({ id = requests[3-index].id, operation = "tool_approved" }),
-      "late allow cannot reach a settled or cancelled batch")
-    assert_eq(count_kind(bus, "tool.execute_approved"), 1)
-
     local arrivals = collect_kind(events, "mag.arrival")
     local output = arrivals[#arrivals]
     assert_eq(output.wire, handle_wire)
@@ -260,7 +247,6 @@ do
     assert_eq(inv.from, "rt", "invoke is id-signed")
     assert_true(inv.request ~= nil, "invoke carries a request payload")
     assert_eq(inv.request.approval_policy, "ReadOnly", "invoke carries the agent's approval policy by name")
-    assert_true(inv.request.caller_dispatch, "tools node retains control of dispatch")
     assert_true(inv.request["da-policy"] == nil, "the wire names no approval mechanism")
     assert_true(inv.request.allowlist ~= tools, "invoke carries a copy of the tool scope")
     assert_true(nefor.json.is_array(inv.request.allowlist), "invoke carries a marked allowlist")

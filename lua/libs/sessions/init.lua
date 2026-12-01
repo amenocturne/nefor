@@ -253,7 +253,9 @@ local function new(options, test_hooks)
     local ok, decoded = pcall(json_decode.owned, entry.payload)
     if ok and type(decoded) == "table" and type(decoded.body) == "table" then
       local kind = decoded.body.kind
-      if action_protocol.is_transport(kind) then return end
+      if action_protocol.is_transport(kind) or kind == "basic-tools.file.assess"
+          or kind == "basic-tools.file.execute" or kind == "basic-tools.file.detach"
+          or kind == "tool.file_allowed" then return end
       if kind == tool_protocol.registered.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.registered)) then return end
       if kind == tool_protocol.advertise.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.advertise)) then
         for _, schema in ipairs(decoded.body.tools or {}) do schema.display = nil end

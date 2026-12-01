@@ -19,12 +19,27 @@ pub const ACTION_STREAM: &str = "action.stream";
 
 const TOOL_INVOKE: &str = "tool.invoke";
 const TOOL_CANCEL: &str = "tool.cancel";
-pub const TOOL_APPROVED: &str = "tool.approved";
-pub const TOOL_EXECUTE_APPROVED: &str = "tool.execute_approved";
 const PROVIDER_INVOKE_REQUEST: &str = "conversation.provider.invoke.request";
 const PROVIDER_CANCEL_REQUEST: &str = "conversation.provider.cancel.request";
 const PROVIDER_EVENT: &str = "conversation.provider.event";
 const CONVERSATION_MANAGER: &str = "conversation-manager";
+
+pub const FILE_ALLOWED: &str = "tool.file_allowed";
+const FILE_SOURCE: &str = "basic-tools";
+
+// A node's right to dispatch once outlives its subscription. No Lua actor,
+// run context, or original argument payload is retained here.
+struct FileContinuation {
+    name: String,
+    from: Value,
+    invocation: Value,
+    phase: FilePhase,
+}
+
+enum FilePhase {
+    Deciding { subscribed: bool },
+    Dispatched,
+}
 
 struct PendingProvider {
     provider: String,
@@ -46,6 +61,11 @@ pub struct CapabilityBridge {
     gate: String,
     actions: String,
     pending_actions: HashSet<String>,
+    files: HashMap<String, FileContinuation>,
+    file_sequence: u64,
+    file_dispatch_sequence: u64,
+    gate_lost: bool,
+    file_source_lost: bool,
 }
 
 impl CapabilityBridge {
@@ -55,43 +75,35 @@ impl CapabilityBridge {
             gate: gate.into(),
             actions: actions.into(),
             pending_actions: HashSet::new(),
+            files: HashMap::new(),
+            file_sequence: 0,
+            file_dispatch_sequence: 0,
+            gate_lost: false,
+            file_source_lost: false,
         }
-    }
-
-    pub fn is_tool_gate(&self, source: &str) -> bool {
-        source == self.gate
-    }
-
-    pub fn gate_cancel(&self, id: &str) -> Map<String, Value> {
-        gate_cancel(&self.gate, id)
     }
 
     pub fn forget(&mut self, request_id: &str) {
         self.pending_providers.remove(request_id);
         self.pending_actions.remove(request_id);
+        self.files.remove(request_id);
     }
 
     pub fn clear(&mut self) {
         self.pending_providers.clear();
         self.pending_actions.clear();
+        self.files.clear();
     }
 
     pub fn translate_emit(
         &mut self,
-        mut body: Map<String, Value>,
+        body: Map<String, Value>,
     ) -> Result<Vec<Map<String, Value>>, &'static str> {
         const RETIRED_MARKER: &str = "workflow_node";
         const REJECTION: &str =
             "tool.invoke no longer accepts `workflow_node`; use the workflow action endpoint";
         Ok(match body.get("kind").and_then(Value::as_str) {
             Some(TOOL_CANCEL) => self.translate_cancel(&body),
-            Some(TOOL_EXECUTE_APPROVED) => {
-                body.insert(
-                    "kind".into(),
-                    Value::String(format!("{}.{TOOL_EXECUTE_APPROVED}", self.gate)),
-                );
-                vec![body]
-            }
             Some(TOOL_INVOKE) if body.contains_key(RETIRED_MARKER) => return Err(REJECTION),
             Some(TOOL_INVOKE)
                 if body.get("class").and_then(Value::as_str) == Some(ACTION_CLASS) =>
@@ -107,10 +119,127 @@ impl CapabilityBridge {
                 {
                     return Err(REJECTION);
                 }
-                vec![gate_invoke(&self.gate, &body)]
+                let mut request = gate_invoke(&self.gate, &body);
+                if body
+                    .get("args")
+                    .and_then(|args| args.get("file_continuation"))
+                    == Some(&Value::Bool(true))
+                {
+                    self.register_file(&mut request)?;
+                    if let Some(assessment) = file_assessment(&request) {
+                        return Ok(vec![request, assessment]);
+                    }
+                }
+                vec![request]
             }
             _ => vec![body],
         })
+    }
+
+    fn register_file(&mut self, request: &mut Map<String, Value>) -> Result<(), &'static str> {
+        if self.gate_lost || self.file_source_lost {
+            return Err("File approval service or executor unavailable");
+        }
+        let invalid = "invalid file continuation provenance";
+        let id = request.get("id").and_then(Value::as_str).ok_or(invalid)?;
+        let name = request
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| matches!(*name, "read_file" | "read_image" | "write_file"))
+            .ok_or(invalid)?;
+        let from = request.get("from").ok_or(invalid)?;
+        let invocation = request.get("invocation").ok_or(invalid)?;
+        if invocation.get("actor_id") != Some(from)
+            || invocation.get("capability_id").and_then(Value::as_str) != Some(id)
+            || self.files.contains_key(id)
+        {
+            return Err(invalid);
+        }
+        self.files.insert(
+            id.to_owned(),
+            FileContinuation {
+                name: name.to_owned(),
+                from: from.clone(),
+                invocation: invocation.clone(),
+                phase: FilePhase::Deciding { subscribed: true },
+            },
+        );
+        self.file_sequence += 1;
+        request.insert("file_approval".into(), self.file_sequence.into());
+        Ok(())
+    }
+
+    pub fn file_allowed(
+        &mut self,
+        source: &str,
+        body: &Map<String, Value>,
+    ) -> Option<Map<String, Value>> {
+        if source != self.gate {
+            return None;
+        }
+        let id = body.get("id")?.as_str()?;
+        let args = body.get("args")?;
+        let continuation = self.files.get_mut(id)?;
+        let FilePhase::Deciding { subscribed } = continuation.phase else {
+            return None;
+        };
+        self.file_dispatch_sequence += 1;
+        let command = Map::from_iter([
+            ("kind".into(), "basic-tools.file.execute".into()),
+            ("id".into(), id.into()),
+            ("name".into(), continuation.name.clone().into()),
+            ("from".into(), continuation.from.clone()),
+            ("invocation".into(), continuation.invocation.clone()),
+            ("args".into(), args.clone()),
+            ("sequence".into(), self.file_dispatch_sequence.into()),
+            ("subscribed".into(), subscribed.into()),
+        ]);
+        if subscribed {
+            continuation.phase = FilePhase::Dispatched;
+        } else {
+            self.files.remove(id);
+        }
+        Some(command)
+    }
+
+    pub fn accept_tool_result(&mut self, source: &str, id: &str) -> bool {
+        let Some(file) = self.files.get(id) else {
+            return source != FILE_SOURCE;
+        };
+        let (expected, subscribed) = match file.phase {
+            FilePhase::Deciding { subscribed } => (self.gate.as_str(), subscribed),
+            FilePhase::Dispatched => (FILE_SOURCE, true),
+        };
+        if source != expected {
+            return false;
+        }
+        self.files.remove(id);
+        subscribed
+    }
+
+    pub fn file_service_lost(&mut self, peer: &str) -> Vec<String> {
+        if peer == self.gate {
+            self.gate_lost = true;
+        }
+        if peer == FILE_SOURCE {
+            self.file_source_lost = true;
+        }
+        let mut settle = Vec::new();
+        self.files.retain(|id, file| match file.phase {
+            FilePhase::Deciding { subscribed } if peer == self.gate || peer == FILE_SOURCE => {
+                if subscribed {
+                    settle.push(id.clone());
+                }
+                false
+            }
+            FilePhase::Dispatched if peer == FILE_SOURCE => {
+                settle.push(id.clone());
+                false
+            }
+            _ => true,
+        });
+        settle.sort_unstable();
+        settle
     }
 
     fn action_request(&mut self, mut body: Map<String, Value>) -> Vec<Map<String, Value>> {
@@ -207,6 +336,21 @@ impl CapabilityBridge {
         let Some(request_id) = body.get("id").and_then(Value::as_str) else {
             return Vec::new();
         };
+        if let Some(file) = self.files.get_mut(request_id) {
+            match &mut file.phase {
+                FilePhase::Deciding { subscribed } => {
+                    *subscribed = false;
+                    return vec![gate_cancel(&self.gate, request_id)];
+                }
+                FilePhase::Dispatched => {
+                    self.files.remove(request_id);
+                    return vec![Map::from_iter([
+                        ("kind".into(), "basic-tools.file.detach".into()),
+                        ("id".into(), request_id.into()),
+                    ])];
+                }
+            }
+        }
         if self.pending_actions.remove(request_id) {
             return vec![Map::from_iter([
                 ("kind".into(), Value::String(ACTION_CANCEL.into())),
@@ -329,6 +473,24 @@ impl CapabilityBridge {
     }
 }
 
+fn file_assessment(request: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let name = request.get("name")?;
+    if !request.get("allowlist")?.as_array()?.contains(name) {
+        return None;
+    }
+    let id = request.get("id")?.as_str()?;
+    Some(Map::from_iter([
+        ("kind".into(), "basic-tools.file.assess".into()),
+        ("id".into(), format!("file-assessment/{id}").into()),
+        ("name".into(), name.clone()),
+        ("args".into(), request.get("args")?.clone()),
+        (
+            "approval_policy".into(),
+            request.get("approval_policy")?.clone(),
+        ),
+    ]))
+}
+
 fn is_provider_invoke(body: &Map<String, Value>) -> bool {
     body.get("class").and_then(Value::as_str) == Some("provider")
 }
@@ -389,12 +551,7 @@ fn gate_invoke(gate: &str, body: &Map<String, Value>) -> Map<String, Value> {
         _ => Value::Object(request.clone()),
     };
     out.insert("args".into(), args);
-    for key in [
-        "allowlist",
-        "request_local_tools",
-        "approval_policy",
-        "caller_dispatch",
-    ] {
+    for key in ["allowlist", "request_local_tools", "approval_policy"] {
         if let Some(value) = request.get(key).filter(|value| !value.is_null()) {
             out.insert(key.into(), value.clone());
         }

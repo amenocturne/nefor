@@ -265,9 +265,6 @@ function M:on_emit(id, message, generation, observation, discard_tool_batch, rej
     self:on_ready(id)
   elseif kind == CAP_INVOKE then
     self:on_capability_invoke(id, message)
-  elseif kind == "tool.execute_approved" then
-    local entry = self.correlation:peek(message.id)
-    if entry and entry.requester == id then self.bus_emit(message) end
   elseif kind == "capability.cancel" then
     self:cancel_capabilities(id, message)
   elseif kind == "mag.idle" then
@@ -966,7 +963,7 @@ function M:bus_observation(response)
   if not entry then return false end
   local instance = self.instances[entry.requester]
   if instance and type(instance.handle_observation) == "function" then
-    instance.handle_observation(response, entry.ref)
+    instance.handle_observation(response)
   end
   return true
 end

@@ -154,13 +154,20 @@ function M.gate_spec(gate_name, command, opts)
             reason = emitter.validation_error(),
           })
         end
+        if env.from == "mag" and invocation and env.body.kind == "basic-tools.file.execute" then
+          publish_scope(env.body, env.body.name)
+        end
         gate_lib.agents_md_emit_for_invoke(instructions, translator, env, emitter, instruction_cwd)
-        nefor.engine.deliver(gate_name, json.encode({
-          type = env.type,
-          from = env.from,
-          ts   = env.ts,
-          body = env.body,
-        }))
+        local kind = type(env.body) == "table" and env.body.kind
+        if kind ~= "basic-tools.file.assess" and kind ~= "basic-tools.file.execute"
+            and kind ~= "basic-tools.file.detach" then
+          nefor.engine.deliver(gate_name, json.encode({
+            type = env.type,
+            from = env.from,
+            ts   = env.ts,
+            body = env.body,
+          }))
+        end
       end
     end
   end
@@ -199,6 +206,7 @@ function M.capability_tools_spec(opts)
 
   -- The Lua tool source survives a native backend exit and still owes the gate a reply.
   local requester = envelope.next_id(name .. "-tool-source")
+  local file_subscribers, last_file_dispatch = {}, 0
   local by_action, by_call = {}, {}
   local history = replay.reader()
   local function detach(call)
@@ -222,7 +230,7 @@ function M.capability_tools_spec(opts)
   end
   function capability.cancel(call)
     local id = detach(call)
-    if not id then return end
+    if not id or file_subscribers[call.id] ~= nil then return end
     if not envelope.checked_emit_as(requester, nil, action_protocol.cancel {
       id = id, executor = actions.name,
     }) then
@@ -232,6 +240,13 @@ function M.capability_tools_spec(opts)
 
   local source
   local function publish(body)
+    if tool_protocol.result.kind == body.kind and file_subscribers[body.id] ~= nil then
+      local subscriber = file_subscribers[body.id]
+      file_subscribers[body.id] = nil
+      if not subscriber then return end
+      body.name = subscriber
+      body = gate_lib.maybe_dump_output(body, nil)
+    end
     local admitted = envelope.checked_emit_as(name, nil, body)
     if admitted then return end
     if body.kind == tool_protocol.prepared.kind then
@@ -265,6 +280,38 @@ function M.capability_tools_spec(opts)
     local ev = event.decode(entry)
     if not ev or ev.decoded.type ~= "event" or history(ev.kind) or before_attachment then return end
     local body, from = ev.body, ev.decoded.from
+    if name == "basic-tools" and from == "mag" then
+      if body.kind == "basic-tools.file.assess" then
+        source.prepare(body)
+        -- The basic file tools assess synchronously and retain no execution state.
+        source.cancel(body)
+        return
+      end
+      if body.kind == "basic-tools.file.detach" then
+        local id = body.id
+        if file_subscribers[id] ~= nil then
+          source.cancel(body) -- Detach from the action without stopping it.
+          file_subscribers[id] = nil
+        end
+        return
+      end
+      if body.kind == "basic-tools.file.execute" then
+        local sequence = math.tointeger(body.sequence)
+        local invocation = body.invocation
+        if not sequence or sequence <= last_file_dispatch or type(body.id) ~= "string"
+            or type(invocation) ~= "table" or invocation.actor_id ~= body.from
+            or invocation.capability_id ~= body.id
+            or (body.name ~= "read_file" and body.name ~= "read_image" and body.name ~= "write_file") then return end
+        last_file_dispatch = sequence
+        file_subscribers[body.id] = body.subscribed == true and body.name or false
+        source.invoke(body) -- Reuse the same schema check and action executor for edited args.
+        if not body.subscribed and file_subscribers[body.id] ~= nil then
+          source.cancel(body)
+          file_subscribers[body.id] = nil
+        end
+        return
+      end
+    end
     if from == gate then
       -- The gate cannot replace a running routed call, including with a new prepare.
       if body.kind == cancel_kind or not by_call[body.id] then source.receive(body) end

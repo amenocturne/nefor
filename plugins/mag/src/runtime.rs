@@ -482,12 +482,9 @@ async fn flush_emits(
             for envelope in envelopes {
                 if let Err(error) = send_event(out_tx, envelope).await {
                     if !admission_rejection(&error) || kind == "tool.cancel" || kind == "conversation.context.compact.cancel" { return Err(error); }
-                    if matches!(kind.as_str(), "tool.invoke" | bridge::TOOL_EXECUTE_APPROVED) {
+                    if kind == "tool.invoke" {
                         if let Some(id) = &id {
                             bridge.forget(id);
-                            if kind == bridge::TOOL_EXECUTE_APPROVED {
-                                send_event(out_tx, bridge.gate_cancel(id)).await?;
-                            }
                             if host.bus_response(id, None, Some(OUTPUT_FAILURE), None)?.is_some() {
                                 continue;
                             }
@@ -821,15 +818,39 @@ async fn handle_event(
         BASH_STREAM_KIND if !active.is_empty() && !in_reply_to.is_some_and(|id| bridge.owns_action(id)) => {
             handle_tool_stream(out_tx, body, host, bridge).await
         }
-        bridge::TOOL_APPROVED if bridge.is_tool_gate(source) && !active.is_empty() => {
-            if let Some(id) = in_reply_to {
-                host.bus_observation(id, "tool_approved", "", &Value::Null)?;
-                flush_emits(out_tx, host, bridge).await?;
+        bridge::FILE_ALLOWED => {
+            if let Some(command) = bridge.file_allowed(source, body) {
+                if let Err(error) = send_event(out_tx, command).await {
+                    if !admission_rejection(&error) { return Err(error); }
+                    if let Some(id) = in_reply_to {
+                        bridge.forget(id);
+                        let advanced = host.bus_response(id, None, Some(OUTPUT_FAILURE), None)?;
+                        flush_emits(out_tx, host, bridge).await?;
+                        if let Some(run_id) = advanced {
+                            settle_run(out_tx, host, active, bridge, &run_id).await?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        "engine.plugin_transport_failed" | "engine.plugin_process_terminated" if source == "engine" => {
+            if let Some(peer) = body.get("plugin").and_then(Value::as_str) {
+                for id in bridge.file_service_lost(peer) {
+                    let advanced = host.bus_response(&id, None, Some("File service unavailable; outcome may be unknown"), None)?;
+                    flush_emits(out_tx, host, bridge).await?;
+                    if let Some(run_id) = advanced {
+                        settle_run(out_tx, host, active, bridge, &run_id).await?;
+                    }
+                }
             }
             Ok(())
         }
         TOOL_RESULT_KIND if !active.is_empty() && !in_reply_to.is_some_and(|id| bridge.owns_action(id)) => {
-            handle_tool_result(out_tx, body, host, active, bridge).await
+            if in_reply_to.is_some_and(|id| bridge.accept_tool_result(source, id)) {
+                handle_tool_result(out_tx, body, host, active, bridge).await?;
+            }
+            Ok(())
         }
         _ => Ok(()),
     }
