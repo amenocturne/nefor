@@ -999,6 +999,154 @@ pub mod kernel {
             }
         }
 
+        #[test]
+        fn authored_repeat_collections_reach_context() {
+            check_repeat_collections(false);
+        }
+
+        #[test]
+        fn authored_repeat_collections_through_traverse() {
+            check_repeat_collections(true);
+        }
+
+        fn check_repeat_collections(traverse: bool) {
+            use serde_json::json;
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let host = LuaHost::load_kernel(
+                &manifest.join("lua/mag-kernel/init.lua"),
+                &[manifest.join("../../lua")],
+                data.path().display().to_string(),
+                None,
+            )
+            .unwrap();
+            crate::canonical_conversation::install(&host.lua);
+            let run = if traverse {
+                "repeat-traverse"
+            } else {
+                "repeat-context"
+            };
+            let source = include_str!("fixtures/repeat-collections.mag");
+            let source = if traverse {
+                source.replace(
+                    "let collector = context<String>(\"collect\")",
+                    "let collector = traverse(\"workers\", identity<String>(\"worker\")) >>> context<String>(\"collect\")",
+                )
+            } else {
+                source.to_owned()
+            };
+            std::fs::write(data.path().join("main.mag"), source).unwrap();
+            let artifact = mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
+                data.path(),
+                "main.mag",
+                serde_json::json!({"factory_contracts": host.registry_contracts().unwrap()}),
+                &[
+                    manifest.join("../../mag/lib"),
+                    manifest.join("../../examples/nefor-agent/mag/lib"),
+                ],
+                mag::CompilerOptions::default(),
+                mag::SyntaxMode::New,
+            )
+            .expect("compile authored collection program");
+            let graph = crate::artifact_program(&artifact).unwrap();
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host
+                .start_program(run, &graph.initial, &graph.operations)
+                .unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let drain = || drain_canonical(&host).unwrap();
+            let request = |events: &[Map<String, JsonValue>]| {
+                tool_invoke(events, "mock-provider")["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let respond = |request: &str, result: JsonValue| {
+                assert_eq!(
+                    host.bus_response(request, Some(&result), None, None)
+                        .unwrap()
+                        .as_deref(),
+                    Some(run)
+                );
+            };
+            let mut next = request(&drain());
+            let mut collections = Vec::new();
+            for (round, draft) in [json!(["b", "a", "b"]), json!(["followup"]), json!([])]
+                .into_iter()
+                .enumerate()
+            {
+                let mut calls = vec![
+                    json!({"id":format!("draft-{round}"),"name":"write_output","arguments":{"new_string":draft.to_string(),"validate":true}}),
+                ];
+                if round < 2 {
+                    calls.push(json!({"id":format!("nudge-{round}"),"name":"mag-apply","arguments":{"marker":"queue a person nudge"}}));
+                }
+                respond(
+                    &next,
+                    json!({"finish_reason":"tool_calls", "tool_calls":calls}),
+                );
+                let feedback = drain();
+                let feedback = if round < 2 {
+                    let tool = tool_invoke(&feedback, "mag-apply")["id"].as_str().unwrap();
+                    host.bus_response(
+                        tool,
+                        Some(&json!({"status":"executing"})),
+                        None,
+                        Some("async"),
+                    )
+                    .unwrap();
+                    drain()
+                } else {
+                    feedback
+                };
+                respond(
+                    &request(&feedback),
+                    json!({"finish_reason":"tool_calls","tool_calls":[
+                        {"id":format!("submit-{round}"),"name":"submit_output","arguments":{}}
+                    ]}),
+                );
+                let events = drain();
+                assert!(host.take_run_failed(run).unwrap().is_none(), "{events:?}");
+                assert!(host.take_run_complete(run).unwrap().is_none());
+                let markers = |actor: &str| -> Vec<_> {
+                    events
+                        .iter()
+                        .filter(|e| {
+                            e["kind"] == "mag.arrival"
+                                && e.get("from").and_then(JsonValue::as_str) == Some(actor)
+                        })
+                        .filter_map(|e| e.get("value")?.get("dynamic"))
+                        .filter(|dynamic| dynamic["kind"] == "complete")
+                        .collect()
+                };
+                let markers_from_model = markers("model");
+                assert_eq!(markers_from_model.len(), 1);
+                let marker = markers_from_model[0];
+                let collection = marker["collection"].as_str().unwrap();
+                assert!(!collections.contains(&collection.to_owned()));
+                collections.push(collection.to_owned());
+                assert_eq!(marker["count"], draft.as_array().unwrap().len());
+                if traverse {
+                    assert_eq!(markers("workers.output"), [marker]);
+                }
+                let collected: Vec<_> = events
+                    .iter()
+                    .filter(|e| {
+                        e["kind"] == "mag.arrival"
+                            && e.get("from").and_then(JsonValue::as_str) == Some("collect")
+                            && e.get("wire").and_then(JsonValue::as_str)
+                                == Some("generic-provider.ProviderOut")
+                    })
+                    .map(|e| &e["value"]["value"]["content"]["value"])
+                    .collect();
+                assert_eq!(collected, [&draft]);
+                if round < 2 {
+                    next = request(&events);
+                }
+            }
+            assert!(host.end_run(run, TeardownReason::Killed).unwrap());
+        }
+
         fn compile_mag_source(host: &LuaHost, name: &str, source: &str) -> JsonValue {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let source_dir = std::env::temp_dir()

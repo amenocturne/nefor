@@ -32,11 +32,11 @@ M.declaration = {
 }
 
 function M.construct(id, _, emit)
-  local active, next_index, finished = nil, 0, false
+  local active, completed, stopped = nil, {}, false
   local instance = { id = id }
 
   local function failure(kind, protocol)
-    finished = true
+    instance.handle_kill()
     return { status = "failed", failure = kinds.Failed,
       value = { kind = kind, actor = id, protocol = protocol } }
   end
@@ -44,45 +44,55 @@ function M.construct(id, _, emit)
   function instance.deliver(activation)
     local message = (((activation or {}).messages or {})[1] or {}).message or {}
     local protocol = message.dynamic
-    if finished or type(protocol) ~= "table" or type(protocol.collection) ~= "string" then
+    if stopped or type(protocol) ~= "table" or type(protocol.collection) ~= "string"
+        or completed[protocol.collection] then
       return failure("dynamic_each_invalid_protocol", protocol)
     end
-    if active == nil then active = protocol.collection end
-    if protocol.collection ~= active then
+    if active == nil then
+      active = { collection = protocol.collection, next_index = 0 }
+    elseif protocol.collection ~= active.collection then
       return failure("dynamic_each_collection_changed", protocol)
     end
     if protocol.kind == "item" then
-      if protocol.index ~= next_index or message.value == nil then
+      if protocol.index ~= active.next_index or message.value == nil then
         return failure("dynamic_each_noncontiguous_item", protocol)
       end
+      local index = active.next_index
+      active.next_index = index + 1
+      local semantic = message.semantic_value
+      if semantic == nil then semantic = message.value end
       emit({ kind = INDEXED, from = id, value = {
-        collection = active, index = next_index, value = message.value,
+        collection = active.collection, index = index, value = message.value,
       }, semantic_value = {
-        collection = active, index = next_index,
-        value = message.semantic_value or message.value,
+        collection = active.collection, index = index,
+        value = semantic,
       } })
-      next_index = next_index + 1
       return nil
     end
     if protocol.kind == "complete" then
-      if protocol.count ~= next_index then
+      if protocol.count ~= active.next_index then
         return failure("dynamic_each_wrong_final_count", protocol)
       end
+      completed[protocol.collection] = true
+      active = nil
       emit({ kind = COMPLETE, from = id,
-        value = { collection = active, count = next_index } })
-      finished = true
+        value = { collection = protocol.collection, count = protocol.count } })
       return { status = "ok" }
     end
     return failure("dynamic_each_unknown_event", protocol)
   end
 
-  function instance.handle_kill() finished = true end
+  function instance.handle_kill()
+    stopped = true
+    active = nil
+    completed = {}
+  end
   function instance.handle_drain()
-    if not finished then
+    if active ~= nil then
       emit({ kind = kinds.failed, from = id, failure = kinds.Failed,
         value = { kind = "dynamic_each_drained_incomplete", actor = id } })
     end
-    finished = true
+    instance.handle_kill()
   end
 
   emit({ kind = kinds.ready, from = id })

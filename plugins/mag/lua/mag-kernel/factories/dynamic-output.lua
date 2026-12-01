@@ -27,33 +27,30 @@ M.declaration = {
 }
 
 function M.construct(id, _, emit)
-  local collection, count_value, values, semantic_values = nil, nil, {}, {}
-  local received, finished = 0, false
+  -- A traversal can receive the next collection while earlier workers are
+  -- still running. Join results and the count only within their collection.
+  local pending, completed, stopped = {}, {}, false
   local instance = { id = id }
 
   local function failure(kind, value)
-    finished = true
-    values, semantic_values = {}, {}
+    instance.handle_kill()
     return { status = "failed", failure = kinds.Failed,
       value = { kind = kind, actor = id, value = value } }
   end
 
-  local function finish_if_ready()
-    if count_value == nil or received ~= count_value then return nil end
-    for index = 0, count_value - 1 do
-      if values[index] == nil then return nil end
-    end
-    for index = 0, count_value - 1 do
-      emit({ kind = OUTPUT, from = id, value = values[index],
-        semantic_value = semantic_values[index], dynamic = {
+  local function finish_if_ready(collection, state)
+    if state.count == nil or state.received ~= state.count then return nil end
+    pending[collection] = nil
+    completed[collection] = true
+    for index = 0, state.count - 1 do
+      emit({ kind = OUTPUT, from = id, value = state.values[index],
+        semantic_value = state.semantic_values[index], dynamic = {
           kind = "item", collection = collection, index = index,
         } })
     end
     emit({ kind = OUTPUT, from = id, dynamic = {
-      kind = "complete", collection = collection, count = count_value,
+      kind = "complete", collection = collection, count = state.count,
     } })
-    finished = true
-    values, semantic_values = {}, {}
     return { status = "ok" }
   end
 
@@ -62,48 +59,51 @@ function M.construct(id, _, emit)
     local envelope = message.value
     local value = type(envelope) == "table" and envelope.value or nil
     local constructor = type(envelope) == "table" and envelope.constructor or nil
-    if finished or (constructor ~= "Item" and constructor ~= "Complete")
-        or type(value) ~= "table" or type(value.collection) ~= "string" then
+    if stopped or (constructor ~= "Item" and constructor ~= "Complete")
+        or type(value) ~= "table" or type(value.collection) ~= "string"
+        or completed[value.collection] then
       return failure("dynamic_output_invalid_value", value)
     end
-    if collection == nil then collection = value.collection end
-    if value.collection ~= collection then
-      return failure("dynamic_output_collection_changed", value)
+    local collection = value.collection
+    local state = pending[collection]
+    if state == nil then
+      state = { received = 0, max_index = -1, values = {}, semantic_values = {} }
+      pending[collection] = state
     end
     if constructor == "Item" then
       if type(value.index) ~= "number" or value.index < 0 or value.index % 1 ~= 0
-          or value.value == nil or values[value.index] ~= nil
-          or (count_value ~= nil and value.index >= count_value) then
+          or value.value == nil or state.values[value.index] ~= nil
+          or (state.count ~= nil and value.index >= state.count) then
         return failure("dynamic_output_invalid_item", value)
       end
       local semantic_envelope = message.semantic_value
-      local semantic_indexed = type(semantic_envelope) == "table"
-        and semantic_envelope.value or nil
-      values[value.index] = value.value
-      semantic_values[value.index] = type(semantic_indexed) == "table"
-        and semantic_indexed.value or value.value
-      received = received + 1
+      local semantic_indexed = type(semantic_envelope) == "table" and semantic_envelope.value
+      local semantic = value.value
+      if type(semantic_indexed) == "table" then semantic = semantic_indexed.value end
+      state.values[value.index] = value.value
+      state.semantic_values[value.index] = semantic
+      state.received = state.received + 1
+      state.max_index = math.max(state.max_index, value.index)
     else
-      if count_value ~= nil or type(value.count) ~= "number" or value.count < 0
-          or value.count % 1 ~= 0 or received > value.count then
+      if state.count ~= nil or type(value.count) ~= "number" or value.count < 0
+          or value.count % 1 ~= 0 or state.max_index >= value.count then
         return failure("dynamic_output_invalid_count", value)
       end
-      count_value = value.count
+      state.count = value.count
     end
-    return finish_if_ready()
+    return finish_if_ready(collection, state)
   end
 
   function instance.handle_kill()
-    finished = true
-    values, semantic_values = {}, {}
+    stopped = true
+    pending, completed = {}, {}
   end
   function instance.handle_drain()
-    if not finished then
+    if next(pending) ~= nil then
       emit({ kind = kinds.failed, from = id, failure = kinds.Failed,
         value = { kind = "dynamic_output_drained_incomplete", actor = id } })
     end
-    finished = true
-    values, semantic_values = {}, {}
+    instance.handle_kill()
   end
 
   emit({ kind = kinds.ready, from = id })

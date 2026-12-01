@@ -32,12 +32,11 @@ function M.construct(id, params, emit)
       or type(params.item_schema.root) ~= "table" then
     return nil, string.format("dynamic-all '%s': item_schema is required", tostring(id))
   end
-  local collection, next_index, values, finished = nil, 0, {}, false
+  local active, completed, stopped = nil, {}, false
   local instance = { id = id }
 
   local function failure(kind, protocol)
-    finished = true
-    values = {}
+    instance.handle_kill()
     return { status = "failed", failure = kinds.Failed,
       value = { kind = kind, actor = id, protocol = protocol } }
   end
@@ -45,48 +44,52 @@ function M.construct(id, params, emit)
   function instance.deliver(activation)
     local message = (((activation or {}).messages or {})[1] or {}).message or {}
     local protocol = message.dynamic
-    if finished or type(protocol) ~= "table" or type(protocol.collection) ~= "string" then
+    if stopped or type(protocol) ~= "table" or type(protocol.collection) ~= "string"
+        or completed[protocol.collection] then
       return failure("dynamic_all_invalid_protocol", protocol)
     end
-    if collection == nil then collection = protocol.collection end
-    if protocol.collection ~= collection then
+    if active == nil then
+      active = { collection = protocol.collection, next_index = 0, values = {} }
+    elseif protocol.collection ~= active.collection then
       return failure("dynamic_all_collection_changed", protocol)
     end
     if protocol.kind == "item" then
-      if protocol.index ~= next_index or message.value == nil then
+      if protocol.index ~= active.next_index or message.value == nil then
         return failure("dynamic_all_noncontiguous_item", protocol)
       end
-      values[#values + 1] = message.semantic_value or message.value
-      next_index = next_index + 1
+      local value = message.semantic_value
+      if value == nil then value = message.value end
+      active.values[active.next_index + 1] = value
+      active.next_index = active.next_index + 1
       return nil
     end
-    if protocol.kind ~= "complete" or protocol.count ~= next_index then
+    if protocol.kind ~= "complete" or protocol.count ~= active.next_index then
       return failure("dynamic_all_invalid_completion", protocol)
     end
 
     local content = {
       mag_type = { version = params.item_schema.version or 1,
         root = { kind = "list", item = params.item_schema.root } },
-      value = nefor.json.mark_array(values),
+      value = nefor.json.mark_array(active.values),
     }
+    completed[active.collection] = true
+    active = nil
     emit({ kind = OUTPUT, from = id, value = { content = content },
       messages = { { role = "user", content = content } } })
-    finished = true
-    values = {}
     return { status = "ok" }
   end
 
   function instance.handle_kill()
-    finished = true
-    values = {}
+    stopped = true
+    active = nil
+    completed = {}
   end
   function instance.handle_drain()
-    if not finished then
+    if active ~= nil then
       emit({ kind = kinds.failed, from = id, failure = kinds.Failed,
         value = { kind = "dynamic_all_drained_incomplete", actor = id } })
     end
-    finished = true
-    values = {}
+    instance.handle_kill()
   end
 
   emit({ kind = kinds.ready, from = id })

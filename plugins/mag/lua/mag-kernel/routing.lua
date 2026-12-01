@@ -152,7 +152,7 @@ function M.new(opts)
     activation_queues = {}, -- id -> FIFO of assembled activations for an opt-in actor
     signaling = {}, -- id -> true while a signal handler (kill/drain) is running
     generations = {}, -- id -> emitter generation currently authorized to speak
-    dynamic_streams = {}, -- actor/wire -> ordered DynamicList protocol state
+    dynamic_streams = {}, -- actor -> wire -> ordered DynamicList protocol state
     published_arrivals = {}, -- arrival id -> true once its payload became a bus fact
     type_declarations = {}, -- stable id -> immutable artifact descriptor
     arrival_seq = 0,
@@ -377,20 +377,28 @@ function M:factory_output_fields(id, wire, payload)
             tostring(id), tostring(wire))
         end
       end
-      local stream_key = tostring(id) .. "\0" .. tostring(wire)
-      local stream = self.dynamic_streams[stream_key]
-      if stream == nil then
-        stream = { collection = protocol.collection, next_index = 0 }
-        self.dynamic_streams[stream_key] = stream
+      local streams = self.dynamic_streams[id]
+      if streams == nil then
+        streams = {}
+        self.dynamic_streams[id] = streams
       end
-      if protocol.collection ~= stream.collection then
-        return nil, string.format(
-          "actor '%s' changed DynamicList collection on '%s'",
-          tostring(id), tostring(wire))
+      local route = streams[wire]
+      if route == nil then
+        route = { completed = {} }
+        streams[wire] = route
       end
-      if stream.completed then
+      if route.completed[protocol.collection] then
         return nil, string.format(
           "actor '%s' emitted after DynamicList completion on '%s'",
+          tostring(id), tostring(wire))
+      end
+      local stream = route.active
+      if stream == nil then
+        stream = { collection = protocol.collection, next_index = 0 }
+        route.active = stream
+      elseif protocol.collection ~= stream.collection then
+        return nil, string.format(
+          "actor '%s' changed DynamicList collection on '%s'",
           tostring(id), tostring(wire))
       end
       if protocol.kind == "item" then
@@ -406,7 +414,8 @@ function M:factory_output_fields(id, wire, payload)
           "actor '%s' emitted an invalid DynamicList completion on '%s'",
           tostring(id), tostring(wire))
       else
-        stream.completed = true
+        route.completed[protocol.collection] = true
+        route.active = nil
       end
     elseif payload.value == nil or type(host) ~= "table"
         or type(host.validate_value) ~= "function" then
@@ -1107,6 +1116,7 @@ function M:forget(id)
   end
   self.activation_queues[id] = nil
   self.machines[id] = nil
+  self.dynamic_streams[id] = nil
   self.ready[id] = nil
   self.busy[id] = nil
   self.instances[id] = nil
