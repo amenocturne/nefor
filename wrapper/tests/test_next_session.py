@@ -57,7 +57,7 @@ def run_wrapper(wrapper, root, env):
 def stage_connector(connector, case):
     if case == "spawn-failure":
         connector.unlink()
-    elif case != "success":
+    elif case not in ("success", "large", "large-invalid-tail"):
         real = connector.with_name("real-connector")
         connector.rename(real)
         if case == "connect-failure":
@@ -98,7 +98,7 @@ def verify_failure(root, status, case):
         assert expected[case] in output, output
 
 
-def verify_handoff(root, expected_version):
+def verify_handoff(root, expected_version, large):
     events = read_jsonl(root / "trace.jsonl")
     assert [row["event"] for row in events] == [
         "first.boot", "accepted", "first.shutdown", "second.boot", "replayed", "late", "second.shutdown",
@@ -119,25 +119,74 @@ def verify_handoff(root, expected_version):
     assert list(session.parent.glob("*.jsonl")) == [session], "expected one resumed session file"
     header, *rows = read_jsonl(session)
     assert header["_session"] is True and header["session_id"] == session_id, header
-    early_rows = replayed["rows"]
-    assert early_rows == late["rows"] == rows[:len(early_rows)]
+    early_rows = read_jsonl(root / "fold-early.jsonl")
+    assert early_rows == read_jsonl(root / "fold-late.jsonl") == rows[:len(early_rows)]
+    assert replayed["count"] == late["count"] == replayed["replayed"] == late["replayed"] == len(early_rows)
+    assert replayed["resume_id"] == late["resume_id"] != "stale"
+    if large:
+        snapshot = (root / "before.jsonl").read_bytes()
+        assert len(snapshot) > 18 * 1024 * 1024
+        print(f"Imported {len(early_rows)} rows from {len(snapshot)} bytes")
+        assert snapshot == (root / "after-import.jsonl").read_bytes()
+        assert session.read_bytes().startswith(snapshot)
+        assert early_rows == read_jsonl(root / "before.jsonl")[1:]
+        assert max(len(row["payload"].encode()) for row in early_rows) == 16 * 1024 * 1024 - 1
+        peer = [row["body"] for row in read_jsonl(root / "peer.jsonl")]
+        assert any(body["kind"] == "ready_ok" for body in peer)
+        assert not any(body["kind"] == "fixture.burst" for body in peer)
+        assert [body["label"] for body in peer if "label" in body] == ["second"] * 4
     assert all("historical" not in row for row in rows)
     assert late["texts"] == replayed["texts"]
-    assert late["watermark"] == replayed["watermark"] == 1
+    original = json.loads((root / "original-projection.json").read_bytes())
+    assert "restored canonical text" in json.dumps(original["context"])
+    for fold in (replayed, late):
+        assert fold["projection"] == original["projection"]
+        assert fold["context"] == original["context"]
+        assert fold["watermark"] == 5 and fold["active"] == "fixture-conversation"
+        assert fold["ordinary_missing"], "starter's ordinary subscription must not receive imported facts"
+        assert fold["emitted"] == ["conversation.active.changed"]
     assert any(row["target"] == "fixture-idle" and row["payload"] == "  opaque payload \t"
                for row in early_rows if "target" in row)
     def bodies(log):
         return [json.loads(row["payload"])["body"] for row in log
                 if row["payload"].startswith("{")]
     all_bodies = bodies(rows)
+    fresh = rows[len(early_rows):]
+    starts = [body for body in bodies(fresh) if body["kind"] == "sessions.session_start"]
+    dones = [body for body in bodies(fresh) if body["kind"] == "sessions.resume_done"]
+    assert [body["resume_id"] for body in starts] == [replayed["resume_id"]]
+    assert [body["resume_id"] for body in dones] == [replayed["resume_id"]]
+    assert all(row["payload"].startswith("{") for row in fresh)
     assert [body["text"] for body in all_bodies if body["kind"] == "chat.input.submit"] == [
         "before-request", "after-ack", "after-resume",
     ]
     assert [body["resume_id"] for body in all_bodies if body["kind"] == "sessions.resume_done"][0] == "stale"
     assert [body["label"] for body in bodies(early_rows) if "label" in body] == ["first"] * 4
     assert [body["label"] for body in bodies(rows[len(early_rows):]) if "label" in body] == ["second"] * 4
-    assert sum(body["kind"] == "conversation.fact.recorded" for body in all_bodies) == 1
+    assert sum(body["kind"] == "conversation.fact.recorded" for body in all_bodies) == 5
+    assert [body["index"] for body in all_bodies if body["kind"] == "fixture.burst"] == (
+        list(range(1, 1101)) if large else []
+    )
+    assert not any(body["kind"] == "ncp.delivery_failed" for body in all_bodies)
 
+
+
+def verify_invalid_tail(root, status):
+    assert status > 0, "invalid batch must fail the replacement engine"
+    events = read_jsonl(root / "trace.jsonl")
+    assert [row["event"] for row in events] == [
+        "first.boot", "accepted", "first.shutdown", "second.boot", "rejected", "second.shutdown",
+    ], events
+    assert "Session import failed" in events[4]["message"], events[4]
+    assert "missing field" in events[4]["message"], events[4]
+    snapshots = list((root / "data/sessions").glob("*.jsonl"))
+    assert len(snapshots) == 1
+    snapshot = (root / "before.jsonl").read_bytes()
+    assert len(snapshot) > 18 * 1024 * 1024
+    assert snapshots[0].read_bytes() == snapshot
+    assert (root / "fold-early.jsonl").read_bytes() == b""
+    assert not (root / "fold-late.jsonl").exists()
+    assert "invalid batch exposed" not in (root / "output.log").read_text()
 
 
 def print_diagnostics(root):
@@ -183,6 +232,7 @@ def run_case(case):
             "XDG_STATE_HOME": str(root / "xdg-state"),
             "TMPDIR": "tmp", "NEFOR_LOG_STDERR": "1", "RUST_LOG": "info",
             "FIXTURE_LUA_ROOT": str(REPO / "lua"),
+            "FIXTURE_CASE": case,
             "FIXTURE_TRACE": str(root / "trace.jsonl"),
         }
         try:
@@ -190,9 +240,11 @@ def run_case(case):
             original = version(public, root, env)
             assert original.startswith("nefor "), original
             status = run_wrapper(root / "nefor", root, env)
-            if case == "success":
+            if case in ("success", "large"):
                 assert status == 0, f"wrapper exited with status {status}"
-                verify_handoff(root, original)
+                verify_handoff(root, original, case == "large")
+            elif case == "large-invalid-tail":
+                verify_invalid_tail(root, status)
             else:
                 verify_failure(root, status, case)
             assert version(bin_dir / "nefor-engine", root, env) == original
@@ -204,7 +256,7 @@ def run_case(case):
 
 
 if __name__ == "__main__":
-    cases = ("success", "spawn-failure", "connect-failure", "lost-ack")
+    cases = ("success", "large", "large-invalid-tail", "spawn-failure", "connect-failure", "lost-ack")
     if len(sys.argv) == 2 and sys.argv[1] in cases:
         cases = (sys.argv[1],)
     elif len(sys.argv) != 1:

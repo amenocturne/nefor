@@ -15,3 +15,15 @@ readers against the unchanged disk prefix while effect handlers follow only the
 live tail. This currently reads the file into a batch; it is not the starter's
 cooperative resume path. A real TUI session switch and public launcher cutover
 remain separate from this staged handoff.
+
+The `large` case imports over 18 MiB, including a payload at the native line
+limit and more targeted events than the native writer queue can hold. A real
+NCP peer readies after startup and receives fresh activity, but none of the
+imported events enter its writer queue. Early and late folds see exact original
+rows; the file is unchanged during seeding. `large-invalid-tail` rejects a
+malformed canonical row after the valid prefix, without exposing that prefix
+or appending to the file. The fixture also feeds only imported canonical facts
+into the starter's conversation runtime, captures its output off-bus, and
+compares its read-only transcript and context with the original. The ordinary
+starter subscription still cannot see imported facts. This is not a starter
+adapter or a TUI switch test.

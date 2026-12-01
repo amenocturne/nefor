@@ -2,6 +2,9 @@
 local json = nefor.json
 local trace_path = assert(os.getenv("FIXTURE_TRACE"))
 local mode = "auto"
+local scenario = os.getenv("FIXTURE_CASE")
+local corrupt = scenario == "large-invalid-tail"
+local large = scenario == "large" or corrupt
 local argv = nefor.runtime.argv
 assert(argv[1] == "--channel" and argv[2] and argv[2] ~= "", "missing wrapper channel")
 local channel, resume = argv[2], argv[4]
@@ -60,6 +63,16 @@ local function submit(text)
   send(chat.submitted { text = text, request_id = text })
 end
 
+local function history_burst()
+  -- More peer-addressed events than fit in an egress queue, plus mixed
+  -- opaque records and an opaque payload exactly at the native line limit.
+  for i = 1, 1100 do
+    send({ kind = "fixture.burst", index = i, text = ("result " .. i .. "\t"):rep(240) }, "fixture-idle")
+    if i % 100 == 0 then nefor.engine.send("  opaque " .. i .. "\t", "fixture-idle") end
+  end
+  nefor.engine.send(("b"):rep(16 * 1024 * 1024 - 1), "fixture-idle")
+end
+
 local request_id = "fixture-flush-" .. phase
 local effects = { "provider.submit", "tool.invoke", "chat.popup", "gate.set_mode" }
 local function activity(label)
@@ -114,34 +127,70 @@ local function request_next(session_id)
   if not spawned then fail(tostring(err)) end
 end
 
-local function observe_fold()
-  local rows, texts = {}, {}
-  local conversation = require("libs.conversation-manager.service").new()
-  local writer = conversation:writer()
+local service_lib = require("libs.conversation-manager.service")
+local conversation_runtime = require("libs.conversation-manager.runtime")
+local starter_service = service_lib.new()
+local conversation_id = "fixture-conversation"
+
+local function observe_fold(label)
+  local texts, count = {}, 0
+  local conversation = service_lib.new()
+  local emitted = {}
+  local runtime = conversation_runtime.build {
+    service = conversation,
+    emit = function(payload) emitted[#emitted + 1] = json.decode(payload).body.kind end,
+  }
+  local fh = resume and assert(io.open("fold-" .. label .. ".jsonl", "w"))
   nefor.bus.on_fold(function(entry, attached)
     if entry.historical then
-      rows[#rows + 1] = { ts = entry.ts, origin = entry.origin, target = entry.target, payload = entry.payload }
+      if corrupt then return fail("invalid batch exposed a historical prefix") end
+      assert(attached == (label == "late"), "incorrect attachment position")
+      assert(fh:write(json.encode({ ts = entry.ts, origin = entry.origin,
+        target = entry.target, payload = entry.payload }), "\n"))
+      count = count + 1
     end
     local event = decode(entry)
     if not event then return end
     if event.kind == chat.submitted.kind then
       texts[#texts + 1] = event.body.text
     elseif event.kind == "conversation.fact.recorded" then
-      assert(writer:apply_recorded(event.body.event))
+      -- The actual starter runtime sees only imported canonical facts here;
+      -- its existing publication path is captured, never sent to the bus.
+      if resume and entry.historical then runtime.receive_msg(entry, true) end
+    elseif event.kind == protocol.transition_failed.kind and corrupt and resume then
+      assert(not entry.historical and count == 0)
+      assert(fh:close())
+      record("rejected", { message = event.body.message })
     elseif event.kind == protocol.resume_ended.kind and resume and not entry.historical then
+      assert(fh:close())
+      local reader = conversation:reader()
       record(attached and "late" or "replayed", {
-        session_id = event.body.session_id, texts = texts, rows = rows,
-        watermark = conversation:reader():watermark("fixture-conversation"),
+        session_id = event.body.session_id, resume_id = event.body.resume_id,
+        texts = texts, count = count, replayed = event.body.replayed,
+        watermark = reader:watermark(conversation_id),
+        active = runtime._internals.active_conversation_id(), emitted = emitted,
+        projection = reader:conversation(conversation_id),
+        context = reader:context(conversation_id),
+        ordinary_missing = starter_service:reader():watermark(conversation_id) == nil,
       })
     end
   end)
 end
-observe_fold()
+if resume then observe_fold("early") end
 
 local opening = require("libs.sessions").new_resume_id()
-local effect_count = 0
+local effect_count, current_openings = 0, 0
+local flushed, peer_saw_live = false, not (resume and large)
+local function stop_when_done()
+  if flushed and peer_saw_live then
+    nefor.engine.shutdown { code = 0, reason = "fixture " .. phase, grace_ms = 500 }
+  end
+end
 actor.install()
 actor.spawn(sessions)
+if resume then
+  actor.spawn(conversation_runtime.build { service = starter_service, resume_id = opening })
+end
 actor.spawn {
   name = "fixture",
   receive_msg = function(entry)
@@ -153,26 +202,56 @@ actor.spawn {
     elseif kind == protocol.session_start.kind and not resume then
       submit("before-request")
       nefor.engine.send("  opaque payload \t", "fixture-idle")
-      local store = require("libs.conversation-manager").new()
-      local _, err, _, fact = store:append {
-        event_id = "created", conversation_id = "fixture-conversation", kind = "created",
-        provenance = { session = body.session_id, purpose = "lead" },
-      }
-      send { kind = "conversation.fact.recorded", event = assert(fact, err and err.code), session_id = body.session_id }
+      local original = service_lib.new()
+      local writer = original:writer()
+      local function fact(kind, fields)
+        fields.event_id = kind
+        fields.conversation_id = conversation_id
+        fields.kind = kind
+        local _, err, _, saved = writer:append(fields)
+        send { kind = "conversation.fact.recorded", event = assert(saved, err and err.code), session_id = body.session_id }
+      end
+      fact("created", { provenance = { session = body.session_id, purpose = "lead" } })
+      fact("message_started", { message_id = "saved-message", role = "user" })
+      fact("content_chunk_appended", { message_id = "saved-message", chunk = { kind = "text", data = "restored canonical text" } })
+      fact("message_completed", { message_id = "saved-message" })
+      fact("active_selected", {})
+      local fh = assert(io.open("original-projection.json", "w"))
+      local reader = original:reader()
+      assert(fh:write(json.encode {
+        projection = reader:conversation(conversation_id), context = reader:context(conversation_id),
+      }))
+      assert(fh:close())
       send(protocol.resume_ended { session_id = body.session_id, resume_id = "stale", replayed = 0 })
+      if large then history_burst() end
       request_next(body.session_id)
-    elseif kind == protocol.resume_ended.kind and body.resume_id == opening then
-      observe_fold()
+    elseif kind == protocol.session_start.kind then
+      assert(body.resume_id == opening and body.session_id == resume)
+      current_openings = current_openings + 1
+    elseif kind == protocol.resume_ended.kind then
+      if not resume then return end
+      if body.resume_id ~= opening or current_openings ~= 1 then
+        return fail("wrong resume boundary reached live handler")
+      end
+      assert(sessions.current_id() == resume and sessions.ready())
+      observe_fold("late")
       finish("after-resume")
+    elseif kind == "fixture.burst" and resume then
+      return fail("historical targeted event reached live handler")
     elseif body.label then
       if body.label ~= phase then return fail("historical effect reached live handler: " .. kind) end
       effect_count = effect_count + 1
     elseif kind == protocol.flush_done.kind and body.request_id == request_id then
       assert(not body.error, "session flush failed")
       assert(effect_count == #effects, "live effects did not execute exactly once")
-      nefor.engine.shutdown { code = 0, reason = "fixture " .. phase, grace_ms = 500 }
+      flushed = true
+      stop_when_done()
+    elseif kind == "fixture.peer_seen" then
+      assert(event.decoded.from == "fixture-idle" and resume and large)
+      peer_saw_live = true
+      stop_when_done()
     elseif kind == protocol.transition_failed.kind or kind == protocol.persistence_failed.kind then
-      error(body.message)
+      if not (corrupt and resume and kind == protocol.transition_failed.kind) then fail(body.message) end
     end
   end,
 }
@@ -181,12 +260,38 @@ actor.spawn {
 -- until the broker closes stdin, so the connector callbacks can drive shutdown.
 nefor.plugins.spawn {
   name = "fixture-idle",
-  command = { "/bin/sh", "-c", "while IFS= read -r line; do :; done" },
+  command = resume and large and not corrupt and { "/bin/sh", "-c", [[
+    printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'
+    while IFS= read -r line; do
+      printf '%s\n' "$line" >> peer.jsonl
+      case "$line" in
+        *'"gate.set_mode"'*'"second"'*|*'"second"'*'"gate.set_mode"'*)
+          printf '%s\n' '{"type":"event","body":{"kind":"fixture.peer_seen"}}' ;;
+      esac
+    done
+  ]] } or { "/bin/sh", "-c", "while IFS= read -r line; do :; done" },
 }
 -- Replacement imports before any live publication (including plugin readiness).
+local function snapshot(source, destination)
+  local copy = assert(nefor.engine.exec { "/bin/cp", source, destination })
+  assert(copy.code == 0, copy.stderr)
+end
+
 if resume then
+  local path = data .. "/sessions/" .. resume .. ".jsonl"
+  if corrupt then
+    -- Valid JSON, invalid canonical row: force the seed binding to reject
+    -- the last member, after it has decoded all preceding members.
+    local fh = assert(io.open(path, "a"))
+    assert(fh:write('{"payload":"missing required fields"}\n'))
+    assert(fh:close())
+  end
+  if large then snapshot(path, "before.jsonl") end
   if not sessions.init_import(resume, nil, opening) then
     nefor.engine.defer(function() fail("session startup import failed") end)
+  elseif large then
+    -- Startup has seeded the entire batch but no live callback has run yet.
+    snapshot(sessions.current_path(), "after-import.jsonl")
   end
 else
   assert(sessions.init(), "session startup failed")
