@@ -1,0 +1,23 @@
+{
+  "name":"sidebar-stop",
+  "command":{"argv":["bash","-c","exec bash \"$NEFOR_FLOW_DIR/launch.sh\""],"cwd":".","cols":180,"rows":60},
+  "steps":[
+    {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
+    {"kind":"paste","text":"Start sidebar probe"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Interrupted answer prefix","timeout_ms":10000},
+    {"kind":"key","key":"Tab"},
+    {"kind":"type","text":"x"},
+    {"kind":"wait_text","text":"Terminate lead?","timeout_ms":5000},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"[interrupted by user]","timeout_ms":10000},
+    {"kind":"key","key":"Tab"},
+    {"kind":"paste","text":"Retry sidebar probe"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_regex","regex":"(?s)Retry retained prefix.*tok/s","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":0}
+  ]
+}

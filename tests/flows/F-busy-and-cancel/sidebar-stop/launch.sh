@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+"$NEFOR_FLOW_BIN" run --mode yolo
+# Exit alone is not evidence that the stop preserved the lead. Correlate
+# the two command deliveries with the conversation manager's recorded facts.
+jq -es '
+  [ .[] | select(.payload) | .payload | fromjson ] as $events |
+  [ $events[] | select(.from == "mag") | .body |
+    select(.kind == "mag.run_started" and .principal == "lead") | .run_id ] as $hosts |
+  ($hosts | length) == 1 and ($hosts[0] != null) and (
+    [$events[] | .body | select(.run_id == $hosts[0])] as $live |
+    [$live[] | select(.kind == "mag.host.input") | .packet.value] as $commands |
+    ($commands | map(.value.turn_id)) as $ids |
+    ($commands | map(.constructor)) == ["Begin", "Cancel", "Begin"] and
+    $ids[0] != null and $ids[0] == $ids[1] and $ids[2] != null and $ids[0] != $ids[2] and
+    [$events[] | select(.from == "conversation-manager" and .body.kind == "conversation.fact.recorded") |
+      .body.event | select(.run_id == $hosts[0] and (.kind | IN("turn_completed", "turn_failed", "turn_interrupted"))) |
+      [.turn_id, .kind]] == [[$ids[0], "turn_interrupted"], [$ids[2], "turn_completed"]] and
+    all($live[]; .kind != "mag.run_result")
+  )' "$NEFOR_SESSIONS_DIR"/*.jsonl

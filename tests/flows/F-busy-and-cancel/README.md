@@ -70,3 +70,9 @@ and F-busy-and-cancel-18: with a detached workflow visibly pending, Ctrl+D,
 `/quit`, `/exit`, and double Ctrl+C all exited with status 0; the first Ctrl+C
 showed the second-press warning. Exit alone cannot distinguish interrupt-all
 from ordinary process teardown.
+
+`sidebar-stop` (F-busy-and-cancel-19) confirms `x` on the active lead
+row after its first answer chunk. The retry checks the preceding user
+prompt and exact interrupted assistant prefix. After exit, the launcher
+checks that the same host handled both turns, the manager recorded A as
+interrupted and B as completed, and neither turn ended the host.
