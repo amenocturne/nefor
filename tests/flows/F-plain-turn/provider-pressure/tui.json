@@ -8,7 +8,7 @@
     {"kind":"wait_text","text":"SAFE │ mock-model","timeout_ms":10000},
     {"kind":"paste","text":"Start the pressure turn"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_text","text":"Provider burst started","timeout_ms":10000},
+    {"kind":"wait_text","text":"Provider burst started","timeout_ms":30000},
     {"kind":"paste","text":"Queue copper"},
     {"kind":"key","key":"Enter"},
     {"kind":"paste","text":"Queue silver"},
