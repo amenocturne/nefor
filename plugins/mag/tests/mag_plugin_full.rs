@@ -573,7 +573,7 @@ pub mod kernel {
         }
 
         #[test]
-        fn authored_dynamic_turn_preserves_provider_error_as_typed_outcome() {
+        fn authored_dynamic_turn_settles_provider_error_without_releasing_nudges() {
             check_dynamic_turn(serde_json::json!([]), true, true);
         }
 
@@ -712,12 +712,7 @@ pub mod kernel {
                             || e.get("wire").unwrap_or(&JsonValue::Null) == "nefor.turn.Completed")
                 })
                 .collect();
-            assert_eq!(
-                model_arrivals.last().unwrap()["wire"],
-                "nefor.turn.Completed"
-            );
             if provider_error {
-                assert_eq!(model_arrivals.len(), 2);
                 let result = host
                     .take_run_complete(run)
                     .unwrap()
@@ -734,8 +729,24 @@ pub mod kernel {
                     result["value"]["value"]["reason"]["value"]["message"],
                     "mock failure"
                 );
+                assert!(
+                    !completed.iter().any(|e| {
+                        (e["kind"] == "tool.invoke"
+                            && e.get("name").and_then(JsonValue::as_str) == Some("mock-provider"))
+                            || (e.get("fact").unwrap_or(&JsonValue::Null)["kind"]
+                                == "message_started"
+                                && e.get("fact").unwrap_or(&JsonValue::Null)["role"] == "user")
+                    }),
+                    "held nudges refired the provider after terminal Error: {completed:?}"
+                );
+                assert_eq!(model_arrivals.len(), 1, "{model_arrivals:?}");
+                assert_eq!(model_arrivals[0]["wire"], "nefor.agent.Result");
                 return;
             }
+            assert_eq!(
+                model_arrivals.last().unwrap()["wire"],
+                "nefor.turn.Completed"
+            );
             let items = draft.as_array().unwrap();
             assert_eq!(model_arrivals.len(), items.len() + 2, "{model_arrivals:?}");
             let marker = &model_arrivals[items.len()]["value"];

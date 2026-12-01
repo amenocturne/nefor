@@ -492,19 +492,28 @@ function M.construct(id, params, emit, options)
   -- classifier must close it even when the round produced no text, otherwise
   -- the turn cannot reach a terminal fact.
   function state:is_streaming() return streamed_message_id ~= nil end
-  function state:finish_many(messages, terminal_detail)
+  local function settle_result(messages, terminal_detail, outcome)
     if not full_turn then turn_active = false end
     continuation_slots = nil
     facts:complete_turn(merge_terminal(terminal_detail))
-    for _, message in ipairs(messages) do self:emit(message) end
-    if options.report_turn_completion then
-      self:emit({ kind = M.turn_completed.wire, value = nefor.json.decode("null") })
+    for _, message in ipairs(messages) do state:emit(message) end
+    local release = outcome == "ok" or not options.report_turn_completion
+    if options.report_turn_completion and release then
+      state:emit({ kind = M.turn_completed.wire, value = nefor.json.decode("null") })
     end
-    self:emit({ kind = kinds.complete })
+    -- An Error still settles the firing as a typed result, without releasing
+    -- either the completion-wired inbox or the model's fresh-prompt queue.
+    state:emit({ kind = kinds.complete })
     if full_turn then
       turn_active = false
-      advance_prompts()
+      if release then advance_prompts() end
     end
+  end
+  function state:finish_many(messages, terminal_detail)
+    settle_result(messages, terminal_detail, "ok")
+  end
+  function state:finish_error(message, terminal_detail)
+    settle_result({message}, terminal_detail, "error")
   end
   function state:finish(message, terminal_detail)
     self:finish_many({message}, terminal_detail or {

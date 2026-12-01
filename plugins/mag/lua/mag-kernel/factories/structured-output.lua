@@ -266,7 +266,7 @@ local function construct(id, params, emit, deps, full_turn)
     })
   end
   local function finish_error(state, reason_type, reason)
-    state:finish({ kind=RESULT, value={ constructor="Error", value={
+    state:finish_error({ kind=RESULT, value={ constructor="Error", value={
       last_output=last_output, reason={constructor=reason_type,value=reason},
     } } }, { error = reason })
   end
