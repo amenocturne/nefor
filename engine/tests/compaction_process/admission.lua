@@ -24,7 +24,7 @@ local function image_admission(reader, sessions)
   local function seed()
     local function append(id, kind, fields)
       fields.kind, fields.event_id, fields.conversation_id = kind, id, conversation_id
-      emit { kind = "conversation.fact.append", fact = fields }
+      emit { kind = "conversation.fact.append", fact = fields, image_append_id = id == "media" and (fields.sequence and "rejected-image-attempt" or "direct-image-attempt") or nil }
     end
     submit("open-image-session")
     append("created", "created", { provenance = { provider = "gpt", model = "gpt-test" } })
@@ -34,6 +34,9 @@ local function image_admission(reader, sessions)
       call = { id = "call-image", name = "read_image", arguments = { path = "fixture.png" } } })
     append("assistant-done", "message_completed", { message_id = "assistant" })
     append("tool", "message_started", { message_id = tool_id, role = "tool", tool_call_id = "call-image" })
+    append("media", "tool_result_recorded", { exchange_id = "image", sequence = 1,
+      result = { type = "media", media_type = "image/png", filename = "fixture.png", data = "Yg==" },
+      allocation = "continuation" })
     append("media", "tool_result_recorded", { exchange_id = "image", result = media, allocation = "continuation" })
     append("tool-done", "message_completed", { message_id = tool_id })
   end
@@ -47,8 +50,12 @@ local function image_admission(reader, sessions)
   actor.spawn { name = "image-admission-driver", receive_msg = function(entry)
     local env = nefor.json.decode(entry.payload)
     local b = env.body
-    local source_occurrence = occurrences:observe(b)
-    if source_occurrence then canonical = #entry.payload + 1 end
+    local source_occurrence = occurrences:observe(b, env.from)
+    if source_occurrence and not b.fact.sequence then canonical = #entry.payload + 1 end
+    if b.kind == "conversation.fact.rejected" and b.image_acceptance then
+      assert(b.code == "sequence_manager_owned")
+      assert(not occurrences:reject(b))
+    end
     if b.kind == "sessions.session_start" then
       session_id = b.session_id
       if not resuming then seed() end

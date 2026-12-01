@@ -44,13 +44,21 @@ function M.validate_import(rows)
       local ok, decoded = pcall(json_decode.owned, entry.payload)
       local body = ok and type(decoded) == "table" and decoded.body
       if (entry.target == nil or entry.target == json_null) and type(body) == "table" then
-        media:observe(body)
-      end
-      if imported_fact(entry, body, json_null) then
-        local event, err = media:resolve(body)
-        if not err then
-          local _
-          _, err = store:apply_recorded(event)
+        local _, err = media:observe(body, decoded.from)
+        if (decoded.from == "conversation-manager" or not images.has_acceptance(body)) and not err then
+          if body.kind == conversation_protocol.fact_rejected.kind then
+            err = media:reject(body)
+          elseif imported_fact(entry, body, json_null) then
+            local event, commit
+            event, err, commit = media:resolve(body)
+            if not err then
+              local _
+              _, err = store:apply_recorded(event)
+              if not err and commit then commit() end
+            end
+          end
+        elseif imported_fact(entry, body, json_null) then
+          err = err or { code = "invalid_recorded_authority" }
         end
         if err then
           error(string.format("conversation fact rejected at line %d: %s", index + 1, err.code), 0)
@@ -113,12 +121,12 @@ function M.build(options)
     })
   end
 
-  local function reject(fact, e)
+  local function reject(fact, e, acceptance)
     send(conversation_protocol.fact_rejected {
       event_id = type(fact) == "table" and fact.event_id or nil,
       conversation_id = type(fact) == "table" and fact.conversation_id or nil,
       request_id = type(fact) == "table" and fact.request_id or nil,
-      code = e.code,
+      code = e.code, image_acceptance = acceptance,
       context = domain.copy(e.context),
     })
   end
@@ -142,17 +150,15 @@ function M.build(options)
     active_conversation_id = nil
   end
 
-  local function recorded_fact(event, duplicate, occurrence, wire_fact)
+  local function recorded_fact(event, duplicate, attempt)
     local wire_event = event
-    if wire_fact then
-      wire_event = domain.copy(wire_fact)
+    if attempt then
+      wire_event = attempt.action and domain.copy(attempt.fact) or images.recorded_event(event)
       wire_event.sequence = event.sequence
-    elseif occurrence then
-      wire_event = images.recorded_event(event)
     end
     return conversation_protocol.fact_recorded {
-      event = wire_event,
-      duplicate = duplicate, session_id = session_id, image_append_occurrence = occurrence,
+      event = wire_event, duplicate = duplicate, session_id = session_id,
+      image_acceptance = attempt and media:receipt(attempt) or nil,
     }
   end
 
@@ -166,8 +172,8 @@ function M.build(options)
     }
   end
 
-  local function publish_recorded(event, duplicate, conversation, previous_tool_call_id, occurrence, wire_fact)
-    send(recorded_fact(event, duplicate, occurrence, wire_fact))
+  local function publish_recorded(event, duplicate, conversation, previous_tool_call_id, attempt)
+    send(recorded_fact(event, duplicate, attempt))
     if not duplicate then
       local delta = projection_delta(event, projection.change(conversation, event, previous_tool_call_id))
       if event.kind == "context_compaction_requested" then
@@ -179,7 +185,7 @@ function M.build(options)
     end
   end
 
-  local function append_fact(fact, occurrence, wire_fact)
+  local function append_fact(fact, attempt)
     local previous_tool_call_id
     if type(fact) == "table" and fact.kind == "tool_call_completed" then
       local conversation = store:owned(fact.conversation_id)
@@ -187,8 +193,8 @@ function M.build(options)
       previous_tool_call_id = exchange and exchange.tool_call_id
     end
     local conversation, e, duplicate, event = store:append(fact)
-    if not conversation then reject(fact, e); return nil, nil, nil, e end
-    local publication_error = publish_recorded(event, duplicate, conversation, previous_tool_call_id, occurrence, wire_fact)
+    if not conversation then reject(fact, e, attempt and media:receipt(attempt)); return nil, nil, nil, e end
+    local publication_error = publish_recorded(event, duplicate, conversation, previous_tool_call_id, attempt)
     if publication_error then
       -- The request was recorded, but the provider never received its input.
       -- Record its terminal so both manual and MAG compaction waiters settle.
@@ -203,21 +209,28 @@ function M.build(options)
     return conversation, duplicate, event, nil, publication_error
   end
 
-  local function handle_append(body, occurrence)
+  local function handle_append(body, attempt, observation_error)
     if replay_active() then return end
-    local fact, e = media:resolve_action(body.fact)
-    if e then reject(body.fact, e); return end
-    append_fact(fact, occurrence, fact ~= body.fact and body.fact or nil)
+    if observation_error then reject(body.fact, observation_error); return end
+    if not attempt then
+      if images.is_image_append(body) then reject(body.fact, { code = "invalid_image_occurrence" }); return end
+      append_fact(body.fact)
+      return
+    end
+    local fact, e = media:prepare(attempt)
+    if e then reject(body.fact, e, media:receipt(attempt)); return end
+    append_fact(fact, attempt)
   end
 
   local function handle_recorded(body, imported)
-    local event, resolution_error = media:resolve(body)
+    local event, resolution_error, commit = media:resolve(body)
     if resolution_error then
       if not imported then diagnose(body.event, resolution_error) end
       return
     end
     local conversation, e, duplicate = store:apply_recorded(event)
     if e and not imported then diagnose(body.event, e) end
+    if conversation and commit then commit() end
     if not conversation or duplicate then return end
     local selected = event.kind == "active_selected"
     if selected then active_conversation_id = event.conversation_id end
@@ -974,7 +987,14 @@ function M.build(options)
   }
 
   local catch_up_handler = require("nefor.message_type").receiver {
-    [conversation_protocol.fact_recorded] = function(body) handle_recorded(body) end,
+    [conversation_protocol.fact_recorded] = function(body, from)
+      if from == "conversation-manager" or not images.has_acceptance(body) then handle_recorded(body) end
+    end,
+    [conversation_protocol.fact_rejected] = function(body, from)
+      if from ~= "conversation-manager" then return end
+      local err = media:reject(body)
+      if err then diagnose(body, err) end
+    end,
     [conversation_protocol.usage_expose] = handle_usage_expose,
   }
 
@@ -1019,15 +1039,17 @@ function M.build(options)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
 
-    local occurrence
+    local attempt, observation_error
     if (not entry.historical or import_opening) and entry.target == nil then
-      occurrence = media:observe(body)
+      attempt, observation_error = media:observe(body, decoded.from)
     end
     if entry.historical then
       -- Imported controls and requests never enter the legacy chunk reader
       -- or any live handler. The original bus already contains the facts.
-      if import_opening and imported_fact(entry, body) then
-        handle_recorded(body, true)
+      if import_opening and entry.target == nil
+          and (decoded.from == "conversation-manager" or not images.has_acceptance(body)) then
+        if imported_fact(entry, body) then handle_recorded(body, true) end
+        if body.kind == conversation_protocol.fact_rejected.kind then media:reject(body) end
       end
       return
     end
@@ -1070,7 +1092,7 @@ function M.build(options)
     if fold then fold(body, decoded.from); return end
     if before_attachment then return end
     local handle_conversation = conversation_handler(body.kind)
-    if body.kind == conversation_protocol.fact_append.kind then handle_append(body, occurrence); return end
+    if body.kind == conversation_protocol.fact_append.kind then handle_append(body, attempt, observation_error); return end
     if handle_conversation then
       handle_conversation(body, decoded.from)
       return

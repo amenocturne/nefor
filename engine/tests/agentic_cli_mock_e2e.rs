@@ -3248,6 +3248,10 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
             if let Some(payload) = row["payload"].as_str() {
                 if let Ok(mut env) = serde_json::from_str::<Value>(payload) {
                     if env["body"] == accepted {
+                        env["body"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("image_acceptance");
                         env["body"]["event"]["result"] = source["output"].clone();
                         row["payload"] = Value::String(env.to_string());
                         return row.to_string();
@@ -3266,6 +3270,127 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
     assert!(after_inline.starts_with(&inline));
     assert_eq!(after_inline.matches(PNG).count(), 1);
 
+    let token = source["image_occurrence"].as_str().unwrap();
+    let decode = |line: &str| -> Option<(Value, Value)> {
+        let row: Value = serde_json::from_str(line).ok()?;
+        let env = serde_json::from_str(row["payload"].as_str()?).ok()?;
+        Some((row, env))
+    };
+    let encode = |mut row: Value, env: &Value| {
+        row["payload"] = Value::String(env.to_string());
+        format!("{row}\n")
+    };
+    let accepted_line = before
+        .lines()
+        .find(|line| decode(line).is_some_and(|(_, env)| env["body"] == accepted))
+        .unwrap();
+    let (accepted_row, accepted_env) = decode(accepted_line).unwrap();
+    let rewrite_acceptance = |env: &Value| {
+        before.replace(
+            &format!("{accepted_line}\n"),
+            &encode(accepted_row.clone(), env),
+        )
+    };
+    let mut unmarked = accepted_env.clone();
+    unmarked["body"]
+        .as_object_mut()
+        .unwrap()
+        .remove("image_acceptance");
+    unmarked["body"]["event"]["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("occurrence");
+    let mut half_shaped = accepted_env.clone();
+    half_shaped["body"]["event"]["result"]["occurrence"] = serde_json::json!({"token":token});
+    let mut wrong_caller = accepted_env.clone();
+    wrong_caller["body"]["image_acceptance"]["source"]["caller"] = "other-caller".into();
+    let mut wrong_sequence = accepted_env.clone();
+    wrong_sequence["body"]["event"]["sequence"] =
+        (accepted["event"]["sequence"].as_u64().unwrap() + 1).into();
+
+    // Reconstruct a second independently settled read with the same filename and MIME.
+    // Change the accepted token *and* matching source receipt, leaving the actual append intact.
+    let mut second = String::new();
+    let binding = &accepted["image_acceptance"]["source"];
+    for (row, mut env) in before.lines().filter_map(decode) {
+        let body = &mut env["body"];
+        let id = body["id"].as_str().unwrap_or_default();
+        if body["kind"] == "basic-tools.tool.invoke" && id == binding["source_call"] {
+            body["id"] = "gate-second".into();
+            body["caller_id"] = "correlation-second".into();
+            body["invocation"]["capability_id"] = "correlation-second".into();
+        } else if body["kind"] == "action.request" && id == binding["id"] {
+            body["id"] = "action-second".into();
+        } else if body["kind"] == "action.result" && body["image_occurrence"] == token {
+            body["id"] = "action-second".into();
+            body["image_occurrence"] = "token-second".into();
+            body["output"]["data"] = "Yg==".into();
+        } else if body["kind"] == "tool.result" && body["output"]["occurrence"] == token {
+            body["id"] = if id == binding["source_call"] {
+                "gate-second"
+            } else {
+                "correlation-second"
+            }
+            .into();
+            body["output"]["occurrence"] = "token-second".into();
+        } else {
+            continue;
+        }
+        second.push_str(&encode(row, &env));
+    }
+    assert_eq!(second.lines().count(), 5);
+    let mut redirected = accepted_env.clone();
+    redirected["body"]["event"]["result"]["occurrence"] = "token-second".into();
+    redirected["body"]["image_acceptance"]["append"]["id"] = "token-second".into();
+    let redirected_source = &mut redirected["body"]["image_acceptance"]["source"];
+    redirected_source["token"] = "token-second".into();
+    redirected_source["id"] = "action-second".into();
+    redirected_source["source_call"] = "gate-second".into();
+    redirected_source["correlation"] = "correlation-second".into();
+    let append_line = before
+        .lines()
+        .find(|line| {
+            decode(line).is_some_and(|(_, env)| {
+                env["body"]["kind"] == "conversation.fact.append"
+                    && env["body"]["fact"]["event_id"] == accepted["event"]["event_id"]
+            })
+        })
+        .unwrap();
+    let redirected =
+        rewrite_acceptance(&redirected).replace(append_line, &format!("{second}{append_line}"));
+
+    // A prior same-address direct append was rejected. Its receipt cannot be used later.
+    let (append_row, mut append_env) = decode(append_line).unwrap();
+    append_env["body"]["image_append_id"] = "accepted-direct".into();
+    append_env["body"]["fact"]["result"] = source["output"].clone();
+    let mut rejected_append = append_env.clone();
+    rejected_append["body"]["image_append_id"] = "rejected-direct".into();
+    rejected_append["body"]["fact"]["sequence"] = 1.into();
+    rejected_append["body"]["fact"]["result"]["data"] = "Yg==".into();
+    let mut rejection = accepted_env.clone();
+    rejection["body"] = serde_json::json!({
+        "kind":"conversation.fact.rejected", "code":"sequence_manager_owned",
+        "event_id":accepted["event"]["event_id"], "conversation_id":accepted["event"]["conversation_id"],
+        "image_acceptance":{"append":{"from":append_env["from"],"id":"rejected-direct"}},
+    });
+    let mut redirect_direct = accepted_env.clone();
+    redirect_direct["body"]["image_acceptance"] = rejection["body"]["image_acceptance"].clone();
+    redirect_direct["body"]["event"]["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("occurrence");
+    let direct = rewrite_acceptance(&redirect_direct).replace(
+        &format!("{append_line}\n"),
+        &format!(
+            "{}{}{}",
+            encode(append_row.clone(), &rejected_append),
+            encode(accepted_row.clone(), &rejection),
+            encode(append_row, &append_env)
+        ),
+    );
+    let forward = before
+        .replace(&format!("{source_row}\n"), "")
+        .replace(accepted_line, &format!("{accepted_line}\n{source_row}"));
     for (invalid, diagnostic) in [
         (
             before.replace(&format!("{source_row}\n"), ""),
@@ -3275,6 +3400,22 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
             before.replace(source_row, &format!("{source_row}\n{source_row}")),
             "ambiguous_image_occurrence",
         ),
+        (forward, "missing_image_occurrence"),
+        (rewrite_acceptance(&unmarked), "invalid_image_occurrence"),
+        (
+            rewrite_acceptance(&half_shaped),
+            "image_occurrence_mismatch",
+        ),
+        (
+            rewrite_acceptance(&wrong_caller),
+            "image_occurrence_mismatch",
+        ),
+        (
+            rewrite_acceptance(&wrong_sequence),
+            "noncontiguous_sequence",
+        ),
+        (redirected, "image_occurrence_mismatch"),
+        (direct, "image_occurrence_mismatch"),
     ] {
         fs::write(&path, &invalid).unwrap();
         let rejected = run(

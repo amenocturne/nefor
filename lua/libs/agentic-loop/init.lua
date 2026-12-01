@@ -1931,15 +1931,25 @@ local function new(opts, test_hooks)
     local body = decoded.body
     local kind = body.kind
 
-    if entry.target == nil then media:observe(body) end
+    if entry.target == nil then
+      media:observe(body, decoded.from)
+      if decoded.from == "conversation-manager" and kind == conversation_protocol.fact_rejected.kind then
+        local err = media:reject(body)
+        if err then nefor.log.error("agentic-loop: image rejection mismatch", err) end
+      end
+    end
     if entry.historical and (entry.target ~= nil or kind ~= conversation_protocol.fact_recorded.kind) then return end
     if not entry.historical then historical = history(kind, body) end
     -- Engine shutdown — sessions handles persistence; nothing for us.
     if kind == actor_protocol.shutdown.kind then return end
 
     if kind == conversation_protocol.fact_recorded.kind then
-      local event, err = media:resolve(body)
-      if not err then err = state.conversation:apply_recorded(event, state.conversation_id) end
+      if decoded.from ~= "conversation-manager" and require("libs.conversation-manager.image-occurrences").has_acceptance(body) then return end
+      local event, err, commit = media:resolve(body)
+      if not err then
+        err = state.conversation:apply_recorded(event, state.conversation_id)
+        if not err and commit then commit() end
+      end
       if err then nefor.log.error("agentic-loop: recorded conversation fact rejected", err) end
       return
     end

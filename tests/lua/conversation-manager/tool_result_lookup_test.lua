@@ -29,7 +29,8 @@ local function add(kind, fields, conversation_id)
   serial = serial + 1
   fact.event_id, fact.kind, fact.conversation_id = "fact:" .. serial, kind, conversation_id or "actual"
   local before = #emitted
-  receive(protocol.fact_append { fact = fact })
+  receive(protocol.fact_append { fact = fact,
+    image_append_id = model_context.is_image_media(fact.result) and "image:" .. serial or nil })
   assert(emitted[before + 1].kind == protocol.fact_recorded.kind, emitted[before + 1].code)
   assert(emitted[before + 2].kind == protocol.projection_delta.kind)
   return emitted[before + 1].event, emitted[before + 2].change

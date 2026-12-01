@@ -95,7 +95,8 @@ local function reconstructive_payload(saved)
   if live_only[kind] then return false end
   -- Earlier completion IDs are harmless; existing consumers correlate them.
   if kind == session_protocol.resume_ended.kind then return true end
-  if images.is_append(decoded.body) or images.is_action_image(decoded.body) then return true end
+  if images.is_image_append(decoded.body) or images.is_action_image(decoded.body) or images.is_action_request(decoded.body) then return true end
+  if kind == conversation_protocol.fact_rejected.kind and decoded.body.image_acceptance then return true end
   if action_protocol.is_transport(kind) then return end
   if kind == tool_protocol.registered.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.registered)) then return end
   if type(kind) == "string" and kind:sub(1, 9) == "sessions." then return end
@@ -108,7 +109,7 @@ local function reconstructive_payload(saved)
   if kind == chat_protocol.error_appended.kind and decoded.body.non_terminal == true then return end
   if type(kind) == "string" and kind:sub(1, 13) == "conversation." then
     local canonical = kind == conversation_protocol.fact_recorded.kind
-      and decoded.body.duplicate ~= true
+      and (decoded.body.duplicate ~= true or decoded.body.image_acceptance ~= nil)
     if not canonical then return end
   end
   return true
@@ -388,7 +389,7 @@ local function new(options, test_hooks)
               and type(decoded.payload) == "string" then
             local saved = event.decode(decoded)
             if reconstructive_payload(saved) and (decoded.target == nil or (type(decoded.target) == "string"
-                and not (images.is_append(saved.body) or images.is_action_image(saved.body)))) then
+                and not (images.is_image_append(saved.body) or images.is_action_image(saved.body) or images.is_action_request(saved.body)))) then
               replay_entries[#replay_entries + 1] = decoded
               replayed_entries = replayed_entries + 1
             end
