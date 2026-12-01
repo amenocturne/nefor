@@ -45,6 +45,11 @@ local function count(out, kind)
   local n = 0; for _, v in ipairs(out) do if v.kind == kind then n = n + 1 end end; return n
 end
 local function make(dynamic, bound_schema, synchronous, compaction_fixture)
+  local collection_seq = 0
+  local function next_collection_seq()
+    collection_seq = collection_seq + 1
+    return collection_seq
+  end
   local current_schema = bound_schema or schema
   local out, facts = {}, {}
   local actor, err
@@ -63,7 +68,7 @@ local function make(dynamic, bound_schema, synchronous, compaction_fixture)
     if synchronous and v.kind == "generic-tool.ToolCalls" then
       actor.deliver({messages = {{message = {value = {content = {}}}}}})
     end
-  end, { compaction = transport.facet, conversation = {
+  end, { next_collection_seq = next_collection_seq, compaction = transport.facet, conversation = {
     id = "conversation", turn_id = "turn", emit = function(v)
       facts[#facts + 1] = v
       if compaction_fixture then compaction_fixture.record(v) end
