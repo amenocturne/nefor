@@ -2203,7 +2203,7 @@ local function new(opts, test_hooks)
   end
 
   local history = replay.reader()
-  local function receive_msg(entry)
+  local function receive_msg(entry, before_attachment)
     if entry.origin == "step" and entry.target ~= nil then return end
 
     local ok, decoded = pcall(json_decode.owned, entry.payload)
@@ -2211,6 +2211,8 @@ local function new(opts, test_hooks)
     local body = decoded.body
     local kind = body.kind
     if history(kind) then return end
+    -- Catch-up can supply readiness but must not reissue tool commands.
+    if before_attachment and (kind == prepare_kind or kind == invoke_kind or kind == cancel_kind) then return end
     if kind == session_protocol.session_end.kind then
       terminate_active_graph(body.session_id)
       return

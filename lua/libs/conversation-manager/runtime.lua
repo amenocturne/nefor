@@ -916,9 +916,15 @@ function M.build(options)
     [provider_protocol.event_reported] = handle_provider_event,
   }
 
+  local catch_up_handler = require("nefor.message_type").receiver {
+    [conversation_protocol.fact_recorded] = handle_recorded,
+    [conversation_protocol.usage_expose] = handle_usage_expose,
+    [conversation_protocol.usage_snapshot_reported] = handle_usage_snapshot,
+    [conversation_protocol.usage_update_reported] = handle_usage_update,
+  }
+
   local conversation_handler = require("nefor.message_type").receiver {
     [conversation_protocol.fact_append] = handle_append,
-    [conversation_protocol.fact_recorded] = handle_recorded,
     [conversation_protocol.get_request] = handle_get,
     [conversation_protocol.list_request] = handle_list,
     [conversation_protocol.context_request] = handle_context,
@@ -933,11 +939,8 @@ function M.build(options)
     [conversation_protocol.context_compact_request] = handle_compaction_request,
     [conversation_protocol.context_compact_complete] = function(body) handle_compaction_terminal(body, "context_compaction_completed") end,
     [conversation_protocol.context_compact_failed] = function(body) handle_compaction_terminal(body, "context_compaction_failed") end,
-    [conversation_protocol.usage_expose] = handle_usage_expose,
     [conversation_protocol.usage_query] = handle_usage_query,
     [conversation_protocol.usage_subscribe] = handle_usage_subscribe,
-    [conversation_protocol.usage_snapshot_reported] = handle_usage_snapshot,
-    [conversation_protocol.usage_update_reported] = handle_usage_update,
   }
 
   local function refresh_usage_subscriptions()
@@ -954,7 +957,7 @@ function M.build(options)
     end
   end
 
-  local function receive_msg(entry)
+  local function receive_msg(entry, before_attachment)
     if type(entry.payload) ~= "string" or entry.payload == "" then return end
     local ok, decoded = pcall(json_decode.owned, entry.payload)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
@@ -989,6 +992,9 @@ function M.build(options)
       end
       return
     end
+    local fold = catch_up_handler(body.kind)
+    if fold then fold(body, decoded.from); return end
+    if before_attachment then return end
     local handle_conversation = conversation_handler(body.kind)
     if handle_conversation then handle_conversation(body, decoded.from); return end
     local handle_provider = provider_handler(body.kind)

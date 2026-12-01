@@ -637,8 +637,7 @@ fn switching_sessions_between_chunks_cancels_the_stale_replay() {
     .expect("assert cancellation trace");
 }
 
-#[tokio::test]
-async fn late_lua_tool_actors_do_not_repeat_pre_attachment_commands() {
+async fn observe_late_actors(fixture: &str) -> JsonValue {
     let data_dir = TempDir::new().expect("engine data tempdir");
     let shared = Arc::new(Mutex::new(BrokerShared::new()));
     let ops: Arc<dyn EngineOps> = Arc::new(BrokerOps::new(Arc::clone(&shared)));
@@ -650,14 +649,13 @@ async fn late_lua_tool_actors_do_not_repeat_pre_attachment_commands() {
     )
     .expect("create real engine LuaHost");
     host.exec_str(
-        "late-tool-actors.lua",
+        "late-actors.lua",
         &format!(
             "package.path = {lua} .. '/?.lua;' .. {lua} .. '/?/init.lua;' .. package.path\n{fixture}",
             lua = lua_string(&repo_root().join("lua")),
-            fixture = include_str!("cooperative_session_resume/late_tool_actors.lua"),
         ),
     )
-    .expect("configure late tool actor test");
+    .expect("configure late actor test");
     host.cache_dispatch().expect("cache dispatch");
     let mut broker = Broker::new(shared, host);
     let (_writer, mut reader, transport) = transport_pair();
@@ -667,13 +665,28 @@ async fn late_lua_tool_actors_do_not_repeat_pre_attachment_commands() {
     let observed = read_line(&mut reader).await;
     shutdown.shutdown(0).await;
     broker_task.await.expect("broker task");
+    observed
+}
 
+#[tokio::test]
+async fn late_lua_tool_actors_do_not_repeat_pre_attachment_commands() {
+    let observed = observe_late_actors(include_str!(
+        "cooperative_session_resume/late_tool_actors.lua"
+    ))
+    .await;
     assert_eq!(
         observed,
         json!({
             "executions": ["original", "between", "after"],
             "popups": ["original", "between", "after"],
             "advertisements": 2,
+            "workflow_advertisements": 2,
+            "original_content": "updated after settlement",
+            "workflow_preparations": ["workflow-original", "workflow-live"],
+            "workflow_results": [
+                { "id": "workflow-original", "success": true },
+                { "id": "workflow-live", "success": true },
+            ],
         }),
         "catch-up must preserve gate hello but not redo settled work; new live work must still run",
     );
@@ -739,5 +752,23 @@ async fn rejected_replayed_fact_is_diagnosed_without_appending_to_history() {
         Some(""),
         "resume appended: {:?}",
         saved.strip_prefix(&seed)
+    );
+}
+
+#[tokio::test]
+async fn late_lua_intent_actors_fold_facts_without_admitting_old_requests() {
+    let observed = observe_late_actors(include_str!(
+        "cooperative_session_resume/late_intent_actors.lua"
+    ))
+    .await;
+    assert_eq!(
+        observed,
+        json!({
+            "invocations": ["live"],
+            "flushes": ["live"],
+            "old_accepted": false,
+            "live_accepted": true,
+        }),
+        "catch-up must fold the saved conversation so the live provider request routes, without readmitting old requests",
     );
 }

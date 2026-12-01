@@ -2093,7 +2093,7 @@ local function new(opts, test_hooks)
     [session_protocol.reasoning_selected] = handle_chat_reasoning_set,
   }
 
-  local function receive_msg(entry)
+  local function receive_msg(entry, before_attachment)
     -- Skip per-peer broadcast fan-out entries. The broker (and ncp.lua)
     -- emit ONE entry with origin=plugin/engine and target=nil for the
     -- "logical" envelope, then N more with origin=step and target=<peer>
@@ -2159,9 +2159,11 @@ local function new(opts, test_hooks)
       return
     end
 
-    local handle_input = input_handler(kind)
-    if handle_input then handle_input(body); return end
-    if kind == chat_protocol.compaction_requested.kind then handle_chat_compaction_request(body); return end
+    if not before_attachment then
+      local handle_input = input_handler(kind)
+      if handle_input then handle_input(body); return end
+      if kind == chat_protocol.compaction_requested.kind then handle_chat_compaction_request(body); return end
+    end
 
     if kind == ncp_protocol.delivery_failed.kind and body.peer == "mag" and body.extent == "none" then
       for _, correlation in ipairs(body.correlations or {}) do

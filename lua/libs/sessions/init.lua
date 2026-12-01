@@ -603,7 +603,7 @@ local function new(options, test_hooks)
 
   -- receive_msg — runtime-driven inbound handler.
   ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
-  local function receive_msg(entry)
+  local function receive_msg(entry, before_attachment)
     local payload = entry.payload
     if type(payload) ~= "string" or payload == "" then return end
 
@@ -619,6 +619,7 @@ local function new(options, test_hooks)
 
     -- Resume to a specific session id.
     if kind == session_protocol.resume_requested.kind then
+      if before_attachment then return end
       local target = decoded.body.session_id
       if type(target) == "string" and target ~= "" then
         do_resume(target, nil, decoded.body.request_id)
@@ -628,6 +629,7 @@ local function new(options, test_hooks)
 
     -- Mint a fresh session.
     if kind == session_protocol.new_requested.kind then
+      if before_attachment then return end
       do_new(decoded.body.request_id)
       return
     end
@@ -649,6 +651,7 @@ local function new(options, test_hooks)
     end
 
     if kind == session_protocol.flush_requested.kind then
+      if before_attachment then return end
       if state.current_session_file then
         local ok, err = state.current_session_file:flush()
         if not ok then persistence_failed(err) end
