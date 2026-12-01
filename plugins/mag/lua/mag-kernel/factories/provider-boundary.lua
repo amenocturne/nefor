@@ -11,7 +11,7 @@ local json_data = require("nefor.json_copy")
 local policy_api = require("nefor.compaction_policy")
 local approval = require("nefor.tool_approval")
 local M = {}
-M.turn_completed = {wire="nefor.turn.Completed", type={kind="primitive", name="Unit"}}
+M.turn_completed = {wire="nefor.turn.Completed", type={kind="primitive", name="Unit"}, required=false}
 
 local function nudge_message(nudge)
   return { role = "user", content = nudge.text,
@@ -501,12 +501,12 @@ function M.construct(id, params, emit, options)
       facts:complete_turn(merge_terminal(terminal_detail))
     end
     for _, message in ipairs(messages) do state:emit(message) end
-    local release = outcome == "ok" or not options.report_turn_completion
-    if options.report_turn_completion and release then
+    local release = outcome == "ok" or not options.hold_prompts_on_error
+    if options.emit_turn_completion and outcome == "ok" then
       state:emit({ kind = M.turn_completed.wire, value = nefor.json.decode("null") })
     end
-    -- An Error still settles the firing as a typed result, without releasing
-    -- either the completion-wired inbox or the model's fresh-prompt queue.
+    -- Error settles the firing but never emits Completed. The model's own
+    -- prompt queue has its separate release rule.
     state:emit({ kind = kinds.complete })
     if full_turn then
       turn_active = false
@@ -867,7 +867,9 @@ function M.construct(id, params, emit, options)
           local calls, invalid = inspect_tool_calls(result.tool_calls)
           if options.prompt_only then
             for _, call in ipairs(calls) do
-              if call.name ~= "self_compact" or policy.kind == "Disabled" then
+              local intrinsic = options.prompt_intrinsics and options.prompt_intrinsics[call.name]
+              local compaction = call.name == "self_compact" and policy.kind ~= "Disabled"
+              if not intrinsic and not compaction then
                 state:fail("Prompt-only model requested unexpected external tool: " .. tostring(call.name))
                 return nil
               end
@@ -1001,12 +1003,16 @@ function M.construct(id, params, emit, options)
       if not turn_active then return { status = "idle" } end
       return nil
     end
-    if input.constructor == "Left" or input.constructor == "Followup" then
+    if input.constructor == "Left" or input.constructor == "Projected" or input.constructor == "Followup" then
       prompt_tail = prompt_tail + 1
       if input.constructor == "Followup" then
         local messages = {}
         for _, nudge in ipairs(input.value) do messages[#messages + 1] = nudge_message(nudge) end
         prompts[prompt_tail] = { messages = messages }
+      elseif input.constructor == "Projected" then
+        -- Projection keeps native messages on the envelope across Pack.
+        local messages = incoming.message.messages
+        prompts[prompt_tail] = { messages = messages or {{ role = "user", content = input.value.content }} }
       else
         prompts[prompt_tail] = input.value
       end

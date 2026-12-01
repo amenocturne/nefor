@@ -1949,7 +1949,7 @@ fn two_models(shared: bool) -> String {
 let other_execute = subgraph(other_executor, [whole_input("calls", other_executor)], [whole_output("results", other_executor)])"#
     };
     MODEL_NODE
-        .replace("let prompt:", &format!(r#"let other = llm("other", pick, AgentConfig<Unit> {{model: nil, system: "Answer briefly.", toolset: scope}})
+        .replace("let prompt:", &format!(r#"let other = llm<_, String, TextAnswer>("other", pick, AgentConfig<Unit> {{model: nil, system: "Answer briefly.", toolset: scope}}, ModelPorts {{options: false, completed: false}})
 {other_executor}
 let prompt:"#))
         .replace(r#"  edge(prompt("B"), "out", model, "prompt"),"#, r#"  edge(prompt("B"), "out", other, "prompt"),"#)
@@ -2173,13 +2173,20 @@ async fn authored_split_ports_discard_the_original_batch_after_model_cancel() {
 fn split_ports_program(staged: bool) -> String {
     let mut source = MODEL_NODE
         .replace(
+            "ModelPorts {options: false, completed: false}",
+            if staged {
+                "ModelPorts {options: true, completed: true}"
+            } else {
+                "ModelPorts {options: true, completed: false}"
+            },
+        )
+        .replace(
             "let pick:",
             concat!(
                 include_str!("fixtures/model-node/split-ports.mag"),
                 "\nlet pick:"
             ),
         )
-        .replace("let model = llm(", "let model = llm_with_options(")
         .replace(r#"  edge(prompt("C"), "out", model, "prompt"),"#, "")
         .replace(
             MODEL_CALLS,
@@ -2203,11 +2210,7 @@ fn split_ports_program(staged: bool) -> String {
   edge_case(inbox, "out", "Followup", model, "followup"),
   edge(model, "tool_calls", note_source, "trigger"),
   edge(note_source, "out", inbox, "nudge"),
-  edge(model, "answer", inbox, "answer"),"#,
-            )
-            .replace(
-                r#"edge(model, "answer", barrier"#,
-                r#"edge(inbox, "answer", barrier"#,
+  edge(model, "completed", inbox, "completed"),"#,
             );
     }
     source

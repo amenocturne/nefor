@@ -93,8 +93,8 @@ M.until_completion = {
     semantic = {input=completion_input, output=release,
       inputs={{wire="nefor.nudges.CompletionInput", type=completion_input}},
       outputs={{wire=OUT, type=release}}},
-    params = {}, inputs = {event="nefor.nudges.CompletionInput"}, outputs = {OUT}, signals = {},
+    params = {hold_until_completion="bool"}, inputs = {event="nefor.nudges.CompletionInput"}, outputs = {OUT}, signals = {},
   },
-  construct = function(id, _, emit) return construct(id, emit, true) end,
+  construct = function(id, params, emit) return construct(id, emit, params.hold_until_completion) end,
 }
 return M

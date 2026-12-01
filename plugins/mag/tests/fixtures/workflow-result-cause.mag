@@ -1,4 +1,4 @@
-import nefor.{*>, AgentError, AgentConfig, ProcessResult, ShellScriptParams, TextAnswer, Timeout, output, script, AuthoredModel, Graph, PersonNudge, ResolvedModel, ToolApprovalPolicy, ToolCalls, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, identity, llm_with_options, options, no_reasoning_effort, nudges, source, subgraph, whole_input, whole_output}
+import nefor.{*>, AgentError, AgentConfig, ModelPorts, ProcessResult, ShellScriptParams, TextAnswer, Timeout, output, script, AuthoredModel, Graph, PersonNudge, ResolvedModel, ToolApprovalPolicy, ToolCalls, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, identity, llm, options, no_reasoning_effort, NudgeTiming, nudges_until_completion, source, subgraph, whole_input, whole_output}
 import core.types.{Result}
 import nefor.tools as tool_nodes
 
@@ -6,10 +6,10 @@ let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(Resolve
   model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
 })
 let scope = Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}
-let model = llm_with_options("model", pick, AgentConfig<Unit> {model: nil, system: "Test workflow results.", toolset: scope})
+let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Test workflow results.", toolset: scope}, ModelPorts {options: true, completed: true})
 let runner = tool_nodes.tools_with_workflow_results("tools", scope)
 let chooser = options("options")
-let inbox = nudges("inbox")
+let inbox = nudges_until_completion("inbox", NudgeTiming.WithFeedback)
 let start = source("prompt", "Start")
 let note = identity<ToolCalls>("note-trigger") *> source("note", PersonNudge {text: "From a person"})
 let note_source = subgraph(note, [whole_input("trigger", note)], [whole_output("out", note)])
@@ -29,7 +29,7 @@ compile_topology((|graph| => add_edges(graph, [
   edge(note_source, "out", inbox, "nudge"),
   edge(runner, "handle", inbox, "results"),
   edge(runner, "workflow_result", inbox, "workflow_result"),
-  edge(model, "answer", inbox, "answer"),
-  edge(inbox, "answer", barrier, "in"),
+  edge(model, "completed", inbox, "completed"),
+  edge(model, "answer", barrier, "in"),
   edge(barrier, "out", subgraph(result, [whole_input("in", result)], []), "in"),
 ])) : fn(Graph) -> Graph)

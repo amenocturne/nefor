@@ -1,17 +1,14 @@
 import core.types.{Result}
-import nefor.{*>, AgentError, DynamicList, Graph, PersonNudge, ProcessResult, ShellScriptParams, Timeout, ToolApprovalPolicy, ToolCalls, Toolset, add_edges, compile_topology, context, disabled_compaction, edge, edge_case, identity, output, result_map, script, source, subgraph, whole_input, whole_output}
-import nefor.llm as models
-import nefor.nudges as inboxes
+import nefor.{*>, AgentConfig, ModelPorts, AgentError, AuthoredModel, ResolvedModel, DynamicList, Graph, PersonNudge, ProcessResult, ShellScriptParams, Timeout, ToolApprovalPolicy, ToolCalls, Toolset, add_edges, compile_topology, context, disabled_compaction, edge, edge_case, identity, llm, no_reasoning_effort, NudgeTiming, nudges_until_completion, output, result_map, script, source, subgraph, whole_input, whole_output}
 import nefor.tools as tool_nodes
 
 let scope = Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}
-let model = models.dynamic_model<String>("model", models.AgentSpec {
-  model: "mock-model", provider: "mock-provider", reasoning_effort: models.OptionalReasoningEffort {present: false, value: ""},
-  model_profile: models.no_model_profile, compaction_policy: disabled_compaction,
-  system: "Test a dynamic turn.", toolset: scope,
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
+  model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
 })
+let model = llm<_, String, DynamicList<String>>("model", pick, AgentConfig<Unit> {model: nil, system: "Test a dynamic turn.", toolset: scope}, ModelPorts {options: false, completed: true})
 let runner = tool_nodes.tools_with_workflow_results("tools", scope)
-let inbox = inboxes.nudges_until_completion("inbox")
+let inbox = nudges_until_completion("inbox", NudgeTiming.AfterTurn)
 let start = source("prompt", "Start")
 let note = identity<ToolCalls>("note-trigger") *> source("note", PersonNudge {text: "From a person"})
 let note_source = subgraph(note, [whole_input("trigger", note)], [whole_output("out", note)])
@@ -22,8 +19,8 @@ let wait = result_map(identity<Result<AgentError, DynamicList<String>>>("stream-
 let terminal = output<ProcessResult>("terminal")
 let stream_sink = output<Result<AgentError, DynamicList<String>>>("stream-sink")
 let barrier = subgraph(wait, [whole_input("in", wait)], [whole_output("out", wait)])
-let terminal_edges = [edge(model, "result", barrier, "in"), edge(barrier, "out", subgraph(terminal, [whole_input("in", terminal)], []), "in")]
-let stream_edges = [edge(model, "result", subgraph(stream_sink, [whole_input("in", stream_sink)], []), "in")]
+let terminal_edges = [edge(model, "answer", barrier, "in"), edge(barrier, "out", subgraph(terminal, [whole_input("in", terminal)], []), "in")]
+let stream_edges = [edge(model, "answer", subgraph(stream_sink, [whole_input("in", stream_sink)], []), "in")]
 
 let topology: fn(Graph) -> Graph = |graph| => add_edges(graph, concat([
   edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "in"),

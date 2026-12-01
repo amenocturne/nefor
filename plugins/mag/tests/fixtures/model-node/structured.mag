@@ -1,0 +1,16 @@
+import core.types.{Result}
+import nefor.{AgentConfig, AgentError, AuthoredModel, Graph, ModelPorts, ResolvedModel, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, llm, no_reasoning_effort, output, source, subgraph, whole_input, whole_output}
+
+type Review {accepted: Bool, count: Int}
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
+  provider: "mock-provider", model: "mock-model", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
+})
+let model = llm<_, String, Review>("model", pick, AgentConfig<Unit> {
+  model: nil, system: "Return a review.", toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: []},
+}, ModelPorts {options: false, completed: false})
+let prompt = source("prompt", "Review this change.")
+let result = output<Result<AgentError, Review>>("result")
+compile_topology((|graph| => add_edges(graph, [
+  edge(subgraph(prompt, [], [whole_output("out", prompt)]), "out", model, "prompt"),
+  edge(model, "answer", subgraph(result, [whole_input("in", result)], []), "in"),
+])) : fn(Graph) -> Graph)

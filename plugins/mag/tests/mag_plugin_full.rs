@@ -553,6 +553,66 @@ pub mod kernel {
         }
 
         #[test]
+        fn authored_structured_model_submits_a_typed_value_without_an_executor() {
+            use serde_json::json;
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let host = LuaHost::load_kernel(
+                &manifest.join("lua/mag-kernel/init.lua"),
+                &[manifest.join("../../lua")],
+                data.path().display().to_string(),
+                None,
+            )
+            .unwrap();
+            crate::canonical_conversation::install(&host.lua);
+            let run = "authored-structured";
+            let graph = compile_mag_source(
+                &host,
+                run,
+                include_str!("fixtures/model-node/structured.mag"),
+            );
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host.start(run, &graph).unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let turn = |call: JsonValue| {
+                let events = drain_canonical(&host).unwrap();
+                assert!(!events
+                    .iter()
+                    .any(|e| e.get("wire").and_then(JsonValue::as_str)
+                        == Some("nefor.tools.ToolCalls")));
+                assert!(host.take_run_complete(run).unwrap().is_none());
+                let request = tool_invoke(&events, "mock-provider");
+                assert_eq!(
+                    host.bus_response(
+                        request["id"].as_str().unwrap(),
+                        Some(&json!({
+                            "finish_reason":"tool_calls", "tool_calls":[call],
+                        })),
+                        None,
+                        None
+                    )
+                    .unwrap()
+                    .as_deref(),
+                    Some(run)
+                );
+            };
+            let review = json!({"accepted":true,"count":2});
+            turn(
+                json!({"id":"write","name":"write_output","arguments":{"new_string":review.to_string(),"validate":true}}),
+            );
+            turn(json!({"id":"submit","name":"submit_output","arguments":{}}));
+            drain_canonical(&host).unwrap();
+            let result = host
+                .take_run_complete(run)
+                .unwrap()
+                .unwrap()
+                .result
+                .unwrap();
+            assert_eq!(result["value"], json!({"constructor":"Ok","value":review}));
+            assert!(result.get("dynamic").is_none());
+        }
+
+        #[test]
         fn authored_dynamic_turn_releases_nudges_at_explicit_completion() {
             for draft in [
                 serde_json::json!(["second", "first", "second"]),

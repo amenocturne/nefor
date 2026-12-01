@@ -90,6 +90,7 @@ local function build_registry()
   seed(llm.prompt_only)
   seed(structured_output)
   seed(structured_output.full_turn)
+  seed(structured_output.prompt_only)
   seed(dynamic_each)
   seed(dynamic_index)
   seed(dynamic_output)
@@ -149,6 +150,7 @@ local function has_model_context(factory)
       or factory == "nefor.factory.model-prompt" or factory == "model-prompt"
       or factory == "nefor.factory.structured-output" or factory == "structured-output"
       or factory == "nefor.factory.structured-turn" or factory == "structured-turn"
+      or factory == "nefor.factory.structured-prompt" or factory == "structured-prompt"
       or factory == "nefor.factory.run-tool" or factory == "run-tool"
 end
 
@@ -608,7 +610,10 @@ local function new_run_context(meta)
         and actor_params.turn_id ~= "" and actor_params.turn_id or nil
     local actor_turn_id = explicit_turn_id
       or (is_root_conversation and ctx.run_id or (ctx.run_id .. "/" .. tostring(record.id)))
+    local outputs = {}
+    for _, endpoint in ipairs(record.outputs or {}) do outputs[endpoint.wire] = true end
     local deps = {
+      outputs = outputs,
       compaction = ctx.compaction.facet(record.id),
       conversation = {
         id = actor_conversation_id,

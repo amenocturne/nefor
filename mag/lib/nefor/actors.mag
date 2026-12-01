@@ -63,9 +63,8 @@ let resolve_agent_spec<M>: fn(fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.l
 let agent<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, resolve_model, config| =>
   nefor.llm.agent<I, O>(id, resolve_agent_spec(resolve_model, config))
 
-// A direct-text model with no implicit executor or edges.
-let llm<M>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.named.NamedNode = |id, resolve_model, config| =>
-  nefor.llm.llm(id, resolve_agent_spec(resolve_model, config))
+// A typed model with named ports and no implicit executor or feedback route.
+type ModelPorts = nefor.llm.ModelPorts
 
-let llm_with_options<M>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.named.NamedNode = |id, resolve_model, config| =>
-  nefor.llm.llm_with_options(id, resolve_agent_spec(resolve_model, config))
+let llm<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>, ModelPorts) -> nefor.graph.named.NamedNode = |id, resolve_model, config, ports| =>
+  nefor.llm.model<I, O>(id, resolve_agent_spec(resolve_model, config), ports)

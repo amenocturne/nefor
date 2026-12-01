@@ -1,7 +1,7 @@
 import core.map as maps
-import nefor.{*>, GenerationSelection, PersonNudge, ToolCalls, edge_case, identity, llm_with_options, nudges, options, source, subgraph, whole_input, whole_output}
+import nefor.{*>, GenerationSelection, PersonNudge, ToolCalls, edge_case, identity, NudgeTiming, nudges_until_completion, options, source, subgraph, whole_input, whole_output}
 
-let inbox = nudges("inbox")
+let inbox = nudges_until_completion("inbox", NudgeTiming.WithFeedback)
 let chooser = options("options")
 let selection = GenerationSelection {provider: "chatgpt-provider", model: "new-model", reasoning_effort: nefor.contracts.identifier("high"), provider_options: maps.empty<String, JsonValue>()}
 import nefor.contracts.{}

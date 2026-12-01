@@ -100,7 +100,7 @@ local function provider_error(detail)
   return { message = tostring(detail), detail = option(nil) }
 end
 
-local function construct(id, params, emit, deps, full_turn)
+local function construct(id, params, emit, deps, full_turn, prompt_only)
   params = params or {}
   deps = deps or {}
   if type(params.schema) ~= "table" then
@@ -276,7 +276,10 @@ local function construct(id, params, emit, deps, full_turn)
     diagnostic = deps.diagnostic,
     name = "structured-output",
     full_turn = full_turn,
-    report_turn_completion = full_turn,
+    prompt_only = prompt_only,
+    prompt_intrinsics = { write_output = true, submit_output = true },
+    hold_prompts_on_error = full_turn,
+    emit_turn_completion = deps.outputs and deps.outputs[boundary.turn_completed.wire],
     on_turn_start = function(state)
       last_output = nefor.json.decode("null")
       directory = nefor.fs.data_root() .. "/output-drafts/" .. nefor.opaque_id()
@@ -342,24 +345,32 @@ function M.construct(id, params, emit, deps)
   return construct(id, params, emit, deps, false)
 end
 
-local turn = require("factories.llm").full_turn.declaration
-local completed = boundary.turn_completed
-M.full_turn = {
-  declaration = {
-    name = "structured-turn",
-    approval = M.declaration.approval,
-    type_variables = M.declaration.type_variables,
-    semantic = {
-      input = turn.semantic.input, output = M.declaration.semantic.output,
-      inputs = turn.semantic.inputs,
-      outputs = {turn.semantic.outputs[1], M.declaration.semantic.outputs[2], completed},
+local llm = require("factories.llm")
+local function structured_model(text_model, name, prompt_only)
+  local text = text_model.declaration
+  local outputs = {}
+  for i, port in ipairs(text.semantic.outputs) do
+    outputs[i] = port.wire == RESULT and M.declaration.semantic.outputs[2] or port
+  end
+  return {
+    declaration = {
+      name = name,
+      approval = M.declaration.approval,
+      type_variables = M.declaration.type_variables,
+      semantic = {
+        input = text.semantic.input, output = M.declaration.semantic.output,
+        inputs = text.semantic.inputs, outputs = outputs,
+      },
+      params = M.declaration.params,
+      inputs = text.inputs,
+      outputs = text.outputs,
+      signals = M.declaration.signals,
     },
-    params = M.declaration.params,
-    inputs = turn.inputs,
-    outputs = {turn.outputs[1], RESULT, completed.wire},
-    signals = M.declaration.signals,
-  },
-  construct = function(id, params, emit, deps) return construct(id, params, emit, deps, true) end,
-}
+    construct = function(id, params, emit, deps) return construct(id, params, emit, deps, true, prompt_only) end,
+  }
+end
+
+M.full_turn = structured_model(llm.full_turn, "structured-turn", false)
+M.prompt_only = structured_model(llm.prompt_only, "structured-prompt", true)
 
 return M

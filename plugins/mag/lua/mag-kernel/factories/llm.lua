@@ -73,6 +73,7 @@ local function construct(id, params, emit, deps, mode)
     name = "llm",
     steerable = true,
     full_turn = mode ~= "round",
+    emit_turn_completion = deps.outputs and deps.outputs[boundary.turn_completed.wire],
     prompt_only = mode == "prompt",
     on_steered_final = function(state, result)
       record_final_message(state, boundary.answer_text(result))
@@ -86,7 +87,7 @@ local function construct(id, params, emit, deps, mode)
         })
     end,
     on_error = function(state, detail)
-      state:finish({ kind = RESULT, value = {
+      state:finish_error({ kind = RESULT, value = {
         constructor = "Error", value = {
           last_output = nefor.json.decode("null"), reason = {
             constructor = "ProviderError", value = provider_error(detail),
@@ -106,6 +107,7 @@ local turn_input = {kind="adt", name="nefor.turn.ModelInput", arguments={}, cons
   {name="Followup", payload={kind="list", item={kind="named", name="nefor.turn.TurnNudge", arguments={}}}},
   {name="Left", payload={kind="primitive", name="String"}},
   {name="Options", payload=applied.type},
+  {name="Projected", payload={kind="named", name="nefor.contracts.ProviderInput", arguments={}}},
   {name="Right", payload={kind="named", name="nefor.turn.Round", arguments={}}},
 }}
 local pending_calls = {wire="nefor.tools.ToolCalls",type={kind="named",name="nefor.tools.ToolCalls",arguments={}}}
@@ -117,12 +119,12 @@ M.full_turn = {
     semantic = {
       input = turn_input, output = M.declaration.semantic.output,
       inputs = {{wire="nefor.model.Input",type=turn_input}},
-      outputs = {pending_calls, M.declaration.semantic.outputs[2], applied},
+      outputs = {pending_calls, M.declaration.semantic.outputs[2], applied, boundary.turn_completed},
     },
     params = M.declaration.params,
     template = M.declaration.template,
     inputs = { turn_input = "nefor.model.Input" },
-    outputs = { pending_calls.wire, RESULT, applied.wire },
+    outputs = { pending_calls.wire, RESULT, applied.wire, boundary.turn_completed.wire },
     signals = M.declaration.signals,
   },
   construct = function(id, params, emit, deps) return construct(id, params, emit, deps, "tools") end,
@@ -136,12 +138,12 @@ M.prompt_only = {
     semantic = {
       input = turn_input, output = M.declaration.semantic.output,
       inputs = {{wire="nefor.model.Prompt",type=turn_input}},
-      outputs = {M.declaration.semantic.outputs[2], applied},
+      outputs = {M.declaration.semantic.outputs[2], applied, boundary.turn_completed},
     },
     params = M.declaration.params,
     template = M.declaration.template,
     inputs = { prompt = "nefor.model.Prompt" },
-    outputs = { RESULT, applied.wire },
+    outputs = { RESULT, applied.wire, boundary.turn_completed.wire },
     signals = M.declaration.signals,
   },
   construct = function(id, params, emit, deps) return construct(id, params, emit, deps, "prompt") end,

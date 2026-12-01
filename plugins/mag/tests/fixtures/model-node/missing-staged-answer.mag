@@ -1,11 +1,11 @@
-import nefor.{AgentConfig, AgentError, AuthoredModel, Into, Graph, ResolvedModel, TextAnswer, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, edge_into, llm, no_reasoning_effort, nudges, output, source, subgraph, tools, whole_input, whole_output}
+import nefor.{AgentConfig, ModelPorts, AgentError, AuthoredModel, Into, Graph, ResolvedModel, TextAnswer, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, edge_into, llm, no_reasoning_effort, nudges, output, source, subgraph, tools, whole_input, whole_output}
 import core.types.{Result}
 
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {
   model: "opus", provider: "chatgpt-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
 })
 let scope = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["echo"]}
-let model = llm("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope})
+let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Answer briefly.", toolset: scope}, ModelPorts {options: false, completed: false})
 let executor = tools("execute", scope)
 let execute = subgraph(executor, [whole_input("calls", executor)], [whole_output("results", executor)])
 let inbox = nudges("inbox")
