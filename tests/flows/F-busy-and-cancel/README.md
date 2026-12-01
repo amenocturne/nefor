@@ -76,3 +76,6 @@ row after its first answer chunk. The retry checks the preceding user
 prompt and exact interrupted assistant prefix. After exit, the launcher
 checks that the same host handled both turns, the manager recorded A as
 interrupted and B as completed, and neither turn ended the host.
+
+`slash-stop` (F-busy-and-cancel-20) repeats the same prefix and host checks
+using the prompt command `/stop`, without sidebar focus or Escape timing.

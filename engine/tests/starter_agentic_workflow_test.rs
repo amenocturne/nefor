@@ -50,6 +50,19 @@ fn starter_agentic_workflow_for_chat_model_switch() {
 }
 
 #[test]
+fn selection_only_reaches_mag_with_the_next_begin() {
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("install nefor stub");
+    set_package_path(&lua).expect("set package.path");
+    lua.load(include_str!(
+        "../../tests/lua/agentic-loop/selection_test.lua"
+    ))
+    .set_name("tests/lua/agentic-loop/selection_test.lua")
+    .exec()
+    .expect("verify lead generation selection");
+}
+
+#[test]
 fn deferred_mag_result_text() {
     let lua = Lua::new();
     set_package_path(&lua).expect("set package.path");

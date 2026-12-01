@@ -26,3 +26,7 @@ checks the revised branch again after `/resume` (F-sessions-13).
 The headless `large-history` scenario also resumes a conversation whose full
 internal history snapshot would exceed the event limit, but whose provider
 request fits. The mock checks that all three prior pages arrive in order.
+
+`host-teardown` (F-sessions-14) starts a new session after an answered
+turn. The provider observes the first host's killed result and the second
+host's distinct start before it accepts the fresh prompt.
