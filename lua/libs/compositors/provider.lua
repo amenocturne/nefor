@@ -686,13 +686,18 @@ function M.spawn_spec(name, command, opts)
     end
   end
 
-  local function settle_failed(chat_id, failure, cancel)
+  local function settle_failed(chat_id, failure, cancel, transport_lost)
     local pending = pending_compactions[chat_id]
     if not pending then return end
     pending_compactions[chat_id] = nil
     settled_compactions[pending.request.request_id] = true
     publish_compaction_failed(pending.request, failure)
-    release_compaction(pending, cancel)
+    if transport_lost then
+      cleanup_failed(pending, { code = "compaction_cleanup_failed",
+        message = "Provider transport lost during cleanup" })
+    else
+      release_compaction(pending, cancel)
+    end
   end
 
   local function begin_compaction(delta)
@@ -1047,6 +1052,11 @@ function M.spawn_spec(name, command, opts)
   --   2. translator.inbound: kind rename, drop UI-shaped prompts,
   --      target-filter provider-scoped envelopes.
   --   3. translator.deliver to the peer's stdin.
+  local function is_overflow(body)
+    return body.kind == engine_protocol.plugin_transport_failed.kind and body.phase == "write"
+      and type(body.reason) == "table" and body.reason.kind == "queue_overflow"
+  end
+
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
       -- The gate's public registry: kept for the per-policy tool descriptions.
@@ -1129,7 +1139,7 @@ function M.spawn_spec(name, command, opts)
           end
           for id in pairs(compactions) do
             settle_failed(id, { code = "provider_delivery_failed", outcome = "unknown",
-              message = "Provider compaction delivery failed; prior effects are unknown" }, true)
+              message = "Provider compaction delivery failed; prior effects are unknown" }, true, is_overflow(body))
           end
           if model and pending_model_set then
             local pending = pending_model_set
@@ -1331,13 +1341,14 @@ function M.spawn_spec(name, command, opts)
     from_plugin = from_plugin,
     to_plugin   = to_plugin,
     to_plugin_readonly = true,
-    -- NCP diagnostics are deliberately barred from physical egress. Observe
-    -- them locally through the actor bus instead of the suppressed wrapper.
-    receive_msg = function(entry)
+    -- These diagnostics are not physical egress. The Lua compositor still
+    -- owns the pending operations after its provider's pipe is gone.
+    receive_msg = function(entry, before_attachment)
       local ok, env = pcall(json_decode.owned, entry.payload or "")
-      if ok and type(env) == "table" and type(env.body) == "table"
-          and not history(env.body.kind)
-          and env.body.kind == ncp_protocol.delivery_failed.kind and env.body.peer == name then
+      if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
+      local body = env.body
+      if (not before_attachment and entry.origin == "engine" and body.plugin == name and is_overflow(body))
+          or (not history(body.kind) and body.kind == ncp_protocol.delivery_failed.kind and body.peer == name) then
         to_plugin({ env })
       end
     end,

@@ -179,19 +179,41 @@ if instruction_cwd == nil or instruction_cwd == "" then instruction_cwd = "." en
 local project_skills = skill_tools.project_notice(skills_folders, nefor.engine.cwd())
 local prompts        = require("config.prompts").load(STARTER_ROOT)
 
+local lifecycle_hwm = 0
+local overflowed = {}
+local provider_peers = {}
+
 function dispatch(current_log)
-  local entry = current_log[#current_log]
-  if entry and entry.origin == "engine" then
-    local ok, decoded = pcall(nefor.json.decode, entry.payload)
-    local body = ok and type(decoded) == "table" and decoded.body or nil
-    if type(body) == "table" then
-      if body.kind == engine_protocol.plugin_process_terminated.kind then
-        plugin_process_terminated(body)
-      elseif body.kind == engine_protocol.interrupt_requested.kind then
-        interrupt_requested(body)
+  local tail = #current_log
+  for i = lifecycle_hwm + 1, tail do
+    local entry = current_log[i]
+    if entry.origin == "engine" then
+      local ok, decoded = pcall(nefor.json.decode, entry.payload)
+      local body = ok and type(decoded) == "table" and decoded.body or nil
+      if type(body) == "table" then
+        if body.kind == engine_protocol.plugin_transport_failed.kind and body.phase == "write"
+            and type(body.reason) == "table" and body.reason.kind == "queue_overflow"
+            and (body.plugin == "mag" or provider_peers[body.plugin]) then
+          overflowed[body.plugin] = true
+          if startup.frontend == "tui" and body.plugin == "mag" then
+            -- Lead-workflow settles requests from the same Engine fact via
+            -- its bus subscription. This is presentation, not a run terminal.
+            nefor.engine.send(nefor.json.encode({ type = "event", from = "starter",
+              ts = nefor.engine.now(), body = chat_protocol.error_appended {
+                code = "mag_queue_overflow",
+                title = "MAG delivery queue overflowed",
+                message = "MAG stopped before accepted work settled. Its outcome is unknown.",
+              } }), "nefor-tui")
+          end
+        elseif body.kind == engine_protocol.plugin_process_terminated.kind then
+          plugin_process_terminated(body)
+        elseif body.kind == engine_protocol.interrupt_requested.kind then
+          interrupt_requested(body)
+        end
       end
     end
   end
+  lifecycle_hwm = tail
   ncp.dispatch(current_log)
 end
 
@@ -199,10 +221,13 @@ function invoke_from_plugin(source, payload)
   ncp.invoke_from_plugin(source, payload)
 end
 
--- Starter lifecycle policy: interactive mode tears down immediately. The CLI
--- settles before teardown. MAG death is reconciled explicitly as unknown by
--- the surviving run/request owners; it is never fabricated as mag.run_result.
+-- Ordinary interactive exits tear down immediately; the CLI settles first.
+-- After a handled overflow, keep the TUI up to show the settled error.
 function plugin_process_terminated(fact)
+  if overflowed[fact.plugin] then
+    overflowed[fact.plugin] = nil
+    return
+  end
   if fact.plugin == "mag" then
     lead_workflow.reconcile_mag_authority_loss(
       "MAG process terminated; accepted run outcomes are unknown")
@@ -438,6 +463,7 @@ local function selected_provider()
   return agentic_loop.model_snapshot().provider
 end
 for _, p in ipairs(cfg.providers or {}) do
+  provider_peers[p.name] = true
   if p.kind == "mock" then
     -- mock-plugin speaks the same wire protocol as the openai-provider
     -- binary, so the same actor spec works — only the binary differs. The
