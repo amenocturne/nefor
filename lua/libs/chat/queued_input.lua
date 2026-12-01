@@ -237,23 +237,32 @@ function M.reject(state, submission_id)
   return next_state, true
 end
 
-function M.restore(state)
-  local idx = owned_index(state, state.queued_entry_id)
-  if idx == nil then return copy_table(state), false end
-
-  local queued = state.entries[idx]
-  local entries = {}
-  for entry_idx, entry in ipairs(state.entries or {}) do
-    if entry_idx ~= idx then entries[#entries + 1] = entry end
-  end
+local function take_queued_entry(state)
   local next_state = copy_table(state)
-  next_state.entries = entries
   next_state.queued_entry_id = nil
-  next_state.pending_submission_ids = nil
-  next_state.pending_user_echo_id = nil
+  local idx = owned_index(state, state.queued_entry_id)
+  if idx == nil then return next_state end
+
+  local entries = copy_entries(state.entries)
+  local queued = table.remove(entries, idx)
+  next_state.entries = entries
   if type(state.in_flight) == "number" and state.in_flight > idx then
     next_state.in_flight = state.in_flight - 1
   end
+  return next_state, queued
+end
+
+function M.discard(state)
+  local next_state = take_queued_entry(state)
+  return next_state
+end
+
+function M.restore(state)
+  local next_state, queued = take_queued_entry(state)
+  if queued == nil then return next_state, false end
+
+  next_state.pending_submission_ids = nil
+  next_state.pending_user_echo_id = nil
   next_state.input_value = join_with_one_space(queued.text, state.input_value)
   return next_state, true
 end

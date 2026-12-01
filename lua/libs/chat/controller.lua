@@ -839,8 +839,8 @@ local function handle_error_append(msg, state)
     next_state = shallow_merge(next_state, {
       runs = runs,
       in_flight = NIL_SENTINEL,
-      queued_entry_id = NIL_SENTINEL,
     })
+    next_state = queued_input.discard(next_state)
     next_state = preview_state.prune(next_state, runs)
   end
   next_state = transcript.push_entry(next_state,

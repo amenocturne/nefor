@@ -1985,6 +1985,46 @@ fn single_escape_waits_then_steers_only_when_a_message_is_queued() {
 }
 
 #[test]
+fn mag_overflow_discards_only_the_queued_row_and_shows_the_error() {
+    let mut engine = Engine::new(80, 24).expect("engine");
+    load_chat_scenario(&mut engine);
+    let _ = render_str(&mut engine);
+
+    submit_text(&mut engine, "recorded-user-text");
+    let submitted = engine.take_emit_queue();
+    fixture_message_with_submissions(
+        &mut engine,
+        "user",
+        "recorded-user-text",
+        &[submission_id(&submitted)],
+    );
+    let _ = render_str(&mut engine);
+    submit_text(&mut engine, "discarded-follow-up");
+    let _ = render_str(&mut engine);
+    type_text(&mut engine, "unsent-draft");
+    let before = render_snapshot(&mut engine);
+    assert!(before.contains("discarded-follow-up"), "{before}");
+    assert!(before.contains("[thinking...]"), "{before}");
+
+    chat_harness::dispatch_event_from(
+        &mut engine,
+        "starter",
+        json!({
+            "kind": "chat.error.append", "code": "mag_queue_overflow",
+            "title": "MAG delivery queue overflowed", "message": "Its outcome is unknown."
+        }),
+    );
+
+    let after = render_snapshot(&mut engine);
+    assert!(!after.contains("discarded-follow-up"), "{after}");
+    assert_eq!(after.matches("recorded-user-text").count(), 1, "{after}");
+    assert!(after.contains("unsent-draft"), "{after}");
+    assert!(after.contains("MAG delivery queue overflowed"), "{after}");
+    assert!(after.contains("Its outcome is unknown."), "{after}");
+    assert!(!after.contains("[thinking..."), "{after}");
+}
+
+#[test]
 fn accepted_steering_reconciles_indexed_entry_after_non_tail_interleaving() {
     let mut engine = Engine::new(80, 24).expect("engine");
     load_chat_scenario(&mut engine);
