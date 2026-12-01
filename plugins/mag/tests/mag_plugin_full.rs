@@ -1834,6 +1834,81 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .is_none());
         }
 
+        #[test]
+        fn worker_requests_deferred_reply_only_for_its_declared_tool() {
+            use serde_json::json;
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let host = LuaHost::load_kernel(
+                &manifest.join("lua/mag-kernel/init.lua"),
+                &[manifest.join("../../lua")],
+                data.path().display().to_string(),
+                None,
+            )
+            .unwrap();
+            crate::canonical_conversation::install(&host.lua);
+
+            for (run, workflow_start, deferred_tool) in [
+                (
+                    "alternate-start",
+                    r#"WorkflowStart.Tool("start-child")"#,
+                    Some("start-child"),
+                ),
+                ("disabled-start", "WorkflowStart.Disabled", None),
+            ] {
+                let source = format!(
+                    r#"
+import nefor.{{>>>, AuthoredModel, ResolvedModel, TextAnswer, ToolApprovalPolicy, Toolset, compile_graph, disabled_compaction, no_reasoning_effort, source}}
+import nefor.actors.{{AgentConfig, WorkerConfig, WorkflowStart, agent}}
+
+let resolve: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {{
+  model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction,
+}})
+let config = WorkerConfig<Unit> {{
+  agent: AgentConfig<Unit> {{model: nil, system: "Test workflow feedback.",
+    toolset: Toolset {{policy: ToolApprovalPolicy.ReadOnly, tools: ["start-child", "lookup", "mag-apply"]}},
+  }},
+  workflow_start: {workflow_start},
+}}
+compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker", resolve, config))
+"#
+                );
+                let graph = compile_mag_source(&host, run, &source);
+                assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+                let started = host.start(run, &graph).unwrap();
+                assert!(started.ok, "{:?}", started.error);
+                let events = drain_canonical(&host).unwrap();
+                let request = tool_invoke(&events, "mock-provider")["id"]
+                    .as_str()
+                    .unwrap();
+                let batch = json!({"finish_reason":"tool_calls", "tool_calls":[
+                    {"id":"child", "name":"start-child", "arguments":{}},
+                    {"id":"sibling", "name":"lookup", "arguments":{}},
+                    {"id":"legacy", "name":"mag-apply", "arguments":{}}
+                ]});
+                assert_eq!(
+                    host.bus_response(request, Some(&batch), None, None)
+                        .unwrap()
+                        .as_deref(),
+                    Some(run)
+                );
+                let events = drain_canonical(&host).unwrap();
+                for name in ["start-child", "lookup", "mag-apply"] {
+                    let call = tool_invoke(&events, name);
+                    assert_eq!(
+                        call["invocation"].get("deferred_reply"),
+                        (deferred_tool == Some(name)).then_some(&JsonValue::Bool(true)),
+                        "{run}: {name}"
+                    );
+                    assert_eq!(
+                        call["args"]["allowlist"],
+                        json!(["start-child", "lookup", "mag-apply"])
+                    );
+                    assert_eq!(call["args"]["approval_policy"], "ReadOnly");
+                }
+            }
+        }
+
         fn check_dynamic_turn(draft: JsonValue, settle: bool, provider_error: bool) {
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
