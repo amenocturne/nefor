@@ -265,10 +265,10 @@ local function construct(id, params, emit, deps, full_turn)
       dynamic_count = #values,
     })
   end
-  local function finish_error(state, reason_type, reason)
-    state:finish_error({ kind=RESULT, value={ constructor="Error", value={
-      last_output=last_output, reason={constructor=reason_type,value=reason},
-    } } }, { error = reason })
+  local function error_result(reason)
+    return { kind=RESULT, value={ constructor="Error", value={
+      last_output=last_output, reason={constructor="ProviderError",value=reason},
+    } } }
   end
   return boundary.construct(id, provider_params, emit, {
     conversation = deps.conversation,
@@ -328,8 +328,13 @@ local function construct(id, params, emit, deps, full_turn)
       return false
     end,
     on_error = function(state, detail)
-      finish_error(state, "ProviderError", provider_error(detail))
+      local reason = provider_error(detail)
+      state:finish_error(error_result(reason), { error = reason })
     end,
+    on_interrupt = full_turn and params.dynamic and function(state, detail)
+      local reason = provider_error(detail)
+      state:finish_interrupted(error_result(reason), { reason = "provider_interrupted", error = reason })
+    end or nil,
   })
 end
 

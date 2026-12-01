@@ -577,6 +577,200 @@ pub mod kernel {
             check_dynamic_turn(serde_json::json!([]), true, true);
         }
 
+        #[test]
+        fn authored_dynamic_turn_settles_explicit_provider_interrupts() {
+            use serde_json::json;
+            for run in ["synthetic", "finish-reason", "observation"] {
+                let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+                let data = tempfile::tempdir_in(&manifest).unwrap();
+                let host = LuaHost::load_kernel(
+                    &manifest.join("lua/mag-kernel/init.lua"),
+                    &[manifest.join("../../lua")],
+                    data.path().display().to_string(),
+                    None,
+                )
+                .unwrap();
+                crate::canonical_conversation::install(&host.lua);
+                let source = include_str!("fixtures/dynamic-turn.mag")
+                    .replace("], terminal_edges)", "], stream_edges)");
+                let graph = compile_mag_source(&host, run, &source);
+                assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+                assert!(host.start(run, &graph).unwrap().ok);
+                let events = drain_canonical(&host).unwrap();
+                let id = tool_invoke(&events, "mock-provider")["id"]
+                    .as_str()
+                    .unwrap();
+                host.bus_observation(
+                    id,
+                    "mock-provider",
+                    "transcript",
+                    &json!({"kind":"text", "text":"Partial answer"}),
+                )
+                .unwrap();
+                let partial = drain_canonical(&host).unwrap();
+                assert!(
+                    partial
+                        .iter()
+                        .any(|e| e.get("fact").is_some_and(
+                            |f| f["kind"] == "message_started" && f["role"] == "assistant"
+                        )),
+                    "{partial:?}"
+                );
+                if run == "synthetic" {
+                    assert_eq!(host.interrupt_run(run, "mock interrupt").unwrap(), 1);
+                } else if run == "finish-reason" {
+                    let interrupted = json!({"finish_reason":"interrupted", "error":"mock interrupt", "text":"", "tool_calls":[{"id":"must-not-run", "name":"mag-apply", "arguments":{}}]});
+                    assert_eq!(
+                        host.bus_response(id, Some(&interrupted), None, None)
+                            .unwrap()
+                            .as_deref(),
+                        Some(run)
+                    );
+                } else {
+                    host.bus_observation(
+                        id,
+                        "mock-provider",
+                        "conversation",
+                        &json!({"kind":"interrupted", "message":"mock interrupt"}),
+                    )
+                    .unwrap();
+                    let response = json!({"finish_reason":"stop", "text":"Partial answer"});
+                    assert_eq!(
+                        host.bus_response(id, Some(&response), None, None)
+                            .unwrap()
+                            .as_deref(),
+                        Some(run)
+                    );
+                }
+                let settled = drain_canonical(&host).unwrap();
+                assert!(host.take_run_failed(run).unwrap().is_none(), "{settled:?}");
+                let result = host
+                    .take_run_complete(run)
+                    .unwrap()
+                    .unwrap()
+                    .result
+                    .unwrap();
+                assert_eq!(result["value"]["constructor"], "Error");
+                assert_eq!(
+                    result["value"]["value"]["reason"]["constructor"],
+                    "ProviderError"
+                );
+                assert_eq!(
+                    result["value"]["value"]["reason"]["value"]["message"],
+                    "mock interrupt"
+                );
+                assert!(result.get("dynamic").is_none());
+                let terminal_facts: Vec<_> = settled
+                    .iter()
+                    .filter_map(|e| e.get("fact"))
+                    .filter_map(|f| f["kind"].as_str())
+                    .filter(|kind| {
+                        [
+                            "message_completed",
+                            "message_interrupted",
+                            "turn_completed",
+                            "turn_interrupted",
+                            "turn_failed",
+                        ]
+                        .contains(kind)
+                    })
+                    .collect();
+                assert_eq!(terminal_facts, ["message_completed", "turn_interrupted"]);
+                assert!(
+                    !settled.iter().any(|e| e["kind"] == "tool.invoke"
+                        || e.get("wire")
+                            .is_some_and(|wire| wire == "nefor.turn.Completed")),
+                    "{settled:?}"
+                );
+                assert_eq!(
+                    settled
+                        .iter()
+                        .filter(|e| e["kind"] == "tool.cancel" && e["id"] == id)
+                        .count(),
+                    usize::from(run == "synthetic")
+                );
+                assert!(host
+                    .bus_response(id, Some(&json!({"finish_reason":"stop"})), None, None)
+                    .unwrap()
+                    .is_none());
+                assert!(host.end_run(run, TeardownReason::RunComplete).unwrap());
+                let reaped = drain_canonical(&host).unwrap();
+                assert!(
+                    reaped
+                        .iter()
+                        .any(|e| e["kind"] == "mag.actor_killed" && e["id"] == "inbox"),
+                    "{reaped:?}"
+                );
+                assert!(!reaped.iter().any(|e| e["kind"] == "tool.cancel"));
+            }
+        }
+
+        #[test]
+        fn authored_dynamic_turn_hard_teardown_in_tool_leg_does_not_refire() {
+            use serde_json::json;
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let root = data.path().display().to_string();
+            let host = LuaHost::load_kernel(
+                &manifest.join("lua/mag-kernel/init.lua"),
+                &[manifest.join("../../lua")],
+                root.clone(),
+                Some(root),
+            )
+            .unwrap();
+            crate::canonical_conversation::install(&host.lua);
+            let run = "dynamic-tool-kill";
+            let source = include_str!("fixtures/dynamic-turn.mag")
+                .replace("], terminal_edges)", "], stream_edges)");
+            let graph = compile_mag_source(&host, run, &source);
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            assert!(host.start(run, &graph).unwrap().ok);
+            let started = drain_canonical(&host).unwrap();
+            let provider = tool_invoke(&started, "mock-provider")["id"]
+                .as_str()
+                .unwrap();
+            let calls = json!({"finish_reason":"tool_calls", "tool_calls":[
+                {"id":"pending", "name":"mag-apply", "arguments":{}},
+                {"id":"settled", "name":"mag-apply", "arguments":{}}
+            ]});
+            host.bus_response(provider, Some(&calls), None, None)
+                .unwrap();
+            let round = drain_canonical(&host).unwrap();
+            let ids: Vec<_> = round
+                .iter()
+                .filter(|e| e["kind"] == "tool.invoke" && e["name"] == "mag-apply")
+                .map(|e| e["id"].as_str().unwrap())
+                .collect();
+            let [pending, settled] = ids[..] else {
+                panic!("expected two calls: {round:?}")
+            };
+            host.bus_response(
+                settled,
+                Some(&json!({"text":"settled sibling"})),
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(host.end_run(run, TeardownReason::Killed).unwrap());
+            let reaped = drain_canonical(&host).unwrap();
+            assert!(!reaped.iter().any(|e| e["kind"] == "tool.invoke"));
+            assert_eq!(
+                reaped
+                    .iter()
+                    .filter(|e| e["kind"] == "tool.cancel")
+                    .map(|e| e["id"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                [pending]
+            );
+            assert!(reaped
+                .iter()
+                .any(|e| e["kind"] == "mag.actor_killed" && e["id"] == "inbox"));
+            assert!(host
+                .bus_response(pending, Some(&json!({"text":"too late"})), None, None)
+                .unwrap()
+                .is_none());
+        }
+
         fn check_dynamic_turn(draft: JsonValue, settle: bool, provider_error: bool) {
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

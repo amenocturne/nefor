@@ -495,7 +495,11 @@ function M.construct(id, params, emit, options)
   local function settle_result(messages, terminal_detail, outcome)
     if not full_turn then turn_active = false end
     continuation_slots = nil
-    facts:complete_turn(merge_terminal(terminal_detail))
+    if outcome == "interrupted" then
+      facts:interrupt_turn(merge_terminal(terminal_detail))
+    else
+      facts:complete_turn(merge_terminal(terminal_detail))
+    end
     for _, message in ipairs(messages) do state:emit(message) end
     local release = outcome == "ok" or not options.report_turn_completion
     if options.report_turn_completion and release then
@@ -514,6 +518,9 @@ function M.construct(id, params, emit, options)
   end
   function state:finish_error(message, terminal_detail)
     settle_result({message}, terminal_detail, "error")
+  end
+  function state:finish_interrupted(message, terminal_detail)
+    settle_result({message}, terminal_detail, "interrupted")
   end
   function state:finish(message, terminal_detail)
     self:finish_many({message}, terminal_detail or {
@@ -796,19 +803,36 @@ function M.construct(id, params, emit, options)
     end
   end
 
+  local cancel_wait
   function instance.deliver(activation)
     activation = activation or {}
     if activation.kind == "reply" then
       if pending == nil or activation.ref ~= pending.request_id then return nil end
       local completed_request = pending
       pending = nil
+      local result = activation.result
+      local interrupted = completed_request.interrupted
+      if options.on_interrupt and (activation.synthetic_interrupt or interrupted
+          or (type(result) == "table" and result.finish_reason == "interrupted")) then
+        local detail = activation.error or (type(result) == "table" and result.error)
+          or (interrupted and (interrupted.error or interrupted.message)) or "provider completion interrupted"
+        cancel_wait("provider_interrupted")
+        settle_open_native(detail)
+        local partial = M.answer_text(result)
+        if partial == nil or partial == "" then partial = streamed_text end
+        if streamed_message_id ~= nil or partial ~= "" then
+          -- A partial message must not inherit the previous round's completion metadata.
+          state:append({ role = "assistant", content = partial }, {})
+        end
+        options.on_interrupt(state, detail)
+        return nil
+      end
       local function process_terminal()
         if activation.error ~= nil then
           settle_open_native(activation.error)
           emit_failure(activation.error)
           return nil
         end
-        local result = activation.result
         local round_detail = {}
         for key, value in pairs(provider_round_metadata) do round_detail[key] = value end
         for key, value in pairs(type(result) == "table" and result or {}) do
@@ -944,7 +968,6 @@ function M.construct(id, params, emit, options)
         end
         return nil
       end
-      local result = activation.result
       if activation.error == nil and (type(result) ~= "table"
           or (result.finish_reason ~= "error" and result.finish_reason ~= "interrupted")) then
         completed_request.success = true
@@ -1156,7 +1179,7 @@ function M.construct(id, params, emit, options)
     held_batch, active_batch = nil, nil
   end
 
-  local function cancel_wait(reason)
+  cancel_wait = function(reason)
     generation = generation + 1
     for handle in pairs(handles) do compaction.detach(handle) end
     handles = {}
@@ -1290,6 +1313,10 @@ function M.construct(id, params, emit, options)
         terminal_metadata.model = value.model or terminal_metadata.model
         terminal_metadata.duration_ms = value.duration_ms or terminal_metadata.duration_ms
       elseif value.kind == "interrupted" then
+        if options.on_interrupt then
+          observed_request.interrupted = value
+          return true
+        end
         settle_open_native(value.error or value.message or "provider completion interrupted")
         interrupt_stream("provider_interrupted")
         facts:interrupt_turn(merge_terminal(value))
