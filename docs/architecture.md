@@ -586,6 +586,13 @@ Across sessions the same config project and store can hit. Pending-request
 cancellation and session rollover still discard late replies, regardless of build
 status. Neither cancellation nor session end evicts inert cache records.
 
+MAG admits one `mag.load` or `mag.build` at a time, with no pending compile
+queue. A competing request receives a correlated `mag.error` before it starts.
+The blocking task reads sources and prepares the artifact; the dispatch loop
+keeps handling incoming events and alone preflights against the running Lua
+kernel and publishes the reply. Shutdown drops the pending completion rather
+than waiting for the compiler or inventing a terminal result.
+
 `mag.loaded.build` diagnostics are outside the immutable artifact. They do not
 change preview, run ownership, or execute/apply behavior. Source readiness does
 not activate an installed generation: adoption requires a separately authorized

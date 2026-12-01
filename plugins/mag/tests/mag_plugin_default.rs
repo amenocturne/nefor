@@ -891,7 +891,7 @@ mod tests {
     fn load_module_roots_default_to_source_dir_only() {
         let source = std::env::temp_dir().join(format!("mag-roots-default-{}", std::process::id()));
         std::fs::create_dir_all(&source).expect("source dir");
-        let roots = load_module_roots(&Map::new(), &source).expect("default roots");
+        let roots = load_module_roots(None, &source).expect("default roots");
         assert_eq!(roots, vec![source.clone()]);
         std::fs::remove_dir_all(source).ok();
     }
@@ -909,7 +909,7 @@ mod tests {
             .as_object()
             .cloned()
             .expect("body");
-        let roots = load_module_roots(&body, &source).expect("explicit roots");
+        let roots = load_module_roots(body.get("module_roots"), &source).expect("explicit roots");
         assert_eq!(
             roots[0],
             contained.canonicalize().expect("contained canonical")
@@ -930,7 +930,7 @@ mod tests {
             .as_object()
             .cloned()
             .expect("body");
-        assert!(load_module_roots(&body, &source)
+        assert!(load_module_roots(body.get("module_roots"), &source)
             .expect_err("escape rejected")
             .contains("escapes source_dir"));
         std::fs::remove_dir_all(source).ok();
@@ -1274,11 +1274,25 @@ mod project_build_tests {
         .unwrap()
     }
 
-    async fn build(host: &LuaHost, request: Value) -> Map<String, Value> {
+    pub(super) async fn build(host: &LuaHost, mut request: Value) -> Map<String, Value> {
         let (tx, mut rx) = mpsc::channel(4);
-        handle_build(&tx, request.as_object().unwrap(), Some("build-id"), host)
-            .await
-            .unwrap();
+        request["id"] = json!("build-id");
+        let mut compiler = JoinSet::new();
+        admit_compile(
+            &tx,
+            host,
+            &mut compiler,
+            BUILD_KIND,
+            request.as_object().unwrap(),
+        )
+        .await
+        .unwrap();
+        if let Some(completion) = compiler.join_next().await {
+            let (id, outcome) = completion.unwrap();
+            finish_compile(&tx, id.as_deref(), host, outcome)
+                .await
+                .unwrap();
+        }
         let body = rx.recv().await.unwrap().body;
         let Body::Event(body) = body else {
             panic!("body")
@@ -1406,13 +1420,7 @@ let n0 = 0
     let request = serde_json::json!({"project_root":project.path(), "entry":"main.mag", "cache_dir":cache.path()});
     let mut hash = None;
     for status in ["miss", "hit"] {
-        let (tx, mut rx) = mpsc::channel(4);
-        handle_build(&tx, request.as_object().unwrap(), Some("deep"), &accepted)
-            .await
-            .unwrap();
-        let Body::Event(reply) = rx.recv().await.unwrap().body else {
-            panic!("event")
-        };
+        let reply = project_build_tests::build(&accepted, request.clone()).await;
         assert_eq!(reply["kind"], "mag.loaded", "{reply:?}");
         assert_eq!(reply["build"]["status"], status);
         if let Some(hash) = &hash {
@@ -1424,13 +1432,7 @@ let n0 = 0
     }
     std::fs::write(&kernel, "return {preflight_program = function() return {ok=false,error='current kernel rejection'} end}").unwrap();
     let rejected = LuaHost::load_kernel(&kernel, &[], ".".into(), None).unwrap();
-    let (tx, mut rx) = mpsc::channel(4);
-    handle_build(&tx, request.as_object().unwrap(), Some("deep"), &rejected)
-        .await
-        .unwrap();
-    let Body::Event(reply) = rx.recv().await.unwrap().body else {
-        panic!("event")
-    };
+    let reply = project_build_tests::build(&rejected, request).await;
     assert_eq!(reply["kind"], "mag.error");
     assert_eq!(reply["message"], "current kernel rejection");
 }

@@ -11,6 +11,9 @@ pub enum MagError {
     #[error(transparent)]
     Transport(#[from] nefor_plugin_sdk::TransportError),
 
+    #[error("MAG compiler task failed: {0}")]
+    CompilerTask(#[from] tokio::task::JoinError),
+
     /// Error raised inside the embedded Lua VM.
     #[error("lua error: {0}")]
     Lua(#[from] mlua::Error),

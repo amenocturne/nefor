@@ -21,6 +21,7 @@ use nefor_protocol::{Body, Envelope, PluginOutgoing, SystemBody};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use crate::bridge::CapabilityBridge;
 use crate::error::MagError;
@@ -381,6 +382,9 @@ async fn run_dispatch_loop(
     let mut active: ActiveExecutes = HashMap::new();
     // The bridge selects the composition endpoints for each capability contract.
     let mut bridge = CapabilityBridge::new(resolve_gate_target(), arg_value("--actions").unwrap_or_else(|| "actions".to_owned()));
+    // Only the dispatch loop can start a compile or publish its result. Do not
+    // join a running blocking task on shutdown: the process owns its lifetime.
+    let mut compiler = JoinSet::new();
     let result = async { loop {
         tokio::select! {
             _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
@@ -395,6 +399,10 @@ async fn run_dispatch_loop(
                             tracing::warn!(?env, "unexpected system envelope after handshake");
                         }
                         Body::Event(map) => {
+                            if let Some(kind @ (LOAD_KIND | BUILD_KIND)) = map.get("kind").and_then(Value::as_str) {
+                                admit_compile(out_tx, host, &mut compiler, kind, map).await?;
+                                continue;
+                            }
                             handle_event(
                                 out_tx,
                                 env.from.as_str(),
@@ -416,6 +424,13 @@ async fn run_dispatch_loop(
                     }
                 }
             }
+            Some(completion) = compiler.join_next(), if !compiler.is_empty() => {
+                if out_tx.is_closed() {
+                    return Err(TransportError::WriterClosed.into());
+                }
+                let (id, result) = completion?;
+                finish_compile(out_tx, id.as_deref(), host, result).await?;
+            }
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("ctrl-c; exiting");
                 return Ok(());
@@ -423,6 +438,7 @@ async fn run_dispatch_loop(
         }
     }
     }.await;
+    drop(compiler);
     for run_id in host.run_ids()? {
         host.end_run(&run_id, TeardownReason::Killed)?;
     }
@@ -746,8 +762,6 @@ async fn handle_event(
     match kind {
         "mag.host.input" => handle_host_input(out_tx, body, in_reply_to, host, active, bridge).await,
         PING_KIND => send_event(out_tx, pong_body(in_reply_to)).await,
-        LOAD_KIND => handle_load(out_tx, body, in_reply_to, host).await,
-        BUILD_KIND => handle_build(out_tx, body, in_reply_to, host).await,
         EXECUTE_KIND => {
             handle_execute(
                 out_tx,
@@ -814,66 +828,106 @@ async fn handle_event(
     }
 }
 
-/// Load `source_dir/entry` in-process and reply with its initial modification.
-async fn handle_load(
+enum CompileRequest {
+    Load {
+        source_dir: PathBuf,
+        entry: String,
+        module_roots: Option<Value>,
+    },
+    Build(BuildRequest),
+}
+
+struct CompiledArtifact {
+    artifact: Value,
+    build: Option<Value>,
+    hash: String,
+    decoded: DecodedProgram,
+    schemas: Result<(), String>,
+}
+
+#[derive(Debug)]
+enum CompileFailure {
+    Message(String),
+    Compiler(mag::error::MagError),
+}
+
+type CompileOutcome = Result<CompiledArtifact, CompileFailure>;
+type CompileCompletion = (Option<String>, CompileOutcome);
+
+async fn admit_compile(
     out_tx: &mpsc::Sender<PluginOutgoing>,
-    body: &Map<String, Value>,
-    in_reply_to: Option<&str>,
     host: &LuaHost,
+    compiler: &mut JoinSet<CompileCompletion>,
+    kind: &str,
+    body: &Map<String, Value>,
 ) -> Result<(), MagError> {
-    let source_dir = match body.get("source_dir").and_then(Value::as_str) {
-        Some(s) => s,
-        None => return send_event(out_tx, error_body(in_reply_to, "mag.load missing source_dir")).await,
+    let id = body.get("id").and_then(Value::as_str);
+    let request = match if kind == BUILD_KIND { parse_build_request(body).map(CompileRequest::Build) } else { parse_load_request(body) } {
+        Ok(request) => request,
+        Err(error) => return send_event(out_tx, error_body(id, &error)).await,
     };
-    let entry = match body.get("entry").and_then(Value::as_str) {
-        Some(s) => s,
-        None => return send_event(out_tx, error_body(in_reply_to, "mag.load missing entry")).await,
-    };
-    let module_roots = match load_module_roots(body, Path::new(source_dir)) {
-        Ok(roots) => roots,
-        Err(error) => return send_event(out_tx, error_body(in_reply_to, &error)).await,
-    };
-    let contracts = host.registry_contracts().unwrap_or_else(|_| Value::Array(Vec::new()));
-    let inputs = serde_json::json!({ "factory_contracts": contracts });
-    match mag::compile_file_with_inputs_and_module_roots(
-        Path::new(source_dir), entry, inputs, &module_roots,
-    ) {
-        Ok(artifact) => finish_compile(out_tx, in_reply_to, host, artifact, None).await,
-        Err(e) => send_event(out_tx, mag_error_body(in_reply_to, &e)).await,
+    if !compiler.is_empty() {
+        return send_event(out_tx, error_body(id, "MAG compiler is busy; retry the compile request")).await;
     }
+    let id = id.map(str::to_owned);
+    let contracts = host.registry_contracts().unwrap_or_else(|_| Value::Array(Vec::new()));
+    compiler.spawn_blocking(move || (id, compile(request, contracts)));
+    Ok(())
+}
+
+fn parse_load_request(body: &Map<String, Value>) -> Result<CompileRequest, String> {
+    let source_dir = body.get("source_dir").and_then(Value::as_str).ok_or("mag.load missing source_dir")?;
+    let entry = body.get("entry").and_then(Value::as_str).ok_or("mag.load missing entry")?;
+    Ok(CompileRequest::Load {
+        source_dir: source_dir.into(),
+        entry: entry.to_owned(),
+        module_roots: body.get("module_roots").cloned(),
+    })
+}
+
+fn compile(request: CompileRequest, contracts: Value) -> CompileOutcome {
+    let inputs = serde_json::json!({ "factory_contracts": contracts });
+    let (artifact, build) = match request {
+        CompileRequest::Load { source_dir, entry, module_roots } => {
+            let roots = load_module_roots(module_roots.as_ref(), &source_dir).map_err(CompileFailure::Message)?;
+            let artifact = mag::compile_file_with_inputs_and_module_roots(&source_dir, &entry, inputs, &roots)
+                .map_err(CompileFailure::Compiler)?;
+            (artifact, None)
+        }
+        CompileRequest::Build(request) => {
+            let (artifact, build) = compile_build(request, inputs)?;
+            (artifact, Some(build))
+        }
+    };
+    let hash = immutable_artifact_hash(&artifact).map_err(CompileFailure::Message)?;
+    let decoded = match artifact.get("kind").and_then(Value::as_str) {
+        Some("program") => artifact_program(&artifact),
+        Some("delta") => artifact_delta(&artifact).map(|initial| DecodedProgram { initial, operations: Vec::new() }),
+        _ => Err("MAG requires a nefor.mag program or delta envelope".into()),
+    }.map_err(CompileFailure::Message)?;
+    let schemas = preflight_output_schemas(&decoded);
+    Ok(CompiledArtifact { artifact, build, hash, decoded, schemas })
 }
 
 async fn finish_compile(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     in_reply_to: Option<&str>,
     host: &LuaHost,
-    artifact: Value,
-    build: Option<Value>,
+    outcome: CompileOutcome,
 ) -> Result<(), MagError> {
-    let hash = match immutable_artifact_hash(&artifact) {
-        Ok(hash) => hash,
-        Err(error) => return send_event(out_tx, error_body(in_reply_to, &error)).await,
+    let CompiledArtifact { artifact, build, hash, decoded, schemas } = match outcome {
+        Ok(compiled) => compiled,
+        Err(CompileFailure::Message(error)) => return send_event(out_tx, error_body(in_reply_to, &error)).await,
+        Err(CompileFailure::Compiler(error)) => return send_event(out_tx, mag_error_body(in_reply_to, &error)).await,
     };
-    let decoded = match artifact.get("kind").and_then(Value::as_str) {
-        Some("program") => match artifact_program(&artifact) {
-            Ok(decoded) => {
-                let preflight = host.preflight_program(&decoded.initial, &decoded.operations)?;
-                if !preflight.ok {
-                    return send_event(out_tx, error_body(in_reply_to,
-                        preflight.error.as_deref().unwrap_or("artifact preflight failed"))).await;
-                }
-                decoded
-            }
-            Err(error) => return send_event(out_tx, error_body(in_reply_to, &error)).await,
-        },
-        Some("delta") => match artifact_delta(&artifact) {
-            Ok(delta) => DecodedProgram { initial: delta, operations: Vec::new() },
-            Err(error) => return send_event(out_tx, error_body(in_reply_to, &error)).await,
-        },
-        _ => return send_event(out_tx, error_body(in_reply_to,
-            "MAG requires a nefor.mag program or delta envelope")).await,
-    };
-    if let Err(error) = preflight_output_schemas(&decoded) {
+    if artifact.get("kind").and_then(Value::as_str) == Some("program") {
+        let preflight = host.preflight_program(&decoded.initial, &decoded.operations)?;
+        if !preflight.ok {
+            return send_event(out_tx, error_body(in_reply_to,
+                preflight.error.as_deref().unwrap_or("artifact preflight failed"))).await;
+        }
+    }
+    if let Err(error) = schemas {
         return send_event(out_tx, error_body(in_reply_to, &error)).await;
     }
     let factories = host.registry_names().unwrap_or_default();
@@ -930,22 +984,9 @@ fn decode_build_artifact(bytes: &[u8]) -> Result<Value, serde_json::Error> {
     Ok(artifact)
 }
 
-async fn handle_build(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    body: &Map<String, Value>,
-    in_reply_to: Option<&str>,
-    host: &LuaHost,
-) -> Result<(), MagError> {
-    let request = match parse_build_request(body) {
-        Ok(request) => request,
-        Err(error) => return send_event(out_tx, error_body(in_reply_to, &error)).await,
-    };
-    let project = match mag::project_config::prepare(&request.project_root, &request.module_roots) {
-        Ok(project) => project,
-        Err(error) => return send_event(out_tx, error_body(in_reply_to,
-            &format!("{}: {}: {}", error.code, error.path.display(), error.message))).await,
-    };
-    let contracts = host.registry_contracts().unwrap_or_else(|_| Value::Array(Vec::new()));
+fn compile_build(request: BuildRequest, inputs: Value) -> Result<(Value, Value), CompileFailure> {
+    let project = mag::project_config::prepare(&request.project_root, &request.module_roots)
+        .map_err(|error| CompileFailure::Message(format!("{}: {}: {}", error.code, error.path.display(), error.message)))?;
     let policy = if request.no_cache {
         mag::project_cache::CachePolicy::Bypass
     } else {
@@ -955,24 +996,17 @@ async fn handle_build(
         source_dir: &project.project_root,
         entry: &request.entry,
         module_roots: &project.module_roots,
-        inputs: serde_json::json!({ "factory_contracts": contracts }),
+        inputs,
         options: mag::CompilerOptions::default(),
-    }, project.config_version, &request.cache_dir, policy, None);
-    match output {
-        Ok(output) => {
-            let build = serde_json::json!(output.cache);
-            match decode_build_artifact(&output.bytes) {
-                Ok(artifact) => finish_compile(out_tx, in_reply_to, host, artifact, Some(build)).await,
-                Err(error) => send_event(out_tx, error_body(in_reply_to,
-                    &format!("mag.build artifact decoding failed: {error}"))).await,
-            }
-        }
-        Err(error) => send_event(out_tx, mag_error_body(in_reply_to, &error)).await,
-    }
+    }, project.config_version, &request.cache_dir, policy, None).map_err(CompileFailure::Compiler)?;
+    let build = serde_json::json!(output.cache);
+    let artifact = decode_build_artifact(&output.bytes)
+        .map_err(|error| CompileFailure::Message(format!("mag.build artifact decoding failed: {error}")))?;
+    Ok((artifact, build))
 }
 
-fn load_module_roots(body: &Map<String, Value>, source_dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let requested = match body.get("module_roots") {
+fn load_module_roots(requested: Option<&Value>, source_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let requested = match requested {
         None => return Ok(vec![source_dir.to_path_buf()]),
         Some(Value::Array(roots)) => roots,
         Some(_) => return Err("mag.load module_roots must be an array of paths".to_owned()),

@@ -63,7 +63,11 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
     .unwrap();
     let mut source =
         fs::read_to_string(root.join("engine/tests/compaction_process/program.mag")).unwrap();
-    if case == "tool-batch" {
+    if case == "compile-pressure" {
+        source = source.replace("[\"echo\"]", "[]");
+        fs::write(dir.join("broken.mag"), "let =").unwrap();
+        project_manifest_fifo(&dir);
+    } else if case == "tool-batch" {
         source = include_str!("compaction_process/tool-batch.mag").to_owned();
     } else if case == "structured" {
         source = format!(
@@ -99,6 +103,10 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
             .spawn()
             .unwrap();
         let pid = child.id();
+        let barrier = (case == "compile-pressure").then(|| {
+            let dir = dir.clone();
+            std::thread::spawn(move || drive_compile_barrier(&dir))
+        });
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(child.wait_with_output());
@@ -114,6 +122,12 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
             }
         };
         assert!(out.status.success(), "artifacts {}", dir.display());
+        if let Some(barrier) = barrier {
+            barrier
+                .join()
+                .unwrap()
+                .unwrap_or_else(|error| panic!("{error}: artifacts {}", dir.display()));
+        }
     };
     run("seed");
     if resume {
@@ -767,4 +781,210 @@ fn authored_tool_batch_reaches_real_gate_with_selected_model_context() {
         .as_str()
         .unwrap()
         .contains("self_compact"));
+}
+
+fn project_manifest_fifo(dir: &std::path::Path) -> PathBuf {
+    let path = dir.join("mag.toml");
+    let fifo = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: fifo is a valid, NUL-terminated path in this test's private directory.
+    let result = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
+    assert_eq!(result, 0, "mkfifo: {}", std::io::Error::last_os_error());
+    path
+}
+
+fn await_manifest_reader(
+    path: &std::path::Path,
+    deadline: std::time::Instant,
+) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+        {
+            Err(error)
+                if error.raw_os_error() == Some(libc::ENXIO)
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn drive_compile_barrier(dir: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+    use std::time::Instant;
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut writer = await_manifest_reader(&dir.join("mag.toml"), deadline)
+        .map_err(|error| format!("compiler never opened the FIFO: {error}"))?;
+    let held = Instant::now();
+    // A nonblocking writer can only open once the compiler has opened for reading.
+    // While this writer remains open, read_to_string cannot see EOF.
+    fs::write(dir.join("stream-provider"), b"").map_err(|e| e.to_string())?;
+    loop {
+        if dir.join("provider-settled").exists() && held.elapsed() >= Duration::from_secs(2) {
+            eprintln!(
+                "provider settled while project read held for {:?}",
+                held.elapsed()
+            );
+            return writer
+                .write_all(b"version = 1\n")
+                .map_err(|e| e.to_string());
+        }
+        if dir.join("result.json").exists() || Instant::now() >= deadline {
+            return Err("provider did not settle during the held project read".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn provider_stream_and_settlement_progress_during_held_mag_build() {
+    let (_, outcome, _) = run_case_with_resume("compile-pressure", false);
+    let events = outcome["events"].as_array().unwrap();
+    let matching = |kind: &str| {
+        events
+            .iter()
+            .filter(|e| e["body"]["kind"] == kind)
+            .collect::<Vec<_>>()
+    };
+    let reply = |id: &str| {
+        let replies: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e["from"] == "mag" && e["body"]["in_reply_to"] == id)
+            .collect();
+        assert_eq!(replies.len(), 1, "reply count for {id}");
+        (replies[0].0, &replies[0].1["body"])
+    };
+    let (built, build) = reply("held-build");
+    assert_eq!(build["kind"], "mag.loaded");
+    assert_eq!(build["build"]["status"], "bypass");
+    assert_eq!(build["artifact"], reply("initialize").1["artifact"]);
+    let (busy, rejected) = reply("busy-load");
+    assert_eq!(rejected["kind"], "mag.error");
+    assert!(rejected["message"]
+        .as_str()
+        .unwrap()
+        .contains("compiler is busy"));
+    let (pong, ping_reply) = reply("during-build");
+    assert_eq!(ping_reply["kind"], "mag.pong");
+    let (settled, run) = reply("execute");
+    assert_eq!(run["run_id"], "pressure");
+    assert_eq!(run["status"], "completed");
+    assert_eq!(run["result"]["value"]["constructor"], "Ok");
+    let (failed, syntax) = reply("broken-load");
+    assert_eq!(syntax["kind"], "mag.error");
+    assert!(syntax["diagnostic"].is_object());
+    assert!(busy < pong && pong < settled && settled < built && built < failed);
+    assert!(matching("engine.plugin_transport_failed").is_empty());
+
+    let invokes = matching("conversation.provider.invoke.request");
+    assert_eq!(invokes.len(), 1);
+    let request = &invokes[0]["body"]["request_id"];
+    assert!(request.is_string());
+    let canonical = matching("conversation.provider.event");
+    let deltas: Vec<_> = canonical
+        .iter()
+        .filter(|e| e["body"]["event"] == "text_delta")
+        .collect();
+    let terminal: Vec<_> = canonical
+        .iter()
+        .filter(|e| e["body"]["event"] == "completed")
+        .collect();
+    assert_eq!(terminal.len(), 1);
+    assert_eq!(&terminal[0]["body"]["request_id"], request);
+    let facts = matching("conversation.fact.recorded");
+    assert_eq!(deltas.len(), 1600);
+    assert_eq!(facts.len(), deltas.len());
+    let mut answer = String::new();
+    for (i, (delta, fact)) in deltas.iter().zip(facts).enumerate() {
+        let text = format!("{:04}:{}\n", i + 1, "x".repeat(256));
+        assert_eq!(&delta["body"]["request_id"], request);
+        assert_eq!(delta["body"]["text"], text);
+        assert_eq!(fact["body"]["event"]["chunk"]["data"], text);
+        answer.push_str(&text);
+    }
+    assert_eq!(run["result"]["value"]["value"], answer);
+}
+
+#[test]
+fn mag_shutdown_does_not_wait_for_held_compile_or_reply() {
+    use serde_json::json;
+    use std::io::Write;
+    use std::path::Path;
+    use std::time::Instant;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = project_manifest_fifo(dir.path());
+    let mut child =
+        Command::new(Path::new(env!("CARGO_BIN_EXE_nefor")).with_file_name("mag-plugin"))
+            .arg("--lua-root")
+            .arg(root.join("lua"))
+            .arg(format!("--data-root={}", dir.path().display()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run just build-headless first");
+    let pid = child.id();
+    let mut stdin = child.stdin.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    let send = |stdin: &mut std::process::ChildStdin, kind: &str, body: Value| {
+        writeln!(
+            stdin,
+            "{}",
+            json!({"type":kind,"from":"engine","ts":"2026-04-21T00:00:00.000Z","body":body})
+        )
+    };
+    let exit = (|| {
+        send(
+            &mut stdin,
+            "system",
+            json!({"kind":"ready_ok","engine_version":"test"}),
+        )
+        .map_err(|e| e.to_string())?;
+        send(&mut stdin, "event", json!({"kind":"mag.build","id":"abandoned","project_root":dir.path(),"entry":"main.mag","cache_dir":dir.path().join("cache")})).map_err(|e| e.to_string())?;
+        let writer = await_manifest_reader(&fifo, Instant::now() + Duration::from_secs(15))
+            .map_err(|e| e.to_string())?;
+        send(
+            &mut stdin,
+            "system",
+            json!({"kind":"shutdown","reason":"test"}),
+        )
+        .map_err(|e| e.to_string())?;
+        // Keep both stdin and the manifest writer open until the process exits.
+        let result = rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|e| e.to_string());
+        if result.is_err() {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        drop(writer);
+        result?.map_err(|e| e.to_string())
+    })();
+    let output = exit.unwrap_or_else(|error| {
+        drop(stdin);
+        panic!("MAG did not shut down with compilation held: {error}");
+    });
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("shutdown received"));
+    for line in String::from_utf8(output.stdout).unwrap().lines() {
+        let wire: Value = serde_json::from_str(line).unwrap();
+        assert_ne!(wire["body"]["in_reply_to"], "abandoned");
+    }
 }

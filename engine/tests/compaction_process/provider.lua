@@ -21,6 +21,23 @@ nefor.on("gpt.completion.request",function(body)
 count=count+1
   witness("request",{count=count,request=body})
   local id=body.request_id
+  if CASE == "compile-pressure" then
+    local deadline = os.time() + 15
+    repeat
+      local release = io.open(DIR.."/stream-provider", "r")
+      if release then release:close(); break end
+      assert(os.time() < deadline, "compiler did not open the project FIFO")
+      nefor.sleep(10)
+    until false
+    local answer = {}
+    for i = 1, 1600 do
+      answer[i] = string.format("%04d:", i) .. string.rep("x", 256) .. "\n"
+      event(id, "text_delta", {text=answer[i]})
+      if i % 8 == 0 then nefor.sleep(10) end
+    end
+    event(id, "completed", {result={text=table.concat(answer),finish_reason="stop"}})
+    return
+  end
   if CASE == "tool-batch" then
     model = body.model
     if count == 2 then
