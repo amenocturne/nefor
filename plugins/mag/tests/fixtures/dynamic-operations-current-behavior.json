@@ -12,17 +12,12 @@
       },
       {
         "slot": "worker.llm",
-        "factory": "nefor.factory.structured-output",
+        "factory": "nefor.factory.structured-prompt",
         "system": "Complete the task. Use its description field as the assignment."
       },
       {
-        "slot": "worker.run-tool",
-        "factory": "nefor.factory.run-tool",
-        "system": null
-      },
-      {
-        "slot": "worker.tool-result",
-        "factory": "nefor.factory.tool-result",
+        "slot": "worker.inbox",
+        "factory": "nefor.factory.nudges",
         "system": null
       },
       {
@@ -35,36 +30,36 @@
       {
         "from": "worker.entry",
         "from_wire": "generic-provider.ProviderOut",
-        "to": "worker.llm",
-        "to_wire": "generic-provider.ProviderOut",
+        "to": "worker.inbox",
+        "to_wire": "nefor.nudges.Input",
         "product_position": -1
       },
       {
-        "from": "worker.llm",
-        "from_wire": "generic-tool.ToolCalls",
-        "to": "worker.run-tool",
-        "to_wire": "generic-tool.ToolCalls",
+        "from": "worker.inbox",
+        "from_wire": "nefor.nudges.Release",
+        "to": "worker.llm",
+        "to_wire": "nefor.model.Prompt",
         "product_position": -1
       },
       {
         "from": "worker.llm",
         "from_wire": "nefor.agent.Result",
+        "to": "worker.inbox",
+        "to_wire": "nefor.nudges.Input",
+        "product_position": -1
+      },
+      {
+        "from": "worker.llm",
+        "from_wire": "nefor.turn.Cancelled",
+        "to": "worker.inbox",
+        "to_wire": "nefor.nudges.Input",
+        "product_position": -1
+      },
+      {
+        "from": "worker.inbox",
+        "from_wire": "nefor.agent.Result",
         "to": "traverse.result",
         "to_wire": "nefor.dynamic.IndexInput",
-        "product_position": -1
-      },
-      {
-        "from": "worker.run-tool",
-        "from_wire": "generic-tool.ToolHandle",
-        "to": "worker.tool-result",
-        "to_wire": "generic-tool.ToolHandle",
-        "product_position": -1
-      },
-      {
-        "from": "worker.tool-result",
-        "from_wire": "generic-provider.ProviderOut",
-        "to": "worker.llm",
-        "to_wire": "generic-provider.ProviderOut",
         "product_position": -1
       }
     ],
@@ -87,8 +82,14 @@
     "multiple": {
       "planner_items": 2,
       "worker_system": "Complete the task. Use its description field as the assignment.",
-      "completion_order": [1, 0],
-      "summary_order": ["done first", "done second"],
+      "completion_order": [
+        1,
+        0
+      ],
+      "summary_order": [
+        "done first",
+        "done second"
+      ],
       "terminal_status": "completed",
       "terminal_content": "done"
     },

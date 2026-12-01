@@ -1,8 +1,6 @@
 import nefor.turn.{}
 import nefor.graph.named as named
 
-// Internal: the actors behind one agent node (entry adapter, model turn,
-// tool execution, tool results) and their parameter records.
 import core.types.{}
 
 import nefor.graph.{}
@@ -17,12 +15,6 @@ import nefor.dynamic.{}
 import nefor.tools.{}
 
 let adapter_factory = "nefor.factory.adapter"
-
-let llm_factory = "nefor.factory.llm"
-
-let structured_output_factory = "nefor.factory.structured-output"
-
-let tool_result_factory = "nefor.factory.tool-result"
 
 type AdapterParams {seed: String, schema: TypeSchema}
 
@@ -43,8 +35,6 @@ type LlmParams {compaction_policy: nefor.contracts.CompactionPolicy, model: Stri
 type StructuredOutputParams {compaction_policy: nefor.contracts.CompactionPolicy, model: String, provider: String, reasoning_effort: OptionalReasoningEffort, model_profile: OptionalModelProfile, system: String, tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy, schema: TypeSchema, output_type: SemanticTypeId, error_type: SemanticTypeId, provider_error_type: SemanticTypeId, dynamic: Bool, dynamic_item_type: SemanticTypeId, dynamic_item_descriptor: TypeDescriptor}
 
 type RunToolParams {model: String, provider: String, model_profile: OptionalModelProfile, conversation_peer: String, tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy}
-
-type ToolResultParams {}
 
 // Every agent has one public nominal Result<AgentError, O> port. Workflows
 // continue successful values with the ordinary result combinators and preserve
@@ -103,47 +93,6 @@ let prompt_projection<I>: fn(String) -> nefor.graph.Node<I, nefor.contracts.Prov
   nefor.graph.node(id, "ordinary", [actor], [], [], input, turn)
 }
 
-let agent<I, O>: fn(String, AgentSpec) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, config| => {
-  let output_type = type_tag<O>()
-  let contract = output_contract(type_evidence(output_type))
-  let dynamic = match contract {case Ordinary(_) => false, case Dynamic(_) => true}
-  let resolved_model = config
-  let selected_profile = get(config, "model_profile")
-  let entry_id = str(id, ".entry")
-  let llm_id = str(id, ".llm")
-  let run_tool_id = str(id, ".run-tool")
-  let tool_result_id = str(id, ".tool-result")
-  let entry_node = prompt_projection<I>(entry_id)
-  let llm_in = nefor.graph.port(llm_id, type_tag<nefor.contracts.ProviderInput>(), "generic-provider.ProviderOut")
-  let tool_calls = nefor.graph.port(llm_id, type_tag<nefor.wire.ToolCalls>(), "generic-tool.ToolCalls")
-  let result = nefor.graph.port(llm_id, type_tag<core.types.Result<nefor.contracts.AgentError, O>>(), "nefor.agent.Result")
-  let result_in = nefor.graph.port(tool_result_id, type_tag<nefor.wire.ToolHandle>(), "generic-tool.ToolHandle")
-  let result_out = nefor.graph.port(tool_result_id, type_tag<nefor.contracts.ProviderInput>(), "generic-provider.ProviderOut")
-  let llm_actor = if if not(dynamic) then (=)(canonical(type_id(type_evidence(output_type))), canonical(type_id(type_evidence(type_tag<nefor.contracts.TextAnswer>())))) else false then nefor.graph.closed_actor(llm_id, llm_factory, [type_evidence(type_tag<core.types.Result<nefor.contracts.AgentError, O>>())], llm_params(config, type_evidence(output_type)), nefor.graph.store_port(llm_in), [nefor.graph.store_port(tool_calls), nefor.graph.store_port(result)], []) else nefor.graph.with_templateability(nefor.graph.closed_actor(llm_id, structured_output_factory, [type_evidence(output_type), type_evidence(type_tag<core.types.Result<nefor.contracts.AgentError, O>>())], structured_params(config, type_evidence(output_type), contract), nefor.graph.store_port(llm_in), [nefor.graph.store_port(tool_calls), nefor.graph.store_port(result)], []), if dynamic then nefor.graph.Templateability.Unsupported("dynamic producers are streaming workers") else nefor.graph.Templateability.Closed([]))
-  let run_tool_in = nefor.graph.port(run_tool_id, type_tag<nefor.wire.ToolCalls>(), "generic-tool.ToolCalls")
-  let run_tool_out = nefor.graph.port(run_tool_id, type_tag<nefor.wire.ToolHandle>(), "generic-tool.ToolHandle")
-  let tool_actor = nefor.graph.closed_actor(run_tool_id, "nefor.factory.run-tool", [], RunToolParams {model: get(resolved_model, "model"), provider: get(resolved_model, "provider"), model_profile: selected_profile, conversation_peer: llm_id, tools: get(get(config, "toolset"), "tools"), tool_approval_policy: get(get(config, "toolset"), "policy")}, nefor.graph.store_port(run_tool_in), [nefor.graph.store_port(run_tool_out)], [nefor.graph.Relocation {path: ["conversation_peer"], shape: "actor_id"}])
-  let tool_node = nefor.graph.node(run_tool_id, "ordinary", [tool_actor], [], [], run_tool_in, run_tool_out)
-  let result_actor = nefor.graph.closed_actor(tool_result_id, tool_result_factory, [], ToolResultParams {}, nefor.graph.store_port(result_in), [nefor.graph.store_port(result_out)], [])
-
-  let llm_node = nefor.graph.node(llm_id, "ordinary", [llm_actor], [], [], llm_in, result)
-  let result_node = nefor.graph.node(tool_result_id, "ordinary", [result_actor], [], [], result_in, result_out)
-  let entry = named.subgraph(entry_node, [named.whole_input("in", entry_node)], [named.whole_output("turn", entry_node)])
-  // Entry and tool results already arrive as the same ProviderInput, on the
-  // same wire. Keep that whole input: adding a constructor here would change
-  // the provider contract and the artifact.
-  let llm = named.subgraph(llm_node, [named.whole_input("turn", llm_node)], [named.wire_output("tool_calls", tool_calls), named.whole_output("answer", llm_node)])
-  let tools = named.subgraph(tool_node, [named.whole_input("calls", tool_node)], [named.whole_output("handle", tool_node)])
-  let tool_result = named.subgraph(result_node, [named.whole_input("handle", result_node)], [named.whole_output("turn", result_node)])
-  let routes = flat_map(named.routes, [
-    named.edge(entry, "turn", llm, "turn"),
-    named.edge(llm, "tool_calls", tools, "calls"),
-    named.edge(tools, "handle", tool_result, "handle"),
-    named.edge(tool_result, "turn", llm, "turn"),
-  ])
-  nefor.graph.node_with_operations_and_nodes(id, "ordinary", concat(get(entry_node, "actors"), [llm_actor, tool_actor, result_actor]), routes, [], [], [nefor.graph.logical_node([id], []), nefor.graph.logical_node([id, "entry"], [entry_id]), nefor.graph.logical_node([id, "llm"], [llm_id]), nefor.graph.logical_node([id, "run-tool"], [run_tool_id]), nefor.graph.logical_node([id, "tool-result"], [tool_result_id])], get(entry_node, "input"), result)
-}
-
 // One model turn, with the prompt projection composed only for non-text input.
 type ModelPorts {options: Bool, completed: Bool, cancelled: Bool}
 
@@ -171,8 +120,8 @@ let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, con
   let raw = if text then nefor.graph.actor(id, factory, [type_evidence(outcome)], llm_params(config, output), nefor.graph.store_port(input), outputs) else
     nefor.graph.actor(id, factory, [output, type_evidence(outcome)], structured_params(config, output, contract), nefor.graph.store_port(input), outputs)
   let finite = match contract {case Ordinary(_) => true, case Dynamic(_) => false}
-  // A finite template admits the result and the tool round, not other released occurrences.
-  let result_only = not(if selected then true else if completion then true else cancellation)
+  // Cancellation is a control port; the ordinary output is still one result.
+  let result_only = not(if selected then true else if completion then true else false)
   let turn_actor = if (if finite then result_only else false) then nefor.graph.with_templateability(raw, nefor.graph.Templateability.Closed([])) else raw
   let actor = if has_tools then nefor.graph.with_stock_toolset(turn_actor, get(config, "toolset")) else turn_actor
   let turn = nefor.graph.node(id, "ordinary", [actor], [], [], input, answer)

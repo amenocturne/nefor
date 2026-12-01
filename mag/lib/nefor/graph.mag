@@ -250,7 +250,10 @@ let store_node<I, O>: fn(Node<I, O>) -> StoredNode = |authored| => {
   let value = normalize_node(authored)
   StoredNode {id: get(value, "id"), role: get(value, "role"), actors: get(value, "actors"), routes: get(value, "routes"), messages: get(value, "messages"), operations: get(value, "operations"), nodes: get(value, "nodes"), occurrences: get(value, "occurrences"), executions: node_execution_occurrences(value), input: store_boundary(get(value, "input")), output: store_boundary(get(value, "output"))}
 }
-let transformed_route: fn(StoredPort, StoredPort, List<Transform>) -> StoredRoute = |from, to, transforms| => StoredRoute {id: canonical(RouteIdentity {from: from, to: to, transforms: normalize_transforms(transforms)}), from: from, to: to, transforms: normalize_transforms(transforms)}
+let transformed_route: fn(StoredPort, StoredPort, List<Transform>) -> StoredRoute = |from, to, transforms| => {
+  let normalized = normalize_transforms(transforms)
+  StoredRoute {id: canonical(RouteIdentity {from: from, to: to, transforms: normalized}), from: from, to: to, transforms: normalized}
+}
 let stored_route<A, B>: fn(Port<A>, Port<B>) -> StoredRoute = |from, to| => transformed_route(store_port(from), store_port(to), [])
 let boundary_routes: fn(StoredBoundary, StoredBoundary) -> List<StoredRoute> = |from, to| => flat_map(((|source| => map(((|destination| => transformed_route(get(source, "port"), get(destination, "port"), concat(get(source, "steps"), get(destination, "steps")))) : fn(BoundaryLeaf) -> StoredRoute), get(to, "leaves"))) : fn(BoundaryLeaf) -> List<StoredRoute>), get(from, "leaves"))
 let connect<A, B>: fn(Port<A>, Port<B>) -> List<StoredRoute> = |from, to| => boundary_routes(store_boundary(from), store_boundary(to))

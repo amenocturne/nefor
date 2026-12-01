@@ -1226,15 +1226,17 @@ fn actor_inventory(program: &DecodedProgram) -> Vec<(String, &Value)> {
     inventory
 }
 
+fn is_structured_factory(factory: Option<&str>) -> bool {
+    matches!(factory.map(|name| name.strip_prefix("nefor.factory.").unwrap_or(name)),
+        Some("structured-output" | "structured-turn" | "structured-prompt"))
+}
+
 fn preflight_output_schemas(program: &DecodedProgram) -> Result<(), String> {
     for (address, actor) in actor_inventory(program) {
         let Some(actor) = actor.as_object() else {
             continue;
         };
-        if !matches!(
-            actor.get("factory").and_then(Value::as_str),
-            Some("structured-output" | "nefor.factory.structured-output")
-        ) {
+        if !is_structured_factory(actor.get("factory").and_then(Value::as_str)) {
             continue;
         }
         let schema = actor
@@ -1263,7 +1265,7 @@ fn apply_actor_patch(address: &str, actor: &mut Value, overlay: &Map<String, Val
     let Some(patch) = overlay.get(address).and_then(Value::as_object) else { return Ok(()); };
     let factory = obj.get("factory").and_then(Value::as_str);
     let protected_params: &[&str] = match factory {
-        Some("structured-output" | "nefor.factory.structured-output") => &[
+        _ if is_structured_factory(factory) => &[
             "model_profile", "schema", "output_type", "error_type",
             "provider_error_type",
         ],

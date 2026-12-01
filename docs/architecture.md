@@ -104,6 +104,14 @@ tools and policy on the agent's model and `run-tool` actors; `run-tool` sends
 the policy's name as `approval_policy` with every tool call. The wire names a
 policy, never the mechanism that classifies commands.
 
+A public worker is an ordinary MAG subgraph. The typed task projection enters
+an inbox, the model's calls go to stock tools, and ordered tool feedback goes
+back to the model through that same inbox. A deferred child result is matched
+to the original tool invocation; it and explicitly wired person nudges enter
+the inbox. If nudges arrive after feedback but before a finite answer can be
+published, the inbox releases a continuation instead of publishing that
+candidate. The starter lead still uses its private per-turn program.
+
 Nothing here is implied. Every owner below either defines its part or the
 missing part is an error that names it: there is no default policy, no
 default decision, and no configured setting that stands in for a tool.

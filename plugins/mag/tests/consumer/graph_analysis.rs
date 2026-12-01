@@ -1130,11 +1130,11 @@ let operator_bound = nefor.result.`>=>`(result_input, lifted)
 let policy = nefor.contracts.ToolApprovalPolicy.ReadOnly
 let no_policy = nefor.contracts.ToolApprovalPolicy.Default
 let resolve_model: fn(String) -> nefor.actors.AuthoredModel = |model| => nefor.actors.AuthoredModel.ResolvedModel(nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "test", model: model, reasoning_effort: nefor.actors.no_reasoning_effort})
-let agent = nefor.actors.agent<String, Input, Output>("agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: policy, tools: []}})
+let agent = nefor.actors.agent<String, Input, Output>("agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: policy, tools: ["lookup"]}})
 let dynamic_agent = nefor.actors.agent<String, Input, nefor.dynamic.DynamicList<Output>>("dynamic-agent", resolve_model, nefor.actors.AgentConfig<String> {model: "mock", system: "test", toolset: nefor.contracts.Toolset {policy: no_policy, tools: []}})
 let retry = nefor.retry.retry_gate<Input>("retry", nefor.retry.RetryGateConfig {max_retries: 2})
 let agent_actors: List<nefor.graph.Actor> = get(agent, "actors")
-let run_tool_actor = first(filter(((|candidate| => (=)(get(candidate, "id"), "agent.run-tool")): fn(nefor.graph.Actor) -> Bool), agent_actors))
+let run_tool_actor = first(filter(((|candidate| => (=)(get(candidate, "id"), "agent.tools")): fn(nefor.graph.Actor) -> Bool), agent_actors))
 
 artifact {
   source_type_matches: (=)(canonical(type_id(type_evidence(get(get(source, "output"), "type")))), canonical(type_id(type_evidence(type_tag<Input>())))),
@@ -1262,7 +1262,7 @@ artifact {
 
     assert_eq!(
         artifact["dynamic_factory"],
-        "nefor.factory.structured-output"
+        "nefor.factory.structured-prompt"
     );
     assert_eq!(artifact["dynamic_params"]["value"]["dynamic"], true);
     let schema = &artifact["dynamic_params"]["value"]["schema"];
@@ -1279,7 +1279,7 @@ artifact {
     );
     assert_eq!(
         artifact["lookalike_factory"],
-        "nefor.factory.structured-output"
+        "nefor.factory.structured-prompt"
     );
     assert_eq!(artifact["lookalike_params"]["value"]["dynamic"], false);
     assert_eq!(
@@ -1291,7 +1291,7 @@ artifact {
         artifact["ordinary_params"]["value"]["schema"]["root"]["name"],
         "main.Record"
     );
-    assert_eq!(artifact["text_factory"], "nefor.factory.llm");
+    assert_eq!(artifact["text_factory"], "nefor.factory.model-prompt");
 }
 
 #[test]
@@ -1402,25 +1402,15 @@ artifact {
     assert_eq!(reuse_slots.len(), unique_reuse_slots.len());
 
     let agent = &artifact["agent"]["template"];
-    assert_eq!(agent["actors"].as_array().unwrap().len(), 5);
-    assert_eq!(
-        agent["actor_reference_relocations"],
-        json!([{
-            "actor": {"slot": "agent.run-tool"},
-            "path": ["conversation_peer"],
-            "shape": "actor_id"
-        }])
-    );
-    let run_tool = agent["actors"]
+    assert_eq!(agent["actors"].as_array().unwrap().len(), 4);
+    assert_eq!(agent["actor_reference_relocations"], json!([]));
+    let inbox = agent["actors"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|actor| actor["slot"] == "agent.run-tool")
+        .find(|actor| actor["slot"] == "agent.inbox")
         .unwrap();
-    assert_eq!(
-        run_tool["params"]["value"]["conversation_peer"],
-        "agent.llm"
-    );
+    assert_eq!(inbox["params"]["value"]["one_shot"], true);
 }
 
 #[test]

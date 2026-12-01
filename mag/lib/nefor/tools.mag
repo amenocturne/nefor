@@ -29,7 +29,7 @@ let tools_with_workflow_results: fn(String, nefor.contracts.Toolset) -> named.Na
   let output = nefor.graph.port(id, type_tag<ToolHandle>(), "generic-tool.ToolHandle")
   let deferred = nefor.graph.port(id, type_tag<turn.WorkflowResult>(), "nefor.turn.WorkflowResult")
   let params = WorkflowToolsParams {tools: get(toolset, "tools"), tool_approval_policy: get(toolset, "policy"), workflow_results: true}
-  let actor = nefor.graph.with_templateability(nefor.graph.actor(id, "nefor.factory.run-tool", [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output), nefor.graph.store_port(deferred)]), nefor.graph.Templateability.Unsupported("deferred workflow results are additional occurrences"))
+  let actor = nefor.graph.closed_actor(id, "nefor.factory.run-tool", [], params, nefor.graph.store_port(input), [nefor.graph.store_port(output), nefor.graph.store_port(deferred)], [])
   let node = nefor.graph.node(id, "ordinary", [nefor.graph.with_stock_toolset(actor, toolset)], [], [], input, output)
   named.subgraph(node, [named.whole_input("calls", node)], [named.whole_output("handle", node), named.wire_output("workflow_result", deferred)])
 }

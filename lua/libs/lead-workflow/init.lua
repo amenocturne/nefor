@@ -391,6 +391,10 @@ local function new(opts, test_hooks)
   local function is_llm_actor(actor)
     return actor.factory == "nefor.factory.llm"
         or actor.factory == "nefor.factory.structured-output"
+        or actor.factory == "nefor.factory.model-turn"
+        or actor.factory == "nefor.factory.model-prompt"
+        or actor.factory == "nefor.factory.structured-turn"
+        or actor.factory == "nefor.factory.structured-prompt"
   end
 
   -- Initial actors as run nodes, keyed by actor id. Operation templates have no

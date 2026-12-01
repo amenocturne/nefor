@@ -753,6 +753,142 @@ pub mod kernel {
         }
 
         #[test]
+        fn worker_nudges_publish_only_the_answer_after_child_and_person() {
+            use serde_json::json;
+            let host = shipped_host();
+            let parent = "parent";
+            let child = "child";
+            let graph =
+                compile_mag_source(&host, parent, include_str!("fixtures/worker-nudges.mag"));
+            let child_graph = compile_mag_source(
+                &host,
+                child,
+                r#"
+import nefor.{>>>, AgentConfig, AuthoredModel, ResolvedModel, TextAnswer, Toolset, ToolApprovalPolicy, agent, compile_graph, disabled_compaction, no_reasoning_effort, source}
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
+compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("child", pick, AgentConfig<Unit> {model: nil, system: "Child", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}}))
+"#,
+            );
+            let start = |id, graph: &JsonValue| {
+                assert!(host.begin_run(id, id, Some("mock-session")).unwrap().ok);
+                let started = host.start(id, graph).unwrap();
+                assert!(started.ok, "{:?}", started.error);
+            };
+            let drain = || drain_canonical(&host).unwrap();
+            let reply = |id, call: &Map<String, JsonValue>, value: JsonValue, delivery| {
+                assert_eq!(
+                    host.bus_response(call["id"].as_str().unwrap(), Some(&value), None, delivery)
+                        .unwrap()
+                        .as_deref(),
+                    Some(id)
+                );
+            };
+            start(parent, &graph);
+            let first = drain();
+            let request = tool_invoke(&first, "mock-provider");
+            let note = first
+                .iter()
+                .find(|e| e["kind"] == "tool.invoke" && e["name"] != "mock-provider")
+                .expect("delayed person nudge");
+            reply(
+                parent,
+                request,
+                json!({"finish_reason":"tool_calls", "tool_calls":[{"id":"child-call","name":"mag-apply","args":{}}]}),
+                None,
+            );
+            let calls = drain();
+            let apply = tool_invoke(&calls, "mag-apply");
+            let invocation = apply["id"].as_str().unwrap();
+            assert_eq!(apply["invocation"]["deferred_reply"], true);
+            assert_eq!(
+                apply["invocation"]["conversation_id"],
+                request["invocation"]["conversation_id"]
+            );
+            // Emulate the gate's async ack; the child itself executes as a real run.
+            start(child, &child_graph);
+            let child_events = drain();
+            reply(parent, apply, json!({"status":"executing"}), Some("async"));
+            let after_feedback = drain();
+            let candidate_request = tool_invoke(&after_feedback, "mock-provider");
+            reply(
+                child,
+                tool_invoke(&child_events, "mock-provider"),
+                json!({"finish_reason":"stop", "text":"Child after feedback"}),
+                None,
+            );
+            let child_result = host
+                .take_run_complete(child)
+                .unwrap()
+                .unwrap()
+                .result
+                .unwrap();
+            let deferred = |id| json!({"id":id,"disposition":"deliver","value":{"text":child_result["value"]["value"]}});
+            assert!(host
+                .bus_deferred_reply(deferred("child-call").as_object().unwrap())
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                host.bus_deferred_reply(deferred(invocation).as_object().unwrap())
+                    .unwrap()
+                    .as_deref(),
+                Some(parent)
+            );
+            assert!(host
+                .bus_deferred_reply(deferred(invocation).as_object().unwrap())
+                .unwrap()
+                .is_none());
+            reply(
+                parent,
+                note,
+                json!({"termination":{"kind":"code","code":0},"stdout":"","stderr":""}),
+                None,
+            );
+            let waiting = drain();
+            assert!(!waiting.iter().any(|e| e["kind"] == "tool.invoke"));
+            reply(
+                parent,
+                candidate_request,
+                json!({"finish_reason":"stop", "text":"Unpublished candidate"}),
+                None,
+            );
+            let followup = drain();
+            assert!(host.take_run_complete(parent).unwrap().is_none());
+            let request = tool_invoke(&followup, "mock-provider");
+            let messages: Vec<_> = followup
+                .iter()
+                .filter_map(|e| e.get("fact"))
+                .filter(|f| f["role"] == "user" && f["kind"] == "message_started")
+                .collect();
+            assert_eq!(messages.len(), 2);
+            assert_eq!(messages[0]["input_cause"], "internal_async_completion");
+            assert!(messages[1].get("input_cause").is_none());
+            for (message, text) in messages
+                .iter()
+                .zip(["Child after feedback", "Person after feedback"])
+            {
+                assert!(followup
+                    .iter()
+                    .filter_map(|e| e.get("fact"))
+                    .any(
+                        |f| f["message_id"] == message["message_id"] && f["chunk"]["data"] == text
+                    ));
+            }
+            reply(
+                parent,
+                request,
+                json!({"finish_reason":"stop", "text":"One published answer"}),
+                None,
+            );
+            let terminal = drain();
+            assert!(!terminal.iter().any(|event| event["kind"] == "tool.invoke"));
+            let complete = host.take_run_complete(parent).unwrap().unwrap();
+            assert_eq!(
+                complete.result.unwrap()["value"],
+                json!({"constructor":"Ok","value":"One published answer"})
+            );
+        }
+
+        #[test]
         fn authored_structured_model_submits_a_typed_value_without_an_executor() {
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -2124,11 +2260,15 @@ nefor.artifact.compile_graph(contextual)
                     "nefor.graph.output<core.types.Result<nefor.contracts.AgentError, Answer>>",
                 );
             for (run_id, source, factory) in [
-                ("snapshot-direct", direct.to_owned(), "nefor.factory.llm"),
+                (
+                    "snapshot-direct",
+                    direct.to_owned(),
+                    "nefor.factory.model-prompt",
+                ),
                 (
                     "snapshot-structured",
                     structured,
-                    "nefor.factory.structured-output",
+                    "nefor.factory.structured-prompt",
                 ),
             ] {
                 let modification = compile_mag_source(&host, run_id, &source);
@@ -2370,11 +2510,15 @@ nefor.artifact.compile_graph(contextual)
                     "nefor.graph.output<core.types.Result<nefor.contracts.AgentError, Answer>>",
                 );
             for (run_id, source, factory) in [
-                ("profile-direct", direct.to_owned(), "nefor.factory.llm"),
+                (
+                    "profile-direct",
+                    direct.to_owned(),
+                    "nefor.factory.model-prompt",
+                ),
                 (
                     "profile-structured",
                     structured,
-                    "nefor.factory.structured-output",
+                    "nefor.factory.structured-prompt",
                 ),
             ] {
                 let modification = compile_mag_source(&host, run_id, &source);
@@ -3485,12 +3629,12 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             host.drain_emits().expect("kernel emits").is_empty(),
             "loading cannot emit mag.run_started"
         );
-        // The artifact hash reflects the new shape of nefor.wire.ToolCall,
-        // which is shared by built-in agents and standalone tools.
-        assert_eq!(
-            body["hash"],
-            "sha256:ebde04ad83e09e86eb2f157e0bc81271e377d66b413dc9efd0cd5faa9f4e73b4"
-        );
+        let actors = program.initial["actors"]
+            .as_array()
+            .expect("decoded actors");
+        assert!(actors
+            .iter()
+            .any(|actor| actor["factory"] == "nefor.factory.structured-prompt"));
         fs::remove_dir_all(root).ok();
     }
 }

@@ -462,7 +462,7 @@ async fn typed_task_contract_lowers_and_corrects_mock_provider_json() {
         .expect("structured actor lowered");
     assert_eq!(
         structured.get("factory").and_then(Value::as_str),
-        Some("nefor.factory.structured-output")
+        Some("nefor.factory.structured-prompt")
     );
     assert_eq!(
         structured.pointer("/params/value/schema/version"),
@@ -835,30 +835,23 @@ fn assert_dynamic_program_envelope(artifact: &Value) {
         [
             "worker.entry",
             "worker.llm",
-            "worker.run-tool",
-            "worker.tool-result",
+            "worker.inbox",
             "traverse.result",
         ]
     );
-    let llm = template_actors
-        .iter()
-        .find(|actor| actor["slot"] == "worker.llm")
-        .expect("llm template actor");
-    let run_tool = template_actors
-        .iter()
-        .find(|actor| actor["slot"] == "worker.run-tool")
-        .expect("run-tool template actor");
     assert_eq!(
-        run_tool.pointer("/params/value/conversation_peer"),
-        Some(&json!("worker.llm")),
-        "the authored parameter names the original local actor slot"
+        operation["template"]["actor_reference_relocations"],
+        json!([])
     );
-    assert_eq!(run_tool["parameter_bindings"], json!([]));
-    assert_ne!(run_tool["id"], llm["id"]);
+    let inbox = template_actors
+        .iter()
+        .find(|actor| actor["slot"] == "worker.inbox")
+        .expect("inbox template actor");
+    assert_eq!(inbox["params"]["value"]["one_shot"], true);
     let template_routes = operation["template"]["routes"]
         .as_array()
         .expect("template routes");
-    assert_eq!(template_routes.len(), 6);
+    assert_eq!(template_routes.len(), 7);
     assert!(template_routes.iter().all(|route| {
         route.pointer("/from/endpoint/constructor").is_some()
             && route.pointer("/to/endpoint/constructor").is_some()
@@ -1039,11 +1032,9 @@ fn assert_materialized_item(events: &[Value], expected: &Value, index: usize) {
         assert_eq!(materialized["spec"]["params"]["system"], actor["system"]);
     }
 
-    let llm = actor_for_slot("worker.llm");
-    let run_tool = actor_for_slot("worker.run-tool");
     assert_eq!(
-        run_tool["spec"]["params"]["conversation_peer"], llm["id"],
-        "conversation_peer is relocated to the occurrence's opaque llm id"
+        actor_for_slot("worker.inbox")["spec"]["params"]["one_shot"],
+        true
     );
     let result = actor_for_slot("traverse.result");
     assert_eq!(result["spec"]["params"]["index"], index);
@@ -1324,8 +1315,8 @@ async fn dynamic_tasks_real_agents_complete_out_of_order_and_preserve_planner_or
     };
     let first_occurrence = ids_for(0);
     let second_occurrence = ids_for(1);
-    assert_eq!(first_occurrence.len(), 5);
-    assert_eq!(second_occurrence.len(), 5);
+    assert_eq!(first_occurrence.len(), 4);
+    assert_eq!(second_occurrence.len(), 4);
     assert!(
         first_occurrence.is_disjoint(&second_occurrence),
         "equal values materialize disjoint actor constellations"
@@ -2330,7 +2321,11 @@ async fn interrupt_run_settles_inflight_tool_and_lead_winds_down_completed() {
         "a tool.cancel for the in-flight call reached the wire"
     );
     assert!(
-        facts_json(&interruption_facts).contains("[tool error] interrupted by user"),
+        interruption_facts
+            .iter()
+            .any(|fact| fact["kind"] == "tool_error_recorded"
+                && fact["error"] == "interrupted by user"
+                && fact["error_format"] == "prefixed"),
         "the readable interrupted tool result is canonical before re-fire: {interruption_facts:?}"
     );
 

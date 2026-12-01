@@ -11,8 +11,52 @@ import nefor.artifact.{}
 import nefor.contracts.{}
 import nefor.graph.{}
 
+import nefor.actors.{}
+import nefor.llm.{}
+import nefor.wire.{}
+import nefor.graph.named as named
+
+type ToolResultParams {}
+
+// Private to the starter turn program until the lead runs one persistent graph.
+let assemble_lead_turn: fn(String, nefor.llm.AgentSpec) -> nefor.graph.Node<LeadTurnInput, core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>> = |id, config| => {
+  let entry_id = str(id, ".entry")
+  let llm_id = str(id, ".llm")
+  let run_tool_id = str(id, ".run-tool")
+  let tool_result_id = str(id, ".tool-result")
+  let entry_node = nefor.llm.prompt_projection<LeadTurnInput>(entry_id)
+  let llm_in = nefor.graph.port(llm_id, type_tag<nefor.contracts.ProviderInput>(), "generic-provider.ProviderOut")
+  let tool_calls = nefor.graph.port(llm_id, type_tag<nefor.wire.ToolCalls>(), "generic-tool.ToolCalls")
+  let answer_port = nefor.graph.port(llm_id, type_tag<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>(), "nefor.agent.Result")
+  let result_in = nefor.graph.port(tool_result_id, type_tag<nefor.wire.ToolHandle>(), "generic-tool.ToolHandle")
+  let result_out = nefor.graph.port(tool_result_id, type_tag<nefor.contracts.ProviderInput>(), "generic-provider.ProviderOut")
+  let llm_actor = nefor.graph.closed_actor(llm_id, "nefor.factory.llm", [type_evidence(type_tag<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>())], nefor.llm.llm_params(config, type_evidence(type_tag<nefor.contracts.TextAnswer>())), nefor.graph.store_port(llm_in), [nefor.graph.store_port(tool_calls), nefor.graph.store_port(answer_port)], [])
+  let run_tool_in = nefor.graph.port(run_tool_id, type_tag<nefor.wire.ToolCalls>(), "generic-tool.ToolCalls")
+  let run_tool_out = nefor.graph.port(run_tool_id, type_tag<nefor.wire.ToolHandle>(), "generic-tool.ToolHandle")
+  let tool_actor = nefor.graph.closed_actor(run_tool_id, "nefor.factory.run-tool", [], nefor.llm.RunToolParams {model: get(config, "model"), provider: get(config, "provider"), model_profile: get(config, "model_profile"), conversation_peer: llm_id, tools: get(get(config, "toolset"), "tools"), tool_approval_policy: get(get(config, "toolset"), "policy")}, nefor.graph.store_port(run_tool_in), [nefor.graph.store_port(run_tool_out)], [nefor.graph.Relocation {path: ["conversation_peer"], shape: "actor_id"}])
+  let tool_node = nefor.graph.node(run_tool_id, "ordinary", [tool_actor], [], [], run_tool_in, run_tool_out)
+  let result_actor = nefor.graph.closed_actor(tool_result_id, "nefor.factory.tool-result", [], ToolResultParams {}, nefor.graph.store_port(result_in), [nefor.graph.store_port(result_out)], [])
+
+  let llm_node = nefor.graph.node(llm_id, "ordinary", [llm_actor], [], [], llm_in, answer_port)
+  let result_node = nefor.graph.node(tool_result_id, "ordinary", [result_actor], [], [], result_in, result_out)
+  let entry = named.subgraph(entry_node, [named.whole_input("in", entry_node)], [named.whole_output("turn", entry_node)])
+  // Entry and tool results already arrive as the same ProviderInput, on the
+  // same wire. Keep that whole input: adding a constructor here would change
+  // the provider contract and the artifact.
+  let llm = named.subgraph(llm_node, [named.whole_input("turn", llm_node)], [named.wire_output("tool_calls", tool_calls), named.whole_output("answer", llm_node)])
+  let tools = named.subgraph(tool_node, [named.whole_input("calls", tool_node)], [named.whole_output("handle", tool_node)])
+  let tool_result = named.subgraph(result_node, [named.whole_input("handle", result_node)], [named.whole_output("turn", result_node)])
+  let routes = flat_map(named.routes, [
+    named.edge(entry, "turn", llm, "turn"),
+    named.edge(llm, "tool_calls", tools, "calls"),
+    named.edge(tools, "handle", tool_result, "handle"),
+    named.edge(tool_result, "turn", llm, "turn"),
+  ])
+  nefor.graph.node_with_operations_and_nodes(id, "ordinary", concat(get(entry_node, "actors"), [llm_actor, tool_actor, result_actor]), routes, [], [], [nefor.graph.logical_node([id], []), nefor.graph.logical_node([id, "entry"], [entry_id]), nefor.graph.logical_node([id, "llm"], [llm_id]), nefor.graph.logical_node([id, "run-tool"], [run_tool_id]), nefor.graph.logical_node([id, "tool-result"], [tool_result_id])], get(entry_node, "input"), answer_port)
+}
+
 let start = nefor.graph.source("lead-task", LeadTurnInput {prompt: "<initial task text>"})
-let lead = agents.agent<LeadTurnInput, nefor.contracts.TextAnswer>("lead", agents.AgentConfig {system: "", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ["read_file", "read_image", "discover_instruction_files", "skill", "mag-status", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply"]}})
+let lead = assemble_lead_turn("lead", nefor.actors.resolve_agent_spec(agents.resolve_model, nefor.actors.AgentConfig<Unit> {model: nil,system: "", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ["read_file", "read_image", "discover_instruction_files", "skill", "mag-status", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply"]}}))
 let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("lead-output")
 let topology: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, lead), nefor.graph.edge(lead, result)])
 nefor.artifact.compile(topology)

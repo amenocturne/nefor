@@ -9,19 +9,23 @@ import nefor.wire as wire
 import nefor.turn as turn
 
 type PersonNudge = turn.PersonNudge
-type Input = Cancelled(turn.Cancelled) | Prompt(String) | Projected(contracts.ProviderInput) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Answer(model.ModelAnswer) | WorkflowResult(turn.WorkflowResult)
+type Input<A> = Cancelled(turn.Cancelled) | Prompt(String) | Projected(contracts.ProviderInput) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Answer(A) | WorkflowResult(turn.WorkflowResult)
 type Round = turn.Round
 type Release = Start(String) | Projected(contracts.ProviderInput) | Resume(Round) | Followup(List<turn.TurnNudge>)
-type Params {}
+type Lifetime = Persistent | OneShot
+type Params {one_shot: Bool}
 
-let nudges: fn(String) -> named.NamedNode = |id| => {
-  let input = g.port(id, type_tag<Input>(), "nefor.nudges.Input")
+let inbox<A>: fn(String, Lifetime) -> named.NamedNode = |id, lifetime| => {
+  let input = g.port(id, type_tag<Input<A>>(), "nefor.nudges.Input")
   let out = g.port(id, type_tag<Release>(), "nefor.nudges.Release")
-  let answer = g.port(id, type_tag<model.ModelAnswer>(), "nefor.agent.Result")
-  let actor = g.with_templateability(g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<model.ModelAnswer>())], Params {}, g.store_port(input), [g.store_port(out), g.store_port(answer)]), g.Templateability.Unsupported("nudges retains state across turns"))
+  let answer = g.port(id, type_tag<A>(), "nefor.agent.Result")
+  let one_shot = match lifetime {case Persistent => false, case OneShot => true}
+  let actor = g.with_templateability(g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<A>())], Params {one_shot: one_shot}, g.store_port(input), [g.store_port(out), g.store_port(answer)]), if one_shot then g.Templateability.Closed([]) else g.Templateability.Unsupported("nudges retains state across turns"))
   let node = g.node(id, "ordinary", [actor], [], [], input, out)
   named.subgraph(node, [named.input_alternative("cancelled", node, "Cancelled"), named.input_alternative("in", node, "Prompt"), named.input_alternative("projected", node, "Projected"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("answer", node, "Answer"), named.input_alternative("workflow_result", node, "WorkflowResult")], [named.whole_output("out", node), named.wire_output("answer", answer)])
 }
+
+let nudges: fn(String) -> named.NamedNode = |id| => inbox<model.ModelAnswer>(id, Lifetime.Persistent)
 
 // Completion controls when a turn succeeds; the author separately chooses when held nudges may enter it.
 type CompletionInput = Cancelled(turn.Cancelled) | Prompt(String) | Projected(contracts.ProviderInput) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Completed(Unit) | WorkflowResult(turn.WorkflowResult)
