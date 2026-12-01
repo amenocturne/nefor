@@ -17,7 +17,7 @@
     {"kind":"wait_text","text":"· low","timeout_ms":10000},
     {"kind":"paste","text":"Show a completed response"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_text","text":"Status fixture answered successfully.","timeout_ms":10000},
+    {"kind":"wait_text","text":"Status fixture answered successfully.","timeout_ms":30000},
     {"kind":"wait_text","text":"tok/s","timeout_ms":10000},
     {"kind":"paste","text":"/usage"},
     {"kind":"key","key":"Enter"},

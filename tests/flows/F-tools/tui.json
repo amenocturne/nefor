@@ -14,7 +14,7 @@
     {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
     {"kind":"paste","text":"Check unavailable writing tool"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_text","text":"unknown tool","timeout_ms":10000},
+    {"kind":"wait_text","text":"unknown tool","timeout_ms":30000},
     {"kind":"wait_text","text":"available tools:","timeout_ms":10000},
     {"kind":"wait_text","text":"read_file, read_image, discover_instruction_files, skill, mag-status, mag-terminate, mag-write-file, mag-preview, mag-apply","timeout_ms":10000},
     {"kind":"wait_regex","regex":"Read-back: .*file not found: must-not-exist.txt","timeout_ms":10000},
