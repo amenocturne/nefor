@@ -34,6 +34,7 @@ local root = assert(sent("conversation.fact.append")).fact.conversation_id
 event("conversation-manager", { kind = "conversation.projection.delta", conversation_id = root, sequence = 1,
   change = { kind = "conversation_created", conversation = { provenance = {surface = "lead"} } } })
 local first = assert(sent("mag.host.input")).packet.value
+event("mag", { kind = "mag.host.admitted", in_reply_to = first.value.turn_id, run_id = lead.run_id, ok = true })
 assert(first.constructor == "Begin" and first.value.selection.model == "first-model")
 assert(first.value.selection.reasoning_effort.value == "high")
 

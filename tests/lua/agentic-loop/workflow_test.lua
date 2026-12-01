@@ -989,6 +989,92 @@ local function outcome(input, report)
     packet = { occurrence = input.packet.occurrence, value = report } })
 end
 
+-- A broker no-delivery can race behind both halves of turn settlement.
+for _, command in ipairs({ "Steer", "Cancel" }) do
+  fresh_loop()
+  local first = start_host(open_host("A", "active").body, "persistent")
+  _test.calls_clear()
+  if command == "Steer" then
+    agentic_loop.relay_run_completion({ run_id = "child", status = "success", output = "result" })
+  else
+    raw_send_to_loop("nefor-tui", { kind = "chat.interrupt" })
+  end
+  local lost = assert(find_kind(decode_calls(), "mag.host.input")).body
+  assert_eq(lost.packet.value.constructor, command)
+  assert_eq(lost.packet.occurrence, 2)
+  manager_delta({ kind = "turn_completed", turn_id = first.id, run_id = first.run_id })
+  outcome(first, { constructor = "Settled", value = { constructor = "Ok", value = "A done" } })
+  assert_eq(agentic_loop._internals.state.current_turn, nil)
+  _test.calls_clear()
+  if command == "Steer" then agentic_loop.submit("B", { submission_id = "next" }) end
+  raw_send_to_loop("mag", { kind = "mag.host.admitted", in_reply_to = lost.id, ok = true,
+    run_id = lost.run_id, host_binding = "stale" })
+  assert_eq(find_kind(decode_calls(), "mag.host.input"), nil)
+  raw_send_to_loop("engine", { kind = "ncp.delivery_failed", peer = "mag", extent = "none",
+    correlations = {{ kind = "mag.host.input", id = lost.id, run_id = lost.run_id }} })
+  if command == "Cancel" then agentic_loop.submit("B", { submission_id = "next" }) end
+  local b = assert(find_kind(decode_calls(), "mag.host.input")).body
+  local messages = b.packet.value.value.messages
+  assert_eq(messages[#messages].content, "B")
+  assert_eq(find_kind(decode_calls(), "mag.execute"), nil)
+  assert_eq(b.packet.occurrence, 2, "B reuses the undelivered occurrence")
+  assert_eq(b.packet.value.constructor, "Begin")
+  assert_eq(b.run_id, first.run_id)
+  assert_eq(b.host_binding, first.host_binding)
+  admit(b, true)
+  admit(lost, false)
+  manager_delta({ kind = "turn_completed", turn_id = b.id, run_id = b.run_id })
+  outcome(b, { constructor = "Settled", value = { constructor = "Ok", value = "B done" } })
+  assert_eq(agentic_loop._internals.state.current_turn, nil)
+end
+
+-- Steer and stop can both arrive before Begin admission. Only a live turn
+-- drains them, in order, and a duplicate reply cannot rewind the next slot.
+for _, accepted in ipairs({ true, false }) do
+  fresh_loop()
+  local exec = open_host("A", "active").body
+  raw_send_to_loop("mag", { kind = "mag.run_started", run_id = exec.run_id, scope = "live" })
+  local first = assert(find_kind(decode_calls(), "mag.host.input")).body
+  _test.calls_clear()
+  agentic_loop.relay_run_completion({ run_id = "child", status = "success", output = "result" })
+  raw_send_to_loop("nefor-tui", { kind = "chat.interrupt" })
+  assert_eq(find_kind(decode_calls(), "mag.host.input"), nil)
+  admit(first, true)
+  local steer = assert(find_kind(decode_calls(), "mag.host.input")).body
+  assert_eq(steer.packet.value.constructor, "Steer")
+  assert_eq(steer.packet.occurrence, 2)
+  _test.calls_clear()
+  admit(first, false)
+  assert_eq(#decode_calls(), 0)
+  admit(steer, accepted)
+  local cancel = assert(find_kind(decode_calls(), "mag.host.input")).body
+  assert_eq(cancel.packet.value.constructor, "Cancel")
+  assert_eq(cancel.packet.occurrence, accepted and 3 or 2)
+  admit(steer, not accepted)
+  admit(cancel, true)
+end
+
+-- B is still intake, not a live turn, if the host dies waiting for A's receipt.
+do
+  fresh_loop()
+  local first = start_host(open_host("A", "active").body, "persistent")
+  _test.calls_clear()
+  raw_send_to_loop("nefor-tui", { kind = "chat.interrupt" })
+  local cancel = assert(find_kind(decode_calls(), "mag.host.input")).body
+  manager_delta({ kind = "turn_completed", turn_id = first.id, run_id = first.run_id })
+  outcome(first, { constructor = "Settled", value = { constructor = "Ok", value = "A done" } })
+  _test.calls_clear()
+  agentic_loop.submit("B", { submission_id = "waiting" })
+  raw_send_to_loop("mag", { kind = "mag.run_result", run_id = first.run_id, status = "failed", error = "lost" })
+  admit(cancel, false)
+  local calls = decode_calls()
+  local completed = assert(find_kind(calls, "agentic_loop.request_completed")).body
+  assert_eq(completed.request_id, "waiting")
+  assert_eq(completed.error.code, "lead_run_ended")
+  assert_eq(find_kind(calls, "mag.host.input"), nil)
+  assert_eq(find_kind(calls, "mag.execute"), nil)
+end
+
 -- Graph death before Begin has no canonical turn. With a Begin outstanding,
 -- the same graph death waits for either ordering of result and manager facts.
 for _, ordering in ipairs({ "before-begin", "result-first", "facts-first" }) do
@@ -2148,14 +2234,17 @@ end
 do
   fresh_loop()
   local exec = begin_bound_turn("busy work", "r14")
+  _test.calls_clear()
   agentic_loop.relay_run_completion({
     run_id = "run-a", status = "success", output = "alpha output",
   })
   agentic_loop.relay_run_completion({
     run_id = "run-b", status = "success", output = "beta output",
   })
+  local steer = assert(find_kind(decode_calls(), "mag.host.input")).body
   _test.calls_clear()
   answer(exec.body, "done")
+  admit(steer, true)
   local calls = decode_calls()
   local execs = {}
   for _, c in ipairs(calls) do
@@ -2236,14 +2325,19 @@ do
   _test.calls_clear()
   relay("detached-a", "first result")
   local second = assert(find_kind(decode_calls(), "mag.host.input"))
+  admit(second.body, true)
+  _test.calls_clear()
   relay("detached-b", "second result")
+  local second_steer = assert(find_kind(decode_calls(), "mag.host.input")).body
   assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil,
     "zero external runs still has a current turn and queued delivery")
   _test.calls_clear()
+  admit(second_steer, true)
   answer(second.body, "partial answer")
   local third = assert(find_kind(decode_calls(), "mag.host.input"))
   assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil,
     "queued delivery transfers before the prior turn releases")
+  admit(third.body, true)
   acquire("detached-c")
   _test.calls_clear()
   answer(third.body, "redispatched")
@@ -2253,6 +2347,7 @@ do
   relay("detached-c", "last result")
   local fourth = assert(find_kind(decode_calls(), "mag.host.input"))
   _test.calls_clear()
+  admit(fourth.body, true)
   answer(fourth.body, "whole answer")
   local completed = assert(find_kind(decode_calls(), "agentic_loop.request_completed"))
   assert_eq(completed.body.request_id, request)
@@ -2521,7 +2616,9 @@ for _, terminal_first in ipairs({ true, false }) do
       local steer = assert(find_kind(decode_calls(), "mag.host.input")).body
       if ack == "before" then raw_send_to_loop("mag", { kind = "mag.host.admitted", in_reply_to = steer.id, run_id = exec.body.run_id, ok = true }) end
       if committed then manager_delta({ kind = "message_completed", message = { delivery_id = steer.packet.value.value.messages[1].delivery_id.value, turn_id = exec.body.id } }) end
+      _test.calls_clear()
       raw_send_to_loop("nefor-tui", { kind = "chat.interrupt", drop_queued = true })
+      if ack == "before" then admit(assert(find_kind(decode_calls(), "mag.host.input")).body, true) end
       _test.calls_clear()
       local function kernel() outcome(exec.body, { constructor = "Cancelled", value = { reason = "interrupted by user" } }) end
       local function manager() manager_delta({ kind = "turn_interrupted", turn_id = exec.body.id, run_id = exec.body.run_id }) end
@@ -2656,12 +2753,14 @@ for _, kernel_first in ipairs({ true, false }) do
   local exec = begin_bound_turn("base", "fifo-fresh-during-kill")
   _test.calls_clear()
   agentic_loop.relay_run_completion({ run_id = "earlier", status = "success", output = "old context" })
+  local steer = assert(find_kind(decode_calls(), "mag.host.input")).body
   raw_send_to_loop("nefor-tui", { kind = "chat.interrupt", drop_queued = true })
   raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "fresh during kill", submission_id = "fresh-during" })
   _test.calls_clear()
   local function terminal() outcome(exec.body, { constructor = "Cancelled", value = { reason = "interrupted by user" } }) end
   local function commit() manager_delta({ kind = "turn_interrupted", turn_id = exec.body.id, run_id = exec.body.run_id }) end
   if kernel_first then terminal(); commit() else commit(); terminal() end
+  admit(steer, true)
   local selected = assert(find_kind(decode_calls(), "mag.host.input")).body
   local messages = selected.packet.value.value.messages
   assert_eq(messages[2].authored_prompt.value, "fresh during kill")
@@ -2696,11 +2795,14 @@ do
   fresh_loop()
   local exec = begin_bound_turn("original task", nil, "chat-local-entry-1")
   local result_ids = { "mag-run-rg-1792478552-16-323088643", "mag-run-rg-1792478566-19-1136230526", "mag-run-rg-1792478650-28-639138116" }
+  _test.calls_clear()
   for _, run in ipairs(result_ids) do
     agentic_loop.relay_run_completion({ run_id = run, status = "success", output = "fixture result", request_ids = { "chat-local-entry-1" } })
   end
   raw_send_to_loop("nefor-tui", { kind = "chat.interrupt", drop_queued = true })
+  local steer = assert(find_kind(decode_calls(), "mag.host.input")).body
   finish_turn(exec.body)
+  admit(steer, true)
   _test.calls_clear()
   raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "correct the task and delegate", submission_id = "chat-local-entry-3" })
   local selected = assert(find_kind(decode_calls(), "mag.host.input")).body

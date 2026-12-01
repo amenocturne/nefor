@@ -391,6 +391,7 @@ local function new(opts, test_hooks)
 
   local function release_lead_program()
     local p = state.lead_program
+    p.admission = nil
     p.tool_turns = nil
     p.artifact = nil
     p.run_id, p.binding, p.scope, p.failed, p.occurrence = nil, nil, nil, nil, nil
@@ -487,21 +488,31 @@ local function new(opts, test_hooks)
     return result
   end
 
-  local function send_to_lead(id, constructor, value)
+  local handle_host_admission
+  local function publish_command(id, constructor, value)
     local p = state.lead_program
+    assert(not p.admission, "host command already awaiting admission")
     local occurrence = p.occurrence + 1
     if constructor == "Begin" then value.occurrence = occurrence end
+    p.admission = { id = id, command = constructor, turn_id = value.turn_id }
     local admitted, err = envelope.checked_emit_as("agentic-loop", "mag", graph_protocol.host_input {
       id = id, run_id = p.run_id, session_id = current_session_id(), host_binding = p.binding,
       port = "person", packet = { occurrence = occurrence, value = { constructor = constructor, value = value } },
     })
-    if admitted then
-      p.occurrence = occurrence
-      local turn = state.current_turn
-      turn.admissions = turn.admissions or {}
-      turn.admissions[id] = { command = constructor, occurrence = occurrence }
+    if not admitted then
+      handle_host_admission({ in_reply_to = id, run_id = p.run_id, ok = false, error = tostring(err) })
     end
-    return admitted, err
+    return admitted
+  end
+
+  local function send_to_lead(id, constructor, value)
+    if not state.lead_program.admission then return publish_command(id, constructor, value) end
+    -- Begin waits in intake. A live turn can queue only one awaiting-ack
+    -- Steer and one stopping Cancel; neither belongs to a successor turn.
+    local turn = state.current_turn
+    turn.commands = turn.commands or {}
+    turn.commands[#turn.commands + 1] = { id, constructor, value }
+    return true
   end
 
   local function submit_orchestrator_run(user_text, submission_ids, _input_cause, release_obligations, _delivery_id, intake, initial_messages)
@@ -543,16 +554,13 @@ local function new(opts, test_hooks)
     emit_runtime_state("agentic_loop.run_start", { run_id = run_id })
 
     local snapshot = run_model_snapshot
-    local admitted, admission_error = send_to_lead(turn_id, "Begin", {
+    local admitted = send_to_lead(turn_id, "Begin", {
       turn_id = turn_id, messages = prompt_messages(initial_messages),
       selection = { provider = snapshot.provider, model = snapshot.model,
         reasoning_effort = optional_identifier(snapshot.reasoning_effort),
         provider_options = snapshot.provider_options or {} },
     })
-    if not admitted then
-      handle_execute_rejection({ in_reply_to = turn_id, message = tostring(admission_error) })
-      return nil
-    end
+    if not admitted then return nil end
     return run_id
   end
 
@@ -624,7 +632,7 @@ local function new(opts, test_hooks)
     end
     if state.pending_steer or conversation_commit_pending() or not conversation_ready() then return end
     local p = state.lead_program
-    if p.artifact == nil or p.failed or not provider_ready() then return end
+    if p.admission or p.artifact == nil or p.failed or not provider_ready() then return end
     if p.scope == nil then start_lead_program(); return end
     local groups, messages, request_ids, obligations = {}, {}, {}, {}
     local task, human_task
@@ -660,12 +668,7 @@ local function new(opts, test_hooks)
     local turn = state.current_turn
     if not turn or turn.stopping or turn.result_body then return false end
     turn.stopping = true
-    local ok, err = send_to_lead("lead-cancel-" .. envelope.uuid_lite(), "Cancel", { turn_id = turn.turn_id, reason = "interrupted by user" })
-    if not ok then
-      turn.stopping = false
-      emit("nefor-tui", chat_protocol.error_appended { title = "Stop rejected", message = tostring(err), retryable = true })
-    end
-    return ok
+    return send_to_lead("lead-cancel-" .. envelope.uuid_lite(), "Cancel", { turn_id = turn.turn_id, reason = "interrupted by user" })
   end
 
   -- Graceful interrupt of the active lead run (NOT a kill). The kernel settles
@@ -756,8 +759,7 @@ local function new(opts, test_hooks)
       pending.groups[#pending.groups + 1] = group
     end
     state.pending_steer = pending
-    local admitted = send_to_lead(pending.id, "Steer", { turn_id = turn.turn_id, messages = prompt_messages(messages) })
-    if not admitted then pending.awaiting_ack = false; turn.steer_rejected = true end
+    send_to_lead(pending.id, "Steer", { turn_id = turn.turn_id, messages = prompt_messages(messages) })
     return true
   end
 
@@ -1296,7 +1298,7 @@ local function new(opts, test_hooks)
   local function handle_mag_run_result(body)
     local p = state.lead_program
     if not p.run_id or body.run_id ~= p.run_id or p.failed then return end
-    p.failed, p.scope = true, nil
+    p.failed, p.scope, p.admission = true, nil, nil
     local loss = { code = "lead_run_ended", message = tostring(body.error or body.status) }
     local turn = state.current_turn
     if not turn then fail_open_requests(loss); return end
@@ -1319,25 +1321,30 @@ local function new(opts, test_hooks)
     end
   end
 
-  -- A receipt concerns one command, never the lifetime of the graph. The
-  -- matching turn owns this table, so late receipts cannot settle its successor.
-  local function handle_host_admission(body)
+  -- Publication reserves the next occurrence. Only MAG acceptance consumes it,
+  -- even when the generating turn has already settled canonically.
+  handle_host_admission = function(body)
     local p, turn = state.lead_program, state.current_turn
-    local receipt = turn and turn.admissions and turn.admissions[body.in_reply_to]
-    if p.failed or not receipt or body.run_id ~= p.run_id or type(body.ok) ~= "boolean" then return false end
-    turn.admissions[body.in_reply_to] = nil
-    if not body.ok then
-      -- MAG only advances its sequence on acceptance. In-flight higher
-      -- occurrences cannot have been admitted past this gap either.
-      p.occurrence = math.min(p.occurrence, receipt.occurrence - 1)
+    local receipt = p.admission
+    if not receipt or body.in_reply_to ~= receipt.id or body.run_id ~= p.run_id
+        or (body.host_binding ~= nil and body.host_binding ~= p.binding) or type(body.ok) ~= "boolean" then return false end
+    p.admission = nil
+    if body.ok then p.occurrence = p.occurrence + 1 end
+    if not turn or turn.turn_id ~= receipt.turn_id then
+      flush_intake()
+      return true
     end
     if receipt.command == "Steer" then
       handle_run_steered({ in_reply_to = body.in_reply_to, run_id = body.run_id, accepted = body.ok })
     elseif not body.ok and receipt.command == "Begin" then
       handle_execute_rejection({ in_reply_to = body.in_reply_to, message = body.error })
-    elseif not body.ok then
+    elseif not body.ok and not turn.result_body and not turn.manager_terminal then
       turn.stopping = false
       emit("nefor-tui", chat_protocol.error_appended { title = "Stop rejected", message = tostring(body.error), retryable = true })
+    end
+    if state.current_turn == turn and not turn.result_body and not turn.manager_terminal
+        and turn.commands and #turn.commands > 0 then
+      publish_command(table.unpack(table.remove(turn.commands, 1)))
     end
     return true
   end
@@ -1985,7 +1992,7 @@ local function new(opts, test_hooks)
     if kind == ncp_protocol.delivery_failed.kind and decoded.from == "engine" and body.peer == "mag" and body.extent == "none" then
       for _, correlation in ipairs(body.correlations or {}) do
         local rejection = { in_reply_to = correlation.id, message = body.message }
-        if correlation.kind == graph_protocol.execute.kind then
+        if correlation.kind == graph_protocol.execute.kind and correlation.id == state.lead_program.run_id then
           handle_execute_rejection(rejection)
         elseif correlation.kind == graph_protocol.host_input.kind then
           handle_host_admission({ run_id = correlation.run_id, in_reply_to = correlation.id, ok = false, error = body.message })
@@ -2000,7 +2007,7 @@ local function new(opts, test_hooks)
     if kind == graph_protocol.loaded.kind and decoded.from == "mag" then handle_lead_program_loaded(body); return end
     if kind == graph_protocol.error.kind and decoded.from == "mag" then
       if handle_host_admission({ run_id = state.lead_program.run_id, in_reply_to = body.in_reply_to, ok = false, error = body.message }) then return end
-      if not handle_execute_rejection(body) then handle_lead_program_error(body) end
+      if body.in_reply_to == state.lead_program.run_id then handle_execute_rejection(body) else handle_lead_program_error(body) end
       return
     end
 
