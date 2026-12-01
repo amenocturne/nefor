@@ -3031,6 +3031,76 @@ for _, body in ipairs({
   assert_eq(completed.body.output.result.text, "survived", "MAG still completes the workflow")
 end
 
+-- The reader has accepted a terminal line, but NCP egress observes a closed
+-- writer before the broker dispatches that line and then reports the fault.
+for _, wrapped in ipairs({ true, false }) do
+  fresh()
+  local ncp = require("core.ncp")
+  ncp._reset()
+  ncp._test_set_ready("mag", true)
+  if wrapped then
+    ncp._test_set_transforms("mag", require("core.actor").identity_spec("mag", { "mock-mag" }))
+  end
+
+  local registry = lw._internals.run_registry
+  local function start_run(waiter)
+    local id = registry:mint_run_id()
+    lw._internals.register_active_run(id, {}, "terminal", waiter .. "-dispatch", waiter, sessions.current_id())
+    feed("mag", { kind = "mag.run_started", run_id = id })
+    invoke_tool(waiter, "mag-await", { run_id = id })
+    return id
+  end
+  local completed = start_run("buffered-terminal")
+  local missing = start_run("missing-terminal")
+  local accepted_line = make_entry("mag", { kind = "mag.run_result", run_id = completed,
+    status = "completed", result = { text = "actual result" } }).payload
+  _test.calls_clear()
+
+  local deliver, error_kind = nefor.engine.deliver, nefor.engine.error_kind
+  local writer_error = {}
+  nefor.engine.deliver = function(peer)
+    assert_eq(peer, "mag")
+    error(writer_error, 0)
+  end
+  nefor.engine.error_kind = function(err)
+    if err == writer_error then return "writer_closed" end
+  end
+  local step = make_entry("step", { kind = "mag.interrupt_run", run_id = completed })
+  step.target = "mag"
+  ncp.dispatch({ step })
+  nefor.engine.deliver, nefor.engine.error_kind = deliver, error_kind
+
+  local published = assert(_test.calls()[1], "NCP publishes the actual egress diagnostic")
+  assert_eq(json.decode(published.payload).body.kind, "ncp.delivery_failed")
+  lw.receive_msg({ origin = "step", payload = published.payload })
+  assert_eq(registry:get(completed).status, "running", "writer rejection cannot preempt a buffered terminal")
+  assert_eq(registry:get(missing).status, "running", "writer rejection cannot revoke unrelated run authority")
+  assert_eq(tool_result("buffered-terminal"), nil)
+  assert_eq(tool_result("missing-terminal"), nil)
+
+  local next_call = #_test.calls() + 1
+  ncp.invoke_from_plugin("mag", accepted_line)
+  lw.receive_msg({ origin = "step", payload = assert(_test.calls()[next_call]).payload })
+  assert_eq(registry:get(completed).status, "completed")
+  assert_eq(tool_result("buffered-terminal").body.output.result.text, "actual result")
+  assert_eq(registry:get(missing).status, "running")
+
+  local fault = { kind = "engine.plugin_transport_failed", plugin = "mag", phase = "write",
+    reason = { kind = "queue_overflow" } }
+  feed("engine", fault)
+  feed("engine", fault)
+  assert_eq(registry:get(completed).status, "completed")
+  assert_eq(registry:get(missing).status, "unknown")
+  assert_eq(registry:get(missing).canonical_body, nil)
+  assert_eq(tool_result("missing-terminal").body.error_code, "await_run_authority_lost")
+  for _, waiter in ipairs({ "buffered-terminal", "missing-terminal" }) do
+    assert_eq(#find_calls(decode_calls(), function(call)
+      return call.body.kind == "tool.result" and call.body.id == waiter
+    end), 1, waiter .. " settles exactly once")
+  end
+  ncp._reset()
+end
+
 -- The live capability observation, not process exit timing, reconciles unknown
 -- delivery extent. Known-none delivery errors reject only their correlation.
 for _, kind in ipairs({ "ncp.delivery_failed", "engine.plugin_transport_failed", "engine.plugin_delivery_lost" }) do
@@ -3062,7 +3132,7 @@ do
   local run_id = start_file_run("delivery-none", "delivery-none.mag")
   _test.calls_clear()
   feed("engine", { kind = "ncp.delivery_failed", peer = "mag", extent = "none",
-    message = "disconnected", correlations = { { kind = "mag.execute", id = run_id } } })
+    error_kind = "unavailable", message = "disconnected", correlations = { { kind = "mag.execute", id = run_id } } })
   local result = assert(tool_result("delivery-none"))
   assert_eq(result.body.error_code, "await_run_rejected")
   assert_eq(lw._internals.run_registry:get(run_id).canonical_body, nil)

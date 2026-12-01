@@ -1204,6 +1204,7 @@ local function test_typed_admission_failures_are_not_enqueue_failures()
       local body = json.decode(call.payload).body
       if body.kind == "ncp.delivery_failed" then
         found = true
+        assert_eq(body.error_kind, kind)
         assert_eq(body.phase, (kind == "frame_too_large" or kind == "invalid_framing")
           and "admission" or "enqueue")
         assert_eq(body.extent, "none")

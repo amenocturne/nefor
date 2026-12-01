@@ -180,3 +180,14 @@ async fn unknown_provider_is_an_init_failure_not_a_usage_error() {
         "{output:?}"
     );
 }
+
+#[tokio::test]
+async fn clean_mag_exit_without_transport_failure_settles_outstanding_request() {
+    let output = run_starter("mag-clean-exit", &[]).await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"fixture: clean MAG exit settled\n");
+}

@@ -613,10 +613,11 @@ composition's explicit fail-fast policy; checked emission does not contain
 arbitrary application exceptions. Enqueue is not proof of peer consumption.
 
 NCP publishes bus-local `ncp.delivery_failed` observations with `peer`, `phase`
-(`admission`, `enqueue`, or `egress`), `extent` (`none` or `unknown`), a bounded
-diagnostic, and a bounded list of correlation fields from envelopes it actually
-possesses. These observations are never sent to process peers, preventing
-recursive failure diagnostics. Default delivery rejection means no enqueue for
+(`admission`, `enqueue`, or `egress`), `extent` (`none` or `unknown`),
+`error_kind` when the engine classifies the failure, a bounded diagnostic, and a
+bounded list of correlation fields from envelopes it actually possesses. These
+observations are never sent to process peers, preventing recursive failure
+diagnostics. Default delivery rejection means no enqueue for
 that item. An egress callback exception can follow partial effects; NCP never
 replays that batch or claims it was atomic.
 
@@ -628,8 +629,11 @@ and duplicate correlations cannot be reclassified as pre-start rejection. The
 detached-run registry retains `rejected` admission outcomes separately from
 executor terminals, with no fabricated `mag.run_result` or canonical body.
 Known MAG delivery rejection settles only the matching invocation. Unknown
-egress extent, MAG transport loss, and unattributable MAG queue loss use the
-existing authority-loss reconciliation seam: accepted effects remain unknown.
+egress extent ordinarily makes accepted effects unknown. A typed `writer_closed`
+observation for MAG is diagnostic: the broker can still dispatch already
+received terminals before reporting `engine.plugin_transport_failed`. That fact
+settles only work still outstanding. A normal MAG exit without a transport
+failure is handled by the composition's process-termination path.
 
 Lua read-only tools and lead-workflow translate rejected output into one small
 correlated tool error. Config-provided read-only tools settle at most once,

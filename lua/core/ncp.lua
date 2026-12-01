@@ -266,7 +266,7 @@ local function bounded_diagnostic(value)
   return text:sub(1, stop)
 end
 
-local function delivery_failed(target, phase, extent, err, envs)
+local function delivery_failed(target, phase, extent, err, envs, error_kind)
   local correlations = {}
   for i, env in ipairs(envs) do
     if i > 16 then break end
@@ -281,7 +281,7 @@ local function delivery_failed(target, phase, extent, err, envs)
   local ok, failure = pcall(function()
     nefor.engine.send(encode({ type = "event", from = "engine", ts = nefor.engine.now(),
       body = ncp_protocol.delivery_failed { peer = target, phase = phase,
-        extent = extent, message = bounded_diagnostic(err), correlations = correlations,
+        extent = extent, error_kind = error_kind, message = bounded_diagnostic(err), correlations = correlations,
         count = #envs } }))
   end)
   if not ok then
@@ -291,8 +291,7 @@ local function delivery_failed(target, phase, extent, err, envs)
   end
 end
 
-local function delivery_phase(err)
-  local kind = nefor.engine.error_kind(err)
+local function delivery_phase(kind)
   if kind == "frame_too_large" or kind == "invalid_framing" then return "admission" end
   if kind == "writer_closed" or kind == "unavailable" then return "enqueue" end
 end
@@ -343,7 +342,8 @@ local function default_deliver_for(target, env, entry_target, encoded_cache)
   end
   local ok, err = pcall(nefor.engine.deliver, target, payload)
   if not ok then
-    delivery_failed(target, delivery_phase(err) or "enqueue", "none", err, { env })
+    local error_kind = nefor.engine.error_kind(err)
+    delivery_failed(target, delivery_phase(error_kind) or "enqueue", "none", err, { env }, error_kind)
   end
 end
 
@@ -372,7 +372,8 @@ local function call_to_plugin_for_batch(target, envs, entry_targets, encoded_cac
     local ok, err = pcall(cb, envs)
     if not ok then
       -- Classify the failing operation, not the effects of earlier callback work.
-      delivery_failed(target, delivery_phase(err) or "egress", "unknown", err, envs)
+      local error_kind = nefor.engine.error_kind(err)
+      delivery_failed(target, delivery_phase(error_kind) or "egress", "unknown", err, envs, error_kind)
     end
     return
   end

@@ -2314,6 +2314,10 @@ local function new(opts, test_hooks)
       return
     end
     if kind == ncp_protocol.delivery_failed.kind and body.peer == "mag" then
+      -- Enqueue can see the closed writer before the broker drains already
+      -- received terminals and publishes the transport failure. A normal
+      -- process exit instead settles through composition's termination path.
+      if body.error_kind == "writer_closed" then return end
       if body.extent == "none" then
         local identified = false
         for _, correlation in ipairs(body.correlations or {}) do
