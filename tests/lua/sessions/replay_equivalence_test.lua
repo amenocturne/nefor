@@ -57,6 +57,9 @@ initial_file:close()
 local function run(decode)
   decoder.owned = decode
   sessions._internals.reset_state()
+  local reset = assert(io.open(path, "w"))
+  assert(reset:write(initial))
+  assert(reset:close())
   local manager = require("libs.conversation-manager.runtime").build()
   local sent = {}
   nefor.engine.send = function(payload, target)
@@ -141,5 +144,18 @@ assert(same(json.decode(baseline_state), json.decode(optimized_state)))
 sessions._internals.reset_state()
 decoder.owned = owned
 local final_file = assert(io.open(path, "r"))
-assert(final_file:read("*a") == initial, "replay must not persist duplicate traffic")
+local bytes = final_file:read("*a")
+assert(bytes:sub(1, #initial) == initial, "resume changed existing rows")
+local appended = {}
+for line in bytes:sub(#initial + 1):gmatch("([^\n]+)\n") do
+  appended[#appended + 1] = json.decode(line).payload
+end
+local index = 0
+for _, entry in ipairs(optimized) do
+  if not entry.recorded then
+    index = index + 1
+    assert(appended[index] == entry.payload, "resume appended imported traffic or dropped live traffic")
+  end
+end
+assert(index == #appended)
 final_file:close()

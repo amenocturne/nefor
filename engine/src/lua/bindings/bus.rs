@@ -1,6 +1,6 @@
-//! `nefor.bus.on_event` — register a Lua handler against an event-kind pattern.
+//! Subscribe Lua handlers to the canonical bus, with or without a kind pattern.
 //!
-//! This is the engine's only built-in subscription primitive. Its job is
+//! The subscription registry handles both raw and kind-filtered readers. Its job is
 //! pure routing into Lua: keep a small, ordered list of (pattern, handler)
 //! pairs with independent log cursors. Match each entry's `body.kind` against
 //! each pattern and invoke matching handlers, from the first entry through
@@ -30,7 +30,7 @@ use mlua::{Function, Lua, RegistryKey, Table, Value};
 #[derive(Debug, Clone)]
 pub struct Subscription {
     /// Match shape (exact or prefix).
-    pub pattern: KindPattern,
+    pub pattern: Option<KindPattern>,
     /// Lua function to invoke. Borrowed back into a `Function` via the
     /// VM at dispatch time.
     pub handler: Arc<RegistryKey>,
@@ -117,15 +117,30 @@ impl EventSubscriptions {
 /// Shared handle alias.
 pub type SharedSubscriptions = Arc<Mutex<EventSubscriptions>>;
 
-/// Install `nefor.bus.on_event` onto `nefor_tbl`.
+/// Install the bus subscription functions onto `nefor_tbl`.
 pub fn install_bus(
     lua: &Lua,
     nefor_tbl: &Table,
     subscriptions: SharedSubscriptions,
-    log_len: impl Fn() -> usize + Send + 'static,
+    log_len: impl Fn() -> usize + Send + Clone + 'static,
 ) -> mlua::Result<()> {
     let bus = lua.create_table()?;
 
+    let register = move |lua: &Lua, pattern, handler| {
+        let sub = Subscription {
+            pattern,
+            handler: Arc::new(lua.create_registry_value(handler)?),
+            next_entry: 0,
+            attached_at: log_len(),
+        };
+        let mut guard = match subscriptions.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.push(sub);
+        Ok(())
+    };
+    let register_event = register.clone();
     let on_event = lua.create_function(move |lua, (pattern, handler): (Value, Value)| {
         let pattern = match pattern {
             Value::String(s) => s.to_str()?.to_owned(),
@@ -145,21 +160,13 @@ pub fn install_bus(
                 )));
             }
         };
-        let key = lua.create_registry_value(handler)?;
-        let sub = Subscription {
-            pattern: KindPattern::parse(&pattern),
-            handler: Arc::new(key),
-            next_entry: 0,
-            attached_at: log_len(),
-        };
-        let mut guard = match subscriptions.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.push(sub);
-        Ok(())
+        register_event(lua, Some(KindPattern::parse(&pattern)), handler)
     })?;
     bus.set("on_event", on_event)?;
+    bus.set(
+        "on_entry",
+        lua.create_function(move |lua, handler: Function| register(lua, None, handler))?,
+    )?;
 
     nefor_tbl.set("bus", bus)?;
     Ok(())
@@ -230,7 +237,7 @@ mod tests {
         assert_eq!(guard.next_entry(), Some(0));
         let snap = guard.take_pending(1);
         assert_eq!(snap.len(), 1);
-        assert_eq!(snap[0].pattern, KindPattern::Prefix("chat.".into()));
+        assert_eq!(snap[0].pattern, Some(KindPattern::Prefix("chat.".into())));
     }
 
     #[test]

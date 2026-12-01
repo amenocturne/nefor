@@ -1,9 +1,9 @@
 -- lua/libs/sessions/init.lua — session-management actor.
 --
 -- Owns session knowledge: id, on-disk jsonl path, persistence of bus
--- traffic, in-process resume. Filtering replay traffic is the consumer
--- plugin's concern; sessions broadcasts every recorded step-origin
--- entry to its original target on resume.
+-- traffic, and in-process resume. Recording and history delivery are
+-- separate: the writer receives raw entries; resume still feeds the
+-- existing reconstruction handlers only their supported inputs.
 --
 -- The explicit test-only escape-hatch module (`require("sessions.test")`)
 -- lives under `tests/lua/sessions/test.lua` and is on package.path only
@@ -11,8 +11,7 @@
 --
 -- ## Public bus protocol
 --
--- Control events. None are persisted (anything whose body.kind
--- starts with `sessions.` is dropped from disk).
+-- Control events. Live controls are recorded, not re-executed.
 --
 --   sessions.session_start { session_id, from_resume?, request_id?, resume_id? }
 --   sessions.session_end   { session_id }
@@ -46,7 +45,6 @@ local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local actor_protocol = require("nefor.actor_protocol")
 local session_protocol = require("nefor.session_protocol")
-local json_decode = require("core.json_decode")
 local json = nefor.json
 local event = require("core.event")
 
@@ -84,37 +82,32 @@ local function uuid_v4()
   )
 end
 
--- The remaining selection rules decide admission only, not the bytes to write.
----@param payload string
----@return boolean? selected
----@return boolean? is_user_submit
-local function select_for_persistence(payload)
-  local ok, decoded = pcall(json_decode.owned, payload)
-  if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then
-    return true, false
-  end
-
-  local kind = decoded.body.kind
+-- Temporary reconstruction projection: the old persistence selection is
+-- applied only when reading. Sending every row through ordinary engine.send
+-- is not a safe import: old replay.end opens the effect path mid-chunk, and
+-- replay would restamp the saved entries. This never governs disk membership.
+local function reconstructive_payload(saved)
+  if not saved then return false end
+  local decoded, kind = saved.decoded, saved.kind
+  if live_only[kind] then return false end
+  -- Earlier completion IDs are harmless; existing consumers correlate them.
+  if kind == session_protocol.resume_ended.kind then return true end
   if action_protocol.is_transport(kind) then return end
   if kind == tool_protocol.registered.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.registered)) then return end
   if type(kind) == "string" and kind:sub(1, 9) == "sessions." then return end
-  -- Permission mode is process/session-scoped runtime authority, not
-  -- conversation history. Persisting either the request or the gate's UI
-  -- announcement lets a later replay project stale authority that the fresh
-  -- gate process does not hold.
+  -- A fresh gate must not inherit historical authority from these rows.
   if kind == tool_protocol.set_mode.kind or kind == tool_protocol.mode_changed.kind then return end
   -- Rejected recorded facts can diagnose after the replay frame has closed.
   -- Diagnostics are observable on the bus but are not conversation history.
   if kind == conversation_protocol.diagnostic.kind then return end
-  -- The detached-result notice is live-only; the request outcome is recorded separately.
+  -- Do not project detached notices into the reconstructed transcript here.
   if kind == chat_protocol.error_appended.kind and decoded.body.non_terminal == true then return end
   if type(kind) == "string" and kind:sub(1, 13) == "conversation." then
     local canonical = kind == conversation_protocol.fact_recorded.kind
       and decoded.body.duplicate ~= true
     if not canonical then return end
   end
-  if type(kind) == "string" and kind:match("^conversation%.usage%.") then return end
-  return true, kind == chat_protocol.submitted.kind
+  return true
 end
 
 local function new(options, test_hooks)
@@ -131,19 +124,14 @@ local function new(options, test_hooks)
     ---@type file*|nil
     current_session_file = nil,
 
-    -- True when the active session has nothing worth keeping; flipped
-    -- false when a real user submit is persisted. Startup-only sessions
-    -- never open a file, so crashes/restarts do not leave empty logs.
+    -- Buffer the raw prefix until a first submit commits this session.
+    -- Discard the prefix if the startup-only session never gets a submit.
+    pending = {},
     should_prune_session = true,
 
     initialised = false,
 
-    -- Replay-window flag — flipped by receive_msg when our own
-    -- `sessions.replay.start` / `sessions.replay.end` markers re-enter
-    -- through the bus. While true, `persist_envelope` drops everything:
-    -- pure-Lua actors may emit derived envelopes during replay-driven
-    -- state rebuild, and persisting those would duplicate state on the
-    -- next resume. The rule is "persist live traffic only."
+    -- Only imports of already-written rows occupy these synchronous chunks.
     reading_history = false,
 
     -- Monotonic owner token for cooperative replay continuations. Session
@@ -222,6 +210,8 @@ local function new(options, test_hooks)
       end
     end
     state.should_prune_session = true
+    state.pending = {}
+    persistence_error = nil
   end
 
   local function session_file_exists(path)
@@ -237,7 +227,7 @@ local function new(options, test_hooks)
     if state.current_session_file then return state.current_session_file end
     if not state.current_session_path then return nil end
     if sessions_dir then ensure_dir(sessions_dir) end
-    local fh, err, had_content =
+    local fh, err =
         open_session_file(state.current_session_path, state.current_session_id)
     if not fh then
       if nefor.log then
@@ -249,7 +239,8 @@ local function new(options, test_hooks)
       return nil
     end
     state.current_session_file = fh
-    state.should_prune_session = not had_content
+    -- The first submit committed this session, even if a later append fails.
+    state.should_prune_session = false
     return fh
   end
 
@@ -270,34 +261,44 @@ local function new(options, test_hooks)
     })
   end
 
-  ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
-  local function persist_envelope(entry)
-    if state.reading_history then return end
-
-    local selected, is_user_submit = select_for_persistence(entry.payload)
-    if not selected then return end
-
-    if not state.current_session_file and not is_user_submit then return end
-    local fh = ensure_current_session_file()
-    if not fh then return end
-
-    local row = {
-      ts      = entry.ts or nefor.engine.now(),
-      origin  = entry.origin or "unknown",
+  local function append_row(fh, entry)
+    local ok, line = pcall(json.encode, {
+      ts      = entry.ts,
+      origin  = entry.origin,
+      target  = entry.target,
       payload = entry.payload,
-    }
-    if entry.target then row.target = entry.target end
+    })
+    if not ok then return nil, line end
+    return fh:write(line .. "\n")
+  end
 
-    local written, write_error = fh:write(json.encode(row) .. "\n")
+  local function persist_envelope(entry, kind)
+    if state.reading_history or not state.current_session_path or persistence_error then return end
+    local fh = state.current_session_file
+    local pending = state.pending
+    if not fh then
+      pending[#pending + 1] = entry
+      if kind ~= chat_protocol.submitted.kind then return end
+      fh = ensure_current_session_file()
+      if not fh then return end
+      state.pending = {}
+    else
+      pending = { entry }
+    end
+
+    for _, row in ipairs(pending) do
+      local written, write_error = append_row(fh, row)
+      if not written then
+        persistence_failed(write_error)
+        return
+      end
+    end
     local flushed, flush_error = fh:flush()
-    if not written or not flushed then
-      persistence_failed(write_error or flush_error)
+    if not flushed then
+      persistence_failed(flush_error)
       return
     end
-
-    if is_user_submit then
-      state.should_prune_session = false
-    end
+    state.should_prune_session = false
   end
 
   -- Resume is a one-pass cooperative scan. Progress is file-byte progress,
@@ -384,7 +385,7 @@ local function new(options, test_hooks)
           if ok and type(decoded) == "table" and decoded.origin == "step"
               and type(decoded.payload) == "string" then
             local saved = event.decode(decoded)
-            if not (saved and live_only[saved.kind]) then
+            if reconstructive_payload(saved) and (decoded.target == nil or type(decoded.target) == "string") then
               replay_entries[#replay_entries + 1] = decoded
               replayed_entries = replayed_entries + 1
             end
@@ -558,9 +559,10 @@ local function new(options, test_hooks)
 
   local function do_shutdown()
     cancel_replay()
-    state.reading_history = false
     send_control(session_protocol.session_end { session_id = state.current_session_id })
-    close_and_prune_if_empty()
+    -- The broker still drains the canonical tail, including session_end,
+    -- after this private lifecycle callback. The writer flushes each append.
+    if state.should_prune_session then close_and_prune_if_empty() end
   end
 
   ---@param target_session_id string|nil
@@ -602,18 +604,12 @@ local function new(options, test_hooks)
   -- receive_msg — runtime-driven inbound handler.
   ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
   local function receive_msg(entry, before_attachment)
-    local payload = entry.payload
-    if type(payload) ~= "string" or payload == "" then return end
-
-    local ok, decoded = pcall(json_decode.owned, payload)
-    if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
-    local kind = decoded.body.kind
-
-    -- Lifecycle: synthesized engine shutdown.
-    if kind == actor_protocol.shutdown.kind then
-      do_shutdown()
-      return
-    end
+    local saved = event.decode(entry)
+    local kind = saved and saved.kind
+    if kind == session_protocol.replay_end.kind then state.reading_history = false end
+    persist_envelope(entry, kind)
+    if not saved then return end
+    local decoded = saved.decoded
 
     -- Resume to a specific session id.
     if kind == session_protocol.resume_requested.kind then
@@ -632,19 +628,8 @@ local function new(options, test_hooks)
       return
     end
 
-    -- Replay-window markers — flip the persistence-skip flag. The
-    -- marker emissions are sessions's own (via send_control in do_resume);
-    -- they round-trip through the bus and arrive here on a later tick,
-    -- which is exactly when the persistence handler needs the flag set
-    -- to drop derived emissions from pure-Lua actors processing the
-    -- replay. Markers themselves are not persisted (sessions.* filter
-    -- below).
     if kind == session_protocol.replay_start.kind then
       state.reading_history = true
-      return
-    end
-    if kind == session_protocol.replay_end.kind then
-      state.reading_history = false
       return
     end
 
@@ -663,17 +648,13 @@ local function new(options, test_hooks)
       return
     end
 
-    -- Drop sessions.* control events from persistence.
-    if type(kind) == "string" and kind:sub(1, 9) == "sessions." then return end
-
-    -- Everything else: persist.
-    persist_envelope(entry)
   end
 
   local actor = {
     -- actor contract
     name        = "sessions",
     receive_msg = receive_msg,
+    read_all_entries = true,
 
     -- public Lua API
     init             = do_init,
@@ -682,9 +663,7 @@ local function new(options, test_hooks)
     ready            = function() return state.initialised and state.current_session_id ~= nil and state.replay_session_id == nil end,
     current_id       = function() return state.current_session_id end,
     current_path     = function() return state.current_session_path end,
-    -- handle_shutdown is a no-op now: the actor.lua runtime synthesizes
-    -- an engine.shutdown wire envelope and our receive_msg handles it.
-    handle_shutdown  = function() end,
+    handle_shutdown = do_shutdown,
   }
 
   if test_hooks then
@@ -693,7 +672,10 @@ local function new(options, test_hooks)
     -- live in a separate module without duplicating private helpers.
     actor._internals = {
       state              = state,
-      persist_envelope   = persist_envelope,
+      persist_envelope   = function(entry)
+        local saved = event.decode(entry)
+        persist_envelope(entry, saved and saved.kind)
+      end,
       do_resume          = do_resume,
       do_new             = do_new,
       do_shutdown        = do_shutdown,
@@ -702,6 +684,7 @@ local function new(options, test_hooks)
       reset_state        = function()
         close_session_file()
         persistence_error = nil
+        state.pending = {}
         state.current_session_id    = nil
         state.current_session_path  = nil
         state.should_prune_session  = true

@@ -68,13 +68,8 @@ fn session_factory_keeps_roots_identity_and_flush_state_separate() {
 }
 
 #[test]
-fn jsonl_excludes_session_control_events() {
-    // Sessions module's persistence hook drops any envelope whose inner
-    // `body.kind` starts with "sessions." so a resume_request event
-    // never lands in the on-disk jsonl. We exercise this by driving the
-    // hook directly with two envelopes — one normal, one a
-    // sessions.resume_request — and asserting the file contains only
-    // the normal one (plus the header).
+fn jsonl_keeps_control_and_provider_traffic() {
+    // Control and provider traffic are durable whether or not a consumer folds it.
     let tempdir = tempfile::tempdir().expect("tempdir");
     // Point sessions.lua's data root at our tempdir.
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
@@ -174,55 +169,33 @@ fn jsonl_excludes_session_control_events() {
     .exec()
     .expect("drive persistence");
 
-    // Read the file back and assert the filter behaviour.
     let body = std::fs::read_to_string(&session_path).expect("read jsonl");
-    let lines: Vec<&str> = body.lines().collect();
-    // Header + 2 normal entries + canonical conversation fact + durable usage contribution.
+    let mut lines = body
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+    assert_eq!(lines.next().unwrap()["_session"], true);
+    let kinds: Vec<_> = lines
+        .map(|row| {
+            let payload: serde_json::Value =
+                serde_json::from_str(row["payload"].as_str().unwrap()).unwrap();
+            payload["body"]["kind"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(kinds.len(), 18, "{kinds:?}");
+    assert_eq!(kinds[0], "chat.input.submit");
+    assert_eq!(kinds[1], "sessions.resume_request");
+    assert_eq!(kinds[5], "tool-gate.set_mode");
+    assert_eq!(kinds[6], "tool-gate.mode_changed");
+    assert!(kinds
+        .iter()
+        .any(|kind| kind.starts_with("conversation.provider.")));
+    assert!(kinds
+        .iter()
+        .any(|kind| kind.starts_with("conversation.usage.")));
     assert_eq!(
-        lines.len(),
-        5,
-        "expected header + 4 entries, got {}: {body}",
-        lines.len()
+        &kinds[kinds.len() - 2..],
+        ["conversation.fact.recorded", "conversation.fact.recorded"]
     );
-    // Header line carries `_session: true`.
-    assert!(
-        lines[0].contains("\"_session\":true"),
-        "header line missing: {}",
-        lines[0]
-    );
-    // Two retained entries — the chat.input.submit and the
-    // chat.message.append, in append order.
-    assert!(
-        lines[1].contains("chat.input.submit"),
-        "first non-header entry should be chat.input.submit: {}",
-        lines[1]
-    );
-    assert!(
-        lines[2].contains("chat.message.append"),
-        "second non-header entry should be chat.message.append: {}",
-        lines[2]
-    );
-    assert!(
-        lines[3].contains("openrouter.usage.cost_contribution.recorded"),
-        "provider-namespaced usage contribution should persist: {}",
-        lines[3]
-    );
-    assert!(
-        lines[4].contains("conversation.fact.recorded"),
-        "the nonduplicate recorded conversation fact should persist: {}",
-        lines[4]
-    );
-    // Belt-and-braces: confirm no sessions.* string snuck through.
-    for line in lines.iter().skip(1) {
-        assert!(
-            !line.contains("\"sessions."),
-            "sessions.* control event leaked into jsonl: {line}",
-        );
-        assert!(
-            !line.contains("conversation.provider") && !line.contains("conversation.usage"),
-            "provider runtime event leaked into jsonl: {line}",
-        );
-    }
 }
 
 #[test]
@@ -290,14 +263,19 @@ fn inbound_outbound_cycle_lands_in_jsonl() {
 
     let body = std::fs::read_to_string(&session_path).expect("read jsonl");
     let lines: Vec<&str> = body.lines().collect();
-    // Header + four entries; the live notice is not session history.
+    // The detached-result notice is durable even though it is not shown on resume.
     assert_eq!(
         lines.len(),
-        5,
-        "expected header + 4 entries, got {}: {body}",
+        6,
+        "expected header + 5 entries, got {}: {body}",
         lines.len()
     );
-    let error_row: serde_json::Value = serde_json::from_str(lines[4]).unwrap();
+    let notice: serde_json::Value = serde_json::from_str(lines[4]).unwrap();
+    assert_eq!(notice["target"], "nefor-tui");
+    let raw: serde_json::Value = serde_json::from_str(notice["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(raw["body"]["non_terminal"], true);
+    assert_eq!(raw["body"]["title"], "Detached result undeliverable");
+    let error_row: serde_json::Value = serde_json::from_str(lines[5]).unwrap();
     let envelope: serde_json::Value =
         serde_json::from_str(error_row["payload"].as_str().unwrap()).unwrap();
     assert_eq!(envelope["body"]["kind"], "chat.error.append");
@@ -986,7 +964,7 @@ fn replay_frames_resume_and_skips_persistence_inside() {
     // window. Together these let pure-Lua actors process replays via
     // `nefor.bus.on_event` without re-recording derived emissions onto
     // disk (which would duplicate state on the next resume). The
-    // markers themselves are NOT persisted (sessions.* filter).
+    // live markers are persisted, independently from the imported rows.
     let tempdir = tempfile::tempdir().expect("tempdir");
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
 
@@ -1107,8 +1085,7 @@ fn replay_frames_resume_and_skips_persistence_inside() {
 
     let body = std::fs::read_to_string(&target_path).expect("read target");
     // The persisted file must carry the seed entry + the live entry,
-    // but NOT the derived entry from inside the window. Markers are
-    // sessions.* — already filtered out by persist_envelope.
+    // but not the entry that was offered inside the import window.
     assert!(
         body.contains(r#"\"text\":\"hi\""#),
         "seed entry must remain: {body}"
@@ -1122,8 +1099,8 @@ fn replay_frames_resume_and_skips_persistence_inside() {
         "in-window derived entry must NOT be persisted: {body}"
     );
     assert!(
-        !body.contains("sessions.replay.start") && !body.contains("sessions.replay.end"),
-        "replay markers must not be persisted: {body}"
+        body.contains("sessions.replay.start") && body.contains("sessions.replay.end"),
+        "live replay markers must be persisted: {body}"
     );
 }
 
@@ -1578,8 +1555,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
 
 #[test]
 fn headless_persistence_preserves_advertisements_and_reports_flush_failure() {
-    std::fs::create_dir_all(repo_root().join("tmp")).unwrap();
-    let tempdir = tempfile::tempdir_in(repo_root().join("tmp")).unwrap();
+    let tempdir = tempfile::tempdir().unwrap();
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
     let lua = Lua::new();
     install_stub_nefor(&lua).unwrap();
@@ -1626,7 +1602,9 @@ fn headless_persistence_preserves_advertisements_and_reports_flush_failure() {
         assert(row.origin == entry.origin and row.target == entry.target and row.ts == entry.ts)
         assert(row.payload == entry.payload, "append changed the original advertisement bytes")
       end
-      assert(lines() == nil) -- Neither register nor flush is recorded.
+      assert(json.decode(json.decode(lines()).payload).body.kind == "tool.register")
+      assert(json.decode(json.decode(lines()).payload).body.kind == "sessions.flush_request")
+      assert(lines() == nil)
 
       sessions._internals.state.current_session_file:close()
       local resumed = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
@@ -1647,7 +1625,15 @@ fn headless_persistence_preserves_advertisements_and_reports_flush_failure() {
       local done = replayed[6].body
       assert(done.kind == "sessions.resume_done" and done.replayed == #entries)
       assert(done.session_id == id and done.request_id == "open-request" and done.resume_id == "opening-1")
-      assert(read_log() == stored, "resume re-appended recorded frames")
+      local after = read_log()
+      assert(after:sub(1, #stored) == stored, "resume modified the prefix")
+      local pos = 1
+      for line in after:sub(#stored + 1):gmatch("([^\n]+)\n") do
+              if pos == 3 then pos = 5 end
+        assert(json.decode(line).payload == replayed[pos].payload, "resume wrote an imported row")
+        pos = pos + 1
+      end
+      assert(pos == 7)
       nefor.engine.send = function(payload) sent[#sent + 1] = json.decode(payload).body end
       sessions = resumed
       local state = sessions._internals.state
@@ -1721,9 +1707,7 @@ fn chat_replay_failure_clears_loading_with_correlated_diagnostic() {
 async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
     use std::{collections::HashSet, process::Stdio, time::Duration};
 
-    let scratch_root = repo_root().join("tmp");
-    std::fs::create_dir_all(&scratch_root).unwrap();
-    let scratch = tempfile::tempdir_in(scratch_root).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
     let data = scratch.path().join("data");
     let sessions = data.join("sessions");
     std::fs::create_dir_all(&sessions).unwrap();
@@ -1745,8 +1729,7 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
         let witness = data.join("openings");
         std::fs::write(&witness, "").unwrap();
         for id in ["first", "second"] {
-            // Deliberately retain a previous opening's marker in the fixture
-            // even though the current writer keeps session controls off disk.
+            // A previous opening marker must not release this opening.
             let transcript = record(serde_json::json!({
                 "kind": "sessions.resume_done", "session_id": id, "resume_id": previous,
             })) + &record(serde_json::json!({
@@ -1805,4 +1788,69 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
             previous = opening.to_owned();
         }
     }
+}
+
+#[tokio::test]
+async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdown() {
+    use std::{process::Stdio, time::Duration};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let data = scratch.path().join("data");
+    std::fs::write(
+        scratch.path().join("init.lua"),
+        include_str!("../../tests/lua/sessions/live_bus_process.lua"),
+    )
+    .unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .env_clear()
+            .env("HOME", scratch.path())
+            .env("FIXTURE_LUA_ROOT", lua_dir())
+            .env("NEFOR_LOG_STDERR", "1")
+            .current_dir(scratch.path())
+            .arg("--config")
+            .arg(scratch.path())
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("run")
+            .output(),
+    )
+    .await
+    .expect("the live log fixture must terminate")
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut files = std::fs::read_dir(data.join("sessions")).unwrap();
+    let transcript = std::fs::read_to_string(files.next().unwrap().unwrap().path()).unwrap();
+    assert!(files.next().is_none());
+    let witness = std::fs::read_to_string(data.join("bus.jsonl")).unwrap();
+    let decode = |line: &str| serde_json::from_str::<serde_json::Value>(line).unwrap();
+    let mut lines = transcript.lines();
+    assert_eq!(decode(lines.next().unwrap())["_session"], true);
+    let rows = lines.map(decode).collect::<Vec<_>>();
+    assert_eq!(rows, witness.lines().map(decode).collect::<Vec<_>>());
+    assert!(rows[0]["payload"].as_str().unwrap().contains("pre-attach"));
+    for required in [
+        "opaque before submit",
+        "opaque tail",
+        "sessions.session_end",
+        "sessions.flush_done",
+    ] {
+        assert!(
+            rows.iter()
+                .any(|row| row["payload"].as_str().unwrap().contains(required)),
+            "{required}"
+        );
+    }
+    assert!(rows.iter().any(|row| row["origin"] == "engine"
+        && row["payload"]
+            .as_str()
+            .unwrap()
+            .contains("engine.plugin_process_terminated")));
 }

@@ -48,7 +48,9 @@ Rust SDK producers use `nefor_plugin_sdk::checked_send(&sender, message).await`,
 
 `nefor.bus.on_event(pattern, handler)` reads matching entries from the start of the canonical log and then follows its tail. It calls `handler(entry, before_attachment)`: the second argument is true for entries already appended when that handler registered, whether or not they had been delivered yet. `core.actor` passes the same argument to `receive_msg`. It is local to that subscription, not a wire field or an indication that the entry came from a saved session. Stateful subscribers can still consume startup announcements and recorded facts during catch-up; subscribers that execute requests use the cutoff to avoid admitting earlier commands as new work.
 
-The bus log contains only payloads explicitly published with `send` or `try_send`. Session persistence is implemented by Lua session actors that observe the bus; the engine itself writes no session jsonl.
+`nefor.bus.on_entry(handler)` has the same cursor and attachment semantics but visits every raw log entry in order, even when there is no decodable `body.kind`. It shares the subscription order with `on_event`; neither subscription changes routing to peers.
+
+The canonical bus log contains entries published by `send` or `try_send` and process lifecycle facts appended by the broker. Direct peer delivery, unpublished plugin lines, and the private shutdown callback are not entries. Session persistence is configured in Lua; the engine writes no session JSONL. The session actor opens the file at the first submit and writes the buffered prefix as well as the live tail. Resume currently reintroduces only the reconstruction inputs, not every stored entry.
 
 Default core.ncp routing offers published Step events to ready wrappers. Without a wrapper override, delivery:
 

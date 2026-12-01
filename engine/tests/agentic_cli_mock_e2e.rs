@@ -1374,7 +1374,18 @@ end }
     )
     .unwrap();
     assert!(dir.join("checkout/.git").is_file());
-    assert!(!persisted.contains("action.request"));
+    let persisted_requests: Vec<_> = persisted
+        .lines()
+        .filter_map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+            let env: serde_json::Value = serde_json::from_str(row["payload"].as_str()?).ok()?;
+            (env["body"]["kind"] == "action.request").then(|| env["body"]["operation"].clone())
+        })
+        .collect();
+    assert_eq!(
+        persisted_requests,
+        ["git_worktree_create", "shell.script", "read_file"]
+    );
     assert!(!persisted.contains("frame_too_large"));
     let trace_text = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
     let trace = trace_text

@@ -693,7 +693,7 @@ async fn late_lua_tool_actors_do_not_repeat_pre_attachment_commands() {
 }
 
 #[tokio::test]
-async fn rejected_replayed_fact_is_diagnosed_without_appending_to_history() {
+async fn rejected_replayed_fact_is_diagnosed_without_reappending_the_fact() {
     let root = repo_root();
     let data_dir = TempDir::new().expect("engine data tempdir");
     write_session_fixture(data_dir.path());
@@ -747,12 +747,23 @@ async fn rejected_replayed_fact_is_diagnosed_without_appending_to_history() {
     assert_eq!(diagnostic["body"]["code"], "noncontiguous_sequence");
     assert_eq!(diagnostic["body"]["event_id"], "fixture-active");
     let saved = std::fs::read_to_string(file).expect("read resumed history");
-    assert_eq!(
-        saved.strip_prefix(&seed),
-        Some(""),
-        "resume appended: {:?}",
-        saved.strip_prefix(&seed)
-    );
+    let appended = saved
+        .strip_prefix(&seed)
+        .expect("keep previous rows unchanged");
+    let bodies: Vec<_> = appended
+        .lines()
+        .map(|line| {
+            let row: JsonValue = serde_json::from_str(line).expect("row");
+            let env: JsonValue =
+                serde_json::from_str(row["payload"].as_str().expect("raw payload"))
+                    .expect("envelope");
+            env["body"].clone()
+        })
+        .collect();
+    assert!(bodies.iter().any(|body| body == &diagnostic["body"]));
+    assert!(!bodies
+        .iter()
+        .any(|body| body["kind"] == "conversation.fact.recorded"));
 }
 
 #[tokio::test]

@@ -33,6 +33,14 @@ local loop = assert(require("libs.agentic-loop").new {
 loop.install()
 runtime.spawn(loop)
 
+-- An old end marker is indistinguishable from the current end to existing
+-- readers. Blindly republishing whole logs would make the next old input live.
+local replay_reader = require("libs.sessions.replay").reader()
+assert(replay_reader(protocol.replay_start.kind))
+assert(not replay_reader(protocol.replay_end.kind))
+assert(not replay_reader("chat.input.submit"))
+
+local live_reader = require("libs.sessions.replay").reader()
 local context_requests = 0
 local opening, historic, stale, completed = nil, 0, 0, 0
 local ids = {}
@@ -42,6 +50,11 @@ runtime.spawn {
     local evt = event.decode(entry)
     if not evt then return end
     local kind, body = evt.kind, evt.body
+    local historical = live_reader(kind)
+    if body.submission_id == "old-turn" then
+      assert(historical, "historic submit became live")
+    end
+    assert(body.id ~= "stale-mode", "resume delivered historical mode authority")
     if kind == "conversation.context.request" then
       assert(body.scope == "active_lead", "resume must request active lead context")
       context_requests = context_requests + 1

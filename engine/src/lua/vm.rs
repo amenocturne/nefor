@@ -488,10 +488,7 @@ impl LuaHost {
     /// Errors raised inside a handler are logged and swallowed (D-21a-style
     /// — same policy as `dispatch`); subsequent handlers still run. Entries
     /// whose payload is not parseable JSON, has no `body.kind`, etc., are
-    /// silently skipped — bus subscribers explicitly speak the kind layer
-    /// and don't see protocol-malformed traffic. (`dispatch` still saw it;
-    /// the distinction is: `dispatch` is the protocol authority, on_event
-    /// is a convenience over kind-based routing.)
+    /// silently skipped by kind-filtered subscribers; raw subscribers see them.
     pub(crate) fn dispatch_subscriptions<'a>(
         &self,
         end: usize,
@@ -503,11 +500,13 @@ impl LuaHost {
         };
         let entries = load_entries(start..end);
         for (index, entry) in (start..end).zip(entries.iter()) {
-            let Some(kind) = extract_body_kind(&entry.payload) else {
-                continue;
-            };
+            let kind = extract_body_kind(&entry.payload);
             for sub in &snap {
-                if index < sub.next_entry || !sub.pattern.matches(&kind) {
+                if index < sub.next_entry
+                    || sub.pattern.as_ref().is_some_and(|pattern| {
+                        !kind.as_ref().is_some_and(|kind| pattern.matches(kind))
+                    })
+                {
                     continue;
                 }
                 let handler: mlua::Function = match self.lua.registry_value(sub.handler.as_ref()) {
@@ -525,7 +524,7 @@ impl LuaHost {
                     }
                 };
                 if let Err(e) = handler.call::<()>((env, index < sub.attached_at)) {
-                    tracing::error!(error = %e, kind = %kind, "bus.on_event handler raised");
+                    tracing::error!(error = %e, ?kind, "bus subscription handler raised");
                 }
             }
         }

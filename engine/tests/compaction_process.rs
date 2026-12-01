@@ -669,6 +669,11 @@ fn history_free_rewind_retains_prefix_beyond_frame_limit() {
             continue;
         }
         let event = &body["event"];
+        // The full bus also records the acknowledgement of a duplicate.
+        // It does not create another committed history fact.
+        if body["duplicate"] == true {
+            continue;
+        }
         assert_eq!(body["duplicate"], false);
         match event["kind"].as_str().unwrap() {
             "rewind_committed" => rewinds.push(event.clone()),
@@ -689,7 +694,7 @@ fn history_free_rewind_retains_prefix_beyond_frame_limit() {
     assert_eq!(
         rewinds.len(),
         1,
-        "duplicates and stale requests do not persist"
+        "duplicates and stale requests do not commit another rewind"
     );
     assert_eq!(
         rewinds[0]["target_history_id"],

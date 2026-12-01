@@ -182,7 +182,9 @@ local function deliver(a, envelope, before_attachment)
 end
 
 subscribe = function(spec)
-  if nefor.bus and nefor.bus.on_event then
+  if spec.read_all_entries then
+    nefor.bus.on_entry(function(entry, before_attachment) deliver(spec, entry, before_attachment) end)
+  elseif nefor.bus and nefor.bus.on_event then
     nefor.bus.on_event("*", function(entry, before_attachment) deliver(spec, entry, before_attachment) end)
   end
 end
@@ -206,7 +208,14 @@ function M.install()
       })
       if not ok then return end
       local entry = { ts = now, origin = "engine", payload = payload }
-      for _, spec in ipairs(M.actors) do deliver(spec, entry, false) end
+      for _, spec in ipairs(M.actors) do
+        if spec.read_all_entries then
+          -- This notification was not appended to the canonical log.
+          if spec.handle_shutdown then spec.handle_shutdown() end
+        else
+          deliver(spec, entry, false)
+        end
+      end
     end)
   end
 
