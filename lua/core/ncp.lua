@@ -291,6 +291,12 @@ local function delivery_failed(target, phase, extent, err, envs)
   end
 end
 
+local function delivery_phase(err)
+  local kind = nefor.engine.error_kind(err)
+  if kind == "frame_too_large" or kind == "invalid_framing" then return "admission" end
+  if kind == "writer_closed" or kind == "unavailable" then return "enqueue" end
+end
+
 local function default_deliver_for(target, env, entry_target, encoded_cache)
   -- Default to_plugin: deliver the envelope verbatim to `target`,
   -- subject to:
@@ -337,10 +343,7 @@ local function default_deliver_for(target, env, entry_target, encoded_cache)
   end
   local ok, err = pcall(nefor.engine.deliver, target, payload)
   if not ok then
-    local kind = nefor.engine.error_kind(err)
-    local phase = (kind == "frame_too_large" or kind == "invalid_framing")
-      and "admission" or "enqueue"
-    delivery_failed(target, phase, "none", err, { env })
+    delivery_failed(target, delivery_phase(err) or "enqueue", "none", err, { env })
   end
 end
 
@@ -368,7 +371,8 @@ local function call_to_plugin_for_batch(target, envs, entry_targets, encoded_cac
   if cb then
     local ok, err = pcall(cb, envs)
     if not ok then
-      delivery_failed(target, "egress", "unknown", err, envs)
+      -- Classify the failing operation, not the effects of earlier callback work.
+      delivery_failed(target, delivery_phase(err) or "egress", "unknown", err, envs)
     end
     return
   end

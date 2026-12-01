@@ -157,51 +157,87 @@ assert(#sent==1 and sent[1].error.code=="compaction_session_changed")
 assert(#delivered==4 and delivered[3].kind=="p.chat.cancel" and delivered[4].kind=="p.chat.delete")
 spec.from_plugin({terminal("session-bound")})
 assert(#sent==1,"session reset cannot leave a compactor that later publishes success")
-local function observe(spec, origin, body)
-  spec.receive_msg({ origin = origin, payload = nefor.json.encode({ type = "event", from = "engine", body = body }) }, false)
+local ncp = require("core.ncp")
+nefor.engine.plugins = function() return {"p"} end
+ncp._test_set_ready("p", true)
+local log = {}
+local send = nefor.engine.send
+nefor.engine.send = function(payload)
+  log[#log + 1] = { origin = "step", payload = payload }
+  if nefor.json.decode(payload).body.kind ~= "ncp.delivery_failed" then send(payload) end
 end
-
-sent, delivered = {}, {}
-spec.to_plugin({pending("rejected")})
-observe(spec, "step", { kind = "ncp.delivery_failed", peer = "p", phase = "admission", extent = "none",
-  message = "frame too large", count = 1, correlations = {{ kind = "p.chat.compact", chat_id = "temporary:rejected" }} })
-assert(#sent == 1 and sent[1].kind == "conversation.context.compact.failed")
-assert(#delivered == 4 and delivered[3].kind == "p.chat.cancel" and delivered[4].kind == "p.chat.delete",
-  "an operation rejected at admission still uses native cleanup")
-
-local deliver = translator.deliver
-for _, first in ipairs({"diagnostic", "fact"}) do
+local function queue(origin, from, body)
+  log[#log + 1] = { origin = origin, payload = nefor.json.encode({ type = "event", from = from, body = body }) }
+end
+local deliver, inbound = translator.deliver, translator.inbound
+translator.inbound = function(env)
+  if env.body.kind == "test.operation" then return { kind = "test.native-operation" } end
+end
+for _, case in ipairs({
+  { code = "frame_too_large", phase = "admission", order = "rejected" },
+  { code = "writer_closed", phase = "enqueue", order = "diagnostic-first" },
+  { code = "writer_closed", phase = "enqueue", order = "fact-first" },
+  { code = "unavailable", phase = "enqueue", order = "diagnostic-first" },
+}) do
   local spec = new_spec()
-  local id = "closed:" .. first
-  sent, delivered = {}, {}
+  ncp._test_set_transforms("p", { to_plugin = spec.to_plugin })
+  local id = case.code .. ":" .. case.order
   local admission = pending(id)
-  spec.to_plugin({admission})
-  assert(#delivered == 2, "compaction must be pending before the writer closes")
-  local attempts = 0
-  translator.deliver = function()
-    attempts = attempts + 1
-    error("writer_closed", 0)
-  end
-  local function diagnostic()
-    observe(spec, "step", { kind = "ncp.delivery_failed", peer = "p", phase = "egress", extent = "unknown",
-      message = "writer_closed: target plugin 'p' disconnected during delivery", count = 1,
-      correlations = {{ kind = "p.models.list_requested" }} })
+  sent, delivered = {}, {}
+  translator.deliver = deliver
+  queue("step", admission.from, admission.body)
+  ncp.dispatch(log)
+  assert(#delivered == 2, "temporary chat must be pending before operation failure")
+
+  local fault, attempts = {}, {}
+  nefor.engine.error_kind = function(err) if err == fault then return case.code end end
+  translator.deliver = function(body)
+    attempts[#attempts + 1] = body.kind
+    if body.kind == "test.native-operation" or case.phase == "enqueue" then error(fault, 0) end
+    deliver(body)
   end
   local function fact()
-    observe(spec, "engine", { kind = "engine.plugin_transport_failed", plugin = "p", phase = "write",
+    queue("engine", "engine", { kind = "engine.plugin_transport_failed", plugin = "p", phase = "write",
       reason = { kind = "queue_overflow" } })
+    return log[#log]
   end
-  if first == "diagnostic" then diagnostic() else fact() end
-  assert(attempts == 0, first .. " must settle without writes to the closed transport")
-  assert(#sent == 2 and sent[1].kind == "conversation.context.compact.failed" and sent[1].request_id == id)
+  queue("step", "consumer", { kind = "test.operation" })
+  local early_fact = case.order == "fact-first" and fact()
+  ncp.dispatch(log)
+  local diagnostic = log[#log]
+  local body = nefor.json.decode(diagnostic.payload).body
+  assert(body.kind == "ncp.delivery_failed" and body.phase == case.phase and body.extent == "unknown")
+  assert(body.count == 1 and body.correlations[1].kind == "test.operation")
+
+  if early_fact then
+    spec.receive_msg(early_fact, false)
+    assert(#sent == 2 and #attempts == 1, "Engine fact settles before the diagnostic")
+  end
+  spec.receive_msg(diagnostic, false)
+  if case.order == "diagnostic-first" then
+    assert(#sent == 2 and #attempts == 1, "closed-writer diagnostic settles before the Engine fact")
+    spec.receive_msg(fact(), false)
+  end
+  ncp.dispatch(log)
+  assert(attempts[1] == "test.native-operation")
+  assert(sent[1].kind == "conversation.context.compact.failed" and sent[1].request_id == id)
   assert(sent[1].error.code == "provider_delivery_failed" and sent[1].error.outcome == "unknown")
-  assert(sent[2].kind == "conversation.context.compact.cleanup_failed" and sent[2].resource_id == "temporary:" .. id)
-  if first == "diagnostic" then fact() else diagnostic() end
-  spec.to_plugin({admission})
+  if case.phase == "admission" then
+    assert(#sent == 1 and #attempts == 3 and attempts[2] == "p.chat.cancel" and attempts[3] == "p.chat.delete",
+      "local rejection must release the temporary chat on the healthy writer")
+  else
+    assert(#attempts == 1, case.order .. " must not attempt cleanup writes")
+    assert(#sent == 2 and sent[2].kind == "conversation.context.compact.cleanup_failed"
+      and sent[2].resource_id == "temporary:" .. id)
+  end
+  local settled, writes = #sent, #attempts
+  if case.phase == "enqueue" then spec.receive_msg(diagnostic, false) end
+  queue("step", admission.from, admission.body)
+  ncp.dispatch(log)
   spec.from_plugin({terminal(id)})
-  assert(#sent == 2 and attempts == 0, "later observations must not resettle or write")
-  translator.deliver = deliver
+  assert(#sent == settled and #attempts == writes, "late or duplicate observations are inert")
 end
+translator.deliver, translator.inbound = deliver, inbound
 
 nefor.engine = old_engine
 print("provider_operation_test: all assertions passed")

@@ -804,6 +804,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         Ok(())
     })?;
     engine_tbl.set("send", send_fn)?;
+    engine_tbl.set("error_kind", no_op.clone())?;
     let now_fn = lua.create_function(|_, _: ()| Ok("2026-05-07T00:00:00.000Z".to_owned()))?;
     engine_tbl.set("now", now_fn)?;
 
