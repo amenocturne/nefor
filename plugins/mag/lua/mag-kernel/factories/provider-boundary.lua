@@ -251,7 +251,6 @@ function M.construct(id, params, emit, options)
   local streamed_message_id = nil
   local streamed_text = ""
   local terminal_metadata = {}
-  local provider_round_metadata = {}
   local provider_round_completion = {}
   local facts = nil
   local firing_sequence = 0
@@ -969,7 +968,7 @@ function M.construct(id, params, emit, options)
           return nil
         end
         local round_detail = {}
-        for key, value in pairs(provider_round_metadata) do round_detail[key] = value end
+        for key, value in pairs(completed_request.round_metadata or {}) do round_detail[key] = value end
         for key, value in pairs(type(result) == "table" and result or {}) do
           round_detail[key] = value
         end
@@ -984,7 +983,6 @@ function M.construct(id, params, emit, options)
         provider_round_completion.latest_response_usage = round_detail.latest_response_usage
         provider_round_completion.completion = json_data.copy(provider_round_completion.completion or {})
         provider_round_completion.completion.latest_response_usage = round_detail.latest_response_usage
-        provider_round_metadata = {}
         settle_open_native("provider completion ended before native tool execution completed")
         if type(result) == "table" and result.finish_reason == "error" then
           local detail = result.error
@@ -1508,7 +1506,7 @@ function M.construct(id, params, emit, options)
           observed_request.success = true
           resume_delivery(observed_request)
         end
-        provider_round_metadata = value
+        observed_request.round_metadata = value
         if value.latest_response_usage ~= nil then
           terminal_metadata.latest_response_usage = value.latest_response_usage
         end

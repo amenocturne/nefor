@@ -85,10 +85,14 @@ impl CanonicalConversation {
         &mut self,
         body: &Map<String, Value>,
         stdin: &mut tokio::process::ChildStdin,
+        forward: &mut impl FnMut(&Value) -> bool,
     ) {
         use tokio::io::AsyncWriteExt;
         let output = handle(&self.lua, body, self.translator);
         for event in output["events"].as_array().unwrap() {
+            if !forward(event) {
+                continue;
+            }
             let line = nefor_protocol::Envelope::event(
                 nefor_protocol::PluginName::new(event["from"].as_str().unwrap()).unwrap(),
                 nefor_protocol::Timestamp::now(),

@@ -48,7 +48,19 @@ pub fn attach_with_backend(
     child: &mut Child,
     translator: &'static str,
     root_conversation: Option<&'static str>,
+    observe_native: impl FnMut(&Map<String, Value>) + Send + 'static,
+) -> (DuplexStream, ProcessReader) {
+    attach_with_routing(child, translator, root_conversation, observe_native, |_| {
+        true
+    })
+}
+
+pub fn attach_with_routing(
+    child: &mut Child,
+    translator: &'static str,
+    root_conversation: Option<&'static str>,
     mut observe_native: impl FnMut(&Map<String, Value>) + Send + 'static,
+    mut forward_canonical: impl FnMut(&Value) -> bool + Send + 'static,
 ) -> (DuplexStream, ProcessReader) {
     let mut stdin = child.stdin.take().expect("process stdin");
     let stdout = child.stdout.take().expect("process stdout");
@@ -85,9 +97,9 @@ pub fn attach_with_backend(
                                     .as_object()
                                     .unwrap()
                                     .clone();
-                                    canonical.service(&body, &mut stdin).await;
+                                    canonical.service(&body, &mut stdin, &mut forward_canonical).await;
                                 }
-                                canonical.service(body, &mut stdin).await;
+                                canonical.service(body, &mut stdin, &mut forward_canonical).await;
                                 if body.get("kind").and_then(Value::as_str) == Some("conversation.provider.invoke.request") {
                                     let native = canonical.native_request.take().expect("canonical manager/compositor delivered a native invocation");
                                     assert_eq!(native.get("request_id"), body.get("request_id"), "native invocation correlates the thin request");

@@ -2613,6 +2613,15 @@ async fn hosted_model_keeps_distinct_turns_after_provider_error() {
 
 #[tokio::test]
 async fn hosted_model_stop_turn_preserves_admitted_begin() {
+    check_hosted_model_stop_turn(None).await;
+}
+
+#[tokio::test]
+async fn hosted_model_stop_turn_preserves_queued_turns_own_usage() {
+    check_hosted_model_stop_turn(Some(37)).await;
+}
+
+async fn check_hosted_model_stop_turn(b_tokens: Option<u64>) {
     const PROVIDER: &str = "mock-provider";
     const RUN: &str = "hosted-model-cancel-fifo";
     const INVOKE: &str = "conversation.provider.invoke.request";
@@ -2690,10 +2699,24 @@ async fn hosted_model_stop_turn_preserves_admitted_begin() {
     std::fs::create_dir_all(&scratch).unwrap();
     let data = tempfile::tempdir_in(scratch).unwrap();
     let mut child = spawn_mag(data.path()).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
+    let (receipt_tx, receipt_rx) = tokio::sync::oneshot::channel();
+    let mut receipt_tx = Some(receipt_tx);
+    let (mut stdin, mut reader) = regression_conversation_process::attach_with_routing(
         &mut child,
         "openai-provider",
         Some(CONVERSATION_ID),
+        |_| {},
+        move |event| {
+            let body = &event["body"];
+            if body["kind"] == "conversation.fact.recorded"
+                && body["event"]["kind"] == "turn_interrupted"
+                && body["event"]["turn_id"] == "turn-a"
+            {
+                receipt_tx.take().unwrap().send(event.clone()).unwrap();
+                return false;
+            }
+            true
+        },
     );
     handshake(&mut reader, &mut stdin).await;
     send_event(
@@ -2727,6 +2750,16 @@ async fn hosted_model_stop_turn_preserves_admitted_begin() {
         &mut stdin,
         &mut reader,
         begin("turn-b", 2, "model-b", "high"),
+    )
+    .await;
+
+    let a_usage = json!({"kind": "completed_response", "total_tokens": 119});
+    send_event(
+        &mut stdin,
+        obj(json!({
+            "kind": "conversation.provider.event", "event": "usage", "provider": PROVIDER,
+            "request_id": a["request_id"], "latest_response_usage": a_usage,
+        })),
     )
     .await;
 
@@ -2767,6 +2800,36 @@ async fn hosted_model_stop_turn_preserves_admitted_begin() {
         "value": {"constructor": "Cancelled", "value": {"reason": "stop-a"}}})
     );
 
+    let receipt = timeout(Duration::from_secs(10), receipt_rx)
+        .await
+        .expect("interruption receipt produced")
+        .expect("interruption receipt held by the test bus");
+    assert_eq!(receipt["body"]["event"]["detail"]["reason"], "stop-a");
+    assert_eq!(
+        receipt["body"]["event"]["detail"]["completion"]["latest_response_usage"],
+        a_usage
+    );
+    // The manager has committed A's interruption, but MAG has not received its
+    // receipt. A pong, rather than a sleep, checks for premature dispatch of B.
+    send_event(
+        &mut stdin,
+        obj(json!({"kind": "mag.ping", "id": "before-interruption-receipt"})),
+    )
+    .await;
+    assert_eq!(
+        expect(&mut reader, "mag.pong").await["in_reply_to"],
+        "before-interruption-receipt"
+    );
+    write_env(
+        &mut stdin,
+        Envelope::event(
+            PluginName::new(receipt["from"].as_str().unwrap()).unwrap(),
+            Timestamp::now(),
+            receipt["body"].as_object().unwrap().clone(),
+        ),
+    )
+    .await;
+
     let b = expect(&mut reader, INVOKE).await;
     assert_ne!(b["request_id"], a["request_id"]);
     assert_eq!(b["provider"], PROVIDER);
@@ -2778,6 +2841,18 @@ async fn hosted_model_stop_turn_preserves_admitted_begin() {
         command("stale-stop-a", 4, "Cancel", stop),
     )
     .await;
+    let b_usage =
+        b_tokens.map(|tokens| json!({"kind": "completed_response", "total_tokens": tokens}));
+    if let Some(usage) = &b_usage {
+        send_event(
+            &mut stdin,
+            obj(json!({
+                "kind": "conversation.provider.event", "event": "usage", "provider": PROVIDER,
+                "request_id": b["request_id"], "latest_response_usage": usage,
+            })),
+        )
+        .await;
+    }
     send_event(
         &mut stdin,
         completed(
@@ -2818,5 +2893,23 @@ async fn hosted_model_stop_turn_preserves_admitted_begin() {
             ("turn-b", "turn_completed"),
         ]
     );
+    let usage_facts: Vec<_> = reader
+        .facts
+        .iter()
+        .filter(|fact| fact["kind"] == "response_usage_recorded")
+        .collect();
+    if let Some(usage) = b_usage {
+        assert_eq!(usage_facts.len(), 1, "{usage_facts:?}");
+        let fact = usage_facts[0];
+        assert_eq!(fact["turn_id"], "turn-b");
+        assert_eq!(fact["provider"], PROVIDER);
+        assert_eq!(fact["model"], "model-b");
+        assert_eq!(fact["latest_response_usage"], usage);
+    } else {
+        assert!(
+            usage_facts.is_empty(),
+            "unexpected response usage: {usage_facts:?}"
+        );
+    }
     shutdown(stdin, child).await;
 }
