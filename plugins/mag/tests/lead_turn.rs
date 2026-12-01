@@ -2504,3 +2504,109 @@ impl PointerStr for Map<String, Value> {
         }
     }
 }
+
+#[tokio::test]
+async fn hosted_model_keeps_distinct_turns_after_provider_error() {
+    const PROVIDER: &str = "mock-provider";
+    const RUN: &str = "hosted-model-run";
+    let scratch = starter_dir().join("../../tmp");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let data = tempfile::tempdir_in(scratch).unwrap();
+    let mut child = spawn_mag(data.path()).await;
+    let (mut stdin, mut reader) = regression_conversation_process::attach(
+        &mut child,
+        "openai-provider",
+        Some(CONVERSATION_ID),
+    );
+    handshake(&mut reader, &mut stdin).await;
+    send_event(
+        &mut stdin,
+        obj(json!({
+            "kind": "mag.load", "id": "load", "source_dir": fixture_dir(),
+            "module_roots": module_roots(), "entry": "live-model-host.mag",
+        })),
+    )
+    .await;
+    let loaded = next_event_of_kind(&mut reader, "mag.loaded").await;
+    send_event(&mut stdin, obj(json!({
+        "kind": "mag.execute", "id": "execute", "run_id": RUN, "session_id": SESSION_ID,
+        "principal": "lead", "conversation_id": CONVERSATION_ID, "host_binding": "session-opening",
+        "artifact": loaded["artifact"], "params_overlay": { "actor:10:live-model": { "conversation_id": CONVERSATION_ID } },
+    }))).await;
+    let started = next_event_of_kind(&mut reader, "mag.run_started").await;
+    assert_eq!(started["run_id"], RUN);
+
+    for (occurrence, model, effort, failed) in [
+        (1, "first-model", "low", false),
+        (2, "second-model", "high", true),
+        (3, "third-model", "low", false),
+    ] {
+        let turn_id = format!("person-turn-{occurrence}");
+        let prompt = format!("person prompt {occurrence}");
+        let missing = json!({"present": false, "value": ""});
+        send_event(&mut stdin, obj(json!({
+            "kind": "mag.host.input", "id": turn_id, "run_id": RUN, "session_id": SESSION_ID,
+            "host_binding": "session-opening", "port": "person",
+            "packet": { "occurrence": occurrence, "value": { "constructor": "Begin", "value": {
+                "occurrence": occurrence, "turn_id": turn_id,
+                "selection": {"provider": PROVIDER, "model": model, "reasoning_effort": {"present": true, "value": effort}, "provider_options": {}},
+                "messages": [{"content": prompt, "submission_ids": [turn_id], "delivery_id": missing,
+                    "input_cause": missing, "authored_prompt": {"present": true, "value": prompt}}],
+            }}},
+        }))).await;
+        let admitted = next_event_of_kind(&mut reader, "mag.host.admitted").await;
+        assert_eq!(admitted["ok"], true, "{admitted:?}");
+        let request = next_provider_request(&mut reader, PROVIDER).await;
+        assert_eq!(request["model"], model, "{request:?}");
+        assert_eq!(request["reasoning_effort"], effort, "{request:?}");
+        let request_id = request["request_id"].as_str().unwrap();
+        if failed {
+            send_event(
+                &mut stdin,
+                obj(
+                    json!({"kind": "conversation.provider.event", "provider": PROVIDER,
+                "request_id": request_id, "event": "error", "message": "temporarily unavailable"}),
+                ),
+            )
+            .await;
+        } else {
+            send_event(
+                &mut stdin,
+                completed(
+                    PROVIDER,
+                    request_id,
+                    json!({"text": format!("answer {occurrence}"), "finish_reason":"stop"}),
+                ),
+            )
+            .await;
+        }
+        loop {
+            let event = next_event(&mut reader, "hosted turn outcome").await;
+            match event["kind"].as_str() {
+                Some("mag.error" | "mag.run_result" | "mag.run_failed" | "mag.run_started") => {
+                    panic!("unexpected graph lifecycle: {event:?}")
+                }
+                Some("mag.host.outcome") => {
+                    assert_eq!(event["run_id"], RUN);
+                    assert_eq!(event["packet"]["occurrence"], occurrence);
+                    assert_eq!(event["packet"]["value"]["constructor"], "Settled");
+                    assert_eq!(
+                        event["packet"]["value"]["value"]["constructor"],
+                        if failed { "Error" } else { "Ok" }
+                    );
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let terminal = if failed {
+            "turn_failed"
+        } else {
+            "turn_completed"
+        };
+        assert!(reader.facts.iter().any(|fact| fact["kind"] == terminal
+            && fact["turn_id"] == turn_id
+            && fact["run_id"] == RUN));
+    }
+    shutdown(stdin, child).await;
+}

@@ -1,0 +1,38 @@
+import agents.{}
+import nefor.actors as actors
+import nefor.artifact as artifacts
+import nefor.contracts as contracts
+import nefor.graph as graph
+import nefor.graph.named as named
+import nefor.host as host
+import nefor.llm as llm
+import nefor.node.{project, unpack_adt}
+import nefor.tools as tools
+import nefor.turn as turn
+
+type Command = Ready(Unit) | Begin(turn.TurnStart) | Steer(turn.TurnSteer) | Cancel(turn.TurnCancel)
+type Report = turn.TurnReport<llm.ModelAnswer>
+let scope = contracts.Toolset {policy: contracts.ToolApprovalPolicy.ReadOnly, tools: ["echo"]}
+let settings = actors.resolve_agent_spec(agents.resolve_model, actors.AgentConfig<Unit> {model: nil, system: "", toolset: scope})
+let boot = graph.source("boot", (0, Command.Ready(())))
+let commands = host.input<Command>("commands", "person")
+let payload = project<host.Packet<Command>, Command>("payload", 1)
+let entry = named.subgraph(payload, [named.whole_input("packet", payload)], [named.whole_output("command", payload)])
+let model = llm.live_text_model("live-model", settings)
+let executor = tools.tools("live-tools", scope)
+let calls = named.subgraph(executor, [named.whole_input("calls", executor)], [named.whole_output("results", executor)])
+let reports = host.outcome<Report>("reports", "turns")
+let notices = named.subgraph(reports, [named.whole_input("packet", reports)], [named.whole_output("packet", reports)])
+let report = project<host.Packet<Report>, Report>("report", 1)
+let stop = unpack_adt<Report, Unit>("stop", "Stop")
+let result = graph.output<Unit>("result")
+artifacts.compile((|g| => graph.add_edges(g, [
+  graph.edge(boot, commands), graph.edge(commands, payload),
+  named.edge_case(entry, "command", "Begin", model, "begin"),
+  named.edge_case(entry, "command", "Steer", model, "steer"),
+  named.edge_case(entry, "command", "Cancel", model, "cancel"),
+  named.edge(model, "tool_calls", calls, "calls"),
+  llm.round_edge(calls, "results", model, "tool_results"),
+  named.edge(model, "report", notices, "packet"),
+  graph.edge(reports, report), graph.edge(report, stop), graph.edge(stop, result),
+])) : fn(graph.Graph) -> graph.Graph)

@@ -18,7 +18,7 @@ M.declaration = {
     inputs={{wire="generic-provider.ProviderOut",type={kind="named",name="nefor.contracts.ProviderInput",arguments={}}}},
     outputs={
       {wire="generic-tool.ToolCalls",type={kind="named",name="nefor.wire.ToolCalls",arguments={}}},
-      {wire=RESULT,type={kind="variable",name="R"}},
+      {required=false,wire=RESULT,type={kind="variable",name="R"}},
     },
   },
   params = {
@@ -73,6 +73,7 @@ local function construct(id, params, emit, deps, mode)
     name = "llm",
     steerable = true,
     full_turn = mode ~= "round",
+    emit_turn_report = deps.outputs and deps.outputs["nefor.graph.Value"],
     emit_turn_completion = deps.outputs and deps.outputs[boundary.turn_completed.wire],
     emit_turn_cancellation = deps.outputs and deps.outputs[boundary.turn_cancelled.wire],
     prompt_only = mode == "prompt",
@@ -106,13 +107,24 @@ end
 
 local applied = require("factories.options").applied
 local turn_input = {kind="adt", name="nefor.turn.ModelInput", arguments={}, constructors={
+  {name="Begin", payload={kind="named", name="nefor.turn.TurnStart", arguments={}}},
   {name="Cancel", payload={kind="primitive", name="String"}},
   {name="Followup", payload={kind="list", item={kind="named", name="nefor.turn.TurnNudge", arguments={}}}},
   {name="Left", payload={kind="primitive", name="String"}},
   {name="Options", payload=applied.type},
   {name="Projected", payload={kind="named", name="nefor.contracts.ProviderInput", arguments={}}},
   {name="Right", payload={kind="named", name="nefor.turn.Round", arguments={}}},
+  {name="Steer", payload={kind="named", name="nefor.turn.TurnSteer", arguments={}}},
+  {name="StopTurn", payload={kind="named", name="nefor.turn.TurnCancel", arguments={}}},
 }}
+local report = {required=false, wire="nefor.graph.Value", type={kind="product", items={
+  {kind="primitive", name="Int"},
+  {kind="adt", name="nefor.turn.TurnReport", arguments={{kind="variable", name="R"}}, constructors={
+    {name="Cancelled", payload=boundary.turn_cancelled.type},
+    {name="Settled", payload={kind="variable", name="R"}},
+    {name="Stop", payload={kind="primitive", name="Unit"}},
+  }},
+}}}
 local pending_calls = {wire="nefor.tools.ToolCalls",type={kind="named",name="nefor.tools.ToolCalls",arguments={}}}
 M.full_turn = {
   declaration = {
@@ -122,12 +134,12 @@ M.full_turn = {
     semantic = {
       input = turn_input, output = M.declaration.semantic.output,
       inputs = {{wire="nefor.model.Input",type=turn_input}},
-      outputs = {pending_calls, M.declaration.semantic.outputs[2], applied, boundary.turn_completed, boundary.turn_cancelled},
+      outputs = {pending_calls, M.declaration.semantic.outputs[2], applied, boundary.turn_completed, boundary.turn_cancelled, report},
     },
     params = M.declaration.params,
     template = M.declaration.template,
     inputs = { turn_input = "nefor.model.Input" },
-    outputs = { pending_calls.wire, RESULT, applied.wire, boundary.turn_completed.wire, boundary.turn_cancelled.wire },
+    outputs = { pending_calls.wire, RESULT, applied.wire, boundary.turn_completed.wire, boundary.turn_cancelled.wire, report.wire },
     signals = M.declaration.signals,
   },
   construct = function(id, params, emit, deps) return construct(id, params, emit, deps, "tools") end,

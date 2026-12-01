@@ -289,7 +289,20 @@ function M.construct(id, params, emit, options)
     end
   end
 
-  local function start_firing()
+  local explicit_start
+  local report_occurrence
+  local function start_firing(start)
+    explicit_start = start ~= nil
+    report_occurrence = start and start.occurrence
+    if start then
+      local selection = start.selection
+      next_selection = {
+        provider = selection.provider, model = selection.model,
+        reasoning_effort = selection.reasoning_effort.present and selection.reasoning_effort.value or nil,
+        provider_options = selection.provider_options,
+      }
+      steering_deliveries = {}
+    end
     if next_selection then
       provider, params.model = next_selection.provider, next_selection.model
       params.reasoning_effort, params.provider_options = next_selection.reasoning_effort, next_selection.provider_options
@@ -300,8 +313,8 @@ function M.construct(id, params, emit, options)
     end
     prepared = nil
     firing_sequence = firing_sequence + 1
-    firing_turn_id = conversation.turn_id
-    if firing_sequence > 1 then
+    firing_turn_id = start and start.turn_id or conversation.turn_id
+    if not start and firing_sequence > 1 then
       firing_turn_id = firing_turn_id .. ":firing:" .. tostring(firing_sequence)
     end
     facts = conversation_facts.new({
@@ -523,16 +536,29 @@ function M.construct(id, params, emit, options)
   -- classifier must close it even when the round produced no text, otherwise
   -- the turn cannot reach a terminal fact.
   function state:is_streaming() return streamed_message_id ~= nil end
+  local function emit_turn_report(constructor, value)
+    if report_occurrence and options.emit_turn_report then
+      state:emit({ kind = "nefor.graph.Value", value = { report_occurrence, { constructor = constructor, value = value } } })
+    end
+  end
+
   local function settle_result(messages, terminal_detail, outcome)
     settling_task_result = task_occurrence ~= nil
     if not full_turn then turn_active = false end
     continuation_slots = nil
     if outcome == "interrupted" then
       facts:interrupt_turn(merge_terminal(terminal_detail))
+    elseif explicit_start and outcome == "error" then
+      facts:fail_turn(merge_terminal(terminal_detail))
     else
       facts:complete_turn(merge_terminal(terminal_detail))
     end
-    for _, message in ipairs(messages) do state:emit(message) end
+    for _, message in ipairs(messages) do
+      if options.emit_turn_report then
+        if outcome == "interrupted" then emit_turn_report("Cancelled", { reason = "provider_interrupted" })
+        else emit_turn_report("Settled", message.value) end
+      else state:emit(message) end
+    end
     local release = outcome == "ok" or (outcome == "error" and not options.hold_prompts_on_error)
     if options.emit_turn_completion and outcome == "ok" then
       state:emit({ kind = M.turn_completed.wire, value = nefor.json.decode("null") })
@@ -868,6 +894,7 @@ function M.construct(id, params, emit, options)
     if options.emit_turn_cancellation then
       state:emit({ kind = M.turn_cancelled.wire, value = { reason = reason } })
     end
+    emit_turn_report("Cancelled", { reason = reason })
     state:emit({ kind = "mag.idle" })
   end
 
@@ -886,6 +913,13 @@ function M.construct(id, params, emit, options)
       finish_cancel(reason)
     end
   end
+  local function prompt_message(message)
+    return { role = "user", content = message.content, submission_ids = message.submission_ids,
+      delivery_id = message.delivery_id.present and message.delivery_id.value or nil,
+      input_cause = message.input_cause.present and message.input_cause.value or nil,
+      authored_prompt = message.authored_prompt.present and message.authored_prompt.value or nil }
+  end
+
   function instance.deliver(activation)
     activation = activation or {}
     if activation.kind == "reply" then
@@ -1099,6 +1133,28 @@ function M.construct(id, params, emit, options)
       if not turn_active then return { status = "idle" } end
       return nil
     end
+    if input.constructor == "Steer" or input.constructor == "StopTurn" then
+      if not turn_active or settling_task_result or input.value.turn_id ~= firing_turn_id then
+        return not turn_active and { status = "idle" } or nil
+      end
+      if input.constructor == "StopTurn" then return request_cancel(input.value.reason) end
+      if not stopping and not draining then
+        local messages = {}
+        for _, message in ipairs(input.value.messages) do messages[#messages + 1] = prompt_message(message) end
+        instance.handle_steer({ messages = messages })
+      end
+      return nil
+    end
+    if input.constructor == "Begin" then
+      local start = input.value
+      if start.turn_id == "" or start.selection.provider == "" or start.selection.model == "" or #start.messages == 0 then
+        return { status = "failed", failure = kinds.Failed, value = { error = "Invalid model turn start" } }
+      end
+      prompt_tail = prompt_tail + 1
+      prompts[prompt_tail] = { start = start }
+      advance_prompts()
+      return { status = "pending" }
+    end
     if input.constructor == "Left" or input.constructor == "Projected" or input.constructor == "Followup" then
       local metadata = incoming.arrival and incoming.arrival.control_metadata
       local prompt
@@ -1128,14 +1184,14 @@ function M.construct(id, params, emit, options)
       stopping or (metadata and metadata.interruption))
   end
 
-  deliver_input = function(input, discard, following, interruption, same_task)
+  deliver_input = function(input, discard, following, interruption, same_task, start)
     if (draining and not interruption) or boundary_wait or compact_wait or next(delivery_requests) ~= nil then
       if full_turn and discard then discard("feedback_while_unavailable") end
       return nil
     end
     local slots = continuation_slots
     continuation_slots = nil
-    if not slots then start_firing() end
+    if not slots then start_firing(start) end
     if not turn_active then
       turn_active = true
       -- A queued prompt may start after mag.complete closed the window opened
@@ -1265,6 +1321,10 @@ function M.construct(id, params, emit, options)
     end
     if continuation then
       for _, message in ipairs(continuation) do state:append(message, nil, "continuation") end
+    elseif start then
+      for _, message in ipairs(start.messages) do
+        state:append(prompt_message(message))
+      end
     elseif initial_messages ~= nil then
       for _, message in ipairs(initial_messages) do state:append(message) end
       initial_messages = nil
@@ -1290,7 +1350,7 @@ function M.construct(id, params, emit, options)
       -- Only an explicitly routed followup of this occurrence reuses task state.
       local same_task = prompt.followup and task_occurrence ~= nil and task_occurrence == prompt.task_occurrence
       task_occurrence = prompt.task_occurrence
-      deliver_input(prompt.input, nil, nil, nil, same_task)
+      deliver_input(prompt.input, nil, nil, nil, same_task, prompt.start)
     end
     pumping = false
   end

@@ -10,4 +10,17 @@ type Round {feedback: wire.ToolHandle, following: List<TurnNudge>}
 // the model node; changing generation settings does not change that policy.
 type GenerationSelection {provider: String, model: String, reasoning_effort: contracts.OptionalIdentifier, provider_options: Map<String, JsonValue>}
 type Cancelled {reason: String}
-type ModelInput = Cancel(String) | Left(String) | Right(Round) | Projected(contracts.ProviderInput) | Followup(List<TurnNudge>) | Options(GenerationSelection)
+// A host already has canonical identities and should not encode them in
+// prompt text, the program artifact, or run metadata.
+type PromptMessage {
+  content: String,
+  submission_ids: List<String>,
+  delivery_id: contracts.OptionalIdentifier,
+  input_cause: contracts.OptionalIdentifier,
+  authored_prompt: contracts.OptionalIdentifier,
+}
+type TurnStart {occurrence: Int, turn_id: String, messages: List<PromptMessage>, selection: GenerationSelection}
+type TurnSteer {turn_id: String, messages: List<PromptMessage>}
+type TurnCancel {turn_id: String, reason: String}
+type TurnReport<O> = Settled(O) | Cancelled(Cancelled) | Stop(Unit)
+type ModelInput = Begin(TurnStart) | Steer(TurnSteer) | StopTurn(TurnCancel) | Cancel(String) | Left(String) | Right(Round) | Projected(contracts.ProviderInput) | Followup(List<TurnNudge>) | Options(GenerationSelection)
