@@ -24,7 +24,10 @@ local function fill_mag_queue(ts)
     for _ = 1, 1025 do nefor.engine.deliver("mag", filler) end
   end)
   assert(os.execute("kill -CONT " .. pid))
-  if not ok then error(err) end
+  -- The writer may close before the burst ends. Only the Engine's separate
+  -- transport failure event can establish that the queue actually overflowed.
+  if not ok and nefor.engine.error_kind(err) ~= "writer_closed" then error(err, 0) end
+  return not ok
 end
 
 function observe_dispatch()
@@ -49,8 +52,8 @@ function observe_dispatch()
       -- The third submit comes only after the driver sees the optimistic row.
       if not triggered and body.kind == "chat.input.submit" and body.text == "Trigger mock overflow" then
         triggered = true
-        fill_mag_queue(env.ts)
-        record { kind = "fixture.mag_queue_burst" }
+        local writer_closed = fill_mag_queue(env.ts)
+        record { kind = "fixture.mag_queue_burst", writer_closed = writer_closed }
       end
     end
     seen = #log
