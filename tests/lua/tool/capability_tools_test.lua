@@ -78,7 +78,6 @@ local function native_id()
 end
 
 -- Advertisements equal the previous Rust-owned advertisements.
-local classified = {}
 local losses = {}
 local actions = require("libs.actions.actor").new { name = "actions", on_loss = function(peer, message)
   losses[#losses + 1] = { peer = peer, message = message }
@@ -90,17 +89,6 @@ local basic = tools.basic_actor_spec {
     losses[#losses + 1] = { peer = peer, message = message }
   end,
   max_read_bytes = 12345,
-  classify_command = function(policy, command)
-    classified[#classified + 1] = policy .. " command " .. command
-    if command:find("rm ", 1, true) then return "denied", "forbidden by the command classifier" end
-    if command:find("ls", 1, true) then return "safe" end
-    return "unsure", "not shown to be safe"
-  end,
-  classify_argv = function(policy, argv)
-    classified[#classified + 1] = policy .. " argv " .. table.concat(argv, "|")
-    if argv[1] == "ls" then return "safe" end
-    return "unsure", "not shown to be safe"
-  end,
   decide_write = function(args)
     if args.path == "scratch.txt" then return "safe" end
     return "denied", "the destination is not scratch.txt"
@@ -114,13 +102,9 @@ do
   local ok, err = pcall(tools.basic_actor_spec, { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions, max_read_bytes = 1, classify_command = classify, classify_argv = classify, on_capability_lost = function() end })
   eq(ok, false, "write_file's Default decision must be chosen by the composition")
   assert(tostring(err):find("decide_write is not defined", 1, true), tostring(err))
-  ok, err = pcall(tools.git_worktree_actor_spec, { gate = "tool-gate", binary = "/bin/git-worktree", actions = actions, on_capability_lost = function() end })
-  eq(ok, false, "the worktree tools' Default decisions must be chosen by the composition")
-  assert(tostring(err):find("decide_create and decide_open are not defined", 1, true), tostring(err))
 end
 for _, case in ipairs({
   { build = tools.basic_actor_spec, opts = { gate = "tool-gate", binary = "/bin/basic-tools", actions = actions, max_read_bytes = 1 } },
-  { build = tools.git_worktree_actor_spec, opts = { gate = "tool-gate", binary = "/bin/git-worktree" } },
 }) do
   for _, value in ipairs({ false, "not a callback" }) do
     case.opts.on_capability_lost = value or nil
@@ -135,12 +119,12 @@ eq(table.concat(basic.command, " "), "/bin/basic-tools --read-file-max-bytes 123
   "binary receives the read cap and no gate flag")
 same(hello(basic), read_fixture("basic-tools-advertisement.json"))
 local worktree = tools.git_worktree_actor_spec {
-  gate = "tool-gate", binary = "/bin/git-worktree", actions = actions, on_capability_lost = function() end,
-  decide_create = { "unsure", "it creates a Git worktree and a branch" },
-  decide_open = "safe",
+  binary = "/bin/git-worktree", actions = actions,
 }
 eq(table.concat(worktree.command, " "), "/bin/git-worktree", "git-worktree has no gate flag")
-same(hello(worktree), read_fixture("git-worktree-advertisement.json"))
+local advertisements = #sent
+hello(worktree)
+eq(#sent, advertisements, "worktree backend does not advertise tools")
 
 -- Deliver the mock bus in append order, with production handlers on both sides.
 local position = #sent
@@ -153,7 +137,6 @@ local function pump()
     local env = { origin = "step", payload = json.encode(sent[position]) }
     actions.receive_msg(env)
     basic.receive_msg(env)
-    worktree.receive_msg(env)
   end
   pumping = false
 end
@@ -190,9 +173,6 @@ invoke(basic, "bad-3", "read_image", { path = "x", extra = 1 })
 eq(last_sent("tool.result", "bad-3").error,
   "read_image: unknown argument `extra`; accepted arguments: path, cwd",
   "schemas without additionalProperties are closed too")
-invoke(worktree, "bad-4", "git_worktree_open", { repository = "/r", path = "/p" })
-eq(last_sent("tool.result", "bad-4").error, "git_worktree_open: missing required argument `branch`",
-  "git-worktree arguments validated in Lua")
 eq(#delivered, 0, "no invalid invocation reaches a capability")
 
 -- Valid invocations become capability requests; results settle the call.
@@ -217,9 +197,13 @@ basic.from_plugin({ { type = "event", from = "basic-tools", body = {
 } } })
 eq(last_sent("tool.result", "gate-2").error, "io error", "capability error becomes tool error")
 
--- Activate the actual shell factory, then relay it through the existing gate
--- transport shape (gate behavior is separately tested in Rust). The same
--- action endpoint handled the file tool above, without a second execution.
+local function direct(body)
+  body.executor = actions.name
+  actions.receive_msg(raw("mag", body))
+  pump()
+end
+
+-- Activate the shell factory and relay its declared action to the same executor.
 do
   local output = {}
   local shell = require("factories.process").script
@@ -230,12 +214,9 @@ do
   eq(instance.deliver({}).status, "pending", "shell node starts a pending action")
   local action = output[#output]
   eq(action.kind, require("nefor.tool_protocol").capability_invoke.kind, "typed capability request")
-  eq(action.request.workflow_node, true, "direct shell node is not an agent call")
+  eq(action.class, "action", "shell node declares the direct action contract")
   local before = #delivered
-  routed(basic, {
-    kind = "basic-tools.tool.invoke", id = "shell-action", name = action.capability,
-    args = action.request.args, workflow_node = true,
-  })
+  direct { kind = "action.request", id = "shell-action", operation = action.capability, args = action.request }
   eq(#delivered, before + 1, "exactly one native execution")
   local command = delivered[#delivered]
   eq(command.target, request.target, "shell and read_file share the native endpoint")
@@ -246,7 +227,7 @@ do
     kind = "capability.result", id = native_id(),
     output = { stdout = "fixture", stderr = "", termination = { kind = "code", code = 0 } },
   } } })
-  local terminal = assert(last_sent("tool.result", "shell-action"))
+  local terminal = assert(last_sent("action.result", "shell-action"))
   eq(instance.deliver({ kind = "reply", ref = action.ref, result = terminal.output }).status,
     "ok", "native result settles the shell node")
   eq(output[#output].value.stdout, "fixture", "typed shell result retained")
@@ -316,21 +297,20 @@ do
     eq(last_sent(action.result.kind, "process"), nil, "late process result cannot settle detached waiter")
   end
 
-  for _, tool_call in ipairs({
+  for _, operation in ipairs({
     { basic, "write_file", { path = "fixture", new_string = "value" } },
     { worktree, "git_worktree_open", { repository = "/r", path = "/p", branch = "b" } },
   }) do
-    local spec = tool_call[1]
+    local spec = operation[1]
     local before = #delivered
-    invoke(spec, "detach", tool_call[2], tool_call[3])
+    direct(action.request { id = "detach", operation = operation[2], args = operation[3] })
     local id = native_id()
-    routed(spec, { kind = spec.name .. ".tool.cancel", id = "detach" })
+    direct(action.cancel { id = "detach" })
     eq(#delivered, before + 1, "file/Git detachment never sends a native cancel")
-    local cancel_msg = assert(last_sent(action.cancel.kind))
     local count = #sent
     spec.from_plugin({ { body = { kind = "capability.result", id = id, output = "late" } } })
-    eq(#sent, count, "file/Git cancellation drops correlation at the actor, not just tool result")
-    eq(last_sent(action.result.kind, cancel_msg.id), nil, "no action settlement for a detached result")
+    eq(#sent, count, "file/Git cancellation drops correlation at the actor")
+    eq(last_sent(action.result.kind, "detach"), nil, "no action settlement for a detached result")
   end
 
   before = #delivered
@@ -369,20 +349,18 @@ do
   end
 end
 
--- Process streams map to tool.stream; cancellation reaches the capability.
-invoke(basic, "gate-3", "shell.script", { script = "sleep 9", cwd = ".",
-  timeout = { present = false, milliseconds = 0 } })
+-- Process streams map to action.stream; cancellation reaches the capability.
+direct(action.request { id = "process-stream", operation = "shell.script", args = { script = "sleep 9", cwd = ".",
+  timeout = { present = false, milliseconds = 0 } } })
 basic.from_plugin({ { type = "event", from = "basic-tools", body = {
   kind = "capability.stream", id = native_id(), stream = "stdout", text = "partial", skipped_bytes = 17,
 } } })
 local process_id = native_id()
-local stream = last_sent("tool.stream", "gate-3")
-eq(stream.text, "partial", "capability stream becomes tool.stream")
+local stream = last_sent(action.stream.kind, "process-stream")
+eq(stream.text, "partial", "capability stream becomes action.stream")
 eq(stream.stream, "stdout", "stream channel preserved")
 eq(stream.skipped_bytes, 17, "preview byte loss survives the capability wrapper")
-routed(basic, {
-  kind = "basic-tools.tool.cancel", id = "gate-3",
-})
+direct(action.cancel { id = "process-stream" })
 local cancel = delivered[#delivered].envelope.body
 eq(cancel.kind, "basic-tools.capability.cancel", "cancel delivered to the binary")
 eq(cancel.id, process_id, "cancel names the native invocation")
@@ -393,12 +371,13 @@ basic.from_plugin({ { type = "event", from = "basic-tools", body = {
 eq(#sent, count, "a cancelled invocation's late result is dropped")
 
 -- git-worktree structured output passes through unchanged.
-invoke(worktree, "gate-4", "git_worktree_open", { repository = "/r", path = "/p", branch = "b" })
+direct(action.request { id = "git-open", operation = "git_worktree_open",
+  args = { repository = "/r", path = "/p", branch = "b" } })
 eq(delivered[#delivered].envelope.body.kind, "git-worktree.capability.invoke", "worktree capability kind")
 worktree.from_plugin({ { type = "event", from = "git-worktree", body = {
   kind = "capability.result", id = native_id(), output = { ok = false, error = { kind = "git-failed" } },
 } } })
-eq(last_sent("tool.result", "gate-4").output.error.kind, "git-failed", "structured output preserved")
+eq(last_sent(action.result.kind, "git-open").output.error.kind, "git-failed", "structured output preserved")
 
 -- What each tool says a call means under each approval policy. The gate asks
 -- with a prepare request; nothing reaches the capability while it decides.
@@ -425,34 +404,14 @@ do
     check(basic, name, { path = "x" }, "ReadOnly", "safe", nil)
     check(basic, name, { path = "x" }, "Default", "safe", nil)
   end
-  check(worktree, "git_worktree_open", { repository = "/r", path = "/p", branch = "b" }, "ReadOnly", "safe", nil)
   -- Writing tools: denied for a ReadOnly caller, with the reason.
   check(basic, "write_file", { path = "x", new_string = "" }, "ReadOnly", "denied", "it writes a file")
-  check(worktree, "git_worktree_create", { repository = "/r", path = "/p", branch = "b", base = "main" },
-    "ReadOnly", "denied", "it creates a Git worktree and a branch")
   -- For a Default caller the worktree tools mean what this composition chose.
-  check(worktree, "git_worktree_create", { repository = "/r", path = "/p", branch = "b", base = "main" },
-    "Default", "unsure", "it creates a Git worktree and a branch")
-  check(worktree, "git_worktree_open", { repository = "/r", path = "/p", branch = "b" }, "Default", "safe", nil)
   -- write_file under Default is the composition's write decision.
   check(basic, "write_file", { path = "x", new_string = "" }, "Default", "denied",
     "the destination is not scratch.txt")
   check(basic, "write_file", { path = "scratch.txt", new_string = "" }, "Default", "safe", nil)
   check(basic, "write_file", { path = "scratch.txt", new_string = "" }, "ReadOnly", "denied", "it writes a file")
-  -- Command tools: the configured classification, under every policy.
-  classified = {}
-  check(basic, "shell.script", { script = "ls -la", cwd = ".", timeout = timeout }, "ReadOnly", "safe", nil)
-  check(basic, "shell.script", { script = "make", cwd = ".", timeout = timeout }, "Default", "unsure",
-    "not shown to be safe")
-  check(basic, "shell.script", { script = "rm -rf x", cwd = ".", timeout = timeout }, "Default", "denied",
-    "forbidden by the command classifier")
-  check(basic, "process.exec", { argv = { "ls", "-la" }, cwd = ".", timeout = timeout }, "ReadOnly", "safe", nil)
-  check(basic, "process.exec", { argv = { "make", "all" }, cwd = ".", timeout = timeout }, "ReadOnly", "unsure",
-    "not shown to be safe")
-  eq(table.concat(classified, "; "),
-    "ReadOnly command ls -la; Default command make; Default command rm -rf x; "
-      .. "ReadOnly argv ls|-la; ReadOnly argv make|all",
-    "each command tool asks the classifier with the caller's policy")
   eq(#delivered, delivered_before, "deciding sends nothing to a capability")
 
   -- A prepared call that is then invoked runs on the same id.
@@ -467,7 +426,7 @@ do
     kind = "capability.result", id = native_id(), output = "text",
   } } })
   -- Cancelling a prepared call that never ran sends no capability cancel.
-  prepare(basic, "prepared-dropped", "shell.script", { script = "ls", cwd = ".", timeout = timeout }, "Default")
+  prepare(basic, "prepared-dropped", "read_file", { path = "x" }, "Default")
   -- A prepare request that names no policy is an error, not a Default caller.
   routed(basic, {
     kind = "basic-tools.tool.prepare", id = "no-policy", name = "read_file", args = { path = "x" },
@@ -487,22 +446,34 @@ end
 basic.from_plugin({ { type = "event", from = "basic-tools", body = { kind = "basic-tools.hello", version = "v" } } })
 eq(last_sent("basic-tools.hello").version, "v", "hello republished")
 
--- Rejection at the new capability-to-tool boundary cancels process work and
--- settles the original invocation once; the binary's later result is inert.
 local send = nefor.engine.send
 nefor.engine.send = function(payload)
-  local body = json.decode(payload).body
-  if body.kind == "tool.stream" then error("frame_too_large") end
+  if json.decode(payload).body.kind == "tool.prepared" then error("frame_too_large") end
   return send(payload)
 end
-invoke(basic, "rejected-stream", "shell.script", { script = "sleep 9", cwd = ".",
-  timeout = { present = false, milliseconds = 0 } })
+local before_prepare = #delivered
+routed(basic, { kind = "basic-tools.tool.prepare", id = "rejected-prepare", name = "read_file",
+  args = { path = "x" }, approval_policy = "ReadOnly" })
+eq(last_sent("tool.prepared", "rejected-prepare"), nil, "rejected prepare did not publish")
+eq(last_sent("tool.result", "rejected-prepare").error_code, "output_rejected", "prepare has a checked terminal fallback")
+eq(#delivered, before_prepare, "no native execution on rejected prepare")
+nefor.engine.send = send
+
+nefor.engine.send = function(payload)
+  local body = json.decode(payload).body
+  if body.kind == action.stream.kind then error("frame_too_large") end
+  return send(payload)
+end
+direct(action.request { id = "rejected-stream", operation = "shell.script", args = { script = "sleep 9", cwd = ".",
+  timeout = { present = false, milliseconds = 0 } } })
 basic.from_plugin({ { type = "event", body = {
   kind = "capability.stream", id = native_id(), stream = "stdout", text = "rejected",
 } } })
 eq(delivered[#delivered].envelope.body.kind, "basic-tools.capability.cancel", "rejection cancels owned process")
-eq(last_sent("tool.result", "rejected-stream").error_code, "output_rejected", "bounded owner failure")
-eq(basic.source.cancel({ id = "rejected-stream" }), nil, "source settlement releases invocation ownership")
+eq(last_sent(action.result.kind, "rejected-stream").error_code, "output_rejected", "bounded owner failure")
+local cancels = #delivered
+direct(action.cancel { id = "rejected-stream" })
+eq(#delivered, cancels, "stream failure releases invocation ownership")
 local settled_count = #sent
 basic.from_plugin({ { type = "event", body = { kind = "capability.result", id = native_id(), output = "late" } } })
 eq(#sent, settled_count, "no duplicate terminal")
@@ -523,14 +494,14 @@ nefor.engine.deliver = deliver
 local function result_count(id)
   local total = 0
   for _, env in ipairs(sent) do
-    if env.body.kind == "tool.result" and env.body.id == id then total = total + 1 end
+    if env.body.kind == action.result.kind and env.body.id == id then total = total + 1 end
   end
   return total
 end
 for _, stream_failure in ipairs({ false, true }) do
   local id = stream_failure and "rejected-stream-cancel" or "rejected-cancel"
-  invoke(basic, id, "shell.script", { script = "sleep 9", cwd = ".",
-    timeout = { present = false, milliseconds = 0 } })
+  direct(action.request { id = id, operation = "shell.script", args = { script = "sleep 9", cwd = ".",
+    timeout = { present = false, milliseconds = 0 } } })
   nefor.engine.deliver = function(_, payload)
     if json.decode(payload).body.kind == "basic-tools.capability.cancel" then
       error("typed_admission", 0)
@@ -540,42 +511,38 @@ for _, stream_failure in ipairs({ false, true }) do
   local before_losses = #losses
   if stream_failure then
     nefor.engine.send = function(payload)
-      if json.decode(payload).body.kind == "tool.stream" then error("frame_too_large") end
+      if json.decode(payload).body.kind == action.stream.kind then error("frame_too_large") end
       return send(payload)
     end
     basic.from_plugin({ { body = {
       kind = "capability.stream", id = native_id(), stream = "stdout", text = "rejected",
     } } })
-    eq(last_sent("tool.result", id).error_code, "output_rejected", "stream failure still settles actual id")
+    eq(last_sent(action.result.kind, id).error_code, "output_rejected", "stream failure still settles actual id")
     eq(result_count(id), 1, "one physical stream-failure terminal")
   else
-    basic.source.cancel({ id = id })
+    direct(action.cancel { id = id })
     pump()
     eq(result_count(id), 0, "cancel authority loss is not fabricated completion")
   end
   eq(#losses, before_losses + 1, "cancel rejection reconciles once through surviving authority")
   eq(losses[#losses].peer, "basic-tools", "lost capability identity")
   assert(losses[#losses].message:find("outcomes are unknown", 1, true))
-  eq(basic.source.cancel({ id = id }), nil, "invocation ownership released")
   local before_late = #sent
   basic.from_plugin({ { body = { kind = "capability.result", id = native_id(), output = "late" } } })
   eq(#sent, before_late, "late result cannot duplicate settlement after cancel rejection")
   nefor.engine.deliver, nefor.engine.send = deliver, send
 end
 
--- Workflow-only registration is not a model tool, but CLI startup must wait
--- until the gate can actually route it, not just for its process hello.
+-- Native readiness is independent of tool advertisements, in either order.
 do
   local barrier = require("libs.startup-readiness")._new {
-    required_plugins = { "git-worktree" }, required_actions = { "git_worktree_open" },
+    required_plugins = { "basic-tools", "git-worktree" }, required_tools = { "read_file" },
   }
+  barrier.observe({ kind = "tool.register", tools = { { name = "read_file" } } }, false)
+  barrier.observe({ kind = "git-worktree.hello" }, true)
+  barrier.observe({ kind = "basic-tools.hello" }, false)
+  assert(not barrier.snapshot().ready)
   barrier.observe({ kind = "git-worktree.hello" }, false)
-  assert(not barrier.snapshot().ready)
-  barrier.observe({ kind = "tool.register", tools = { { name = "git_worktree_open" } } }, false)
-  assert(not barrier.snapshot().ready)
-  barrier.observe({ kind = "tool.register", tools = {}, workflow_actions = { "git_worktree_open" } }, true)
-  assert(not barrier.snapshot().ready)
-  barrier.observe({ kind = "tool.register", tools = {}, workflow_actions = { "git_worktree_open" } }, false)
   assert(barrier.snapshot().ready)
 end
 

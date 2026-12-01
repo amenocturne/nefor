@@ -1298,7 +1298,9 @@ nefor.bus.on_event("*", function(entry)
       or body.kind == "sessions.replay.end"
       or body.kind == "sessions.flush_request" or body.kind == "sessions.flush_done"
       or body.kind == "tool.result" or body.kind == "basic-tools.tool.invoke"
-      or body.kind == "tool-gate.tool.invoke" then
+or body.kind == "tool-gate.tool.invoke" or body.kind == "tool.register"
+or body.kind == "action.request" or body.kind == "action.result"
+or body.kind == "action.cancel" or body.kind == "mag.run_result" then
     local f = assert(io.open("boundary-trace.jsonl", "a"))
     f:write(nefor.json.encode({from=env.from,body=body}), "\n"); f:close()
   end
@@ -1311,31 +1313,51 @@ end)
 }
 
 #[test]
-fn noisy_real_tool_result_is_bounded_omitted_and_accepts_later_work() {
+fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
     let dir = isolated_starter("tool-output-admission-");
-    let turn = dir.join("fixture-config/agentic-loop/lead-turn.mag");
-    let turn_source = std::fs::read_to_string(&turn).unwrap();
-    std::fs::write(
-        turn,
-        turn_source.replace("tools: [", "tools: [\"shell.script\", "),
-    )
-    .unwrap();
+    for args in [
+        vec!["init", "-q", "repository"],
+        vec![
+            "-C",
+            "repository",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "seed",
+        ],
+    ] {
+        assert!(Command::new("git")
+            .env_clear()
+            .args(args)
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success());
+    }
     std::fs::write(dir.join("README.md"), "later operation").unwrap();
     std::fs::write(dir.join("fixture-config/mock-provider/acceptance.lua"), r#"
 local mock = require("libs.mock-provider")
 mock.serve { respond = function(request)
   local last = request.messages[#request.messages]
-  if last.role == "tool" and last.name == "shell.script" then
+  if last.role == "tool" and last.name == "mag-apply" then
     return mock.tool_call("read_file", {path="README.md"})
   end
   if last.role == "tool" and last.name == "read_file" then
     return mock.text("bounded result and later operation completed")
   end
   if tostring(last.content) == "read readme" then return mock.tool_call("read_file", {path="README.md"}) end
-  return mock.tool_call("shell.script", {script="head -c 17825792 /dev/zero | tr '\\000' x", cwd=".",
-    timeout={present=true,milliseconds=10000}})
+return mock.tool_call("mag-apply", {file="bounded.mag",content=[=[
+import nefor.{*>, CreateSpec, compile_graph, create, script, ShellScriptParams, Timeout}
+let worktree = create("worktree", CreateSpec {repository: "FIXTURE_ROOT/repository", path: "FIXTURE_ROOT/checkout", branch: "fixture-action", base: "HEAD"})
+compile_graph(worktree *> script("bounded", ShellScriptParams {script: "head -c 17825792 /dev/zero | tr '\\000' x", cwd: "FIXTURE_ROOT/checkout", timeout: Timeout.Seconds(10)}))
+]=]})
 end }
-"#).unwrap();
+"#.replace("FIXTURE_ROOT", dir.to_str().unwrap())).unwrap();
     let output = run(
         &dir,
         &[
@@ -1356,23 +1378,71 @@ end }
             .join(format!("{session}.jsonl")),
     )
     .unwrap();
-    assert!(persisted.contains("bytes of output omitted"));
+    assert!(dir.join("checkout/.git").is_file());
+    assert!(!persisted.contains("action.request"));
     assert!(!persisted.contains("frame_too_large"));
-    let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
-    let trace = trace
+    let trace_text = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
+    let trace = trace_text
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .collect::<Vec<_>>();
     let invoke = trace
         .iter()
-        .find(|row| row["body"]["kind"] == "basic-tools.tool.invoke")
+        .find(|row| {
+            row["body"]["kind"] == "action.request"
+                && row["body"]["operation"] == "shell.script"
+                && row["from"] == "mag"
+        })
         .unwrap();
+    let requests: Vec<_> = trace
+        .iter()
+        .filter(|row| row["body"]["kind"] == "action.request")
+        .collect();
+    assert_eq!(
+        requests.len(),
+        3,
+        "one request each for Git, shell, and read_file"
+    );
+    for (request, (caller, operation)) in requests.iter().zip([
+        ("mag", "git_worktree_create"),
+        ("mag", "shell.script"),
+        ("basic-tools", "read_file"),
+    ]) {
+        assert_eq!(request["from"], caller);
+        assert_eq!(request["body"]["operation"], operation);
+        assert_eq!(request["body"]["executor"], "actions");
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|row| row["from"] == "actions"
+                    && row["body"]["kind"] == "action.result"
+                    && row["body"]["id"] == request["body"]["id"]
+                    && row["body"]["caller"] == caller
+                    && row["body"]["error"].is_null())
+                .count(),
+            1
+        );
+    }
+    let registrations = trace
+        .iter()
+        .filter(|row| row["body"]["kind"] == "tool.register")
+        .collect::<Vec<_>>();
+    assert!(!registrations.is_empty());
+    for registration in registrations {
+        assert!(registration["body"]["workflow_actions"].is_null());
+        for tool in registration["body"]["tools"].as_array().unwrap() {
+            assert!(!matches!(
+                tool["name"].as_str(),
+                Some("shell.script" | "process.exec" | "git_worktree_open" | "git_worktree_create")
+            ));
+        }
+    }
     let inner = &invoke["body"]["id"];
     let native = trace
         .iter()
         .filter(|row| {
-            row["from"] == "basic-tools"
-                && row["body"]["kind"] == "tool.result"
+            row["from"] == "actions"
+                && row["body"]["kind"] == "action.result"
                 && row["body"]["id"] == *inner
         })
         .collect::<Vec<_>>();
@@ -1392,9 +1462,6 @@ end }
                 && row["body"]["name"] == "read_file"),
         "later work in same physical tool process"
     );
-    assert!(trace.iter().any(|row| row["from"] == "tool-gate"
-        && row["body"]["kind"] == "tool.result"
-        && row["body"]["error"] == native[0]["body"]["error"]));
     assert!(trace
         .iter()
         .any(|row| row["body"]["kind"] == "sessions.flush_done"
@@ -1422,7 +1489,15 @@ end }
         serde_json::from_str::<serde_json::Value>(&success(&resumed)).unwrap()["status"],
         "success"
     );
-    println!("retained oversized tool artifacts: {}", dir.display());
+    let resumed_trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
+    let after_resume = resumed_trace.strip_prefix(&trace_text).unwrap();
+    let operations: Vec<_> = after_resume
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|row| row["body"]["kind"] == "action.request")
+        .map(|row| row["body"]["operation"].clone())
+        .collect();
+    assert_eq!(operations, ["read_file"], "resume only runs the new read");
 }
 
 /// A model that calls a tool it cannot use is told which tools it can call.
@@ -2024,30 +2099,34 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
             "{mode}: the model is told why its workflow was not run"
         );
 
-        // The approved workflow's command ran as a node of that workflow: it
-        // reached the tool source marked as such, with no policy of its own,
-        // and nobody was asked about it.
-        let commands = bodies
+        // The live action is not persisted; the runner records its typed arrival.
+        let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
+        let trace: Vec<serde_json::Value> = trace
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let commands = trace
             .iter()
-            .filter(|body| body["kind"] == "basic-tools.tool.invoke")
+            .map(|row| &row["body"])
+            .filter(|body| body["kind"] == "action.request")
             .collect::<Vec<_>>();
         assert_eq!(
             commands.len(),
             1,
             "{mode}: exactly one command ran: {commands:?}"
         );
-        assert_eq!(commands[0]["name"], "shell.script", "{mode}");
+        assert_eq!(commands[0]["operation"], "shell.script", "{mode}");
         assert_eq!(
             commands[0]["args"]["script"], "printf 'read-only-ran'",
             "{mode}"
         );
-        assert_eq!(commands[0]["workflow_node"], true, "{mode}");
+        assert!(commands[0]["workflow_node"].is_null(), "{mode}");
         assert!(commands[0]["approval_policy"].is_null(), "{mode}");
         assert!(
-            bodies
-                .iter()
-                .any(|body| body["kind"] == "tool.result"
-                    && body["output"]["stdout"] == "read-only-ran"),
+            trace.iter().any(|row| row["from"] == "actions"
+                && row["body"]["kind"] == "action.result"
+                && row["body"]["id"] == commands[0]["id"]
+                && row["body"]["output"]["stdout"] == "read-only-ran"),
             "{mode}: the read-only command produced its output"
         );
         assert!(

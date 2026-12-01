@@ -124,7 +124,9 @@
         },
         "expanded": {
           "label": "read image",
-          "fields": []
+          "fields": [
+
+          ]
         },
         "result": {
           "kind": "receipt",
@@ -212,12 +214,16 @@
         },
         "expanded": {
           "label": "write file",
-          "fields": []
+          "fields": [
+
+          ]
         },
         "result": {
           "kind": "receipt",
           "text": "file written",
-          "fields": []
+          "fields": [
+
+          ]
         }
       },
       "context": {
@@ -225,161 +231,6 @@
           {
             "from": "file_path",
             "arg": "path"
-          }
-        ]
-      }
-    },
-    {
-      "name": "process.exec",
-      "workflow_only": true,
-      "description": "Execute a program from a structured argv without shell interpretation.",
-      "policy_descriptions": {
-        "ReadOnly": "Your approval policy is ReadOnly: a program that is not shown to be read-only is rejected."
-      },
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "argv": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1,
-            "description": "Program argv. argv[0] is the executable."
-          },
-          "cwd": {
-            "type": "string",
-            "minLength": 1
-          },
-          "timeout": {
-            "type": "object",
-            "properties": {
-              "present": {
-                "type": "boolean"
-              },
-              "milliseconds": {
-                "type": "integer",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "present",
-              "milliseconds"
-            ],
-            "additionalProperties": false
-          },
-          "stdin": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "argv",
-          "cwd",
-          "timeout"
-        ]
-      },
-      "display": {
-        "compact": {
-          "label": "execute process",
-          "primary": {
-            "label": "argv",
-            "select": {
-              "source": "args",
-              "path": "argv"
-            },
-            "kind": "scalar"
-          }
-        },
-        "expanded": {
-          "label": "execute process",
-          "fields": []
-        },
-        "result": {
-          "kind": "content",
-          "fields": []
-        }
-      },
-      "context": {
-        "folders": [
-          {
-            "from": "cwd",
-            "arg": "cwd",
-            "default": "."
-          }
-        ]
-      }
-    },
-    {
-      "name": "shell.script",
-      "workflow_only": true,
-      "description": "Execute a script through /bin/sh -c.",
-      "policy_descriptions": {
-        "ReadOnly": "Your approval policy is ReadOnly: a script that is not shown to be read-only is rejected."
-      },
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "script": {
-            "type": "string"
-          },
-          "cwd": {
-            "type": "string",
-            "minLength": 1
-          },
-          "timeout": {
-            "type": "object",
-            "properties": {
-              "present": {
-                "type": "boolean"
-              },
-              "milliseconds": {
-                "type": "integer",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "present",
-              "milliseconds"
-            ],
-            "additionalProperties": false
-          },
-          "stdin": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "script",
-          "cwd",
-          "timeout"
-        ]
-      },
-      "display": {
-        "compact": {
-          "label": "execute shell script",
-          "primary": {
-            "label": "script",
-            "select": {
-              "source": "args",
-              "path": "script"
-            },
-            "kind": "scalar"
-          }
-        },
-        "expanded": {
-          "label": "execute shell script",
-          "fields": []
-        },
-        "result": {
-          "kind": "content",
-          "fields": []
-        }
-      },
-      "context": {
-        "folders": [
-          {
-            "from": "cwd",
-            "arg": "cwd",
-            "default": "."
           }
         ]
       }

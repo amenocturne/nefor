@@ -52,7 +52,7 @@ pub mod bridge {
 
         #[test]
         fn provider_invoke_emits_one_thin_manager_request() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
+            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
             let messages = json!([
                 {"role": "user", "content": "first"},
                 {"role": "assistant", "content": "second"},
@@ -82,7 +82,7 @@ pub mod bridge {
 
         #[test]
         fn request_local_definitions_forward_without_global_registration() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
+            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
             let specs = json!([{"name":"local_result", "owner":"runtime", "description":"scoped",
                 "parameters":{"type":"object", "required":["text"], "properties":{"text":{"type":"string"}}},
                 "execution":{"kind":"routed"}}]);
@@ -97,7 +97,7 @@ pub mod bridge {
 
         #[test]
         fn provider_results_correlate_out_of_order() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
+            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
             bridge.translate_emit(provider_invoke("req-a", "provider-a", json!([])));
             bridge.translate_emit(provider_invoke("req-b", "provider-a", json!([])));
             let b = event("req-b", "provider-a", "completed", json!({"text": "B"}));
@@ -120,7 +120,7 @@ pub mod bridge {
 
         #[test]
         fn cancellation_uses_request_id_and_late_output_is_ignored() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
+            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
             bridge.translate_emit(provider_invoke("req-1", "provider-a", json!([])));
             let cancel = bridge.translate_emit(obj(json!({"kind": "tool.cancel", "id": "req-1"})));
             assert_eq!(
@@ -139,7 +139,7 @@ pub mod bridge {
 
         #[test]
         fn canonical_events_are_self_correlated_and_only_terminal_settles() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
+            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
             bridge.translate_emit(provider_invoke("req-1", "provider-a", json!([])));
             for name in ["text_delta", "reasoning_delta", "retry", "usage"] {
                 let body = event("req-1", "provider-a", name, json!({"text": "chunk"}));
@@ -170,7 +170,7 @@ pub mod bridge {
 
         #[test]
         fn provider_native_lifecycle_never_enters_terminal_tool_calls() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
+            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
             bridge.translate_emit(provider_invoke("req-native", "chatgpt", json!([])));
             for (name, fields) in [
                 (
@@ -214,7 +214,7 @@ pub mod bridge {
 
         #[test]
         fn provider_context_reaches_the_kernel_reply_unchanged() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
+            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
             bridge.translate_emit(provider_invoke("req-1", "chatgpt", json!([])));
             let context = json!({
                 "provider": "chatgpt",
@@ -240,7 +240,7 @@ pub mod bridge {
 
         #[test]
         fn error_event_settles_as_kernel_error_and_unknown_is_ignored() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
+            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
             bridge.translate_emit(provider_invoke("req-1", "provider-a", json!([])));
             let wrong = event("req-1", "provider-b", "completed", json!({"text": "wrong"}));
             assert!(bridge
@@ -261,7 +261,7 @@ pub mod bridge {
 
         #[test]
         fn canonical_nested_result_settles_text_and_tool_calls_once() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
+            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
             bridge.translate_emit(provider_invoke("req-result", "chatgpt", json!([])));
             let terminal = event(
                 "req-result",
@@ -290,7 +290,7 @@ pub mod bridge {
 
         #[test]
         fn canonical_nested_result_and_top_level_shapes_settle_once() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
+            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
             bridge.translate_emit(provider_invoke("req-result", "provider-a", json!([])));
             let result = event(
                 "req-result",
@@ -326,7 +326,7 @@ pub mod bridge {
 
         #[test]
         fn terminal_tool_calls_do_not_duplicate_aggregated_stream_calls() {
-            let mut bridge = CapabilityBridge::new("tool-gate");
+            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
             bridge.translate_emit(provider_invoke("req-tools", "provider-a", json!([])));
             let split = event(
                 "req-tools",
@@ -355,7 +355,7 @@ pub mod bridge {
 
         #[test]
         fn tool_gate_translation_is_unchanged() {
-            let mut bridge = CapabilityBridge::new("custom-gate");
+            let mut bridge = CapabilityBridge::new("custom-gate", "actions");
             let invocation = json!({"run_id": "run-1", "actor_id": "worker"});
             let out = bridge.translate_emit(obj(json!({
                 "kind": "tool.invoke", "id": "cap-1", "from": "worker",
@@ -1455,7 +1455,7 @@ compile_graph(source("input", "MARKER") >>> identity<String>("answer"))"#,
         replace_marker(&mut artifact, &"x".repeat(16 * 1024 * 1024));
         let (tx, mut rx) = mpsc::channel(128);
         let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate");
+        let mut bridge = CapabilityBridge::new("gate", "actions");
         let request = json!({"artifact":artifact,"run_id":"giant","session_id":"admission-test"});
         handle_execute(
             &tx,
@@ -1519,7 +1519,7 @@ compile_graph(script("shell", ShellScriptParams {script: "MARKER", cwd: ".", tim
         replace_marker(&mut artifact, &"x".repeat(16 * 1024 * 1024));
         let (tx, mut rx) = mpsc::channel(128);
         let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate");
+        let mut bridge = CapabilityBridge::new("gate", "actions");
         let request =
             json!({"artifact":artifact,"run_id":"capability","session_id":"admission-test"});
         handle_execute(
@@ -1562,7 +1562,7 @@ compile_graph(left &&& right)"#,
         );
         let (tx, mut rx) = mpsc::channel(128);
         let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate");
+        let mut bridge = CapabilityBridge::new("gate", "actions");
         let request =
             json!({"artifact":artifact,"run_id":"parallel","session_id":"admission-test"});
         handle_execute(
@@ -1577,15 +1577,16 @@ compile_graph(left &&& right)"#,
         let mut calls = Vec::new();
         while let Ok(message) = rx.try_recv() {
             if let Body::Event(body) = message.body {
-                if body["kind"] == "gate.tool.invoke" {
+                if body["kind"] == "action.request" {
                     calls.push(body["id"].as_str().unwrap().to_owned());
                 }
             }
         }
         assert_eq!(calls.len(), 2);
-        let reply = json!({"id": calls[0], "output": {"stdout": "x".repeat(16 * 1024 * 1024), "stderr": "", "termination": {"kind":"code","code":0}}});
-        handle_tool_result(
+        let reply = json!({"kind": "action.result", "caller": "mag", "id": calls[0], "output": {"stdout": "x".repeat(16 * 1024 * 1024), "stderr": "", "termination": {"kind":"code","code":0}}});
+        handle_event(
             &tx,
+            "actions",
             reply.as_object().unwrap(),
             &host,
             &mut active,
@@ -1599,7 +1600,7 @@ compile_graph(left &&& right)"#,
         let mut terminals = 0;
         while let Ok(message) = rx.try_recv() {
             if let Body::Event(body) = message.body {
-                if body["kind"] == "gate.tool.cancel" && body["id"] == calls[1] {
+                if body["kind"] == "action.cancel" && body["id"] == calls[1] {
                     cancelled = true;
                 }
                 if body["kind"] == RUN_RESULT_KIND {
@@ -1624,7 +1625,7 @@ compile_graph(left &&& right)"#,
         let host = host();
         let (tx, mut rx) = mpsc::channel(4);
         let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate");
+        let mut bridge = CapabilityBridge::new("gate", "actions");
         handle_execute(
             &tx,
             "test",

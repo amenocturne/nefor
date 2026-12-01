@@ -119,6 +119,8 @@ async fn send_event(stdin: &mut ChildStdin, body: Map<String, Value>) {
     let kind = body.get("kind").and_then(Value::as_str);
     let source = if kind == Some("mag.execute") {
         PluginName::new("custom-runner").expect("custom runner plugin name")
+    } else if kind == Some("action.result") {
+        PluginName::new("actions").expect("actions plugin name")
     } else if kind == Some("conversation.provider.event") {
         PluginName::new("conversation-manager").expect("manager plugin name")
     } else {
@@ -1475,9 +1477,12 @@ async fn execute_worktree_program(
             continue;
         };
         match body_kind(body) {
-            Some("tool-gate.tool.invoke") => {
+            Some("action.request") => {
                 let request_id = body.get("id").and_then(Value::as_str).expect("tool id");
-                let name = body.get("name").and_then(Value::as_str).expect("tool name");
+                let name = body
+                    .get("operation")
+                    .and_then(Value::as_str)
+                    .expect("operation");
                 let args = body.get("args").cloned().expect("tool args");
                 let output = match name {
                     git_worktree_plugin::CREATE_CAPABILITY => {
@@ -1496,7 +1501,16 @@ async fn execute_worktree_program(
                     }
                     other => panic!("unexpected worktree tool {other}"),
                 };
-                send_event(stdin, tool_result(request_id, output)).await;
+                send_event(
+                    stdin,
+                    Map::from_iter([
+                        ("kind".into(), json!("action.result")),
+                        ("caller".into(), json!("mag")),
+                        ("id".into(), json!(request_id)),
+                        ("output".into(), output),
+                    ]),
+                )
+                .await;
             }
             Some("mag.run_result")
                 if body.get("in_reply_to").and_then(Value::as_str) == Some(id) =>

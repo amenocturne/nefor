@@ -188,7 +188,7 @@ fn production_lazy_injection_and_fact_ack() {
 #[test]
 fn context_receipts_require_the_open_matching_provider_edge() {
     use serde_json::json;
-    let mut bridge = bridge::CapabilityBridge::new("tool-gate");
+    let mut bridge = bridge::CapabilityBridge::new("tool-gate", "actions");
     let invoke = json!({"kind":"tool.invoke","class":"provider","id":"native-1","name":"p",
         "args":{"conversation_id":"c","model":"m","context_watermark":17,"notice_id":"n","epoch_id":"e"}});
     let emitted = bridge.translate_emit(invoke.as_object().unwrap().clone());

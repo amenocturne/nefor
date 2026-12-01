@@ -225,7 +225,7 @@ fn resolve_data_root() -> Result<String, MagError> {
         }
         paired_value = matches!(
             arg,
-            "--kernel" | "-k" | "--lua-root" | "--sessions-root" | "--tool-gate"
+            "--kernel" | "-k" | "--lua-root" | "--sessions-root" | "--tool-gate" | "--actions"
         );
         match arg.strip_prefix("--data-root=") {
             Some("") => return Err(MagError::MissingDataRoot),
@@ -352,10 +352,8 @@ async fn run_dispatch_loop(
     // Concurrent `mag.execute` requests each hold one entry; each settles
     // independently against its own run-scoped kernel context.
     let mut active: ActiveExecutes = HashMap::new();
-    // Capability bridge: correlates provider-class `tool.invoke` requests with
-    // provider completions and rewrites tool-class invocations onto the
-    // composition-named gate's `<gate>.tool.invoke` contract (bridge.rs).
-    let mut bridge = CapabilityBridge::new(resolve_gate_target());
+    // The bridge selects the composition endpoints for each capability contract.
+    let mut bridge = CapabilityBridge::new(resolve_gate_target(), arg_value("--actions").unwrap_or_else(|| "actions".to_owned()));
     let result = async { loop {
         tokio::select! {
             _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
@@ -757,10 +755,22 @@ async fn handle_event(
         // A capability response correlated to a kernel-minted request id.
         // Unknown ids are dropped inside the kernel (no open correlation), so
         // forwarding every tool.result while any run is live is safe.
-        BASH_STREAM_KIND if !active.is_empty() => {
+        bridge::ACTION_STREAM if bridge.action_reply(source, body, false) => {
             handle_tool_stream(out_tx, body, host, bridge).await
         }
-        TOOL_RESULT_KIND if !active.is_empty() => {
+        bridge::ACTION_RESULT if bridge.action_reply(source, body, true) => {
+            let id = in_reply_to.unwrap_or_default();
+            let advanced = host.bus_response(id, body.get("output"), body.get("error").and_then(Value::as_str), None)?;
+            flush_emits(out_tx, host, bridge).await?;
+            if let Some(run_id) = advanced {
+                settle_run(out_tx, host, active, bridge, &run_id).await?;
+            }
+            Ok(())
+        }
+        BASH_STREAM_KIND if !active.is_empty() && !in_reply_to.is_some_and(|id| bridge.owns_action(id)) => {
+            handle_tool_stream(out_tx, body, host, bridge).await
+        }
+        TOOL_RESULT_KIND if !active.is_empty() && !in_reply_to.is_some_and(|id| bridge.owns_action(id)) => {
             handle_tool_result(out_tx, body, host, active, bridge).await
         }
         _ => Ok(()),

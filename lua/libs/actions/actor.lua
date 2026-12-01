@@ -99,7 +99,9 @@ function M.new(opts)
       active[id] = entry
       backend.pending[entry.native_id] = entry
       local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args)
-      if not ok then
+      if ok then
+        if opts.on_dispatch then opts.on_dispatch(env) end
+      else
         local message = "Capability invocation publication failed; prior effects are unknown"
         if delivered and unavailable(fault) then lose(spec.peer, backend, message)
         else settle(entry, { error = message }) end

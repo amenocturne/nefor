@@ -3492,24 +3492,13 @@ do
     return "unsure", "not shown to be safe"
   end
   local quote_argv = require("nefor.shell").quote_argv
-  local capability_tools = tool_lib.source { name = "capabilities", emit = function() end, tools = (function()
-    local list = require("libs.basic-tools").tools {
-      max_read_bytes = 10,
-      invoke = function() end, cancel = function() end,
-      classify_command = fake_classify,
-      classify_argv = function(policy, argv) return fake_classify(policy, quote_argv(argv)) end,
-      decide_write = "safe",
-    }
-    for _, definition in ipairs(require("libs.git-worktree").tools {
-      invoke = function() end,
-      decide_create = { "unsure", "it creates a Git worktree and a branch" },
-      decide_open = "safe",
-    }) do
-      list[#list + 1] = definition
-    end
-    return list
-  end)() }
-  local decide_capability = tool_lib.decision { capability_tools }
+  local reviews = require("libs.git-worktree").review {
+    decide_create = { "unsure", "it creates a Git worktree and a branch" },
+    decide_open = "safe",
+  }
+  reviews["shell.script"] = function(policy, args) return fake_classify(policy, args.script) end
+  reviews["process.exec"] = function(policy, args) return fake_classify(policy, quote_argv(args.argv)) end
+  local function decide_capability(operation, policy, args) return reviews[operation](policy, args) end
 
   local TIMEOUT = { present = false, milliseconds = 0 }
   local function script(id, text)

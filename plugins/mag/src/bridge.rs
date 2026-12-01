@@ -4,11 +4,18 @@
 // Provider calls cross MAG as thin conversation-manager commands. The manager
 // owns durable conversation state and relays public provider events; MAG never
 // serializes a request transcript or provider-specific protocol onto the bus.
-// Tool calls retain the existing stateless tool-gate rewrite.
+// Model tool calls keep the tool-gate rewrite; a declared action request uses
+// the shared actions endpoint instead.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
+
+pub const ACTION_CLASS: &str = "action";
+pub const ACTION_REQUEST: &str = "action.request";
+pub const ACTION_CANCEL: &str = "action.cancel";
+pub const ACTION_RESULT: &str = "action.result";
+pub const ACTION_STREAM: &str = "action.stream";
 
 const TOOL_INVOKE: &str = "tool.invoke";
 const TOOL_CANCEL: &str = "tool.cancel";
@@ -31,34 +38,81 @@ pub struct ProviderReply {
 }
 
 /// Provider request ownership keyed by canonical correlation id, plus the
-/// composition-owned tool-gate target.
+/// composition-owned tool-gate and actions targets.
 pub struct CapabilityBridge {
     pending_providers: HashMap<String, PendingProvider>,
     gate: String,
+    actions: String,
+    pending_actions: HashSet<String>,
 }
 
 impl CapabilityBridge {
-    pub fn new(gate: impl Into<String>) -> Self {
+    pub fn new(gate: impl Into<String>, actions: impl Into<String>) -> Self {
         Self {
             pending_providers: HashMap::new(),
             gate: gate.into(),
+            actions: actions.into(),
+            pending_actions: HashSet::new(),
         }
     }
 
     pub fn forget(&mut self, request_id: &str) {
         self.pending_providers.remove(request_id);
+        self.pending_actions.remove(request_id);
     }
 
     pub fn clear(&mut self) {
         self.pending_providers.clear();
+        self.pending_actions.clear();
     }
 
     pub fn translate_emit(&mut self, body: Map<String, Value>) -> Vec<Map<String, Value>> {
         match body.get("kind").and_then(Value::as_str) {
             Some(TOOL_CANCEL) => self.translate_cancel(&body),
+            Some(TOOL_INVOKE)
+                if body.get("class").and_then(Value::as_str) == Some(ACTION_CLASS) =>
+            {
+                self.action_request(body)
+            }
             Some(TOOL_INVOKE) if is_provider_invoke(&body) => self.translate_provider_invoke(body),
             Some(TOOL_INVOKE) => vec![gate_invoke(&self.gate, &body)],
             _ => vec![body],
+        }
+    }
+
+    fn action_request(&mut self, mut body: Map<String, Value>) -> Vec<Map<String, Value>> {
+        if let Some(id) = body.get("id").and_then(Value::as_str) {
+            self.pending_actions.insert(id.to_owned());
+        }
+        body.insert("kind".into(), Value::String(ACTION_REQUEST.into()));
+        body.insert("executor".into(), Value::String(self.actions.clone()));
+        body.remove("class");
+        if let Some(operation) = body.remove("name") {
+            body.insert("operation".into(), operation);
+        }
+        vec![body]
+    }
+
+    pub fn owns_action(&self, id: &str) -> bool {
+        self.pending_actions.contains(id)
+    }
+
+    pub fn action_reply(
+        &mut self,
+        source: &str,
+        body: &Map<String, Value>,
+        terminal: bool,
+    ) -> bool {
+        if source != self.actions || body.get("caller").and_then(Value::as_str).is_none() {
+            return false;
+        }
+        let Some(id) = body.get("id").and_then(Value::as_str) else {
+            return false;
+        };
+        if terminal {
+            self.pending_actions.remove(id)
+        } else {
+            self.owns_action(id)
         }
     }
 
@@ -119,6 +173,13 @@ impl CapabilityBridge {
         let Some(request_id) = body.get("id").and_then(Value::as_str) else {
             return Vec::new();
         };
+        if self.pending_actions.remove(request_id) {
+            return vec![Map::from_iter([
+                ("kind".into(), Value::String(ACTION_CANCEL.into())),
+                ("executor".into(), Value::String(self.actions.clone())),
+                ("id".into(), Value::String(request_id.to_owned())),
+            ])];
+        }
         if let Some(pending) = self.pending_providers.remove(request_id) {
             let mut out = Map::new();
             out.insert("kind".into(), Value::String(PROVIDER_CANCEL_REQUEST.into()));
@@ -294,8 +355,6 @@ fn gate_invoke(gate: &str, body: &Map<String, Value>) -> Map<String, Value> {
         _ => Value::Object(request.clone()),
     };
     out.insert("args".into(), args);
-    // `approval_policy` is the calling agent's policy; `workflow_node` marks a
-    // request a workflow node makes for itself, which the gate only transports.
     for key in [
         "allowlist",
         "request_local_tools",

@@ -10,16 +10,10 @@
 --     max_read_bytes = N,                    -- read_file cap, same as the process flag
 --     invoke = function(call, capability, args) end,
 --     cancel = function(call) end,           -- detach the waiter
---     classify_command = function(policy, command) end,  -- -> result, reason
---     classify_argv = function(policy, argv) end,        -- -> result, reason
 --     decide_write = "safe" | { result, reason } | function(args, call) end,
 --   } -> { tool definitions }
 --
--- `libs.compositors.tools.basic_actor_spec` supplies invoke/cancel for the
--- wrapped process. Everything else is the composition's explicit choice:
--- the two classifiers are the configured command classification
--- (`libs.tool-validator`), from which `shell.script` and `process.exec`
--- answer under every approval policy, and `decide_write` is what a
+-- The composition decides what a
 -- `write_file` call means for a `Default` caller (the starter marks writes as
 -- `unsure`). `write_file` is always denied for a `ReadOnly`
 -- caller, and the reading tools are safe for every caller.
@@ -48,42 +42,20 @@ local function file_path_context(cwd_arg)
   return { folders = { { from = "file_path", arg = "path", cwd_arg = cwd_arg } } }
 end
 
-local CWD_CONTEXT = { folders = { { from = "cwd", arg = "cwd", default = "." } } }
-
-local function timeout_schema()
-  return {
-    type = "object",
-    properties = {
-      present = { type = "boolean" },
-      milliseconds = { type = "integer", minimum = 0 },
-    },
-    required = { "present", "milliseconds" },
-    additionalProperties = false,
-  }
-end
-
 function M.tools(opts)
   if type(opts) ~= "table" then error("basic-tools.tools: options must be a table", 2) end
   local max_read_bytes = opts.max_read_bytes
   if math.type(max_read_bytes) ~= "integer" or max_read_bytes < 1 then
     error("basic-tools.tools: max_read_bytes must be a positive integer", 2)
   end
-  local invoke, cancel = opts.invoke, opts.cancel
-  if type(invoke) ~= "function" or type(cancel) ~= "function" then
-    error("basic-tools.tools: invoke and cancel must be functions", 2)
+  local invoke = opts.invoke
+  if type(invoke) ~= "function" then
+    error("basic-tools.tools: invoke must be a function", 2)
   end
 
-  local classify_command, classify_argv = opts.classify_command, opts.classify_argv
-  if type(classify_command) ~= "function" or type(classify_argv) ~= "function" then
-    error("basic-tools.tools: classify_command and classify_argv must be functions", 2)
-  end
   local decide_write = opts.decide_write
   if decide_write == nil then
     error("basic-tools.tools: decide_write is not defined; it is write_file's decision for a Default caller", 2)
-  end
-
-  local function forward(capability)
-    return function(args, call) invoke(call, capability, args) end
   end
 
   local function define_action(spec)
@@ -190,73 +162,6 @@ function M.tools(opts)
       permission = approval.Default,
       decide = write_decision,
       read_only_rejection = "it writes a file",
-    },
-    tool.define {
-      name = "process.exec",
-      workflow_only = true,
-      description = "Execute a program from a structured argv without shell interpretation.",
-      parameters = {
-        type = "object",
-        properties = {
-          argv = {
-            type = "array",
-            items = { type = "string" },
-            minItems = 1,
-            description = "Program argv. argv[0] is the executable.",
-          },
-          cwd = { type = "string", minLength = 1 },
-          timeout = timeout_schema(),
-          stdin = { type = "string" },
-        },
-        required = { "argv", "cwd", "timeout" },
-      },
-      display = display("execute process", field("argv", "args", "argv", "scalar"), {},
-        { kind = "content", fields = tool_display.fields({}) }),
-      context = CWD_CONTEXT,
-      approval = {
-        ReadOnly = {
-          decide = function(args) return classify_argv(approval.ReadOnly, args.argv) end,
-          describe = "Your approval policy is ReadOnly: a program that is not shown to be read-only is rejected.",
-        },
-        Default = {
-          decide = function(args) return classify_argv(approval.Default, args.argv) end,
-          describe = tool.nothing,
-        },
-      },
-      prepare = tool.nothing,
-      execute = forward("process.exec"),
-      cancel = cancel,
-    },
-    tool.define {
-      name = "shell.script",
-      workflow_only = true,
-      description = "Execute a script through /bin/sh -c.",
-      parameters = {
-        type = "object",
-        properties = {
-          script = { type = "string" },
-          cwd = { type = "string", minLength = 1 },
-          timeout = timeout_schema(),
-          stdin = { type = "string" },
-        },
-        required = { "script", "cwd", "timeout" },
-      },
-      display = display("execute shell script", field("script", "args", "script", "scalar"), {},
-        { kind = "content", fields = tool_display.fields({}) }),
-      context = CWD_CONTEXT,
-      approval = {
-        ReadOnly = {
-          decide = function(args) return classify_command(approval.ReadOnly, args.script) end,
-          describe = "Your approval policy is ReadOnly: a script that is not shown to be read-only is rejected.",
-        },
-        Default = {
-          decide = function(args) return classify_command(approval.Default, args.script) end,
-          describe = tool.nothing,
-        },
-      },
-      prepare = tool.nothing,
-      execute = forward("shell.script"),
-      cancel = cancel,
     },
   }
 end

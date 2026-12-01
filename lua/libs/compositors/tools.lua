@@ -55,6 +55,44 @@ function M.gate_spec(gate_name, command, opts)
   local translator = gate_lib.translator(gate_name)
   local run_bindings = mag_run_bindings.new()
 
+  instructions.record_tool_contexts_from_advertise { tools = opts.action_contexts }
+
+  local function publish_scope(body, operation)
+    local invocation = body.invocation
+    if opts.publish_action_scope and type(body.kind) == "string"
+        and invocation and invocation.conversation_id then
+      local seen = {}
+      for _, folder in ipairs(instructions.folders_for_tool_call(operation, body.args, nefor.engine.cwd())) do
+        local root = instruction_files.resolve_scope(folder, nil, instruction_cwd)
+        if not seen[root] then
+          seen[root] = true
+          translator.publish(tool_protocol.action_scope_entered {
+            root = root,
+            invocation = invocation,
+          }, nil)
+        end
+      end
+    end
+
+  end
+
+  local function observe_tool_dispatch(body)
+    if tool_protocol.has_addressed_kind(body.kind, tool_protocol.invoke) then
+      publish_scope(body, body.name)
+    end
+  end
+
+  local function observe_action_scope(env)
+    local body = env.body
+    local invocation = body.invocation
+    if type(invocation) ~= "table" or invocation.actor_id ~= body.from
+        or invocation.capability_id ~= body.id or not run_bindings.validate(invocation) then return end
+    local emitter = chat_emitter.instruction(invocation, function(event_body) envelope.emit(nil, event_body) end)
+    local ok, err = pcall(instructions.emit_reminders_for_tool_call, body.operation, body.args, emitter, instruction_cwd)
+    if not ok then nefor.log.warn("Action instruction reminder failed", { error = tostring(err) }) end
+    publish_scope(body, body.operation)
+  end
+
   -- Per-envelope inbound logic. Pulled into a local so the batched
   -- from_plugin loop reads as a one-liner.
   local function handle_inbound(env)
@@ -72,24 +110,7 @@ function M.gate_spec(gate_name, command, opts)
       return
     end
 
-    -- Observe the source dispatch, not the initial request: rejected calls
-    -- and calls still awaiting approval have not entered the project.
-    local body = env.body
-    local invocation = body.invocation
-    if opts.publish_action_scope and type(body.kind) == "string"
-        and tool_protocol.has_addressed_kind(body.kind, tool_protocol.invoke) and invocation and invocation.conversation_id then
-      local seen = {}
-      for _, folder in ipairs(instructions.folders_for_tool_call(body.name, body.args, nefor.engine.cwd())) do
-        local root = instruction_files.resolve_scope(folder, nil, instruction_cwd)
-        if not seen[root] then
-          seen[root] = true
-          translator.publish(tool_protocol.action_scope_entered {
-            root = root,
-            invocation = invocation,
-          }, nil)
-        end
-      end
-    end
+    observe_tool_dispatch(env.body)
 
     -- Default (hello included): republish verbatim.
     translator.publish(env.body, nil)
@@ -106,7 +127,8 @@ function M.gate_spec(gate_name, command, opts)
   -- before json-encoding because the protocol parser rejects them.
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
-      if not env.replay and env.from ~= gate_name then
+      if not env.replay and env.from ~= gate_name
+          and not (type(env.body) == "table" and action_protocol.is_transport(env.body.kind)) then
         if type(env.body) == "table" and env.body.kind == graph_protocol.run_started.kind then
           run_bindings.bind(env.body, env.from)
         end
@@ -147,6 +169,7 @@ function M.gate_spec(gate_name, command, opts)
     name        = gate_name,
     command     = command,
     from_plugin = from_plugin,
+    observe_action_scope = observe_action_scope,
     to_plugin   = to_plugin,
     to_plugin_readonly = true,
     receive_msg = function(_) end,
@@ -306,8 +329,6 @@ function M.basic_actor_spec(options)
         max_read_bytes = max_read_bytes,
         invoke = capability.invoke,
         cancel = capability.cancel,
-        classify_command = options.classify_command,
-        classify_argv = options.classify_argv,
         decide_write = options.decide_write,
       }
     end,
@@ -315,25 +336,11 @@ function M.basic_actor_spec(options)
 end
 
 function M.git_worktree_actor_spec(options)
-  options = options or {}
-  local binary, binary_err = required_string(options.binary, "tools.git_worktree_actor_spec binary")
-  if binary_err then return nil, binary_err end
-  local gate, gate_err = required_string(options.gate, "tools.git_worktree_actor_spec gate")
-  if gate_err then return nil, gate_err end
-  return M.capability_tools_spec {
-    name = "git-worktree",
-    command = { binary },
-    gate = gate,
-    on_capability_lost = options.on_capability_lost,
-    actions = options.actions,
-    tools = function(capability)
-      return require("libs.git-worktree").tools {
-        invoke = capability.invoke,
-        cancel = capability.cancel,
-        decide_create = options.decide_create,
-        decide_open = options.decide_open,
-      }
-    end,
+  local binary, err = required_string(options.binary, "tools.git_worktree_actor_spec binary")
+  if err then return nil, err end
+  return { name = "git-worktree", command = { binary },
+    from_plugin = options.actions.bind_peer("git-worktree"),
+    to_plugin = function() end, to_plugin_readonly = true, receive_msg = function() end,
   }
 end
 

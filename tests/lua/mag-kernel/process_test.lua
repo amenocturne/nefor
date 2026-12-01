@@ -59,11 +59,11 @@ for _, case in ipairs({
   local invocation = find(messages, "capability.invoke")
   assert_eq(invocation.capability, case.capability, "capability name")
   assert_eq(invocation.request.name, case.capability, "request name")
-  assert_eq(invocation.request.workflow_node, true, "a node's own request is marked as such")
+  assert_eq(invocation.class, "action", "node declares the action contract")
   assert_eq(invocation.request.approval_policy, nil, "a node has no approval policy of its own")
-  assert_eq(invocation.request.args.cwd, "/repo", "cwd retained")
-  assert_eq(invocation.request.args.timeout.present, false, "explicit unbounded timeout retained")
-  assert_eq(invocation.request.args.timeout.milliseconds, 0, "unbounded timeout sentinel retained")
+  assert_eq(invocation.request.cwd, "/repo", "cwd retained")
+  assert_eq(invocation.request.timeout.present, false, "explicit unbounded timeout retained")
+  assert_eq(invocation.request.timeout.milliseconds, 0, "unbounded timeout sentinel retained")
   local completion = instance.deliver(reply(invocation.ref, {
     stdout = "hello", stderr = "warning",
     termination = { kind = "code", code = 7 },
@@ -107,10 +107,10 @@ do
   }), emit)
   instance.deliver(input("mag.Text", {value={content="must not become stdin"}}))
   local invocation = find(messages, "capability.invoke")
-  assert_eq(invocation.request.args.stdin, nil,
+  assert_eq(invocation.request.stdin, nil,
     "Unit process nodes never infer stdin from a misleading runtime payload")
-  assert_eq(invocation.request.args.timeout.present, true, "bounded timeout remains explicit")
-  assert_eq(invocation.request.args.timeout.milliseconds, 25, "positive timeout passed")
+  assert_eq(invocation.request.timeout.present, true, "bounded timeout remains explicit")
+  assert_eq(invocation.request.timeout.milliseconds, 25, "positive timeout passed")
   local failed = instance.deliver(reply(invocation.ref, nil, "provider unavailable"))
   assert_eq(failed.status, "failed", "capability error fails")
   assert_eq(failed.failure, "nefor.process.CapabilityFailed", "typed capability failure")
@@ -201,8 +201,8 @@ for _, maximum in ipairs({9223372036854775807, 9223372036854775000, 922337203685
     assert_true(instance ~= nil and err == nil, "maximum timeout constructs")
     instance.deliver(input("mag.Unit", {}))
     local invocation = nefor.json.decode(nefor.json.encode(find(messages, "capability.invoke")))
-    assert_eq(math.type(invocation.request.args.timeout.milliseconds), "integer", "transport retains integer")
-    assert_eq(invocation.request.args.timeout.milliseconds, maximum, "transport retains exact maximum")
+    assert_eq(math.type(invocation.request.timeout.milliseconds), "integer", "transport retains integer")
+    assert_eq(invocation.request.timeout.milliseconds, maximum, "transport retains exact maximum")
   end
 end
 

@@ -355,8 +355,10 @@ local tool_validator = require("tool-validator").build {
   classifier = SHELL_CLASSIFIER,
   classifier_check = function(path) return require("libs.tool-validator.da").verify_version(path, specs.classifier_version) end,
 }
+local observe_action_scope
 local actions = require("libs.actions.actor").new {
   name = "actions",
+  on_dispatch = function(env) observe_action_scope(env) end,
   on_loss = function(peer, message)
     agentic_loop.capability_lost(peer, message)
     lead_workflow.interrupt_active_runs()
@@ -365,10 +367,6 @@ local actions = require("libs.actions.actor").new {
 local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
   binary = executables["git-worktree"],
   actions = actions,
-  gate = tool_settings.gate,
-  on_capability_lost = agentic_loop.capability_lost,
-  decide_create = { "unsure", "it creates a Git worktree and a branch" },
-  decide_open = { "unsure", "it opens a Git worktree outside the session" },
 }
 if git_worktree_err then return stop_startup(git_worktree_err) end
 local basic_tools, basic_tools_err = tools.basic_actor_spec {
@@ -377,13 +375,17 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
   max_read_bytes = model_context_policy.item_limit,
-  classify_command = tool_validator.classify_command,
-  classify_argv = tool_validator.classify_argv,
   decide_write = { "unsure", "it writes a file" },
 }
 if basic_tools_err then return stop_startup(basic_tools_err) end
 -- Build the approval decision before spawning; the gate's first hello can
 -- trigger workflow tool advertisement immediately.
+local review = require("libs.git-worktree").review {
+  decide_create = { "unsure", "it creates a Git worktree and a branch" },
+  decide_open = { "unsure", "it opens a Git worktree outside the session" },
+}
+review["shell.script"] = function(policy, args) return tool_validator.classify_command(policy, args.script) end
+review["process.exec"] = function(policy, args) return tool_validator.classify_argv(policy, args.argv) end
 local workflow_err
 lead_workflow, workflow_err = require("libs.lead-workflow").new {
   tool_gate = tool_settings.gate,
@@ -395,17 +397,25 @@ lead_workflow, workflow_err = require("libs.lead-workflow").new {
   agent_system = prompts.worker,
   agentic_loop = agentic_loop,
   resolve_model_snapshot = function() return resolve_model_snapshot(agentic_loop.model_snapshot()) end,
-  decide_capability = require("libs.tool").decision { basic_tools.source, git_worktree_tools.source },
+  decide_capability = function(operation, policy, args)
+    return assert(review[operation], "No action review for " .. tostring(operation))(policy, args)
+  end,
 }
 if workflow_err then return stop_startup(workflow_err) end
 
 local read_tools, read_tools_err = skill_tools.build(skills_folders, tool_settings.gate, instruction_cwd)
 if read_tools_err then return stop_startup(read_tools_err) end
+local action_cwd_context = { folders = { { from = "cwd", arg = "cwd" } } }
 local gate_spec, gate_err = tools.gate_spec(tool_settings.gate, tool_gate_argv, {
   instruction_cwd = instruction_cwd,
   publish_action_scope = project_skills ~= nil,
+  action_contexts = {
+    { name = "shell.script", context = action_cwd_context },
+    { name = "process.exec", context = action_cwd_context },
+  },
 })
 if gate_err then return stop_startup(gate_err) end
+observe_action_scope = gate_spec.observe_action_scope
 
 actor.install()
 actor.spawn(sessions)
@@ -511,6 +521,7 @@ end
 actor.spawn(actor.identity_spec("mag", {
   executables["mag-plugin"],
   "--tool-gate", tool_settings.gate,
+  "--actions", actions.name,
   "--lua-root", LUA_ROOT,
   "--data-root=" .. nefor.fs.data_root(),
   "--sessions-root", sessions_root,
@@ -548,10 +559,8 @@ if startup.frontend == "cli" then
       "discover_instruction_files", "skill", "mag-status", "mag-await",
       "mag-terminate", "mag-write-file", "mag-preview", "mag-apply",
     },
-    required_actions = { "process.exec", "shell.script", "git_worktree_create", "git_worktree_open" },
     tool_sources = {
-      [tool_settings.basic_tools] = { "read_file", "read_image", "write_file", "process.exec", "shell.script" },
-      [tool_settings.git_worktree] = { "git_worktree_create", "git_worktree_open" },
+      [tool_settings.basic_tools] = { "read_file", "read_image", "write_file" },
       ["read-only-tools"] = { "discover_instruction_files", "skill" },
       ["lead-workflow"] = { "mag-status", "mag-await", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply" },
     },

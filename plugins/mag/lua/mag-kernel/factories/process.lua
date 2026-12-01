@@ -1,4 +1,5 @@
 local kinds = require("kinds")
+local action_protocol = require("nefor.action_protocol")
 local action_invoke = require("nefor.tool_protocol").capability_invoke
 
 local M = {}
@@ -166,11 +167,9 @@ local function factory(config)
       seq = seq + 1
       pending[seq] = true
       emit(sign(action_invoke {
+        class = action_protocol.class,
         capability = config.capability,
-        -- A node's own work, not a model's tool call: the workflow that
-        -- declares this node was approved as a unit before it ran, so the
-        -- tool gate transports this request without deciding it again.
-        request = { name = config.capability, args = request_args, workflow_node = true },
+        request = request_args,
         ref = { call = seq },
       }))
       return { status = "pending" }

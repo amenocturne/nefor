@@ -66,9 +66,9 @@ do
   assert_eq(pending.status, "pending", "create waits for capability")
   local invoke = find(messages, "capability.invoke")
   assert_eq(invoke.capability, "git_worktree_create", "create capability")
-  assert_eq(invoke.request.args.path, "/wt", "create forwards path")
-  assert_eq(invoke.request.workflow_node, true, "a node's own request is marked as such")
-  assert_eq(invoke.request.args.base, "main", "create forwards base")
+  assert_eq(invoke.request.path, "/wt", "create forwards path")
+  assert_eq(invoke.class, "action", "node declares the action contract")
+  assert_eq(invoke.request.base, "main", "create forwards base")
 
   local completion = instance.deliver(reply(invoke.ref, {
     ok=true,
@@ -89,7 +89,7 @@ do
   instance.deliver(unit())
   local invoke = find(messages, "capability.invoke")
   assert_eq(invoke.capability, "git_worktree_open", "open capability")
-  assert_true(invoke.request.args.base == nil, "open forwards no base")
+  assert_true(invoke.request.base == nil, "open forwards no base")
 
   local completion = instance.deliver(reply(invoke.ref, {
     ok=false,
