@@ -644,13 +644,8 @@ impl Broker {
                 .values()
                 .any(|record| record.pending_exit.is_some())
             {
-                let pending = self.inbound_rx.len();
-                for _ in 0..pending {
-                    let Ok((id, msg)) = self.inbound_rx.try_recv() else {
-                        break;
-                    };
-                    self.handle_inbound_tick(id, msg).await;
-                }
+                let closed = self.dispatch_inbound_batch(None, self.inbound_rx.len());
+                self.handle_reader_closes(closed).await;
                 while let Ok(id) = self.writer_rx.try_recv() {
                     self.settle_writer_failure(id).await;
                 }
@@ -797,6 +792,18 @@ impl Broker {
     /// N drains; now N lines burst → 1 drain → 1 dispatch tick walks
     /// whatever was published across the whole batch.
     async fn handle_inbound_tick(&mut self, first_id: ConnectionId, first_msg: ConnectionInbound) {
+        // Keep ordinary turns bounded so a busy producer cannot starve lifecycle work.
+        const MAX_INBOUND_PER_TURN: usize = 256;
+        let closed =
+            self.dispatch_inbound_batch(Some((first_id, first_msg)), MAX_INBOUND_PER_TURN - 1);
+        self.handle_reader_closes(closed).await;
+    }
+
+    fn dispatch_inbound_batch(
+        &mut self,
+        first: Option<(ConnectionId, ConnectionInbound)>,
+        queued: usize,
+    ) -> Vec<(ConnectionId, ReaderEnd)> {
         // Per-peer accumulators for this tick. Lines stay in stdin order
         // within a peer (we push in arrival order); cross-peer ordering
         // does not affect correctness because each peer's wrapper fires
@@ -806,12 +813,7 @@ impl Broker {
         // connection id appears at most once — it's a teardown notice.
         let mut closed_msgs: Vec<(ConnectionId, ReaderEnd)> = Vec::new();
 
-        // Sort one (id, msg) into the per-peer line batch or closed list,
-        // dropping messages from connections we've already torn down or
-        // marked closing. Hoisted to a free fn-style block so we can call
-        // it once for the `select!`-supplied first message and again for
-        // each `try_recv` drain step without a borrow-checker fight over
-        // capturing `&mut self`.
+        // Closing outbound delivery does not invalidate lines accepted from the reader.
         let sort = |conns: &HashMap<ConnectionId, ConnectionRecord>,
                     batched: &mut Vec<(PluginName, Vec<String>)>,
                     closed: &mut Vec<(ConnectionId, ReaderEnd)>,
@@ -822,9 +824,6 @@ impl Broker {
             };
             match msg {
                 ConnectionInbound::Line(line) => {
-                    if record.closing {
-                        return;
-                    }
                     let name = record.name.clone();
                     if let Some((_, lines)) = batched.iter_mut().find(|(n, _)| n == &name) {
                         lines.push(line);
@@ -838,19 +837,16 @@ impl Broker {
             }
         };
 
-        sort(
-            &self.conns_by_id,
-            &mut batched_lines,
-            &mut closed_msgs,
-            first_id,
-            first_msg,
-        );
-
-        // Drain only a bounded burst. A continuously busy producer must not
-        // monopolize the broker turn and starve deferred work, exits, or
-        // shutdown handling.
-        const MAX_INBOUND_PER_TURN: usize = 256;
-        for _ in 1..MAX_INBOUND_PER_TURN {
+        if let Some((id, msg)) = first {
+            sort(
+                &self.conns_by_id,
+                &mut batched_lines,
+                &mut closed_msgs,
+                id,
+                msg,
+            );
+        }
+        for _ in 0..queued {
             let Ok((id, msg)) = self.inbound_rx.try_recv() else {
                 break;
             };
@@ -889,6 +885,10 @@ impl Broker {
         // whatever was published this tick.
         self.drain_pending_dispatch();
 
+        closed_msgs
+    }
+
+    async fn handle_reader_closes(&mut self, closed_msgs: Vec<(ConnectionId, ReaderEnd)>) {
         // Closed-connection notices teardown last so any in-flight
         // batched lines from a peer that just closed still flushed above.
         for (id, reason) in closed_msgs {
@@ -964,7 +964,9 @@ impl Broker {
                     .get(&id)
                     .is_some_and(|record| !record.has_watcher)
                 {
-                    self.settle_writer_failure(id).await;
+                    if let Some(reason) = self.take_writer_failure(id).await {
+                        self.transport_failed(id, reason.phase(), reason.kind());
+                    }
                     if let Some(record) = self.conns_by_id.remove(&id) {
                         record.reader.abort();
                         if let Some(stderr) = record.stderr {
@@ -978,25 +980,41 @@ impl Broker {
             ReaderEnd::InvalidUtf8 => "invalid_utf8",
             ReaderEnd::LineTooLong => "frame_too_large",
         };
-        if !self.settle_writer_failure(id).await {
+        // Reader notices follow their lines in the same FIFO, so this path
+        // can report the fault without another inbound drain.
+        if let Some(reason) = self.take_writer_failure(id).await {
+            self.transport_failed(id, reason.phase(), reason.kind());
+        } else {
             self.transport_failed(id, "read", kind);
         }
     }
 
-    async fn settle_writer_failure(&mut self, id: ConnectionId) -> bool {
-        let Some(record) = self.conns_by_id.get_mut(&id) else {
-            return false;
-        };
+    async fn take_writer_failure(&mut self, id: ConnectionId) -> Option<WriterEnd> {
+        let record = self.conns_by_id.get_mut(&id)?;
         // Abort cancels a pending write, not a poll already running on another
         // thread. Let that poll publish its result before draining the one-shot.
         if !record.writer.is_finished() {
             record.writer.abort();
             let _ = (&mut record.writer).await;
         }
-        let Ok(reason) = record.writer_failure.try_recv() else {
+        record.writer_failure.try_recv().ok()
+    }
+
+    async fn settle_writer_failure(&mut self, id: ConnectionId) -> bool {
+        let Some(reason) = self.take_writer_failure(id).await else {
             return false;
         };
+        if let Some(record) = self.conns_by_id.get_mut(&id) {
+            // Stop the reader before taking the snapshot: an in-progress poll
+            // can still enqueue a line after abort is requested.
+            if !record.reader.is_finished() {
+                record.reader.abort();
+                let _ = (&mut record.reader).await;
+            }
+        }
+        let closed = self.dispatch_inbound_batch(None, self.inbound_rx.len());
         self.transport_failed(id, reason.phase(), reason.kind());
+        self.handle_reader_closes(closed).await;
         true
     }
 
@@ -1737,6 +1755,103 @@ mod tests {
         drop(slow);
         shutdown.shutdown(0).await;
         run.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn accepted_terminal_reaches_composition_before_writer_failure() {
+        let shared = shared_state();
+        let host = build_host(
+            &shared,
+            r#"
+            local runs = { finished = "pending", unsettled = "pending" }
+            function invoke_from_plugin(source, line)
+                local body = nefor.json.decode(line).body
+                if source == "mag" and body.kind == "mag.run_result" then
+                    nefor.engine.send(line)
+                elseif source == "peer" then
+                    nefor.engine.send(line)
+                end
+            end
+            local cursor = 0
+            function dispatch(log)
+                for i = cursor + 1, #log do
+                    local entry = log[i]
+                    local body = nefor.json.decode(entry.payload).body
+                    if body.kind == "mag.run_result" and runs[body.run_id] == "pending" then
+                        runs[body.run_id] = body.status
+                    elseif entry.origin == "engine" and body.kind == "engine.plugin_transport_failed" then
+                        for id, status in pairs(runs) do
+                            if status == "pending" then runs[id] = "unknown" end
+                        end
+                        nefor.engine.send(nefor.json.encode({body = {kind = "observed", runs = runs}}))
+                    end
+                    cursor = i
+                end
+            end
+            "#,
+        );
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let (mut mag, transport) = make_transport();
+        let id = broker.attach_transport(transport, pn("mag"));
+        let (mut peer, transport, peer_exit) = make_transport_with_exit();
+        broker.attach_transport(transport, pn("peer"));
+
+        let terminal = r#"{"type":"event","body":{"kind":"mag.run_result","run_id":"finished","status":"completed","duration_ms":1}}"#;
+        let normal = r#"{"type":"event","body":{"kind":"peer.final"}}"#;
+        send_line(&mut mag, terminal).await;
+        send_line(&mut peer, normal).await;
+        let ops = BrokerOps::new(Arc::clone(&shared));
+        for _ in 0..=DEFAULT_QUEUE_CAPACITY {
+            ops.deliver(pn("mag"), "payload".into()).unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while broker.inbound_rx.len() < 2 || broker.writer_rx.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("both reader lines and the writer fault must be queued");
+
+        // Take the writer arm first, without depending on select ordering.
+        assert_eq!(broker.writer_rx.try_recv().unwrap(), id);
+        assert!(broker.settle_writer_failure(id).await);
+        peer.writer.shutdown().await.unwrap();
+        peer_exit.send(ExitOutcome::CleanExit).unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), broker.run())
+                .await
+                .unwrap(),
+            BrokerStopReason::AllPluginsGone
+        );
+
+        let log = &lock_shared(&shared).event_log;
+        let bodies: Vec<_> = log
+            .iter()
+            .map(|entry| {
+                serde_json::from_str::<serde_json::Value>(&entry.payload).unwrap()["body"].clone()
+            })
+            .collect();
+        assert_eq!(log.iter().filter(|e| e.payload == terminal).count(), 1);
+        let kinds: Vec<_> = bodies
+            .iter()
+            .map(|body| body["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            &kinds[2..],
+            [
+                "engine.plugin_transport_failed",
+                "observed",
+                "engine.plugin_process_terminated"
+            ]
+        );
+        assert!(kinds[..2].contains(&"mag.run_result") && kinds[..2].contains(&"peer.final"));
+        assert_eq!(bodies[2]["reason"]["kind"], "queue_overflow");
+        assert_eq!(
+            bodies[3]["runs"],
+            serde_json::json!({"finished": "completed", "unsettled": "unknown"})
+        );
+        assert_eq!(bodies[4]["plugin"], "peer");
+        assert_eq!(bodies[4]["outcome"]["kind"], "clean_exit");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
