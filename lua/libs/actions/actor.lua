@@ -6,6 +6,7 @@ local transport = require("libs.actions.client")
 local envelope = require("core.envelope")
 local event = require("core.event")
 local replay = require("libs.sessions.replay")
+local model_context = require("libs.model-context")
 local M = {}
 
 function M.new(opts)
@@ -123,6 +124,7 @@ function M.new(opts)
         return settle(entry, { error = "Action backend is not ready" })
       end
       entry.native_id = envelope.next_id("native-action")
+      entry.image_reference = body.operation == "read_image" and body.image_reference == true
       if not active then active = {}; callers[caller] = active end
       active[id] = entry
       backend.pending[entry.native_id] = entry
@@ -152,7 +154,13 @@ function M.new(opts)
         if type(body) == "table" then
           local entry = backend.pending[body.id]
           if body.kind == native.capability_result.kind then
-            if entry then settle(entry, { output = body.output, error = body.error }) end
+            if entry then
+              local fields = { output = body.output, error = body.error }
+              if entry.image_reference and not native.has_error(body) and model_context.is_image_media(body.output) then
+                fields.image_occurrence = envelope.uuid_lite()
+              end
+              settle(entry, fields)
+            end
           elseif body.kind == native.capability_stream.kind then
             if entry and not publish(entry, action.stream, {
               stream = body.stream, text = body.text, skipped_bytes = body.skipped_bytes,

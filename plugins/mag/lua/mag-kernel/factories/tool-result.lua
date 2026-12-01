@@ -41,7 +41,7 @@ function M.prepare(r)
   }
   local output = r.output
   if output == nil then output = "" end
-  if not has_error(message) and model_context.is_image_media(output) then
+  if not has_error(message) and (model_context.is_image_media(output) or model_context.is_image_reference(output)) then
     message.content = output
   else
     message.output_path = r.output_path
@@ -83,7 +83,8 @@ function M.is_prepared(message)
   if size ~= nil and (type(size) ~= "number" or size <= 0 or math.tointeger(size) == nil) then
     return false
   end
-  return has_error(message) or type(message.content) == "string" or model_context.is_image_media(message.content)
+  return has_error(message) or type(message.content) == "string"
+    or model_context.is_image_media(message.content) or model_context.is_image_reference(message.content)
 end
 
 -- construct(id, params, emit, deps) -> instance

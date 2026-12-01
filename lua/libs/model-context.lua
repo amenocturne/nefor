@@ -162,11 +162,17 @@ function M.is_image_media(value)
     and value.data ~= ""
 end
 
+function M.is_image_reference(value)
+  return type(value) == "table" and value.type == "media"
+    and type(value.media_type) == "string" and value.media_type:sub(1, 6) == "image/"
+    and value.data == nil and type(value.occurrence) == "string" and value.occurrence ~= ""
+end
+
 -- Images retain their structured representation and do not share the text budget.
 function M.project_tool_contents(contents)
   local projected, entries, positions = {}, {}, {}
   for i, entry in ipairs(contents) do
-    if M.is_image_media(entry.value) then
+    if M.is_image_media(entry.value) or M.is_image_reference(entry.value) then
       projected[i] = entry.value
     else
       entries[#entries + 1] = entry

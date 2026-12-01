@@ -32,6 +32,18 @@ session-history cache. Consumers may mutate their returned tables without
 changing another consumer's view. Raw bus entries, replay ordering, targeting,
 and persistence remain unchanged.
 
+### Image occurrences in conversation history
+
+For a routed file-image tool, the correlated action result carries the image
+bytes on the bus. The tool result and accepted conversation fact carry an
+occurrence reference instead. For directly appended image facts, the append
+carries the bytes and the recorded event identifies that append occurrence.
+Only the recorded event, with the manager's accepted sequence, changes
+conversation state. Each history fold resolves the image from the preceding
+bus row; older recorded events with inline bytes are still readable. Display
+projections carry metadata, while model requests use the full image from the
+folded state. Cold import validates the references before admitting any rows.
+
 ## MAG authoring and runtime protocol ownership
 
 The `nefor` facade is an explicit authoring allowlist over the public modules.

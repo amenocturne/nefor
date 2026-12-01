@@ -17,6 +17,7 @@ local ids             = require("core.ids")
 local result_text     = require("nefor.mag_result_text")
 local error_value     = require("nefor.error")
 local replay = require("libs.sessions.replay")
+local images = require("libs.conversation-manager.image-occurrences")
 local conversation_projection = require("libs.agentic-loop.conversation_projection")
 local model_snapshot_data = require("nefor.model_snapshot")
 local mag_workspace = require("libs.mag-workspace")
@@ -208,6 +209,7 @@ local function new(opts, test_hooks)
   end
 
   local history = replay.reader()
+  local media = images.new()
   local historical = false
 
   local function loop_ready()
@@ -1672,6 +1674,7 @@ local function new(opts, test_hooks)
   end
 
   local function teardown_for_session_end()
+    media:reset()
     if restoring_opening() then interrupt_opening_inputs() end
     if state.lead_program.run_id then emit("mag", graph_protocol.kill_run { run_id = state.lead_program.run_id }) end
     release_lead_program()
@@ -1928,13 +1931,15 @@ local function new(opts, test_hooks)
     local body = decoded.body
     local kind = body.kind
 
+    if entry.target == nil then media:observe(body) end
     if entry.historical and (entry.target ~= nil or kind ~= conversation_protocol.fact_recorded.kind) then return end
     if not entry.historical then historical = history(kind, body) end
     -- Engine shutdown — sessions handles persistence; nothing for us.
     if kind == actor_protocol.shutdown.kind then return end
 
     if kind == conversation_protocol.fact_recorded.kind then
-      local err = state.conversation:apply_recorded(body.event, state.conversation_id)
+      local event, err = media:resolve(body)
+      if not err then err = state.conversation:apply_recorded(event, state.conversation_id) end
       if err then nefor.log.error("agentic-loop: recorded conversation fact rejected", err) end
       return
     end

@@ -2,6 +2,7 @@ local domain = require("libs.conversation-manager.domain")
 local chat_text = require("nefor.chat_text")
 local history_path = require("nefor.history_path")
 local model_context = require("libs.model-context")
+local images = require("libs.conversation-manager.image-occurrences")
 
 local M = {}
 
@@ -78,7 +79,12 @@ local function projected_message(conversation, message, include_provider_context
   for _, chunk in ipairs(chunks) do
     if chunk.kind == "text" and type(chunk.data) == "string" then text[#text + 1] = chunk.data end
     if chunk.kind == "reasoning" and type(chunk.data) == "string" then reasoning[#reasoning + 1] = chunk.data end
-    if chunk.kind == "structured" then structured[#structured + 1] = domain.copy(chunk.data) end
+    if chunk.kind == "structured" then
+      if display_tool_results and model_context.is_image_media(chunk.data) then
+        chunk.data = images.image_metadata(chunk.data)
+      end
+      structured[#structured + 1] = domain.copy(chunk.data)
+    end
   end
   for _, exchange_id in ipairs(message.exchange_ids) do
     local exchange = conversation.exchange_by_id[exchange_id]
@@ -109,7 +115,8 @@ local function projected_message(conversation, message, include_provider_context
       end
       -- The provider reads the image from local canonical context. Display
       -- projections keep the media type without copying the image body.
-      if display_tool_results and model_context.is_image_media(content) then
+      if display_tool_results and (model_context.is_image_media(content)
+          or model_context.is_image_reference(content) or images.is_image_metadata(content)) then
         tool_image_media_type, content = content.media_type, nil
       else
         content = domain.copy(content)
@@ -296,7 +303,7 @@ local function conversation_projection(conversation, include_provider_context, d
   local exchanges = {}
   for _, exchange in ipairs(conversation.exchanges) do
     if active_message_ids[exchange.message_id] then
-      exchanges[#exchanges + 1] = projected_exchange(exchange, display_tool_results and exchange.allocation == "continuation")
+      exchanges[#exchanges + 1] = projected_exchange(exchange, display_tool_results and (exchange.allocation == "continuation" or model_context.is_image_media(exchange.result)))
     end
   end
   local turns = {}
@@ -510,11 +517,14 @@ function M.change(after, event, previous_tool_call_id)
   elseif kind == "content_chunk_appended" then
     change.message_id = event.message_id
     change.chunk = domain.copy(event.chunk)
+    if change.chunk.kind == "structured" and model_context.is_image_media(change.chunk.data) then
+      change.chunk.data = images.image_metadata(change.chunk.data)
+    end
   elseif kind:sub(1, 5) == "tool_" then
     local exchange = after.exchange_by_id[event.exchange_id]
     -- Prepared continuation ends are not display text; only the batch
     -- release can publish the exact render.
-    change.exchange = projected_exchange(exchange, exchange.allocation == "continuation")
+    change.exchange = projected_exchange(exchange, exchange.allocation == "continuation" or model_context.is_image_media(exchange.result))
     if kind == "tool_result_recorded" or kind == "tool_error_recorded" then
       release_in_batch(change, after, after.message_by_id[exchange.message_id], {}, exchange)
     elseif kind == "tool_call_completed" and previous_tool_call_id ~= exchange.tool_call_id then

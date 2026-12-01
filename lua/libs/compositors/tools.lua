@@ -217,6 +217,7 @@ function M.capability_tools_spec(opts)
     by_call[call.id], by_action[id] = id, call
     if envelope.checked_emit_as(requester, nil, action_protocol.request {
       id = id, executor = actions.name, operation = operation, args = args,
+      image_reference = operation == "read_image" or nil,
     }) then return end
     detach(call)
     call.err("Capability invocation publication failed; prior effects are unknown")
@@ -322,6 +323,9 @@ function M.capability_tools_spec(opts)
       if body.error_code then
         source.result(call.id, { error = body.error, error_code = body.error_code })
       elseif tool_protocol.has_error(body) then call.err(body.error)
+      elseif body.image_occurrence then
+        call.ok({ type = "media", media_type = body.output.media_type,
+          filename = body.output.filename, occurrence = body.image_occurrence })
       else call.ok(body.output) end
     elseif body.kind == action_protocol.stream.kind then
       call.stream(body.stream, body.text, { skipped_bytes = body.skipped_bytes })

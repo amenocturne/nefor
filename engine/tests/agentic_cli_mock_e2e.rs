@@ -3150,3 +3150,177 @@ fn starter_cold_import_rejects_bad_rows_before_activation() {
         }
     }
 }
+
+#[test]
+fn starter_file_image_is_recorded_once_and_restored_without_effects() {
+    use serde_json::Value;
+    use std::fs;
+
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
+    let dir = isolated_starter("img-");
+    fs::write(dir.join("witness.png"), b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x04\x00\x00\x00\xb5\x1c\x0c\x02\x00\x00\x00\x0b\x49\x44\x41\x54\x78\xda\x63\xfc\xff\x1f\x00\x03\x03\x02\x00\xef\x9a\xf9\x7f\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82").unwrap();
+    fs::write(
+        dir.join("fixture-config/mock-provider/acceptance.lua"),
+        include_str!("agentic_cli_mock_e2e/image_occurrence_provider.lua"),
+    )
+    .unwrap();
+    let first = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--format",
+            "json",
+            "--prompt",
+            "open image witness",
+        ],
+    );
+    let result: Value = serde_json::from_str(&success(&first)).unwrap();
+    assert_eq!(result["status"], "success", "{result}");
+    let id = result["session_id"].as_str().unwrap();
+    let path = dir.join("data/nefor/sessions").join(format!("{id}.jsonl"));
+    let before = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        before.matches(PNG).count(),
+        1,
+        "one image in the live session"
+    );
+    let bodies = |log: &str| -> Vec<Value> {
+        log.lines()
+            .filter_map(|line| {
+                let row: Value = serde_json::from_str(line).unwrap();
+                let env: Value = serde_json::from_str(row["payload"].as_str()?).ok()?;
+                Some(env["body"].clone())
+            })
+            .collect()
+    };
+    let source = bodies(&before)
+        .into_iter()
+        .find(|b| b["output"]["data"] == PNG)
+        .unwrap();
+    assert_eq!(source["kind"], "action.result");
+    assert!(source["image_occurrence"].is_string());
+    let accepted = bodies(&before)
+        .into_iter()
+        .find(|b| {
+            b["kind"] == "conversation.fact.recorded"
+                && b["event"]["result"]["occurrence"] == source["image_occurrence"]
+        })
+        .unwrap();
+    assert!(accepted["event"]["sequence"].is_number());
+    fs::remove_file(dir.join("witness.png")).unwrap();
+    let resume_args = [
+        "--frontend",
+        "cli",
+        "--resume",
+        id,
+        "--prompt",
+        "fresh image witness",
+    ];
+    let assert_resume = |phase: &str| {
+        let resumed = run(&dir, &resume_args);
+        assert_eq!(success(&resumed).trim(), "resumed image", "{phase}");
+        let after = fs::read_to_string(&path).unwrap();
+        let tail = after
+            .strip_prefix(&before)
+            .expect("import preserved the original prefix");
+        assert_eq!(after.matches(PNG).count(), 1, "{phase}");
+        assert!(
+            !bodies(tail).iter().any(|b| matches!(
+                b["kind"].as_str(),
+                Some("tool.invoke" | "action.request" | "conversation.diagnostic")
+            )),
+            "{phase}"
+        );
+    };
+    assert_resume("legacy chunk replay");
+    fs::write(&path, &before).unwrap();
+    stage_starter_cold_import(&dir);
+    assert_resume("cold import");
+
+    // A pre-reference session only needs the original accepted event with inline bytes.
+    let source_row = before.lines().find(|line| line.contains(PNG)).unwrap();
+    let inline = before
+        .lines()
+        .filter(|line| *line != source_row)
+        .map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            if let Some(payload) = row["payload"].as_str() {
+                if let Ok(mut env) = serde_json::from_str::<Value>(payload) {
+                    if env["body"] == accepted {
+                        env["body"]["event"]["result"] = source["output"].clone();
+                        row["payload"] = Value::String(env.to_string());
+                        return row.to_string();
+                    }
+                }
+            }
+            line.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(&path, &inline).unwrap();
+    let resumed = run(&dir, &resume_args);
+    assert_eq!(success(&resumed).trim(), "resumed image");
+    let after_inline = fs::read_to_string(&path).unwrap();
+    assert!(after_inline.starts_with(&inline));
+    assert_eq!(after_inline.matches(PNG).count(), 1);
+
+    for (invalid, diagnostic) in [
+        (
+            before.replace(&format!("{source_row}\n"), ""),
+            "missing_image_occurrence",
+        ),
+        (
+            before.replace(source_row, &format!("{source_row}\n{source_row}")),
+            "ambiguous_image_occurrence",
+        ),
+    ] {
+        fs::write(&path, &invalid).unwrap();
+        let rejected = run(
+            &dir,
+            &[
+                "--frontend",
+                "cli",
+                "--format",
+                "json",
+                "--resume",
+                id,
+                "--prompt",
+                "fresh image witness",
+            ],
+        );
+        assert_eq!(rejected.status.code(), Some(1));
+        let outcome: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        assert_eq!(outcome["error"]["code"], "session_failure");
+        assert!(
+            outcome["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(diagnostic),
+            "{outcome}"
+        );
+        assert!(outcome["session_id"].is_null());
+        assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+    }
+    let observations: Vec<Value> = fs::read_to_string(dir.join("image-provider.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        observations
+            .iter()
+            .map(|b| b["phase"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["initial", "live", "resume", "resume", "resume"]
+    );
+    for observation in &observations[1..] {
+        let messages = observation["messages"].as_array().unwrap();
+        let tools: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["content"]["data"], PNG);
+        assert_eq!(tools[0]["content"]["media_type"], "image/png");
+        assert_eq!(tools[0]["content"]["filename"], "witness.png");
+    }
+}

@@ -20,6 +20,7 @@ local function image_admission(reader, sessions)
   local data = string.rep("a", 5592405) .. "A=="
   local media = { type = "media", media_type = "image/png", filename = "fixture.png", data = data }
   local completion, canonical, settlement, requested, ready, provider_ready
+  local occurrences = require("libs.conversation-manager.image-occurrences").new()
   local function seed()
     local function append(id, kind, fields)
       fields.kind, fields.event_id, fields.conversation_id = kind, id, conversation_id
@@ -46,12 +47,14 @@ local function image_admission(reader, sessions)
   actor.spawn { name = "image-admission-driver", receive_msg = function(entry)
     local env = nefor.json.decode(entry.payload)
     local b = env.body
+    local source_occurrence = occurrences:observe(b)
+    if source_occurrence then canonical = #entry.payload + 1 end
     if b.kind == "sessions.session_start" then
       session_id = b.session_id
       if not resuming then seed() end
     elseif b.kind == "conversation.fact.recorded" and b.event.event_id == "media" then
-      assert(b.event.result.data == data)
-      canonical = #entry.payload + 1
+      assert(b.event.result.data == nil and #entry.payload < 4096)
+      assert(assert(occurrences:resolve(b)).result.data == data)
     elseif b.kind == "conversation.projection.delta" and b.conversation_id == conversation_id then
       if b.change.kind == "tool_result_recorded" then
         settlement = #entry.payload + 1
@@ -78,7 +81,21 @@ local function image_admission(reader, sessions)
         completion = completion or 0 }); f:close()
       nefor.engine.shutdown { code = 0, reason = "image admission fixture complete", grace_ms = 1000 }
     end
-    if ready and provider_ready and not requested then request() end
+    if ready and provider_ready and not requested then
+      local runtime = require("libs.conversation-manager.runtime")
+      local late = runtime.build { emit = function() end }
+      nefor.bus.on_event("*", function(row, before_attachment)
+        late.receive_msg(row, before_attachment)
+        if not requested then
+          local context = late._internals.reader():context(conversation_id)
+          if context and context.messages[2] then
+            assert(context.messages[2].content.data == data, "late fold lost image bytes")
+            request()
+          end
+        end
+      end)
+      ready = false
+    end
   end }
   if resuming then
     local f = assert(io.open(DIR .. "/image-seed.json", "r"))
