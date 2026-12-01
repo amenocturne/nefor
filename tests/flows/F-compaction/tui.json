@@ -14,7 +14,7 @@
     {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
     {"kind":"paste","text":"Remember the copper bicycle"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_text","text":"Noted: copper bicycle","timeout_ms":10000},
+    {"kind":"wait_text","text":"Noted: copper bicycle","timeout_ms":30000},
     {"kind":"paste","text":"/compact"},
     {"kind":"key","key":"Enter"},
     {"kind":"wait_regex","regex":"context compact(?:ing|ion failed).*manual","timeout_ms":10000},

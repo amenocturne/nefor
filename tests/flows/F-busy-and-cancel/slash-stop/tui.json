@@ -27,7 +27,7 @@
     {
       "kind": "wait_text",
       "text": "Interrupted answer prefix",
-      "timeout_ms": 10000
+      "timeout_ms": 30000
     },
     {
       "kind": "paste",

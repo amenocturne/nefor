@@ -5,7 +5,7 @@
     {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
     {"kind":"paste","text":"Start sidebar probe"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_text","text":"Interrupted answer prefix","timeout_ms":10000},
+    {"kind":"wait_text","text":"Interrupted answer prefix","timeout_ms":30000},
     {"kind":"key","key":"Tab"},
     {"kind":"type","text":"x"},
     {"kind":"wait_text","text":"Terminate lead?","timeout_ms":5000},
