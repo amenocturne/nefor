@@ -164,6 +164,7 @@ async fn run(policy: Denied) -> Result<(), TransportError> {
     state.pending.clear();
     state.preparing.clear();
     state.awaiting_approval.clear();
+    state.awaiting_dispatch.clear();
     result?;
     send_event(&out_tx, goodbye_body()).await?;
     drop(out_tx);
@@ -279,6 +280,7 @@ struct PendingApproval {
     invocation: Option<Value>,
     allowlist: Option<Value>,
     approval_policy: ApprovalPolicy,
+    caller_dispatch: bool,
 }
 
 struct GateState {
@@ -297,6 +299,8 @@ struct GateState {
     preparing: HashMap<String, PendingApproval>,
     /// Active permission requests keyed by provider's outer id.
     awaiting_approval: HashMap<String, PendingApproval>,
+    /// Approved calls whose tools node has not yet requested execution.
+    awaiting_dispatch: HashMap<String, PendingApproval>,
     /// Monotonic counter for inner-id minting.
     inner_id_counter: u64,
     /// Tools denied with `--deny`.
@@ -315,6 +319,7 @@ impl GateState {
             pending: HashMap::new(),
             preparing: HashMap::new(),
             awaiting_approval: HashMap::new(),
+            awaiting_dispatch: HashMap::new(),
             inner_id_counter: 0,
             denied,
             mode: GateMode::Safe,
@@ -397,11 +402,24 @@ async fn dispatch_event(
     let cancel_kind = format!("{PLUGIN_NAME}.tool.cancel");
     let set_mode_kind = format!("{PLUGIN_NAME}.set_mode");
 
+    let execute_kind = format!("{PLUGIN_NAME}.tool.execute_approved");
+
     let approved = match kind {
-        "tool.prepared" => settle_prepared(out_tx, body, state).await?,
+        "tool.prepared" | "tool.prepared_for_caller" => {
+            settle_prepared(out_tx, body, state).await?
+        }
         "tool.permission_response" => settle_permission_response(out_tx, body, state).await?,
         _ if kind == advertise_kind => return handle_tools_advertise(out_tx, body, state).await,
         _ if kind == invoke_kind => return handle_tool_invoke(out_tx, body, state).await,
+        _ if kind == execute_kind => {
+            let Some(id) = body.get("id").and_then(Value::as_str) else {
+                return Ok(());
+            };
+            if let Some(call) = state.awaiting_dispatch.remove(id) {
+                execute(out_tx, state, call).await?;
+            }
+            return Ok(());
+        }
         _ if kind == cancel_kind => return handle_tool_cancel(out_tx, body, state).await,
         "tool.stream" => return handle_tool_stream(out_tx, body, state).await,
         "tool.result" => return handle_tool_result(out_tx, body, state).await,
@@ -409,7 +427,21 @@ async fn dispatch_event(
         _ => return Ok(()),
     };
     if let Some(call) = approved {
-        execute(out_tx, state, call).await?;
+        if call.caller_dispatch {
+            let outer_id = call.outer_id.clone();
+            let approved = Map::from_iter([
+                ("kind".into(), Value::String("tool.approved".into())),
+                ("id".into(), Value::String(outer_id.clone())),
+            ]);
+            if let Err(error) = send_event(out_tx, approved).await {
+                state.pending.remove(&call.inner_id);
+                send_event(out_tx, forward_cancel_body(&call.source, &call.inner_id)).await?;
+                return admission_failure(out_tx, &outer_id, error).await;
+            }
+            state.awaiting_dispatch.insert(outer_id, call);
+        } else {
+            execute(out_tx, state, call).await?;
+        }
     }
     Ok(())
 }
@@ -941,6 +973,7 @@ async fn handle_tool_invoke(
             invocation,
             allowlist: allowlist.map(|values| Value::Array(values.clone())),
             approval_policy,
+            caller_dispatch: false,
         },
     )
     .await
@@ -981,9 +1014,11 @@ async fn settle_prepared(
     let Some(inner_id) = body.get("id").and_then(Value::as_str) else {
         return Ok(None);
     };
-    let Some(call) = state.preparing.remove(inner_id) else {
+    let Some(mut call) = state.preparing.remove(inner_id) else {
         return Ok(None);
     };
+    call.caller_dispatch =
+        body.get("kind").and_then(Value::as_str) == Some("tool.prepared_for_caller");
     let approval_policy = call.approval_policy;
     let stated_reason = body
         .get("reason")
@@ -1033,7 +1068,14 @@ async fn settle_prepared(
             }
         }
     };
-    match verdict(approval_policy, state.mode, assessment) {
+    let decision =
+        if call.caller_dispatch && state.mode == GateMode::Auto && assessment == Assessment::Unsure
+        {
+            Verdict::Deny
+        } else {
+            verdict(approval_policy, state.mode, assessment)
+        };
+    match decision {
         Verdict::Run => return Ok(Some(call)),
         Verdict::Ask => {
             let request = permission_request_body(&call, approval_policy, reason);
@@ -1124,6 +1166,7 @@ async fn handle_tool_cancel(
     };
 
     let canceled_approval = state.awaiting_approval.remove(&outer_id).is_some();
+    state.awaiting_dispatch.remove(&outer_id);
     let mut forwards = state
         .pending
         .iter()
@@ -1198,6 +1241,7 @@ async fn handle_tool_result(
     state
         .awaiting_approval
         .retain(|_, call| call.inner_id != inner_id);
+    state.awaiting_dispatch.remove(&pending.outer_id);
     let mut out = body.clone();
     out.insert("kind".into(), Value::String("tool.result".into()));
     out.insert("id".into(), Value::String(pending.outer_id.clone()));
@@ -1559,6 +1603,7 @@ mod tests {
             outer_id: "outer".into(),
             inner_id: "gate-1".into(),
             approval_policy: ApprovalPolicy::Default,
+            caller_dispatch: false,
             source: "source".into(),
             name: "test".into(),
             args,
@@ -2321,7 +2366,7 @@ mod tests {
             assert_eq!(prepare["kind"], "basic-tools.tool.prepare");
             relay(prepare);
             let prepared = one();
-            assert_eq!(prepared["kind"], "tool.prepared");
+            assert_eq!(prepared["kind"], "tool.prepared_for_caller");
             dispatch_event(&tx, prepared.as_object().unwrap(), &mut state)
                 .await
                 .unwrap();
@@ -2336,6 +2381,13 @@ mod tests {
                     .await
                     .unwrap();
             }
+            let allowed = next(&mut rx);
+            assert_eq!(allowed, json!({"kind":"tool.approved", "id":outer}));
+            assert!(rx.try_recv().is_err() && drain().is_empty());
+            let resume = json!({"kind":"tool-gate.tool.execute_approved", "id":outer});
+            dispatch_event(&tx, resume.as_object().unwrap(), &mut state)
+                .await
+                .unwrap();
             let execute = next(&mut rx);
             assert_eq!(execute["kind"], "basic-tools.tool.invoke");
             relay(execute);
@@ -2423,7 +2475,7 @@ mod tests {
               })
               engine.send = function(wire)
                 local body = json.decode(wire).body
-                if body.kind == "tool.prepared" or (reject_terminal and body.kind == "tool.result") then
+                if body.kind == "tool.prepared_for_caller" or (reject_terminal and body.kind == "tool.result") then
                   assert(body.id == prepare.id)
                   rejected[#rejected + 1] = body.kind
                   error("injected admission rejection", 0)
@@ -2439,7 +2491,7 @@ mod tests {
                   call.decided("safe")
                 end
               end)
-              assert(rejected[1] == "tool.prepared", "prepare publication was not rejected")
+              assert(rejected[1] == "tool.prepared_for_caller", "prepare publication was not rejected")
               assert(ok, "prepare rejection escaped as " ..
                 (type(raised) == "table" and raised.kind or tostring(raised)))
               assert(call.settled(), "source retained a rejected prepare")
@@ -2478,7 +2530,10 @@ mod tests {
                     .collect::<mlua::Result<Vec<_>>>()
                     .unwrap();
                 if reject_terminal {
-                    assert_eq!(rejected, ["tool.prepared", "tool.result", "tool.result"]);
+                    assert_eq!(
+                        rejected,
+                        ["tool.prepared_for_caller", "tool.result", "tool.result"]
+                    );
                     assert_eq!(
                         sent.len().unwrap(),
                         0,
@@ -2494,7 +2549,7 @@ mod tests {
                     assert_eq!(cancel["kind"], "basic-tools.tool.cancel");
                     assert_eq!(cancel["id"], prepare["id"]);
                 } else {
-                    assert_eq!(rejected, ["tool.prepared"]);
+                    assert_eq!(rejected, ["tool.prepared_for_caller"]);
                     assert_eq!(
                         sent.len().unwrap(),
                         1,
@@ -4284,6 +4339,137 @@ mod tests {
         )
         .await;
         assert_eq!(next(&mut rx)["kind"], "tools.tool.invoke");
+    }
+
+    #[tokio::test]
+    async fn file_call_waits_for_tools_node_after_actual_approval() {
+        for (mode, assessment, disposition) in [
+            (GateMode::Safe, "safe", "automatic"),
+            (GateMode::Safe, "unsure", "popup"),
+            (GateMode::Safe, "unsure", "refuse"),
+            (GateMode::Safe, "unsure", "cancel_popup"),
+            (GateMode::Auto, "unsure", "refuse_auto"),
+            (GateMode::Yolo, "denied", "automatic"),
+            (GateMode::Yolo, "safe", "cancel_approved"),
+            (GateMode::Safe, "safe", "cancel_running"),
+        ] {
+            let (tx, mut rx) = mpsc::channel(16);
+            let mut state = make_state();
+            state.mode = mode;
+            let advertisement = advertise_body(
+                "basic-tools",
+                json!([{
+                    "name": "write_file", "description": "", "parameters": {}
+                }]),
+            );
+            handle_tools_advertise(&tx, &advertisement, &mut state)
+                .await
+                .unwrap();
+            assert_eq!(next(&mut rx)["kind"], "tool.register");
+            let feed = |kind: &str| json!({"kind": kind, "id": "outer-1"});
+            let dispatch = feed("tool-gate.tool.execute_approved");
+            let cancel = feed("tool-gate.tool.cancel");
+            let mut approve = feed("tool.permission_response");
+            approve["decision"] = json!("approve");
+            approve["args"] = json!({"path":"approved-edit.txt", "new_string":"per-call"});
+            let mut refuse = feed("tool.permission_response");
+            refuse["decision"] = json!("deny");
+            let request = json!({"id":"outer-1","name":"write_file","args":{"path":"original"},"approval_policy":"Default"});
+            handle_tool_invoke(&tx, request.as_object().unwrap(), &mut state)
+                .await
+                .unwrap();
+            let prepare = next(&mut rx);
+            assert_eq!(prepare["kind"], "basic-tools.tool.prepare");
+            let prepared = json!({"kind":"tool.prepared_for_caller", "id":prepare["id"], "decision":assessment,"reason":"test verdict"});
+            dispatch_event(&tx, dispatch.as_object().unwrap(), &mut state)
+                .await
+                .unwrap();
+            dispatch_event(&tx, prepared.as_object().unwrap(), &mut state)
+                .await
+                .unwrap();
+            if mode == GateMode::Safe && assessment == "unsure" {
+                assert_eq!(next(&mut rx)["kind"], "chat.tool.permission_request");
+                dispatch_event(&tx, dispatch.as_object().unwrap(), &mut state)
+                    .await
+                    .unwrap();
+                assert!(rx.try_recv().is_err(), "dispatch while popup open");
+                let decision = match disposition {
+                    "refuse" => &refuse,
+                    "cancel_popup" => &cancel,
+                    _ => &approve,
+                };
+                dispatch_event(&tx, decision.as_object().unwrap(), &mut state)
+                    .await
+                    .unwrap();
+            }
+            if !matches!(disposition, "refuse" | "cancel_popup" | "refuse_auto") {
+                let allowed = next(&mut rx);
+                assert_eq!(allowed["kind"], "tool.approved");
+                assert_eq!(allowed["id"], "outer-1");
+                assert!(rx.try_recv().is_err(), "approval executed independently");
+                if disposition == "cancel_approved" {
+                    dispatch_event(&tx, cancel.as_object().unwrap(), &mut state)
+                        .await
+                        .unwrap();
+                } else {
+                    dispatch_event(&tx, dispatch.as_object().unwrap(), &mut state)
+                        .await
+                        .unwrap();
+                    let invoke = next(&mut rx);
+                    assert_eq!(invoke["kind"], "basic-tools.tool.invoke");
+                    assert_eq!(invoke["id"], prepare["id"]);
+                    assert_eq!(
+                        &invoke["args"],
+                        if disposition == "popup" {
+                            &approve["args"]
+                        } else {
+                            &request["args"]
+                        }
+                    );
+                    if disposition == "cancel_running" {
+                        dispatch_event(&tx, cancel.as_object().unwrap(), &mut state)
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+            let late_result =
+                json!({"kind":"tool.result","id":prepare["id"],"output":"native result"});
+            let completed = matches!(disposition, "automatic" | "popup");
+            dispatch_event(&tx, late_result.as_object().unwrap(), &mut state)
+                .await
+                .unwrap();
+            let first = next(&mut rx);
+            let result = if completed {
+                first
+            } else {
+                let second = next(&mut rx);
+                let (cancel, result) = if first["kind"] == "basic-tools.tool.cancel" {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                assert_eq!(cancel["kind"], "basic-tools.tool.cancel", "{disposition}");
+                assert_eq!(cancel["id"], prepare["id"]);
+                result
+            };
+            assert_eq!(result["kind"], "tool.result");
+            assert_eq!(result["id"], "outer-1");
+            assert_eq!(
+                result["output"].as_str(),
+                completed.then_some("native result")
+            );
+            for stale in [&approve, &prepared, &dispatch, &late_result, &cancel] {
+                dispatch_event(&tx, stale.as_object().unwrap(), &mut state)
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                rx.try_recv().is_err(),
+                "stale messages settled or executed twice"
+            );
+            assert!(state.pending.is_empty() && state.awaiting_dispatch.is_empty());
+        }
     }
 
     #[tokio::test]

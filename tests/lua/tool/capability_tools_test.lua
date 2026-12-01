@@ -427,7 +427,7 @@ do
     routed(spec, {
       kind = spec.name .. ".tool.prepare", id = id, name = name, args = args, approval_policy = policy,
     })
-    local prepared = last_sent("tool.prepared", id)
+    local prepared = last_sent("tool.prepared_for_caller", id)
     assert(prepared, name .. " answers the prepare request under " .. policy)
     return prepared.decision, prepared.reason
   end
@@ -472,7 +472,7 @@ do
   routed(basic, {
     kind = "basic-tools.tool.prepare", id = "no-policy", name = "read_file", args = { path = "x" },
   })
-  eq(last_sent("tool.prepared", "no-policy"), nil, "nothing is decided without a policy")
+  eq(last_sent("tool.prepared_for_caller", "no-policy"), nil, "nothing is decided without a policy")
   eq(last_sent("tool.result", "no-policy").error,
     "read_file: this call could not be decided: no approval policy `nil`; the caller must state one of ReadOnly, Default",
     "the caller is told what is missing")
@@ -489,13 +489,13 @@ eq(last_sent("basic-tools.hello").version, "v", "hello republished")
 
 local send = nefor.engine.send
 nefor.engine.send = function(payload)
-  if json.decode(payload).body.kind == "tool.prepared" then error("frame_too_large") end
+  if json.decode(payload).body.kind == "tool.prepared_for_caller" then error("frame_too_large") end
   return send(payload)
 end
 local before_prepare = #delivered
 routed(basic, { kind = "basic-tools.tool.prepare", id = "rejected-prepare", name = "read_file",
   args = { path = "x" }, approval_policy = "ReadOnly" })
-eq(last_sent("tool.prepared", "rejected-prepare"), nil, "rejected prepare did not publish")
+eq(last_sent("tool.prepared_for_caller", "rejected-prepare"), nil, "rejected prepare did not publish")
 eq(last_sent("tool.result", "rejected-prepare").error_code, "output_rejected", "prepare has a checked terminal fallback")
 eq(#delivered, before_prepare, "no native execution on rejected prepare")
 nefor.engine.send = send

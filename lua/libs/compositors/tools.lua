@@ -232,9 +232,11 @@ function M.capability_tools_spec(opts)
 
   local source
   local function publish(body)
+    local prepared = body.kind == tool_protocol.prepared.kind
+    if prepared then body.kind = "tool.prepared_for_caller" end
     local admitted = envelope.checked_emit_as(name, nil, body)
     if admitted then return end
-    if body.kind == tool_protocol.prepared.kind then
+    if prepared then
       -- The gate accepts a terminal result while still waiting for preparation.
       source.result(body.id, { error_code = "output_rejected",
         error = "Capability preparation response publication failed" })

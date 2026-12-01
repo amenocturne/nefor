@@ -1,4 +1,5 @@
--- The tool gate decides approval for pending calls.
+-- The tool gate decides approval for pending calls. For file tools the node
+-- explicitly hands off execution only after the gate has allowed the call.
 -- The factory forwards the agent's policy and tool scope, then
 -- emits one handle for the batch so the next turn sees all answers together.
 
@@ -224,7 +225,7 @@ function M.construct(id, params, emit, deps)
 
     batch_seq = batch_seq + 1
     local bid = batch_seq
-    batches[bid] = { expected = #calls, received = 0, results = {}, output_paths = {}, interrupted = {}, call_refs = by_index,
+    batches[bid] = { expected = #calls, received = 0, results = {}, output_paths = {}, interrupted = {}, dispatched = {}, call_refs = by_index,
       standalone = input_tag == PENDING_CALLS, control_metadata = control_metadata,
       cancel_group = metadata and metadata.cancel_group }
 
@@ -278,6 +279,14 @@ function M.construct(id, params, emit, deps)
     local input = activation.messages[1]
     return handle_calls(input.message.value, input.tag, activation.firing_id,
       input.arrival and input.arrival.control_metadata)
+  end
+
+  function instance.handle_observation(observation, ref)
+    if observation.operation ~= "tool_approved" or not ref then return end
+    local batch = batches[ref.batch]
+    if not batch or batch.results[ref.index] or batch.dispatched[ref.index] then return end
+    batch.dispatched[ref.index] = true
+    emit(sign({ kind = "tool.execute_approved", id = observation.id }))
   end
 
   -- Routing cancels in-flight tool requests before this handler drops batches.

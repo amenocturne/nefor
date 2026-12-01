@@ -482,9 +482,12 @@ async fn flush_emits(
             for envelope in envelopes {
                 if let Err(error) = send_event(out_tx, envelope).await {
                     if !admission_rejection(&error) || kind == "tool.cancel" || kind == "conversation.context.compact.cancel" { return Err(error); }
-                    if kind == "tool.invoke" {
+                    if matches!(kind.as_str(), "tool.invoke" | bridge::TOOL_EXECUTE_APPROVED) {
                         if let Some(id) = &id {
                             bridge.forget(id);
+                            if kind == bridge::TOOL_EXECUTE_APPROVED {
+                                send_event(out_tx, bridge.gate_cancel(id)).await?;
+                            }
                             if host.bus_response(id, None, Some(OUTPUT_FAILURE), None)?.is_some() {
                                 continue;
                             }
@@ -817,6 +820,13 @@ async fn handle_event(
         }
         BASH_STREAM_KIND if !active.is_empty() && !in_reply_to.is_some_and(|id| bridge.owns_action(id)) => {
             handle_tool_stream(out_tx, body, host, bridge).await
+        }
+        bridge::TOOL_APPROVED if bridge.is_tool_gate(source) && !active.is_empty() => {
+            if let Some(id) = in_reply_to {
+                host.bus_observation(id, "tool_approved", "", &Value::Null)?;
+                flush_emits(out_tx, host, bridge).await?;
+            }
+            Ok(())
         }
         TOOL_RESULT_KIND if !active.is_empty() && !in_reply_to.is_some_and(|id| bridge.owns_action(id)) => {
             handle_tool_result(out_tx, body, host, active, bridge).await

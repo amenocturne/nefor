@@ -19,6 +19,8 @@ pub const ACTION_STREAM: &str = "action.stream";
 
 const TOOL_INVOKE: &str = "tool.invoke";
 const TOOL_CANCEL: &str = "tool.cancel";
+pub const TOOL_APPROVED: &str = "tool.approved";
+pub const TOOL_EXECUTE_APPROVED: &str = "tool.execute_approved";
 const PROVIDER_INVOKE_REQUEST: &str = "conversation.provider.invoke.request";
 const PROVIDER_CANCEL_REQUEST: &str = "conversation.provider.cancel.request";
 const PROVIDER_EVENT: &str = "conversation.provider.event";
@@ -56,6 +58,14 @@ impl CapabilityBridge {
         }
     }
 
+    pub fn is_tool_gate(&self, source: &str) -> bool {
+        source == self.gate
+    }
+
+    pub fn gate_cancel(&self, id: &str) -> Map<String, Value> {
+        gate_cancel(&self.gate, id)
+    }
+
     pub fn forget(&mut self, request_id: &str) {
         self.pending_providers.remove(request_id);
         self.pending_actions.remove(request_id);
@@ -68,13 +78,20 @@ impl CapabilityBridge {
 
     pub fn translate_emit(
         &mut self,
-        body: Map<String, Value>,
+        mut body: Map<String, Value>,
     ) -> Result<Vec<Map<String, Value>>, &'static str> {
         const RETIRED_MARKER: &str = "workflow_node";
         const REJECTION: &str =
             "tool.invoke no longer accepts `workflow_node`; use the workflow action endpoint";
         Ok(match body.get("kind").and_then(Value::as_str) {
             Some(TOOL_CANCEL) => self.translate_cancel(&body),
+            Some(TOOL_EXECUTE_APPROVED) => {
+                body.insert(
+                    "kind".into(),
+                    Value::String(format!("{}.{TOOL_EXECUTE_APPROVED}", self.gate)),
+                );
+                vec![body]
+            }
             Some(TOOL_INVOKE) if body.contains_key(RETIRED_MARKER) => return Err(REJECTION),
             Some(TOOL_INVOKE)
                 if body.get("class").and_then(Value::as_str) == Some(ACTION_CLASS) =>
