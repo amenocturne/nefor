@@ -376,65 +376,21 @@ async fn run(script: Option<&PathBuf>) -> Result<(), TuiError> {
                 None => break,
             },
             maybe_evt = term_events.next() => {
-                fn apply_term_event(engine: &mut Engine, evt: Event) -> Result<(), TuiError> {
-                    match evt {
-                        Event::Key(k) => {
-                            if let Some(km) = from_key_event(&k) {
-                                if is_clipboard_image_paste_key(&km) && engine.has_focused_text_input()? {
-                                    match save_system_clipboard_image() {
-                                        Ok(Some(path)) => {
-                                            let path = path.to_string_lossy();
-                                            engine.handle_paste(&path)?;
-                                            return Ok(());
-                                        }
-                                        Ok(None) => {}
-                                        Err(e) => {
-                                            tracing::warn!(error = %e, "clipboard image paste failed");
-                                        }
-                                    }
-                                }
-                                engine.handle_key(km)?;
-                            }
-                        }
-                        Event::Resize(w, h) => engine.handle_resize(w, h)?,
-                        Event::Mouse(m) => {
-                            if let Some(mm) = from_mouse_event(&m) {
-                                engine.handle_mouse(mm)?;
-                            }
-                        }
-                        Event::Paste(text) => engine.handle_paste(&text)?,
-                        _ => {}
-                    }
-                    Ok(())
-                }
-                match maybe_evt {
-                    Some(Ok(evt)) => apply_term_event(&mut engine, evt)?,
-                    Some(Err(e)) => tracing::warn!(error = %e, "crossterm event error"),
-                    None => break,
-                }
-                // Drain all remaining queued terminal events before
-                // rendering. Without this, rapid scroll/key events each
-                // trigger a full render — the user sees sluggish scroll
-                // that "catches up" instead of responsive movement.
-                // Uses crossterm's synchronous poll/read (not the async
-                // EventStream) to avoid interfering with the stream's
-                // internal escape-sequence parser state.
-                let mut drain_count = 0u32;
-                while drain_count < 64 {
+                let Some(first) = maybe_evt else { break };
+                // Keep the bounded synchronous drain: EventStream and
+                // poll/read share crossterm's internal parser state.
+                let queued = std::iter::from_fn(|| {
                     match crossterm::event::poll(Duration::ZERO) {
-                        Ok(true) => match crossterm::event::read() {
-                            Ok(evt) => {
-                                apply_term_event(&mut engine, evt)?;
-                                drain_count += 1;
-                            }
-                            Err(e) => {
-                                tracing::warn!(error = %e, "crossterm event error");
-                                drain_count += 1;
-                            }
-                        },
-                        _ => break,
+                        Ok(true) => Some(crossterm::event::read()),
+                        _ => None,
                     }
-                }
+                });
+                pump_terminal_events(
+                    &mut engine,
+                    &mut tty_main,
+                    &mut last_render,
+                    std::iter::once(first).chain(queued.take(64)),
+                )?;
             },
             _ = anim_tick.tick() => {
                 if engine.has_scheduled_dispatches() {
@@ -487,6 +443,63 @@ async fn run(script: Option<&PathBuf>) -> Result<(), TuiError> {
     Ok(())
 }
 
+fn pump_terminal_events(
+    engine: &mut Engine,
+    tty: &mut impl std::io::Write,
+    last_render: &mut std::time::Instant,
+    events: impl IntoIterator<Item = std::io::Result<Event>>,
+) -> Result<(), TuiError> {
+    enum Action {
+        Key(nefor_tui::input::KeyMessage),
+        Mouse(nefor_tui::mouse::MouseMessage),
+        Paste(String),
+    }
+
+    for event in events {
+        let action = match event {
+            Ok(Event::Key(key)) => from_key_event(&key).map(Action::Key),
+            Ok(Event::Mouse(mouse)) => from_mouse_event(&mouse).map(Action::Mouse),
+            Ok(Event::Paste(text)) if !text.is_empty() => Some(Action::Paste(text)),
+            Ok(Event::Resize(w, h)) => {
+                engine.handle_resize(w, h)?;
+                None
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "crossterm event error");
+                None
+            }
+            _ => None,
+        };
+        let Some(action) = action else { continue };
+
+        // Focus, the controlled draft, and mouse hit rectangles all come
+        // from the painted tree. Don't let frame throttling route another
+        // action against old state, or reconcile without painting.
+        paint(engine, tty, last_render)?;
+        if engine.needs_render() {
+            return Err(TuiError::InputFrameSkipped);
+        }
+        match action {
+            Action::Key(key) => {
+                if is_clipboard_image_paste_key(&key) && engine.has_focused_text_input()? {
+                    match save_system_clipboard_image() {
+                        Ok(Some(path)) => {
+                            engine.handle_paste(&path.to_string_lossy())?;
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(e) => tracing::warn!(error = %e, "clipboard image paste failed"),
+                    }
+                }
+                engine.handle_key(key)?;
+            }
+            Action::Mouse(mouse) => engine.handle_mouse(mouse)?,
+            Action::Paste(text) => engine.handle_paste(&text)?,
+        }
+    }
+    Ok(())
+}
+
 fn paint(
     engine: &mut Engine,
     tty: &mut impl std::io::Write,
@@ -526,6 +539,9 @@ fn process_envelope(engine: &mut Engine, env: Envelope, shutdown: &mut bool) -> 
         }
     }
 }
+
+#[cfg(test)]
+mod terminal_pump_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1362,6 +1362,11 @@ impl Engine {
         Ok(true)
     }
 
+    /// Whether the current state still needs a successful render.
+    pub fn needs_render(&self) -> bool {
+        self.needs_render
+    }
+
     /// Render if dirty. Returns the ANSI bytes; `None` means "no work".
     pub fn render_if_dirty(&mut self) -> Result<Option<Vec<u8>>, TuiError> {
         if !self.needs_render {
