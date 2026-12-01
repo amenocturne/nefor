@@ -13,7 +13,12 @@ type AgentConfig {
   // nefor.general_tools uses the session's configured approval behaviour.
   // A custom Toolset supplies its own policy and exact list of tool names.
   toolset: nefor.contracts.Toolset,
+  workflow_start: nefor.actors.WorkflowStart,
 }
+
+// Opt in to deferred results from the starter's workflow-start tool.
+let start_workflows = nefor.actors.WorkflowStart.Tool("mag-apply")
+let no_workflow_start = nefor.actors.WorkflowStart.Disabled
 
 // "current" is the runtime snapshot binding, not a workflow model choice.
 let resolve_model: fn(Unit) -> nefor.actors.AuthoredModel = |value| => nefor.actors.AuthoredModel.ModelProfile(nefor.actors.model_profile("current"))
@@ -22,9 +27,12 @@ let resolve_model: fn(Unit) -> nefor.actors.AuthoredModel = |value| => nefor.act
 let agent<I, O>: fn(String, AgentConfig) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, config| => nefor.actors.agent<Unit, I, O>(
   id,
   resolve_model,
-  nefor.actors.AgentConfig<Unit> {
-    model: nil,
-    system: get(config, "system"),
-    toolset: get(config, "toolset"),
+  nefor.actors.WorkerConfig<Unit> {
+    agent: nefor.actors.AgentConfig<Unit> {
+      model: nil,
+      system: get(config, "system"),
+      toolset: get(config, "toolset"),
+    },
+    workflow_start: get(config, "workflow_start"),
   },
 )

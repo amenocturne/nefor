@@ -29,6 +29,7 @@ type DevelopmentConfig {
 // mode.
 let reviewer_config = agents.AgentConfig {
   system: "Review the task and return concrete ReviewComment values with repository-relative path, source line, and actionable body.",
+  workflow_start: agents.start_workflows,
   toolset: general_tools
 }
 
@@ -58,6 +59,7 @@ let development_workflow: fn(String, DevelopmentConfig) -> Node<DevelopmentTask,
 
   let implementer = agents.agent<(DevelopmentTask, Worktree), Implementation>(str(id, ".implementer"), agents.AgentConfig {
       system: "Implement the task in its worktree.",
+    workflow_start: agents.start_workflows,
     toolset: general_tools
   })
   let implemented: Node<DevelopmentTask, Result<AgentError, Implementation>> = implementation_input >>> implementer
@@ -104,6 +106,7 @@ let reviewed = development_task >>> development
 // repacks it.
 let decide = agents.agent<Review, Either<Approved, NeedChanges>>("decide", agents.AgentConfig {
   system: "Classify the review.",
+  workflow_start: agents.start_workflows,
   toolset: general_tools
 })
 let decided = and_then("decided", reviewed, decide)
@@ -116,12 +119,14 @@ let branched = result_map(decided, choose("decision", approved, changes))
 // ordinary typed worker node to every occurrence and preserves completion.
 let planner = agents.agent<Either<Approved, NeedChanges>, DynamicList<Followup>>("planner", agents.AgentConfig {
   system: "Return ordered follow-up investigations.",
+  workflow_start: agents.start_workflows,
   toolset: general_tools
 })
 let planned = and_then("planned", branched, planner)
 
 let followup_worker = agents.agent<Followup, Finding>("followup-worker", agents.AgentConfig {
   system: "Consume the typed Followup input, perform that investigation, and return its Finding.",
+  workflow_start: agents.start_workflows,
   toolset: general_tools
 })
 let workers = traverse("followups", followup_worker)
@@ -133,6 +138,7 @@ let investigated = and_then("investigated", planned, workers_in_result)
 let result_context = context<Result<AgentError, Finding>>("followup-context")
 let integrator = agents.agent<ProviderInput, FinalSummary>("integrator", agents.AgentConfig {
   system: "Integrate the ordered findings.",
+  workflow_start: agents.start_workflows,
   toolset: general_tools
 })
 let integrate = result_context >>> integrator

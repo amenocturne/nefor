@@ -1,10 +1,13 @@
 local mock = require("libs.mock-provider")
 local outer = [=[
-import nefor.{>>>, AgentConfig, AuthoredModel, ResolvedModel, TextAnswer, Toolset, ToolApprovalPolicy, agent, compile_graph, disabled_compaction, no_reasoning_effort, source}
+import nefor.{>>>, AgentConfig, AuthoredModel, ResolvedModel, TextAnswer, Toolset, ToolApprovalPolicy, WorkerConfig, WorkflowStart, agent, compile_graph, disabled_compaction, no_reasoning_effort, source}
 let model = ResolvedModel {provider: "mock-plugin", model: "mock-model", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction}
 let resolve: fn(ResolvedModel) -> AuthoredModel = |m| => AuthoredModel.ResolvedModel(m)
-let worker = agent<ResolvedModel, String, TextAnswer>("worker", resolve, AgentConfig<ResolvedModel> {
-  model: model, system: "DEFERRED_CHILD_WORKER", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["mag-apply"]},
+let worker = agent<ResolvedModel, String, TextAnswer>("worker", resolve, WorkerConfig<ResolvedModel> {
+  workflow_start: WorkflowStart.Tool("mag-apply"),
+  agent: AgentConfig<ResolvedModel> {
+    model: model, system: "DEFERRED_CHILD_WORKER", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["mag-apply"]},
+  },
 })
 compile_graph(source("task", "Wait for the child") >>> worker)
 ]=]

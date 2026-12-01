@@ -10,16 +10,19 @@ type FinalSummary {summary: String}
 let task = source("task", PlanningRequest {prompt: "Split this request into independent work."})
 let planner = agents.agent<PlanningRequest, DynamicList<WorkItem>>("planner", agents.AgentConfig {
   system: "Return the ordered work items as JSON.",
+  workflow_start: agents.no_workflow_start,
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["discover_instruction_files"]}
 })
 let worker = agents.agent<WorkItem, WorkResult>("worker", agents.AgentConfig {
   system: "Consume the typed WorkItem input, complete it, and return one WorkResult.",
+  workflow_start: agents.no_workflow_start,
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["discover_instruction_files"]}
 })
 let workers = traverse("workers", worker)
 let result_context = context<Result<AgentError, WorkResult>>("result-context")
 let integrator = agents.agent<ProviderInput, FinalSummary>("integrator", agents.AgentConfig {
   system: "Integrate all ordered worker results into one summary.",
+  workflow_start: agents.no_workflow_start,
   toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["discover_instruction_files"]}
 })
 let integrate = result_context >>> integrator

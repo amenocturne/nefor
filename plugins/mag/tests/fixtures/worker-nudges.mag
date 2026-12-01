@@ -1,10 +1,10 @@
 import core.types.{Result}
-import nefor.{*>, AgentConfig, AgentError, AuthoredModel, Graph, PersonNudge, ResolvedModel, ShellScriptParams, TextAnswer, Timeout, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, no_reasoning_effort, output, script, source, subgraph, whole_output, whole_input}
+import nefor.{*>, AgentConfig, WorkerConfig, WorkflowStart, AgentError, AuthoredModel, Graph, PersonNudge, ResolvedModel, ShellScriptParams, TextAnswer, Timeout, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, no_reasoning_effort, output, script, source, subgraph, whole_output, whole_input}
 import nefor.actors.{worker_with_ports}
 
 type Task {index: Int}
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
-let parent = worker_with_ports<_, Task, TextAnswer>("parent", pick, AgentConfig<Unit> {model: nil, system: "Parent", toolset: Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}}, false)
+let parent = worker_with_ports<_, Task, TextAnswer>("parent", pick, WorkerConfig<Unit> {workflow_start: WorkflowStart.Tool("mag-apply"), agent: AgentConfig<Unit> {model: nil, system: "Parent", toolset: Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}}}, false)
 let task = source("task", Task {index: 42})
 let note = script("deliver-note", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)}) *> source("note", PersonNudge {text:"Person after feedback"})
 let result = output<Result<AgentError, TextAnswer>>("result")

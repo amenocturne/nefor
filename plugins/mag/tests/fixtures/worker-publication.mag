@@ -1,9 +1,9 @@
 import core.types.{Result}
-import nefor.{*>, AgentConfig, AgentError, AuthoredModel, Cancelled, DynamicList, Graph, PersonNudge, ProcessResult, ResolvedModel, ShellScriptParams, Timeout, ToolApprovalPolicy, Toolset, add_edges, compile_topology, context, disabled_compaction, edge, identity, no_reasoning_effort, output, result_map, script, source, subgraph, whole_input, whole_output}
+import nefor.{*>, AgentConfig, WorkerConfig, WorkflowStart, AgentError, AuthoredModel, Cancelled, DynamicList, Graph, PersonNudge, ProcessResult, ResolvedModel, ShellScriptParams, Timeout, ToolApprovalPolicy, Toolset, add_edges, compile_topology, context, disabled_compaction, edge, identity, no_reasoning_effort, output, result_map, script, source, subgraph, whole_input, whole_output}
 import nefor.actors.{worker}
 
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
-let parent = worker<_, String, DynamicList<String>>("parent", pick, AgentConfig<Unit> {model: nil, system: "Parent", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}})
+let parent = worker<_, String, DynamicList<String>>("parent", pick, WorkerConfig<Unit> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<Unit> {model: nil, system: "Parent", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}}})
 let task = source("task-a", "Task A")
 let queued = script("queue-b", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)}) *> source("task-b", "Task B")
 let collect = result_map(identity<Result<AgentError, DynamicList<String>>>("answers"), context<String>("collect"))

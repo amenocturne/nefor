@@ -8,7 +8,7 @@ let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(Resolve
 })
 let scope = Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}
 let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Test workflow results.", toolset: scope}, ModelPorts {options: true, completed: true, cancelled: false})
-let runner = tool_nodes.tools_with_workflow_results("tools", scope)
+let runner = tool_nodes.tools_with_workflow_results("tools", scope, "mag-apply")
 let chooser = options("options")
 let inbox = nudges_until_completion("inbox", NudgeTiming.WithFeedback)
 let start = source("seed", ProviderInput {content: read_json("args.json")}) >>> prompt_projection<ProviderInput>("prompt")

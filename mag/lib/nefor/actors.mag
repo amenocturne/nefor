@@ -59,12 +59,17 @@ let resolve_agent_spec<M>: fn(fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.l
   }
 }
 
+// A worker may receive deferred results from one explicitly named starter
+// tool. This selects feedback wiring, not tool access or approval.
+type WorkflowStart = Disabled | Tool(String)
+type WorkerConfig<M> {agent: AgentConfig<M>, workflow_start: WorkflowStart}
+
 // An agent node: it receives an I as its task and produces Ok(O), or
 // Error(AgentError) when it ends without a result. resolve_model turns the
 // configuration's model value into an AuthoredModel. With O = TextAnswer the
 // agent answers in plain text; with O = DynamicList<T> it emits items one by
 // one; with any other O it returns a value of that type.
-let agent<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, resolve_model, config| =>
+let agent<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>) -> nefor.graph.Node<I, core.types.Result<nefor.contracts.AgentError, O>> = |id, resolve_model, config| =>
   get(assemble_worker<M, I, O>(id, resolve_model, config, false), "node")
 
 // A typed model with named ports and no implicit executor or feedback route.
@@ -77,17 +82,22 @@ type Worker<I, O> {node: g.Node<I, core.types.Result<nefor.contracts.AgentError,
 
 // The typed node keeps the ordinary task/result boundary; named ports expose
 // the same subgraph for explicitly wired nudges and cancellation.
-let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>, Bool) -> Worker<I, O> = |id, resolve_model, config, cancellation| => {
+let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>, Bool) -> Worker<I, O> = |id, resolve_model, config, cancellation| => {
+  let agent_config = get(config, "agent")
   let task = nefor.llm.prompt_projection<I>(str(id, ".entry"))
   let entry = named.subgraph(task, [named.whole_input("task", task)], [named.whole_output("projected", task)])
-  let model = llm<M, String, O>(str(id, ".llm"), resolve_model, config, ModelPorts {options: false, completed: false, cancelled: true})
+  let model = llm<M, String, O>(str(id, ".llm"), resolve_model, agent_config, ModelPorts {options: false, completed: false, cancelled: true})
   let inbox = nudges.inbox_with_cancellation<core.types.Result<nefor.contracts.AgentError, O>>(str(id, ".inbox"), nudges.Lifetime.OneShot, cancellation)
-  let toolset = get(config, "toolset")
-  let has_tools = not((=)(count(get(toolset, "tools")), 0))
-  let deferred = g.contains_string(get(toolset, "tools"), "mag-apply")
-  let executor: named.NamedNode = if deferred then tools.tools_with_workflow_results(str(id, ".tools"), toolset) else {
-    let tool_node = tools.tools(str(id, ".tools"), toolset)
-    named.subgraph(tool_node, [named.whole_input("calls", tool_node)], [named.whole_output("handle", tool_node)])
+  let toolset = get(agent_config, "toolset")
+  let workflow_start = get(config, "workflow_start")
+  let deferred = match workflow_start { case Disabled => false, case Tool(name) => true }
+  let has_executor = if deferred then true else not((=)(count(get(toolset, "tools")), 0))
+  let executor: named.NamedNode = match workflow_start {
+    case Tool(name) => tools.tools_with_workflow_results(str(id, ".tools"), toolset, name),
+    case Disabled => {
+      let tool_node = tools.tools(str(id, ".tools"), toolset)
+      named.subgraph(tool_node, [named.whole_input("calls", tool_node)], [named.whole_output("handle", tool_node)])
+    },
   }
   let edges = concat([
     named.edge(entry, "projected", inbox, "projected"),
@@ -95,20 +105,20 @@ let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>,
     named.edge_case(inbox, "out", "Followup", model, "followup"),
     named.edge(model, "answer", inbox, "answer"),
     named.edge(model, "cancelled", inbox, "cancelled"),
-  ], concat(if has_tools then [
+  ], concat(if has_executor then [
     named.edge(model, "tool_calls", executor, "calls"),
     named.edge(executor, "handle", inbox, "results"),
     named.edge_case(inbox, "out", "Resume", model, "tool_results"),
   ] else ([]: List<g.Edge>), if deferred then [named.edge(executor, "workflow_result", inbox, "workflow_result")] else ([]: List<g.Edge>)))
-  let members = concat([get(entry, "backing"), get(model, "backing"), get(inbox, "backing")], if has_tools then [get(executor, "backing")] else ([]: List<g.StoredNode>))
+  let members = concat([get(entry, "backing"), get(model, "backing"), get(inbox, "backing")], if has_executor then [get(executor, "backing")] else ([]: List<g.StoredNode>))
   let actors = flat_map(((|member| => get(member, "actors")): fn(g.StoredNode) -> List<g.Actor>), members)
   let nodes = [g.logical_node([id], []), g.logical_node([id, "entry"], [str(id, ".entry")]), g.logical_node([id, "llm"], [str(id, ".llm")]), g.logical_node([id, "inbox"], [str(id, ".inbox")])]
   let answer = g.Port<core.types.Result<nefor.contracts.AgentError, O>> {`type`: type_tag<core.types.Result<nefor.contracts.AgentError, O>>(), boundary: get(named.lookup_output(inbox, "answer"), "boundary")}
-  let assembled = g.node_with_operations_and_nodes(id, "ordinary", actors, flat_map(named.routes, edges), [], [], concat(nodes, if has_tools then [g.logical_node([id, "tools"], [str(id, ".tools")])] else ([]: List<g.LogicalNode>)), get(task, "input"), answer)
+  let assembled = g.node_with_operations_and_nodes(id, "ordinary", actors, flat_map(named.routes, edges), [], [], concat(nodes, if has_executor then [g.logical_node([id, "tools"], [str(id, ".tools")])] else ([]: List<g.LogicalNode>)), get(task, "input"), answer)
   Worker<I, O> {node: assembled, inbox: inbox, model: model}
 }
 
-let worker_with_ports<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>, Bool) -> named.NamedNode = |id, resolve_model, config, cancellation| => {
+let worker_with_ports<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>, Bool) -> named.NamedNode = |id, resolve_model, config, cancellation| => {
   let wiring = assemble_worker<M, I, O>(id, resolve_model, config, cancellation)
   let assembled = get(wiring, "node")
   let base_in: List<named.InputPort> = [named.whole_input("task", assembled), named.input_port("nudge", get(wiring, "inbox"), "nudge")]
@@ -118,4 +128,4 @@ let worker_with_ports<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M
   named.subgraph(assembled, in_ports, out_ports)
 }
 
-let worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>) -> named.NamedNode = |id, resolve_model, config| => worker_with_ports<M, I, O>(id, resolve_model, config, true)
+let worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>) -> named.NamedNode = |id, resolve_model, config| => worker_with_ports<M, I, O>(id, resolve_model, config, true)

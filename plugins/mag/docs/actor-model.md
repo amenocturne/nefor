@@ -499,9 +499,13 @@ catalog; conflicting tool names fail explicitly rather than shadowing.
 
 The canonical constructor is `nefor.actors.agent`, generic over the
 configuration-owned model type with public boundary
-`I -> core.types.Result<AgentError, O>`. `AgentConfig` carries model, system,
-tools and tool approval policy, with no correction-limit fields. This contract
-change removes old APIs under the 0.7 minor-line compatibility policy.
+`I -> core.types.Result<AgentError, O>`. The worker takes `WorkerConfig`,
+which holds the model's `AgentConfig` and an explicit `workflow_start`.
+`WorkflowStart.Tool(name)` connects the executor's deferred workflow-result
+output to the worker inbox and selects which calls request that reply.
+`WorkflowStart.Disabled` leaves that connection out, even with `mag-apply`
+in the toolset. The toolset still supplies tool access and approval policy;
+`llm` takes only `AgentConfig` and does not assemble these routes.
 
 The constructor derives its runtime entry protocol from `I`. The nominal
 `ProviderInput` type denotes an already-built provider continuation; every

@@ -9,7 +9,7 @@ let start = source("prompt", "Start")
 let calls = source("mock-calls", ToolCalls {calls: [
   tool_call("same-model-call-id", "mag-apply", read_json("args.json")),
 ]})
-let runner = tool_nodes.tools_with_workflow_results("tools", Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly})
+let runner = tool_nodes.tools_with_workflow_results("tools", Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}, "mag-apply")
 let sink = output<(NudgeRelease, ModelAnswer)>("sink")
 compile_topology((|graph| => add_edges(graph, [
   edge(subgraph(start, [], [whole_output("out", start)]), "out", inbox, "in"),

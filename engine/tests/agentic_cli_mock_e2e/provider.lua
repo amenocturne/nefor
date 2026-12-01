@@ -27,9 +27,9 @@ let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = 
 let resolved_model_value = nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "mock-plugin", model: "mock-model", reasoning_effort: nefor.actors.reasoning_effort("medium")}
 
 let start = nefor.graph.source("task", InvestigationInput {prompt: "<initial task text>"})
-let sx = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, OctopusSummary>("sx", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Summarise octopuses in one sentence.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.ReadOnly, tools: ["mag-write-file", "mag-preview"]}})
-let sy = nefor.actors.agent<nefor.actors.ResolvedModel, core.types.Result<nefor.contracts.AgentError, OctopusSummary>, LighthouseSummary>("sy", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Summarise lighthouses in one sentence.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}})
-let combine = nefor.actors.agent<nefor.actors.ResolvedModel, core.types.Result<nefor.contracts.AgentError, LighthouseSummary>, nefor.contracts.TextAnswer>("combine", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Combine the two summaries above into one paragraph.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.ReadOnly, tools: ["mag-write-file", "mag-preview"]}})
+let sx = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, OctopusSummary>("sx", exact_model, nefor.actors.WorkerConfig<nefor.actors.ResolvedModel> {workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Summarise octopuses in one sentence.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.ReadOnly, tools: ["mag-write-file", "mag-preview"]}}})
+let sy = nefor.actors.agent<nefor.actors.ResolvedModel, core.types.Result<nefor.contracts.AgentError, OctopusSummary>, LighthouseSummary>("sy", exact_model, nefor.actors.WorkerConfig<nefor.actors.ResolvedModel> {workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Summarise lighthouses in one sentence.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}}})
+let combine = nefor.actors.agent<nefor.actors.ResolvedModel, core.types.Result<nefor.contracts.AgentError, LighthouseSummary>, nefor.contracts.TextAnswer>("combine", exact_model, nefor.actors.WorkerConfig<nefor.actors.ResolvedModel> {workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Combine the two summaries above into one paragraph.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.ReadOnly, tools: ["mag-write-file", "mag-preview"]}}})
 let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("result")
 let topology: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, sx), nefor.graph.edge(sx, sy), nefor.graph.edge(sy, combine), nefor.graph.edge(combine, result)])
 nefor.artifact.compile(topology)
@@ -49,7 +49,7 @@ let exact_model: fn(nefor.actors.ResolvedModel) -> nefor.actors.AuthoredModel = 
 let resolved_model_value = nefor.actors.ResolvedModel {compaction_policy: nefor.actors.disabled_compaction, provider: "mock-plugin", model: "mock-model", reasoning_effort: nefor.actors.reasoning_effort("medium")}
 
 let start = nefor.graph.source("note-task", NoteInput {prompt: "<note>"})
-let note = nefor.actors.agent<nefor.actors.ResolvedModel, NoteInput, nefor.contracts.TextAnswer>("note-taker", exact_model, nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Take a note.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}})
+let note = nefor.actors.agent<nefor.actors.ResolvedModel, NoteInput, nefor.contracts.TextAnswer>("note-taker", exact_model, nefor.actors.WorkerConfig<nefor.actors.ResolvedModel> {workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Take a note.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: []}}})
 let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("result")
 let topology: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, note), nefor.graph.edge(note, result)])
 nefor.artifact.compile(topology)
@@ -60,12 +60,12 @@ local PLANNER_SYSTEM = "Plan one template authoring task."
 local TEMPLATE_SYSTEM = "Author MAG in the materialized worker."
 local TEMPLATE_TEXT = "The materialized worker previewed its own MAG source."
 local TEMPLATE_PROGRAM = [=[
-import nefor.{>>>, AgentConfig, AuthoredModel, DynamicList, ResolvedModel, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph, disabled_compaction, reasoning_effort, result_map, source, traverse}
+import nefor.{>>>, AgentConfig, WorkerConfig, WorkflowStart, AuthoredModel, DynamicList, ResolvedModel, TextAnswer, ToolApprovalPolicy, Toolset, agent, compile_graph, disabled_compaction, reasoning_effort, result_map, source, traverse}
 
 let resolve: fn(ResolvedModel) -> AuthoredModel = |model| => AuthoredModel.ResolvedModel(model)
 let fixture_model = ResolvedModel {compaction_policy: disabled_compaction, provider: "mock-plugin", model: "mock-model", reasoning_effort: reasoning_effort("medium")}
-let plan = agent<ResolvedModel, String, DynamicList<String>>("plan", resolve, AgentConfig<ResolvedModel> {model: fixture_model, system: "Plan one template authoring task.", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []}})
-let worker = agent<ResolvedModel, String, TextAnswer>("template-worker", resolve, AgentConfig<ResolvedModel> {model: fixture_model, system: "Author MAG in the materialized worker.", toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["mag-write-file", "mag-preview"]}})
+let plan = agent<ResolvedModel, String, DynamicList<String>>("plan", resolve, WorkerConfig<ResolvedModel> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<ResolvedModel> {model: fixture_model, system: "Plan one template authoring task.", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []}}})
+let worker = agent<ResolvedModel, String, TextAnswer>("template-worker", resolve, WorkerConfig<ResolvedModel> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<ResolvedModel> {model: fixture_model, system: "Author MAG in the materialized worker.", toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["mag-write-file", "mag-preview"]}}})
 compile_graph(result_map(source("task", "One occurrence") >>> plan, traverse("workers", worker)))
 ]=]
 

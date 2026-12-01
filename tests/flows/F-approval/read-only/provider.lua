@@ -4,6 +4,7 @@ import agents.{}
 import nefor.{TextAnswer, Toolset, ToolApprovalPolicy, compile_graph}
 compile_graph(agents.agent<Unit, TextAnswer>("read-only-reviewer", agents.AgentConfig {
   system: "ReadOnly fixture task: %s",
+  workflow_start: agents.start_workflows,
   toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["mag-apply"]},
 }))
 ]=]

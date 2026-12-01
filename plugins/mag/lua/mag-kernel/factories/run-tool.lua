@@ -37,7 +37,7 @@ M.declaration = {
   },
 
   params = {
-    workflow_results = "boolean?",
+    workflow_start_tool = "string?",
     model = "string?", provider = "string?", conversation_peer = "string?",
     tools = "table", -- required tool scope; an empty list allows no configured tools
     tool_approval_policy = "table", -- the agent's ToolApprovalPolicy; its name travels as `approval_policy`
@@ -235,7 +235,7 @@ function M.construct(id, params, emit, deps)
           error = "Tool arguments must be a JSON object; pass {} for a tool with no arguments." }
         batches[bid].received = batches[bid].received + 1
       else
-        local deferred_output = params.workflow_results and call_name == "mag-apply" and WORKFLOW_RESULT or nil
+        local deferred_output = params.workflow_start_tool and call_name == params.workflow_start_tool and WORKFLOW_RESULT or nil
         emit(sign({
           kind = "capability.invoke",
           cancel_group = metadata and metadata.cancel_group,

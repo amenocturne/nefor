@@ -7,6 +7,7 @@ import nefor.{>>>, AgentError, TextAnswer, ToolApprovalPolicy, Toolset, compile_
 type Task {prompt: String}
 let worker = agents.agent<Task, TextAnswer>("worker", agents.AgentConfig {
   system: "PROJECT_SKILLS_WORKER",
+  workflow_start: agents.no_workflow_start,
   toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["read_file"]},
 })
 compile_graph(source("task", Task {prompt: "Check project A"}) >>> worker)

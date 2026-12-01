@@ -1,5 +1,5 @@
 import core.types.{Result}
-import nefor.{>>>, AgentConfig, AgentError, AuthoredModel, DynamicList, Graph, ResolvedModel, ToolApprovalPolicy, Toolset, add_edges, compile_topology, context, disabled_compaction, edge, edge_case, no_reasoning_effort, output, source, subgraph, traverse, whole_input, whole_output}
+import nefor.{>>>, AgentConfig, WorkerConfig, WorkflowStart, AgentError, AuthoredModel, DynamicList, Graph, ResolvedModel, ToolApprovalPolicy, Toolset, add_edges, compile_topology, context, disabled_compaction, edge, edge_case, no_reasoning_effort, output, source, subgraph, traverse, whole_input, whole_output}
 import nefor.actors.{}
 
 
@@ -7,8 +7,8 @@ type Task {index: Int}
 type Answer {label: String}
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
 let scope = Toolset {tools: ["lookup"], policy: ToolApprovalPolicy.ReadOnly}
-let planner = nefor.actors.agent<_, String, DynamicList<Task>>("planner", pick, AgentConfig<Unit> {model: nil, system: "Produce the tasks.", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}})
-let worker = nefor.actors.agent<_, Task, Answer>("worker", pick, AgentConfig<Unit> {model: nil, system: "Resolve one task.", toolset: scope})
+let planner = nefor.actors.agent<_, String, DynamicList<Task>>("planner", pick, WorkerConfig<Unit> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<Unit> {model: nil, system: "Produce the tasks.", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}}})
+let worker = nefor.actors.agent<_, Task, Answer>("worker", pick, WorkerConfig<Unit> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<Unit> {model: nil, system: "Resolve one task.", toolset: scope}})
 let collected = traverse("traversal", worker) >>> context<Result<AgentError, Answer>>("collected")
 let fan = subgraph(collected, [whole_input("items", collected)], [whole_output("result", collected)])
 let seed = source("seed", "mock tasks")

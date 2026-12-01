@@ -1,9 +1,9 @@
 import core.types.{Result}
-import nefor.{*>, AgentConfig, AgentError, AuthoredModel, Cancelled, Graph, ProcessResult, ResolvedModel, ShellScriptParams, TextAnswer, Timeout, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, identity, no_reasoning_effort, output, script, source, subgraph, whole_output, whole_input}
+import nefor.{*>, AgentConfig, WorkerConfig, WorkflowStart, AgentError, AuthoredModel, Cancelled, Graph, ProcessResult, ResolvedModel, ShellScriptParams, TextAnswer, Timeout, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, identity, no_reasoning_effort, output, script, source, subgraph, whole_output, whole_input}
 import nefor.actors.{worker}
 
 let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
-let worker_node = worker<_, String, TextAnswer>("worker", pick, AgentConfig<Unit> {model: nil, system: "Reuse test", toolset: Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}})
+let worker_node = worker<_, String, TextAnswer>("worker", pick, WorkerConfig<Unit> {workflow_start: WorkflowStart.Tool("mag-apply"), agent: AgentConfig<Unit> {model: nil, system: "Reuse test", toolset: Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}}})
 let first_task = source("task-a", "Task A")
 let stop = script("deliver-cancel", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)}) *> source("cancel", "cancel A")
 let second = script("queue-b", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)}) *> source("task-b", "Task B")
