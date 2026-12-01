@@ -28,7 +28,26 @@ local function submit(id)
   publish("chat.input.submit", { submission_id = id, text = id })
 end
 
+local function exchange_usage(id)
+  local ids = {"test/limiter"}
+  local values = {{usage_id = ids[1], usage = {kind = "free"}}}
+  publish("conversation.usage.query", {request_id = id, usage_ids = ids})
+  publish("conversation.usage.subscribe", {subscription_id = id, usage_ids = ids})
+  publish("conversation.usage.snapshot.reported", {request_id = id, values = values})
+  publish("conversation.usage.update.reported", {subscription_id = id, values = values})
+end
+
 local invocations, flushes = {}, {}
+local usage_snapshots, usage_updates, usage_rejections = {}, {}, 0
+nefor.bus.on_event("conversation.usage.snapshot", function(entry)
+  usage_snapshots[#usage_snapshots + 1] = json.decode(entry.payload).body.request_id
+end)
+nefor.bus.on_event("conversation.usage.update", function(entry)
+  usage_updates[#usage_updates + 1] = json.decode(entry.payload).body.subscription_id
+end)
+nefor.bus.on_event("conversation.usage.publish.rejected", function()
+  usage_rejections = usage_rejections + 1
+end)
 nefor.bus.on_event("conversation.provider.invoke", function(entry)
   invocations[#invocations + 1] = json.decode(entry.payload).body.request_id
 end)
@@ -40,6 +59,7 @@ nefor.bus.on_event("test.attach", function()
   actor.spawn(conversation)
   actor.spawn(loop)
   provider_request("live")
+  exchange_usage("live")
   publish("sessions.flush_request", { request_id = "live" })
   publish("test.test_old_submission")
 end)
@@ -50,6 +70,7 @@ nefor.bus.on_event("test.test_old_submission", function()
   nefor.bus.on_event("test.report", function()
     nefor.engine.deliver("observer", json.encode {
       invocations = invocations, flushes = flushes,
+      usage_snapshots = usage_snapshots, usage_updates = usage_updates, usage_rejections = usage_rejections,
       old_accepted = old_accepted, live_accepted = loop.interrupt_request("live"),
     })
   end)
@@ -62,6 +83,8 @@ publish("conversation.fact.recorded", { event = {
   kind = "created", event_id = "saved-created", conversation_id = "saved-conversation", sequence = 1,
 } })
 publish("sessions.replay.end")
+publish("conversation.usage.expose", {usage_ids = {"test/limiter"}})
+exchange_usage("old")
 provider_request("old")
 publish("sessions.flush_request", { request_id = "old" })
 submit("old")

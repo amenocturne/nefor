@@ -919,8 +919,6 @@ function M.build(options)
   local catch_up_handler = require("nefor.message_type").receiver {
     [conversation_protocol.fact_recorded] = handle_recorded,
     [conversation_protocol.usage_expose] = handle_usage_expose,
-    [conversation_protocol.usage_snapshot_reported] = handle_usage_snapshot,
-    [conversation_protocol.usage_update_reported] = handle_usage_update,
   }
 
   local conversation_handler = require("nefor.message_type").receiver {
@@ -941,6 +939,8 @@ function M.build(options)
     [conversation_protocol.context_compact_failed] = function(body) handle_compaction_terminal(body, "context_compaction_failed") end,
     [conversation_protocol.usage_query] = handle_usage_query,
     [conversation_protocol.usage_subscribe] = handle_usage_subscribe,
+    [conversation_protocol.usage_snapshot_reported] = handle_usage_snapshot,
+    [conversation_protocol.usage_update_reported] = handle_usage_update,
   }
 
   local function refresh_usage_subscriptions()

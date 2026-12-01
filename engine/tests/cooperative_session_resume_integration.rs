@@ -768,6 +768,9 @@ async fn late_lua_intent_actors_fold_facts_without_admitting_old_requests() {
             "flushes": ["live"],
             "old_accepted": false,
             "live_accepted": true,
+            "usage_snapshots": ["live"],
+            "usage_updates": ["live"],
+            "usage_rejections": 0,
         }),
         "catch-up must fold the saved conversation so the live provider request routes, without readmitting old requests",
     );
