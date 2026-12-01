@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { directoryKey, qualifiedHost } from "./prune-worktree-mounts";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -143,14 +143,7 @@ function checkStatus(cwd: string) {
   }
 }
 
-function eligible(primary: string, root: string, original: Worktree, trees: Worktree[]): Inspection {
-  const { path } = original;
-  const current = trees.find((tree) => tree.path === path);
-  if (!current || current.head !== original.head) return keep("registration or HEAD changed");
-  if (current.locked) return keep("locked");
-  if (!current.head || current.prunable || current.bare) {
-    return keep("missing, stale, bare, or unborn worktree");
-  }
+function overlapsMount(path: string) {
   const mount = Bun.spawnSync([process.execPath, "--no-env-file",
     join(import.meta.dir, "prune-worktree-mounts.ts"), path], {
     timeout: 10_000, killSignal: "SIGKILL",
@@ -160,23 +153,57 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   if (!mount.success || mount.stderr.length || (decision !== "clear\n" && decision !== "overlap\n")) {
     throw new Error("could not establish mount boundaries");
   }
-  if (decision === "overlap\n") return keep("worktree overlaps a mount point");
+  return decision === "overlap\n";
+}
+
+function registrationDir(path: string, root: string) {
+  const gitfile = join(path, ".git");
+  if (!onDisk(gitfile)?.isFile()) return;
+  // rev-parse can resolve away aliases. Check the gitfile's path as written
+  // before trusting it to identify the entry that worktree remove unlinks.
+  const admin = /^gitdir: (.+)\n$/s.exec(text(readFileSync(gitfile)))?.[1];
+  if (!admin || !isAbsolute(admin) || normalize(admin) !== admin || dirname(admin) !== root ||
+      !below(root, admin) || !onDisk(admin)?.isDirectory() || realpathSync(admin) !== admin) return;
+  return admin;
+}
+
+function eligible(primary: string, root: string, original: Worktree, trees: Worktree[]): Inspection {
+  const { path } = original;
+  const matches = trees.filter((tree) => tree.path === path);
+  const [current] = matches;
+  if (!current || matches.length !== 1 || current.head !== original.head) {
+    return keep("registration or HEAD changed or ambiguous");
+  }
+  if (current.locked) return keep("locked");
+  if (!current.head || current.prunable || current.bare) {
+    return keep("missing, stale, bare, or unborn worktree");
+  }
+  if (overlapsMount(path)) return keep("worktree overlaps a mount point");
   if (!onDisk(path)?.isDirectory()) return keep("missing or non-directory worktree");
   if (realpathSync(root) !== root || realpathSync(path) !== path) return keep("path is not canonical");
   if (trees.slice(1).some((other) => below(path, other.path) || below(other.path, path))) {
     return keep("nested registered worktrees");
   }
   const commonDir = gitLine(primary, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  const admin = registrationDir(path, join(commonDir, "worktrees"));
+  if (!admin) return keep("Git registration path is not a canonical entry under the common worktrees directory");
+  if (overlapsMount(admin)) return keep("Git registration overlaps a mount point");
+  const backlink = join(admin, "gitdir");
+  if (!onDisk(backlink)?.isFile() || text(readFileSync(backlink)) !== join(path, ".git") + "\n") {
+    return keep("Git registration does not point back to the checkout");
+  }
   if (gitLine(path, "rev-parse", "--show-toplevel") !== path ||
-      gitLine(path, "rev-parse", "--path-format=absolute", "--git-common-dir") !== commonDir) {
+      gitLine(path, "rev-parse", "--path-format=absolute", "--git-common-dir") !== commonDir ||
+      gitLine(path, "rev-parse", "--absolute-git-dir") !== admin) {
     return keep("checkout does not match the registration");
   }
-  const admin = gitLine(path, "rev-parse", "--absolute-git-dir");
   const activity = ["index.lock", "HEAD.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
     "REBASE_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"];
   if (activity.some((name) => onDisk(join(admin, name)))) return keep("Git operation in progress");
   const contents = checkTreeContents(path);
   if ("keep" in contents) return contents;
+  const adminContents = checkTreeContents(admin);
+  if ("keep" in adminContents) return keep(`Git registration ${adminContents.keep}`);
   const status = checkStatus(path);
   if (status) return keep(status);
   const head = gitLine(path, "rev-parse", "--verify", "HEAD^{commit}");
@@ -185,7 +212,7 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   if (git(primary, ["merge-base", "--is-ancestor", head, main], { allowed: [0, 1] }).exitCode === 1) {
     return keep("HEAD is not reachable from local main");
   }
-  return contents;
+  return { directories: new Set([...contents.directories, ...adminContents.directories]) };
 }
 
 async function developerPids() {
@@ -241,7 +268,7 @@ async function checkCwd(directories: Set<string>) {
     for (const pid of after) {
       const cwd = cwdOf.get(pid);
       if (!cwd) missing = true;
-      else if (directories.has(cwd)) return "a developer process has cwd inside the worktree";
+      else if (directories.has(cwd)) return "a developer process has cwd inside the worktree or its Git registration";
     }
     if (!missing) return;
   }

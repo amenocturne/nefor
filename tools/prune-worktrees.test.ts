@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
-  readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync,
+  readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { overlappingMount, qualifiedHost } from "./prune-worktree-mounts";
@@ -16,7 +16,7 @@ function snapshot(root: string) {
       const path = join(dir, name);
       const st = lstatSync(path, { bigint: true });
       return [name, st.mode, st.ino, st.mtimeNs, st.ctimeNs,
-        st.isDirectory() ? walk(path) : new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex")];
+        st.isDirectory() ? walk(path) : st.isSymbolicLink() ? readlinkSync(path) : new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex")];
     });
   }
   return walk(root);
@@ -148,10 +148,12 @@ test.skipIf(!qualifiedHost)("normal cleanup leaves branches and can finish regis
   const { scratch, repo, cmd, git, worktree } = fixture();
   try {
     const landed = worktree("landed", ["-b", "landed"]);
+    const admin = git("-C", landed, "rev-parse", "--absolute-git-dir").trim();
     const output = cmd(repo, "just", "prune-worktrees");
     expect(output).toContain("removed=1 would-remove=0 kept=0 failed=0");
     expect(output).not.toContain("skipped registration prune");
     expect(existsSync(landed)).toBe(false);
+    expect(existsSync(admin)).toBe(false);
     expect(git("show-ref", "--verify", "refs/heads/landed")).toContain("refs/heads/landed");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -198,6 +200,58 @@ test.skipIf(!qualifiedHost)("an injected mount table and a failed mount inspecti
     expect(failed.exitCode).toBe(1);
     expect(failed.stderr.toString()).toContain("could not establish mount boundaries");
     expect(snapshot(scratch)).toEqual(before);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!qualifiedHost)("a mount inside the actual registration blocks both preview and removal", () => {
+  const { scratch, repo, git, cmd, worktree } = fixture();
+  try {
+    // The same basename is already registered elsewhere, so Git allocates a different ID.
+    const outside = worktree("landed", ["--detach"], join(scratch, "landed"));
+    const path = worktree("landed");
+    const admin = git("-C", path, "rev-parse", "--absolute-git-dir").trim();
+    expect(admin).not.toBe(join(repo, ".git/worktrees/landed"));
+    const mount = join(admin, "foreign", "nested data");
+    put(join(mount, "preserve.txt"));
+    expect(overlappingMount(path, ["/", mount])).toBeUndefined();
+    const helper = join(repo, "tools/prune-worktree-mounts.ts");
+    put(helper, readFileSync(helper, "utf8").replace("overlappingMount(path, mountPaths())",
+      `overlappingMount(path, ${JSON.stringify(["/", mount])})`));
+    const before = snapshot(scratch);
+    for (const args of [["--dry-run"], []]) {
+      const output = cmd(repo, "just", "prune-worktrees", ...args);
+      expect(output).toContain(`keep ${JSON.stringify(path)}: Git registration overlaps a mount point`);
+      expect(output).toContain("removed=0 would-remove=0 kept=2 failed=0");
+      expect(snapshot(scratch)).toEqual(before);
+    }
+    expect(existsSync(outside)).toBe(true);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!qualifiedHost)("keep a checkout whose registration is aliased or outside common worktrees", () => {
+  const { scratch, repo, git, cmd, worktree } = fixture();
+  try {
+    const path = worktree("landed");
+    const admin = git("-C", path, "rev-parse", "--absolute-git-dir").trim();
+    const relocated = join(repo, ".git", "relocated-registration");
+    renameSync(admin, relocated);
+    symlinkSync(relocated, admin, "dir");
+    // Leave the registered entry at the original name. Try pointing the
+    // checkout at that symlink and at the relocated directory itself.
+    for (const gitdir of [admin, relocated]) {
+      put(join(path, ".git"), `gitdir: ${gitdir}\n`);
+      const before = snapshot(scratch);
+      for (const args of [["--dry-run"], []]) {
+        const output = cmd(repo, "just", "prune-worktrees", ...args);
+        expect(output).toContain(`keep ${JSON.stringify(path)}: Git registration path is not a canonical entry`);
+        expect(output).toContain("removed=0 would-remove=0 kept=1 failed=0");
+        expect(snapshot(scratch)).toEqual(before);
+      }
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
