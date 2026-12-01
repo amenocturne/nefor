@@ -146,6 +146,10 @@ impl BrokerOps {
 }
 
 impl EngineOps for BrokerOps {
+    fn bus_log_len(&self) -> usize {
+        lock_shared(&self.shared).event_log.len()
+    }
+
     fn request_shutdown(&self, code: i32, reason: String, grace_ms: u64) {
         let sink = {
             let guard = match self.shared.lock() {

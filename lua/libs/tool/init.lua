@@ -648,7 +648,7 @@ function M.actor(opts)
   end
   local json = nefor.json
   local history = replay.reader()
-  local function receive_msg(entry)
+  local function receive_msg(entry, before_attachment)
     if entry.origin == "step" and entry.target ~= nil then return end
     local payload = entry.payload
     if type(payload) ~= "string" or payload == "" then return end
@@ -660,7 +660,7 @@ function M.actor(opts)
       source.advertise(gate)
       return
     end
-    source.receive(body)
+    if not before_attachment then source.receive(body) end
   end
   return {
     name = source.name,

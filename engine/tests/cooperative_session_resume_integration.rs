@@ -636,3 +636,45 @@ fn switching_sessions_between_chunks_cancels_the_stale_replay() {
     )
     .expect("assert cancellation trace");
 }
+
+#[tokio::test]
+async fn late_lua_tool_actors_do_not_repeat_pre_attachment_commands() {
+    let data_dir = TempDir::new().expect("engine data tempdir");
+    let shared = Arc::new(Mutex::new(BrokerShared::new()));
+    let ops: Arc<dyn EngineOps> = Arc::new(BrokerOps::new(Arc::clone(&shared)));
+    let mut host = LuaHost::new(
+        Arc::new(EventBus::new()),
+        Arc::new(Mutex::new(PluginRegistry::new())),
+        ops,
+        DataDir::new(data_dir.path().to_path_buf()),
+    )
+    .expect("create real engine LuaHost");
+    host.exec_str(
+        "late-tool-actors.lua",
+        &format!(
+            "package.path = {lua} .. '/?.lua;' .. {lua} .. '/?/init.lua;' .. package.path\n{fixture}",
+            lua = lua_string(&repo_root().join("lua")),
+            fixture = include_str!("cooperative_session_resume/late_tool_actors.lua"),
+        ),
+    )
+    .expect("configure late tool actor test");
+    host.cache_dispatch().expect("cache dispatch");
+    let mut broker = Broker::new(shared, host);
+    let (_writer, mut reader, transport) = transport_pair();
+    broker.attach_transport(transport, PluginName::new("observer").unwrap());
+    let shutdown = broker.shutdown_handle();
+    let broker_task = tokio::spawn(broker.run());
+    let observed = read_line(&mut reader).await;
+    shutdown.shutdown(0).await;
+    broker_task.await.expect("broker task");
+
+    assert_eq!(
+        observed,
+        json!({
+            "executions": ["original", "between", "after"],
+            "popups": ["original", "between", "after"],
+            "advertisements": 2,
+        }),
+        "catch-up must preserve gate hello but not redo settled work; new live work must still run",
+    );
+}

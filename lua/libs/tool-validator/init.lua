@@ -217,7 +217,7 @@ local function build(opts)
   end
 
   local history = replay.reader()
-  local function receive_msg(entry)
+  local function receive_msg(entry, before_attachment)
     if entry.origin == "step" and entry.target ~= nil then return end
     -- Replay path: tool-gate doesn't re-emit permission_request envelopes
     -- on resume (the resolved permission_response is in the bus log), so
@@ -225,7 +225,7 @@ local function build(opts)
     -- a future replay shape change.
 
     local evt = event.decode(entry)
-    if evt == nil or history(evt.kind) then return end
+    if evt == nil or history(evt.kind) or before_attachment then return end
     local body = evt.body
     if evt.kind ~= approval_protocol.gate_permission_requested.kind then return end
     handle_permission_request(body)

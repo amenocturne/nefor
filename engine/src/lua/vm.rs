@@ -524,7 +524,7 @@ impl LuaHost {
                         continue;
                     }
                 };
-                if let Err(e) = handler.call::<()>(env) {
+                if let Err(e) = handler.call::<()>((env, index < sub.attached_at)) {
                     tracing::error!(error = %e, kind = %kind, "bus.on_event handler raised");
                 }
             }
@@ -592,14 +592,14 @@ fn install_nefor_surface(
 ) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
     nefor.set("version", env!("NEFOR_VERSION"))?;
-    bindings::install_engine(lua, &nefor, engine_ops, cooperative_tasks)?;
+    bindings::install_engine(lua, &nefor, Arc::clone(&engine_ops), cooperative_tasks)?;
     bindings::install_events(lua, &nefor, Arc::clone(&bus))?;
     bindings::fs::install_fs(lua, &nefor, data_dir)?;
     bindings::install_json(lua, &nefor)?;
     bindings::install_log(lua, &nefor)?;
     bindings::install_process(lua, &nefor, runtime_callbacks, runtime_processes)?;
     bindings::install_plugins(lua, &nefor, plugins)?;
-    bindings::install_bus(lua, &nefor, subscriptions)?;
+    bindings::install_bus(lua, &nefor, subscriptions, move || engine_ops.bus_log_len())?;
     bindings::install_io(lua, &nefor, mode, stdin_pump)?;
     lua.globals().set("nefor", nefor)?;
     Ok(())

@@ -36,6 +36,8 @@ pub struct Subscription {
     pub handler: Arc<RegistryKey>,
     /// Zero-based index of the next entry to consider, matching or not.
     pub next_entry: usize,
+    /// Append frontier at registration, independent of how far delivery has drained.
+    pub attached_at: usize,
 }
 
 /// Closed set of supported pattern shapes. D-16 — match logic is enum
@@ -120,6 +122,7 @@ pub fn install_bus(
     lua: &Lua,
     nefor_tbl: &Table,
     subscriptions: SharedSubscriptions,
+    log_len: impl Fn() -> usize + Send + 'static,
 ) -> mlua::Result<()> {
     let bus = lua.create_table()?;
 
@@ -147,6 +150,7 @@ pub fn install_bus(
             pattern: KindPattern::parse(&pattern),
             handler: Arc::new(key),
             next_entry: 0,
+            attached_at: log_len(),
         };
         let mut guard = match subscriptions.lock() {
             Ok(g) => g,
@@ -169,7 +173,7 @@ mod tests {
         let lua = Lua::new();
         let subs: SharedSubscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
         let nefor = lua.create_table().unwrap();
-        install_bus(&lua, &nefor, Arc::clone(&subs)).unwrap();
+        install_bus(&lua, &nefor, Arc::clone(&subs), || 0).unwrap();
         lua.globals().set("nefor", nefor).unwrap();
         (lua, subs)
     }

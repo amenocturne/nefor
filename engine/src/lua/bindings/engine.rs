@@ -61,6 +61,12 @@ pub enum SendTarget {
 /// implementation. Kept `Send + Sync` because the Lua VM is shared across
 /// tasks via mlua's `send` feature.
 pub trait EngineOps: Send + Sync {
+    /// Number of entries already appended to the canonical bus log.
+    /// Standalone hosts without a broker have no canonical log.
+    fn bus_log_len(&self) -> usize {
+        0
+    }
+
     /// Emit `payload` onto the bus and route to `target`.
     ///
     /// The implementation appends a `LogEntry` (origin = Step) so the

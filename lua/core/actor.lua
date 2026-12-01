@@ -25,7 +25,7 @@
 --
 --     return {
 --       name        = "sessions",
---       receive_msg = function(entry) ... end,
+--       receive_msg = function(entry, before_attachment) ... end,
 --       send_msg    = function(internal) ... end,
 --       -- + whatever helpers / public methods the module exposes
 --     }
@@ -159,8 +159,8 @@ local function diagnostic_text(text)
   return text:sub(1, stop) .. "… (see engine log)"
 end
 
-local function deliver(a, envelope)
-  local ok, err = pcall(a.receive_msg, envelope)
+local function deliver(a, envelope, before_attachment)
+  local ok, err = pcall(a.receive_msg, envelope, before_attachment)
   if not ok then
     local message = tostring(err)
     if nefor.log and nefor.log.error then
@@ -183,7 +183,7 @@ end
 
 subscribe = function(spec)
   if nefor.bus and nefor.bus.on_event then
-    nefor.bus.on_event("*", function(entry) deliver(spec, entry) end)
+    nefor.bus.on_event("*", function(entry, before_attachment) deliver(spec, entry, before_attachment) end)
   end
 end
 
@@ -206,7 +206,7 @@ function M.install()
       })
       if not ok then return end
       local entry = { ts = now, origin = "engine", payload = payload }
-      for _, spec in ipairs(M.actors) do deliver(spec, entry) end
+      for _, spec in ipairs(M.actors) do deliver(spec, entry, false) end
     end)
   end
 
