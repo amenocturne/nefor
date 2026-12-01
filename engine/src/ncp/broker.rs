@@ -285,7 +285,6 @@ struct ConnectionRecord {
     reader: tokio::task::JoinHandle<()>,
     writer: tokio::task::JoinHandle<()>,
     stderr: Option<tokio::task::JoinHandle<()>>,
-    lost: Arc<std::sync::atomic::AtomicU64>,
     terminate: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
@@ -519,14 +518,12 @@ impl Broker {
         let id = ConnectionId::next();
         let log_label = name.as_str().to_owned();
         let (send_tx, send_rx) = mpsc::unbounded_channel::<ConnectionOutbound>();
-        let lost = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let writer = tokio::spawn(run_writer_observed(
             id,
             transport.writer,
             send_rx,
             DEFAULT_QUEUE_CAPACITY,
-            Some(self.writer_tx.clone()),
-            Arc::clone(&lost),
+            self.writer_tx.clone(),
         ));
         let reader = tokio::spawn(run_reader(id, transport.reader, self.inbound_tx.clone()));
         let stderr = transport
@@ -551,7 +548,6 @@ impl Broker {
                 reader,
                 writer,
                 stderr,
-                lost,
                 terminate: transport.terminate,
             },
         );
@@ -636,7 +632,9 @@ impl Broker {
             // real inbound lines. Doing this before the `tokio::select!`
             // guarantees they reach dispatch before any pending shutdown
             // arm fires this iteration.
-            // Drain bounded, already-pending notices before accounting any OS outcome.
+            let finished_exits = self.finished_exits();
+            // A task can finish while notices are draining. Account only the exits
+            // already eligible before this drain, so their notices cannot be overtaken.
             if self
                 .conns_by_id
                 .values()
@@ -653,8 +651,10 @@ impl Broker {
                     self.transport_failed(id, reason.phase(), reason.kind());
                 }
             }
-            self.observe_losses_and_local_deadlines();
-            self.account_finished_exits();
+            self.observe_local_deadlines();
+            for id in finished_exits {
+                self.account_exit(id);
+            }
             self.drain_engine_envelopes();
             if self.has_pending_dispatch() {
                 self.drain_pending_dispatch();
@@ -1011,14 +1011,9 @@ impl Broker {
         }
     }
 
-    fn observe_losses_and_local_deadlines(&mut self) {
-        let mut losses = Vec::new();
+    fn observe_local_deadlines(&mut self) {
         let mut transport_only = Vec::new();
         for (id, record) in &mut self.conns_by_id {
-            let count = record.lost.swap(0, std::sync::atomic::Ordering::Relaxed);
-            if count > 0 {
-                losses.push((record.name.clone(), count));
-            }
             if record
                 .close_deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
@@ -1040,12 +1035,6 @@ impl Broker {
         for id in transport_only {
             self.conns_by_id.remove(&id);
         }
-        for (name, count) in losses {
-            self.queue_engine_envelope(serde_json::json!({
-                "kind": "engine.plugin_delivery_lost", "plugin": name.as_str(),
-                "count": count, "reason": "queue_overflow",
-            }));
-        }
     }
 
     async fn handle_exit(&mut self, id: ConnectionId, outcome: ExitOutcome) {
@@ -1056,9 +1045,8 @@ impl Broker {
         self.force_close(id);
     }
 
-    fn account_finished_exits(&mut self) {
-        let ids: Vec<_> = self
-            .conns_by_id
+    fn finished_exits(&self) -> Vec<ConnectionId> {
+        self.conns_by_id
             .iter()
             .filter_map(|(id, record)| {
                 (record.pending_exit.is_some()
@@ -1066,10 +1054,7 @@ impl Broker {
                     && record.writer.is_finished())
                 .then_some(*id)
             })
-            .collect();
-        for id in ids {
-            self.account_exit(id);
-        }
+            .collect()
     }
 
     fn account_exit(&mut self, id: ConnectionId) {
@@ -1672,29 +1657,84 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn overflow_is_attributed_and_coalesced() {
+    async fn overflow_reports_a_transport_failure_to_composition() {
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(c) end");
+        let host = build_host(
+            &shared,
+            r#"
+            function dispatch(log)
+                local entry = log[#log]
+                if entry.origin ~= "engine" then return end
+                local env = nefor.json.decode(entry.payload)
+                if env.body.plugin == "slow" then
+                    nefor.engine.deliver("observer", entry.payload)
+                end
+            end
+            "#,
+        );
         let mut broker = Broker::new(Arc::clone(&shared), host);
-        let (_peer, transport) = make_transport_buf(1);
+        let (slow, transport) = make_transport_buf(1);
         broker.attach_transport(transport, pn("slow"));
+        let (mut observer, transport) = make_transport();
+        broker.attach_transport(transport, pn("observer"));
         let ops = BrokerOps::new(Arc::clone(&shared));
-        for _ in 0..1100 {
+        // Preload before the current-thread runtime can poll the writer.
+        for _ in 0..=DEFAULT_QUEUE_CAPACITY {
             ops.deliver(pn("slow"), "payload".into()).unwrap();
         }
         let shutdown = broker.shutdown_handle();
         let run = tokio::spawn(broker.run());
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        let facts = engine_facts(&shared);
-        let losses: Vec<_> = facts
-            .iter()
-            .filter(|f| f["kind"] == "engine.plugin_delivery_lost")
-            .collect();
-        assert_eq!(losses.len(), 1);
-        assert_eq!(losses[0]["plugin"], "slow");
-        assert_eq!(losses[0]["count"], 1100 - DEFAULT_QUEUE_CAPACITY);
+        let line = tokio::time::timeout(Duration::from_secs(3), recv_line(&mut observer))
+            .await
+            .expect("composition did not report overflow")
+            .expect("observer disconnected before the report");
+        let report: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(report["body"]["kind"], "engine.plugin_transport_failed");
+        assert_eq!(report["body"]["plugin"], "slow");
+        assert_eq!(report["body"]["phase"], "write");
+        assert_eq!(report["body"]["reason"]["kind"], "queue_overflow");
+        assert!(matches!(
+            ops.deliver(pn("slow"), "after failure".into()),
+            Err(AdmissionError::Unavailable(_))
+        ));
+        ops.deliver(pn("observer"), "still connected".into())
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), recv_line(&mut observer))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("still connected")
+        );
+        drop(slow);
         shutdown.shutdown(0).await;
         run.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn overflow_is_reported_before_an_already_pending_process_exit() {
+        let shared = shared_state();
+        let host = build_host(&shared, "function dispatch(log) end");
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let (_peer, transport, _watcher) = make_transport_with_exit();
+        let id = broker.attach_transport(transport, pn("slow"));
+        let ops = BrokerOps::new(Arc::clone(&shared));
+        for _ in 0..=DEFAULT_QUEUE_CAPACITY {
+            ops.deliver(pn("slow"), "payload".into()).unwrap();
+        }
+        // Receive the watcher notification before the writer can be polled.
+        broker.handle_exit(id, ExitOutcome::CleanExit).await;
+        let stop = tokio::time::timeout(Duration::from_secs(3), broker.run())
+            .await
+            .expect("broker did not account for the process exit");
+        assert_eq!(stop, BrokerStopReason::AllPluginsGone);
+
+        let facts = engine_facts(&shared);
+        assert_eq!(facts.len(), 2);
+        assert_eq!(facts[0]["kind"], "engine.plugin_transport_failed");
+        assert_eq!(facts[0]["reason"]["kind"], "queue_overflow");
+        assert_eq!(facts[1]["kind"], "engine.plugin_process_terminated");
+        assert_eq!(facts[1]["outcome"]["kind"], "clean_exit");
     }
 
     fn engine_facts(shared: &Arc<StdMutex<BrokerShared>>) -> Vec<serde_json::Value> {
@@ -2559,38 +2599,6 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-    }
-
-    #[tokio::test]
-    async fn write_queue_overflow_drops_oldest() {
-        // Tiny duplex buffer + per-dispatch broadcasts fills up the
-        // writer. The broker's post-I3 overflow policy: drop oldest, no
-        // protocol emission. We assert the broker keeps making forward
-        // progress (doesn't hang) and the writer task logs the overflow
-        // internally.
-        let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"function dispatch(current) nefor.engine.send("x") end"#,
-        );
-
-        let mut broker = Broker::new(Arc::clone(&shared), host);
-        let (mut sender, sender_t) = make_transport();
-        let (_receiver, receiver_t) = make_transport_buf(64);
-        broker.attach_transport(sender_t, pn("s"));
-        broker.attach_transport(receiver_t, pn("r"));
-        let handle = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-
-        for i in 0..200u32 {
-            send_line(&mut sender, &format!("trigger-{i}")).await;
-        }
-        // Give the broker time to process and the writer task time to attempt
-        // draining; this test passes if the broker's run loop doesn't deadlock.
-        tokio::time::sleep(Duration::from_millis(200)).await;
-
-        handle.shutdown(50).await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), run).await;
     }
 
     // ---- Phase B inbound batching (#44) -------------------------------

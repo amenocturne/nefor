@@ -995,7 +995,9 @@ fn provider_output_errors_and_capability_loss_release_exact_requests_once() {
       }}})
       assert(#_test.sent() == 0 and spec._internals.pending_requests().unknown ~= nil,
         "stale rejection must not fail an unrelated request")
-      spec.to_plugin({{type="event", from="engine", body={kind="engine.plugin_transport_failed", plugin="owner"}}})
+      spec.to_plugin({{type="event", from="engine", body={
+        kind="engine.plugin_transport_failed", plugin="owner", phase="write", reason={kind="queue_overflow"},
+      }}})
       sent = _test.sent()
       assert(#sent == 1 and sent[1].body.request_id == "unknown")
       assert(sent[1].body.error.outcome == "unknown")

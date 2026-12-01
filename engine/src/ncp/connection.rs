@@ -243,6 +243,7 @@ async fn read_line_capped<R: AsyncRead + Unpin>(
 
 #[derive(Debug, Clone, Copy)]
 pub enum WriterEnd {
+    QueueOverflow,
     WriteIo,
     FlushIo,
 }
@@ -250,97 +251,52 @@ pub enum WriterEnd {
 impl WriterEnd {
     pub fn phase(self) -> &'static str {
         match self {
-            Self::WriteIo => "write",
+            Self::QueueOverflow | Self::WriteIo => "write",
             Self::FlushIo => "flush",
         }
     }
     pub fn kind(self) -> &'static str {
         match self {
+            Self::QueueOverflow => "queue_overflow",
             Self::WriteIo => "write_io",
             Self::FlushIo => "flush_io",
         }
     }
 }
 
-#[cfg(test)]
-pub async fn run_writer(
+/// Write queued lines; exceeding the live queue cap ends the transport.
+/// Finite batches do not count toward that cap. Without a transport failure,
+/// earlier sends, batches, later sends, and close drain in FIFO order.
+/// The upstream channel is unbounded so the broker never waits for a writer.
+pub async fn run_writer_observed(
     id: ConnectionId,
     writer: Pin<Box<dyn AsyncWrite + Send + Unpin>>,
     rx: mpsc::UnboundedReceiver<ConnectionOutbound>,
     cap: usize,
+    notices: mpsc::Sender<(ConnectionId, WriterEnd)>,
 ) {
-    run_writer_observed(
-        id,
-        writer,
-        rx,
-        cap,
-        None,
-        std::sync::Arc::new(AtomicU64::new(0)),
-    )
-    .await;
+    if let Err(reason) = run_writer(writer, rx, cap).await {
+        let _ = notices.send((id, reason)).await;
+    }
 }
 
-/// Spawn the writer task. Implements the bounded receive queue from §6 for
-/// ordinary [`ConnectionOutbound::Send`] traffic. When that live queue is
-/// full, the oldest lossy line is dropped and counted for the broker
-/// to report a coalesced, attributed delivery-loss observation.
-///
-/// Finite [`ConnectionOutbound::SendLosslessBatch`] chunks are protected
-/// from that policy and retain their position relative to preceding sends,
-/// later sends, and [`ConnectionOutbound::Close`]. Their memory is explicitly
-/// owned by the replay caller rather than silently making all live traffic
-/// unbounded.
-///
-/// `rx` itself is unbounded so the broker is never blocked; backpressure
-/// is enforced inside this task. Exits on [`ConnectionOutbound::Close`] or
-/// when `rx` closes.
-pub async fn run_writer_observed(
-    id: ConnectionId,
+async fn run_writer(
     mut writer: Pin<Box<dyn AsyncWrite + Send + Unpin>>,
-    rx: mpsc::UnboundedReceiver<ConnectionOutbound>,
+    mut rx: mpsc::UnboundedReceiver<ConnectionOutbound>,
     cap: usize,
-    notices: Option<mpsc::Sender<(ConnectionId, WriterEnd)>>,
-    lost: std::sync::Arc<AtomicU64>,
-) {
-    let mut rx = rx;
+) -> Result<(), WriterEnd> {
     let mut q: VecDeque<QueuedOutbound> = VecDeque::with_capacity(cap.min(1024));
-    let mut queued_lossy = 0usize;
+    let mut queued_live = 0usize;
     let mut close_after_drain = false;
 
     loop {
-        // Drain anything we can read without blocking, applying overflow
-        // policy per §6.
         for _ in 0..4096 {
             match rx.try_recv() {
-                Ok(ConnectionOutbound::Send(payload)) => {
-                    if queued_lossy >= cap {
-                        lost.fetch_add(1, Ordering::Relaxed);
-                        let oldest_lossy = q
-                            .iter()
-                            .position(|item| matches!(item, QueuedOutbound::Lossy(_)));
-                        if let Some(index) = oldest_lossy {
-                            let _dropped = q.remove(index);
-                            queued_lossy = queued_lossy.saturating_sub(1);
-                        }
-                        tracing::warn!(
-                            conn = %id,
-                            cap,
-                            "write queue full; dropping oldest line",
-                        );
+                Ok(message) => {
+                    if enqueue(&mut q, &mut queued_live, cap, message)? {
+                        close_after_drain = true;
+                        break;
                     }
-                    if cap > 0 {
-                        q.push_back(QueuedOutbound::Lossy(payload));
-                        queued_lossy += 1;
-                    }
-                }
-                Ok(ConnectionOutbound::SendLosslessBatch(payloads)) => {
-                    if !payloads.is_empty() {
-                        q.push_back(QueuedOutbound::Lossless(payloads.into()));
-                    }
-                }
-                Ok(ConnectionOutbound::Close) => {
-                    close_after_drain = true;
-                    break;
                 }
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => {
@@ -350,73 +306,67 @@ pub async fn run_writer_observed(
             }
         }
 
-        // Try to write the head of the queue.
-        if let Some(line) = pop_next_line(&mut q, &mut queued_lossy) {
-            if writer.write_all(line.as_bytes()).await.is_err() {
-                rx.close();
-                if let Some(tx) = &notices {
-                    let _ = tx.send((id, WriterEnd::WriteIo)).await;
-                }
-                return;
-            }
-            if writer.flush().await.is_err() {
-                rx.close();
-                if let Some(tx) = &notices {
-                    let _ = tx.send((id, WriterEnd::FlushIo)).await;
-                }
-                return;
-            }
+        if let Some(line) = pop_next_line(&mut q, &mut queued_live) {
+            writer
+                .write_all(line.as_bytes())
+                .await
+                .map_err(|_| WriterEnd::WriteIo)?;
+            writer.flush().await.map_err(|_| WriterEnd::FlushIo)?;
             continue;
         }
 
         if close_after_drain {
-            if writer.flush().await.is_err() {
-                rx.close();
-                if let Some(tx) = &notices {
-                    let _ = tx.send((id, WriterEnd::FlushIo)).await;
-                }
-            }
+            writer.flush().await.map_err(|_| WriterEnd::FlushIo)?;
             let _ = writer.shutdown().await;
-            return;
+            return Ok(());
         }
 
-        // Nothing to do — wait for at least one new message.
-        match rx.recv().await {
-            Some(ConnectionOutbound::Send(payload)) => {
-                if cap == 0 {
-                    lost.fetch_add(1, Ordering::Relaxed);
-                }
-                if cap > 0 {
-                    q.push_back(QueuedOutbound::Lossy(payload));
-                    queued_lossy += 1;
-                }
-            }
-            Some(ConnectionOutbound::SendLosslessBatch(payloads)) => {
-                if !payloads.is_empty() {
-                    q.push_back(QueuedOutbound::Lossless(payloads.into()));
-                }
-            }
-            Some(ConnectionOutbound::Close) => close_after_drain = true,
-            None => close_after_drain = true,
-        }
+        close_after_drain = match rx.recv().await {
+            Some(message) => enqueue(&mut q, &mut queued_live, cap, message)?,
+            None => true,
+        };
     }
 }
 
-enum QueuedOutbound {
-    Lossy(String),
-    Lossless(VecDeque<String>),
+fn enqueue(
+    q: &mut VecDeque<QueuedOutbound>,
+    queued_live: &mut usize,
+    cap: usize,
+    message: ConnectionOutbound,
+) -> Result<bool, WriterEnd> {
+    match message {
+        ConnectionOutbound::Send(payload) => {
+            if *queued_live >= cap {
+                return Err(WriterEnd::QueueOverflow);
+            }
+            q.push_back(QueuedOutbound::Live(payload));
+            *queued_live += 1;
+        }
+        ConnectionOutbound::SendLosslessBatch(payloads) => {
+            if !payloads.is_empty() {
+                q.push_back(QueuedOutbound::Batch(payloads.into()));
+            }
+        }
+        ConnectionOutbound::Close => return Ok(true),
+    }
+    Ok(false)
 }
 
-fn pop_next_line(queue: &mut VecDeque<QueuedOutbound>, queued_lossy: &mut usize) -> Option<String> {
+enum QueuedOutbound {
+    Live(String),
+    Batch(VecDeque<String>),
+}
+
+fn pop_next_line(queue: &mut VecDeque<QueuedOutbound>, queued_live: &mut usize) -> Option<String> {
     match queue.front_mut()? {
-        QueuedOutbound::Lossy(_) => {
-            let QueuedOutbound::Lossy(line) = queue.pop_front()? else {
+        QueuedOutbound::Live(_) => {
+            let QueuedOutbound::Live(line) = queue.pop_front()? else {
                 unreachable!();
             };
-            *queued_lossy = queued_lossy.saturating_sub(1);
+            *queued_live = queued_live.saturating_sub(1);
             Some(line)
         }
-        QueuedOutbound::Lossless(lines) => {
+        QueuedOutbound::Batch(lines) => {
             let line = lines.pop_front();
             if lines.is_empty() {
                 queue.pop_front();
@@ -520,8 +470,7 @@ mod tests {
                 Box::pin(FaultWriter(flush)),
                 rx,
                 4,
-                Some(notices),
-                std::sync::Arc::new(AtomicU64::new(0)),
+                notices,
             )
             .await;
             let (_, fault) = got.recv().await.unwrap();
@@ -625,8 +574,7 @@ mod tests {
     async fn writer_drains_lines_verbatim() {
         let (client, server) = duplex(1024);
         let (tx, rx) = mpsc::unbounded_channel();
-        let id = ConnectionId::next();
-        let handle = tokio::spawn(run_writer(id, Box::pin(server), rx, DEFAULT_QUEUE_CAPACITY));
+        let handle = tokio::spawn(run_writer(Box::pin(server), rx, DEFAULT_QUEUE_CAPACITY));
 
         tx.send(ConnectionOutbound::Send("first\n".into())).unwrap();
         tx.send(ConnectionOutbound::Send("second\n".into()))
@@ -640,51 +588,7 @@ mod tests {
         let mut line2 = String::new();
         reader.read_line(&mut line2).await.unwrap();
         assert_eq!(line2, "second\n");
-        handle.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn writer_overflow_retains_the_declared_suffix() {
-        // Tiny duplex: writer stalls after 1-2 lines. Tiny cap: queue
-        // saturates after a couple of pushes. The new string-level writer
-        // drops oldest on overflow and logs a warning — no protocol-level
-        // envelope is emitted any more.
-        let (client, server) = duplex(16);
-        let (tx, rx) = mpsc::unbounded_channel();
-        let cap = 2;
-        let id = ConnectionId::next();
-        let handle = tokio::spawn(run_writer(id, Box::pin(server), rx, cap));
-
-        // Six lines into a queue of 2 — with a stalled writer, at least four
-        // should be dropped. We're not asserting the exact dropped count
-        // (that depends on scheduling) — just that the surviving output is a
-        // strict suffix of what we sent and that the task winds down cleanly.
-        let total = 6u32;
-        for i in 0..total {
-            tx.send(ConnectionOutbound::Send(format!("line{i}\n")))
-                .unwrap();
-        }
-        tx.send(ConnectionOutbound::Close).unwrap();
-
-        let mut reader = BufReader::new(client);
-        let mut seen = Vec::new();
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line).await {
-                Ok(0) => break,
-                Ok(_) => seen.push(line.trim_end_matches('\n').to_owned()),
-                Err(_) => break,
-            }
-        }
-        // Some lines must have been delivered — the exact set is scheduling-
-        // dependent but they all have the "line<N>" shape and are in order.
-        assert!(!seen.is_empty(), "writer delivered nothing");
-        for pair in seen.windows(2) {
-            let a: u32 = pair[0].trim_start_matches("line").parse().unwrap();
-            let b: u32 = pair[1].trim_start_matches("line").parse().unwrap();
-            assert!(a < b, "writer delivered lines out of order: {seen:?}");
-        }
-        handle.await.unwrap();
+        handle.await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -696,8 +600,7 @@ mod tests {
         // 1,024-line queue cap that caused resumed transcripts to truncate.
         let (client, server) = duplex(64);
         let (tx, rx) = mpsc::unbounded_channel();
-        let id = ConnectionId::next();
-        let handle = tokio::spawn(run_writer(id, Box::pin(server), rx, DEFAULT_QUEUE_CAPACITY));
+        let handle = tokio::spawn(run_writer(Box::pin(server), rx, 2));
 
         tx.send(ConnectionOutbound::Send("ready_ok\n".into()))
             .unwrap();
@@ -741,6 +644,6 @@ mod tests {
         assert_eq!(seen[2 + DISPLAY_EVENTS], "sessions.replay.end");
         assert_eq!(seen[3 + DISPLAY_EVENTS], "sessions.resume_done");
         assert_eq!(seen[4 + DISPLAY_EVENTS], "live.after_resume");
-        handle.await.unwrap();
+        handle.await.unwrap().unwrap();
     }
 }
