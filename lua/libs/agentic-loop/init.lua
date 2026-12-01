@@ -74,6 +74,11 @@ local LEAD_RESULT_CONSTRUCTOR_IDS = {
   Error = "sha256:1161ef7727b26a70715789ea377f6a39efb9d897536ecc775946f64477947a5a",
 }
 
+-- Request completion belongs to a conversation turn, not the graph hosting it.
+local function turn_obligation_id(turn)
+  return "turn:" .. turn.turn_id
+end
+
 local function invalid(message)
   return nil, { code = "invalid_agentic_loop_config", message = "agentic-loop: " .. message }
 end
@@ -650,7 +655,7 @@ local function new(opts, test_hooks)
       request_ids = RequestLifecycle.copy_ids(submission_ids),
       intake = intake,
     }
-    local turn_obligation = "turn:" .. run_id
+    local turn_obligation = turn_obligation_id(state.current_turn)
     request_lifecycle:acquire_all(state.current_turn.request_ids, turn_obligation,
       current_session_id())
     for _, obligation in ipairs(release_obligations or {}) do
@@ -951,7 +956,7 @@ local function new(opts, test_hooks)
     if not group or message.delivery_id ~= group.delivery_id then return end
     table.remove(pending.groups, 1)
     if not group.dropped then
-      request_lifecycle:acquire_all(group.request_ids, "turn:" .. turn.run_id)
+      request_lifecycle:acquire_all(group.request_ids, turn_obligation_id(turn))
       for _, id in ipairs(group.request_ids) do turn.request_ids[#turn.request_ids + 1] = id end
       turn.request_ids = RequestLifecycle.copy_ids(turn.request_ids)
       for _, obligation in ipairs(group.obligations) do
@@ -1391,7 +1396,7 @@ local function new(opts, test_hooks)
       end
     end
     local request_ids = turn.request_ids or {}
-    local turn_obligation = "turn:" .. run_id
+    local turn_obligation = turn_obligation_id(turn)
     state.current_run_id = nil
     state.current_turn = nil
 
@@ -1500,7 +1505,7 @@ local function new(opts, test_hooks)
     request_lifecycle:set_terminal(request_ids, "error", "", {
       code = "execute_rejected", message = message,
     })
-    request_lifecycle:release_all(request_ids, "turn:" .. run_id)
+    request_lifecycle:release_all(request_ids, turn_obligation_id(turn))
     flush_deferred()
     flush_pending_user_inputs()
     emit_idle_if_idle(run_id)
@@ -2030,7 +2035,7 @@ local function new(opts, test_hooks)
             -- obligation until terminal reconciliation determines insertion.
             if state.current_turn then
               state.current_turn.stopping = true
-              request_lifecycle:acquire(request_id, "turn:" .. state.current_turn.run_id)
+              request_lifecycle:acquire(request_id, turn_obligation_id(state.current_turn))
               state.current_turn.request_ids[#state.current_turn.request_ids + 1] = request_id
             end
             kill_active_lead_run()
