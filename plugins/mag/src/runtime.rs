@@ -430,7 +430,16 @@ async fn flush_emits(
                     continue;
                 }
             }
-            for envelope in bridge.translate_emit(body) {
+            let envelopes = match bridge.translate_emit(body) {
+                Ok(envelopes) => envelopes,
+                Err(reason) => {
+                    if let Some(id) = &id {
+                        host.bus_response(id, None, Some(reason), None)?;
+                    }
+                    continue;
+                }
+            };
+            for envelope in envelopes {
                 if let Err(error) = send_event(out_tx, envelope).await {
                     if !admission_rejection(&error) || kind == "tool.cancel" || kind == "conversation.context.compact.cancel" { return Err(error); }
                     if kind == "tool.invoke" {

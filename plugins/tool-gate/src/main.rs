@@ -26,7 +26,7 @@
 //! tool executes or the caller receives an error saying why it did not.
 //! Nothing executes before the decision.
 //!
-//! 1. `tool-gate.tool.invoke { id, name, args, approval_policy?, allowlist? }`
+//! 1. `tool-gate.tool.invoke { id, name, args, approval_policy, allowlist? }`
 //!    arrives. `approval_policy` is the calling agent's policy by name
 //!    (`ReadOnly` or `Default`) and is required.
 //! 2. The gate sends `<source>.tool.prepare` with the same fields. The source
@@ -46,11 +46,8 @@
 //! approval policy, a source that answers no decision or an unknown one, or
 //! `unsure` / `denied` without a reason, is an error for that call.
 //!
-//! A call marked `workflow_node: true` was made by a node of a running
-//! workflow, not by a model. It has no agent and so no policy; the workflow
-//! was approved as a unit before it started, so the gate only transports such
-//! a call: it goes straight to `<source>.tool.invoke`, and neither the policy
-//! nor the mode is consulted. Every other call must state its policy.
+//! The outer `workflow_node` field is rejected. Declared workflow actions
+//! use the action endpoint, not the agent tool gate.
 //!
 //! One configured restriction, from the command line:
 //!
@@ -281,9 +278,7 @@ struct PendingApproval {
     invoking_from: Option<String>,
     invocation: Option<Value>,
     allowlist: Option<Value>,
-    /// The caller's approval policy; `None` for a workflow node's call, which
-    /// is transported without a decision.
-    approval_policy: Option<ApprovalPolicy>,
+    approval_policy: ApprovalPolicy,
 }
 
 struct GateState {
@@ -820,6 +815,16 @@ async fn handle_tool_invoke(
             return Ok(());
         }
     };
+    if body.contains_key("workflow_node") {
+        return send_event(
+            out_tx,
+            tool_result_error_body(
+                &outer_id,
+                "tool.invoke no longer accepts `workflow_node`; use the workflow action endpoint",
+            ),
+        )
+        .await;
+    }
     let name = match body.get("name").and_then(Value::as_str) {
         Some(s) => s.to_owned(),
         None => {
@@ -856,21 +861,6 @@ async fn handle_tool_invoke(
     let invoking_from = body.get("from").and_then(Value::as_str).map(str::to_owned);
     let invocation = body.get("invocation").cloned();
 
-    let workflow_node = match body.get("workflow_node") {
-        None => false,
-        Some(Value::Bool(true)) => true,
-        Some(_) => {
-            send_event(
-                out_tx,
-                tool_result_error_body(
-                    &outer_id,
-                    "tool.invoke field `workflow_node` must be `true` when present",
-                ),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
     // A name outside the invocation's allowlist and a name no source
     // advertises get the same answer: the caller learns only which tools it
     // can call, not which other tools exist.
@@ -880,7 +870,7 @@ async fn handle_tool_invoke(
     let source = match state
         .tool_owner
         .get(&name)
-        .filter(|_| allowed && (workflow_node || !state.workflow_only.contains(&name)))
+        .filter(|_| allowed && !state.workflow_only.contains(&name))
         .cloned()
     {
         Some(s) => s,
@@ -908,41 +898,8 @@ async fn handle_tool_invoke(
         return Ok(());
     }
 
-    let stated_policy = body.get("approval_policy");
-    if workflow_node {
-        if stated_policy.is_some() {
-            send_event(
-                out_tx,
-                tool_result_error_body(
-                    &outer_id,
-                    "tool.invoke cannot be both a workflow node's call and an agent's call with an `approval_policy`",
-                ),
-            )
-            .await?;
-            return Ok(());
-        }
-        // A node of a running workflow, not a model's tool call: it has no
-        // agent and no policy. The workflow was the unit of approval, so this
-        // call is only transported.
-        let inner_id = state.next_inner_id();
-        return execute(
-            out_tx,
-            state,
-            PendingApproval {
-                outer_id,
-                inner_id,
-                source,
-                name,
-                args,
-                invoking_from,
-                invocation,
-                allowlist: allowlist.map(|values| Value::Array(values.clone())),
-                approval_policy: None,
-            },
-        )
-        .await;
-    }
-    let approval_policy = match stated_policy
+    let approval_policy = match body
+        .get("approval_policy")
         .and_then(Value::as_str)
         .and_then(ApprovalPolicy::parse)
     {
@@ -986,7 +943,7 @@ async fn handle_tool_invoke(
             invoking_from,
             invocation,
             allowlist: allowlist.map(|values| Value::Array(values.clone())),
-            approval_policy: Some(approval_policy),
+            approval_policy,
         },
     )
     .await
@@ -1029,16 +986,7 @@ async fn handle_tool_prepared(
     let Some(call) = state.preparing.remove(inner_id) else {
         return Ok(());
     };
-    let Some(approval_policy) = call.approval_policy else {
-        // Only calls that carry a policy are prepared.
-        return fail(
-            out_tx,
-            state,
-            &call,
-            "it was prepared without an approval policy",
-        )
-        .await;
-    };
+    let approval_policy = call.approval_policy;
     let stated_reason = body
         .get("reason")
         .and_then(Value::as_str)
@@ -1450,17 +1398,10 @@ fn source_request_body(phase: &str, call: &PendingApproval) -> Map<String, Value
     if let Some(allowlist) = &call.allowlist {
         m.insert("allowlist".into(), allowlist.clone());
     }
-    match call.approval_policy {
-        Some(policy) => {
-            m.insert(
-                "approval_policy".into(),
-                Value::String(policy.as_str().into()),
-            );
-        }
-        None => {
-            m.insert("workflow_node".into(), Value::Bool(true));
-        }
-    }
+    m.insert(
+        "approval_policy".into(),
+        Value::String(call.approval_policy.as_str().into()),
+    );
     m.insert("name".into(), Value::String(call.name.clone()));
     m.insert("args".into(), call.args.clone());
     m
@@ -1615,7 +1556,7 @@ mod tests {
         PendingApproval {
             outer_id: "outer".into(),
             inner_id: "gate-1".into(),
-            approval_policy: Some(ApprovalPolicy::Default),
+            approval_policy: ApprovalPolicy::Default,
             source: "source".into(),
             name: "test".into(),
             args,
@@ -4464,58 +4405,33 @@ mod tests {
                     .ends_with("no tools are available"));
                 assert!(rx.try_recv().is_err(), "no prepare or dispatch");
             }
-
-            let mut invoke = call("node", None);
-            invoke.insert("workflow_node".into(), json!(true));
-            handle_tool_invoke(&tx, &invoke, &mut state).await.unwrap();
-            let dispatch = next(&mut rx);
-            assert_eq!(dispatch["kind"], "tools.tool.invoke");
-            assert_eq!(dispatch["caller_id"], "node");
-            assert!(rx.try_recv().is_err());
         }
     }
 
     #[tokio::test]
-    async fn a_workflow_nodes_call_is_transported_without_a_decision() {
-        // Safe mode and a setting that would ask: neither is consulted.
+    async fn obsolete_workflow_marker_is_rejected_on_ordinary_routed_tools() {
         for mode in [GateMode::Safe, GateMode::Auto, GateMode::Yolo] {
             let (mut state, tx, mut rx) = gate_with_tool(mode, false).await;
-            let mut invoke = call("node-1", None);
-            invoke.insert("workflow_node".into(), json!(true));
-            handle_tool_invoke(&tx, &invoke, &mut state).await.unwrap();
-            let forwarded = next(&mut rx);
-            assert_eq!(forwarded["kind"], "tools.tool.invoke", "{mode:?}");
-            assert_eq!(forwarded["workflow_node"], true);
-            assert!(forwarded.get("approval_policy").is_none());
-            assert_eq!(forwarded["caller_id"], "node-1");
-            assert!(rx.try_recv().is_err(), "no prepare request and no question");
-            assert!(state.preparing.is_empty() && state.awaiting_approval.is_empty());
-        }
-        // The marker is exactly `true`, and a call is a node's or an agent's,
-        // never both: anything else is an error, not a guess.
-        for (marker, policy, expected) in [
-            (
-                json!("true"),
-                None,
-                "tool.invoke field `workflow_node` must be `true` when present",
-            ),
-            (
-                json!(false),
-                Some("Default"),
-                "tool.invoke field `workflow_node` must be `true` when present",
-            ),
-            (
-                json!(true),
-                Some("ReadOnly"),
-                "tool.invoke cannot be both a workflow node's call and an agent's call with an `approval_policy`",
-            ),
-        ] {
-            let (mut state, tx, mut rx) = gate_with_tool(GateMode::Yolo, false).await;
-            let mut invoke = call("node-2", policy);
-            invoke.insert("workflow_node".into(), marker);
-            handle_tool_invoke(&tx, &invoke, &mut state).await.unwrap();
-            assert_eq!(next(&mut rx)["error"], expected);
-            assert!(rx.try_recv().is_err());
+            for (marker, policy) in [
+                (json!(true), None),
+                (json!(true), Some("Default")),
+                (json!(false), Some("Default")),
+                (json!("true"), Some("Default")),
+                (Value::Null, Some("Default")),
+            ] {
+                let mut invoke = call("agent", policy);
+                invoke.insert("workflow_node".into(), marker);
+                handle_tool_invoke(&tx, &invoke, &mut state).await.unwrap();
+                let result = next(&mut rx);
+                assert_eq!(result["kind"], "tool.result", "{mode:?}");
+                assert_eq!(result["id"], "agent");
+                assert_eq!(
+                    result["error"],
+                    "tool.invoke no longer accepts `workflow_node`; use the workflow action endpoint"
+                );
+                assert!(rx.try_recv().is_err(), "no prepare, approval, or dispatch");
+                assert!(state.pending.is_empty());
+            }
         }
     }
 

@@ -61,7 +61,7 @@ pub mod bridge {
             let mut invoke = provider_invoke("req-1", "provider-a", messages.clone());
             let invocation = json!({"run_id": "run-1", "actor_id": "worker"});
             invoke.insert("invocation".into(), invocation.clone());
-            let out = bridge.translate_emit(invoke);
+            let out = bridge.translate_emit(invoke).unwrap();
 
             assert_eq!(out.len(), 1);
             assert_eq!(out[0]["kind"], PROVIDER_INVOKE_REQUEST);
@@ -88,18 +88,23 @@ pub mod bridge {
                 "execution":{"kind":"routed"}}]);
             let mut invoke = provider_invoke("scoped", "provider-a", json!([]));
             invoke["args"]["tool_specs"] = specs.clone();
-            let translated = bridge.translate_emit(invoke);
+            let translated = bridge.translate_emit(invoke).unwrap();
             assert_eq!(translated[0]["tool_specs"], specs);
-            let ordinary =
-                bridge.translate_emit(provider_invoke("ordinary", "provider-a", json!([])));
+            let ordinary = bridge
+                .translate_emit(provider_invoke("ordinary", "provider-a", json!([])))
+                .unwrap();
             assert!(ordinary[0].get("tool_specs").is_none());
         }
 
         #[test]
         fn provider_results_correlate_out_of_order() {
             let mut bridge = CapabilityBridge::new("tool-gate", "actions");
-            bridge.translate_emit(provider_invoke("req-a", "provider-a", json!([])));
-            bridge.translate_emit(provider_invoke("req-b", "provider-a", json!([])));
+            bridge
+                .translate_emit(provider_invoke("req-a", "provider-a", json!([])))
+                .unwrap();
+            bridge
+                .translate_emit(provider_invoke("req-b", "provider-a", json!([])))
+                .unwrap();
             let b = event("req-b", "provider-a", "completed", json!({"text": "B"}));
             let a = event("req-a", "provider-a", "completed", json!({"text": "A"}));
             assert_eq!(
@@ -121,8 +126,12 @@ pub mod bridge {
         #[test]
         fn cancellation_uses_request_id_and_late_output_is_ignored() {
             let mut bridge = CapabilityBridge::new("tool-gate", "actions");
-            bridge.translate_emit(provider_invoke("req-1", "provider-a", json!([])));
-            let cancel = bridge.translate_emit(obj(json!({"kind": "tool.cancel", "id": "req-1"})));
+            bridge
+                .translate_emit(provider_invoke("req-1", "provider-a", json!([])))
+                .unwrap();
+            let cancel = bridge
+                .translate_emit(obj(json!({"kind": "tool.cancel", "id": "req-1"})))
+                .unwrap();
             assert_eq!(
                 cancel,
                 vec![obj(json!({
@@ -140,7 +149,9 @@ pub mod bridge {
         #[test]
         fn canonical_events_are_self_correlated_and_only_terminal_settles() {
             let mut bridge = CapabilityBridge::new("tool-gate", "actions");
-            bridge.translate_emit(provider_invoke("req-1", "provider-a", json!([])));
+            bridge
+                .translate_emit(provider_invoke("req-1", "provider-a", json!([])))
+                .unwrap();
             for name in ["text_delta", "reasoning_delta", "retry", "usage"] {
                 let body = event("req-1", "provider-a", name, json!({"text": "chunk"}));
                 let kind = body["kind"].as_str().unwrap();
@@ -171,7 +182,9 @@ pub mod bridge {
         #[test]
         fn provider_native_lifecycle_never_enters_terminal_tool_calls() {
             let mut bridge = CapabilityBridge::new("tool-gate", "actions");
-            bridge.translate_emit(provider_invoke("req-native", "chatgpt", json!([])));
+            bridge
+                .translate_emit(provider_invoke("req-native", "chatgpt", json!([])))
+                .unwrap();
             for (name, fields) in [
                 (
                     "tool_execution_started",
@@ -215,7 +228,9 @@ pub mod bridge {
         #[test]
         fn provider_context_reaches_the_kernel_reply_unchanged() {
             let mut bridge = CapabilityBridge::new("tool-gate", "actions");
-            bridge.translate_emit(provider_invoke("req-1", "chatgpt", json!([])));
+            bridge
+                .translate_emit(provider_invoke("req-1", "chatgpt", json!([])))
+                .unwrap();
             let context = json!({
                 "provider": "chatgpt",
                 "format": "chatgpt.responses.output_items.v1",
@@ -241,7 +256,9 @@ pub mod bridge {
         #[test]
         fn error_event_settles_as_kernel_error_and_unknown_is_ignored() {
             let mut bridge = CapabilityBridge::new("tool-gate", "actions");
-            bridge.translate_emit(provider_invoke("req-1", "provider-a", json!([])));
+            bridge
+                .translate_emit(provider_invoke("req-1", "provider-a", json!([])))
+                .unwrap();
             let wrong = event("req-1", "provider-b", "completed", json!({"text": "wrong"}));
             assert!(bridge
                 .take_reply(wrong["kind"].as_str().unwrap(), &wrong)
@@ -262,7 +279,9 @@ pub mod bridge {
         #[test]
         fn canonical_nested_result_settles_text_and_tool_calls_once() {
             let mut bridge = CapabilityBridge::new("tool-gate", "actions");
-            bridge.translate_emit(provider_invoke("req-result", "chatgpt", json!([])));
+            bridge
+                .translate_emit(provider_invoke("req-result", "chatgpt", json!([])))
+                .unwrap();
             let terminal = event(
                 "req-result",
                 "chatgpt",
@@ -291,7 +310,9 @@ pub mod bridge {
         #[test]
         fn canonical_nested_result_and_top_level_shapes_settle_once() {
             let mut bridge = CapabilityBridge::new("tool-gate", "actions");
-            bridge.translate_emit(provider_invoke("req-result", "provider-a", json!([])));
+            bridge
+                .translate_emit(provider_invoke("req-result", "provider-a", json!([])))
+                .unwrap();
             let result = event(
                 "req-result",
                 "provider-a",
@@ -307,7 +328,9 @@ pub mod bridge {
                 json!({"text": "nested result", "finish_reason": "stop"})
             );
 
-            bridge.translate_emit(provider_invoke("req-top", "provider-b", json!([])));
+            bridge
+                .translate_emit(provider_invoke("req-top", "provider-b", json!([])))
+                .unwrap();
             let top = event(
                 "req-top",
                 "provider-b",
@@ -327,7 +350,9 @@ pub mod bridge {
         #[test]
         fn terminal_tool_calls_do_not_duplicate_aggregated_stream_calls() {
             let mut bridge = CapabilityBridge::new("tool-gate", "actions");
-            bridge.translate_emit(provider_invoke("req-tools", "provider-a", json!([])));
+            bridge
+                .translate_emit(provider_invoke("req-tools", "provider-a", json!([])))
+                .unwrap();
             let split = event(
                 "req-tools",
                 "provider-a",
@@ -357,14 +382,16 @@ pub mod bridge {
         fn tool_gate_translation_is_unchanged() {
             let mut bridge = CapabilityBridge::new("custom-gate", "actions");
             let invocation = json!({"run_id": "run-1", "actor_id": "worker"});
-            let out = bridge.translate_emit(obj(json!({
-                "kind": "tool.invoke", "id": "cap-1", "from": "worker",
-                "name": "read_file", "invocation": invocation,
-                "args": {"name": "read_file", "args": {"path": "src/lib.rs"},
-                         "allowlist": ["read_file"],
-                         "request_local_tools": ["write_output", "submit_output"],
-                         "approval_policy": "ReadOnly"}
-            })));
+            let out = bridge
+                .translate_emit(obj(json!({
+                    "kind": "tool.invoke", "id": "cap-1", "from": "worker",
+                    "name": "read_file", "invocation": invocation,
+                    "args": {"name": "read_file", "args": {"path": "src/lib.rs"},
+                             "allowlist": ["read_file"],
+                             "request_local_tools": ["write_output", "submit_output"],
+                             "approval_policy": "ReadOnly"}
+                })))
+                .unwrap();
             assert_eq!(
                 out,
                 vec![obj(json!({
@@ -375,21 +402,32 @@ pub mod bridge {
                     "approval_policy": "ReadOnly"
                 }))]
             );
-            // A node's own request carries its marker and no policy.
-            let node = bridge.translate_emit(obj(json!({
-                "kind": "tool.invoke", "id": "cap-2", "from": "build",
-                "name": "shell.script",
-                "args": {"name": "shell.script", "args": {"script": "ls"}, "workflow_node": true}
-            })));
-            assert_eq!(
-                node,
-                vec![obj(json!({
-                    "kind": "custom-gate.tool.invoke", "id": "cap-2", "from": "build",
-                    "name": "shell.script", "args": {"script": "ls"}, "workflow_node": true
-                }))]
-            );
-            let cancel = bridge.translate_emit(obj(json!({"kind": "tool.cancel", "id": "cap-1"})));
+            let cancel = bridge
+                .translate_emit(obj(json!({"kind": "tool.cancel", "id": "cap-1"})))
+                .unwrap();
             assert_eq!(cancel[0]["kind"], "custom-gate.tool.cancel");
+        }
+
+        #[test]
+        fn obsolete_workflow_marker_does_not_fall_through_to_the_gate() {
+            let mut bridge = CapabilityBridge::new("custom-gate", "actions");
+            let request = json!({
+                "kind": "tool.invoke", "id": "cap-2", "name": "read_file",
+                "args": {"name": "read_file", "args": {"path": "test.txt"},
+                         "approval_policy": "ReadOnly"}
+            });
+            for marker in [json!(true), json!(false), Value::Null] {
+                let mut outer = request.clone();
+                outer["workflow_node"] = marker.clone();
+                let mut nested = request.clone();
+                nested["args"]["workflow_node"] = marker;
+                for invalid in [outer, nested] {
+                    assert_eq!(
+                        bridge.translate_emit(obj(invalid)).unwrap_err(),
+                        "tool.invoke no longer accepts `workflow_node`; use the workflow action endpoint"
+                    );
+                }
+            }
         }
     }
 }

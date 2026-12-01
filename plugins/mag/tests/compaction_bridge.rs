@@ -191,7 +191,9 @@ fn context_receipts_require_the_open_matching_provider_edge() {
     let mut bridge = bridge::CapabilityBridge::new("tool-gate", "actions");
     let invoke = json!({"kind":"tool.invoke","class":"provider","id":"native-1","name":"p",
         "args":{"conversation_id":"c","model":"m","context_watermark":17,"notice_id":"n","epoch_id":"e"}});
-    let emitted = bridge.translate_emit(invoke.as_object().unwrap().clone());
+    let emitted = bridge
+        .translate_emit(invoke.as_object().unwrap().clone())
+        .unwrap();
     assert_eq!(emitted[0]["context_watermark"], 17);
     assert_eq!(emitted[0]["notice_id"], "n");
     assert_eq!(emitted[0]["epoch_id"], "e");

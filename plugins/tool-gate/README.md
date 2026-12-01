@@ -103,12 +103,10 @@ ends the call with an error, in every mode and under every policy:
 tool `read_file` could not be decided: its source answered without a decision
 ```
 
-A call marked `workflow_node: true` was made by a node of a running workflow
-(a script, a process, a worktree), not by a model. It has no agent and no
-policy; the workflow was approved as a unit before it started, so the gate
-only transports such a call: it goes straight to `<source>.tool.invoke`, and
-neither the policy nor the mode is consulted. A call that carries both the
-marker and a policy is an error, as is a marker that is not `true`.
+The gate rejects the outer `workflow_node` field regardless of its value or
+permission mode. Declared workflow actions (scripts, processes, worktrees)
+use `action.request` and are judged as part of the whole workflow before it
+starts. That judgment does not grant the actions as agent tools.
 
 One setting, on the command line:
 

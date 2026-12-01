@@ -66,18 +66,34 @@ impl CapabilityBridge {
         self.pending_actions.clear();
     }
 
-    pub fn translate_emit(&mut self, body: Map<String, Value>) -> Vec<Map<String, Value>> {
-        match body.get("kind").and_then(Value::as_str) {
+    pub fn translate_emit(
+        &mut self,
+        body: Map<String, Value>,
+    ) -> Result<Vec<Map<String, Value>>, &'static str> {
+        const RETIRED_MARKER: &str = "workflow_node";
+        const REJECTION: &str =
+            "tool.invoke no longer accepts `workflow_node`; use the workflow action endpoint";
+        Ok(match body.get("kind").and_then(Value::as_str) {
             Some(TOOL_CANCEL) => self.translate_cancel(&body),
+            Some(TOOL_INVOKE) if body.contains_key(RETIRED_MARKER) => return Err(REJECTION),
             Some(TOOL_INVOKE)
                 if body.get("class").and_then(Value::as_str) == Some(ACTION_CLASS) =>
             {
                 self.action_request(body)
             }
             Some(TOOL_INVOKE) if is_provider_invoke(&body) => self.translate_provider_invoke(body),
-            Some(TOOL_INVOKE) => vec![gate_invoke(&self.gate, &body)],
+            Some(TOOL_INVOKE) => {
+                if body
+                    .get("args")
+                    .and_then(Value::as_object)
+                    .is_some_and(|request| request.contains_key(RETIRED_MARKER))
+                {
+                    return Err(REJECTION);
+                }
+                vec![gate_invoke(&self.gate, &body)]
+            }
             _ => vec![body],
-        }
+        })
     }
 
     fn action_request(&mut self, mut body: Map<String, Value>) -> Vec<Map<String, Value>> {
@@ -356,12 +372,7 @@ fn gate_invoke(gate: &str, body: &Map<String, Value>) -> Map<String, Value> {
         _ => Value::Object(request.clone()),
     };
     out.insert("args".into(), args);
-    for key in [
-        "allowlist",
-        "request_local_tools",
-        "approval_policy",
-        "workflow_node",
-    ] {
+    for key in ["allowlist", "request_local_tools", "approval_policy"] {
         if let Some(value) = request.get(key).filter(|value| !value.is_null()) {
             out.insert(key.into(), value.clone());
         }
