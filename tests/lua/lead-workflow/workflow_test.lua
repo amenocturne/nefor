@@ -2848,6 +2848,7 @@ for _, action in ipairs({ "compile", "apply" }) do
 end
 
 -- Stub the TUI host only; use the shared chat controller for the transcript.
+tui = { now_ms = function() return 1000 end }
 package.preload["nefor-tui"] = function()
   local nil_sentinel = {}
   return { widget = {}, util = { NIL = nil_sentinel, shallow_merge = function(base, patch)
@@ -2919,31 +2920,60 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
   assert_eq(notices[1].target, "nefor-tui")
   local notice = notices[1].body
   assert_true(not json.encode(notice):find("child result", 1, true), "child payload is not visible")
-  local state = chat["chat.input.submit"]({ _event_source = "startup", text = "another prompt",
-    submission_id = "next" }, { entries = {}, turn_started_at = 1 })
-  local pending_ids = state.pending_submission_ids
+  local state = chat["conversation.active.changed"]({
+    kind = "conversation.active.changed", conversation_id = "lead",
+  }, { entries = {}, turn_started_at = 1 })
+  local project = chat["conversation.projection.delta"]
+  local function delta(change)
+    state = project({ kind = "conversation.projection.delta", conversation_id = "lead", change = change }, state)
+  end
+  delta { kind = "turn_started", turn_id = "lead-turn", run_id = parent_id }
+  state = chat["chat.input.submit"]({ _event_source = "startup", text = "another prompt",
+    submission_id = "next" }, state)
+  local queued = state.entries[1]
+  local function check_queued_input()
+    assert_eq(state.pending_user_echo_id, queued.local_id, "the queued submission still awaits its echo")
+    assert_eq(#state.pending_submission_ids, 1, "exactly one submission awaits its echo")
+    assert_eq(state.pending_submission_ids[1], "next", "the pending submission ID is unchanged")
+    assert_eq(state.entries[1].local_id, queued.local_id, "the queued input stays in place")
+    assert_eq(state.entries[1].text, "another prompt", "the queued input text is unchanged")
+  end
+
   state = chat[notice.kind](notice, state)
   assert_eq(state.entries[2].kind, "error")
   assert_eq(state.entries[2].title, "Detached result undeliverable")
-  assert_true(state.pending and state.turn_started_at == 1 and state.pending_submission_ids == pending_ids,
-    "an unrelated submission stays pending")
+  assert_true(state.pending and state.turn_started_at == 1,
+    "the detached notice does not settle the active turn")
+  check_queued_input()
 
   local replaying = chat["sessions.replay.start"]({}, state)
   assert_eq(chat[notice.kind](notice, replaying), replaying, "live notice is not duplicated on replay")
 
-  local project = chat["conversation.projection.delta"]
-  state = chat["conversation.active.changed"]({ kind = "conversation.active.changed", conversation_id = "lead" }, state)
-  local function delta(change)
-    state = project({ kind = "conversation.projection.delta", conversation_id = "lead", change = change }, state)
-  end
-  delta { kind = "turn_started", turn_id = "lead-turn" }
   delta { kind = "message_started", turn_id = "lead-turn",
     message = { id = "answer", turn_id = "lead-turn", role = "assistant" } }
   delta { kind = "content_chunk_appended", message_id = "answer",
     chunk = { kind = "text", data = completions[1].body.answer } }
-  delta { kind = "turn_terminal", turn_id = "lead-turn", terminal = { status = "success" } }
-  assert_true(not state.pending, "the lead terminal clears pending normally")
-  assert_eq(state.entries[#state.entries].text, "lead answer")
+  assert_eq(state.active_turn_id, "lead-turn", "streaming leaves the turn active")
+  local answer_index = assert(state.in_flight, "the answer is in flight before the terminal")
+  assert_eq(state.entries[answer_index].streaming, true)
+
+  delta { kind = "turn_completed", turn_id = "lead-turn", run_id = parent_id,
+    terminal = { duration_ms = 42 } }
+  assert_eq(state.active_turn_id, nil, "the lead terminal clears the active turn")
+  assert_eq(state.in_flight, nil, "the lead terminal clears the in-flight answer")
+  local answer = state.entries[answer_index]
+  assert_eq(answer.streaming, false, "the in-flight answer becomes a finalized transcript row")
+  assert_eq(answer.message_id, "answer")
+  assert_eq(answer.turn_id, "lead-turn")
+  assert_eq(answer.text, "lead answer")
+  assert_eq(answer.duration_ms, 42, "the finalized answer carries canonical terminal metadata")
+  local errors = 0
+  for _, entry in ipairs(state.entries) do
+    if entry.kind == "error" then errors = errors + 1 end
+  end
+  assert_eq(errors, 1, "exactly one notice survives ordinary turn completion")
+  assert_eq(state.entries[2].title, "Detached result undeliverable")
+  check_queued_input()
 end
 
 -- A gate write can fail before the OS exit is observed. This must fail the
