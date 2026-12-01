@@ -1018,6 +1018,28 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             };
             child_call(tool_invoke(&initial, "mock-provider"), "child-a");
             let calls = drain();
+            let tool_arrival = calls
+                .iter()
+                .find(|e| {
+                    e["kind"] == "mag.arrival"
+                        && e["from"] == "worker.llm"
+                        && e["wire"] == "nefor.tools.ToolCalls"
+                })
+                .unwrap();
+            assert_eq!(
+                tool_arrival["control_metadata"]["tool_result_refs"][0]["tool_call_id"],
+                "child-a"
+            );
+            for event in initial.iter().chain(&calls) {
+                assert!(
+                    event
+                        .get("control_metadata")
+                        .and_then(|m| m.get("task_occurrence"))
+                        .is_none(),
+                    "private task occurrence published by {}",
+                    event["kind"]
+                );
+            }
             let child_a = tool_invoke(&calls, "mag-apply");
             ack(child_a);
             let a_final = drain();

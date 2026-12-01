@@ -196,6 +196,11 @@ end
 function M:publish_arrival(arrival)
   if self.published_arrivals[arrival.arrival_id] then return end
   self.published_arrivals[arrival.arrival_id] = true
+  local metadata = plain_data.copy(arrival.control_metadata)
+  if metadata and metadata.task_occurrence ~= nil then
+    metadata.task_occurrence = nil
+    if next(metadata) == nil then metadata = nil end
+  end
   self.events(graph_protocol.arrival {
     arrival_id = arrival.arrival_id,
     from = arrival.from,
@@ -205,7 +210,7 @@ function M:publish_arrival(arrival)
     semantic_type = plain_data.copy(arrival.type),
     constructor_id = arrival.constructor_id,
     value = plain_data.copy(arrival.observation or arrival.payload),
-    control_metadata = plain_data.copy(arrival.control_metadata),
+    control_metadata = metadata,
   })
 end
 
