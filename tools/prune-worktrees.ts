@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { directoryKey, qualifiedHost } from "./prune-worktree-mounts";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const text = (bytes: Uint8Array) => decoder.decode(bytes);
@@ -79,8 +80,6 @@ function onDisk(path: string) {
   }
 }
 
-const directoryKey = ({ dev, ino }: { dev: bigint; ino: bigint }) => `${dev}:${ino}`;
-
 type Inspection = { keep: string } | { directories: Set<string> };
 const keep = (reason: string): Inspection => ({ keep: reason });
 
@@ -149,9 +148,20 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   const current = trees.find((tree) => tree.path === path);
   if (!current || current.head !== original.head) return keep("registration or HEAD changed");
   if (current.locked) return keep("locked");
-  if (!current.head || current.prunable || current.bare || !onDisk(path)?.isDirectory()) {
+  if (!current.head || current.prunable || current.bare) {
     return keep("missing, stale, bare, or unborn worktree");
   }
+  const mount = Bun.spawnSync([process.execPath, "--no-env-file",
+    join(import.meta.dir, "prune-worktree-mounts.ts"), path], {
+    timeout: 10_000, killSignal: "SIGKILL",
+    env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
+  });
+  const decision = text(mount.stdout);
+  if (!mount.success || mount.stderr.length || (decision !== "clear\n" && decision !== "overlap\n")) {
+    throw new Error("could not establish mount boundaries");
+  }
+  if (decision === "overlap\n") return keep("worktree overlaps a mount point");
+  if (!onDisk(path)?.isDirectory()) return keep("missing or non-directory worktree");
   if (realpathSync(root) !== root || realpathSync(path) !== path) return keep("path is not canonical");
   if (trees.slice(1).some((other) => below(path, other.path) || below(other.path, path))) {
     return keep("nested registered worktrees");
@@ -222,19 +232,9 @@ function macCwds() {
 }
 
 async function checkCwd(directories: Set<string>) {
-  if (process.platform !== "darwin" && process.platform !== "linux") {
-    throw new Error("unsupported OS for cwd inspection");
-  }
   const selfCwd = directoryKey(statSync(".", { bigint: true }));
   for (let attempt = 0; attempt < 3; attempt++) {
-    const before = await developerPids();
-    const cwdOf = process.platform === "darwin" ? macCwds() : new Map([...before].flatMap((pid) => {
-      try {
-        return [[pid, directoryKey(statSync("/proc/" + pid + "/cwd", { bigint: true }))] as const];
-      } catch {
-        return [];
-      }
-    }));
+    const cwdOf = macCwds();
     if (cwdOf.get(process.pid) !== selfCwd) throw new Error("OS cwd inspection did not identify this process's cwd");
     const after = await developerPids();
     let missing = false;
@@ -249,6 +249,8 @@ async function checkCwd(directories: Set<string>) {
 }
 
 async function run(dryRun: boolean) {
+  const unqualified = "mount and cwd inspection are only qualified on Apple Silicon macOS";
+  if (!qualifiedHost && !dryRun) throw new Error(`removal disabled: ${unqualified}`);
   const [first, ...linked] = registrations(process.cwd());
   if (first.bare) throw new Error("requires a primary checkout");
   const primary = realpathSync(first.path);
@@ -266,7 +268,8 @@ async function run(dryRun: boolean) {
         const result = eligible(primary, root, tree, trees);
         return "keep" in result ? result.keep : await checkCwd(result.directories);
       };
-      let reason = await inspect([first, ...linked]);
+      let reason = qualifiedHost ? await inspect([first, ...linked]) : unqualified;
+      // Recheck, but do not mistake the snapshots for an atomic check-and-remove.
       if (!reason && !dryRun) reason = await inspect(registrations(primary));
       if (reason) {
         console.log(`keep ${label}: ${reason}`);

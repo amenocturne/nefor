@@ -96,12 +96,20 @@ never deletes branches. Only untracked `plugins/mag/output-drafts/` and ignored
 files under the root Cargo `target/` are disposable; don't store personal data
 in those directories. Other ignored data, including `tmp/`, is protected.
 
-The recipe checks cwd for processes running as your effective user using
-macOS `lsof` or Linux `/proc`. It refuses removal if that inspection is
-inconclusive. It doesn't account for other users, elevated jobs, or processes
-that use the worktree without having their cwd there. The final Git and cwd
-checks and the guarded registration prune are not atomic with deletion. Run
-cleanup only while worktree creation, edits, and process starts are quiescent.
+Removal is supported only with native Bun on Apple Silicon macOS. The recipe
+checks a bounded kernel mount listing for mounts at, above, or beneath a
+candidate (except the host root), and uses Apple's `lsof` to check cwd for
+processes running as your effective user. An inconclusive mount or cwd check
+prevents removal. Linux removal stays disabled until same-device bind mounts
+and cwd inspection can be qualified. On unqualified hosts `--dry-run` only
+inventories registrations; it does not report any as safe to remove.
+
+These are snapshots: the final cwd check is not atomic with removal, and
+neither are the mount and Git checks or the registration prune preview. Run
+cleanup only while no other cleanup is running and no process can start using
+a worktree, change cwd into or within one, edit files, change mounts, or change
+Git refs or worktree registrations. The cwd check does not account for other
+users, elevated jobs, or processes using the worktree without a cwd there.
 
 ## Protocol docs
 

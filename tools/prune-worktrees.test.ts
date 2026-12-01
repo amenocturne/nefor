@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
   readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { overlappingMount, qualifiedHost } from "./prune-worktree-mounts";
 
 function put(path: string, contents = "fixture\n") {
   mkdirSync(dirname(path), { recursive: true });
@@ -49,7 +50,9 @@ function fixture() {
   put(join(repo, "tracked.txt"));
   put(join(repo, ".gitignore"), "/target\n!/target\n/target/*\n!/target/keep.txt\n.worktrees/\n*.log\n");
   mkdirSync(join(repo, "tools"));
-  copyFileSync(join(import.meta.dir, "prune-worktrees.ts"), join(repo, "tools/prune-worktrees.ts"));
+  for (const name of ["prune-worktrees.ts", "prune-worktree-mounts.ts"]) {
+    copyFileSync(join(import.meta.dir, name), join(repo, "tools", name));
+  }
   git("add", ".");
   git("commit", "-m", "Fixture");
   const worktree = (name: string, options = ["--detach"], path = join(root, name)) => {
@@ -59,7 +62,7 @@ function fixture() {
   return { scratch, repo, root, env, cmd, git, worktree };
 }
 
-test("preview and remove only landed, disposable, inactive worktrees from a linked checkout", async () => {
+test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactive worktrees from a linked checkout", async () => {
   const { scratch, repo, env, git, cmd, worktree } = fixture();
   let child: ReturnType<typeof Bun.spawn> | undefined;
   try {
@@ -141,7 +144,7 @@ test("preview and remove only landed, disposable, inactive worktrees from a link
   }
 });
 
-test("normal cleanup leaves branches and can finish registration pruning", () => {
+test.skipIf(!qualifiedHost)("normal cleanup leaves branches and can finish registration pruning", () => {
   const { scratch, repo, cmd, git, worktree } = fixture();
   try {
     const landed = worktree("landed", ["-b", "landed"]);
@@ -150,6 +153,77 @@ test("normal cleanup leaves branches and can finish registration pruning", () =>
     expect(output).not.toContain("skipped registration prune");
     expect(existsSync(landed)).toBe(false);
     expect(git("show-ref", "--verify", "refs/heads/landed")).toContain("refs/heads/landed");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("mount paths block the root, ancestors, and descendants even on one device", () => {
+  const path = "/checkout/.worktrees/landed";
+  const identity = (entry: string) => `1:${entry}`;
+  for (const mount of ["/checkout", "/checkout/.worktrees", path, `${path}/target/foreign (data)\nstore`]) {
+    expect(overlappingMount(path, ["/", mount], identity)).toBe(mount);
+  }
+  expect(overlappingMount(path, ["/", `${path}-other`], identity)).toBeUndefined();
+  expect(() => overlappingMount(path, ["/checkout"], identity)).toThrow("inconclusive mount paths");
+  expect(() => overlappingMount(path, ["/", "/truncated/../entry"], identity)).toThrow("inconclusive mount paths");
+});
+
+test("mount aliases cannot hide ancestor or descendant overlap", () => {
+  const path = "/Users/dev/.worktrees/landed";
+  const alias = "/System/Volumes/Data";
+  const identity = (entry: string) => entry.replace(/^\/System\/Volumes\/Data(?=\/Users)/, "");
+  expect(overlappingMount(path, ["/", `${alias}/Users`], identity)).toBe(`${alias}/Users`);
+  expect(overlappingMount(path, ["/", `${alias}${path}/target/data`], identity)).toBe(`${alias}${path}/target/data`);
+});
+
+test.skipIf(!qualifiedHost)("an injected mount table and a failed mount inspection both prevent removal", () => {
+  const { scratch, repo, env, cmd, worktree } = fixture();
+  try {
+    const path = worktree("landed");
+    const descendant = join(path, "target", "foreign data");
+    mkdirSync(descendant, { recursive: true });
+    const helper = join(repo, "tools/prune-worktree-mounts.ts");
+    const original = readFileSync(helper, "utf8");
+    for (const mount of [dirname(path), path, descendant]) {
+      put(helper, original.replace("overlappingMount(path, mountPaths())",
+        `overlappingMount(path, ${JSON.stringify(["/", mount])})`));
+      const before = snapshot(scratch);
+      expect(cmd(repo, "just", "prune-worktrees")).toContain("worktree overlaps a mount point");
+      expect(snapshot(scratch)).toEqual(before);
+    }
+    put(helper, original.replace("overlappingMount(path, mountPaths())", "overlappingMount(path, [])"));
+    const before = snapshot(scratch);
+    const failed = Bun.spawnSync(["just", "prune-worktrees"], { cwd: repo, env, timeout: 45_000 });
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stderr.toString()).toContain("could not establish mount boundaries");
+    expect(snapshot(scratch)).toEqual(before);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("Linux refuses destructive cleanup and keeps preview read-only", () => {
+  const { scratch, repo, env, worktree } = fixture();
+  try {
+    const path = worktree("landed");
+    // Use real Linux when available, otherwise simulate the OS signal in the scratch CLI.
+    const entry = join(repo, "tools/prune-worktrees.ts");
+    const simulateLinux = join(scratch, "linux.ts");
+    put(simulateLinux, 'Object.defineProperty(process, "platform", { value: "linux" });');
+    const preload = process.platform === "linux" ? [] : ["--preload", simulateLinux];
+    const invoke = (...args: string[]) => Bun.spawnSync([process.execPath, "--no-env-file", ...preload, entry, ...args], {
+      cwd: repo, env: { ...env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, timeout: 45_000,
+    });
+    const before = snapshot(scratch);
+    const removal = invoke();
+    expect(removal.exitCode).toBe(1);
+    expect(removal.stderr.toString()).toContain("removal disabled");
+    const preview = invoke("--dry-run");
+    expect(preview.exitCode).toBe(0);
+    expect(preview.stdout.toString()).toContain(`keep ${JSON.stringify(path)}: mount and cwd inspection`);
+    expect(preview.stdout.toString()).toContain("removed=0 would-remove=0 kept=1 failed=0");
+    expect(snapshot(scratch)).toEqual(before);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
