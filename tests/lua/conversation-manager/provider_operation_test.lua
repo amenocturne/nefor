@@ -44,17 +44,20 @@ local translator = {
 package.preload["operation-test-adapter"] = function() return { translator = function() return translator end } end
 local context = { messages = {}, watermark = 7, history_id = {1} }
 local accepted, lookups = {}, 0
-local spec = require("libs.compositors.provider").spawn_spec("p", {"unused"}, {
-  selected_provider = function() return "p" end,
-  translator = require("operation-test-adapter").translator, conversations = {
-    context = function() return context end,
-    accepted_compaction = function(_, conversation_id, request_id, sequence)
-      lookups = lookups + 1
-      local entry = assert(accepted[request_id])
-      assert(conversation_id == "c" and sequence == entry.sequence)
-      return entry.input, entry.failure
-    end,
-  } })
+local function new_spec()
+  return require("libs.compositors.provider").spawn_spec("p", {"unused"}, {
+    selected_provider = function() return "p" end,
+    translator = require("operation-test-adapter").translator, conversations = {
+      context = function() return context end,
+      accepted_compaction = function(_, conversation_id, request_id, sequence)
+        lookups = lookups + 1
+        local entry = assert(accepted[request_id])
+        assert(conversation_id == "c" and sequence == entry.sequence)
+        return entry.input, entry.failure
+      end,
+    } })
+end
+local spec = new_spec()
 local serial = 7
 local function pending(id, frozen)
   serial = serial + 1
@@ -154,5 +157,51 @@ assert(#sent==1 and sent[1].error.code=="compaction_session_changed")
 assert(#delivered==4 and delivered[3].kind=="p.chat.cancel" and delivered[4].kind=="p.chat.delete")
 spec.from_plugin({terminal("session-bound")})
 assert(#sent==1,"session reset cannot leave a compactor that later publishes success")
+local function observe(spec, origin, body)
+  spec.receive_msg({ origin = origin, payload = nefor.json.encode({ type = "event", from = "engine", body = body }) }, false)
+end
+
+sent, delivered = {}, {}
+spec.to_plugin({pending("rejected")})
+observe(spec, "step", { kind = "ncp.delivery_failed", peer = "p", phase = "admission", extent = "none",
+  message = "frame too large", count = 1, correlations = {{ kind = "p.chat.compact", chat_id = "temporary:rejected" }} })
+assert(#sent == 1 and sent[1].kind == "conversation.context.compact.failed")
+assert(#delivered == 4 and delivered[3].kind == "p.chat.cancel" and delivered[4].kind == "p.chat.delete",
+  "an operation rejected at admission still uses native cleanup")
+
+local deliver = translator.deliver
+for _, first in ipairs({"diagnostic", "fact"}) do
+  local spec = new_spec()
+  local id = "closed:" .. first
+  sent, delivered = {}, {}
+  local admission = pending(id)
+  spec.to_plugin({admission})
+  assert(#delivered == 2, "compaction must be pending before the writer closes")
+  local attempts = 0
+  translator.deliver = function()
+    attempts = attempts + 1
+    error("writer_closed", 0)
+  end
+  local function diagnostic()
+    observe(spec, "step", { kind = "ncp.delivery_failed", peer = "p", phase = "egress", extent = "unknown",
+      message = "writer_closed: target plugin 'p' disconnected during delivery", count = 1,
+      correlations = {{ kind = "p.models.list_requested" }} })
+  end
+  local function fact()
+    observe(spec, "engine", { kind = "engine.plugin_transport_failed", plugin = "p", phase = "write",
+      reason = { kind = "queue_overflow" } })
+  end
+  if first == "diagnostic" then diagnostic() else fact() end
+  assert(attempts == 0, first .. " must settle without writes to the closed transport")
+  assert(#sent == 2 and sent[1].kind == "conversation.context.compact.failed" and sent[1].request_id == id)
+  assert(sent[1].error.code == "provider_delivery_failed" and sent[1].error.outcome == "unknown")
+  assert(sent[2].kind == "conversation.context.compact.cleanup_failed" and sent[2].resource_id == "temporary:" .. id)
+  if first == "diagnostic" then fact() else diagnostic() end
+  spec.to_plugin({admission})
+  spec.from_plugin({terminal(id)})
+  assert(#sent == 2 and attempts == 0, "later observations must not resettle or write")
+  translator.deliver = deliver
+end
+
 nefor.engine = old_engine
 print("provider_operation_test: all assertions passed")

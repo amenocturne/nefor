@@ -1137,9 +1137,13 @@ function M.spawn_spec(name, command, opts)
             for id in pairs(pending_compactions) do compactions[id] = true end
             model = true
           end
+          -- Unknown egress can observe a closed writer before the Engine fact.
+          -- Settle locally without treating that diagnostic as proof of overflow.
+          local skip_native_cleanup = is_overflow(body) or (kind == ncp_protocol.delivery_failed.kind
+            and body.phase == "egress" and body.extent == "unknown")
           for id in pairs(compactions) do
             settle_failed(id, { code = "provider_delivery_failed", outcome = "unknown",
-              message = "Provider compaction delivery failed; prior effects are unknown" }, true, is_overflow(body))
+              message = "Provider compaction delivery failed; prior effects are unknown" }, true, skip_native_cleanup)
           end
           if model and pending_model_set then
             local pending = pending_model_set
