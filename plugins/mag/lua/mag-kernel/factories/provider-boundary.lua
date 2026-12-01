@@ -1078,7 +1078,8 @@ function M.construct(id, params, emit, options)
       else
         prompt = input.value
       end
-      prompts[prompt_tail] = {input=prompt, task_occurrence=metadata and metadata.task_occurrence}
+      prompts[prompt_tail] = {input=prompt, task_occurrence=metadata and metadata.task_occurrence,
+        followup=input.constructor == "Followup"}
       advance_prompts()
       return { status = "pending" }
     end
@@ -1093,7 +1094,7 @@ function M.construct(id, params, emit, options)
       stopping or (metadata and metadata.interruption))
   end
 
-  deliver_input = function(input, discard, following, interruption)
+  deliver_input = function(input, discard, following, interruption, same_task)
     if (draining and not interruption) or boundary_wait or compact_wait or next(delivery_requests) ~= nil then
       if full_turn and discard then discard("feedback_while_unavailable") end
       return nil
@@ -1236,7 +1237,7 @@ function M.construct(id, params, emit, options)
     else record_input(input) end
     append_following()
     append_steered_messages()
-    if not slots and options.on_turn_start then options.on_turn_start(state) end
+    if not slots and not same_task and options.on_turn_start then options.on_turn_start(state) end
     invoke_provider()
     return { status = "pending" }
   end
@@ -1251,8 +1252,10 @@ function M.construct(id, params, emit, options)
       local prompt = prompts[prompt_head]
       prompts[prompt_head] = nil
       prompt_head = prompt_head + 1
+      -- Only an explicitly routed followup of this occurrence reuses task state.
+      local same_task = prompt.followup and task_occurrence ~= nil and task_occurrence == prompt.task_occurrence
       task_occurrence = prompt.task_occurrence
-      deliver_input(prompt.input)
+      deliver_input(prompt.input, nil, nil, nil, same_task)
     end
     pumping = false
   end

@@ -1114,6 +1114,19 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 assert!(started.ok, "{:?}", started.error);
                 let drain = || drain_canonical(&host).unwrap();
                 let initial = drain();
+                let receipt = |events: &[Map<String, JsonValue>], operation: &str| {
+                    events
+                        .iter()
+                        .find_map(|e| {
+                            let fact = e.get("fact")?;
+                            let result = fact.get("result")?.as_str()?;
+                            let parsed: JsonValue = serde_json::from_str(result).ok()?;
+                            (parsed["operation"] == operation).then_some(parsed)
+                        })
+                        .unwrap_or_else(|| {
+                            panic!("missing draft receipt for {operation}: {events:?}")
+                        })
+                };
                 let provider = |events: &[Map<String, JsonValue>], value| {
                     mock_reply(&host, tool_invoke(events, "mock-provider"), value, None)
                 };
@@ -1178,6 +1191,10 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 assert!(!drain().iter().any(|e| e["kind"] == "tool.invoke"));
                 provider(&followup, submit("second-candidate"));
                 let second_followup = drain();
+                let original = receipt(&candidate, "write");
+                let resubmitted = receipt(&second_followup, "submit");
+                assert_eq!(resubmitted["submission"], "accepted", "{resubmitted}");
+                assert_eq!(resubmitted["draft"], original["draft"]);
                 assert!(published(second_followup.clone()).is_empty());
                 assert!(host.take_run_complete(run).unwrap().is_none());
                 assert!(second_followup.iter().any(|e| e
@@ -1185,9 +1202,13 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                     .is_some_and(|f| f["chunk"]["data"] == "Person during continuation")));
                 provider(
                     &second_followup,
-                    json!({"finish_reason":"tool_calls","tool_calls":[write("rewrite", &json!(["first", "second"]))]}),
+                    json!({"finish_reason":"tool_calls","tool_calls":[json!({"id":"rewrite","name":"write_output","arguments":{"old_string":draft.to_string(),"new_string":"[\"first\",\"second\"]","validate":true}})]}),
                 );
-                provider(&drain(), submit("final"));
+                let revised = drain();
+                let edit = receipt(&revised, "edit");
+                assert_eq!(edit["draft"], original["draft"]);
+                assert_eq!(edit["write"], "saved", "{edit}");
+                provider(&revised, submit("final"));
                 let events = drain();
                 let output = published(events);
                 assert_eq!(output.len(), 3, "{output:?}");
