@@ -13,6 +13,12 @@ nefor.on("gpt.completion.request", function(body)
     result = { finish_reason = "tool_calls", tool_calls = { { id = "write-occurrence", name = "write_file",
       arguments = { path = DIR .. "/original.txt", new_string = "unapproved" } } } }
   end
+  if round == 1 and CASE == "mixed" then
+    local first = result.tool_calls[1]
+    if MODE ~= "safe" then first.arguments.new_string = 42 end
+    result.tool_calls[2] = { id = "sibling-occurrence", name = "write_file",
+      arguments = { path = DIR .. "/sibling.txt", new_string = "sibling content" } }
+  end
   nefor.emit_raw("gpt.completion.event", { request_id = body.request_id, provider = "gpt", model = "gpt-test",
     event = "completed", result = result })
 end)

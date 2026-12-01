@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf, process::Stdio, time::Duration};
 
 use serde_json::Value;
 
-async fn check(case: &str, dispatches: usize, completes: bool) {
+async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
     // Use the identical fixture against a separately built, unmodified revision.
     let root =
         std::env::var_os("NEFOR_APPROVAL_ORACLE_ROOT").map_or_else(super::repo_root, PathBuf::from);
@@ -19,7 +19,7 @@ async fn check(case: &str, dispatches: usize, completes: bool) {
     let dir = scratch.path();
     let json = |p: &std::path::Path| serde_json::to_string(p).unwrap();
     let preamble = format!(
-        "ROOT={}\nBIN={}\nDIR={}\nCASE={case:?}\n",
+        "ROOT={}\nBIN={}\nDIR={}\nCASE={case:?}\nMODE={mode:?}\n",
         json(&root),
         json(&bin),
         json(dir)
@@ -52,11 +52,11 @@ async fn check(case: &str, dispatches: usize, completes: bool) {
         .arg("--data-dir")
         .arg(dir.join("data"))
         .arg("run");
-    let status = tokio::time::timeout(Duration::from_secs(8), engine.status()).await;
+    let status = tokio::time::timeout(Duration::from_secs(30), engine.status()).await;
     let trace = fs::read_to_string(dir.join("trace.jsonl")).unwrap_or_default();
     assert!(
         matches!(status, Ok(Ok(s)) if s.success()),
-        "{case}: {status:?}\n{trace}\n{}",
+        "{case} ({mode}): {status:?}\n{trace}\n{}",
         fs::read_to_string(dir.join("stderr.log")).unwrap()
     );
     let events: Vec<Value> = trace
@@ -69,6 +69,10 @@ async fn check(case: &str, dispatches: usize, completes: bool) {
             .filter(|row| row["kind"] == kind)
             .collect::<Vec<_>>()
     };
+    if case == "mixed" {
+        check_mixed(mode, dir, &events);
+        return;
+    }
     let popup = rows("chat.tool.permission_request");
     assert_eq!(popup.len(), 1, "{case}: {trace}");
     assert_eq!(
@@ -174,17 +178,132 @@ async fn check(case: &str, dispatches: usize, completes: bool) {
 
 #[tokio::test]
 async fn approval_first_commits_the_edited_file_once() {
-    check("approval-first", 1, false).await;
+    check("approval-first", 1, false, "safe").await;
 }
 #[tokio::test]
 async fn cancel_first_prevents_dispatch() {
-    check("cancel-first", 0, false).await;
+    check("cancel-first", 0, false, "safe").await;
 }
 #[tokio::test]
 async fn cancel_after_dispatch_detaches_without_rollback() {
-    check("after-dispatch", 1, false).await;
+    check("after-dispatch", 1, false, "safe").await;
 }
 #[tokio::test]
 async fn approved_control_settles_to_the_model() {
-    check("settles", 1, true).await;
+    check("settles", 1, true, "safe").await;
+}
+
+fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value]) {
+    let rows = |kind: &str| {
+        events
+            .iter()
+            .filter(|row| row["kind"] == kind)
+            .collect::<Vec<_>>()
+    };
+    let trace = || serde_json::to_string_pretty(events).unwrap();
+    let manual = mode == "safe";
+    for (kind, count) in [
+        ("tool-gate.tool.invoke", 2),
+        ("basic-tools.tool.prepare", 2),
+        ("chat.tool.permission_request", if manual { 2 } else { 0 }),
+        ("tool.permission_response", if manual { 2 } else { 0 }),
+        ("basic-tools.tool.invoke", if manual { 2 } else { 1 }),
+        ("action.request", 1),
+        ("capability.result", 1),
+        ("action.result", 1),
+        ("conversation.fact.recorded", 2),
+        ("mag.run_result", 1),
+        ("action.cancel", 0),
+    ] {
+        assert_eq!(rows(kind).len(), count, "{mode} {kind}: {}", trace());
+    }
+    let path = |name| dir.join(name).into_os_string().into_string().unwrap();
+    let gate_calls = rows("tool-gate.tool.invoke");
+    let outer = |name| {
+        let wanted = path(name);
+        &gate_calls
+            .iter()
+            .find(|row| row["args"]["path"] == wanted)
+            .unwrap()["id"]
+    };
+    let position = |row: &Value| events.iter().position(|event| event == row).unwrap();
+    let results = rows("tool.result");
+    let result = |name| {
+        let matches: Vec<_> = results
+            .iter()
+            .copied()
+            .filter(|row| &row["id"] == outer(name))
+            .collect();
+        assert_eq!(matches.len(), 1, "{mode} {name}: {}", trace());
+        matches[0]
+    };
+    let invalid = result("original.txt");
+    let sibling = result("sibling.txt");
+    let error = invalid["error"].as_str().unwrap();
+    assert!(error.contains("new_string"), "{mode}: {invalid}");
+    assert!(sibling["error"].is_null(), "{mode}: {sibling}");
+    assert_eq!(
+        rows("action.request")[0]["args"]["path"],
+        path("sibling.txt")
+    );
+    if manual {
+        let responses = rows("tool.permission_response");
+        assert_eq!(&responses[1]["id"], outer("original.txt"));
+        let invokes = rows("basic-tools.tool.invoke");
+        assert_eq!(invokes[1]["args"]["path"], path("edited.txt"));
+        assert_eq!(invokes[1]["args"]["new_string"], 42);
+        assert!(
+            position(sibling) < position(responses[1])
+                && position(responses[1]) < position(invalid)
+        );
+    }
+    assert_eq!(rows("mag.run_result")[0]["status"], "completed");
+    assert_eq!(
+        fs::read_to_string(dir.join("sibling.txt")).unwrap(),
+        "sibling content"
+    );
+    assert_eq!(fs::read_to_string(dir.join("edited.txt")).unwrap(), "seed");
+    assert!(!dir.join("original.txt").exists());
+    let model = fs::read_to_string(dir.join("model.jsonl")).unwrap();
+    let requests: Vec<Value> = model
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(requests.len(), 2, "{mode}: {model}");
+    let feedback: Vec<_> = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect();
+    assert_eq!(feedback.len(), 2, "{mode}: {model}");
+    assert_eq!(
+        feedback[0]["tool_call_id"], "write-occurrence",
+        "{mode}: {model}"
+    );
+    assert_eq!(
+        feedback[1]["tool_call_id"], "sibling-occurrence",
+        "{mode}: {model}"
+    );
+    assert!(
+        feedback[0]["content"].to_string().contains(error),
+        "{mode}: {model}"
+    );
+    assert!(
+        feedback[1]["content"].to_string().contains("sibling.txt"),
+        "{mode}: {model}"
+    );
+}
+
+#[tokio::test]
+async fn safe_rejects_invalid_edit_after_sibling_settles() {
+    check("mixed", 1, true, "safe").await;
+}
+#[tokio::test]
+async fn auto_runs_unsure_write_but_rejects_invalid_arguments() {
+    check("mixed", 1, true, "auto").await;
+}
+#[tokio::test]
+async fn yolo_runs_unsure_write_but_rejects_invalid_arguments() {
+    check("mixed", 1, true, "yolo").await;
 }

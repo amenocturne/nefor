@@ -62,7 +62,7 @@ basic.from_plugin = function(envs)
       emit { kind = "test.native_seen" }
       held_results[#held_results + 1] = env
       if CASE == "after-dispatch" then kill() end
-      if CASE == "settles" or detached then release_results() end
+      if CASE == "settles" or CASE == "mixed" or detached then release_results() end
     else
       basic_publish { env }
     end
@@ -71,6 +71,16 @@ end
 actor.spawn(basic)
 
 local popup, ready, registered, started, killed, drained = nil, false, false, false, false, false
+local mixed_first, mixed_sibling, sibling_settled
+local mode_ready = CASE ~= "mixed"
+local function release_invalid_edit()
+  -- Deliberately settle slot 2 before even approving slot 1.
+  if mixed_first and sibling_settled then
+    emit { kind = "tool.permission_response", id = mixed_first.id, decision = "approve",
+      args = { path = DIR .. "/edited.txt", new_string = 42 } }
+    mixed_first = nil
+  end
+end
 local source_dispatches, native_results = 0, 0
 local function approve()
   emit { kind = "tool.permission_response", id = assert(popup).id, decision = "approve",
@@ -89,6 +99,7 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
   local b = ev.body
   if b.kind == "mag.hello" then
     ready = true
+    if not mode_ready then emit { kind = "tool-gate.set_mode", mode = MODE } end
   elseif b.kind == "tool.register" then
     for _, tool in ipairs(b.tools) do
       if tool.name == "write_file" then registered = true end
@@ -100,9 +111,19 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
         profiles = { worker = { provider = "gpt", model = "gpt-test", compaction_policy = { kind = "Disabled" } } } } }
   elseif b.kind == "chat.tool.permission_request" then
     witness(b)
-    popup = b
-    if CASE ~= "cancel-first" then approve() end
-    if CASE == "approval-first" or CASE == "cancel-first" then kill() end
+    if CASE == "mixed" then
+      if b.args.path == DIR .. "/sibling.txt" then
+        mixed_sibling = b.id
+        emit { kind = "tool.permission_response", id = b.id, decision = "approve" }
+      else
+        mixed_first = b
+        release_invalid_edit()
+      end
+    else
+      popup = b
+      if CASE ~= "cancel-first" then approve() end
+      if CASE == "approval-first" or CASE == "cancel-first" then kill() end
+    end
   elseif b.kind == "basic-tools.tool.invoke" then
     witness(b)
     source_dispatches = source_dispatches + 1
@@ -116,10 +137,15 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
   elseif b.kind == "conversation.fact.recorded" then
     if b.event.kind == "tool_result_recorded" or b.event.kind == "tool_error_recorded" then witness(b) end
   elseif b.kind == "tool.approved" or b.kind == "tool-gate.tool.cancel" or b.kind == "action.request"
+      or b.kind == "tool-gate.tool.invoke" or b.kind == "basic-tools.tool.prepare"
       or b.kind == "action.result" or b.kind == "tool.permission_response" or b.kind == "mag.kill_run" then
     witness(b)
   elseif b.kind == "tool.result" then
     witness(b)
+    if mixed_sibling and b.id == mixed_sibling then
+      sibling_settled = true
+      release_invalid_edit()
+    end
     if popup and b.id == popup.id and b.error == "tool invocation canceled" then
       canceled = true
       mag_delivery(delayed_approvals)
@@ -131,6 +157,9 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
   elseif b.kind == "tool-gate.mode_changed" and canceled then
     drained = true
     finish_cancel()
+  elseif b.kind == "tool-gate.mode_changed" and CASE == "mixed" and b.mode == MODE then
+    witness(b)
+    mode_ready = true
   elseif b.kind == "mag.run_result" then
     witness(b)
     if b.status == "killed" then killed = true; finish_cancel() else finish() end
@@ -143,7 +172,7 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     witness(b)
     nefor.engine.shutdown { code = 1, reason = "approval-order fixture failed", grace_ms = 100 }
   end
-  if ready and registered and not started then
+  if ready and registered and mode_ready and not started then
     started = true
     emit { kind = "mag.load", id = "load", source_dir = DIR, entry = "program.mag",
       module_roots = { ROOT .. "/mag/lib", ROOT .. "/examples/nefor-agent/mag/lib" } }
