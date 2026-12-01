@@ -10,6 +10,7 @@ local conversation_protocol = require("nefor.conversation_protocol")
 local approval_protocol = require("nefor.approval_protocol")
 local actor_protocol = require("nefor.actor_protocol")
 local chat_protocol = require("nefor.chat_protocol")
+local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
 local session_protocol = require("nefor.session_protocol")
 local tui_lib = require("nefor-tui")
 local W       = tui_lib.widget
@@ -826,6 +827,17 @@ local function handle_error_append(msg, state)
   next_state = transcript.push_entry(next_state,
     Entry.error(title, message, msg.retryable))
   return transcript.flush_graph_results(next_state), {}
+end
+
+local function handle_request_completed(msg, state)
+  if state.replay_mode or msg.session_id ~= state.session_id or msg.status ~= "error"
+      or type(msg.error) ~= "table" or msg.error.code ~= "lead_run_ended" then
+    return state, {}
+  end
+  local next_state, matched = queued_input.reject(state, msg.request_id)
+  if not matched then return state, {} end
+  return transcript.push_entry(next_state,
+    Entry.error("Lead unavailable", "Lead host has ended; open a new session", false)), {}
 end
 
 local function handle_actor_failure(msg, state)
@@ -1769,6 +1781,7 @@ local default_handlers = {
   [session_protocol.replay_end.kind] = handle_replay_end,
   [session_protocol.resume_ended.kind] = handle_resume_done,
   [chat_protocol.error_appended.kind] = handle_error_append,
+  [agentic_loop_protocol.request_completed.kind] = handle_request_completed,
   [actor_protocol.handler_failed.kind] = handle_actor_failure,
   [chat_protocol.queue_steered.kind]          = handle_queue_steered,
   [chat_protocol.instruction_notice.kind]     = handle_instruction_notice,

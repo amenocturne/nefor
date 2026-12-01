@@ -44,6 +44,12 @@ function M.is_queued_entry(state, entry)
     and entry.local_id == state.queued_entry_id
 end
 
+local function optimistic_user(text, submission_id)
+  local entry = Entry.user(text, submission_id)
+  entry.submission_texts = { text }
+  return entry
+end
+
 function M.submit(state, text, busy, submission_id)
   if busy then
     local idx = owned_index(state, state.queued_entry_id)
@@ -54,17 +60,20 @@ function M.submit(state, text, busy, submission_id)
       local submission_ids = copy_entries(old.submission_ids)
       submission_ids[#submission_ids + 1] = submission_id
       entries[idx].submission_ids = submission_ids
+      local submission_texts = copy_entries(old.submission_texts)
+      submission_texts[#submission_texts + 1] = text
+      entries[idx].submission_texts = submission_texts
       local next_state = copy_table(state)
       next_state.entries = entries
       return next_state
     end
 
-    local next_state = push_entry(state, Entry.user(text, submission_id))
+    local next_state = push_entry(state, optimistic_user(text, submission_id))
     next_state.queued_entry_id = next_state.entries[#next_state.entries].local_id
     return next_state
   end
 
-  local next_state = push_entry(state, Entry.user(text, submission_id))
+  local next_state = push_entry(state, optimistic_user(text, submission_id))
   local entry = next_state.entries[#next_state.entries]
   next_state.pending_submission_ids = entry.submission_ids
   next_state.pending_user_echo_id = entry.local_id
@@ -89,12 +98,19 @@ function M.accept_steered(state, submission_ids, text)
     if #submission_ids < #owned_ids then
       if type(text) ~= "string" or owned.text:sub(1, #text + 1) ~= text .. "\n" then return state, false end
       remainder = Entry.set_text(owned, owned.text:sub(#text + 2))
-      remainder.submission_ids = {}
-      for i = #submission_ids + 1, #owned_ids do
-        remainder.submission_ids[#remainder.submission_ids + 1] = owned_ids[i]
+      remainder.submission_ids, remainder.submission_texts = {}, {}
+      local prefix_texts = {}
+      for i = 1, #owned_ids do
+        if i <= #submission_ids then
+          prefix_texts[#prefix_texts + 1] = owned.submission_texts[i]
+        else
+          remainder.submission_ids[#remainder.submission_ids + 1] = owned_ids[i]
+          remainder.submission_texts[#remainder.submission_texts + 1] = owned.submission_texts[i]
+        end
       end
       owned = Entry.user(text, submission_ids[1])
       owned.submission_ids = copy_entries(submission_ids)
+      owned.submission_texts = prefix_texts
     end
   end
   local entries = {}
@@ -124,7 +140,7 @@ function M.observe_external_submit(state, text, submission_id)
   for _, id in ipairs(state.pending_submission_ids or {}) do
     if id == submission_id then return state, true end
   end
-  local next_state = push_entry(state, Entry.user(text, submission_id))
+  local next_state = push_entry(state, optimistic_user(text, submission_id))
   local entry = next_state.entries[#next_state.entries]
   next_state.pending_submission_ids = entry.submission_ids
   next_state.pending_user_echo_id = entry.local_id
@@ -158,7 +174,9 @@ function M.reconcile_echo(state, submission_ids, message_id, turn_id, text)
     for entry_idx, entry in ipairs(state.entries or {}) do
       if entry_idx ~= idx then entries[#entries + 1] = entry end
     end
-    entries[#entries + 1] = Entry.bind_canonical(owned, message_id, turn_id)
+    local canonical = Entry.bind_canonical(owned, message_id, turn_id)
+    canonical.submission_texts = nil
+    entries[#entries + 1] = canonical
     next_state.entries = entries
     if type(state.in_flight) == "number" and state.in_flight > idx then
       next_state.in_flight = state.in_flight - 1
@@ -166,6 +184,57 @@ function M.reconcile_echo(state, submission_ids, message_id, turn_id, text)
     return next_state, true
   end
   return next_state, false
+end
+
+local function reject_owned(state, idx, submission_id)
+  if idx == nil then return nil end
+  local entry = state.entries[idx]
+  local ids, texts = {}, {}
+  for i, id in ipairs(entry.submission_ids) do
+    if id ~= submission_id then
+      ids[#ids + 1] = id
+      texts[#texts + 1] = entry.submission_texts[i]
+    end
+  end
+  if #ids == #entry.submission_ids then return nil end
+
+  local next_state = copy_table(state)
+  local entries = copy_entries(state.entries)
+  next_state.entries = entries
+  if #ids > 0 then
+    local remainder = Entry.set_text(entry, table.concat(texts, "\n"))
+    remainder.submission_ids, remainder.submission_texts = ids, texts
+    entries[idx] = remainder
+  else
+    table.remove(entries, idx)
+    if state.in_flight and state.in_flight > idx then
+      next_state.in_flight = state.in_flight - 1
+    end
+    if state.active_turn_entry_start and state.active_turn_entry_start > idx then
+      next_state.active_turn_entry_start = state.active_turn_entry_start - 1
+    end
+  end
+  return next_state, ids
+end
+
+-- Only an optimistic owner can consume a rejection, never a canonical row.
+function M.reject(state, submission_id)
+  local next_state, ids = reject_owned(state, owned_index(state, state.queued_entry_id), submission_id)
+  if next_state then
+    if #ids == 0 then next_state.queued_entry_id = nil end
+    return next_state, true
+  end
+  next_state, ids = reject_owned(state, owned_index(state, state.pending_user_echo_id), submission_id)
+  if not next_state then return state, false end
+  next_state.pending_submission_ids = #ids > 0 and ids or nil
+  if #ids == 0 then
+    next_state.pending_user_echo_id = nil
+    if state.active_turn_id == nil and state.in_flight == nil then
+      next_state.pending = false
+      next_state.turn_started_at = nil
+    end
+  end
+  return next_state, true
 end
 
 function M.restore(state)

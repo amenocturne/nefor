@@ -113,3 +113,29 @@ do
   eq(#restored.entries, 1, "canonical prefix remains exactly once")
   eq(restored.entries[1].text, "one")
 end
+
+-- A grouped row still holds distinct submissions, including multiline text.
+do
+  local state = queued_input.submit({ entries = {}, pending = true, turn_started_at = 0 },
+    "in flight", false, "echo")
+  state = queued_input.submit(state, "same\ntext", true, "first")
+  state = queued_input.submit(state, "same\ntext", true, "second")
+  state = queued_input.submit(state, "last", true, "third")
+  local rejected, matched = queued_input.reject(state, "second")
+  eq(matched, true)
+  eq(rejected.entries[2].text, "same\ntext\nlast")
+  eq(rejected.entries[2].submission_ids[1], "first")
+  eq(rejected.entries[2].submission_ids[2], "third")
+  eq(rejected.queued_entry_id, state.queued_entry_id)
+  eq(rejected.pending_user_echo_id, state.pending_user_echo_id)
+  eq(rejected.pending_submission_ids, state.pending_submission_ids)
+  eq(rejected.pending, true)
+  eq(rejected.turn_started_at, 0)
+  eq(#state.entries[2].submission_ids, 3, "rejection leaves the previous state unchanged")
+  eq(select(1, queued_input.reject(rejected, "second")), rejected, "duplicate rejection is inert")
+  local reconciled = select(1, queued_input.reconcile_echo(rejected, { "first" }, "canonical", "turn", "same\ntext"))
+  local settled = select(1, queued_input.reject(reconciled, "third"))
+  eq(settled.queued_entry_id, nil)
+  eq(settled.entries[2].message_id, "canonical")
+  eq(select(1, queued_input.reject(settled, "first")), settled, "canonical row cannot be rejected")
+end

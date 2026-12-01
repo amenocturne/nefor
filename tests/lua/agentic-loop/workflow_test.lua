@@ -1055,7 +1055,7 @@ for _, accepted in ipairs({ true, false }) do
 end
 
 -- B is still intake, not a live turn, if the host dies waiting for A's receipt.
-do
+for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   fresh_loop()
   local first = start_host(open_host("A", "active").body, "persistent")
   _test.calls_clear()
@@ -1097,18 +1097,33 @@ do
   local view = require("libs.chat.view").build {
     statusline = { view = function() end }, slash = require("chat.slash"),
   }
-  local function count_text(node, text)
+  local function count_nodes(node, field, value)
     if type(node) ~= "table" then return 0 end
-    local count = node.content == text and 1 or 0
-    for _, child in ipairs(node.children or {}) do count = count + count_text(child, text) end
-    return count + count_text(node.child, text)
+    local count = node[field] == value and 1 or 0
+    for _, child in ipairs(node.children or {}) do count = count + count_nodes(child, field, value) end
+    return count + count_nodes(node.child, field, value)
   end
-  local chat, effects = update({ kind = "input.submit", value = "B" }, { entries = {}, runs = {} })
+  local Entry = require("libs.chat.entry")
+  local canonical = Entry.bind_canonical(Entry.user("A"), "canonical-A", first.id)
+  local chat = { entries = { canonical }, runs = {}, session_id = session_id }
+  local submission
+  if frontend == "cli" then
+    submission = { kind = "chat.input.submit", text = "B", submission_id = "cli-only" }
+  else
+    if frontend == "busy" then chat.pending, chat.turn_started_at = true, 0 end
+    local effects
+    chat, effects = update({ kind = "input.submit", value = "B" }, chat)
+    submission = effects[1].body
+    if frontend == "busy" then
+      assert_eq(chat.queued_entry_id, chat.entries[2].local_id)
+      assert_eq(count_nodes(view(chat), "key", "queued-message"), 1)
+    else
+      assert_eq(chat.pending_submission_ids[1], submission.submission_id)
+      assert_eq(count_nodes(view(chat), "content", "[thinking...]"), 1)
+    end
+  end
   history.persist = previous_persist
-  local submission = effects[1].body
-  assert_eq(chat.pending_submission_ids[1], submission.submission_id)
-  assert_eq(count_text(view(chat), "[thinking...]"), 1)
-  raw_send_to_loop("nefor-tui", submission)
+  raw_send_to_loop(frontend == "cli" and "cli" or "nefor-tui", submission)
   assert_eq(loop.pending_user_inputs[1].submission_ids[1], submission.submission_id)
   assert_eq(#decode_calls(), 0, "B waits behind admission without starting or settling")
 
@@ -1116,7 +1131,8 @@ do
   raw_send_to_loop("mag", loss)
   admit(cancel, false)
   raw_send_to_loop("mag", loss)
-  local completions, rejections = 0, 0
+  local completions = 0
+  local replay = { entries = { canonical }, runs = {}, replay_mode = true, session_id = session_id }
   for _, call in ipairs(decode_calls()) do
     local body = call.body
     assert(body.kind ~= "mag.host.input" and body.kind ~= "mag.execute", "dead host cannot restart or promote")
@@ -1124,21 +1140,30 @@ do
       assert_eq(body.request_id, submission.submission_id)
       assert_eq(body.status, "error")
       assert_eq(body.error.code, "lead_run_ended")
+      assert_eq(body.error.message, "lost", "CLI outcome retains the original host failure")
+      assert_eq(body.answer, "")
       completions = completions + 1
-    elseif call.target == "nefor-tui" then
-      if body.kind == "chat.error.append" then
-        assert_eq(body.submission_id, submission.submission_id)
-        assert_eq(body.retryable, false)
-        rejections = rejections + 1
-      end
-      chat = update(body, chat)
     end
+    chat = update(body, chat)
+    chat = update(body, chat) -- repeated outcome must not duplicate the visible rejection
+    replay = update(body, replay)
   end
   assert_eq(completions, 1)
-  local settled_view = view(chat)
-  assert_eq(count_text(settled_view, "[thinking...]"), 0, "B must visibly stop waiting after host loss")
-  assert_eq(count_text(settled_view, "  Lead host has ended; open a new session"), 1)
-  assert_eq(rejections, 1)
+  assert_eq(chat.entries[1], canonical, "canonical A is untouched")
+  assert_eq(chat.queued_entry_id, nil, "B no longer owns a queued row")
+  assert_eq(count_nodes(view(chat), "key", "queued-message"), 0)
+  assert_eq(chat.pending_submission_ids, nil)
+  assert_eq(chat.pending_user_echo_id, nil)
+  local error_text = "  Lead host has ended; open a new session"
+  assert_eq(count_nodes(view(replay), "content", error_text), 0, "request completion is not a replayed chat error")
+  assert_eq(count_nodes(view(chat), "content", error_text), frontend == "cli" and 0 or 1)
+  assert_eq(#chat.entries, frontend == "cli" and 1 or 2, "only the optimistic row is replaced by a rejection")
+  assert_eq(chat.pending == true, frontend == "busy", "queued rejection cannot settle unrelated pending UI")
+  if frontend == "busy" then
+    assert_eq(chat.turn_started_at, 0)
+  else
+    assert_eq(count_nodes(view(chat), "content", "[thinking...]"), 0, "idle submit visibly stops waiting")
+  end
   tui = previous_tui
 end
 
@@ -1189,7 +1214,12 @@ for _, ordering in ipairs({ "before-begin", "result-first", "facts-first" }) do
   if input then terminal(); outcome(input, { constructor = "Cancelled", value = { reason = "interrupted by user" } }) end
   assert_eq(#decode_calls(), 0, "late graph and turn events are inert")
   agentic_loop.submit("after graph death", { submission_id = "after" })
-  assert_eq(assert(find_kind(decode_calls(), "chat.error.append")).body.submission_id, "after")
+  local after = assert(find_kind(decode_calls(), "agentic_loop.request_completed")).body
+  assert_eq(after.request_id, "after")
+  assert_eq(after.status, "error")
+  assert_eq(after.error.code, "lead_run_ended")
+  assert_eq(after.error.message, "Lead host has ended; open a new session")
+  assert_eq(find_kind(decode_calls(), "chat.error.append"), nil)
 end
 
 for _, started in ipairs({ false, true }) do
@@ -1213,9 +1243,10 @@ for _, started in ipairs({ false, true }) do
   raw_send_to_loop("mag", { kind = "mag.run_started", run_id = execute.run_id, scope = "late" })
   agentic_loop.submit("after loss", { submission_id = "after" })
   local calls = decode_calls()
-  assert_eq(assert(find_kind(calls, "agentic_loop.request_completed")).body.request_id, "after")
-  assert_eq(assert(find_kind(calls, "chat.error.append")).body.submission_id, "after")
-  assert_eq(#calls, 2, "no restart, idle or synthetic conversation fact")
+  local after = assert(find_kind(calls, "agentic_loop.request_completed")).body
+  assert_eq(after.request_id, "after")
+  assert_eq(after.error.code, "lead_run_ended")
+  assert_eq(#calls, 1, "no restart, idle or synthetic conversation fact")
 end
 
 -- A business error, unlike graph death, leaves the host available for FIFO promotion.
