@@ -106,8 +106,15 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
     local event = message.value
     local tag, value = event.constructor, event.value
     if phase == "publishing" and tag ~= "Prompt" and tag ~= "Projected" then
+      if arrival.reject_deferred then arrival.reject_deferred() end
       local discard = arrival and arrival.discard_tool_batch
       if discard then discard("feedback_after_worker_commit") end
+      return {status="ok"}
+    end
+    if tag == "WorkflowResult" and one_shot
+        and (phase ~= "active" or not arrival.control_metadata
+          or arrival.control_metadata.task_occurrence ~= task_occurrence) then
+      if arrival.reject_deferred then arrival.reject_deferred() end
       return {status="ok"}
     end
     if tag == "Cancelled" then
@@ -123,8 +130,7 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
       }
       if phase ~= "idle" then prompts[#prompts+1] = prompt else start(prompt) end
     elseif tag == "Nudge" or tag == "WorkflowResult" then
-      if one_shot and (phase ~= "active" or (tag == "WorkflowResult"
-          and (not arrival.control_metadata or arrival.control_metadata.task_occurrence ~= task_occurrence))) then
+      if one_shot and phase ~= "active" then
         return {status="ok"}
       end
       local origin = tag == "Nudge" and "Person" or "InternalAsyncCompletion"

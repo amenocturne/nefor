@@ -1026,6 +1026,79 @@ pub mod kernel {
         }
 
         #[test]
+        fn stale_deferred_reply_is_rejected_by_a_live_worker() {
+            use serde_json::json;
+            let host = shipped_host();
+            let run = "stale-deferred";
+            let graph = compile_mag_source(
+                &host,
+                run,
+                include_str!("fixtures/worker-stale-deferred.mag"),
+            );
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host.start(run, &graph).unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let drain = || drain_canonical(&host).unwrap();
+            let initial = drain();
+            mock_reply(
+                &host,
+                tool_invoke(&initial, "mock-provider"),
+                json!({"finish_reason":"tool_calls", "tool_calls":[{"id":"child","name":"mag-apply","args":{}}]}),
+                None,
+            );
+            let calls = drain();
+            let apply = tool_invoke(&calls, "mag-apply");
+            assert_eq!(apply["invocation"]["deferred_reply"], true);
+            mock_reply(&host, apply, json!({"status":"executing"}), Some("async"));
+            mock_reply(
+                &host,
+                tool_invoke(&drain(), "mock-provider"),
+                json!({"finish_reason":"stop", "text":"Task A published"}),
+                None,
+            );
+            assert!(drain().iter().any(|e| e["kind"] == "mag.arrival"
+                && e["from"] == "parent.inbox"
+                && e["value"]["value"]["value"] == "Task A published"));
+
+            let start_b = initial
+                .iter()
+                .find(|e| e["kind"] == "tool.invoke" && e["from"] == "start-b")
+                .unwrap();
+            mock_reply(&host, start_b, mock_barrier_result(), None);
+            let next = drain();
+            let task_b = tool_invoke(&next, "mock-provider");
+            let reply = json!({"id":apply["id"],"disposition":"deliver","value":workflow_result("Task A private result")});
+            assert_eq!(
+                host.bus_deferred_reply(reply.as_object().unwrap())
+                    .unwrap()
+                    .as_deref(),
+                Some(run)
+            );
+            let events = drain();
+            let receipts: Vec<_> = events
+                .iter()
+                .filter(|e| e["kind"] == "mag.deferred_reply_received" && e["id"] == apply["id"])
+                .collect();
+            assert_eq!(receipts.len(), 1);
+            assert_eq!(receipts[0]["accepted"], false);
+            assert!(!events.iter().any(|e| e["kind"] == "tool.invoke"));
+
+            mock_reply(
+                &host,
+                task_b,
+                json!({"finish_reason":"stop", "text":"Task B published"}),
+                None,
+            );
+            let after = drain();
+            assert!(after.iter().any(|e| e["kind"] == "mag.arrival"
+                && e["from"] == "parent.inbox"
+                && e["value"]["value"]["value"] == "Task B published"));
+            assert!(!after
+                .iter()
+                .any(|e| e["kind"] == "tool.invoke" && e["name"] == "mock-provider"));
+        }
+
+        #[test]
         fn worker_nudges_publish_only_the_answer_after_child_and_person() {
             use serde_json::json;
             let host = shipped_host();

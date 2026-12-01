@@ -460,6 +460,7 @@ function M:route(sender_id, wire, arrival)
     if transformed then
       local _, destination_id = endpoint(route.to)
       if batch_preserved(steps) then transformed.discard_tool_batch = discard end
+      transformed.reject_deferred = arrival.reject_deferred
       transformed.edge_id = route.id
       transformed.protocol_wire = route.to.wire
       transformed.declared_type, transformed.declared_type_id = route.to.type, route.to.type_id

@@ -240,7 +240,7 @@ end
 
 -- Dispatch one emitted, id-signed message. Reserved kinds are intercepted;
 -- any other kind is a declared output routed by the sender's routes.
-function M:on_emit(id, message, generation, observation, discard_tool_batch)
+function M:on_emit(id, message, generation, observation, discard_tool_batch, reject_deferred)
   message = message or {}
   local kind = message.kind
   local actor = self.inventory.get(id)
@@ -299,7 +299,7 @@ function M:on_emit(id, message, generation, observation, discard_tool_batch)
     end
     fields.observation = observation
     fields.discard_tool_batch = discard_tool_batch
-    self:route_output(id, kind, message, fields)
+    self:route_output(id, kind, message, fields, reject_deferred)
   end
 end
 
@@ -534,7 +534,7 @@ function M:synthesize_result(id, wire, descriptor, type_id, constructor_id, payl
 end
 
 -- Declared and kernel-synthesized outputs share observation and topology routing.
-function M:route_output(sender_id, tag, message, fields)
+function M:route_output(sender_id, tag, message, fields, reject_deferred)
   local sender = self.inventory.get(sender_id)
   if not sender then return end
   if not fields then
@@ -572,6 +572,7 @@ function M:route_output(sender_id, tag, message, fields)
     if source.observation then source.observation.output_path = persisted.output_path end
   end
   self:publish_arrival(source)
+  source.reject_deferred = reject_deferred
   if self.transform_route then self.transform_route(sender_id, tag, source) end
 end
 
@@ -611,6 +612,7 @@ function M:deliver(dest_id, arrival, legacy_tag, legacy_message)
   end
   local dest = self.inventory.get(dest_id)
   if not dest or dest.state == "dead" then
+    if arrival.reject_deferred then arrival.reject_deferred() end
     if arrival.discard_tool_batch then arrival.discard_tool_batch("feedback_target_dead") end
     self.log.info(string.format("send dropped: target '%s' is dead", tostring(dest_id)))
     return
@@ -974,6 +976,7 @@ function M:bus_response(response)
   end
   local dest = self.inventory.get(entry.requester)
   if not dest or dest.state == "dead" then
+    if entry.early_reply then self:deferred_receipt(entry.early_reply, false) end
     self.log.info(string.format("capability reply dropped: requester '%s' is dead", tostring(entry.requester)))
     return true
   end
@@ -1026,8 +1029,9 @@ function M:bus_deferred_reply(reply)
   local accepted = dest ~= nil and dest.state == "alive" and reply.disposition == "deliver"
     and nefor.semantic_type.validate_value(endpoint.type, reply.value).ok == true
   if accepted then
+    -- The routed inbox can reject an occurrence even while its actor is alive.
     self:on_emit(entry.requester, {kind=endpoint.wire, from=entry.requester, value=reply.value,
-      control_metadata=entry.deferred_metadata})
+      control_metadata=entry.deferred_metadata}, nil, nil, nil, function() accepted = false end)
   end
   self:deferred_receipt(reply, accepted)
   return true

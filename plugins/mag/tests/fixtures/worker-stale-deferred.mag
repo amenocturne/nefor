@@ -1,0 +1,17 @@
+import core.types.{Result}
+import nefor.{*>, AgentConfig, WorkerConfig, WorkflowStart, AgentError, AuthoredModel, Graph, ProcessResult, ResolvedModel, ShellScriptParams, TextAnswer, Timeout, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, identity, no_reasoning_effort, output, script, source, subgraph, whole_output, whole_input}
+import nefor.actors.{worker_with_ports}
+
+type Task {index: Int}
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
+let parent = worker_with_ports<_, Task, TextAnswer>("parent", pick, WorkerConfig<Unit> {workflow_start: WorkflowStart.Tool("mag-apply"), agent: AgentConfig<Unit> {model: nil, system: "Parent", toolset: Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}}}, false)
+let task = source("task", Task {index: 42})
+let next_task = script("start-b", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)}) *> source("task-b", Task {index: 43})
+let barrier = identity<Result<AgentError, TextAnswer>>("published") *> script("keep-run-live", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
+let result = output<ProcessResult>("result")
+compile_topology((|graph| => add_edges(graph, [
+  edge(subgraph(task, [], [whole_output("out", task)]), "out", parent, "task"),
+  edge(subgraph(next_task, [], [whole_output("out", next_task)]), "out", parent, "task"),
+  edge(parent, "answer", subgraph(barrier, [whole_input("in", barrier)], [whole_output("out", barrier)]), "in"),
+  edge(subgraph(barrier, [whole_input("in", barrier)], [whole_output("out", barrier)]), "out", subgraph(result, [whole_input("in", result)], []), "in"),
+])) : fn(Graph) -> Graph)

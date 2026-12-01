@@ -2631,3 +2631,76 @@ fn starter_relays_a_bounded_deferred_result_to_its_worker() {
     let path = relay["value"]["output_path"]["value"].as_str().unwrap();
     assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
 }
+
+#[test]
+fn detached_worker_result_does_not_stop_the_lead() {
+    let dir = isolated_starter("detached-worker-");
+    std::fs::copy(
+        root().join("engine/tests/agentic_cli_mock_e2e/detached_worker_provider.lua"),
+        dir.join("fixture-config/mock-provider/acceptance.lua"),
+    )
+    .unwrap();
+    let prompt = "DETACHED_WORKER_PROBE";
+    let output = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--mode",
+            "yolo",
+            "--format",
+            "json",
+            "--prompt",
+            prompt,
+        ],
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("expected a request outcome: {e}; {output:?}"));
+    assert_eq!(result["status"], "error");
+    assert_eq!(result["error"]["code"], "completion_undeliverable");
+    assert_eq!(result["answer"], "Lead continuation survived.");
+
+    let persisted = accepted_session_text(&dir, prompt);
+    let bodies: Vec<_> = persisted
+        .lines()
+        .filter_map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+            let env: serde_json::Value = serde_json::from_str(row["payload"].as_str()?).unwrap();
+            Some(env["body"].clone())
+        })
+        .collect();
+    let owner_terminal = bodies
+        .iter()
+        .position(|body| {
+            body["kind"] == "mag.run_result"
+                && body["result"]["value"]["value"] == "Detached worker finished."
+        })
+        .expect("worker published its final answer");
+    let child_terminal = bodies
+        .iter()
+        .position(|body| {
+            body["kind"] == "mag.run_result"
+                && body["run_id"] == result["error"]["run_id"]
+                && body["result"]["value"]["stdout"] == "detached-private-result"
+        })
+        .expect("child completed successfully after release");
+    assert!(owner_terminal < child_terminal);
+    let completions: Vec<_> = bodies
+        .iter()
+        .filter(|body| {
+            body["kind"] == "agentic_loop.request_completed"
+                && body["request_id"] == result["request_id"]
+        })
+        .collect();
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0]["error"], result["error"]);
+    assert!(
+        !bodies.iter().any(|body| {
+            body["kind"] == "conversation.fact.recorded"
+                && body["event"]["chunk"]["data"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("detached-private-result"))
+        }),
+        "a detached child result must not reach any conversation"
+    );
+}

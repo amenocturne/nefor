@@ -2845,9 +2845,9 @@ for _, action in ipairs({ "compile", "apply" }) do
   end
 end
 
--- A negative kernel delivery receipt is not merely a warning. The child
--- obligation settles as undeliverable and its still-live owner is canceled.
-do
+-- Parent settlement and the negative typed receipt may cross in flight. Only
+-- the receipt can settle the child as undeliverable, without canceling the parent.
+for _, parent_first in ipairs({ false, true }) do
   fresh()
   local registry = lw._internals.run_registry
   local parent_id, child_id = registry:mint_run_id(), registry:mint_run_id()
@@ -2855,22 +2855,40 @@ do
   lw._internals.register_active_run(parent_id, {}, "terminal", "parent-dispatch",
     "parent", sessions.current_id(), nil, nil, { request })
   lw._internals.register_active_run(child_id, {}, "terminal", "child-dispatch",
-    "child", sessions.current_id(), "owner.run-tool",
-    { run_id = parent_id, actor_id = "owner.llm" }, { request })
-  feed("mag", { kind = "mag.run_result", run_id = child_id, status = "completed", result = { text = "child result" } })
-  assert_true(find_call(decode_calls(), function(c) return c.body.kind == "mag.resume_actor" end) ~= nil,
-    "completion is routed to the live nested owner")
+    "child", sessions.current_id(), "owner.run-tool", nil, { request })
+  local child = registry:get(child_id)
+  child.deferred_call_id = "child-invocation"
+  child.deferred_parent_run_id = parent_id
+  child.deferred_acknowledged = true
+  local terminal = { kind = "mag.run_result", run_id = child_id,
+    status = "completed", result = { text = "child result" } }
+  feed("mag", terminal)
+  assert_true(find_call(decode_calls(), function(c)
+    return c.body.kind == "mag.deferred_reply" and c.body.id == child.deferred_call_id
+  end) ~= nil, "completion uses the issuing invocation")
   _test.calls_clear()
-  feed("mag", { kind = "mag.actor_resumed", run_id = parent_id, actor_id = "owner.llm", accepted = false })
-  assert_true(find_call(decode_calls(), function(c) return c.body.kind == "mag.interrupt_run" and c.body.run_id == parent_id end) ~= nil,
-    "rejected delivery cancels the owning request work")
+  local parent_terminal = { kind = "mag.run_result", run_id = parent_id,
+    status = "completed", result = { text = "parent result" } }
+  local receipt = { kind = "mag.deferred_reply_received", id = child.deferred_call_id, accepted = false }
+  agentic_loop._internals.request_lifecycle:set_terminal({ request }, "success", "lead answer")
+  local original_relay = relay_completion
+  relay_completion = function() return false end
+  if parent_first then feed("mag", parent_terminal) else feed("mag", receipt) end
   assert_eq(find_call(decode_calls(), function(c) return c.body.kind == "agentic_loop.request_completed" end), nil,
-    "request failure still waits for accepted owner cancellation")
-  feed("mag", { kind = "mag.run_result", run_id = parent_id, status = "failed", error = "canceled after undeliverable completion" })
-  local completed = find_call(decode_calls(), function(c) return c.body.kind == "agentic_loop.request_completed" end)
-  assert_true(completed ~= nil, "owner terminal releases the final obligation")
-  assert_eq(completed.body.status, "error")
-  assert_eq(completed.body.error.code, "completion_undeliverable")
+    "neither the receipt nor the parent terminal alone completes the request")
+  if parent_first then feed("mag", receipt) else feed("mag", parent_terminal) end
+  relay_completion = original_relay
+  feed("mag", receipt)
+  feed("mag", terminal)
+  local calls = decode_calls()
+  assert_eq(find_call(calls, function(c) return c.body.kind == "mag.interrupt_run" end), nil,
+    "rejected delivery does not cancel other request work")
+  local completions = find_calls(calls, function(c) return c.body.kind == "agentic_loop.request_completed" end)
+  assert_eq(#completions, 1, "the request settles once")
+  assert_eq(completions[1].body.status, "error")
+  assert_eq(completions[1].body.answer, "lead answer")
+  assert_eq(completions[1].body.error.code, "completion_undeliverable")
+  assert_eq(completions[1].body.error.run_id, child_id)
 end
 
 -- A gate write can fail before the OS exit is observed. This must fail the

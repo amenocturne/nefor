@@ -841,6 +841,15 @@ local function new(opts, test_hooks)
     end
   end
 
+  local function settle_undeliverable_completion(run, message)
+    al.record_request_outcome(run.request_ids, "error", {
+      code = "completion_undeliverable",
+      message = message,
+      run_id = run.run_id,
+    })
+    settle_request_run(run)
+  end
+
   local function record_request_run_failure(run, body, err)
     local status = body.status == "killed" and "interrupted" or "error"
     al.record_request_outcome(run.request_ids, status, {
@@ -909,11 +918,12 @@ local function new(opts, test_hooks)
     local terminal_ms = monotonic_now_ms() or 0
     run.active_at_terminal = run_projection.active_groups(run, run.nodes)
 
-    -- A parent terminal result proves that every nested completion previously
-    -- resumed into that owner was consumed and the owner itself settled.
+    -- A parent terminal settles admitted completions, but cannot stand in for
+    -- a typed delivery receipt still in flight.
     for _, child_run in ipairs(run.owner_delivery_from or {}) do
-      if child_run.deferred_call_id then state.deferred_receipts[child_run.deferred_call_id] = nil end
-      settle_request_run(child_run)
+      if not child_run.deferred_call_id or child_run.deferred_accepted then
+        settle_request_run(child_run)
+      end
     end
     run.owner_delivery_from = {}
 
@@ -1049,16 +1059,7 @@ local function new(opts, test_hooks)
           owner_run_id = run.owner_resume and run.owner_resume.run_id,
           owner_actor_id = run.owner_resume and run.owner_resume.actor_id,
         })
-        if type(al.fail_request) == "function" then
-          for _, request_id in ipairs(run.request_ids or {}) do
-            al.fail_request(request_id, {
-              code = "completion_undeliverable",
-              message = "detached result owner is no longer resumable",
-              run_id = run_id,
-            })
-          end
-        end
-        settle_request_run(run)
+        settle_undeliverable_completion(run, "detached result owner is no longer resumable")
       end
       return
     end
@@ -2355,14 +2356,10 @@ local function new(opts, test_hooks)
       if not delivered then return end
       state.deferred_receipts[body.id] = nil
       if body.accepted ~= true then
-        for _, request_id in ipairs(delivered.request_ids or {}) do
-          al.fail_request(request_id, {
-            code = "completion_undeliverable",
-            message = "Kernel rejected detached completion delivery",
-            run_id = delivered.run_id,
-          })
-        end
-        settle_request_run(delivered)
+        settle_undeliverable_completion(delivered, "Kernel rejected detached completion delivery")
+      else
+        delivered.deferred_accepted = true
+        if not state.active_runs[delivered.deferred_parent_run_id] then settle_request_run(delivered) end
       end
       return
     end
@@ -2373,14 +2370,7 @@ local function new(opts, test_hooks)
           -- The kernel serializes resume receipts for each run/actor pair.
           delivered.owner_delivery_acked = true
           if body.accepted ~= true then
-            for _, request_id in ipairs(delivered.request_ids or {}) do
-              al.fail_request(request_id, {
-                code = "completion_undeliverable",
-                message = "Kernel rejected detached completion delivery to its owner",
-                run_id = delivered.run_id,
-              })
-            end
-            settle_request_run(delivered)
+            settle_undeliverable_completion(delivered, "Kernel rejected detached completion delivery to its owner")
           end
           break
         end
