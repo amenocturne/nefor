@@ -1505,6 +1505,100 @@ end }
 /// for them and a real tool outside their allowlist; both get one message
 /// listing exactly what their own request offered, in that order.
 #[test]
+fn terminating_mag_stops_a_real_action_and_settles_once() {
+    let dir = isolated_starter("direct-action-stop-");
+    std::fs::write(dir.join("fixture-config/mock-provider/acceptance.lua"), r#"
+local mock = require("libs.mock-provider")
+mock.serve { respond = function(request)
+  local last = request.messages[#request.messages]
+  if last.role == "user" then
+    return mock.tool_call("mag-apply", {file="stop.mag",content=[=[
+      import nefor.{compile_graph, script, ShellScriptParams, Timeout}
+      compile_graph(script("stoppable", ShellScriptParams {script: "echo $$ > action.pid; exec sleep 30", cwd: ".", timeout: Timeout.Seconds(35)}))
+    ]=]})
+  end
+  if last.name == "mag-apply" then
+    local receipt = type(last.content) == "table" and last.content or nefor.json.decode(last.content)
+    if receipt.status ~= "executing" then return mock.error("Expected running workflow") end
+    local pid = io.open("action.pid", "r")
+    if not pid then return mock.error("Expected real process to have started") end
+    pid:close()
+    return mock.tool_call("mag-terminate", {run_id=receipt.run_id})
+  end
+  if last.name == "mag-terminate" then return mock.text("Cancelled the running action") end
+  return mock.error("Unexpected action cancellation exchange")
+end }
+"#).unwrap();
+    let output = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--mode",
+            "auto",
+            "--format",
+            "json",
+            "--prompt",
+            "Stop the live action",
+        ],
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        result["answer"],
+        "Cancelled the running action",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pid: u32 = std::fs::read_to_string(dir.join("action.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while processes().iter().any(|(member, _, _, _)| *member == pid) {
+        assert!(
+            Instant::now() < deadline,
+            "native process {pid} survived cancellation"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let traced = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
+    let events: Vec<serde_json::Value> = traced
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let requests: Vec<_> = events
+        .iter()
+        .filter(|row| row["body"]["kind"] == "action.request")
+        .collect();
+    assert_eq!(requests.len(), 1);
+    let id = &requests[0]["body"]["id"];
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| row["from"] == "mag"
+                && row["body"]["kind"] == "action.cancel"
+                && row["body"]["id"] == *id)
+            .count(),
+        1
+    );
+    assert!(!events
+        .iter()
+        .any(|row| row["body"]["kind"] == "action.result" && row["body"]["id"] == *id));
+    let run_id = &requests[0]["body"]["invocation"]["run_id"];
+    assert!(run_id.is_string());
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |row| row["body"]["kind"] == "mag.run_result" && row["body"]["run_id"] == *run_id
+            )
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn unusable_tool_call_answers_with_the_callers_available_tools() {
     let dir = isolated_starter("unknown-tool-");
     std::fs::copy(

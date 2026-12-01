@@ -3581,7 +3581,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         // Execute only the harmless command requested by the shipped shell factory;
         // the capability response then re-enters the real kernel routing path.
         fn execute_unit_root_command(host: &LuaHost, invoke: &Map<String, JsonValue>) {
-            let args = &invoke["args"]["args"];
+            let args = &invoke["args"];
             let output = std::process::Command::new("/bin/sh")
                 .arg("-c")
                 .arg(args["script"].as_str().unwrap())
@@ -3866,7 +3866,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             let emits = drain_canonical(&host).expect("drain start");
             let invoke = tool_invoke(&emits, "process.exec");
             assert_eq!(
-                invoke["args"]["args"]["argv"],
+                invoke["args"]["argv"],
                 serde_json::json!(["printf", "provenance"])
             );
             let provenance = invoke["invocation"].as_object().expect("provenance");
@@ -3884,9 +3884,9 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             let expression = r#"nefor.shell.script("script", nefor.shell.ShellScriptParams {script: "printf output", cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Milliseconds(30000)})"#;
             let emits = start_shell_expression(&host, "shell-script", expression);
             let invoke = tool_invoke(&emits, "shell.script");
-            assert_eq!(invoke["args"]["args"]["cwd"], ".");
+            assert_eq!(invoke["args"]["cwd"], ".");
             assert_eq!(
-                invoke["args"]["args"]["timeout"],
+                invoke["args"]["timeout"],
                 serde_json::json!({"present": true, "milliseconds": 30000})
             );
             let id = invoke["id"].as_str().expect("correlation id");
@@ -3919,12 +3919,9 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             let expression = r#"nefor.process.exec("signaled", nefor.process.ProcessExecParams {argv: ["sleep", "5"], cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Unlimited})"#;
             let emits = start_shell_expression(&host, "process-signaled", expression);
             let invoke = tool_invoke(&emits, "process.exec");
-            assert_eq!(
-                invoke["args"]["args"]["argv"],
-                serde_json::json!(["sleep", "5"])
-            );
-            assert!(invoke["args"]["args"].get("exited_type").is_none());
-            assert!(invoke["args"]["args"].get("signaled_type").is_none());
+            assert_eq!(invoke["args"]["argv"], serde_json::json!(["sleep", "5"]));
+            assert!(invoke["args"].get("exited_type").is_none());
+            assert!(invoke["args"].get("signaled_type").is_none());
             let id = invoke["id"].as_str().expect("correlation id");
             assert_eq!(
                 host.bus_response(
