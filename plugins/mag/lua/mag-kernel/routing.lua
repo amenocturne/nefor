@@ -1112,14 +1112,15 @@ end
 -- clear local state. Correlation owns generated request ids; factories retain
 -- only opaque refs and never emit provider/tool cancellation wires.
 function M:dispatch_kill(id)
-  local request_ids = self.correlation:take_requester(id)
-  for _, request_id in ipairs(request_ids) do
-    self.bus_emit(tool_protocol.cancel { id = request_id })
+  local requests = self.correlation:take_requester(id)
+  for _, request in ipairs(requests) do
+    self.bus_emit(tool_protocol.cancel { id = request.id })
+    if request.entry.early_reply then self:deferred_receipt(request.entry.early_reply, false) end
   end
 
   local instance = self.instances[id]
   if not instance or type(instance.handle_kill) ~= "function" then
-    return #request_ids > 0
+    return #requests > 0
   end
   self.signaling[id] = "kill"
   instance.handle_kill()

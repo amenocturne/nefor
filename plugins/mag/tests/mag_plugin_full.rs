@@ -485,6 +485,43 @@ pub mod kernel {
             host.interrupt_run("stopped", "stopped").unwrap();
             assert_eq!(notice(&stopped, "late after stop"), None);
             wakes(None);
+
+            let killed = start("killed");
+            let discarded = start("discarded-before-ack");
+            start("unsubmitted");
+            let survivor = start("survivor");
+            assert_eq!(
+                notice(&killed, "buffered before kill").as_deref(),
+                Some("killed")
+            );
+            let discard = json!({"id":discarded,"disposition":"discard"});
+            assert_eq!(
+                host.bus_deferred_reply(discard.as_object().unwrap())
+                    .unwrap()
+                    .as_deref(),
+                Some("discarded-before-ack")
+            );
+            assert!(host.drain_emits().unwrap().is_empty());
+            for run in ["killed", "discarded-before-ack", "unsubmitted"] {
+                assert!(host.end_run(run, TeardownReason::Killed).unwrap());
+            }
+            let emits = host.drain_emits().unwrap();
+            let receipts: Vec<_> = emits
+                .iter()
+                .filter(|e| e["kind"] == "mag.deferred_reply_received")
+                .map(|e| (&e["id"], &e["accepted"]))
+                .collect();
+            assert_eq!(receipts, vec![(&json!(killed), &json!(false))]);
+
+            assert_eq!(ack(&killed, "async"), None);
+            assert!(host.drain_emits().unwrap().is_empty());
+            assert_eq!(
+                notice(&survivor, "survivor finished").as_deref(),
+                Some("survivor")
+            );
+            wakes(None);
+            assert_eq!(ack(&survivor, "async").as_deref(), Some("survivor"));
+            wakes(Some(("survivor", "survivor finished")));
         }
 
         #[test]

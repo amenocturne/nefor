@@ -58,19 +58,19 @@ function M:pending_ids()
   return ids
 end
 
--- Consume every outstanding request owned by one actor, returning the wire ids
--- in deterministic order. Teardown emits cancellation for this snapshot after
--- ownership is removed, so late replies cannot settle the dying requester.
+-- Consume every outstanding request owned by one actor, returning the entries
+-- ordered by wire id. Teardown settles this snapshot after ownership is
+-- removed, so late replies cannot settle the dying requester.
 function M:take_requester(requester)
-  local ids = {}
+  local requests = {}
   for request_id, entry in pairs(self.pending) do
     if entry.requester == requester then
-      ids[#ids + 1] = request_id
+      requests[#requests + 1] = { id = request_id, entry = entry }
       self.pending[request_id] = nil
     end
   end
-  table.sort(ids)
-  return ids
+  table.sort(requests, function(a, b) return a.id < b.id end)
+  return requests
 end
 
 -- Resolve one actor-owned opaque ref to its generated request id without
