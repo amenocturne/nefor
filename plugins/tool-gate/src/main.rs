@@ -41,6 +41,12 @@
 //!    `tool.result` error and tells the source to drop the call
 //!    (`<source>.tool.cancel`).
 //!
+//! For MAG tools-node calls, `caller_dispatch: true` opts into a separate
+//! dispatch step. After an automatic or human allow, the gate sends
+//! `tool.approved` instead of invoking the source. It forwards the approved
+//! (possibly edited) call once, on `tool-gate.tool.execute_approved` for the
+//! same outer id. Cancellation also drops approvals awaiting dispatch.
+//!
 //! The gate forwards the caller's policy to the source on both requests. It
 //! knows no tool's meaning and never substitutes one: a call without an
 //! approval policy, a source that answers no decision or an unknown one, or
@@ -405,9 +411,7 @@ async fn dispatch_event(
     let execute_kind = format!("{PLUGIN_NAME}.tool.execute_approved");
 
     let approved = match kind {
-        "tool.prepared" | "tool.prepared_for_caller" => {
-            settle_prepared(out_tx, body, state).await?
-        }
+        "tool.prepared" => settle_prepared(out_tx, body, state).await?,
         "tool.permission_response" => settle_permission_response(out_tx, body, state).await?,
         _ if kind == advertise_kind => return handle_tools_advertise(out_tx, body, state).await,
         _ if kind == invoke_kind => return handle_tool_invoke(out_tx, body, state).await,
@@ -959,6 +963,20 @@ async fn handle_tool_invoke(
         .await?;
         return Ok(());
     }
+    let caller_dispatch = match body.get("caller_dispatch") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => {
+            return send_event(
+                out_tx,
+                tool_result_error_body(
+                    &outer_id,
+                    "tool.invoke `caller_dispatch` must be a boolean",
+                ),
+            )
+            .await;
+        }
+    };
     let inner_id = state.next_inner_id();
     prepare(
         out_tx,
@@ -973,7 +991,7 @@ async fn handle_tool_invoke(
             invocation,
             allowlist: allowlist.map(|values| Value::Array(values.clone())),
             approval_policy,
-            caller_dispatch: false,
+            caller_dispatch,
         },
     )
     .await
@@ -1014,11 +1032,9 @@ async fn settle_prepared(
     let Some(inner_id) = body.get("id").and_then(Value::as_str) else {
         return Ok(None);
     };
-    let Some(mut call) = state.preparing.remove(inner_id) else {
+    let Some(call) = state.preparing.remove(inner_id) else {
         return Ok(None);
     };
-    call.caller_dispatch =
-        body.get("kind").and_then(Value::as_str) == Some("tool.prepared_for_caller");
     let approval_policy = call.approval_policy;
     let stated_reason = body
         .get("reason")
@@ -1068,14 +1084,7 @@ async fn settle_prepared(
             }
         }
     };
-    let decision =
-        if call.caller_dispatch && state.mode == GateMode::Auto && assessment == Assessment::Unsure
-        {
-            Verdict::Deny
-        } else {
-            verdict(approval_policy, state.mode, assessment)
-        };
-    match decision {
+    match verdict(approval_policy, state.mode, assessment) {
         Verdict::Run => return Ok(Some(call)),
         Verdict::Ask => {
             let request = permission_request_body(&call, approval_policy, reason);
@@ -2338,6 +2347,14 @@ mod tests {
                 json!("edited sample"),
             ),
             (
+                "auto-write",
+                "write_file",
+                "Default",
+                json!({"path":"auto.txt", "new_string":"amber"}),
+                "output",
+                json!("wrote auto.txt"),
+            ),
+            (
                 "failure",
                 "write_file",
                 "Default",
@@ -2354,8 +2371,13 @@ mod tests {
                 image,
             ),
         ] {
+            state.mode = if outer == "auto-write" {
+                GateMode::Auto
+            } else {
+                GateMode::Safe
+            };
             let invoke = json!({
-                "kind": "tool-gate.tool.invoke", "id": outer, "name": name,
+                "kind": "tool-gate.tool.invoke", "id": outer, "name": name, "caller_dispatch": true,
                 "args": args, "approval_policy": policy, "allowlist": [name],
             });
             handle_tool_invoke(&tx, invoke.as_object().unwrap(), &mut state)
@@ -2366,11 +2388,14 @@ mod tests {
             assert_eq!(prepare["kind"], "basic-tools.tool.prepare");
             relay(prepare);
             let prepared = one();
-            assert_eq!(prepared["kind"], "tool.prepared_for_caller");
+            assert_eq!(prepared["kind"], "tool.prepared");
+            if name == "write_file" {
+                assert_eq!(prepared["decision"], "unsure");
+            }
             dispatch_event(&tx, prepared.as_object().unwrap(), &mut state)
                 .await
                 .unwrap();
-            if name == "write_file" {
+            if name == "write_file" && state.mode == GateMode::Safe {
                 let prompt = next(&mut rx);
                 assert_eq!(prompt["kind"], "chat.tool.permission_request");
                 assert_eq!(prompt["id"], outer);
@@ -2475,7 +2500,7 @@ mod tests {
               })
               engine.send = function(wire)
                 local body = json.decode(wire).body
-                if body.kind == "tool.prepared_for_caller" or (reject_terminal and body.kind == "tool.result") then
+                if body.kind == "tool.prepared" or (reject_terminal and body.kind == "tool.result") then
                   assert(body.id == prepare.id)
                   rejected[#rejected + 1] = body.kind
                   error("injected admission rejection", 0)
@@ -2491,7 +2516,7 @@ mod tests {
                   call.decided("safe")
                 end
               end)
-              assert(rejected[1] == "tool.prepared_for_caller", "prepare publication was not rejected")
+              assert(rejected[1] == "tool.prepared", "prepare publication was not rejected")
               assert(ok, "prepare rejection escaped as " ..
                 (type(raised) == "table" and raised.kind or tostring(raised)))
               assert(call.settled(), "source retained a rejected prepare")
@@ -2530,10 +2555,7 @@ mod tests {
                     .collect::<mlua::Result<Vec<_>>>()
                     .unwrap();
                 if reject_terminal {
-                    assert_eq!(
-                        rejected,
-                        ["tool.prepared_for_caller", "tool.result", "tool.result"]
-                    );
+                    assert_eq!(rejected, ["tool.prepared", "tool.result", "tool.result"]);
                     assert_eq!(
                         sent.len().unwrap(),
                         0,
@@ -2549,7 +2571,7 @@ mod tests {
                     assert_eq!(cancel["kind"], "basic-tools.tool.cancel");
                     assert_eq!(cancel["id"], prepare["id"]);
                 } else {
-                    assert_eq!(rejected, ["tool.prepared_for_caller"]);
+                    assert_eq!(rejected, ["tool.prepared"]);
                     assert_eq!(
                         sent.len().unwrap(),
                         1,
@@ -4348,7 +4370,7 @@ mod tests {
             (GateMode::Safe, "unsure", "popup"),
             (GateMode::Safe, "unsure", "refuse"),
             (GateMode::Safe, "unsure", "cancel_popup"),
-            (GateMode::Auto, "unsure", "refuse_auto"),
+            (GateMode::Auto, "unsure", "automatic"),
             (GateMode::Yolo, "denied", "automatic"),
             (GateMode::Yolo, "safe", "cancel_approved"),
             (GateMode::Safe, "safe", "cancel_running"),
@@ -4374,13 +4396,13 @@ mod tests {
             approve["args"] = json!({"path":"approved-edit.txt", "new_string":"per-call"});
             let mut refuse = feed("tool.permission_response");
             refuse["decision"] = json!("deny");
-            let request = json!({"id":"outer-1","name":"write_file","args":{"path":"original"},"approval_policy":"Default"});
+            let request = json!({"id":"outer-1","name":"write_file","caller_dispatch":true,"args":{"path":"original"},"approval_policy":"Default"});
             handle_tool_invoke(&tx, request.as_object().unwrap(), &mut state)
                 .await
                 .unwrap();
             let prepare = next(&mut rx);
             assert_eq!(prepare["kind"], "basic-tools.tool.prepare");
-            let prepared = json!({"kind":"tool.prepared_for_caller", "id":prepare["id"], "decision":assessment,"reason":"test verdict"});
+            let prepared = json!({"kind":"tool.prepared", "id":prepare["id"], "decision":assessment,"reason":"test verdict"});
             dispatch_event(&tx, dispatch.as_object().unwrap(), &mut state)
                 .await
                 .unwrap();
@@ -4402,7 +4424,7 @@ mod tests {
                     .await
                     .unwrap();
             }
-            if !matches!(disposition, "refuse" | "cancel_popup" | "refuse_auto") {
+            if !matches!(disposition, "refuse" | "cancel_popup") {
                 let allowed = next(&mut rx);
                 assert_eq!(allowed["kind"], "tool.approved");
                 assert_eq!(allowed["id"], "outer-1");

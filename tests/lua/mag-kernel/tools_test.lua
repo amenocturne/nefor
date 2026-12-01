@@ -260,6 +260,7 @@ do
     assert_eq(inv.from, "rt", "invoke is id-signed")
     assert_true(inv.request ~= nil, "invoke carries a request payload")
     assert_eq(inv.request.approval_policy, "ReadOnly", "invoke carries the agent's approval policy by name")
+    assert_true(inv.request.caller_dispatch, "tools node retains control of dispatch")
     assert_true(inv.request["da-policy"] == nil, "the wire names no approval mechanism")
     assert_true(inv.request.allowlist ~= tools, "invoke carries a copy of the tool scope")
     assert_true(nefor.json.is_array(inv.request.allowlist), "invoke carries a marked allowlist")

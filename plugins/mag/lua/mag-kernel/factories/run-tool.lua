@@ -1,5 +1,5 @@
--- The tool gate decides approval for pending calls. For file tools the node
--- explicitly hands off execution only after the gate has allowed the call.
+-- The node holds each call open through approval and dispatch. The gate
+-- supplies the verdict (including any permission response or argument edit).
 -- The factory forwards the agent's policy and tool scope, then
 -- emits one handle for the batch so the next turn sees all answers together.
 
@@ -255,6 +255,7 @@ function M.construct(id, params, emit, deps)
             allowlist = allowlist,
             request_local_tools = local_tools and #local_tools > 0 and local_tools or nil,
             approval_policy = approval_policy,
+            caller_dispatch = true,
           },
           -- Opaque correlation ref, echoed back on the reply: which batch + slot,
           -- plus the model's call id / name for the assembled result entry.

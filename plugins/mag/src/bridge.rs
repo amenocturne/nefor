@@ -389,7 +389,12 @@ fn gate_invoke(gate: &str, body: &Map<String, Value>) -> Map<String, Value> {
         _ => Value::Object(request.clone()),
     };
     out.insert("args".into(), args);
-    for key in ["allowlist", "request_local_tools", "approval_policy"] {
+    for key in [
+        "allowlist",
+        "request_local_tools",
+        "approval_policy",
+        "caller_dispatch",
+    ] {
         if let Some(value) = request.get(key).filter(|value| !value.is_null()) {
             out.insert(key.into(), value.clone());
         }
