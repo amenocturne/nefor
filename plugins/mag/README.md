@@ -82,7 +82,7 @@ additive opt-in request; neither request starts actors. Both reply with
   "kind": "mag.build",
   "id": "compile-1",
   "project_root": "/installed/config",
-  "entry": "agentic-loop/lead-turn.mag",
+  "entry": "agentic-loop/lead.mag",
   "module_roots": ["/installed/runtime/mag/lib", "mag/lib"],
   "cache_dir": "/writable/data/mag/cache",
   "no_cache": false

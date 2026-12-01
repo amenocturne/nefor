@@ -526,15 +526,7 @@ local function handle_escape(_msg, state)
   local second_escape = state.escape_token ~= nil and state.last_esc_ms ~= nil
     and state.escape_count == 1
     and now_ms - state.last_esc_ms <= workflow_controls.ESCAPE_DELAY_MS
-  local lead_active = transcript.lead_unit_open(state)
-  if not lead_active then
-    for _, run in pairs(state.runs or {}) do
-      if run.principal == "lead" and run.completed_at_ms == nil then
-        lead_active = true
-        break
-      end
-    end
-  end
+  local lead_active = state.pending or state.active_turn_id ~= nil
   if second_escape and not lead_active then
     local prompts = state.conversation_projection.user_prompts or {}
     local armed, effects = apply_control_decisions(workflow_controls.arm_rewind(state, now_ms))
@@ -2254,6 +2246,11 @@ function M.default_handlers(usage_policy)
     return handle_session_start(msg, state, account_ids)
   end
   return copy
+end
+
+function M.stop_turn(state)
+  if not state.active_turn_id then return state, {} end
+  return apply_control_decisions(workflow_controls.hard_stop_lead(state, state.active_turn_id))
 end
 
 M.lifecycle_context = {

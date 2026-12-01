@@ -1,26 +1,4 @@
-//! Lead turn-program integration tests against the REAL shipped program
-//! (`examples/nefor-agent/agentic-loop/lead-turn.mag`), driven the way the turn spawner
-//! (examples/nefor-agent/agentic-loop) drives it:
-//!
-//!   * `mag.load` the shipped program from the starter tree, take the
-//!     compiled artifact off `mag.loaded`;
-//!   * per turn, clone it — point the initial `mag.Task` at the user
-//!     message — and overlay `{ system, history }` onto
-//!     the lead llm actor via `params_overlay`;
-//!   * `mag.execute` with the artifact and the acknowledged model snapshot inline.
-//!
-//! Test 1 (full turn + seeded history): a turn runs user message → kernel
-//! run (scope-carrying `mag.run_started`) → gated tool round-trip
-//! (correlation id scope-prefixed) → final answer inline on
-//! `mag.run_result status:"completed"`. A second execute seeded with the
-//! first turn's `{ user, answer }` pair replays that history to the
-//! provider ahead of the new task — turn-as-function over a persistent
-//! chat.
-//!
-//! Test 2 (interrupt = kill): `mag.kill_run` mid-provider-round reaps the
-//! constellation through the fold — the dying llm's
-//! `conversation.provider.cancel.request` reaches the wire —
-//! and settles the pending execute as `mag.run_result status:"killed"`.
+//! Process coverage for hosted lead turns, typed model output and dynamic agents.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -40,20 +18,10 @@ mod regression_conversation_process;
 use regression_conversation_process::ProcessReader;
 use tokio::time::timeout;
 
-const PROVIDER: &str = "test-provider";
 const GATE: &str = "tool-gate";
 const SESSION_ID: &str = "lead-turn-session";
 const CONVERSATION_ID: &str = "lead-conversation";
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The turn spawner composes the MAG guides and references after the authored
-/// system prompt, followed by the writable workspace. Here we build a representative overlay the
-/// same way and assert it is recorded once as canonical conversation facts.
-const LEAD_SYSTEM: &str = "you are the lead\n\n\
-# MAG in Five Minutes\n\ncore guide\n\n---\n\n\
-# Nefor MAG in Five Minutes\n\nnefor guide\n\n---\n\n\
-# MAG references\n\nFull MAG Book: `/runtime/mag/book/README.md`\n\n---\n\n\
-# MAG workspace\n\nWritable source directory: `/tmp/nefor/sessions/lead-turn-session/mag`\n";
 
 fn binary_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin"))
@@ -308,102 +276,10 @@ fn facts_json(facts: &[Value]) -> String {
     serde_json::to_string(facts).expect("serialize canonical facts")
 }
 
-/// Load the shipped lead turn-program and return its compiled artifact.
-async fn load_lead_program(reader: &mut ProcessReader, stdin: &mut ChildStdin) -> Value {
-    send_event(
-        stdin,
-        obj(json!({
-            "kind": "mag.load",
-            "id": "lead-turn-load",
-            "source_dir": starter_dir().to_string_lossy(),
-            "module_roots": module_roots(),
-            "entry": "agentic-loop/lead-turn.mag",
-        })),
-    )
-    .await;
-    let loaded = next_event_of_kind(reader, "mag.loaded").await;
-    assert_eq!(
-        loaded.get("in_reply_to").and_then(Value::as_str),
-        Some("lead-turn-load")
-    );
-    let artifact = loaded
-        .get("artifact")
-        .cloned()
-        .expect("mag.loaded carries the compiled artifact");
-    assert_eq!(artifact.get("format"), Some(&json!("nefor.mag")));
-    assert_eq!(artifact.get("version"), Some(&json!(4)));
-    assert_eq!(artifact.get("kind"), Some(&json!("program")));
-    assert!(artifact.pointer("/program/initial").is_some());
-    assert!(artifact.pointer("/program/operations").is_some());
-    assert!(artifact.get("program_id").is_none());
-    artifact
-}
-
 fn program_initial(artifact: &Value) -> &Value {
     artifact
         .pointer("/program/initial")
         .expect("nefor.mag v3 program.initial")
-}
-
-fn program_initial_mut(artifact: &mut Value) -> &mut Value {
-    artifact
-        .pointer_mut("/program/initial")
-        .expect("nefor.mag v3 program.initial")
-}
-
-/// The spawner's per-turn clone: point the initial task at the user
-/// message.
-fn turn_artifact(program: &Value, user_text: &str) -> Value {
-    let mut m = program.clone();
-    let actors = program_initial_mut(&mut m)
-        .get_mut("actors")
-        .and_then(Value::as_array_mut)
-        .expect("program has actors");
-    for actor in actors {
-        if actor.get("factory").and_then(Value::as_str) == Some("nefor.factory.source") {
-            let value = actor
-                .pointer_mut("/params/value/value")
-                .and_then(Value::as_object_mut)
-                .expect("source actor carries the packed typed task value");
-            value.insert("prompt".to_owned(), Value::String(user_text.to_owned()));
-        }
-    }
-    m
-}
-
-/// The spawner's per-turn execute: artifact inline + the config/history
-/// overlay on the lead llm actor.
-fn execute_body(
-    exec_id: &str,
-    run_id: &str,
-    artifact: Value,
-    history: Value,
-) -> Map<String, Value> {
-    obj(json!({
-        "kind": "mag.execute",
-        "id": exec_id,
-        "run_id": run_id,
-        "run_name": "lead",
-        "session_id": SESSION_ID,
-        "principal": "lead",
-        "conversation_id": CONVERSATION_ID,
-        "artifact": artifact,
-        "model_snapshot": model_snapshot(PROVIDER, "test-model"),
-        "params_overlay": {
-            "actor:8:lead.llm": {
-                "system": LEAD_SYSTEM,
-                "history": history,
-                "conversation_id": CONVERSATION_ID,
-            }
-        }
-    }))
-}
-
-fn assert_duration_ms(result: &Map<String, Value>) -> u64 {
-    result
-        .get("duration_ms")
-        .and_then(Value::as_u64)
-        .expect("terminal run result carries a nonnegative integer duration_ms")
 }
 
 fn completed(provider: &str, request_id: &str, fields: Value) -> Map<String, Value> {
@@ -1823,672 +1699,6 @@ async fn dynamic_tasks_invalid_planner_spawns_nothing_and_returns_typed_error() 
     shutdown(stdin, child).await;
 }
 
-#[tokio::test]
-async fn lead_turn_runs_through_gate_and_second_turn_replays_seeded_history() {
-    let data_dir = std::env::temp_dir().join(format!("mag-lead-turn-{}", std::process::id()));
-    std::fs::remove_dir_all(&data_dir).ok();
-    std::fs::create_dir_all(&data_dir).expect("mkdir data dir");
-
-    let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
-        &mut child,
-        "openai-provider",
-        Some(CONVERSATION_ID),
-    );
-
-    handshake(&mut reader, &mut stdin).await;
-    let program = load_lead_program(&mut reader, &mut stdin).await;
-
-    // ── turn 1: user message → tool round-trip → final answer ──────────
-    send_event(
-        &mut stdin,
-        execute_body(
-            "exec-turn-1",
-            "lead-run-1",
-            turn_artifact(&program, "what is in the repo?"),
-            json!([]),
-        ),
-    )
-    .await;
-
-    let started = next_event_of_kind(&mut reader, "mag.run_started").await;
-    assert_eq!(
-        started.get("run_id").and_then(Value::as_str),
-        Some("lead-run-1")
-    );
-    let scope = started
-        .get("scope")
-        .and_then(Value::as_str)
-        .expect("mag.run_started carries the run's wire-id scope token")
-        .to_owned();
-
-    // The bridge drives a thin manager request keyed by a scope-prefixed
-    // correlation handle. Full conversation content exists only as canonical
-    // facts emitted before the request.
-    let (create, initial_facts) = next_provider_request_with_facts(&mut reader, PROVIDER).await;
-    let request_id = create
-        .get("request_id")
-        .and_then(Value::as_str)
-        .expect("provider request carries request_id")
-        .to_owned();
-    assert!(
-        request_id.starts_with(&format!("{scope}/")),
-        "request id {request_id:?} carries run scope {scope:?}"
-    );
-    let conversation_id = create
-        .get("conversation_id")
-        .and_then(Value::as_str)
-        .expect("provider request carries conversation identity")
-        .to_owned();
-    assert_eq!(
-        conversation_id, CONVERSATION_ID,
-        "provider routing is owned by the durable conversation"
-    );
-    let canonical_initial = facts_json(&initial_facts);
-    assert!(
-        canonical_initial.contains("# MAG workspace"),
-        "the ambient MAG workspace block is canonical: {initial_facts:?}"
-    );
-    assert!(
-        canonical_initial
-            .contains("Writable source directory: `/tmp/nefor/sessions/lead-turn-session/mag`"),
-        "the canonical block carries the session workspace dir: {initial_facts:?}"
-    );
-    assert!(
-        canonical_initial.contains("Nefor MAG in Five Minutes"),
-        "the canonical block inlines the Nefor MAG guide: {initial_facts:?}"
-    );
-    assert_eq!(
-        create.get("model").and_then(Value::as_str),
-        Some("test-model")
-    );
-    let tools = create
-        .get("tools")
-        .and_then(Value::as_array)
-        .expect("thin request names the program-authored tool surface");
-    let tool_names: Vec<&str> = tools.iter().filter_map(Value::as_str).collect();
-    for expected in ["read_file", "mag-write-file", "mag-preview", "mag-apply"] {
-        assert!(
-            tool_names.contains(&expected),
-            "lead tool surface carries {expected}; got {tool_names:?}"
-        );
-    }
-    // World queries use direct process tools; the deprecated plain query tools are
-    // deliberately off the lead's surface. mag-env is gone entirely — the
-    // workspace context is ambient in the system prompt now.
-    for absent in ["list_dir", "search_text", "bash", "mag-env", "write-review"] {
-        assert!(
-            !tool_names.contains(&absent),
-            "lead tool surface must not carry {absent}; got {tool_names:?}"
-        );
-    }
-
-    assert!(
-        canonical_initial.contains("what is in the repo?"),
-        "the task is recorded before invoking the provider: {initial_facts:?}"
-    );
-
-    // The model calls a tool → the gate invoke rides a scope-prefixed
-    // correlation id (the seam the spawner's transcript tool events key on).
-    send_event(
-        &mut stdin,
-        completed(
-            PROVIDER,
-            &request_id,
-            json!({ "tool_calls": [
-                { "id": "call-1", "name": "read_file", "args": { "path": "README.md" } }
-            ] }),
-        ),
-    )
-    .await;
-    let gate_invoke_kind = format!("{GATE}.tool.invoke");
-    let invoke = next_event_of_kind(&mut reader, &gate_invoke_kind).await;
-    let cap_id = invoke
-        .get("id")
-        .and_then(Value::as_str)
-        .expect("gate invoke carries the kernel correlation id")
-        .to_owned();
-    assert!(
-        cap_id.starts_with(&format!("{scope}/")),
-        "gated tool invocation id {cap_id:?} is scoped to the run ({scope:?})"
-    );
-    assert_eq!(
-        invoke.get("name").and_then(Value::as_str),
-        Some("read_file")
-    );
-    let provenance = invoke
-        .get("invocation")
-        .and_then(Value::as_object)
-        .expect("gate invoke carries authoritative run provenance");
-    assert_eq!(provenance.get("session_id"), Some(&json!(SESSION_ID)));
-    assert_eq!(provenance.get("run_id"), Some(&json!("lead-run-1")));
-    assert_eq!(provenance.get("run_scope"), Some(&json!(scope)));
-    assert_eq!(provenance.get("principal"), Some(&json!("lead")));
-    assert_eq!(provenance.get("capability_id"), Some(&json!(cap_id)));
-    assert_eq!(
-        provenance.get("actor_id"),
-        invoke.get("from"),
-        "the run binding signs the invoking actor"
-    );
-    let notice_text = "Local instruction files available for /private-agent-worktree";
-    // A dedicated notice is an orthogonal bus event. Feeding it between the
-    // capability invoke and gate result must not create another continuation.
-    send_event(
-        &mut stdin,
-        obj(json!({
-            "kind": "chat.instruction.notice",
-            "notice_id": "lead:session:private",
-            "text": notice_text,
-            "path": "/private-agent-worktree",
-            "invocation": provenance,
-        })),
-    )
-    .await;
-    send_event(
-        &mut stdin,
-        obj(json!({ "kind": "tool.result", "id": cap_id, "output": "# nefor" })),
-    )
-    .await;
-
-    // Round 2: the tool result feeds exactly one fresh provider round; answer final.
-    let (create2, continuation_facts) =
-        next_provider_request_with_facts(&mut reader, PROVIDER).await;
-    let request_id2 = create2
-        .get("request_id")
-        .and_then(Value::as_str)
-        .expect("round 2 request_id")
-        .to_owned();
-    assert_ne!(
-        request_id2, request_id,
-        "provider request handles stay per-round"
-    );
-    assert_eq!(
-        create2.get("conversation_id").and_then(Value::as_str),
-        Some(conversation_id.as_str()),
-        "round 2 reuses the durable conversation identity"
-    );
-    let continuation_history = facts_json(&continuation_facts);
-    let recorded_tool_results: Vec<&Value> = continuation_facts
-        .iter()
-        .filter(|fact| fact.get("kind").and_then(Value::as_str) == Some("tool_result_recorded"))
-        .collect();
-    assert_eq!(
-        recorded_tool_results.len(),
-        1,
-        "the original gate result has one canonical semantic fact: {continuation_facts:?}"
-    );
-    assert_eq!(
-        recorded_tool_results[0].get("result"),
-        Some(&json!("# nefor"))
-    );
-    assert!(
-        !continuation_history.contains(notice_text),
-        "instruction notices are absent from canonical conversation history"
-    );
-    assert!(
-        create2.get("output_schema").is_none(),
-        "TextAnswer requests direct terminal text without a provider schema"
-    );
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    send_event(
-        &mut stdin,
-        completed(
-            PROVIDER,
-            &request_id2,
-            json!({ "text": "the repo holds nefor" }),
-        ),
-    )
-    .await;
-
-    let result = next_event_of_kind(&mut reader, "mag.run_result").await;
-    assert_eq!(
-        result.get("status").and_then(Value::as_str),
-        Some("completed")
-    );
-    assert!(
-        assert_duration_ms(&result) >= 20,
-        "the producer-owned duration includes time spent awaiting the provider"
-    );
-    assert_eq!(
-        result.get("in_reply_to").and_then(Value::as_str),
-        Some("exec-turn-1")
-    );
-    assert_eq!(
-        result.pointer_str("/result/value/value"),
-        Some("the repo holds nefor"),
-        "the sink's final answer rides the terminal reply inline"
-    );
-    assert!(
-        result
-            .get("result")
-            .and_then(|value| value.get("transcript_delta"))
-            .is_none(),
-        "terminal graph data does not carry a parallel conversation history"
-    );
-
-    // ── turn 2: the spawner seeds {user, answer} from turn 1 ───────────
-    send_event(
-        &mut stdin,
-        execute_body(
-            "exec-turn-2",
-            "lead-run-2",
-            turn_artifact(&program, "and what else?"),
-            json!([
-                { "role": "user", "content": "what is in the repo?" },
-                { "role": "assistant", "content": "the repo holds nefor" }
-            ]),
-        ),
-    )
-    .await;
-
-    let (turn2, turn2_facts) = next_provider_request_with_facts(&mut reader, PROVIDER).await;
-    assert_eq!(
-        turn2.get("conversation_id").and_then(Value::as_str),
-        Some(conversation_id.as_str()),
-        "a later MAG run for the same conversation keeps provider cache affinity"
-    );
-    let turn2_history = facts_json(&turn2_facts);
-    let first_user = turn2_history
-        .find("what is in the repo?")
-        .expect("seeded user message is canonical");
-    let first_answer = turn2_history
-        .find("the repo holds nefor")
-        .expect("seeded assistant message is canonical");
-    let second_user = turn2_history
-        .find("and what else?")
-        .expect("second user message is canonical");
-    assert!(
-        first_user < first_answer && first_answer < second_user,
-        "seeded history precedes the new task in canonical fact order: {turn2_facts:?}"
-    );
-
-    shutdown(stdin, child).await;
-    std::fs::remove_dir_all(&data_dir).ok();
-}
-
-#[tokio::test]
-async fn kill_run_cancels_the_provider_round_and_settles_killed() {
-    let data_dir = std::env::temp_dir().join(format!("mag-lead-kill-{}", std::process::id()));
-    std::fs::remove_dir_all(&data_dir).ok();
-    std::fs::create_dir_all(&data_dir).expect("mkdir data dir");
-
-    let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
-        &mut child,
-        "openai-provider",
-        Some(CONVERSATION_ID),
-    );
-
-    handshake(&mut reader, &mut stdin).await;
-    let program = load_lead_program(&mut reader, &mut stdin).await;
-
-    send_event(
-        &mut stdin,
-        execute_body(
-            "exec-killed",
-            "lead-run-killed",
-            turn_artifact(&program, "long-running question"),
-            json!([]),
-        ),
-    )
-    .await;
-
-    // Wait until the thin provider round is in flight (no reply sent) — the
-    // llm actor now holds live external work.
-    let request = next_provider_request(&mut reader, PROVIDER).await;
-    let request_id = request
-        .get("request_id")
-        .and_then(Value::as_str)
-        .expect("provider request carries request_id")
-        .to_owned();
-
-    // Esc: the control plane kills the run.
-    send_event(
-        &mut stdin,
-        obj(json!({ "kind": "mag.kill_run", "run_id": "lead-run-killed" })),
-    )
-    .await;
-
-    // The reap runs kill handlers through the fold: the dying llm's
-    // provider-cancel request reaches the wire BEFORE the terminal reply.
-    let cancel_kind = "conversation.provider.cancel.request";
-    let mut saw_cancel = false;
-    let result = loop {
-        let body = next_event(&mut reader, "kill aftermath").await;
-        match body.get("kind").and_then(Value::as_str) {
-            Some(k) if k == cancel_kind => {
-                assert_eq!(
-                    body.get("request_id").and_then(Value::as_str),
-                    Some(request_id.as_str()),
-                    "the cancel targets the in-flight provider chat"
-                );
-                saw_cancel = true;
-            }
-            Some("mag.run_result") => break body,
-            _ => {}
-        }
-    };
-    assert!(
-        saw_cancel,
-        "provider cancel observed before the terminal reply"
-    );
-    assert_eq!(result.get("status").and_then(Value::as_str), Some("killed"));
-    assert_duration_ms(&result);
-    assert_eq!(
-        result.get("run_id").and_then(Value::as_str),
-        Some("lead-run-killed")
-    );
-    assert_eq!(
-        result.get("in_reply_to").and_then(Value::as_str),
-        Some("exec-killed"),
-        "the kill settles the pending execute reply"
-    );
-
-    // A duplicate kill is a no-op: no further terminal reply for the run.
-    send_event(
-        &mut stdin,
-        obj(json!({ "kind": "mag.kill_run", "run_id": "lead-run-killed" })),
-    )
-    .await;
-    // Ping to prove liveness and that nothing else was emitted in between.
-    send_event(
-        &mut stdin,
-        obj(json!({ "kind": "mag.ping", "id": "ping-after-kill" })),
-    )
-    .await;
-    let pong = next_event(&mut reader, "pong after duplicate kill").await;
-    assert_eq!(pong.get("kind").and_then(Value::as_str), Some("mag.pong"));
-
-    shutdown(stdin, child).await;
-    std::fs::remove_dir_all(&data_dir).ok();
-}
-
-/// The graceful double-Esc path (`mag.interrupt_run`): interrupting a lead run
-/// blocked on an in-flight tool call cancels the real work (a
-/// `tool-gate.tool.cancel` for the open correlation reaches the wire), settles
-/// that correlation as a failed "interrupted by user" tool result, re-fires the
-/// lead llm with that result in its transcript, and lets the run WIND DOWN to a
-/// real final answer — `mag.run_result status:"completed"`, NOT killed. This is
-/// the incident's tool leg end-to-end through the real plugin + bridge + kernel;
-/// the run is never killed, so the turn records itself (no amnesia).
-#[tokio::test]
-async fn interrupt_run_settles_inflight_tool_and_lead_winds_down_completed() {
-    let data_dir = std::env::temp_dir().join(format!("mag-lead-interrupt-{}", std::process::id()));
-    std::fs::remove_dir_all(&data_dir).ok();
-    std::fs::create_dir_all(&data_dir).expect("mkdir data dir");
-
-    let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
-        &mut child,
-        "openai-provider",
-        Some(CONVERSATION_ID),
-    );
-
-    handshake(&mut reader, &mut stdin).await;
-    let program = load_lead_program(&mut reader, &mut stdin).await;
-
-    send_event(
-        &mut stdin,
-        execute_body(
-            "exec-interrupt",
-            "lead-run-interrupt",
-            turn_artifact(&program, "read a big file for me"),
-            json!([]),
-        ),
-    )
-    .await;
-
-    // Round 1: drive the provider round to a tool call.
-    let create_kind = "conversation.provider.invoke.request";
-    let create = next_provider_request(&mut reader, PROVIDER).await;
-    let request_id = create
-        .get("request_id")
-        .and_then(Value::as_str)
-        .expect("provider request carries request_id")
-        .to_owned();
-    send_event(
-        &mut stdin,
-        completed(
-            PROVIDER,
-            &request_id,
-            json!({ "tool_calls": [
-                { "id": "call-1", "name": "read_file", "args": { "path": "HUGE" } }
-            ] }),
-        ),
-    )
-    .await;
-
-    // The gate invoke is now in flight (run-tool blocked awaiting the result).
-    let gate_invoke_kind = format!("{GATE}.tool.invoke");
-    let invoke = next_event_of_kind(&mut reader, &gate_invoke_kind).await;
-    let cap_id = invoke
-        .get("id")
-        .and_then(Value::as_str)
-        .expect("gate invoke carries the kernel correlation id")
-        .to_owned();
-
-    // Double-Esc: gracefully interrupt the run instead of killing it. Do NOT
-    // reply to the tool call — the interrupt is what settles it.
-    send_event(
-        &mut stdin,
-        obj(json!({ "kind": "mag.interrupt_run", "run_id": "lead-run-interrupt" })),
-    )
-    .await;
-
-    // Real termination: a tool.cancel for the open correlation reaches the wire
-    // (→ the gate would forward it to the owning source and kill the child).
-    // The lead llm re-fires with the interrupted tool result recorded as
-    // canonical conversation facts before the next thin provider request.
-    let cancel_kind = format!("{GATE}.tool.cancel");
-    let mut saw_cancel = false;
-    let mut interruption_facts = Vec::new();
-    let request_id2 = loop {
-        let body = next_event(&mut reader, "interrupt aftermath").await;
-        match body.get("kind").and_then(Value::as_str) {
-            Some("conversation.fact.append") => {
-                interruption_facts.push(
-                    body.get("fact")
-                        .cloned()
-                        .expect("append carries interrupted tool fact"),
-                );
-            }
-            Some(k) if k == cancel_kind => {
-                assert_eq!(
-                    body.get("id").and_then(Value::as_str),
-                    Some(cap_id.as_str()),
-                    "the cancel targets the in-flight tool correlation"
-                );
-                saw_cancel = true;
-            }
-            Some(k) if k == create_kind => {
-                assert_thin_provider_request(&body, PROVIDER);
-                let c2 = body
-                    .get("request_id")
-                    .and_then(Value::as_str)
-                    .expect("round 2 request_id")
-                    .to_owned();
-                assert_ne!(
-                    c2, request_id,
-                    "the re-fire runs on a fresh provider request"
-                );
-                break c2;
-            }
-            _ => {}
-        }
-    };
-    assert!(
-        saw_cancel,
-        "a tool.cancel for the in-flight call reached the wire"
-    );
-    assert!(
-        interruption_facts
-            .iter()
-            .any(|fact| fact["kind"] == "tool_error_recorded"
-                && fact["error"] == "interrupted by user"
-                && fact["error_format"] == "prefixed"),
-        "the readable interrupted tool result is canonical before re-fire: {interruption_facts:?}"
-    );
-
-    // The re-fired round produces the real final answer; the run completes
-    // (NOT killed) so the terminal reply settles the ORIGINAL execute.
-    send_event(
-        &mut stdin,
-        completed(
-            PROVIDER,
-            &request_id2,
-            json!({ "text": "I stopped the read as you asked." }),
-        ),
-    )
-    .await;
-    let result = next_event_of_kind(&mut reader, "mag.run_result").await;
-    assert_eq!(
-        result.get("status").and_then(Value::as_str),
-        Some("completed"),
-        "the interrupted turn winds down completed, not killed"
-    );
-    assert_eq!(
-        result.get("in_reply_to").and_then(Value::as_str),
-        Some("exec-interrupt"),
-        "the surviving run settles its original execute reply"
-    );
-    assert_eq!(
-        result.pointer_str("/result/value/value"),
-        Some("I stopped the read as you asked."),
-        "the lead's post-interrupt final answer rides the terminal reply"
-    );
-
-    shutdown(stdin, child).await;
-    std::fs::remove_dir_all(&data_dir).ok();
-}
-
-/// The TERMINATING interrupt path (`mag.interrupt_run { terminate: true }`) — a
-/// dispatched sub-run. Contrast the graceful test above: a dispatched run is
-/// ephemeral, so an interrupt must STOP it, not gracefully cancel one tool and
-/// let its llm re-fire to a phantom "Completed". Here the interrupt cancels the
-/// in-flight tool (a `tool-gate.tool.cancel` reaches the wire → the bash dies)
-/// AND ends the run FAILED — `mag.run_result status:"failed" error:"interrupted
-/// by user"`, and the llm NEVER re-fires (no round-2 provider request). This pins
-/// the incident's fix through the real plugin + bridge + kernel.
-#[tokio::test]
-async fn terminating_interrupt_cancels_inflight_tool_and_settles_failed_without_refire() {
-    let data_dir = std::env::temp_dir().join(format!("mag-lead-terminate-{}", std::process::id()));
-    std::fs::remove_dir_all(&data_dir).ok();
-    std::fs::create_dir_all(&data_dir).expect("mkdir data dir");
-
-    let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
-        &mut child,
-        "openai-provider",
-        Some(CONVERSATION_ID),
-    );
-
-    handshake(&mut reader, &mut stdin).await;
-    let program = load_lead_program(&mut reader, &mut stdin).await;
-
-    send_event(
-        &mut stdin,
-        execute_body(
-            "exec-terminate",
-            "sub-run-terminate",
-            turn_artifact(&program, "read a big file for me"),
-            json!([]),
-        ),
-    )
-    .await;
-
-    // Round 1: drive the provider round to a tool call.
-    let create_kind = "conversation.provider.invoke.request";
-    let create = next_provider_request(&mut reader, PROVIDER).await;
-    let request_id = create
-        .get("request_id")
-        .and_then(Value::as_str)
-        .expect("provider request carries request_id")
-        .to_owned();
-    send_event(
-        &mut stdin,
-        completed(
-            PROVIDER,
-            &request_id,
-            json!({ "tool_calls": [
-                { "id": "call-1", "name": "read_file", "args": { "path": "HUGE" } }
-            ] }),
-        ),
-    )
-    .await;
-
-    // The gate invoke is now in flight (run-tool blocked awaiting the result).
-    let gate_invoke_kind = format!("{GATE}.tool.invoke");
-    let invoke = next_event_of_kind(&mut reader, &gate_invoke_kind).await;
-    let cap_id = invoke
-        .get("id")
-        .and_then(Value::as_str)
-        .expect("gate invoke carries the kernel correlation id")
-        .to_owned();
-
-    // Double-Esc on the DISPATCHED run: terminate it. Do NOT reply to the tool
-    // call. The terminate cancels it and ends the run — no synthetic settle.
-    send_event(
-        &mut stdin,
-        obj(json!({
-            "kind": "mag.interrupt_run",
-            "run_id": "sub-run-terminate",
-            "terminate": true
-        })),
-    )
-    .await;
-
-    // The run ends failed with NO re-fire: exactly one tool.cancel for the
-    // in-flight call reaches the wire before the terminal failed result.
-    // NO round-2 provider request appears — the llm never gets to answer "Completed".
-    let cancel_kind = format!("{GATE}.tool.cancel");
-    let mut cancel_count = 0;
-    let result = loop {
-        let body = next_event(&mut reader, "terminate aftermath").await;
-        match body.get("kind").and_then(Value::as_str) {
-            Some(k) if k == cancel_kind => {
-                assert_eq!(
-                    body.get("id").and_then(Value::as_str),
-                    Some(cap_id.as_str()),
-                    "the cancel targets the in-flight tool correlation"
-                );
-                cancel_count += 1;
-            }
-            Some(k) if k == create_kind => {
-                assert_thin_provider_request(&body, PROVIDER);
-                panic!(
-                    "the terminated run's llm must NOT re-fire — saw a round-2 provider request"
-                );
-            }
-            Some("mag.run_result") => break body,
-            _ => {}
-        }
-    };
-    assert_eq!(
-        cancel_count, 1,
-        "termination emits exactly one tool.cancel for the in-flight call"
-    );
-    assert_eq!(
-        result.get("status").and_then(Value::as_str),
-        Some("failed"),
-        "the terminated dispatched run settles FAILED, not completed"
-    );
-    assert_duration_ms(&result);
-    assert_eq!(
-        result.get("error").and_then(Value::as_str),
-        Some("interrupted by user"),
-        "the failure carries the interruption reason for the relay to the lead"
-    );
-    assert_eq!(
-        result.get("in_reply_to").and_then(Value::as_str),
-        Some("exec-terminate"),
-        "the terminated run settles its original execute reply"
-    );
-
-    shutdown(stdin, child).await;
-    std::fs::remove_dir_all(&data_dir).ok();
-}
-
-/// Tiny JSON-pointer helper for `Map<String, Value>` roots.
 trait PointerStr {
     fn pointer_str(&self, pointer: &str) -> Option<&str>;
 }
@@ -2505,37 +1715,54 @@ impl PointerStr for Map<String, Value> {
     }
 }
 
+async fn start_lead(
+    reader: &mut ProcessReader,
+    stdin: &mut ChildStdin,
+    run: &str,
+) -> Map<String, Value> {
+    send_event(
+        stdin,
+        obj(json!({
+            "kind": "mag.load", "id": "load", "source_dir": starter_dir(),
+            "module_roots": module_roots(), "entry": "agentic-loop/lead.mag",
+        })),
+    )
+    .await;
+    let loaded = next_event_of_kind(reader, "mag.loaded").await;
+    send_event(stdin, obj(json!({
+        "kind": "mag.execute", "id": "execute", "run_id": run, "session_id": SESSION_ID,
+        "principal": "lead", "conversation_id": CONVERSATION_ID, "host_binding": "session-opening",
+        "artifact": loaded["artifact"], "model_snapshot": model_snapshot(PROVIDER, "test-model"),
+    }))).await;
+    let started = next_event_of_kind(reader, "mag.run_started").await;
+    assert_eq!(started["run_id"], run);
+
+    started
+}
+
 #[tokio::test]
-async fn hosted_model_keeps_distinct_turns_after_provider_error() {
+async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
     const PROVIDER: &str = "mock-provider";
     const RUN: &str = "hosted-model-run";
     let scratch = starter_dir().join("../../tmp");
     std::fs::create_dir_all(&scratch).unwrap();
     let data = tempfile::tempdir_in(scratch).unwrap();
     let mut child = spawn_mag(data.path()).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
+    let (tx, mut native) = tokio::sync::mpsc::unbounded_channel();
+    let (mut stdin, mut reader) = regression_conversation_process::attach_with_backend(
         &mut child,
         "openai-provider",
         Some(CONVERSATION_ID),
+        move |request| tx.send(request["messages"].clone()).unwrap(),
     );
     handshake(&mut reader, &mut stdin).await;
-    send_event(
-        &mut stdin,
-        obj(json!({
-            "kind": "mag.load", "id": "load", "source_dir": fixture_dir(),
-            "module_roots": module_roots(), "entry": "live-model-host.mag",
-        })),
-    )
-    .await;
-    let loaded = next_event_of_kind(&mut reader, "mag.loaded").await;
-    send_event(&mut stdin, obj(json!({
-        "kind": "mag.execute", "id": "execute", "run_id": RUN, "session_id": SESSION_ID,
-        "principal": "lead", "conversation_id": CONVERSATION_ID, "host_binding": "session-opening",
-        "artifact": loaded["artifact"], "params_overlay": { "actor:10:live-model": { "conversation_id": CONVERSATION_ID } },
-    }))).await;
-    let started = next_event_of_kind(&mut reader, "mag.run_started").await;
-    assert_eq!(started["run_id"], RUN);
-
+    let started = start_lead(&mut reader, &mut stdin, RUN).await;
+    let prefix = format!("{}/", started["scope"].as_str().unwrap());
+    let mut ids = std::collections::HashSet::new();
+    let mut check_id = |id: &Value| {
+        let id = id.as_str().unwrap();
+        assert!(id.starts_with(&prefix) && ids.insert(id.to_owned()), "{id}");
+    };
     for (occurrence, model, effort, failed) in [
         (1, "first-model", "low", false),
         (2, "second-model", "high", true),
@@ -2559,7 +1786,86 @@ async fn hosted_model_keeps_distinct_turns_after_provider_error() {
         let request = next_provider_request(&mut reader, PROVIDER).await;
         assert_eq!(request["model"], model, "{request:?}");
         assert_eq!(request["reasoning_effort"], effort, "{request:?}");
+        let messages = native.try_recv().unwrap();
+        if occurrence == 2 {
+            let transcript: Vec<_> = messages
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] != "system")
+                .map(|m| {
+                    (
+                        m["role"].as_str().unwrap(),
+                        m["content"].as_str(),
+                        m["tool_call_id"].as_str(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                transcript,
+                [
+                    ("user", Some("person prompt 1"), None),
+                    ("assistant", Some(""), None),
+                    (
+                        "tool",
+                        Some("read through the hosted lead"),
+                        Some("lead-read")
+                    ),
+                    ("assistant", Some("answer 1"), None),
+                    ("user", Some("person prompt 2"), None)
+                ]
+            );
+            let tool_call = messages
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["tool_calls"].is_array())
+                .unwrap();
+            assert_eq!(tool_call["tool_calls"][0]["id"], "lead-read");
+        }
         let request_id = request["request_id"].as_str().unwrap();
+        check_id(&request["request_id"]);
+        let continuation;
+        let request_id = if occurrence == 1 {
+            send_event(&mut stdin, completed(PROVIDER, request_id, json!({
+                "tool_calls": [{"id": "lead-read", "name": "read_file", "args": {"path": "README.md"}}],
+            }))).await;
+            let invoke = next_event_of_kind(&mut reader, "tool-gate.tool.invoke").await;
+            check_id(&invoke["id"]);
+            assert_eq!(invoke["name"], "read_file");
+            let owner = &invoke["invocation"];
+            assert_eq!(owner["session_id"], SESSION_ID);
+            assert_eq!(owner["run_id"], RUN);
+            assert_eq!(owner["run_scope"], started["scope"]);
+            assert_eq!(owner["principal"], "lead");
+            assert_eq!(owner["conversation_id"], CONVERSATION_ID);
+            assert_eq!(owner["capability_id"], invoke["id"]);
+            assert_eq!(owner["actor_id"], invoke["from"]);
+            let tools = request["tools"].as_array().unwrap();
+            for name in ["read_file", "mag-write-file", "mag-preview", "mag-apply"] {
+                assert!(tools.contains(&json!(name)), "missing lead tool {name}");
+            }
+            for name in ["list_dir", "search_text", "bash", "mag-env", "write-review"] {
+                assert!(!tools.contains(&json!(name)), "unexpected lead tool {name}");
+            }
+            send_event(&mut stdin, obj(json!({
+                "kind": "tool.result", "id": invoke["id"], "output": "read through the hosted lead",
+            }))).await;
+            let (next, facts) = next_provider_request_with_facts(&mut reader, PROVIDER).await;
+            assert!(
+                facts.iter().any(|fact| fact["turn_id"] == turn_id
+                    && fact["kind"] == "tool_result_recorded"
+                    && fact["result"] == "read through the hosted lead"),
+                "{facts:?}"
+            );
+            assert_ne!(next["request_id"], request_id);
+            check_id(&next["request_id"]);
+            native.try_recv().expect("tool feedback invocation");
+            continuation = next;
+            continuation["request_id"].as_str().unwrap()
+        } else {
+            request_id
+        };
         if failed {
             send_event(
                 &mut stdin,
@@ -2594,6 +1900,17 @@ async fn hosted_model_keeps_distinct_turns_after_provider_error() {
                         event["packet"]["value"]["value"]["constructor"],
                         if failed { "Error" } else { "Ok" }
                     );
+                    assert_eq!(event["port"], "turns");
+                    let payload = &event["packet"]["value"]["value"]["value"];
+                    if failed {
+                        assert_eq!(payload["reason"]["constructor"], "ProviderError");
+                        assert_eq!(
+                            payload["reason"]["value"]["message"],
+                            "temporarily unavailable"
+                        );
+                    } else {
+                        assert_eq!(payload, &json!(format!("answer {occurrence}")));
+                    }
                     break;
                 }
                 _ => {}
@@ -2613,94 +1930,103 @@ async fn hosted_model_keeps_distinct_turns_after_provider_error() {
 
 #[tokio::test]
 async fn hosted_model_stop_turn_preserves_admitted_begin() {
-    check_hosted_model_stop_turn(None).await;
+    check_hosted_model_stop_turn(None, false).await;
 }
 
 #[tokio::test]
 async fn hosted_model_stop_turn_preserves_queued_turns_own_usage() {
-    check_hosted_model_stop_turn(Some(37)).await;
+    check_hosted_model_stop_turn(Some(37), false).await;
 }
 
-async fn check_hosted_model_stop_turn(b_tokens: Option<u64>) {
-    const PROVIDER: &str = "mock-provider";
-    const RUN: &str = "hosted-model-cancel-fifo";
-    const INVOKE: &str = "conversation.provider.invoke.request";
-    const CANCEL: &str = "conversation.provider.cancel.request";
-    const ADMITTED: &str = "mag.host.admitted";
-    const OUTCOME: &str = "mag.host.outcome";
+#[tokio::test]
+async fn shipped_lead_cancel_settles_inflight_read_before_next_turn() {
+    check_hosted_model_stop_turn(None, true).await;
+}
 
-    // Don't filter out unexpected invocations, cancellations, or outcomes.
-    async fn expect_one_of(reader: &mut ProcessReader, kinds: &[&str]) -> Map<String, Value> {
-        let event = timeout(Duration::from_secs(10), async {
-            loop {
-                let event = next_event(reader, kinds[0]).await;
-                if matches!(
-                    event["kind"].as_str(),
-                    Some(
-                        INVOKE
-                            | CANCEL
-                            | ADMITTED
-                            | OUTCOME
-                            | "mag.pong"
-                            | "mag.error"
-                            | "mag.run_result"
-                            | "mag.run_failed"
-                    )
-                ) {
-                    break event;
-                }
+const PROVIDER: &str = "mock-provider";
+const RUN: &str = "hosted-model-cancel-fifo";
+const INVOKE: &str = "conversation.provider.invoke.request";
+const CANCEL: &str = "conversation.provider.cancel.request";
+const ADMITTED: &str = "mag.host.admitted";
+const OUTCOME: &str = "mag.host.outcome";
+
+// Don't filter out unexpected invocations, cancellations, or outcomes.
+async fn expect_one_of(reader: &mut ProcessReader, kinds: &[&str]) -> Map<String, Value> {
+    let event = timeout(Duration::from_secs(10), async {
+        loop {
+            let event = next_event(reader, kinds[0]).await;
+            if matches!(
+                event["kind"].as_str(),
+                Some(
+                    INVOKE
+                        | CANCEL
+                        | "tool-gate.tool.invoke"
+                        | "tool-gate.tool.cancel"
+                        | "mag.run_started"
+                        | ADMITTED
+                        | OUTCOME
+                        | "mag.pong"
+                        | "mag.error"
+                        | "mag.run_result"
+                        | "mag.run_failed"
+                )
+            ) {
+                break event;
             }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("timed out waiting for {kinds:?}"));
-        assert!(
-            kinds.contains(&event["kind"].as_str().unwrap()),
-            "expected {kinds:?}, got {event:?}"
-        );
-        event
-    }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {kinds:?}"));
+    assert!(
+        kinds.contains(&event["kind"].as_str().unwrap()),
+        "expected {kinds:?}, got {event:?}"
+    );
+    event
+}
 
-    async fn expect(reader: &mut ProcessReader, kind: &str) -> Map<String, Value> {
-        expect_one_of(reader, &[kind]).await
-    }
+async fn expect(reader: &mut ProcessReader, kind: &str) -> Map<String, Value> {
+    expect_one_of(reader, &[kind]).await
+}
 
-    fn command(id: &str, occurrence: i32, constructor: &str, value: Value) -> Map<String, Value> {
-        obj(json!({
-            "kind": "mag.host.input", "id": id, "run_id": RUN, "session_id": SESSION_ID,
-            "host_binding": "session-opening", "port": "person",
-            "packet": { "occurrence": occurrence, "value": { "constructor": constructor, "value": value } },
-        }))
-    }
+fn command(id: &str, occurrence: i32, constructor: &str, value: Value) -> Map<String, Value> {
+    obj(json!({
+        "kind": "mag.host.input", "id": id, "run_id": RUN, "session_id": SESSION_ID,
+        "host_binding": "session-opening", "port": "person",
+        "packet": { "occurrence": occurrence, "value": { "constructor": constructor, "value": value } },
+    }))
+}
 
-    fn begin(turn_id: &str, occurrence: i32, model: &str, effort: &str) -> Map<String, Value> {
-        let missing = json!({"present": false, "value": ""});
-        command(
-            turn_id,
-            occurrence,
-            "Begin",
-            json!({
-                "turn_id": turn_id, "occurrence": occurrence,
-                "selection": {"provider": PROVIDER, "model": model, "reasoning_effort": {"present": true, "value": effort}, "provider_options": {}},
-                "messages": [{"content": format!("prompt for {turn_id}"), "submission_ids": [turn_id],
-                    "delivery_id": missing, "input_cause": missing, "authored_prompt": missing}],
-            }),
-        )
-    }
+fn begin(turn_id: &str, occurrence: i32, model: &str, effort: &str) -> Map<String, Value> {
+    let missing = json!({"present": false, "value": ""});
+    command(
+        turn_id,
+        occurrence,
+        "Begin",
+        json!({
+            "turn_id": turn_id, "occurrence": occurrence,
+            "selection": {"provider": PROVIDER, "model": model, "reasoning_effort": {"present": true, "value": effort}, "provider_options": {}},
+            "messages": [{"content": format!("prompt for {turn_id}"), "submission_ids": [turn_id],
+                "delivery_id": missing, "input_cause": missing, "authored_prompt": missing}],
+        }),
+    )
+}
 
-    async fn admit(stdin: &mut ChildStdin, reader: &mut ProcessReader, input: Map<String, Value>) {
-        let id = input["id"].clone();
-        send_event(stdin, input).await;
-        let event = expect(reader, ADMITTED).await;
-        assert_eq!(event["in_reply_to"], id);
-        assert_eq!(event["ok"], true, "{event:?}");
-    }
+async fn admit(stdin: &mut ChildStdin, reader: &mut ProcessReader, input: Map<String, Value>) {
+    let id = input["id"].clone();
+    send_event(stdin, input).await;
+    let event = expect(reader, ADMITTED).await;
+    assert_eq!(event["in_reply_to"], id);
+    assert_eq!(event["ok"], true, "{event:?}");
+}
 
+async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     let scratch = starter_dir().join("../../tmp");
     std::fs::create_dir_all(&scratch).unwrap();
     let data = tempfile::tempdir_in(scratch).unwrap();
     let mut child = spawn_mag(data.path()).await;
     let (receipt_tx, receipt_rx) = tokio::sync::oneshot::channel();
     let mut receipt_tx = Some(receipt_tx);
+    let (settled_tx, mut settled_rx) = tokio::sync::mpsc::unbounded_channel();
     let (mut stdin, mut reader) = regression_conversation_process::attach_with_routing(
         &mut child,
         "openai-provider",
@@ -2708,6 +2034,14 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>) {
         |_| {},
         move |event| {
             let body = &event["body"];
+            if body["kind"] == "conversation.fact.recorded"
+                && matches!(
+                    body["event"]["kind"].as_str(),
+                    Some("tool_result_recorded" | "tool_error_recorded")
+                )
+            {
+                settled_tx.send(body["event"].clone()).unwrap();
+            }
             if body["kind"] == "conversation.fact.recorded"
                 && body["event"]["kind"] == "turn_interrupted"
                 && body["event"]["turn_id"] == "turn-a"
@@ -2719,24 +2053,7 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>) {
         },
     );
     handshake(&mut reader, &mut stdin).await;
-    send_event(
-        &mut stdin,
-        obj(json!({
-            "kind": "mag.load", "id": "load", "source_dir": fixture_dir(),
-            "module_roots": module_roots(), "entry": "live-model-host.mag",
-        })),
-    )
-    .await;
-    let loaded = next_event_of_kind(&mut reader, "mag.loaded").await;
-    send_event(&mut stdin, obj(json!({
-        "kind": "mag.execute", "id": "execute", "run_id": RUN, "session_id": SESSION_ID,
-        "principal": "lead", "conversation_id": CONVERSATION_ID, "host_binding": "session-opening",
-        "artifact": loaded["artifact"], "params_overlay": { "actor:10:live-model": { "conversation_id": CONVERSATION_ID } },
-    }))).await;
-    assert_eq!(
-        next_event_of_kind(&mut reader, "mag.run_started").await["run_id"],
-        RUN
-    );
+    start_lead(&mut reader, &mut stdin, RUN).await;
 
     admit(
         &mut stdin,
@@ -2763,36 +2080,56 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>) {
     )
     .await;
 
+    let gate =
+        if tool {
+            send_event(&mut stdin, completed(PROVIDER, a["request_id"].as_str().unwrap(), json!({
+            "tool_calls": [{"id":"a-read", "name":"read_file", "args":{"path":"README.md"}}]
+        }))).await;
+            let invoke = expect(&mut reader, "tool-gate.tool.invoke").await;
+            assert_eq!(invoke["name"], "read_file");
+            Some(invoke["id"].as_str().unwrap().to_owned())
+        } else {
+            None
+        };
+    let cancel_kind = if tool {
+        "tool-gate.tool.cancel"
+    } else {
+        CANCEL
+    };
     // Control packets have their own occurrences; neither becomes B's report occurrence.
     let stop = json!({"turn_id": "turn-a", "reason": "stop-a"});
     send_event(&mut stdin, command("stop-a", 3, "Cancel", stop.clone())).await;
     // Host admission and the in-flight provider cancellation can interleave.
-    let first = expect_one_of(&mut reader, &[CANCEL, ADMITTED]).await;
+    let first = expect_one_of(&mut reader, &[cancel_kind, ADMITTED]).await;
     let second = expect(
         &mut reader,
-        if first["kind"] == CANCEL {
+        if first["kind"] == cancel_kind {
             ADMITTED
         } else {
-            CANCEL
+            cancel_kind
         },
     )
     .await;
-    let (admitted, cancel) = if first["kind"] == CANCEL {
+    let (admitted, cancel) = if first["kind"] == cancel_kind {
         (second, first)
     } else {
         (first, second)
     };
     assert_eq!(admitted["in_reply_to"], "stop-a");
     assert_eq!(admitted["ok"], true);
-    assert_eq!(cancel["request_id"], a["request_id"]);
-    send_event(
-        &mut stdin,
-        obj(json!({
-            "kind": "conversation.provider.event", "event": "interrupted", "provider": PROVIDER,
-            "request_id": a["request_id"], "message": "interrupted by mock",
-        })),
-    )
-    .await;
+    if let Some(id) = &gate {
+        assert_eq!(cancel["id"].as_str(), Some(id.as_str()));
+    } else {
+        assert_eq!(cancel["request_id"], a["request_id"]);
+        send_event(
+            &mut stdin,
+            obj(json!({
+                "kind": "conversation.provider.event", "event": "interrupted", "provider": PROVIDER,
+                "request_id": a["request_id"], "message": "interrupted by mock",
+            })),
+        )
+        .await;
+    }
     let outcome = expect(&mut reader, OUTCOME).await;
     assert_eq!(
         outcome["packet"],
@@ -2800,6 +2137,7 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>) {
         "value": {"constructor": "Cancelled", "value": {"reason": "stop-a"}}})
     );
 
+    assert_eq!(outcome["port"], "turns");
     let receipt = timeout(Duration::from_secs(10), receipt_rx)
         .await
         .expect("interruption receipt produced")
@@ -2809,6 +2147,13 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>) {
         receipt["body"]["event"]["detail"]["completion"]["latest_response_usage"],
         a_usage
     );
+    if let Some(id) = &gate {
+        send_event(
+            &mut stdin,
+            obj(json!({"kind":"tool.result", "id":id, "output":"too late"})),
+        )
+        .await;
+    }
     // The manager has committed A's interruption, but MAG has not received its
     // receipt. A pong, rather than a sleep, checks for premature dispatch of B.
     send_event(
@@ -2873,6 +2218,7 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>) {
     )
     .await;
     expect(&mut reader, "mag.pong").await;
+    assert_eq!(outcome["packet"]["value"]["value"]["value"], "B finished");
     let turn_facts: Vec<_> = reader
         .facts
         .iter()
@@ -2893,6 +2239,42 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>) {
             ("turn-b", "turn_completed"),
         ]
     );
+    if tool {
+        let call = reader
+            .facts
+            .iter()
+            .find(|f| {
+                f["kind"] == "tool_call_completed"
+                    && f["turn_id"] == "turn-a"
+                    && f["call"]["tool_call_id"] == "a-read"
+            })
+            .unwrap();
+        let settlements: Vec<_> = reader
+            .facts
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f["kind"].as_str(),
+                    Some("tool_error_recorded" | "tool_result_recorded")
+                )
+            })
+            .collect();
+        assert_eq!(settlements.len(), 1, "{settlements:?}");
+        let error = settlements[0];
+        assert_eq!(error["exchange_id"], call["exchange_id"]);
+        assert_eq!(error["turn_id"], "turn-a");
+        assert_eq!(error["error"], "stop-a");
+        assert_eq!(error["error_format"], "prefixed");
+        let recorded = settled_rx
+            .try_recv()
+            .expect("manager committed the interrupted read");
+        assert_eq!(recorded["event_id"], error["event_id"]);
+        assert_eq!(recorded["exchange_id"], error["exchange_id"]);
+        assert!(
+            settled_rx.try_recv().is_err(),
+            "duplicate committed settlement"
+        );
+    }
     let usage_facts: Vec<_> = reader
         .facts
         .iter()
@@ -2905,11 +2287,86 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>) {
         assert_eq!(fact["provider"], PROVIDER);
         assert_eq!(fact["model"], "model-b");
         assert_eq!(fact["latest_response_usage"], usage);
+    } else if tool {
+        assert_eq!(usage_facts.len(), 1);
+        assert_eq!(usage_facts[0]["turn_id"], "turn-a");
+        assert_eq!(usage_facts[0]["latest_response_usage"], a_usage);
     } else {
         assert!(
             usage_facts.is_empty(),
             "unexpected response usage: {usage_facts:?}"
         );
     }
+    shutdown(stdin, child).await;
+}
+
+#[tokio::test]
+async fn shipped_lead_kill_cancels_active_provider_before_terminal() {
+    check_lead_teardown(false).await;
+}
+
+#[tokio::test]
+async fn terminating_interrupt_cancels_active_tool_before_terminal() {
+    check_lead_teardown(true).await;
+}
+
+async fn check_lead_teardown(terminate: bool) {
+    let data = tempfile::tempdir_in(starter_dir().join("../../tmp")).unwrap();
+    let mut child = spawn_mag(data.path()).await;
+    let (mut stdin, mut reader) = regression_conversation_process::attach(
+        &mut child,
+        "openai-provider",
+        Some(CONVERSATION_ID),
+    );
+    handshake(&mut reader, &mut stdin).await;
+    start_lead(&mut reader, &mut stdin, RUN).await;
+    admit(
+        &mut stdin,
+        &mut reader,
+        begin("turn-a", 1, "model-a", "low"),
+    )
+    .await;
+    let request = expect(&mut reader, INVOKE).await;
+    let id = request["request_id"].as_str().unwrap();
+    let late = if terminate {
+        send_event(&mut stdin, completed(PROVIDER,id,json!({"tool_calls":[{"id":"read", "name":"read_file", "args":{"path":"README.md"}}]}))).await;
+        let invoke = expect(&mut reader, "tool-gate.tool.invoke").await;
+        send_event(
+            &mut stdin,
+            obj(json!({"kind":"mag.interrupt_run","run_id":RUN,"terminate":true})),
+        )
+        .await;
+        assert_eq!(
+            expect(&mut reader, "tool-gate.tool.cancel").await["id"],
+            invoke["id"]
+        );
+        obj(json!({"kind":"tool.result","id":invoke["id"],"output":"too late"}))
+    } else {
+        send_event(&mut stdin, obj(json!({"kind":"mag.kill_run","run_id":RUN}))).await;
+        assert_eq!(expect(&mut reader, CANCEL).await["request_id"], id);
+        completed(PROVIDER, id, json!({"text":"too late"}))
+    };
+    let result = expect(&mut reader, "mag.run_result").await;
+    assert_eq!(result["in_reply_to"], "execute");
+    assert_eq!(result["run_id"], RUN);
+    assert!(result["duration_ms"].as_u64().is_some());
+    if terminate {
+        assert_eq!(result["status"], "failed");
+        assert_eq!(result["error"], "interrupted by user");
+    } else {
+        assert_eq!(result["status"], "killed");
+        assert!(!result.contains_key("error"));
+    }
+    send_event(&mut stdin, obj(json!({"kind":"mag.kill_run","run_id":RUN}))).await;
+    send_event(&mut stdin, late).await;
+    send_event(
+        &mut stdin,
+        obj(json!({"kind":"mag.ping","id":"after-teardown"})),
+    )
+    .await;
+    assert_eq!(
+        expect(&mut reader, "mag.pong").await["in_reply_to"],
+        "after-teardown"
+    );
     shutdown(stdin, child).await;
 }

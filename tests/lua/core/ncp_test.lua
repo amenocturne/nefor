@@ -574,7 +574,7 @@ local agentic_loop_mod = assert(require("libs.agentic-loop").new({
   cancel_workflow_request = function() end,
   provider = "ollama", tool_gate = "tool-gate",
   login_message = "Sign in to the configured provider before retrying.",
-  lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead-turn.mag" },
+  lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead.mag" },
 }, true))
 agentic_loop_mod.install()
 local openai_provider  = require("libs.compositors.provider")

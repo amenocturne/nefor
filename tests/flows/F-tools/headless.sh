@@ -11,7 +11,7 @@ flow_assert F-tools-05 test ! -e "$NEFOR_FLOW_WORKSPACE/must-not-exist.txt"
 
 # Configure the fixture tool only after the stock unavailable-tool assertions.
 cp "$NEFOR_FLOW_DIR/order-tools.lua" "$NEFOR_CONFIG_DIR/read-only-tools/init.lua"
-lead_turn="$NEFOR_CONFIG_DIR/agentic-loop/lead-turn.mag"
+lead_turn="$NEFOR_CONFIG_DIR/agentic-loop/lead.mag"
 sed 's/"mag-apply"\]/"mag-apply", "order_probe"\]/' "$lead_turn" > "$lead_turn.fixture"
 mv "$lead_turn.fixture" "$lead_turn"
 bun --no-env-file -e '

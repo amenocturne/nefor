@@ -374,7 +374,7 @@ impl PreparedScenario {
         match name {
             "cold-shipped-lead-turn" => {
                 fs::copy(
-                    source_root.join("examples/nefor-agent/agentic-loop/lead-turn.mag"),
+                    source_root.join("examples/nefor-agent/agentic-loop/lead.mag"),
                     self.source_dir.join("main.mag"),
                 )
                 .expect("copy shipped lead entry");

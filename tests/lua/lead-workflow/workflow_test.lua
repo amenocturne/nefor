@@ -12,9 +12,9 @@ local agentic_loop = assert(require("libs.agentic-loop").new({
   current_session_id = sessions.current_id,
   sessions_root = sessions_root,
   cancel_workflow_request = function(id, err) return lw.cancel_request(id, err) end,
-  provider = "ollama", tool_gate = "tool-gate",
+  provider = "ollama", model = "relay-test", tool_gate = "tool-gate",
   login_message = "Sign in to the configured provider before retrying.",
-  lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead-turn.mag" },
+  lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead.mag" },
 }, true))
 local mag_workspace = require("libs.mag-workspace")
 local workspace_store = mag_workspace.new { sessions_root = sessions_root }
@@ -217,6 +217,13 @@ local function fresh()
     return function() end
   end)
   agentic_loop._internals.reset()
+  agentic_loop._internals.configure {
+    resolve_model_snapshot = function()
+      local profile = { provider = "ollama", model = "relay-test", compaction_policy = { kind = "Disabled" } }
+      return { provider = profile.provider, model = profile.model, compaction_policy = profile.compaction_policy,
+        profiles = { current = profile } }
+    end,
+  }
   sessions._internals.reset_state()
   sessions.init()
   _test.set_plugins({ "mag", "tool-gate", "nefor-tui" })
@@ -1445,7 +1452,7 @@ end
 
 local function has_relayed_lead_turn()
   return find_call(decode_calls(), function(c)
-    return c.body.kind == "mag.load" and c.body.entry == "agentic-loop/lead-turn.mag"
+    return c.body.kind == "mag.load" and c.body.entry == "agentic-loop/lead.mag"
   end) ~= nil
 end
 
@@ -1659,31 +1666,7 @@ end
 -- model turn, and appends the visible run-result block.
 -- ------------------------------------------------------------------
 
--- The kernel lead: agentic-loop relays a dispatched run's completion as
--- a fresh turn-program spawn. On first use the spawner loads its shipped
--- turn-program (a mag.load with a distinct entry from the lead tool's
--- workspace loads) — answer it with a minimal compiled lead shape — and
--- the relayed text rides the mag.execute's initial task payload.
-local function lead_turn_modification()
-  return {
-    actors = {
-      { id = "lead.source", factory = "source", params = { value = { prompt = "<initial task text>" } } },
-      { id = "lead.entry", factory = "adapter", params = { seed = "provider-in" } },
-      { id = "lead.llm", factory = "llm", params = {} },
-    },
-    routes = {
-      { id = "source/entry", from = actor_port("lead.source", "nefor.graph.Value", "nefor.graph.Value"),
-        to = actor_port("lead.entry", "generic-provider.ProviderOut", "generic-provider.ProviderOut"),
-        transforms = {} },
-      { id = "entry/llm", from = actor_port("lead.entry", "generic-provider.ProviderOut", "generic-provider.ProviderOut"),
-        to = actor_port("lead.llm", "generic-provider.ProviderOut", "generic-provider.ProviderOut"),
-        transforms = {} },
-    },
-    messages = { { to = "lead.source", content = { kind = "mag.Unit" } } }, kills = {},
-    result = { from = actor_port("lead.llm", "generic-provider.TextAnswer", "generic-provider.TextAnswer") },
-  }
-end
-
+-- Drive the host-side startup handshake, then inspect the actual Begin packet.
 local function relayed_lead_prompt()
   local calls = decode_calls()
   -- The loop waits for the manager to confirm the conversation it requested.
@@ -1724,13 +1707,13 @@ local function relayed_lead_prompt()
   calls = decode_calls()
   local load = find_call(calls, function(c)
     return c.body.kind == "mag.load"
-       and c.body.entry == "agentic-loop/lead-turn.mag"
+       and c.body.entry == "agentic-loop/lead.mag"
   end)
   if load ~= nil then
     agentic_loop.receive_msg(make_entry("mag", {
       kind = "mag.loaded", in_reply_to = load.body.id,
       hash = "sha256:lead",
-      artifact = envelope_from_modification(lead_turn_modification()),
+      artifact = envelope_from_modification(read_only_modification()),
     }))
     calls = decode_calls()
   end
@@ -1739,10 +1722,21 @@ local function relayed_lead_prompt()
        and c.body.run_name == "lead"
   end)
   if exec == nil then return nil end
-  local source = type(exec.body.params_overlay) == "table"
-      and exec.body.params_overlay["actor:11:lead.source"] or nil
-  return type(source) == "table" and type(source.value) == "table"
-      and source.value.prompt or nil
+  agentic_loop.receive_msg(make_entry("mag", {
+    kind = "mag.run_started", run_id = exec.body.run_id, scope = "lead-scope",
+  }))
+  local begin = assert(find_call(decode_calls(), function(c)
+    return c.target == "mag" and c.body.kind == "mag.host.input"
+      and c.body.packet.value.constructor == "Begin"
+  end), "relay admits a turn without executing another graph").body
+  assert_eq(begin.run_id, exec.body.run_id, "completion uses the live lead run")
+  assert_eq(begin.host_binding, exec.body.host_binding, "completion uses the live opening binding")
+  local value = begin.packet.value.value
+  assert_true(value.turn_id ~= exec.body.run_id, "the relay gets its own turn identity")
+  local message = value.messages[1]
+  assert_eq(message.authored_prompt.present, false, "completion is not authored human input")
+  assert_eq(message.input_cause.value, "internal_async_completion", "completion cause survives host admission")
+  return message.content
 end
 
 do
@@ -1773,8 +1767,7 @@ do
   assert_eq(lw._internals.state.active_runs[reply.body.output.run_id], nil,
     "run archived after mag.run_result closes it")
 
-  -- The completion is relayed as a fresh lead turn (agentic-loop's kernel
-  -- turn spawner — a lead turn-program mag.execute re-prompt).
+  -- The completion is relayed as a new turn on the hosted lead.
   local prompt = relayed_lead_prompt()
   assert_true(type(prompt) == "string",
     "mag.run_result relays a fresh lead turn; got " .. json.encode(_test.calls()))
@@ -2946,6 +2939,10 @@ for _, kind in ipairs({ "ncp.delivery_failed", "engine.plugin_transport_failed",
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   invoke_tool("delivery-waiter", "mag-await", { run_id = run_id })
   _test.calls_clear()
+  feed("engine", { kind = "ncp.delivery_failed", peer = "mag", extent = "none",
+    correlations = {{ kind = "mag.host.input", run_id = "host", id = "steer" }} })
+  assert_eq(tool_result("delivery-waiter"), nil, "a rejected Steer cannot fail a child waiter")
+  assert_true(registry:get(run_id).status ~= "unknown", "child remains under MAG authority")
   feed("engine", { kind = kind, peer = "mag", plugin = "mag", extent = "unknown" })
   local waiter = assert(tool_result("delivery-waiter"))
   assert_eq(waiter.body.error_code, "await_run_authority_lost")

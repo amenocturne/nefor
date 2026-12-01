@@ -30,7 +30,7 @@ let model_profile: fn(String) -> OptionalModelProfile = |name| => OptionalModelP
 // model with a present model_profile leave the choice to the run's profile.
 type AgentSpec {compaction_policy: nefor.contracts.CompactionPolicy, provider: String, model: String, reasoning_effort: OptionalReasoningEffort, model_profile: OptionalModelProfile, system: String, toolset: nefor.contracts.Toolset}
 
-type LlmParams {compaction_policy: nefor.contracts.CompactionPolicy, model: String, provider: String, reasoning_effort: OptionalReasoningEffort, model_profile: OptionalModelProfile, system: String, tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy, output_type: SemanticTypeId, error_type: SemanticTypeId, provider_error_type: SemanticTypeId}
+type LlmParams {root_conversation: Bool, compaction_policy: nefor.contracts.CompactionPolicy, model: String, provider: String, reasoning_effort: OptionalReasoningEffort, model_profile: OptionalModelProfile, system: String, tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy, output_type: SemanticTypeId, error_type: SemanticTypeId, provider_error_type: SemanticTypeId}
 
 type StructuredOutputParams {compaction_policy: nefor.contracts.CompactionPolicy, model: String, provider: String, reasoning_effort: OptionalReasoningEffort, model_profile: OptionalModelProfile, system: String, tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy, schema: TypeSchema, output_type: SemanticTypeId, error_type: SemanticTypeId, provider_error_type: SemanticTypeId, dynamic: Bool, dynamic_item_type: SemanticTypeId, dynamic_item_descriptor: TypeDescriptor}
 
@@ -57,7 +57,7 @@ let output_contract: fn(TypeDescriptor) -> OutputContract = |descriptor| => {
 }
 
 let llm_params: fn(AgentSpec, TypeDescriptor) -> LlmParams = |config, output| =>
-  LlmParams {compaction_policy: get(config, "compaction_policy"), model: get(config, "model"), provider: get(config, "provider"), reasoning_effort: get(config, "reasoning_effort"), model_profile: get(config, "model_profile"), system: get(config, "system"), tools: get(get(config, "toolset"), "tools"), tool_approval_policy: get(get(config, "toolset"), "policy"), output_type: type_id(output), error_type: type_id(type_evidence(type_tag<nefor.contracts.AgentError>())), provider_error_type: type_id(type_evidence(type_tag<nefor.contracts.ProviderError>()))}
+  LlmParams {root_conversation: false, compaction_policy: get(config, "compaction_policy"), model: get(config, "model"), provider: get(config, "provider"), reasoning_effort: get(config, "reasoning_effort"), model_profile: get(config, "model_profile"), system: get(config, "system"), tools: get(get(config, "toolset"), "tools"), tool_approval_policy: get(get(config, "toolset"), "policy"), output_type: type_id(output), error_type: type_id(type_evidence(type_tag<nefor.contracts.AgentError>())), provider_error_type: type_id(type_evidence(type_tag<nefor.contracts.ProviderError>()))}
 
 let structured_params: fn(AgentSpec, TypeDescriptor, OutputContract) -> StructuredOutputParams = |config, output, contract| => {
   let base = llm_params(config, output)
@@ -146,12 +146,19 @@ let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, con
 
 // A text model driven by explicitly identified turns; results carry the
 // occurrence of Begin, not that of the last steering or cancel input.
-let live_text_model: fn(String, AgentSpec) -> named.NamedNode = |id, config| => {
+let live_text_model_with_conversation: fn(String, AgentSpec, Bool) -> named.NamedNode = |id, config, root_conversation| => {
   let input = nefor.graph.port(id, type_tag<ModelInput>(), "nefor.model.Input")
   let calls = nefor.graph.port(id, type_tag<nefor.tools.ToolCalls>(), "nefor.tools.ToolCalls")
   let report = nefor.graph.port(id, type_tag<(Int, nefor.turn.TurnReport<ModelAnswer>)>(), "nefor.graph.Value")
-  let raw = nefor.graph.actor(id, "nefor.factory.model-turn", [type_evidence(type_tag<ModelAnswer>())], llm_params(config, type_evidence(type_tag<nefor.contracts.TextAnswer>())), nefor.graph.store_port(input), [nefor.graph.store_port(calls), nefor.graph.store_port(report)])
+  let raw = nefor.graph.actor(id, "nefor.factory.model-turn", [type_evidence(type_tag<ModelAnswer>())], assoc(llm_params(config, type_evidence(type_tag<nefor.contracts.TextAnswer>())), "root_conversation", root_conversation), nefor.graph.store_port(input), [nefor.graph.store_port(calls), nefor.graph.store_port(report)])
   let actor = nefor.graph.with_stock_toolset(raw, get(config, "toolset"))
   let node = nefor.graph.node(id, "ordinary", [actor], [], [], input, report)
   named.subgraph(node, [named.input_alternative("begin", node, "Begin"), named.input_alternative("steer", node, "Steer"), named.input_alternative("cancel", node, "StopTurn"), named.input_alternative("tool_results", node, "Right")], [named.whole_output("report", node), named.wire_output("tool_calls", calls)])
 }
+
+let live_text_model: fn(String, AgentSpec) -> named.NamedNode = |id, config| =>
+  live_text_model_with_conversation(id, config, false)
+
+// An authored host model may use the execution’s canonical root conversation.
+let live_text_model_in_root: fn(String, AgentSpec) -> named.NamedNode = |id, config| =>
+  live_text_model_with_conversation(id, config, true)

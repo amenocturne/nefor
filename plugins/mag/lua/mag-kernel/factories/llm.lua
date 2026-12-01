@@ -28,7 +28,7 @@ M.declaration = {
     tool_approval_policy = "table", -- the agent's policy; selects per-policy tool descriptions
     provider = "string", history = "table?",
     output_type = "string", error_type = "string", provider_error_type = "string",
-    conversation_id = "string?",
+    conversation_id = "string?", root_conversation = "boolean?",
     initial_messages = "table?", delivery_id = "string?", turn_id = "string?", submission_ids = "table?", input_cause = "string?",
     authored_prompt = "string?",
   },

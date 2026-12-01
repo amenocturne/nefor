@@ -44,6 +44,10 @@ return function(msg, state)
   if state.pending_rewind ~= nil then return state, {} end
   -- Slash dispatch.
   local cmd, args, _has_ws = slash.parse(text)
+  if cmd == "stop" then
+    local next_state = shallow_merge(state, { input_value = "", completion = NIL_SENTINEL })
+    return controller.stop_turn(next_state)
+  end
   if cmd == "quit" or cmd == "exit" then
     return controller.lifecycle_context.exit(state)
   end

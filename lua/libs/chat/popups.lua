@@ -25,7 +25,7 @@ local HELP_BODY = [[Keys:
   Shift+Enter  insert newline
   Esc          steer queued message after current LLM exchange
   Esc Esc      rewind when idle; stop lead and restore queued text when active
-  Esc Esc Esc  kill every workflow, including lead (while active)
+  Esc Esc Esc  stop the active lead turn and all running workflows
   Ctrl+B       toggle sidebar
   Tab          focus sidebar ↔ prompt
   (sidebar)    ↑/↓ move · Space view · Enter fold · x/X terminate one/all · Esc back

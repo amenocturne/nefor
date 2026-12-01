@@ -243,6 +243,7 @@ function M.construct(id, params, emit, deps)
           deferred_output = deferred_output,
           control_metadata = deferred_output and metadata and metadata.task_occurrence and {task_occurrence=metadata.task_occurrence} or nil,
           conversation_id = conversation_id,
+          turn_id = context and context.turn_id,
           provider = batch_provider,
           model = batch_model,
           -- Invocation args forwarded verbatim by routing as the tool.invoke

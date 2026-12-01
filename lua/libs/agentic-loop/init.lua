@@ -1,49 +1,5 @@
--- lua/libs/agentic-loop/init.lua — the lead's turn spawner.
---
--- The lead's turn is a short-lived MAG program over a persistent chat:
--- turn-as-function, `(conversation, message) -> response`. Per user message this
--- actor addresses the shipped turn-program (agentic-loop/lead-turn.mag,
--- compiled once via `mag.load` and retained as immutable data), overlays the initial `mag.Task`
--- payload, live provider/model/reasoning effort, and canonical conversation
--- identity onto the lead
--- llm actor, and submits it with `mag.execute`. The constellation runs on
--- the mag kernel — the lead's tool surface rides the tool-gate capability
--- bridge like any kernel run — the final response lands in the sink, the
--- terminal `mag.run_result` closes the turn, and the constellation dies.
---
--- What outlives turns lives in conversation-manager. This actor caches only
--- its universal context locally and never folds provider or MAG transport.
--- What remains HERE is queueing/orchestration — one arrival-order selector over
---     human and dispatched-run completion payloads, correlated provider-boundary
---     delivery, model/profile switching, and the
---     statusline runtime states.
---
--- Kernel wire ids remain run-scoped (`r<K>/…`). Their prefix is private
--- correlation state for this orchestrator; transcript selection belongs to
--- conversation-manager and its active-conversation projection.
---
--- Live-turn controls:
---   * `chat.steer` claims queued input and injects it at the lead LLM's next
---     provider boundary, after the current exchange.
---   * `chat.interrupt { drop_queued = true }` kills only the active lead run;
---     the TUI restores the queued text to its prompt before sending it.
---   * `chat.interrupt_all` remains the session-wide graceful-interrupt surface
---     used by commands and mode transitions.
---
--- Inbound dispatch:
---   * `chat.input.submit { text }`       — spawn a turn-program (or queue)
---   * `chat.steer`                       — inject queued input before next LLM turn
---   * `chat.interrupt`                   — kill the active lead run
---   * `chat.interrupt_all`               — graceful interrupt + drop queues
---   * `chat.model.set`                   — runtime model switch
---   * `chat.compaction.request`          — compact canonical model context
---   * `mag.loaded` / `mag.error`         — the turn-program load handshake
---   * `mag.run_started { run_id, scope }`— bind the transcript prefix
---   * `mag.run_result { run_id, status }`— close the turn
---   * `<gate>.tool.invoke` / `tool.result` (lead-scoped ids) — tool observers
---   * `conversation.projection.delta`    — update the disposable context cache
---   * `conversation.context.snapshot`    — restore/query universal model context
---   * `sessions.session_end`             — teardown
+-- Host the starter lead's live MAG program and coordinate each admission
+-- with conversation-manager's authoritative commit and delivery fence.
 
 local actor_protocol = require("nefor.actor_protocol")
 local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
@@ -65,14 +21,6 @@ local conversation_projection = require("libs.agentic-loop.conversation_projecti
 local model_snapshot_data = require("nefor.model_snapshot")
 local mag_workspace = require("libs.mag-workspace")
 local RequestLifecycle = require("libs.agentic-loop.request-lifecycle")
-
--- The lead program's public result is deliberately fixed to
--- Result<AgentError, TextAnswer>; exact identities keep terminal projection nominal.
-local LEAD_RESULT_TYPE_ID = "sha256:aa6047bf525dee9532563264d6e0d119dd2359ae92013e228bf405f434c4b8cd"
-local LEAD_RESULT_CONSTRUCTOR_IDS = {
-  Ok = "sha256:e1bfb90cb2d8f7eeac511131f77680093c131eceb1eb39a50fcfb2eae73de7fd",
-  Error = "sha256:1161ef7727b26a70715789ea377f6a39efb9d897536ecc775946f64477947a5a",
-}
 
 -- Request completion belongs to a conversation turn, not the graph hosting it.
 local function turn_obligation_id(turn)
@@ -122,7 +70,7 @@ local function new(opts, test_hooks)
     },
     pending_model_selection = nil, ---@type table|nil { provider, model }
 
-    -- The shipped turn-program. `source_dir`/`entry` are composition-owned
+    -- The shipped lead program. `source_dir`/`entry` are composition-owned
     -- (new { lead_program = … }); the artifact is loaded once per
     -- session through the mag plugin and retained inline as an immutable envelope.
     lead_program = {
@@ -130,11 +78,6 @@ local function new(opts, test_hooks)
       entry      = opts.lead_program.entry,
       module_roots = nil, ---@type string[]|nil explicit ordered search roots
       artifact    = nil,   ---@type table|nil   retained compiled artifact
-      hash       = nil,   ---@type string|nil
-      inventory  = nil,   ---@type table|nil complete initial/template actor inventory
-      semantic_types = nil, ---@type table|nil stable id -> compiler-declared descriptor
-      entry_actor = nil,  ---@type string|nil  the task message's target
-      llm_actor  = nil,   ---@type string|nil  the overlay/binding target
       load_id    = nil,   ---@type string|nil  in-flight mag.load request id
     },
 
@@ -152,7 +95,7 @@ local function new(opts, test_hooks)
     context_error = nil,
 
     current_run_id = nil,         ---@type string|nil
-    -- The in-flight turn: { run_id, user_text, scope }.
+    -- The in-flight turn; its identity changes on every Begin.
     current_turn   = nil,         ---@type table|nil
     arrival_sequence = 0,
     delivered_runs = {},
@@ -314,11 +257,6 @@ local function new(opts, test_hooks)
     return true
   end
 
-  local function starts_with(s, prefix)
-    return type(s) == "string" and type(prefix) == "string" and #prefix > 0
-      and s:sub(1, #prefix) == prefix
-  end
-
   local function emit_runtime_state(kind, extra)
     extra = extra or {}
     extra.kind = kind
@@ -396,7 +334,7 @@ local function new(opts, test_hooks)
     return true
   end
 
-  -- ── the turn-program ──────────────────────────────────────────────────
+  -- ── the lead program ──────────────────────────────────────────────────
 
   -- Resolve the ordered MAG module search path. Compositions may add their own
   -- libraries around Nefor's standard library; the historical config-owned
@@ -424,79 +362,14 @@ local function new(opts, test_hooks)
     return out
   end
 
-  local function deep_equal(left, right)
-    if type(left) ~= type(right) then return false end
-    if type(left) ~= "table" then return left == right end
-    for key, value in pairs(left) do
-      if not deep_equal(value, right[key]) then return false end
-    end
-    for key in pairs(right) do
-      if left[key] == nil then return false end
-    end
-    return true
-  end
-
-  -- Derive the turn-program's seams from its compiled modification:
-  --   * source actor — the initial Unit message's target and task-value owner;
-  --   * entry actor — the source value's destination;
-  --   * lead llm — the llm-factory actor the entry adapter routes
-  --     `generic-provider.ProviderOut` into (the overlay + binding target).
-  -- Derivation over hardcoding keeps the program hackable: rename the agent
-  -- in lead-turn.mag and the spawner follows.
-  local function derive_program_seams(modification)
-    local msg = (modification.messages or {})[1]
-    local source_endpoint = type(msg) == "table" and type(msg.to) == "table" and msg.to.endpoint or nil
-    local source_actor = type(source_endpoint) == "table"
-        and source_endpoint.constructor == "ActorEndpoint"
-        and type(source_endpoint.value) == "table" and source_endpoint.value.id or nil
-    if type(source_actor) ~= "string" then
-      return nil, "turn-program has no initial message (no source actor)"
-    end
-    local entry_actor
-    local llm_actor
-    for _, actor in ipairs(modification.actors or {}) do
-      if actor.id == source_actor
-          and (type(actor.params) ~= "table" or type(actor.params.value) ~= "table") then
-        return nil, "turn-program source actor has no typed task value"
-      end
-    end
-    for _, route in ipairs(modification.routes or {}) do
-      local from, to = route.from or {}, route.to or {}
-      local from_endpoint, to_endpoint = from.endpoint or {}, to.endpoint or {}
-      if from_endpoint.constructor == "ActorEndpoint" and from_endpoint.value.id == source_actor
-          and from.wire == "nefor.graph.Value" and to_endpoint.constructor == "ActorEndpoint" then
-        entry_actor = to_endpoint.value.id
-        break
-      end
-    end
-    if type(entry_actor) ~= "string" then
-      return nil, "turn-program source routes no task value (no entry actor)"
-    end
-    for _, route in ipairs(modification.routes or {}) do
-      local from, to = route.from or {}, route.to or {}
-      local from_endpoint, to_endpoint = from.endpoint or {}, to.endpoint or {}
-      if from_endpoint.constructor == "ActorEndpoint" and from_endpoint.value.id == entry_actor
-          and from.wire == "generic-provider.ProviderOut"
-          and to_endpoint.constructor == "ActorEndpoint" then
-        llm_actor = to_endpoint.value.id
-        break
-      end
-    end
-    if type(llm_actor) ~= "string" then
-      return nil, "turn-program entry actor '" .. tostring(entry_actor)
-        .. "' routes no ProviderInput (no lead llm actor)"
-    end
-    return { source_actor = source_actor, entry_actor = entry_actor, llm_actor = llm_actor }, nil
-  end
-
   local handle_lead_program_error
 
-  -- Kick the turn-program load handshake (idempotent while in flight). The
+  -- Kick the lead program load handshake (idempotent while in flight). The
   -- mag.loaded reply returns the exact immutable program artifact and flushes queued submits.
   local function ensure_lead_program_loaded()
     if opening_blocks_work() then return end
     local p = state.lead_program
-    if p.artifact ~= nil or p.load_id ~= nil then return end
+    if p.failed or p.artifact ~= nil or p.load_id ~= nil then return end
     p.load_id = "lead-turn-load-" .. envelope.uuid_lite()
     local source_dir = p.source_dir
     local module_roots = lead_program_module_roots(source_dir)
@@ -506,7 +379,7 @@ local function new(opts, test_hooks)
       handle_lead_program_error({ in_reply_to = p.load_id, message = "Lead program load was not published: " .. tostring(err) })
       return
     end
-    nefor.log.info("agentic-loop: loading lead turn-program", {
+    nefor.log.info("agentic-loop: loading lead program", {
       source_dir = source_dir, entry = p.entry,
     })
   end
@@ -518,19 +391,15 @@ local function new(opts, test_hooks)
 
   local function release_lead_program()
     local p = state.lead_program
+    p.tool_turns = nil
     p.artifact = nil
-    p.hash = nil
-    p.inventory = nil
-    p.semantic_types = nil
-    p.source_actor = nil
-    p.entry_actor = nil
-    p.llm_actor = nil
+    p.run_id, p.binding, p.scope, p.failed, p.occurrence = nil, nil, nil, nil, nil
     p.load_id = nil
   end
 
   local function handle_lead_program_loaded(body)
     local p = state.lead_program
-    if body.in_reply_to ~= p.load_id then return end
+    if p.load_id == nil or body.in_reply_to ~= p.load_id then return end
     p.load_id = nil
     local artifact = body.artifact
     local decoded, decode_error = mag_workspace.decode_artifact(artifact)
@@ -546,25 +415,7 @@ local function new(opts, test_hooks)
       })
       return
     end
-    local seams, err = derive_program_seams(decoded.modification)
-    if not seams then
-      fail_open_requests({ code = "lead_program_invalid", message = tostring(err) })
-      emit("nefor-tui", chat_protocol.error_appended {
-        title = "Lead program invalid",
-        message = tostring(err), retryable = false,
-      })
-      return
-    end
-    p.artifact = deep_clone(artifact)
-    p.hash = body.hash
-    p.inventory = mag_workspace.actor_inventory(decoded)
-    p.semantic_types = deep_clone(decoded.modification.types or {})
-    p.source_actor = seams.source_actor
-    p.entry_actor = seams.entry_actor
-    p.llm_actor = seams.llm_actor
-    nefor.log.info("agentic-loop: lead turn-program retained", {
-      hash = p.hash, entry_actor = p.entry_actor, llm_actor = p.llm_actor,
-    })
+    p.artifact = artifact
     flush_pending_user_inputs()
   end
 
@@ -603,34 +454,61 @@ local function new(opts, test_hooks)
     return false, "pending"
   end
 
-  -- Spawn one turn-program for `user_text`. Clones the retained inline artifact and
-  -- overlays the initial mag.Task plus live config +
-  -- canonical conversation identity onto the lead llm actor, and submits
-  -- `mag.execute`. The provider actor reads history from conversation-manager;
-  -- duplicating it in this persisted command would make session growth quadratic.
-  local function submit_orchestrator_run(user_text, submission_ids, input_cause, release_obligations, delivery_id, intake, initial_messages)
-    assert(state.current_run_id == nil, "lead intake dispatched while busy")
-    local conversation_id = ensure_conversation_id()
+  local function start_lead_program()
     local p = state.lead_program
-    local overlay_params = {
-      conversation_id = conversation_id,
-      submission_ids = submission_ids,
-      input_cause = input_cause,
-      delivery_id = delivery_id,
-      initial_messages = initial_messages,
-      authored_prompt = input_cause == nil and user_text or nil,
-    }
-    if type(state.config.provider) == "string" and #state.config.provider > 0 then
-      overlay_params.provider = state.config.provider
+    if p.run_id or p.failed then return end
+    local snapshot, err = resolve_run_model_snapshot()
+    if not snapshot then
+      fail_open_requests({ code = "model_unavailable", message = err or "Lead model snapshot unavailable" })
+      return
     end
-    if type(state.config.model) == "string" and #state.config.model > 0 then
-      overlay_params.model = state.config.model
+    p.run_id = ids.mint_chat_run_id()
+    p.binding = "lead-opening-" .. envelope.uuid_lite()
+    p.occurrence = 0
+    local ok, failure = envelope.checked_emit_as("agentic-loop", "mag", graph_protocol.execute {
+      id = p.run_id, run_id = p.run_id, run_name = "lead",
+      conversation_id = state.conversation_id, session_id = current_session_id(),
+      principal = "lead", host_binding = p.binding, artifact = p.artifact, model_snapshot = snapshot,
+    })
+    if not ok then handle_execute_rejection({ in_reply_to = p.run_id, message = tostring(failure) }) end
+  end
+
+  local function optional_identifier(text)
+    return { present = text ~= nil, value = text or "" }
+  end
+
+  local function prompt_messages(messages)
+    local result = {}
+    for i, message in ipairs(messages) do
+      result[i] = { content = message.content, submission_ids = json.mark_array(message.submission_ids or {}),
+        delivery_id = optional_identifier(message.delivery_id), input_cause = optional_identifier(message.input_cause),
+        authored_prompt = optional_identifier(message.authored_prompt) }
     end
-    if type(state.config.reasoning_effort) == "string" and #state.config.reasoning_effort > 0 then
-      overlay_params.reasoning_effort = state.config.reasoning_effort
+    return result
+  end
+
+  local function send_to_lead(id, constructor, value)
+    local p = state.lead_program
+    local occurrence = p.occurrence + 1
+    if constructor == "Begin" then value.occurrence = occurrence end
+    local admitted, err = envelope.checked_emit_as("agentic-loop", "mag", graph_protocol.host_input {
+      id = id, run_id = p.run_id, session_id = current_session_id(), host_binding = p.binding,
+      port = "person", packet = { occurrence = occurrence, value = { constructor = constructor, value = value } },
+    })
+    if admitted then
+      p.occurrence = occurrence
+      local turn = state.current_turn
+      turn.admissions = turn.admissions or {}
+      turn.admissions[id] = { command = constructor, occurrence = occurrence }
     end
+    return admitted, err
+  end
+
+  local function submit_orchestrator_run(user_text, submission_ids, _input_cause, release_obligations, _delivery_id, intake, initial_messages)
+    assert(state.current_run_id == nil, "lead intake dispatched while busy")
+    local p = state.lead_program
     local run_model_snapshot, snapshot_error = resolve_run_model_snapshot()
-    if snapshot_error ~= nil then
+    if not run_model_snapshot then
       emit("nefor-tui", chat_protocol.error_appended {
         title = "Lead model unavailable",
         message = snapshot_error,
@@ -643,13 +521,14 @@ local function new(opts, test_hooks)
       emit_idle_state("lead-model-snapshot-unavailable")
       return nil
     end
-    local run_id = ids.mint_chat_run_id()
+    local run_id, turn_id = p.run_id, ids.mint_chat_run_id()
     state.current_run_id = run_id
     state.current_turn = {
       run_id    = run_id,
-      turn_id   = run_id,
+      turn_id   = turn_id,
+      occurrence = p.occurrence + 1,
+      started = true,
       user_text = user_text or "",
-      scope     = nil,
       manager_terminal = false,
       result_body = nil,
       request_ids = RequestLifecycle.copy_ids(submission_ids),
@@ -663,38 +542,17 @@ local function new(opts, test_hooks)
     end
     emit_runtime_state("agentic_loop.run_start", { run_id = run_id })
 
-    local execute = graph_protocol.execute {
-      id             = run_id,
-      run_id         = run_id,
-      turn_id        = run_id,
-      run_name       = "lead",
-      conversation_id = conversation_id,
-      session_id     = current_session_id(),
-      principal      = "lead",
-      artifact       = p.artifact,
-      params_overlay = {},
-    }
-    execute.params_overlay[mag_workspace.initial_actor_address(p.source_actor)] = {
-      value = { prompt = user_text },
-    }
-    for _, entry in ipairs(p.inventory or {}) do
-      local factory = entry.actor and entry.actor.factory
-      if factory == "nefor.factory.llm" or factory == "nefor.factory.structured-output" then
-        execute.params_overlay[entry.address] = deep_clone(overlay_params)
-      end
-    end
-    if run_model_snapshot ~= nil then execute.model_snapshot = run_model_snapshot end
-    local admitted, admission_error = envelope.checked_emit_as("agentic-loop", "mag", execute)
+    local snapshot = run_model_snapshot
+    local admitted, admission_error = send_to_lead(turn_id, "Begin", {
+      turn_id = turn_id, messages = prompt_messages(initial_messages),
+      selection = { provider = snapshot.provider, model = snapshot.model,
+        reasoning_effort = optional_identifier(snapshot.reasoning_effort),
+        provider_options = snapshot.provider_options or {} },
+    })
     if not admitted then
-      handle_execute_rejection({ in_reply_to = run_id,
-        message = "Lead execute was not published: " .. tostring(admission_error) })
+      handle_execute_rejection({ in_reply_to = turn_id, message = tostring(admission_error) })
       return nil
     end
-    nefor.log.info("agentic-loop: lead turn submitted to mag kernel", {
-      run_id = run_id,
-      text_preview = string.sub(user_text or "", 1, 80),
-      history_len = state.conversation:history_length(),
-    })
     return run_id
   end
 
@@ -765,7 +623,9 @@ local function new(opts, test_hooks)
       return
     end
     if state.pending_steer or conversation_commit_pending() or not conversation_ready() then return end
-    if state.lead_program.artifact == nil or not provider_ready() then return end
+    local p = state.lead_program
+    if p.artifact == nil or p.failed or not provider_ready() then return end
+    if p.scope == nil then start_lead_program(); return end
     local groups, messages, request_ids, obligations = {}, {}, {}, {}
     local task, human_task
     while true do
@@ -796,22 +656,16 @@ local function new(opts, test_hooks)
   local function flush_deferred() flush_intake() end
   flush_pending_user_inputs = flush_intake
 
-  -- ── interrupt = kill ──────────────────────────────────────────────────
-
-  -- Kill the active lead run via the kernel kill machinery. The kernel
-  -- reaps the constellation through the fold — kill handlers run, so the
-  -- in-flight provider request's cancel envelope reaches the bus — and
-  -- settles the turn as `mag.run_result status:"killed"` (handled below:
-  -- turn interrupted). Run state clears after both that reply and the manager's
-  -- terminal turn projection, not
-  -- here, so a duplicate Esc is a kernel-side no-op.
   local function kill_active_lead_run()
-    if state.current_run_id == nil then return false end
-    emit("mag", graph_protocol.kill_run { run_id = state.current_run_id })
-    nefor.log.info("agentic-loop: kill requested for active lead run", {
-      run_id = state.current_run_id,
-    })
-    return true
+    local turn = state.current_turn
+    if not turn or turn.stopping or turn.result_body then return false end
+    turn.stopping = true
+    local ok, err = send_to_lead("lead-cancel-" .. envelope.uuid_lite(), "Cancel", { turn_id = turn.turn_id, reason = "interrupted by user" })
+    if not ok then
+      turn.stopping = false
+      emit("nefor-tui", chat_protocol.error_appended { title = "Stop rejected", message = tostring(err), retryable = true })
+    end
+    return ok
   end
 
   -- Graceful interrupt of the active lead run (NOT a kill). The kernel settles
@@ -874,7 +728,6 @@ local function new(opts, test_hooks)
     if turn_id ~= nil and (not state.current_turn or state.current_turn.turn_id ~= turn_id
         or state.current_turn.manager_terminal) then return end
     state.delivery_paused = true
-    if state.current_turn then state.current_turn.stopping = true end
     if drop_queued or state.current_run_id == nil then discard_pending_inputs() end
     kill_active_lead_run()
   end
@@ -903,11 +756,8 @@ local function new(opts, test_hooks)
       pending.groups[#pending.groups + 1] = group
     end
     state.pending_steer = pending
-    emit("mag", graph_protocol.steer_run {
-      id = pending.id, run_id = pending.run_id,
-      actor_id = state.lead_program.llm_actor,
-      message = #messages == 1 and messages[1] or { messages = messages },
-    })
+    local admitted = send_to_lead(pending.id, "Steer", { turn_id = turn.turn_id, messages = prompt_messages(messages) })
+    if not admitted then pending.awaiting_ack = false; turn.steer_rejected = true end
     return true
   end
 
@@ -1089,9 +939,9 @@ local function new(opts, test_hooks)
   end
 
   local function set_reasoning_effort(provider, effort)
-    if type(provider) == "string" and #provider > 0 then
-      state.config.provider = provider
-    end
+    -- An effort command is scoped to the acknowledged provider. A stale UI
+    -- command must not switch providers or pair its effort with a different model.
+    if provider ~= nil and provider ~= state.config.provider then return end
     if type(effort) ~= "string" or #effort == 0 then return end
     state.config.reasoning_effort = effort
     record_configuration()
@@ -1120,6 +970,14 @@ local function new(opts, test_hooks)
     request_lifecycle:accept(request_id, current_session_id())
     request_lifecycle:acquire(request_id, "input:" .. request_id, current_session_id())
 
+    if state.lead_program.failed then
+      local message = "Lead host has ended; open a new session"
+      emit("nefor-tui", chat_protocol.error_appended { submission_id = request_id,
+        title = "Lead unavailable", message = message, retryable = false })
+      request_lifecycle:set_terminal(submission_ids, "error", "", { code = "lead_run_ended", message = message })
+      request_lifecycle:release_all(submission_ids, "input:" .. request_id)
+      return
+    end
     state.delivery_paused = false
     enqueue(state.pending_user_inputs, { text = text, submission_ids = submission_ids })
     if state.opening_failed then discard_pending_inputs(); return end
@@ -1187,34 +1045,11 @@ local function new(opts, test_hooks)
 
   -- ── turn lifecycle (kernel events) ────────────────────────────────────
 
-  -- The lead run began: retain its scoped wire-id prefix for provider stream
-  -- and gated-tool correlation. It is deliberately not a surface contract.
   local function handle_mag_run_started(body)
-    local turn = state.current_turn
-    if turn == nil or body.run_id ~= turn.run_id then return end
-    turn.started = true
-    turn.steer_rejected = nil
-    if type(body.scope) ~= "string" or #body.scope == 0 then
-      nefor.log.warn("agentic-loop: mag.run_started carried no scope; transcript binding skipped", {
-        run_id = body.run_id,
-      })
-      return
-    end
-    turn.scope = body.scope
+    local p = state.lead_program
+    if not p.run_id or body.run_id ~= p.run_id or p.failed or p.scope then return end
+    p.scope = body.scope
     flush_intake()
-  end
-
-  local function typed_semantic_name(result)
-    if type(result) ~= "table" or type(result.semantic_type_id) ~= "string"
-        or type(result.semantic_type) ~= "table" then
-      return nil
-    end
-    local declared = type(state.lead_program.semantic_types) == "table"
-        and state.lead_program.semantic_types[result.semantic_type_id] or nil
-    if type(declared) ~= "table" or not deep_equal(result.semantic_type, declared) then
-      return nil
-    end
-    return result.semantic_type.name
   end
 
   local function nested_message(value)
@@ -1276,103 +1111,17 @@ local function new(opts, test_hooks)
     }
   end
 
-  local function direct_agent_error_display(result)
-    if typed_semantic_name(result) ~= "nefor.contracts.AgentError"
-        or type(result.value) ~= "table" then
-      return nil
-    end
-    return error_display(
-      nested_message(result.value.reason),
-      last_output_text(result.value)
-    )
-  end
-
-  local function result_argument_name(descriptor, index)
-    local argument = type(descriptor) == "table" and descriptor.arguments
-        and descriptor.arguments[index] or nil
-    return type(argument) == "table" and argument.name or nil
-  end
-
-  local function result_constructor_payload_name(descriptor, name)
-    for _, constructor in ipairs(type(descriptor) == "table" and descriptor.constructors or {}) do
-      if constructor.name == name then
-        return type(constructor.payload) == "table" and constructor.payload.name or nil
-      end
-    end
-    return nil
-  end
-
-  -- Decode only the terminal contracts owned by the lead workflow. Result stays
-  -- nominal in the kernel; this host deliberately projects its Ok/Error branch
-  -- once, at the presentation boundary.
   local function decode_terminal_result(result)
-    if type(result) ~= "table" then return { kind = "untyped", value = result } end
-    local semantic_name = typed_semantic_name(result)
-    if semantic_name == nil then
-      if result.semantic_type_id ~= nil or result.semantic_type ~= nil
-          or result.constructor_id ~= nil then
-        return { kind = "malformed" }
-      end
-      return { kind = "untyped", value = result, result = result }
-    end
-    if semantic_name ~= "core.types.Result" then
-      local direct_error = direct_agent_error_display(result)
-      if direct_error ~= nil then return { kind = "error", display = direct_error } end
-      return { kind = "value", value = result.value, result = result }
-    end
-
-    local descriptor = result.semantic_type
-    local value = result.value
-    local error_name = result_argument_name(descriptor, 1)
-    local success_name = result_argument_name(descriptor, 2)
-    if descriptor.kind ~= "adt" or result.semantic_type_id ~= LEAD_RESULT_TYPE_ID
-        or result.constructor_id ~= LEAD_RESULT_CONSTRUCTOR_IDS[value and value.constructor]
-        or type(descriptor.arguments) ~= "table" or #descriptor.arguments ~= 2
-        or error_name ~= "nefor.contracts.AgentError"
-        or success_name ~= "nefor.contracts.TextAnswer"
-        or type(value) ~= "table" or type(value.constructor) ~= "string"
-        or (value.constructor ~= "Ok" and value.constructor ~= "Error")
-        or value.value == nil
-        or result_constructor_payload_name(descriptor, value.constructor)
-            ~= (value.constructor == "Error" and error_name or success_name) then
-      return { kind = "malformed" }
-    end
-    if value.constructor == "Ok" then
-      return { kind = "value", value = value.value, result = result }
-    end
-    if value.constructor == "Error" and type(value.value) == "table" then
-      return {
-        kind = "error",
-        display = error_display(
-          nested_message(value.value.reason),
-          last_output_text(value.value)
-        ),
-      }
+    if type(result) ~= "table" then return { kind = "malformed" } end
+    if result.constructor == "Ok" and type(result.value) == "string" then
+      return { kind = "value", value = result.value }
+    elseif result.constructor == "Error" and type(result.value) == "table" then
+      return { kind = "error", display = error_display(nested_message(result.value.reason), last_output_text(result.value)) }
     end
     return { kind = "malformed" }
   end
 
-  local function terminal_value_text(decoded)
-    local value = decoded.value
-    if type(value) == "string" then return value end
-    if type(value) == "table" and type(value.content) == "string" then
-      return value.content
-    end
-    local result = decoded.result
-    if decoded.kind == "untyped" and type(result) == "table" then
-      if type(result.text) == "string" and #result.text > 0 then return result.text end
-      if type(result.text_answer) == "string" and #result.text_answer > 0 then
-        return result.text_answer
-      end
-    end
-    if decoded.kind == "value" then
-      local ok, encoded = pcall(json.encode, value)
-      if ok and type(encoded) == "string" then return encoded end
-    end
-    return nil
-  end
-
-  -- Terminal close of the lead's turn-program.
+  -- Terminal close of the lead's lead program.
   --   completed — the answer already painted into the transcript via the
   --     prefix-bound stream (exactly how the lead's final answer renders
   --     today); when no stream flowed (a non-streaming provider), the text
@@ -1430,7 +1179,7 @@ local function new(opts, test_hooks)
         emit_idle_if_idle(run_id)
         return
       end
-      local answer = terminal_value_text(decoded) or ""
+      local answer = decoded.value
       nefor.log.info("agentic-loop: lead turn completed", {
         run_id = run_id,
         answer_len = #answer, history_len = state.conversation:history_length(),
@@ -1489,7 +1238,14 @@ local function new(opts, test_hooks)
   -- Keep it separate from accepted-run results and ignore stale/duplicate errors.
   handle_execute_rejection = function(body)
     local turn = state.current_turn
-    if turn == nil or turn.started or turn.result_body ~= nil or body.in_reply_to ~= turn.run_id then return false end
+    local p = state.lead_program
+    if p.run_id and not p.scope and not p.failed and body.in_reply_to == p.run_id then
+      p.failed = true
+      fail_open_requests({ code = "lead_execute_rejected", message = tostring(body.message) })
+      emit_idle_state("lead-execute-rejected")
+      return true
+    end
+    if turn == nil or turn.result_body ~= nil or body.in_reply_to ~= turn.turn_id then return false end
     local run_id, request_ids = turn.run_id, turn.request_ids or {}
     for _, group in ipairs(turn.intake and turn.intake.groups or {}) do
       if group.kind == "completion" then
@@ -1514,12 +1270,19 @@ local function new(opts, test_hooks)
     return true
   end
 
-  local function handle_mag_run_result(body)
+  local function finish_fenced_turn(turn)
+    finish_mag_run_result(turn.result_body)
+    -- Reconciliation may have restored undelivered work. A dead host can
+    -- neither accept that work nor promote the queue to another Begin.
+    if turn.host_loss then fail_open_requests(turn.host_loss) end
+  end
+
+  local function join_turn_result(body)
     local turn = state.current_turn
     if turn == nil or body.run_id ~= turn.run_id then return end
     turn.result_body = deep_clone(body)
     turn.stopping = true
-    if turn.manager_terminal then finish_mag_run_result(turn.result_body); return end
+    if turn.manager_terminal then finish_fenced_turn(turn); return end
     -- All MAG writes (including teardown) precede its terminal envelope. A query
     -- on the same manager mailbox therefore fences both the no-activation case
     -- and delayed projections without guessing from kernel status.
@@ -1530,12 +1293,70 @@ local function new(opts, test_hooks)
     end
   end
 
+  local function handle_mag_run_result(body)
+    local p = state.lead_program
+    if not p.run_id or body.run_id ~= p.run_id or p.failed then return end
+    p.failed, p.scope = true, nil
+    local loss = { code = "lead_run_ended", message = tostring(body.error or body.status) }
+    local turn = state.current_turn
+    if not turn then fail_open_requests(loss); return end
+    turn.host_loss = loss
+    if not turn.result_body then
+      join_turn_result({ run_id = p.run_id, status = "failed", error = loss.message })
+    end
+  end
+
+  local function handle_host_outcome(body)
+    local p, turn = state.lead_program, state.current_turn
+    if not turn or turn.result_body or body.run_id ~= p.run_id or body.host_binding ~= p.binding
+        or body.session_id ~= current_session_id() or body.port ~= "turns" or type(body.packet) ~= "table" or type(body.packet.value) ~= "table"
+        or body.packet.occurrence ~= turn.occurrence then return end
+    local report = body.packet.value
+    if report.constructor == "Settled" then
+      join_turn_result({ run_id = p.run_id, status = "completed", result = report.value })
+    elseif report.constructor == "Cancelled" then
+      join_turn_result({ run_id = p.run_id, status = "killed" })
+    end
+  end
+
+  -- A receipt concerns one command, never the lifetime of the graph. The
+  -- matching turn owns this table, so late receipts cannot settle its successor.
+  local function handle_host_admission(body)
+    local p, turn = state.lead_program, state.current_turn
+    local receipt = turn and turn.admissions and turn.admissions[body.in_reply_to]
+    if p.failed or not receipt or body.run_id ~= p.run_id or type(body.ok) ~= "boolean" then return false end
+    turn.admissions[body.in_reply_to] = nil
+    if not body.ok then
+      -- MAG only advances its sequence on acceptance. In-flight higher
+      -- occurrences cannot have been admitted past this gap either.
+      p.occurrence = math.min(p.occurrence, receipt.occurrence - 1)
+    end
+    if receipt.command == "Steer" then
+      handle_run_steered({ in_reply_to = body.in_reply_to, run_id = body.run_id, accepted = body.ok })
+    elseif not body.ok and receipt.command == "Begin" then
+      handle_execute_rejection({ in_reply_to = body.in_reply_to, message = body.error })
+    elseif not body.ok then
+      turn.stopping = false
+      emit("nefor-tui", chat_protocol.error_appended { title = "Stop rejected", message = tostring(body.error), retryable = true })
+    end
+    return true
+  end
+
+  local function settle_unknown_requests(err)
+    state.current_run_id = nil
+    state.current_turn = nil
+    state.pending_user_inputs = {}
+    state.deferred_queue = {}
+    state.pending_steer = nil
+    return request_lifecycle:authority_lost(err)
+  end
+
   local function handle_terminal_snapshot(body)
     local turn = state.current_turn
     if not turn or body.request_id ~= turn.terminal_query or body.conversation_id ~= state.conversation_id then return end
     turn.terminal_query = nil
     if body.found ~= true or type(body.context) ~= "table" then
-      M.mag_authority_lost({ code = "terminal_context_unavailable", message = "Canonical terminal context unavailable" })
+      settle_unknown_requests({ code = "terminal_context_unavailable", message = "Canonical terminal context unavailable" })
       return
     end
     -- Projections normally precede the snapshot. Reconcile by immutable identity
@@ -1546,7 +1367,7 @@ local function new(opts, test_hooks)
         commit_steered_message({ message = message })
       end
     end
-    finish_mag_run_result(turn.result_body)
+    finish_fenced_turn(turn)
   end
 
   local terminal_turn_changes = {
@@ -1634,7 +1455,7 @@ local function new(opts, test_hooks)
           turn.context_failure = error_value.normalize(detail)
         end
         turn.manager_terminal = true
-        if turn.result_body ~= nil then finish_mag_run_result(turn.result_body) end
+        if turn.result_body ~= nil then finish_fenced_turn(turn) end
       end
       return
     end
@@ -1730,10 +1551,8 @@ local function new(opts, test_hooks)
     if resume then
       state.conversation_id = state.conversation:id()
       restore_generation(body.last_generation)
-      if #state.pending_user_inputs > 0 or #state.deferred_queue > 0 then
-        if empty_resume then ensure_conversation_id() end
-        ensure_lead_program_loaded()
-      end
+      if empty_resume then ensure_conversation_id() end
+      ensure_lead_program_loaded()
     end
     if pending.reason == "manual-compaction" then submit_manual_compaction(body.context) end
     flush_pending_user_inputs()
@@ -1785,10 +1604,10 @@ local function new(opts, test_hooks)
       if body.code == "conversation_context_too_large" then
         emit("nefor-tui", chat_protocol.error_appended { title = "Conversation context unavailable",
           message = body.message, retryable = false })
-        M.mag_authority_lost({ code = body.code, message = body.message })
+        settle_unknown_requests({ code = body.code, message = body.message })
         emit_idle_if_idle(turn.run_id)
       else
-        M.mag_authority_lost({ code = "terminal_context_unavailable", message = tostring(body.code) })
+        settle_unknown_requests({ code = "terminal_context_unavailable", message = tostring(body.code) })
       end
       return
     end
@@ -1819,27 +1638,23 @@ local function new(opts, test_hooks)
     flush_deferred()
   end
 
-  -- Tool observers only see invocations scoped to the active lead turn.
-  -- The kernel mints run-scoped correlation
-  -- ids (`<scope>/cap-N`); the bridge keeps them as the gate's outer id and
-  -- the gate echoes them on its broadcast tool.result, so a prefix match on
-  -- the current turn's scope identifies exactly the lead's own calls
-  -- (dispatched sub-runs carry their own scopes). Provider-class invokes
-  -- never reach the gate,
-  -- so this observes real tools only.
-  local function lead_scoped_id(body_id)
-    local turn = state.current_turn
-    if turn == nil or type(turn.scope) ~= "string" then return false end
-    return starts_with(body_id, turn.scope .. "/")
-  end
-
+  -- The gate replies with the outer capability id only. Keep its generating
+  -- turn until that one reply, even if a later Begin has already arrived.
   local function handle_gate_invoke(body)
-    if not lead_scoped_id(body.id) then return end
-    fire_observers(state.tool_start_observers, body.id, body.name, body.args)
+    local inv, p = body.invocation, state.lead_program
+    if p.failed or not p.run_id or type(inv) ~= "table" or inv.run_id ~= p.run_id
+        or type(inv.turn_id) ~= "string" or type(body.id) ~= "string" or inv.capability_id ~= body.id then return end
+    p.tool_turns = p.tool_turns or {}
+    if p.tool_turns[body.id] then return end
+    p.tool_turns[body.id] = inv.turn_id
+    fire_observers(state.tool_start_observers, body.id, body.name, body.args, inv.turn_id)
   end
 
   local function handle_gate_result(body)
-    if not lead_scoped_id(body.id) then return end
+    local calls = state.lead_program.tool_turns
+    local turn_id = calls and calls[body.id]
+    if not turn_id then return end
+    calls[body.id] = nil
     local output = body.output
     if type(output) == "table" then
       local ok, encoded = pcall(json.encode, output)
@@ -1847,12 +1662,12 @@ local function new(opts, test_hooks)
     end
     local err = tool_protocol.has_error(body)
     if err then output = tostring(body.error) end
-    fire_observers(state.tool_end_observers, body.id, output, err)
+    fire_observers(state.tool_end_observers, body.id, output, err, turn_id)
   end
 
   local function teardown_for_session_end()
     if restoring_opening() then interrupt_opening_inputs() end
-    kill_active_lead_run()
+    if state.lead_program.run_id then emit("mag", graph_protocol.kill_run { run_id = state.lead_program.run_id }) end
     release_lead_program()
     state.current_run_id = nil
     state.current_turn   = nil
@@ -1906,7 +1721,7 @@ local function new(opts, test_hooks)
   -- obligation. Nested results never enter this destination-owner seam.
   -- `completion` shape: { run_id, status = "success"|"failed", output|error }.
   function M.relay_run_completion(completion)
-    if type(completion) ~= "table" then return false end
+    if state.lead_program.failed or type(completion) ~= "table" then return false end
     local request_ids = RequestLifecycle.copy_ids(completion.request_ids)
     local obligation_id = "delivery:" .. tostring(completion.run_id or envelope.uuid_lite())
     local run_id = completion.run_id
@@ -1976,12 +1791,9 @@ local function new(opts, test_hooks)
       code = "mag_authority_lost",
       message = "MAG execution authority was lost before accepted work settled",
     }
-    state.current_run_id = nil
-    state.current_turn = nil
-    state.pending_user_inputs = {}
-    state.deferred_queue = {}
-    state.pending_steer = nil
-    return request_lifecycle:authority_lost(err)
+    release_lead_program()
+    state.lead_program.failed = true
+    return settle_unknown_requests(err)
   end
 
   function M.provider_readiness_changed(provider)
@@ -2036,7 +1848,6 @@ local function new(opts, test_hooks)
             -- Already accepted by an actor: kill that actor, retain its input
             -- obligation until terminal reconciliation determines insertion.
             if state.current_turn then
-              state.current_turn.stopping = true
               request_lifecycle:acquire(request_id, turn_obligation_id(state.current_turn))
               state.current_turn.request_ids[#state.current_turn.request_ids + 1] = request_id
             end
@@ -2070,11 +1881,10 @@ local function new(opts, test_hooks)
       message = message or "Capability lost; accepted effects are unknown" })
   end
 
-  -- Whether a gate correlation id belongs to the lead's ACTIVE turn (ids are
-  -- `<scope>/cap-N`; the lead's own tool firings carry its turn scope, a
-  -- dispatched sub-run's carry that run's scope). Public for consumers that
-  -- need to classify a capability correlation against the active lead turn.
-  function M.lead_scoped_id(id) return lead_scoped_id(id) end
+  function M.lead_scoped_id(id)
+    local calls, turn = state.lead_program.tool_turns, state.current_turn
+    return turn ~= nil and calls ~= nil and calls[id] == turn.turn_id
+  end
 
   function M.set_reasoning_effort(provider, effort) set_reasoning_effort(provider, effort) end
 
@@ -2172,11 +1982,13 @@ local function new(opts, test_hooks)
       if kind == chat_protocol.compaction_requested.kind then handle_chat_compaction_request(body); return end
     end
 
-    if kind == ncp_protocol.delivery_failed.kind and body.peer == "mag" and body.extent == "none" then
+    if kind == ncp_protocol.delivery_failed.kind and decoded.from == "engine" and body.peer == "mag" and body.extent == "none" then
       for _, correlation in ipairs(body.correlations or {}) do
         local rejection = { in_reply_to = correlation.id, message = body.message }
         if correlation.kind == graph_protocol.execute.kind then
           handle_execute_rejection(rejection)
+        elseif correlation.kind == graph_protocol.host_input.kind then
+          handle_host_admission({ run_id = correlation.run_id, in_reply_to = correlation.id, ok = false, error = body.message })
         elseif correlation.kind == graph_protocol.load.kind or correlation.kind == graph_protocol.build.kind then
           handle_lead_program_error(rejection)
         end
@@ -2185,16 +1997,18 @@ local function new(opts, test_hooks)
     end
 
     -- Turn-program load handshake.
-    if kind == graph_protocol.loaded.kind then handle_lead_program_loaded(body); return end
-    if kind == graph_protocol.error.kind then
+    if kind == graph_protocol.loaded.kind and decoded.from == "mag" then handle_lead_program_loaded(body); return end
+    if kind == graph_protocol.error.kind and decoded.from == "mag" then
+      if handle_host_admission({ run_id = state.lead_program.run_id, in_reply_to = body.in_reply_to, ok = false, error = body.message }) then return end
       if not handle_execute_rejection(body) then handle_lead_program_error(body) end
       return
     end
 
     -- Turn lifecycle.
-    if kind == graph_protocol.run_started.kind then handle_mag_run_started(body); return end
-    if kind == graph_protocol.run_steered.kind then handle_run_steered(body); return end
-    if kind == graph_protocol.run_result.kind  then handle_mag_run_result(body); return end
+    if kind == graph_protocol.run_started.kind and decoded.from == "mag" then handle_mag_run_started(body); return end
+    if kind == graph_protocol.host_admitted.kind and decoded.from == "mag" then handle_host_admission(body); return end
+    if kind == graph_protocol.host_outcome.kind and decoded.from == "mag" then handle_host_outcome(body); return end
+    if kind == graph_protocol.run_result.kind and decoded.from == "mag" then handle_mag_run_result(body); return end
 
     -- Lead-scoped tool + stream observation.
     if type(kind) == "string" then
@@ -2309,10 +2123,6 @@ local function new(opts, test_hooks)
           entry = initial_entry,
           module_roots = nil,
           artifact = nil,
-          hash = nil,
-          source_actor = nil,
-          entry_actor = nil,
-          llm_actor = nil,
           load_id = nil,
         }
         state.conversation:reset()

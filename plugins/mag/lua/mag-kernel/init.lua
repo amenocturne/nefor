@@ -455,6 +455,7 @@ local function new_run_context(meta)
         root_conversation_id = ctx.conversation_id,
       }
       if type(request) == "table" then
+        provenance.turn_id = request.turn_id
         if type(request.conversation_id) == "string" and request.conversation_id ~= "" then
           provenance.conversation_id = request.conversation_id
         end
@@ -570,25 +571,24 @@ local function new_run_context(meta)
       local effort, effort_error = lower_reasoning_effort(actor_params.reasoning_effort)
       if effort_error then return nil, effort_error end
       actor_params.reasoning_effort = effort
-      local snapshot = ctx.model_snapshot
-      local selected = snapshot
+      -- A snapshot is availability, not an instruction to replace authored settings.
+      -- Only the actor's explicit profile binding selects from the launch snapshot.
       if profile ~= nil then
+        local snapshot = ctx.model_snapshot
         if snapshot == nil then
           return nil, "model profile " .. string.format("%q", profile)
             .. " requires a run model_snapshot"
         end
-        selected = type(snapshot.profiles) == "table" and snapshot.profiles[profile] or nil
+        local selected = type(snapshot.profiles) == "table" and snapshot.profiles[profile] or nil
         if selected == nil then
           return nil, "model profile " .. string.format("%q", profile)
             .. " is absent from the run model_snapshot"
         end
-      end
-      if selected ~= nil then
         actor_params.provider = selected.provider
         actor_params.model = selected.model
         actor_params.reasoning_effort = selected.reasoning_effort
-        actor_params.provider_options = selected.provider_options
-        if profile ~= nil then actor_params.compaction_policy = selected.compaction_policy end
+        actor_params.provider_options = plain_data.copy(selected.provider_options)
+        actor_params.compaction_policy = selected.compaction_policy
       end
     end
     local explicit_conversation_id = type(actor_params.conversation_id) == "string"
@@ -602,7 +602,8 @@ local function new_run_context(meta)
       return nil, "conversation peer " .. string.format("%q", conversation_peer)
         .. " must be constructed before " .. string.format("%q", record.id)
     end
-    local actor_conversation_id = explicit_conversation_id or peer_conversation_id
+    local actor_conversation_id = (actor_params.root_conversation == true and ctx.conversation_id)
+      or explicit_conversation_id or peer_conversation_id
       or tostring(ctx.conversation_id) .. "/turns/" .. tostring(ctx.run_id)
         .. "/actors/" .. tostring(record.id)
     ctx.actor_conversations[record.id] = actor_conversation_id

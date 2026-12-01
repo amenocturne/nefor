@@ -2312,7 +2312,8 @@ local function new(opts, test_hooks)
         local identified = false
         for _, correlation in ipairs(body.correlations or {}) do
           local rejection = { in_reply_to = correlation.id, message = body.message }
-          if type(correlation.id) == "string" and (correlation.kind == graph_protocol.apply.kind
+          if type(correlation.id) == "string" and (correlation.kind == graph_protocol.host_input.kind
+              or correlation.kind == graph_protocol.apply.kind
               or correlation.kind == graph_protocol.execute.kind or correlation.kind == graph_protocol.load.kind
               or correlation.kind == graph_protocol.build.kind) then identified = true end
           if correlation.kind == graph_protocol.execute.kind then

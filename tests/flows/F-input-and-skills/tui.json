@@ -76,6 +76,7 @@
     {"kind":"key","key":"Enter"},
     {"kind":"wait_text","text":"Slash commands","timeout_ms":10000},
     {"kind":"wait_text","text":"/compact","timeout_ms":10000},
+    {"kind":"key","key":"Down"},
     {"kind":"wait_text","text":"/safe — ask before unsure calls","timeout_ms":10000},
     {"kind":"key","key":"Enter"},
     {"kind":"paste","text":"/unknown-flow-command"},

@@ -396,7 +396,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         &mut stdin,
         "corpus-configured-entrypoint",
         &starter,
-        Path::new("agentic-loop/lead-turn.mag"),
+        Path::new("agentic-loop/lead.mag"),
         &module_roots,
     )
     .await;

@@ -15,6 +15,7 @@ end
 M.BASE_COMMANDS = {
   { name = "new",     aliases = { "clear" }, hint = "start a fresh chat (clears transcript)", takes_args = false },
   { name = "help",    aliases = {},          hint = "show the help popup",                    takes_args = false },
+  { name = "stop",    aliases = {},          hint = "stop the active lead turn",                takes_args = false },
   { name = "quit",    aliases = { "exit" },  hint = "exit nefor",                             takes_args = false },
   { name = "login",   aliases = {},          hint = "authenticate a provider",                takes_args = true },
   { name = "logout",  aliases = {},          hint = "revoke a provider's auth",               takes_args = true },

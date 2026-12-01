@@ -107,7 +107,7 @@ return function(service)
         profiles = { current = profile } }
     end,
     lead_program = {
-      source_dir = starter, entry = "agentic-loop/lead-turn.mag",
+      source_dir = starter, entry = "agentic-loop/lead.mag",
       module_roots = { ROOT .. "/mag/lib", starter .. "/mag/lib" },
     },
   })

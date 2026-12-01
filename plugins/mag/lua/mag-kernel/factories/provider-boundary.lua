@@ -719,6 +719,7 @@ function M.construct(id, params, emit, options)
       if full_turn then
         -- Attribute the batch to the generating request, not the next selection.
         pending.tool_batch_context = {
+          turn_id = pending.turn_id,
           conversation_id = request.conversation_id,
           provider = provider,
           model = request.model,

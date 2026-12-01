@@ -68,3 +68,10 @@ assert(complete({ session_id = "legacy" }, drained) == drained)
 local done = complete(resume, drained)
 assert(done.resume_loading == nil and done.replay_mode == nil and complete(resume, done) == done)
 assert(done.gate_mode == "auto" and changed({ mode = "safe" }, done).gate_mode == "safe")
+
+-- A host that ended cannot produce a canonical echo for a subsequent submit.
+local pending = handlers["chat.input.submit"]({ _event_source = "startup", text = "try again", submission_id = "after" }, { entries = {} })
+assert(pending.pending and pending.pending_submission_ids[1] == "after")
+local rejected_input = handlers["chat.error.append"]({ submission_id = "after", title = "Lead unavailable",
+  message = "Lead host has ended; open a new session", retryable = false }, pending)
+assert(not rejected_input.pending and rejected_input.entries[2].message == "Lead host has ended; open a new session")

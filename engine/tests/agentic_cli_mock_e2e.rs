@@ -1403,12 +1403,22 @@ end }
         3,
         "one request each for Git, shell, and read_file"
     );
-    for (request, (caller, operation)) in requests.iter().zip([
-        ("mag", "git_worktree_create"),
-        ("mag", "shell.script"),
-        ("basic-tools", "read_file"),
-    ]) {
-        assert_eq!(request["from"], caller);
+    for (request, operation) in
+        requests
+            .iter()
+            .zip(["git_worktree_create", "shell.script", "read_file"])
+    {
+        let caller = request["from"].as_str().expect("action requester");
+        if operation == "read_file" {
+            // The Lua source can settle a routed call even if the native peer dies.
+            assert!(!caller.is_empty());
+            assert!(!matches!(
+                caller,
+                "mag" | "basic-tools" | "tool-gate" | "actions"
+            ));
+        } else {
+            assert_eq!(caller, "mag");
+        }
         assert_eq!(request["body"]["operation"], operation);
         assert_eq!(request["body"]["executor"], "actions");
         assert_eq!(
@@ -2404,6 +2414,131 @@ fn first_project_action_announces_skills_to_its_agent_only() {
 }
 
 #[test]
+fn cold_resume_of_interrupted_lead_does_not_readmit_old_turn() {
+    let dir = isolated_starter("cold-interrupted-lead-");
+    let old_prompt = "INTERRUPTED_LEAD_PROBE";
+    std::fs::write(
+        dir.join("fixture-config/mock-provider/acceptance.lua"),
+        r#"
+local mock = require("libs.mock-provider")
+mock.serve { respond = function(request)
+  local last = request.messages[#request.messages]
+  if last.content == "INTERRUPTED_LEAD_PROBE" then
+    return mock.text("Interrupted output must not complete.", { delay_ms = 30000 })
+  end
+  for _, message in ipairs(request.messages) do
+    if message.role == "user" and message.content == "INTERRUPTED_LEAD_PROBE" then
+      return mock.text("Resumed with the interrupted prompt in history.")
+    end
+  end
+  return mock.error("Resume lost the interrupted prompt.")
+end }
+"#,
+    )
+    .unwrap();
+    let init = dir.join("fixture-config/init.lua");
+    let original = std::fs::read_to_string(&init).unwrap();
+    std::fs::write(&init, format!("{original}{}", r#"
+local stopped = false
+nefor.bus.on_event("conversation.fact.recorded", function(entry)
+  local event = nefor.json.decode(entry.payload).body.event
+  if not stopped and event.kind == "turn_started" and event.actor_id == "lead-model" then
+    stopped = true
+    require("core.envelope").emit(nil, { kind = "chat.interrupt", turn_id = event.turn_id, drop_queued = true })
+  end
+end)
+"#)).unwrap();
+    let interrupted = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--format",
+            "json",
+            "--prompt",
+            old_prompt,
+        ],
+    );
+    std::fs::write(init, original).unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&interrupted.stdout).unwrap();
+    assert_eq!(result["status"], "interrupted", "{interrupted:?}");
+    let session = result["session_id"].as_str().unwrap();
+    let file = dir
+        .join("data/nefor/sessions")
+        .join(format!("{session}.jsonl"));
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let wire_bodies = |text: &str| -> Vec<serde_json::Value> {
+        text.lines()
+            .filter_map(|line| {
+                let row: serde_json::Value = serde_json::from_str(line).unwrap();
+                let envelope: serde_json::Value =
+                    serde_json::from_str(row["payload"].as_str()?).unwrap();
+                Some(envelope["body"].clone())
+            })
+            .collect()
+    };
+    let previous = wire_bodies(&saved);
+    let old_run = previous
+        .iter()
+        .find(|row| {
+            row["kind"] == "mag.host.input" && row["packet"]["value"]["constructor"] == "Begin"
+        })
+        .unwrap()["run_id"]
+        .clone();
+    assert!(
+        previous
+            .iter()
+            .any(|row| row["event"]["kind"] == "turn_interrupted"
+                && row["event"]["run_id"] == old_run),
+        "the lead turn must be durably interrupted"
+    );
+    let prompt = "Summarise octopuses in one sentence.";
+    let resumed = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--resume",
+            session,
+            "--format",
+            "json",
+            "--prompt",
+            prompt,
+        ],
+    );
+    let result: serde_json::Value = serde_json::from_str(&success(&resumed)).unwrap();
+    assert_eq!(result["session_id"], session);
+    assert!(String::from_utf8_lossy(&resumed.stdout)
+        .contains("Resumed with the interrupted prompt in history."));
+    let after_resume = std::fs::read_to_string(file).unwrap();
+    let new = wire_bodies(
+        after_resume
+            .strip_prefix(&saved)
+            .expect("session append-only"),
+    );
+    let begins: Vec<_> = new
+        .iter()
+        .filter(|row| {
+            row["kind"] == "mag.host.input" && row["packet"]["value"]["constructor"] == "Begin"
+        })
+        .collect();
+    assert_eq!(
+        begins.len(),
+        1,
+        "replay must not readmit the interrupted turn"
+    );
+    assert_ne!(begins[0]["run_id"], old_run, "cold resume uses a new graph");
+    assert_eq!(
+        begins[0]["packet"]["value"]["value"]["messages"][0]["content"],
+        prompt
+    );
+    assert!(
+        !new.iter().any(|row| row["kind"] == "tool.invoke"),
+        "replay must not reissue old tool calls"
+    );
+}
+
+#[test]
 fn starter_relays_a_bounded_deferred_result_to_its_worker() {
     let dir = isolated_starter("deferred-worker-");
     std::fs::copy(
@@ -2451,6 +2586,42 @@ fn starter_relays_a_bounded_deferred_result_to_its_worker() {
                     .is_some_and(|s| s.contains("child-start:"))
         })
         .unwrap();
+    let invocation = bodies
+        .iter()
+        .find(|row| {
+            row["kind"] == "tool-gate.tool.invoke"
+                && row["invocation"]["capability_id"] == relay["id"]
+        })
+        .expect("deferred reply must retain the originating capability id");
+    let owner = &invocation["invocation"];
+    assert_eq!(owner["deferred_reply"], true);
+    assert_eq!(owner["principal"], "subagent");
+    assert_eq!(owner["session_id"], session);
+    let nudges: Vec<_> = bodies
+        .iter()
+        .filter(|row| {
+            row["kind"] == "conversation.fact.recorded"
+                && row["event"]["kind"] == "message_started"
+                && row["event"]["input_cause"] == "internal_async_completion"
+                && row["event"]["conversation_id"] == owner["conversation_id"]
+        })
+        .map(|row| &row["event"])
+        .collect();
+    assert_eq!(
+        nudges.len(),
+        1,
+        "deferred child nudges its owning worker exactly once"
+    );
+    let nudge = nudges[0];
+    assert_eq!(nudge["run_id"], owner["run_id"]);
+    assert_eq!(nudge["role"], "user");
+    assert!(bodies.iter().any(|row| {
+        row["kind"] == "conversation.fact.recorded"
+            && row["event"]["message_id"] == nudge["message_id"]
+            && row["event"]["chunk"]["data"]
+                .as_str()
+                .is_some_and(|text| text.contains("child-start:"))
+    }));
     let raw = relay["value"]["text"].as_str().unwrap();
     let envelope: serde_json::Value = serde_json::from_str(raw).unwrap();
     assert_eq!(

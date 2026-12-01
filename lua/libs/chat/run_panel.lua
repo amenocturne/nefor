@@ -150,7 +150,11 @@ end
 function M.any_active(runs, now_ms)
   if type(runs) ~= "table" then return false end
   for _, run in pairs(runs) do
-    if not is_expired(run, now_ms or 0) then return true end
+    if run.principal == "lead" and run.completed_at_ms == nil then
+      for _, node in pairs(run.nodes or {}) do
+        if node.status == "working" then return true end
+      end
+    elseif not is_expired(run, now_ms or 0) then return true end
   end
   return false
 end
@@ -204,7 +208,7 @@ end
 
 -- Counts GROUPS (not raw actors). Duration is total workflow wall time,
 -- independent of the activity-only timers on group and actor rows.
-local function run_header_widget(run, nodes, now_ms, selected)
+local function run_header_widget(run, nodes, now_ms, selected, active_turn_id)
   local style = selected and CURSOR_ROW_STYLE or STYLE.footer
   local done = 0
   for _, node in ipairs(nodes) do
@@ -214,8 +218,9 @@ local function run_header_widget(run, nodes, now_ms, selected)
   if (run.rejected or 0) > 0 then extra[#extra + 1] = " ✗" .. run.rejected .. " rej" end
   if (run.noops or 0) > 0 then extra[#extra + 1] = " ⊘" .. run.noops end
   return tui.row { gap = 0, children = {
-    text("MAG ", style),
-    duration_widget(run_elapsed_ms(run, now_ms), style),
+    text(run.principal == "lead" and (active_turn_id and "● " or "○ ") or "MAG ", style),
+    run.principal == "lead" and not active_turn_id and not run.completed_at_ms
+      and text("idle", style) or duration_widget(run_elapsed_ms(run, now_ms), style),
     text(" ", style),
     name_widget(run_ident(run), style),
     text(string.format(" (%d/%d)", done, #nodes), style),
@@ -341,7 +346,7 @@ local function panel_children(state, now_ms)
         children[#children + 1] = tui.text { content = "", wrap = "none" }
       end
       first_run = false
-      children[#children + 1] = run_header_widget(row.run, row.nodes, now_ms, on_cursor)
+      children[#children + 1] = run_header_widget(row.run, row.nodes, now_ms, on_cursor, state.active_turn_id)
     elseif row.kind == "logical_node" then
       children[#children + 1] = group_row_widget(row.logical_node, row.depth, now_ms, on_cursor)
       if row.stale_text ~= nil then

@@ -3035,7 +3035,7 @@ nefor.artifact.compile_graph(contextual)
         }
 
         #[test]
-        fn run_model_snapshot_overrides_llm_factories_without_mutating_specs() {
+        fn launch_selection_requires_an_authored_profile_and_stays_fixed_for_the_run() {
             let host = shipped_host();
             let direct = r#"
     import core.types.{}
@@ -3068,30 +3068,32 @@ nefor.artifact.compile_graph(contextual)
                     "nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>",
                     "nefor.graph.output<core.types.Result<nefor.contracts.AgentError, Answer>>",
                 );
-            for (run_id, source, factory) in [
-                (
-                    "snapshot-direct",
-                    direct.to_owned(),
-                    "nefor.factory.model-prompt",
-                ),
-                (
-                    "snapshot-structured",
-                    structured,
-                    "nefor.factory.structured-prompt",
-                ),
-            ] {
-                let modification = compile_mag_source(&host, run_id, &source);
-                let mut snapshot = ExecutionModelSnapshot {
+            let opted_in = direct.replace(
+                "nefor.actors.AuthoredModel.ResolvedModel(model)",
+                "nefor.actors.AuthoredModel.ModelProfile(nefor.actors.model_profile(\"current\"))",
+            );
+            let launch_snapshot = |provider: &str, model: &str, effort: &str| {
+                let selected = ExecutionResolvedModel {
                     compaction_policy: serde_json::json!({"kind":"Disabled"}),
-                    provider: "snapshot-provider".to_owned(),
-                    model: "snapshot-model".to_owned(),
-                    reasoning_effort: None,
+                    provider: provider.to_owned(),
+                    model: model.to_owned(),
+                    reasoning_effort: Some(effort.to_owned()),
                     provider_options: Some(serde_json::Map::from_iter([(
                         "service_tier".to_owned(),
-                        serde_json::Value::String("fast".to_owned()),
+                        serde_json::json!("fast"),
                     )])),
-                    profiles: Default::default(),
                 };
+                ExecutionModelSnapshot {
+                    compaction_policy: selected.compaction_policy.clone(),
+                    provider: provider.to_owned(),
+                    model: model.to_owned(),
+                    reasoning_effort: Some(effort.to_owned()),
+                    provider_options: selected.provider_options.clone(),
+                    profiles: BTreeMap::from([("current".to_owned(), selected)]),
+                }
+            };
+            let launch = |run_id: &str, source: &str, snapshot: &ExecutionModelSnapshot| {
+                let modification = compile_mag_source(&host, run_id, source);
                 let begun = host
                     .begin_run_with_principal(
                         run_id,
@@ -3099,158 +3101,53 @@ nefor.artifact.compile_graph(contextual)
                         Some("session"),
                         Some("subagent"),
                         Some("conversation"),
-                        Some(&snapshot),
+                        Some(snapshot),
                     )
-                    .expect("begin snapshotted run");
+                    .expect("begin run");
                 assert!(begun.ok, "begin failed: {:?}", begun.error);
-                snapshot
-                    .provider_options
-                    .as_mut()
-                    .unwrap()
-                    .insert("service_tier".to_owned(), serde_json::json!("mutated"));
                 drain_canonical(&host).expect("drain begin");
                 let outcome = host.start(run_id, &modification).expect("start run");
                 assert!(outcome.ok, "start failed: {:?}", outcome.error);
-                let emits = drain_canonical(&host).expect("drain start");
-                let spawned = emits
-                    .iter()
-                    .find(|event| {
-                        event["kind"] == "mag.actor_spawned" && event["id"] == "worker.llm"
-                    })
-                    .expect("llm spawn event");
-                assert_eq!(spawned["factory"], factory);
-                assert_eq!(spawned["spec"]["params"]["provider"], "authored-provider");
-                assert_eq!(spawned["spec"]["params"]["model"], "authored-model");
-                assert_eq!(
-                    spawned["spec"]["params"]["reasoning_effort"]["present"], true,
-                    "inventory retains authored optional effort"
-                );
-                let invoke = tool_invoke(&emits, "snapshot-provider");
-                assert_eq!(invoke["args"]["model"], "snapshot-model");
-                assert_eq!(invoke["args"]["provider_options"]["service_tier"], "fast");
-                assert!(
-                    invoke["args"].get("reasoning_effort").is_none(),
-                    "snapshot omission clears authored effort: {invoke:?}"
-                );
-
-                if run_id == "snapshot-direct" {
-                    let later_snapshot = ExecutionModelSnapshot {
-                        compaction_policy: serde_json::json!({"kind":"Disabled"}),
-                        provider: "later-provider".to_owned(),
-                        model: "later-model".to_owned(),
-                        reasoning_effort: Some("low".to_owned()),
-                        provider_options: None,
-                        profiles: Default::default(),
-                    };
-                    let begun = host
-                        .begin_run_with_principal(
-                            "snapshot-later",
-                            "snapshot-later",
-                            Some("session"),
-                            Some("subagent"),
-                            Some("conversation-later"),
-                            Some(&later_snapshot),
-                        )
-                        .expect("begin later run");
-                    assert!(begun.ok);
-                    drain_canonical(&host).expect("drain later begin");
-                    let outcome = host
-                        .start("snapshot-later", &modification)
-                        .expect("start later run");
-                    assert!(outcome.ok, "later start failed: {:?}", outcome.error);
-                    let later_emits = drain_canonical(&host).expect("drain later invoke");
-                    let later_invoke = tool_invoke(&later_emits, "later-provider");
-                    assert_eq!(later_invoke["args"]["model"], "later-model");
-
-                    let patch_source = direct
-                        .replace("\"task\"", "\"patch-task\"")
-                        .replace("\"worker\"", "\"patch\"")
-                        .replace("\"result\"", "\"patch-result\"");
-                    let mut patch = compile_mag_source(&host, "snapshot-patch", &patch_source);
-                    patch
-                        .as_object_mut()
-                        .expect("patch object")
-                        .remove("result");
-                    let outcome = host.apply(run_id, &patch).expect("apply snapshotted patch");
-                    assert!(outcome.ok, "patch failed: {:?}", outcome.error);
-                    let patch_emits = drain_canonical(&host).expect("drain patch invoke");
-                    let patch_invoke = tool_invoke(&patch_emits, "snapshot-provider");
-                    assert_eq!(patch_invoke["args"]["model"], "snapshot-model");
-                    assert!(patch_invoke["args"].get("reasoning_effort").is_none());
-                    assert_eq!(
-                        patch_invoke["args"]["provider_options"]["service_tier"],
-                        "fast"
-                    );
-                    let patch_spawn = patch_emits
-                        .iter()
-                        .find(|event| {
-                            event["kind"] == "mag.actor_spawned" && event["id"] == "patch.llm"
-                        })
-                        .expect("patch llm spawn");
-                    assert_eq!(
-                        patch_spawn["spec"]["params"]["provider"],
-                        "authored-provider"
-                    );
-
-                    host.end_run("snapshot-later", TeardownReason::Killed)
-                        .expect("end later run");
-                    drain_canonical(&host).expect("drain later end");
-                }
-
-                host.end_run(run_id, TeardownReason::Killed)
-                    .expect("end snapshot run");
-                drain_canonical(&host).expect("drain end");
-            }
-
-            let modification = compile_mag_source(&host, "snapshot-effort", direct);
-            let snapshot = ExecutionModelSnapshot {
-                compaction_policy: serde_json::json!({"kind":"Disabled"}),
-                provider: "snapshot-provider".to_owned(),
-                model: "snapshot-model".to_owned(),
-                reasoning_effort: Some("high".to_owned()),
-                provider_options: None,
-                profiles: Default::default(),
+                drain_canonical(&host).expect("drain start")
             };
-            let begun = host
-                .begin_run_with_principal(
-                    "snapshot-effort",
-                    "snapshot-effort",
-                    Some("session"),
-                    Some("subagent"),
-                    Some("conversation"),
-                    Some(&snapshot),
-                )
-                .expect("begin effort run");
-            assert!(begun.ok);
-            drain_canonical(&host).expect("drain begin");
-            let outcome = host
-                .start("snapshot-effort", &modification)
-                .expect("start effort run");
-            assert!(outcome.ok, "start failed: {:?}", outcome.error);
-            let emits = drain_canonical(&host).expect("drain effort invoke");
-            let invoke = tool_invoke(&emits, "snapshot-provider");
+            let first = launch_snapshot("first-provider", "first-model", "low");
+            for (run_id, source) in [("fixed-text", direct), ("fixed-structured", &structured)] {
+                let emits = launch(run_id, source, &first);
+                let invoke = tool_invoke(&emits, "authored-provider");
+                assert_eq!(invoke["args"]["model"], "authored-model");
+                assert_eq!(invoke["args"]["reasoning_effort"], "authored-effort");
+                assert!(invoke["args"].get("provider_options").is_none());
+            }
+            let emits = launch("old-worker", &opted_in, &first);
+            let invoke = tool_invoke(&emits, "first-provider");
+            assert_eq!(invoke["args"]["model"], "first-model");
+            assert_eq!(invoke["args"]["reasoning_effort"], "low");
+            assert_eq!(invoke["args"]["provider_options"]["service_tier"], "fast");
+
+            let later = launch_snapshot("later-provider", "later-model", "high");
+            let emits = launch("new-worker", &opted_in, &later);
+            let invoke = tool_invoke(&emits, "later-provider");
+            assert_eq!(invoke["args"]["model"], "later-model");
             assert_eq!(invoke["args"]["reasoning_effort"], "high");
-            host.end_run("snapshot-effort", TeardownReason::Killed)
-                .expect("end effort run");
-            drain_canonical(&host).expect("drain effort end");
 
-            let begun = host
-                .begin_run("snapshot-fallback", "snapshot-fallback", Some("session"))
-                .expect("begin fallback run");
-            assert!(begun.ok);
-            drain_canonical(&host).expect("drain fallback begin");
-            let outcome = host
-                .start("snapshot-fallback", &modification)
-                .expect("start fallback run");
-            assert!(outcome.ok, "fallback start failed: {:?}", outcome.error);
-            let emits = drain_canonical(&host).expect("drain fallback invoke");
-            let invoke = tool_invoke(&emits, "authored-provider");
-            assert_eq!(invoke["args"]["model"], "authored-model");
-            assert_eq!(invoke["args"]["reasoning_effort"], "authored-effort");
-            host.end_run("snapshot-fallback", TeardownReason::Killed)
-                .expect("end fallback run");
-            drain_canonical(&host).expect("drain fallback end");
+            // Even a newly constructed actor in the older run uses that run's launch selection.
+            let patch_source = opted_in
+                .replace("\"task\"", "\"patch-task\"")
+                .replace("\"worker\"", "\"patch\"")
+                .replace("\"result\"", "\"patch-result\"");
+            let mut patch = compile_mag_source(&host, "old-worker-patch", &patch_source);
+            patch
+                .as_object_mut()
+                .expect("patch object")
+                .remove("result");
+            let outcome = host.apply("old-worker", &patch).expect("apply patch");
+            assert!(outcome.ok, "patch failed: {:?}", outcome.error);
+            let emits = drain_canonical(&host).expect("drain patch invoke");
+            let invoke = tool_invoke(&emits, "first-provider");
+            assert_eq!(invoke["args"]["model"], "first-model");
+            assert_eq!(invoke["args"]["reasoning_effort"], "low");
 
+            let modification = compile_mag_source(&host, "malformed-effort", direct);
             let mut malformed = modification;
             let llm = malformed["actors"]
                 .as_array_mut()

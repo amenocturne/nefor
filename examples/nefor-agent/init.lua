@@ -149,7 +149,7 @@ local lead_settings = {
     and cfg.default_provider or "ollama",
   login_message = "Sign in to the ChatGPT provider before retrying this request.",
   source_dir = STARTER_ROOT,
-  entry = "agentic-loop/lead-turn.mag",
+  entry = "agentic-loop/lead.mag",
 }
 local SHELL_CLASSIFIER = classifier.roots.bin .. "/da"
 
@@ -323,10 +323,8 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
   reasoning_effort = cfg.lead_reasoning_effort,
   system           = prompts.lead,
   compose_context  = compose_context,
-  -- The lead's turn-program (config-as-program): each user message spawns
-  -- this constellation on the mag kernel. The lead's tool surface is
-  -- authored INSIDE the program (:tools on the agent config); the system
-  -- prompt / provider / model above overlay onto its llm actor per turn.
+  -- The composition hosts this graph across turns. The graph declares the
+  -- lead’s tool scope; each Begin carries the selected model and canonical context.
   lead_program = {
     project_build = MAG_PROJECT_BUILD,
     source_dir = lead_settings.source_dir,
@@ -503,7 +501,7 @@ for _, p in ipairs(cfg.providers or {}) do
 end
 
 -- mag: the MAG actor-kernel runtime — the only execution path; every
--- run (the lead's turn-programs and its dispatched sub-runs) executes
+-- run (the persistent lead graph and its dispatched child runs) executes
 -- here. Speaks the canonical wire shape, so it spawns via
 -- `identity_spec`. Binary is `mag-plugin` (the `mag` binary is
 -- nefor-mag's compiler CLI); bus identity is `mag`.
