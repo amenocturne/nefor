@@ -1088,6 +1088,92 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         }
 
         #[test]
+        fn worker_publication_does_not_carry_feedback_or_draft_into_the_next_task() {
+            use serde_json::json;
+            let run = "worker-publication";
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let host = LuaHost::load_kernel(
+                &manifest.join("lua/mag-kernel/init.lua"),
+                &[manifest.join("../../lua")],
+                data.path().display().to_string(),
+                None,
+            )
+            .unwrap();
+            crate::canonical_conversation::install(&host.lua);
+            let graph =
+                compile_mag_source(&host, run, include_str!("fixtures/worker-publication.mag"));
+            assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+            let started = host.start(run, &graph).unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let drain = || drain_canonical(&host).unwrap();
+            let initial = drain();
+            let provider = |events: &[Map<String, JsonValue>], value| {
+                mock_reply(&host, tool_invoke(events, "mock-provider"), value, None)
+            };
+            let write = |id, text| json!({"finish_reason":"tool_calls","tool_calls":[{"id":id,"name":"write_output","arguments":{"new_string":text}}]});
+            let submit = |id| json!({"finish_reason":"tool_calls","tool_calls":[{"id":id,"name":"submit_output","arguments":{}}]});
+            let arrive = |e: &&Map<String, JsonValue>| {
+                e["kind"] == "mag.arrival"
+                    && e["from"] == "parent.inbox"
+                    && e["wire"] == "nefor.agent.Result"
+            };
+            let queue_b = initial
+                .iter()
+                .find(|e| e["kind"] == "tool.invoke" && e["from"] == "queue-b")
+                .unwrap();
+            mock_reply(&host, queue_b, mock_barrier_result(), None);
+            assert!(!drain().iter().any(|e| e["kind"] == "tool.invoke"));
+            provider(&initial, write("draft-a", "[\"answer A\"]"));
+            provider(&drain(), submit("commit-a"));
+            let next = drain();
+            let a = next.iter().filter(arrive).collect::<Vec<_>>();
+            assert_eq!(a.len(), 2);
+            assert_eq!(a[0]["value"]["value"]["value"], "answer A");
+            assert_eq!(a[1]["value"]["dynamic"]["kind"], "complete");
+            assert!(next
+                .iter()
+                .any(|e| e["kind"] == "mag.arrival" && e["from"] == "post-commit-note"));
+            assert!(next
+                .iter()
+                .any(|e| e.get("from").is_some_and(|id| id == "callback-cancel")));
+            assert!(
+                !next.iter().any(|e| e
+                    .get("wire")
+                    .is_some_and(|wire| wire == "nefor.turn.Cancelled")),
+                "committed A also cancelled"
+            );
+            let recorded_text = |events: &[Map<String, JsonValue>], text| {
+                events.iter().any(|e| {
+                    e.get("fact")
+                        .is_some_and(|f| f["chunk"]["data"]["value"] == text)
+                })
+            };
+            assert!(recorded_text(&next, "Task B"));
+            assert!(!recorded_text(&next, "Task from publication callback"));
+            provider(&next, submit("attempt-stale"));
+            let rejected = drain();
+            assert_eq!(rejected.iter().filter(arrive).count(), 0);
+            assert!(rejected.iter().any(|e| e["fact"]["result"]
+                .as_str()
+                .is_some_and(|s| s.contains("draft_read_failed"))));
+            provider(&rejected, write("draft-b", "[\"answer B\"]"));
+            provider(&drain(), submit("commit-b"));
+            let events = drain();
+            assert!(
+                !events.iter().any(|e| e
+                    .get("fact")
+                    .is_some_and(|f| f["chunk"]["data"] == "Feedback from committed collection")),
+                "committed A fed B"
+            );
+            let b = events.iter().filter(arrive).collect::<Vec<_>>();
+            assert_eq!(b.len(), 2, "B must publish without another provider leg");
+            assert_eq!(b[0]["value"]["value"]["value"], "answer B");
+            assert_eq!(b[1]["value"]["dynamic"]["kind"], "complete");
+            assert!(recorded_text(&events, "Task from publication callback"));
+        }
+
+        #[test]
         fn worker_dynamic_nudges_hold_empty_and_nonempty_candidates() {
             use serde_json::json;
             for (run, draft) in [

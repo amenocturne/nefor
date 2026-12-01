@@ -1,0 +1,34 @@
+import core.types.{Result}
+import nefor.{*>, AgentConfig, AgentError, AuthoredModel, Cancelled, DynamicList, Graph, PersonNudge, ProcessResult, ResolvedModel, ShellScriptParams, Timeout, ToolApprovalPolicy, Toolset, add_edges, compile_topology, context, disabled_compaction, edge, identity, no_reasoning_effort, output, result_map, script, source, subgraph, whole_input, whole_output}
+import nefor.actors.{worker}
+
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
+let parent = worker<_, String, DynamicList<String>>("parent", pick, AgentConfig<Unit> {model: nil, system: "Parent", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}})
+let task = source("task-a", "Task A")
+let queued = script("queue-b", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)}) *> source("task-b", "Task B")
+let collect = result_map(identity<Result<AgentError, DynamicList<String>>>("answers"), context<String>("collect"))
+let feedback = collect *> source("post-commit-note", PersonNudge {text:"Feedback from committed collection"})
+let keep_alive = identity<PersonNudge>("keep-alive-trigger") *> script("keep-alive", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
+let follow = identity<PersonNudge>("callback-task-trigger") *> source("callback-task", "Task from publication callback")
+let stop = identity<PersonNudge>("callback-cancel-trigger") *> source("callback-cancel", "cancel during publication")
+let observe_cancel = identity<Cancelled>("unexpected-cancellation") *> script("cancel-observed", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
+let done = output<ProcessResult>("done")
+let callbacks = subgraph(feedback, [whole_input("in", feedback)], [whole_output("out", feedback)])
+let follow_task = subgraph(follow, [whole_input("in", follow)], [whole_output("out", follow)])
+let cancel_task = subgraph(stop, [whole_input("in", stop)], [whole_output("out", stop)])
+let cancelled = subgraph(observe_cancel, [whole_input("in", observe_cancel)], [whole_output("out", observe_cancel)])
+let terminal = subgraph(done, [whole_input("in", done)], [])
+compile_topology((|graph| => add_edges(graph, [
+  edge(subgraph(task, [], [whole_output("out", task)]), "out", parent, "task"),
+  edge(subgraph(queued, [], [whole_output("out", queued)]), "out", parent, "task"),
+edge(parent, "answer", callbacks, "in"),
+edge(callbacks, "out", follow_task, "in"),
+edge(follow_task, "out", parent, "task"),
+edge(callbacks, "out", cancel_task, "in"),
+edge(cancel_task, "out", parent, "cancel"),
+edge(callbacks, "out", parent, "nudge"),
+edge(parent, "cancelled", cancelled, "in"),
+edge(cancelled, "out", terminal, "in"),
+edge(callbacks, "out", subgraph(keep_alive, [whole_input("in", keep_alive)], [whole_output("out", keep_alive)]), "in"),
+edge(subgraph(keep_alive, [whole_input("in", keep_alive)], [whole_output("out", keep_alive)]), "out", terminal, "in"),
+])) : fn(Graph) -> Graph)

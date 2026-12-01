@@ -213,6 +213,7 @@ function M.construct(id, params, emit, options)
   local full_turn = options.full_turn
   local prompts, prompt_head, prompt_tail = {}, 1, 0
   local task_occurrence
+  local settling_task_result = false
 
   local draining = false
   local turn_active = false
@@ -495,6 +496,7 @@ function M.construct(id, params, emit, options)
   -- the turn cannot reach a terminal fact.
   function state:is_streaming() return streamed_message_id ~= nil end
   local function settle_result(messages, terminal_detail, outcome)
+    settling_task_result = task_occurrence ~= nil
     if not full_turn then turn_active = false end
     continuation_slots = nil
     if outcome == "interrupted" then
@@ -510,6 +512,7 @@ function M.construct(id, params, emit, options)
     -- Error settles the firing but never emits Completed. The model's own
     -- prompt queue has its separate release rule.
     state:emit({ kind = kinds.complete })
+    settling_task_result = false
     if full_turn then
       turn_active = false
       if release then advance_prompts() end
@@ -1043,7 +1046,12 @@ function M.construct(id, params, emit, options)
     local discard = incoming.arrival and incoming.arrival.discard_tool_batch
     if not full_turn then return deliver_input(incoming.message, discard) end
     local input = incoming.message.value
-    if input.constructor == "Cancel" then return request_cancel(input.value) end
+    if input.constructor == "Cancel" then
+      -- A result can route synchronously back to this port while the model
+      -- is unwinding its finished leg. There is no cancellable leg then.
+      if settling_task_result then return end
+      return request_cancel(input.value)
+    end
     if draining and not (stopping and input.constructor == "Right" and continuation_slots) then
       if discard then discard("feedback_after_drain") end
       return not turn_active and { status = "idle" } or nil

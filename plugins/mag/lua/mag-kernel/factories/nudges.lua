@@ -33,20 +33,20 @@ M.declaration = {
 }
 
 local function construct(id, emit, until_completion, one_shot, publish_cancelled)
-  local active, prompts, nudges = false, {}, {}
+  local phase, prompts, nudges = "idle", {}, {}
   local function send(tag, value, observation, discard, metadata)
     emit({kind=OUT, from=id, value={constructor=tag, value=value}, control_metadata=metadata}, observation, discard)
   end
   local task_occurrence, collection_candidate
   local function start(prompt)
-    active = true
+    phase = "active"
     task_occurrence = one_shot and nefor.opaque_id() or nil
     emit({kind=OUT, from=id, value=prompt.value, messages=prompt.messages,
       control_metadata=task_occurrence and {task_occurrence=task_occurrence}})
   end
   local function next_prompt()
     task_occurrence = nil
-    if #prompts > 0 then start(table.remove(prompts, 1)) else active = false end
+    if #prompts > 0 then start(table.remove(prompts, 1)) else phase = "idle" end
   end
   local function take_nudges()
     local held = nudges
@@ -60,6 +60,16 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
     send("Followup", take_nudges(), nil, nil, {task_occurrence=task_occurrence})
     return true
   end
+  local function commit_candidate(publish, revisable)
+    if phase ~= "active" then return end
+    if revisable and revise_candidate() then return end
+    -- Routing is synchronous. Close admission before emitting any part of the
+    -- result, but don't start queued work until all its routes have returned.
+    phase, task_occurrence = "publishing", nil
+    nudges, collection_candidate = {}, nil
+    publish()
+    next_prompt()
+  end
   local function fail(reason)
     return {status="failed", failure=kinds.Failed, value={error=reason}}
   end
@@ -72,7 +82,7 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
       local frame = {kind=ANSWER, from=id, value=message.value, semantic_value=message.semantic_value,
         dynamic=dynamic, collection_seq=arrival.collection_seq}
       if one_shot then
-        if not active then return {status="ok"} end
+        if phase ~= "active" then return {status="ok"} end
         -- A submitted collection is one candidate. Do not publish even its
         -- first item (or empty marker) until the inbox can commit the whole.
         collection_candidate = collection_candidate or {}
@@ -80,9 +90,9 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
         if dynamic.kind == "complete" then
           local candidate = collection_candidate
           collection_candidate = nil
-          if revise_candidate() then return {status="ok"} end
-          for _, item in ipairs(candidate) do emit(item.frame, item.observation) end
-          next_prompt()
+          commit_candidate(function()
+            for _, item in ipairs(candidate) do emit(item.frame, item.observation) end
+          end, true)
         end
       else
         emit(frame, arrival.observation)
@@ -95,9 +105,14 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
     end
     local event = message.value
     local tag, value = event.constructor, event.value
+    if phase == "publishing" and tag ~= "Prompt" and tag ~= "Projected" then
+      local discard = arrival and arrival.discard_tool_batch
+      if discard then discard("feedback_after_worker_commit") end
+      return {status="ok"}
+    end
     if tag == "Cancelled" then
       -- Clearing a turn is not permission to release work it held.
-      active, prompts, nudges = false, {}, {}
+      phase, prompts, nudges = "idle", {}, {}
       task_occurrence, collection_candidate = nil, nil
       if publish_cancelled then emit({kind=cancelled.wire, from=id, value=value}) end
     elseif tag == "Prompt" or tag == "Projected" then
@@ -106,16 +121,16 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
         value={constructor=tag == "Prompt" and "Start" or "Projected", value=value},
         messages=incoming.message.messages,
       }
-      if active then prompts[#prompts+1] = prompt else start(prompt) end
+      if phase ~= "idle" then prompts[#prompts+1] = prompt else start(prompt) end
     elseif tag == "Nudge" or tag == "WorkflowResult" then
-      if one_shot and (not active or (tag == "WorkflowResult"
+      if one_shot and (phase ~= "active" or (tag == "WorkflowResult"
           and (not arrival.control_metadata or arrival.control_metadata.task_occurrence ~= task_occurrence))) then
         return {status="ok"}
       end
       local origin = tag == "Nudge" and "Person" or "InternalAsyncCompletion"
       nudges[#nudges+1] = {text=value.text, origin={constructor=origin, value=nefor.json.decode("null")}}
-      if not active then active = true; send("Followup", take_nudges()) end
-    elseif not active then
+      if phase == "idle" then phase = "active"; send("Followup", take_nudges()) end
+    elseif phase ~= "active" then
       local discard = incoming.arrival and incoming.arrival.discard_tool_batch
       if discard then discard("feedback_without_open_inbox_turn") end
       return fail("nudges '" .. id .. "' received feedback without an open turn; route the starting input through this node")
@@ -129,13 +144,16 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
       end
       send("Resume", {feedback=value, following=following}, observation, arrival and arrival.discard_tool_batch, metadata)
     elseif tag == "Answer" or tag == "Completed" then
-      if tag == "Answer" and value.constructor == "Ok" and revise_candidate() then
+      local function publish_answer()
+        if tag == "Answer" then
+          emit({kind=ANSWER, from=id, value=value}, arrival and arrival.observation)
+        end
+      end
+      if one_shot then
+        commit_candidate(publish_answer, tag == "Answer" and value.constructor == "Ok")
         return {status="ok"}
       end
-      if tag == "Answer" then
-        emit({kind=ANSWER, from=id, value=value}, arrival and arrival.observation)
-      end
-      if one_shot then nudges, collection_candidate = {}, nil end
+      publish_answer()
       if #nudges > 0 then send("Followup", take_nudges())
       else next_prompt() end
     else
