@@ -17,11 +17,15 @@ session pruning (09–10) are source-only. The picker scenario does not require
 switching to stay in one process (14; planned to change).
 
 For F-sessions-11, the TUI waits for the second answer and its completed
-usage line before sending two distinct Escape presses, separated by a short
-screen-idle wait. For F-sessions-12 it selects the earlier prompt and presses
-Space, then checks that the composer contains that prompt. The `rewind`
-scenario continues with a large retained page, edits the restored prompt, and
-checks the revised branch again after `/resume` (F-sessions-13).
+usage line. The `rewind` scenario then sends Escape and waits for a one-line
+fixture frame before sending the second Escape. Only the disposable chat
+view is wrapped: while the real controller has armed the first Escape, the
+marker replaces the expensive transcript paint that would otherwise run
+inside the gesture window. The picker and all later checks use the stock
+view. For F-sessions-12 the test presses Space in the picker and checks that
+the composer contains the restored prompt. The scenario keeps the large
+retained page, edits the restored prompt, and checks the revised branch again
+after `/resume` (F-sessions-13).
 
 The headless `large-history` scenario also resumes a conversation whose full
 internal history snapshot would exceed the event limit, but whose provider

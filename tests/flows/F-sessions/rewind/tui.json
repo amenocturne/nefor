@@ -4,7 +4,7 @@
     "argv": [
       "bash",
       "-c",
-      "exec \"$NEFOR_FLOW_BIN\" run"
+      "set -e; chat=\"$NEFOR_CONFIG_DIR/chat/init.lua\"; cat \"$NEFOR_FLOW_DIR/gesture-frame.lua\" \"$chat\" > \"$chat.fixture\"; mv \"$chat.fixture\" \"$chat\"; exec \"$NEFOR_FLOW_BIN\" run"
     ],
     "cwd": ".",
     "cols": 150,
@@ -43,13 +43,13 @@
       "timeout_ms": 30000
     },
     {
-      "kind": "wait_idle",
-      "idle_ms": 500,
-      "timeout_ms": 10000
-    },
-    {
       "kind": "type",
       "text": "\u001b[27u"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Rewind fixture: first Escape armed",
+      "timeout_ms": 10000
     },
     {
       "kind": "type",
