@@ -2610,3 +2610,213 @@ async fn hosted_model_keeps_distinct_turns_after_provider_error() {
     }
     shutdown(stdin, child).await;
 }
+
+#[tokio::test]
+async fn hosted_model_stop_turn_preserves_admitted_begin() {
+    const PROVIDER: &str = "mock-provider";
+    const RUN: &str = "hosted-model-cancel-fifo";
+    const INVOKE: &str = "conversation.provider.invoke.request";
+    const CANCEL: &str = "conversation.provider.cancel.request";
+    const ADMITTED: &str = "mag.host.admitted";
+    const OUTCOME: &str = "mag.host.outcome";
+
+    // Don't filter out unexpected invocations, cancellations, or outcomes.
+    async fn expect_one_of(reader: &mut ProcessReader, kinds: &[&str]) -> Map<String, Value> {
+        let event = timeout(Duration::from_secs(10), async {
+            loop {
+                let event = next_event(reader, kinds[0]).await;
+                if matches!(
+                    event["kind"].as_str(),
+                    Some(
+                        INVOKE
+                            | CANCEL
+                            | ADMITTED
+                            | OUTCOME
+                            | "mag.pong"
+                            | "mag.error"
+                            | "mag.run_result"
+                            | "mag.run_failed"
+                    )
+                ) {
+                    break event;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {kinds:?}"));
+        assert!(
+            kinds.contains(&event["kind"].as_str().unwrap()),
+            "expected {kinds:?}, got {event:?}"
+        );
+        event
+    }
+
+    async fn expect(reader: &mut ProcessReader, kind: &str) -> Map<String, Value> {
+        expect_one_of(reader, &[kind]).await
+    }
+
+    fn command(id: &str, occurrence: i32, constructor: &str, value: Value) -> Map<String, Value> {
+        obj(json!({
+            "kind": "mag.host.input", "id": id, "run_id": RUN, "session_id": SESSION_ID,
+            "host_binding": "session-opening", "port": "person",
+            "packet": { "occurrence": occurrence, "value": { "constructor": constructor, "value": value } },
+        }))
+    }
+
+    fn begin(turn_id: &str, occurrence: i32, model: &str, effort: &str) -> Map<String, Value> {
+        let missing = json!({"present": false, "value": ""});
+        command(
+            turn_id,
+            occurrence,
+            "Begin",
+            json!({
+                "turn_id": turn_id, "occurrence": occurrence,
+                "selection": {"provider": PROVIDER, "model": model, "reasoning_effort": {"present": true, "value": effort}, "provider_options": {}},
+                "messages": [{"content": format!("prompt for {turn_id}"), "submission_ids": [turn_id],
+                    "delivery_id": missing, "input_cause": missing, "authored_prompt": missing}],
+            }),
+        )
+    }
+
+    async fn admit(stdin: &mut ChildStdin, reader: &mut ProcessReader, input: Map<String, Value>) {
+        let id = input["id"].clone();
+        send_event(stdin, input).await;
+        let event = expect(reader, ADMITTED).await;
+        assert_eq!(event["in_reply_to"], id);
+        assert_eq!(event["ok"], true, "{event:?}");
+    }
+
+    let scratch = starter_dir().join("../../tmp");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let data = tempfile::tempdir_in(scratch).unwrap();
+    let mut child = spawn_mag(data.path()).await;
+    let (mut stdin, mut reader) = regression_conversation_process::attach(
+        &mut child,
+        "openai-provider",
+        Some(CONVERSATION_ID),
+    );
+    handshake(&mut reader, &mut stdin).await;
+    send_event(
+        &mut stdin,
+        obj(json!({
+            "kind": "mag.load", "id": "load", "source_dir": fixture_dir(),
+            "module_roots": module_roots(), "entry": "live-model-host.mag",
+        })),
+    )
+    .await;
+    let loaded = next_event_of_kind(&mut reader, "mag.loaded").await;
+    send_event(&mut stdin, obj(json!({
+        "kind": "mag.execute", "id": "execute", "run_id": RUN, "session_id": SESSION_ID,
+        "principal": "lead", "conversation_id": CONVERSATION_ID, "host_binding": "session-opening",
+        "artifact": loaded["artifact"], "params_overlay": { "actor:10:live-model": { "conversation_id": CONVERSATION_ID } },
+    }))).await;
+    assert_eq!(
+        next_event_of_kind(&mut reader, "mag.run_started").await["run_id"],
+        RUN
+    );
+
+    admit(
+        &mut stdin,
+        &mut reader,
+        begin("turn-a", 1, "model-a", "low"),
+    )
+    .await;
+    let a = expect(&mut reader, INVOKE).await;
+    assert_eq!(a["model"], "model-a");
+    admit(
+        &mut stdin,
+        &mut reader,
+        begin("turn-b", 2, "model-b", "high"),
+    )
+    .await;
+
+    // Control packets have their own occurrences; neither becomes B's report occurrence.
+    let stop = json!({"turn_id": "turn-a", "reason": "stop-a"});
+    send_event(&mut stdin, command("stop-a", 3, "Cancel", stop.clone())).await;
+    // Host admission and the in-flight provider cancellation can interleave.
+    let first = expect_one_of(&mut reader, &[CANCEL, ADMITTED]).await;
+    let second = expect(
+        &mut reader,
+        if first["kind"] == CANCEL {
+            ADMITTED
+        } else {
+            CANCEL
+        },
+    )
+    .await;
+    let (admitted, cancel) = if first["kind"] == CANCEL {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    assert_eq!(admitted["in_reply_to"], "stop-a");
+    assert_eq!(admitted["ok"], true);
+    assert_eq!(cancel["request_id"], a["request_id"]);
+    send_event(
+        &mut stdin,
+        obj(json!({
+            "kind": "conversation.provider.event", "event": "interrupted", "provider": PROVIDER,
+            "request_id": a["request_id"], "message": "interrupted by mock",
+        })),
+    )
+    .await;
+    let outcome = expect(&mut reader, OUTCOME).await;
+    assert_eq!(
+        outcome["packet"],
+        json!({"occurrence": 1,
+        "value": {"constructor": "Cancelled", "value": {"reason": "stop-a"}}})
+    );
+
+    let b = expect(&mut reader, INVOKE).await;
+    assert_ne!(b["request_id"], a["request_id"]);
+    assert_eq!(b["provider"], PROVIDER);
+    assert_eq!(b["model"], "model-b");
+    assert_eq!(b["reasoning_effort"], "high");
+    admit(
+        &mut stdin,
+        &mut reader,
+        command("stale-stop-a", 4, "Cancel", stop),
+    )
+    .await;
+    send_event(
+        &mut stdin,
+        completed(
+            PROVIDER,
+            b["request_id"].as_str().unwrap(),
+            json!({"text": "B finished", "finish_reason": "stop"}),
+        ),
+    )
+    .await;
+    let outcome = expect(&mut reader, OUTCOME).await;
+    assert_eq!(outcome["packet"]["occurrence"], 2);
+    assert_eq!(outcome["packet"]["value"]["constructor"], "Settled");
+    assert_eq!(outcome["packet"]["value"]["value"]["constructor"], "Ok");
+
+    send_event(
+        &mut stdin,
+        obj(json!({"kind": "mag.ping", "id": "after-b"})),
+    )
+    .await;
+    expect(&mut reader, "mag.pong").await;
+    let turn_facts: Vec<_> = reader
+        .facts
+        .iter()
+        .filter_map(|fact| {
+            let kind = fact["kind"].as_str()?;
+            kind.starts_with("turn_").then(|| {
+                assert_eq!(fact["run_id"], RUN);
+                (fact["turn_id"].as_str().unwrap(), kind)
+            })
+        })
+        .collect();
+    assert_eq!(
+        turn_facts,
+        [
+            ("turn-a", "turn_started"),
+            ("turn-a", "turn_interrupted"),
+            ("turn-b", "turn_started"),
+            ("turn-b", "turn_completed"),
+        ]
+    );
+    shutdown(stdin, child).await;
+}

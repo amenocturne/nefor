@@ -884,10 +884,11 @@ function M.construct(id, params, emit, options)
 
   local cancel_wait, interrupt_held_batch
   local function finish_cancel(reason)
+    local preserve_prompts = stopping and stopping.turn_id ~= nil and not draining
     interrupt_held_batch(reason)
     cancel_wait(reason)
     stopping, cancel_group, continuation_slots = nil, nil, nil
-    prompts, prompt_head, prompt_tail = {}, 1, 0
+    if not preserve_prompts then prompts, prompt_head, prompt_tail = {}, 1, 0 end
     steered_messages, steering_deliveries = {}, {}
     turn_active = false
     facts:interrupt_turn(merge_terminal({ reason = reason }))
@@ -896,12 +897,19 @@ function M.construct(id, params, emit, options)
     end
     emit_turn_report("Cancelled", { reason = reason })
     state:emit({ kind = "mag.idle" })
+    -- Later admissions are independent of this turn. Start them only after
+    -- recording its interruption; the normal provider write barrier still applies.
+    if preserve_prompts then advance_prompts() end
   end
 
-  local function request_cancel(reason)
+  local function request_cancel(reason, turn_id)
     if not turn_active then return { status = "idle" } end
-    if stopping then return end
-    stopping = reason
+    if stopping then
+      -- An unscoped stop still clears the FIFO without cancelling the same leg twice.
+      if turn_id == nil then stopping.turn_id = nil end
+      return
+    end
+    stopping = { reason = reason, turn_id = turn_id }
     if pending then
       state:emit({ kind = "capability.cancel", ref = pending.request_id, reason = reason })
     elseif continuation_slots then
@@ -946,7 +954,7 @@ function M.construct(id, params, emit, options)
           state:append({ role = "assistant", content = partial }, {})
         end
         if stopping then
-          finish_cancel(stopping)
+          finish_cancel(stopping.reason)
         elseif options.on_interrupt then
           options.on_interrupt(state, detail)
         else
@@ -1140,7 +1148,7 @@ function M.construct(id, params, emit, options)
       if not turn_active or settling_task_result or input.value.turn_id ~= firing_turn_id then
         return not turn_active and { status = "idle" } or nil
       end
-      if input.constructor == "StopTurn" then return request_cancel(input.value.reason) end
+      if input.constructor == "StopTurn" then return request_cancel(input.value.reason, input.value.turn_id) end
       if not stopping and not draining then
         local messages = {}
         for _, message in ipairs(input.value.messages) do messages[#messages + 1] = prompt_message(message) end
@@ -1184,7 +1192,7 @@ function M.construct(id, params, emit, options)
     end
     local metadata = incoming.arrival and incoming.arrival.control_metadata
     return deliver_input({ value = input.value.feedback }, discard, input.value.following,
-      stopping or (metadata and metadata.interruption))
+      stopping and stopping.reason or (metadata and metadata.interruption))
   end
 
   deliver_input = function(input, discard, following, interruption, same_task, start)
