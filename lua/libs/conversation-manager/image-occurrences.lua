@@ -64,7 +64,7 @@ local function key_for(from, id)
   return #from .. ":" .. from .. id
 end
 
-function M.new()
+function M.new(lookup_conversation)
   local pending, attempts, actions, used_actions, accepted = {}, {}, {}, {}, {}
   local requests, routes = {}, {}
   local fold = {}
@@ -99,6 +99,7 @@ function M.new()
           routes[key_for(from, body.id)] = nil
           settled.route = route
           settled.source.source, settled.source.source_call = from, body.id
+          settled.source.tool_call_id = route.invocation.tool_call_id
         elseif settled.route and from == settled.route.gate and body.id == settled.route.correlation
             and body.name == "read_image" and domain.equal(settled.reference, body.output) then
           if settled.source.correlation then
@@ -160,10 +161,16 @@ function M.new()
     end
     if not attempt.source then return domain.error("missing_image_occurrence", {}) end
     local invocation = attempt.action.route.invocation
+    local conversation = lookup_conversation and lookup_conversation(fact.conversation_id)
+    local exchange = conversation and conversation.exchange_by_id[fact.exchange_id]
     if fact.kind ~= "tool_result_recorded" or invocation.conversation_id ~= fact.conversation_id
         or invocation.turn_id ~= fact.turn_id or invocation.run_id ~= fact.run_id
         or not domain.equal(attempt.action.reference, value) then
       return domain.error("image_occurrence_mismatch", {})
+    end
+    if not nonempty(attempt.source.tool_call_id) or not exchange
+        or exchange.tool_call_id ~= attempt.source.tool_call_id then
+      return domain.error("image_exchange_mismatch", { exchange_id = fact.exchange_id })
     end
     if used_actions[value.occurrence] and used_actions[value.occurrence] ~= fact.event_id then
       return domain.error("ambiguous_image_occurrence", {})

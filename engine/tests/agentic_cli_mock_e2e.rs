@@ -3208,6 +3208,18 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
         })
         .unwrap();
     assert!(accepted["event"]["sequence"].is_number());
+    let completed = bodies(&before)
+        .into_iter()
+        .find(|b| {
+            b["event"]["kind"] == "tool_call_completed"
+                && b["event"]["exchange_id"] == accepted["event"]["exchange_id"]
+        })
+        .unwrap();
+    let provider_call = completed["event"]["call"]["tool_call_id"].as_str().unwrap();
+    assert_eq!(
+        accepted["image_acceptance"]["source"]["tool_call_id"],
+        provider_call
+    );
     fs::remove_file(dir.join("witness.png")).unwrap();
     let resume_args = [
         "--frontend",
@@ -3319,6 +3331,8 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
             body["id"] = "gate-second".into();
             body["caller_id"] = "correlation-second".into();
             body["invocation"]["capability_id"] = "correlation-second".into();
+            assert_eq!(body["invocation"]["tool_call_id"], provider_call);
+            body["invocation"]["tool_call_id"] = "provider-second".into();
         } else if body["kind"] == "action.request" && id == binding["id"] {
             body["id"] = "action-second".into();
         } else if body["kind"] == "action.result" && body["image_occurrence"] == token {
@@ -3347,6 +3361,7 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
     redirected_source["id"] = "action-second".into();
     redirected_source["source_call"] = "gate-second".into();
     redirected_source["correlation"] = "correlation-second".into();
+    redirected_source["tool_call_id"] = "provider-second".into();
     let append_line = before
         .lines()
         .find(|line| {
@@ -3356,8 +3371,14 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
             })
         })
         .unwrap();
-    let redirected =
+    let redirected_log =
         rewrite_acceptance(&redirected).replace(append_line, &format!("{second}{append_line}"));
+    let (row, mut wrong_append) = decode(append_line).unwrap();
+    wrong_append["body"]["fact"]["result"] = redirected["body"]["event"]["result"].clone();
+    let wrong_initial = rewrite_acceptance(&redirected).replace(
+        &format!("{append_line}\n"),
+        &format!("{second}{}", encode(row, &wrong_append)),
+    );
 
     // A prior same-address direct append was rejected. Its receipt cannot be used later.
     let (append_row, mut append_env) = decode(append_line).unwrap();
@@ -3414,7 +3435,8 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
             rewrite_acceptance(&wrong_sequence),
             "noncontiguous_sequence",
         ),
-        (redirected, "image_occurrence_mismatch"),
+        (redirected_log, "image_occurrence_mismatch"),
+        (wrong_initial, "image_exchange_mismatch"),
         (direct, "image_occurrence_mismatch"),
     ] {
         fs::write(&path, &invalid).unwrap();

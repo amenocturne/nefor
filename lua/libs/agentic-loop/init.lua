@@ -209,7 +209,7 @@ local function new(opts, test_hooks)
   end
 
   local history = replay.reader()
-  local media = images.new()
+  local media = images.new(function(id) return state.conversation:folded(id) end)
   local historical = false
 
   local function loop_ready()

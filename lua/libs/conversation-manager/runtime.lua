@@ -38,7 +38,7 @@ end
 function M.validate_import(rows)
   local json_null = nefor.json.decode("null")
   local store = manager.new()
-  local media = images.new()
+  local media = images.new(function(id) return store:peek(id) end)
   for index, entry in ipairs(rows) do
     if type(entry.payload) == "string" and entry.payload ~= "" then
       local ok, decoded = pcall(json_decode.owned, entry.payload)
@@ -80,12 +80,12 @@ function M.build(options)
   local check_frame = options.check_frame
     or function(payload) return nefor.engine.check_frame(payload) end
   local history = replay.reader()
-  local media = images.new()
   local historical = false
   local replay_active = options.replay_active or function() return historical end
 
   local service = options.service or service_lib.new()
   local store = service:writer()
+  local media = images.new(function(id) return store:owned(id) end)
   local reader = service:reader()
   local session_id = nil
   local usage_resume = options.resume_id and { kind = "pending", id = options.resume_id }

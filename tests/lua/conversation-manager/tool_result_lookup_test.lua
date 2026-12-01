@@ -4,9 +4,11 @@ local service = require("libs.conversation-manager.service").new()
 local model_context = require("libs.model-context")
 local json = nefor.json
 local emitted, serial = {}, 0
+local tape
 local reject_text_frame = false
 local function emit(payload)
   emitted[#emitted + 1] = json.decode(payload).body
+  if tape then tape[#tape + 1] = { origin = "fixture", payload = payload } end
 end
 local actor = runtime.build({
   service = service,
@@ -21,8 +23,10 @@ local actor = runtime.build({
     return true
   end,
 })
-local function receive(body)
-  actor.receive_msg({ origin = "fixture", payload = json.encode({ type = "event", from = "fixture", body = body }) })
+local function receive(body, from)
+  local row = { origin = "fixture", payload = json.encode({ type = "event", from = from or "fixture", body = body }) }
+  if tape then tape[#tape + 1] = row end
+  actor.receive_msg(row)
 end
 local function add(kind, fields, conversation_id)
   local fact = fields or {}
@@ -162,3 +166,61 @@ assert(lookup("actual", "empty") == "")
 add("message_started", { message_id = "next", role = "assistant" })
 add("tool_exchange_started", { message_id = "next", exchange_id = "provisional", tool_call_id = "last" })
 lookup("actual", "last", "tool_result_ambiguous")
+
+-- Both reads have finished in the same model turn, but only the first
+-- occurrence belongs to the first exchange. Submit the wrong reference before
+-- any result is recorded for either exchange.
+local conversation_id, turn_id, run_id = "images", "same-turn", "same-run"
+local function image_fact(kind, fields)
+  fields.turn_id, fields.run_id = turn_id, run_id
+  return add(kind, fields, conversation_id)
+end
+tape = {}
+add("created", {}, conversation_id)
+image_fact("turn_started", {})
+image_fact("message_started", { message_id = "reads", role = "assistant" })
+for _, id in ipairs({ "read-first", "read-second" }) do
+  image_fact("tool_exchange_started", { exchange_id = "x:" .. id, message_id = "reads" })
+  image_fact("tool_call_completed", { exchange_id = "x:" .. id,
+    call = { id = id, name = "read_image", arguments = { path = id .. "/same.png" } } })
+end
+image_fact("message_completed", { message_id = "reads" })
+image_fact("message_started", { message_id = "first-result", role = "tool", tool_call_id = "read-first" })
+
+local function routed_image(id, data)
+  local outer, inner, action_id = "outer:" .. id, "inner:" .. id, "action:" .. id
+  local reference = { type = "media", media_type = "image/png", filename = "same.png", occurrence = "token:" .. id }
+  receive({ kind = "basic-tools.tool.invoke", name = "read_image", id = inner, caller_id = outer,
+    invocation = { capability_id = outer, conversation_id = conversation_id, turn_id = turn_id,
+      run_id = run_id, tool_call_id = id } }, "tool-gate")
+  receive({ kind = "action.request", operation = "read_image", id = action_id,
+    executor = "actions", image_reference = true }, "basic-tools")
+  receive({ kind = "action.result", id = action_id, caller = "basic-tools", image_occurrence = reference.occurrence,
+    output = { type = reference.type, media_type = reference.media_type, filename = reference.filename, data = data } }, "actions")
+  receive({ kind = "tool.result", id = inner, name = "read_image", output = reference }, "basic-tools")
+  receive({ kind = "tool.result", id = outer, name = "read_image", output = reference }, "tool-gate")
+  return reference
+end
+local first_image = routed_image("read-first", "YQ==")
+local second_image = routed_image("read-second", "Yg==")
+local first_result = { kind = "tool_result_recorded", event_id = "image-first-result", exchange_id = "x:read-first",
+  conversation_id = conversation_id, turn_id = turn_id, run_id = run_id, result = second_image }
+local count = #emitted
+receive(protocol.fact_append { fact = first_result })
+assert(emitted[count + 1].kind == protocol.fact_rejected.kind)
+assert(emitted[count + 1].code == "image_exchange_mismatch", emitted[count + 1].code)
+assert(emitted[count + 1].image_acceptance.source.tool_call_id == "read-second")
+assert(service:writer():owned(conversation_id).exchange_by_id["x:read-first"].status == "call_completed")
+
+first_result.result = first_image
+count = #emitted
+receive(protocol.fact_append { fact = first_result })
+assert(emitted[count + 1].kind == protocol.fact_recorded.kind, emitted[count + 1].code)
+assert(emitted[count + 1].image_acceptance.source.tool_call_id == "read-first")
+assert(service:writer():owned(conversation_id).exchange_by_id["x:read-first"].result.data == "YQ==")
+image_fact("message_completed", { message_id = "first-result" })
+local late = runtime.build { emit = function() error("late catch-up must not publish") end,
+  replay_active = function() return false end }
+for _, row in ipairs(tape) do late.receive_msg(row, true) end
+local late_context = assert(late._internals.reader():context(conversation_id))
+assert(late_context.messages[2].content.data == "YQ==", "late catch-up lost routed image bytes")

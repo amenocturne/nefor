@@ -79,6 +79,7 @@ function M.new()
     return true
   end
 
+  function projection:folded(id) return store:peek(id) end
   function projection:id() return conversation_id end
   function projection:sequence() return sequence end
   function projection:history_length() return #messages end

@@ -920,10 +920,16 @@ end
 -- context).
 function M:on_capability_invoke(id, message)
   local request_id = self.correlation:open(id, message.ref)
-  self.correlation:peek(request_id).cancel_group = message.cancel_group
+  local tracked = self.correlation:peek(request_id)
+  tracked.cancel_group = message.cancel_group
   local invocation = nil
   if type(self.invocation_provenance) == "function" then
     invocation = self.invocation_provenance(id, request_id, message)
+  end
+  -- Bind the image occurrence to the provider call before any reply or fact append.
+  if invocation and message.capability == "read_image" and type(tracked.ref) == "table"
+      and type(tracked.ref.call_id) == "string" and tracked.ref.call_id ~= "" then
+    invocation.tool_call_id = tracked.ref.call_id
   end
   if invocation and message.deferred_output then
     local record = self.inventory.get(id)
