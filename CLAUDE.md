@@ -88,6 +88,21 @@ Development builds omit debug information for workspace crates and dependencies.
 For source-level backtraces, opt in with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`;
 for full debugger information, use `CARGO_PROFILE_DEV_DEBUG=2`.
 
+### Worktree cleanup
+
+Use `just prune-worktrees --dry-run` to see what the maintenance recipe would
+remove from the primary checkout's `.worktrees/`. It uses local `main` and
+never deletes branches. Only untracked `plugins/mag/output-drafts/` and ignored
+files under the root Cargo `target/` are disposable; don't store personal data
+in those directories. Other ignored data, including `tmp/`, is protected.
+
+The recipe checks cwd for processes running as your effective user using
+macOS `lsof` or Linux `/proc`. It refuses removal if that inspection is
+inconclusive. It doesn't account for other users, elevated jobs, or processes
+that use the worktree without having their cwd there. The final Git and cwd
+checks and the guarded registration prune are not atomic with deletion. Run
+cleanup only while worktree creation, edits, and process starts are quiescent.
+
 ## Protocol docs
 
 - Current NCP behavior: `docs/protocol.md`.

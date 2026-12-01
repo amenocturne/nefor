@@ -42,6 +42,15 @@ check: fmt-check test-docs test-fast check-test-lanes
 check-test-lanes:
     tools/check-test-lanes.sh
 
+# Remove landed, unused linked worktrees under the primary .worktrees/ (pass --dry-run to preview).
+[positional-arguments]
+prune-worktrees *args:
+    @BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun --no-env-file "{{justfile_directory()}}/tools/prune-worktrees.ts" "$@"
+
+# Verify worktree cleanup against offline scratch repositories only.
+test-prune-worktrees:
+    bun test --no-env-file --timeout 60000 tools/prune-worktrees.test.ts
+
 # Exercise the fail-closed checker against repository-owned negative fixtures.
 test-test-lanes-checker:
     tools/test-test-lanes-checker.sh
@@ -55,7 +64,7 @@ test-lua-dylibs:
     tools/test-lua-dylibs.sh
 
 # Build once and execute every default deterministic target from prepared artifacts; bare Cargo exposes the same lane.
-test-default timeout="7200": test-source-prerequisites check-test-lanes test-test-lanes-checker test-lua-dylibs test-install-routes test-package-release test-docs test-session-inspector
+test-default timeout="7200": test-source-prerequisites check-test-lanes test-test-lanes-checker test-lua-dylibs test-install-routes test-package-release test-docs test-session-inspector test-prune-worktrees
     @echo "=== TEST LANE: default deterministic ==="
     cargo run --quiet -p nefor-cargo-test-harness -- --lane default "{{timeout}}"
 
@@ -253,7 +262,7 @@ test-tui-chat:
     cargo test -p nefor-tui --features full-tests --test chat_test -- --test-threads=1
 
 # Build once, execute every deterministic target from prepared artifacts, then reuse the binaries for operational checks.
-test-full timeout="7200": test-source-prerequisites check-test-lanes test-test-lanes-checker test-lua-dylibs test-install-routes test-package-release
+test-full timeout="7200": test-source-prerequisites check-test-lanes test-test-lanes-checker test-lua-dylibs test-install-routes test-package-release test-prune-worktrees
     #!/usr/bin/env bash
     set -euo pipefail
     repo="{{ justfile_directory() }}"
