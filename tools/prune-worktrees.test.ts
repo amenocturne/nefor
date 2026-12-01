@@ -66,11 +66,16 @@ test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactiv
   const { scratch, repo, env, git, cmd, worktree } = fixture();
   let child: ReturnType<typeof Bun.spawn> | undefined;
   try {
-    const generated = worktree("generated space", ["-b", "landed"]);
-    put(join(generated, "target/debug/known-build"));
-    put(join(generated, "plugins/mag/output-drafts/draft.json"));
+    const disposable = worktree("disposable space", ["-b", "landed"]);
+    const ignoredNote = "target/handwritten.txt";
+    const draftNote = "plugins/mag/output-drafts/handwritten.txt";
+    put(join(disposable, ignoredNote), "handwritten ignored note\n");
+    put(join(disposable, draftNote), "handwritten untracked note\n");
+    expect(git("-C", disposable, "check-ignore", ignoredNote)).toBe(`${ignoredNote}\n`);
+    expect(git("-C", disposable, "status", "--porcelain", "--untracked-files=all", "--", draftNote))
+      .toBe(`?? ${draftNote}\n`);
     // Force an index stat refresh to be useful; dry-run must still not write it.
-    utimesSync(join(generated, "tracked.txt"), 1, 1);
+    utimesSync(join(disposable, "tracked.txt"), 1, 1);
     const detached = worktree("detached");
     const staged = worktree("staged");
     put(join(staged, "tracked.txt"), "staged\n");
@@ -83,7 +88,11 @@ test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactiv
     const untracked = worktree("untracked");
     put(join(untracked, "target/keep.txt"));
     const ignored = worktree("ignored");
-    put(join(ignored, "user-data.log"));
+    put(join(ignored, "plugins/mag/output-drafts-neighbor/handwritten.log"));
+    const untrackedNeighbor = worktree("untracked-neighbor");
+    put(join(untrackedNeighbor, "plugins/mag/output-drafts-neighbor/handwritten.txt"));
+    const ignoredDraft = worktree("ignored-draft");
+    put(join(ignoredDraft, "plugins/mag/output-drafts/handwritten.log"));
     const unlanded = worktree("unlanded");
     git("-C", unlanded, "commit", "--allow-empty", "-m", "Unlanded");
     const outside = worktree("outside", ["--detach"], join(scratch, "outside"));
@@ -117,10 +126,14 @@ test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactiv
     const before = snapshot(scratch);
     const preview = cmd(outside, "just", "prune-worktrees", "--dry-run");
     expect(snapshot(scratch)).toEqual(before);
-    expect(preview).toContain("removed=0 would-remove=2 kept=14 failed=0");
+    expect(preview).toContain("removed=0 would-remove=2 kept=16 failed=0");
+    for (const path of [disposable, detached]) {
+      expect(preview).toContain(`would remove ${JSON.stringify(path)}: `);
+    }
     for (const [path, reason] of [
       [staged, "staged or unstaged"], [unstaged, "staged or unstaged"], [hidden, "flags that can hide"],
-      [untracked, "other untracked"], [ignored, "other ignored"], [unlanded, "not reachable from local main"],
+      [untracked, "other untracked"], [untrackedNeighbor, "other untracked"],
+      [ignored, "other ignored"], [ignoredDraft, "other ignored"], [unlanded, "not reachable from local main"],
       [active, "process has cwd inside"], [outside, "outside the primary"], [lookalike, "outside the primary"],
       [locked, "locked"], [nested, "nested Git"], [parent, "nested registered"], [descendant, "nested registered"],
     ]) {
@@ -129,13 +142,14 @@ test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactiv
     }
 
     const output = cmd(outside, "just", "prune-worktrees");
-    expect(output).toContain("removed=2 would-remove=0 kept=14 failed=0");
+    expect(output).toContain("removed=2 would-remove=0 kept=16 failed=0");
     expect(output).toContain("skipped registration prune");
-    for (const path of [generated, detached]) expect(existsSync(path)).toBe(false);
-    for (const path of [staged, unstaged, hidden, untracked, ignored, unlanded, outside, lookalike,
+    for (const path of [disposable, detached]) expect(existsSync(path)).toBe(false);
+    for (const path of [staged, unstaged, hidden, untracked, ignored, untrackedNeighbor, ignoredDraft,
+      unlanded, outside, lookalike,
       locked, nested, parent, descendant, active, staleAdmin, malformedAdmin]) expect(existsSync(path)).toBe(true);
     expect(git("show-ref", "--verify", "refs/heads/landed")).toContain("refs/heads/landed");
-    expect(git("worktree", "list", "--porcelain")).not.toContain(generated);
+    expect(git("worktree", "list", "--porcelain")).not.toContain(disposable);
     expect(git("worktree", "list", "--porcelain")).not.toContain(detached);
   } finally {
     child?.kill();

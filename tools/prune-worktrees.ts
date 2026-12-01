@@ -135,7 +135,7 @@ function checkStatus(cwd: string) {
   for (const entry of status) {
     const path = entry.slice(3);
     if (entry.startsWith("?? ") || entry.startsWith("!! ")) {
-      if (path.startsWith("plugins/mag/output-drafts/")) continue;
+      if (entry.startsWith("?? ") && path.startsWith("plugins/mag/output-drafts/")) continue;
       if (entry.startsWith("!! ") && path.startsWith("target/")) continue;
       return entry.startsWith("?? ") ? "has other untracked files" : "has other ignored data";
     }

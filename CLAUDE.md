@@ -92,9 +92,11 @@ for full debugger information, use `CARGO_PROFILE_DEV_DEBUG=2`.
 
 Use `just prune-worktrees --dry-run` to see what the maintenance recipe would
 remove from the primary checkout's `.worktrees/`. It uses local `main` and
-never deletes branches. Only untracked `plugins/mag/output-drafts/` and ignored
-files under the root Cargo `target/` are disposable; don't store personal data
-in those directories. Other ignored data, including `tmp/`, is protected.
+never deletes branches. Untracked files under `plugins/mag/output-drafts/`
+and Git-ignored files under the checkout's root `target/` are disposable,
+even if you wrote them by hand. Any other untracked or ignored file (including
+ignored files in `output-drafts/` or untracked, non-ignored files in `target/`)
+and any tracked change keep the entire worktree out of cleanup.
 
 Removal is supported only with native Bun on Apple Silicon macOS. The recipe
 checks a bounded kernel mount listing for mounts at, above, or beneath a
