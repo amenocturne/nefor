@@ -2164,8 +2164,8 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
             .collect::<Vec<_>>();
         assert_eq!(
             applies.len(),
-            3,
-            "{mode}: the lead applies once, the worker twice"
+            4,
+            "{mode}: the lead applies once, the worker three times"
         );
 
         // The lead is a Default agent and is unaffected: its workflow, which
@@ -2201,6 +2201,24 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
                 "not shown to be read-only"
             ),
             "{mode}: the model is told why its workflow was not run"
+        );
+
+        assert_eq!(applies[3]["args"]["file"], "wider.mag");
+        assert_eq!(applies[3]["approval_policy"], "ReadOnly");
+        assert!(
+            result_of(applies[3])["error"]
+                .as_str()
+                .is_some_and(|error| error.contains(
+                    "its approval policy is wider than that of the agent applying the workflow"
+                )),
+            "{mode}: {}",
+            result_of(applies[3])
+        );
+        assert!(
+            !bodies.iter().any(
+                |body| body["kind"] == "mag.execute" && body["invocation_label"] == "wider.mag"
+            ),
+            "{mode}: the wider agent ran"
         );
 
         // The live action is not persisted; the runner records its typed arrival.

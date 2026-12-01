@@ -126,7 +126,7 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     else
       popup = b
       if CASE ~= "cancel-first" then approve() end
-      if CASE == "approval-first" or CASE == "interrupt-first" or CASE == "cancel-first" then kill() end
+      if CASE == "cancel-first" then kill() end
     end
   elseif b.kind == "basic-tools.file.execute" then
     if CASE == "approval-first" and not b.test_duplicate then
@@ -150,7 +150,10 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     finish_cancel()
   elseif b.kind == "conversation.fact.recorded" then
     if b.event.kind == "tool_result_recorded" or b.event.kind == "tool_error_recorded" then witness(b) end
-  elseif b.kind == "tool.file_allowed" or b.kind == "tool-gate.tool.cancel" or b.kind == "action.request"
+  elseif b.kind == "tool.file_allowed" then
+    witness(b)
+    if CASE == "approval-first" or CASE == "interrupt-first" then kill() end
+  elseif b.kind == "tool-gate.tool.cancel" or b.kind == "action.request"
       or b.kind == "tool-gate.tool.invoke" or b.kind == "basic-tools.file.assess" or b.kind == "basic-tools.tool.prepare"
       or b.kind == "action.result" or b.kind == "tool.permission_response" or b.kind == "mag.kill_run" then
     witness(b)

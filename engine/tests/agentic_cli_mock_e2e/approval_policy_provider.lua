@@ -1,7 +1,7 @@
 -- Provider behavior for the approval-policy case of agentic_cli_mock_e2e.rs.
 -- The lead (Default) applies a workflow with one ReadOnly worker. The worker
--- applies two workflows of its own: one whose command only reads, and one
--- whose command writes a file. It then reports what each apply answered.
+-- applies three workflows: a read-only command, a writing command, and
+-- an otherwise allowed child agent with a wider approval policy.
 
 local mock = require("libs.mock-provider")
 
@@ -25,6 +25,9 @@ let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, ne
 let topology: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, worker), nefor.graph.edge(worker, result)])
 nefor.artifact.compile(topology)
 ]=]
+
+local WIDER = OUTER:gsub("ToolApprovalPolicy.ReadOnly", "ToolApprovalPolicy.Default")
+  :gsub('"READ_ONLY_WORKER"', '"WIDER_CHILD_MUST_NOT_RUN"')
 
 local function script_workflow(id, script)
   return ([=[
@@ -88,7 +91,8 @@ local function respond(request)
   if worker then
     if #results == 0 then return mock.tool_call("mag-apply", { file = "reads.mag", content = READS }) end
     if #results == 1 then return mock.tool_call("mag-apply", { file = "writes.mag", content = WRITES }) end
-    return mock.text("WORKER reads=<" .. results[1] .. "> writes=<" .. results[2] .. ">")
+    if #results == 2 then return mock.tool_call("mag-apply", { file = "wider.mag", content = WIDER }) end
+    return mock.text("WORKER reads=<" .. results[1] .. "> writes=<" .. results[2] .. "> wider=<" .. results[3] .. ">")
   end
 
   if last.role == "tool" and last.name == "mag-apply" then return mock.text("LEAD applied") end

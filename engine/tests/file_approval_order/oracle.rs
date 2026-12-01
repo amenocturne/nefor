@@ -182,7 +182,10 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
         if matches!(case, "approval-first" | "interrupt-first") {
             assert_eq!(cancel.len(), 1, "{trace}");
             assert_eq!(source[0]["subscribed"], false);
-            assert!(position(allow[0]) < position(cancel[0]));
+            assert!(
+                position(allow[0]) < position(verdict[0])
+                    && position(verdict[0]) < position(cancel[0])
+            );
             assert!(position(rows("mag.run_result")[0]) < position(source[0]));
         } else {
             let detach = rows("basic-tools.file.detach");
