@@ -586,12 +586,23 @@ Across sessions the same config project and store can hit. Pending-request
 cancellation and session rollover still discard late replies, regardless of build
 status. Neither cancellation nor session end evicts inert cache records.
 
-MAG admits one `mag.load` or `mag.build` at a time, with no pending compile
-queue. A competing request receives a correlated `mag.error` before it starts.
-The blocking task reads sources and prepares the artifact; the dispatch loop
-keeps handling incoming events and alone preflights against the running Lua
-kernel and publishes the reply. Shutdown drops the pending completion rather
-than waiting for the compiler or inventing a terminal result.
+MAG runs one blocking compiler job at a time. `mag.load` and `mag.build`
+share a five-request pending FIFO in dispatch order. Five slots cover a
+four-call tool batch (a batch size exercised by the starter's tool-resume
+process test) and an independent lead load behind an already running job.
+The slots are interchangeable: no request has reserved capacity or priority,
+and the FIFO is separate from the unchanged 128-frame MAG stdio ingress and
+1,024-frame default broker queue. Admission never waits for a slot. If all
+five slots are occupied and the running completion is not ready to settle,
+MAG replies with a correlated `mag.error`; the rejected job does not run.
+
+The queue holds request arguments and reply IDs, not file snapshots. A job
+reads project configuration, source files, and cache state when it runs.
+Dispatch alone preflights against the running Lua kernel and sends each reply
+before starting the oldest pending job. When dispatch observes shutdown or transport closure,
+dispatch abandons the pending jobs and any unsettled completion. The process
+exits without waiting for an executing blocking compiler job, which cannot
+publish a reply on its own.
 
 `mag.loaded.build` diagnostics are outside the immutable artifact. They do not
 change preview, run ownership, or execute/apply behavior. Source readiness does

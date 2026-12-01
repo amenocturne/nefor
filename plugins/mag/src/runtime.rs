@@ -13,7 +13,7 @@
 // - `kernel.rs` — the embedded Lua VM, host bindings, and kernel driving.
 // - `error.rs` — `MagError` domain error hierarchy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use nefor_plugin_sdk::{await_ready_ok, checked_send, spawn_stdin_reader, spawn_stdout_writer, TransportError};
@@ -384,7 +384,7 @@ async fn run_dispatch_loop(
     let mut bridge = CapabilityBridge::new(resolve_gate_target(), arg_value("--actions").unwrap_or_else(|| "actions".to_owned()));
     // Only the dispatch loop can start a compile or publish its result. Do not
     // join a running blocking task on shutdown: the process owns its lifetime.
-    let mut compiler = JoinSet::new();
+    let mut compiler = CompilerQueue::default();
     let result = async { loop {
         tokio::select! {
             _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
@@ -400,7 +400,7 @@ async fn run_dispatch_loop(
                         }
                         Body::Event(map) => {
                             if let Some(kind @ (LOAD_KIND | BUILD_KIND)) = map.get("kind").and_then(Value::as_str) {
-                                admit_compile(out_tx, host, &mut compiler, kind, map).await?;
+                                compiler.admit(out_tx, in_rx, host, kind, map).await?;
                                 continue;
                             }
                             handle_event(
@@ -424,12 +424,8 @@ async fn run_dispatch_loop(
                     }
                 }
             }
-            Some(completion) = compiler.join_next(), if !compiler.is_empty() => {
-                if out_tx.is_closed() {
-                    return Err(TransportError::WriterClosed.into());
-                }
-                let (id, result) = completion?;
-                finish_compile(out_tx, id.as_deref(), host, result).await?;
+            Some(completion) = compiler.running.join_next(), if !compiler.running.is_empty() => {
+                compiler.settle(out_tx, in_rx, host, completion?).await?;
             }
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("ctrl-c; exiting");
@@ -854,25 +850,89 @@ enum CompileFailure {
 type CompileOutcome = Result<CompiledArtifact, CompileFailure>;
 type CompileCompletion = (Option<String>, CompileOutcome);
 
-async fn admit_compile(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    host: &LuaHost,
-    compiler: &mut JoinSet<CompileCompletion>,
-    kind: &str,
-    body: &Map<String, Value>,
-) -> Result<(), MagError> {
-    let id = body.get("id").and_then(Value::as_str);
-    let request = match if kind == BUILD_KIND { parse_build_request(body).map(CompileRequest::Build) } else { parse_load_request(body) } {
-        Ok(request) => request,
-        Err(error) => return send_event(out_tx, error_body(id, &error)).await,
-    };
-    if !compiler.is_empty() {
-        return send_event(out_tx, error_body(id, "MAG compiler is busy; retry the compile request")).await;
+// A four-call run-tool batch plus an independent lead load can arrive while a
+// different compile is running. Keep this backlog small relative to CHANNEL_CAP.
+const PENDING_COMPILE_CAP: usize = 5;
+
+struct CompileJob {
+    id: Option<String>,
+    request: CompileRequest,
+}
+
+#[derive(Default)]
+struct CompilerQueue {
+    running: JoinSet<CompileCompletion>,
+    pending: VecDeque<CompileJob>,
+}
+
+impl CompilerQueue {
+    async fn admit(
+        &mut self,
+        out_tx: &mpsc::Sender<PluginOutgoing>,
+        in_rx: &mpsc::Receiver<Result<Envelope, TransportError>>,
+        host: &LuaHost,
+        kind: &str,
+        body: &Map<String, Value>,
+    ) -> Result<(), MagError> {
+        let id = body.get("id").and_then(Value::as_str);
+        let request = match if kind == BUILD_KIND {
+            parse_build_request(body).map(CompileRequest::Build)
+        } else {
+            parse_load_request(body)
+        } {
+            Ok(request) => request,
+            Err(error) => return send_event(out_tx, error_body(id, &error)).await,
+        };
+        if self.pending.len() == PENDING_COMPILE_CAP {
+            // Input can win select even when the join is ready. Reclaim that
+            // slot before declaring overload, without waiting for the worker.
+            if let Some(completion) = self.running.try_join_next() {
+                self.settle(out_tx, in_rx, host, completion?).await?;
+            }
+        }
+        if out_tx.is_closed() {
+            return Err(TransportError::WriterClosed.into());
+        }
+        if in_rx.is_closed() && in_rx.is_empty() {
+            return Ok(());
+        }
+        if self.pending.len() == PENDING_COMPILE_CAP {
+            return send_event(out_tx, error_body(id, "MAG compiler queue is full; retry the compile request")).await;
+        }
+        self.pending.push_back(CompileJob { id: id.map(str::to_owned), request });
+        if self.running.is_empty() {
+            self.start_next(host);
+        }
+        Ok(())
     }
-    let id = id.map(str::to_owned);
-    let contracts = host.registry_contracts().unwrap_or_else(|_| Value::Array(Vec::new()));
-    compiler.spawn_blocking(move || (id, compile(request, contracts)));
-    Ok(())
+
+    fn start_next(&mut self, host: &LuaHost) {
+        debug_assert!(self.running.is_empty());
+        if let Some(CompileJob { id, request }) = self.pending.pop_front() {
+            let contracts = host.registry_contracts().unwrap_or_else(|_| Value::Array(Vec::new()));
+            self.running.spawn_blocking(move || (id, compile(request, contracts)));
+        }
+    }
+
+    async fn settle(
+        &mut self,
+        out_tx: &mpsc::Sender<PluginOutgoing>,
+        in_rx: &mpsc::Receiver<Result<Envelope, TransportError>>,
+        host: &LuaHost,
+        (id, result): CompileCompletion,
+    ) -> Result<(), MagError> {
+        if out_tx.is_closed() {
+            return Err(TransportError::WriterClosed.into());
+        }
+        if in_rx.is_closed() && in_rx.is_empty() {
+            return Ok(());
+        }
+        finish_compile(out_tx, id.as_deref(), host, result).await?;
+        if !out_tx.is_closed() && !(in_rx.is_closed() && in_rx.is_empty()) {
+            self.start_next(host);
+        }
+        Ok(())
+    }
 }
 
 fn parse_load_request(body: &Map<String, Value>) -> Result<CompileRequest, String> {

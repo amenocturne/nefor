@@ -4422,22 +4422,26 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             "entry": "main.mag"
         });
         let (out_tx, mut out_rx) = mpsc::channel(CHANNEL_CAP);
-        let mut compiler = JoinSet::new();
-        admit_compile(
-            &out_tx,
-            &host,
-            &mut compiler,
-            LOAD_KIND,
-            body.as_object().expect("load body"),
-        )
-        .await
-        .expect("load admission");
-        let (id, outcome) = compiler
+        let (_in_tx, in_rx) = mpsc::channel(1);
+        let mut compiler = CompilerQueue::default();
+        compiler
+            .admit(
+                &out_tx,
+                &in_rx,
+                &host,
+                LOAD_KIND,
+                body.as_object().expect("load body"),
+            )
+            .await
+            .expect("load admission");
+        let completion = compiler
+            .running
             .join_next()
             .await
             .expect("load task")
             .expect("load task result");
-        finish_compile(&out_tx, id.as_deref(), &host, outcome)
+        compiler
+            .settle(&out_tx, &in_rx, &host, completion)
             .await
             .expect("load reply");
 

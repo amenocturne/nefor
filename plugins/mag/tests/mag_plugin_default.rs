@@ -1277,19 +1277,15 @@ mod project_build_tests {
     pub(super) async fn build(host: &LuaHost, mut request: Value) -> Map<String, Value> {
         let (tx, mut rx) = mpsc::channel(4);
         request["id"] = json!("build-id");
-        let mut compiler = JoinSet::new();
-        admit_compile(
-            &tx,
-            host,
-            &mut compiler,
-            BUILD_KIND,
-            request.as_object().unwrap(),
-        )
-        .await
-        .unwrap();
-        if let Some(completion) = compiler.join_next().await {
-            let (id, outcome) = completion.unwrap();
-            finish_compile(&tx, id.as_deref(), host, outcome)
+        let (_in_tx, in_rx) = mpsc::channel(1);
+        let mut compiler = CompilerQueue::default();
+        compiler
+            .admit(&tx, &in_rx, host, BUILD_KIND, request.as_object().unwrap())
+            .await
+            .unwrap();
+        if let Some(completion) = compiler.running.join_next().await {
+            compiler
+                .settle(&tx, &in_rx, host, completion.unwrap())
                 .await
                 .unwrap();
         }
@@ -1298,6 +1294,70 @@ mod project_build_tests {
             panic!("body")
         };
         body
+    }
+
+    #[tokio::test]
+    async fn project_build_queue_reclaims_ready_completion_before_rejecting() {
+        let host = host();
+        let (tx, mut rx) = mpsc::channel(4);
+        let (_in_tx, in_rx) = mpsc::channel(1);
+        let dir = tempfile::tempdir().unwrap();
+        let mut compiler = CompilerQueue::default();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let running = compiler.running.spawn(async move {
+            ready_tx.send(()).unwrap();
+            (
+                Some("already-done".into()),
+                Err(CompileFailure::Message("test outcome".into())),
+            )
+        });
+        ready_rx.await.unwrap();
+        // On this current-thread runtime, the spawned task returns in the
+        // same poll that sends ready, and dispatch has not joined it yet.
+        assert!(running.is_finished());
+        let body = |id: &str| json!({"id": id, "source_dir": dir.path(), "entry": "missing.mag"});
+        for i in 0..PENDING_COMPILE_CAP {
+            compiler
+                .admit(
+                    &tx,
+                    &in_rx,
+                    &host,
+                    LOAD_KIND,
+                    body(&i.to_string()).as_object().unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        compiler
+            .admit(
+                &tx,
+                &in_rx,
+                &host,
+                LOAD_KIND,
+                body("new").as_object().unwrap(),
+            )
+            .await
+            .unwrap();
+        let Body::Event(reply) = rx.try_recv().unwrap().body else {
+            panic!("expected completion")
+        };
+        assert_eq!(reply["in_reply_to"], "already-done");
+        assert!(rx.try_recv().is_err(), "new admission must not reject");
+        assert_eq!(compiler.running.len(), 1);
+        assert_eq!(
+            compiler
+                .running
+                .join_next()
+                .await
+                .unwrap()
+                .unwrap()
+                .0
+                .as_deref(),
+            Some("0")
+        );
+        assert_eq!(compiler.pending.len(), PENDING_COMPILE_CAP);
+        assert_eq!(compiler.pending.front().unwrap().id.as_deref(), Some("1"));
+        assert_eq!(compiler.pending.back().unwrap().id.as_deref(), Some("new"));
     }
 
     #[test]

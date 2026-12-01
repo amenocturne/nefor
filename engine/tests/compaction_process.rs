@@ -67,6 +67,10 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
         source = source.replace("[\"echo\"]", "[]");
         fs::write(dir.join("broken.mag"), "let =").unwrap();
         project_manifest_fifo(&dir);
+        let sibling = dir.join("sibling");
+        fs::create_dir(&sibling).unwrap();
+        fs::write(sibling.join("program.mag"), &source).unwrap();
+        fs::write(sibling.join("mag.toml"), "version = 1\n").unwrap();
     } else if case == "tool-batch" {
         source = include_str!("compaction_process/tool-batch.mag").to_owned();
     } else if case == "structured" {
@@ -865,12 +869,14 @@ fn provider_stream_and_settlement_progress_during_held_mag_build() {
     assert_eq!(build["kind"], "mag.loaded");
     assert_eq!(build["build"]["status"], "bypass");
     assert_eq!(build["artifact"], reply("initialize").1["artifact"]);
-    let (busy, rejected) = reply("busy-load");
-    assert_eq!(rejected["kind"], "mag.error");
-    assert!(rejected["message"]
-        .as_str()
-        .unwrap()
-        .contains("compiler is busy"));
+    let (sibling_built, sibling_build) = reply("sibling-build");
+    assert_eq!(sibling_build["kind"], "mag.loaded");
+    assert_eq!(sibling_build["build"]["status"], "bypass");
+    assert_eq!(sibling_build["artifact"], build["artifact"]);
+    let (sibling_loaded, sibling_load) = reply("sibling-load");
+    assert_eq!(sibling_load["kind"], "mag.loaded");
+    assert!(sibling_load["build"].is_null());
+    assert_eq!(sibling_load["artifact"], build["artifact"]);
     let (pong, ping_reply) = reply("during-build");
     assert_eq!(ping_reply["kind"], "mag.pong");
     let (settled, run) = reply("execute");
@@ -880,7 +886,8 @@ fn provider_stream_and_settlement_progress_during_held_mag_build() {
     let (failed, syntax) = reply("broken-load");
     assert_eq!(syntax["kind"], "mag.error");
     assert!(syntax["diagnostic"].is_object());
-    assert!(busy < pong && pong < settled && settled < built && built < failed);
+    assert!(pong < settled && settled < built);
+    assert!(built < sibling_built && sibling_built < sibling_loaded && sibling_loaded < failed);
     assert!(matching("engine.plugin_transport_failed").is_empty());
 
     let invokes = matching("conversation.provider.invoke.request");
@@ -913,15 +920,38 @@ fn provider_stream_and_settlement_progress_during_held_mag_build() {
 }
 
 #[test]
+fn mag_compile_queue_saturation_is_correlated_and_accepted_work_drains() {
+    witness_saturated_compile_queue(AfterSaturation::Drain);
+}
+
+#[test]
 fn mag_shutdown_does_not_wait_for_held_compile_or_reply() {
+    witness_saturated_compile_queue(AfterSaturation::Shutdown);
+}
+
+enum AfterSaturation {
+    Drain,
+    Shutdown,
+}
+
+fn witness_saturated_compile_queue(after: AfterSaturation) {
     use serde_json::json;
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
     use std::path::Path;
     use std::time::Instant;
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let fifo = project_manifest_fifo(dir.path());
+    let pending = dir.path().join("pending");
+    fs::create_dir(&pending).unwrap();
+    let source = include_str!("compaction_process/program.mag");
+    fs::write(dir.path().join("main.mag"), source).unwrap();
+    let roots = [
+        root.join("mag/lib"),
+        root.join("examples/nefor-agent/mag/lib"),
+    ];
+    let stderr = dir.path().join("stderr");
     let mut child =
         Command::new(Path::new(env!("CARGO_BIN_EXE_nefor")).with_file_name("mag-plugin"))
             .arg("--lua-root")
@@ -929,14 +959,24 @@ fn mag_shutdown_does_not_wait_for_held_compile_or_reply() {
             .arg(format!("--data-root={}", dir.path().display()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(fs::File::create(&stderr).unwrap())
             .spawn()
             .expect("run just build-headless first");
     let pid = child.id();
     let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let wire: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if wire["body"]["in_reply_to"].is_string() && tx.send(wire).is_err() {
+                break;
+            }
+        }
+    });
+    let (exit_tx, exit_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
+        let _ = exit_tx.send(child.wait());
     });
     let send = |stdin: &mut std::process::ChildStdin, kind: &str, body: Value| {
         writeln!(
@@ -944,47 +984,108 @@ fn mag_shutdown_does_not_wait_for_held_compile_or_reply() {
             "{}",
             json!({"type":kind,"from":"engine","ts":"2026-04-21T00:00:00.000Z","body":body})
         )
+        .map_err(|e| e.to_string())
+    };
+    let receive = |id: &str, kind: &str| -> Result<Value, String> {
+        let wire = rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
+        let body = &wire["body"];
+        if body["in_reply_to"] != id || body["kind"] != kind {
+            return Err(format!("expected {kind} for {id}, received {body}"));
+        }
+        Ok(body.clone())
     };
     let exit = (|| {
         send(
             &mut stdin,
             "system",
             json!({"kind":"ready_ok","engine_version":"test"}),
-        )
-        .map_err(|e| e.to_string())?;
-        send(&mut stdin, "event", json!({"kind":"mag.build","id":"abandoned","project_root":dir.path(),"entry":"main.mag","cache_dir":dir.path().join("cache")})).map_err(|e| e.to_string())?;
+        )?;
+        send(
+            &mut stdin,
+            "event",
+            json!({"kind":"mag.build","id":"held","project_root":dir.path(),"entry":"main.mag","module_roots":roots,"cache_dir":dir.path().join("cache"),"no_cache":true}),
+        )?;
         let writer = await_manifest_reader(&fifo, Instant::now() + Duration::from_secs(15))
             .map_err(|e| e.to_string())?;
+        // Four sibling calls and another caller fit behind the held build.
+        for i in 1..=5 {
+            send(
+                &mut stdin,
+                "event",
+                json!({"kind":"mag.load","id":format!("pending-{i}"),"source_dir":pending,"entry":"main.mag","module_roots":roots}),
+            )?;
+        }
+        send(
+            &mut stdin,
+            "event",
+            json!({"kind":"mag.load","id":"over-capacity","source_dir":pending,"entry":"main.mag","module_roots":roots}),
+        )?;
+        send(
+            &mut stdin,
+            "event",
+            json!({"kind":"mag.ping","id":"at-capacity"}),
+        )?;
+        let rejected = receive("over-capacity", "mag.error")?;
+        if !rejected["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("compiler queue is full"))
+        {
+            return Err(format!("expected overload diagnostic, received {rejected}"));
+        }
+        receive("at-capacity", "mag.pong")?;
+
+        let held_writer = if matches!(after, AfterSaturation::Drain) {
+            // Pending requests name files, not snapshots. The file appears
+            // after admission but before the held project can finish.
+            fs::write(pending.join("main.mag"), source).map_err(|e| e.to_string())?;
+            let mut writer = writer;
+            writer
+                .write_all(b"version = 1\n")
+                .map_err(|e| e.to_string())?;
+            drop(writer);
+            let built = receive("held", "mag.loaded")?;
+            for i in 1..=5 {
+                let loaded = receive(&format!("pending-{i}"), "mag.loaded")?;
+                if loaded["artifact"] != built["artifact"] {
+                    return Err(format!("unexpected artifact for pending-{i}"));
+                }
+            }
+            send(
+                &mut stdin,
+                "event",
+                json!({"kind":"mag.ping","id":"after-drain"}),
+            )?;
+            receive("after-drain", "mag.pong")?;
+            None
+        } else {
+            Some(writer)
+        };
         send(
             &mut stdin,
             "system",
             json!({"kind":"shutdown","reason":"test"}),
-        )
-        .map_err(|e| e.to_string())?;
-        // Keep both stdin and the manifest writer open until the process exits.
-        let result = rx
+        )?;
+        // On the shutdown path both stdin and the manifest writer stay open.
+        let status = exit_rx
             .recv_timeout(Duration::from_secs(5))
             .map_err(|e| e.to_string());
-        if result.is_err() {
-            let _ = Command::new("/bin/kill")
-                .args(["-KILL", &pid.to_string()])
-                .status();
-        }
-        drop(writer);
-        result?.map_err(|e| e.to_string())
+        drop(held_writer);
+        status?.map_err(|e| e.to_string())
     })();
-    let output = exit.unwrap_or_else(|error| {
-        drop(stdin);
-        panic!("MAG did not shut down with compilation held: {error}");
-    });
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("shutdown received"));
-    for line in String::from_utf8(output.stdout).unwrap().lines() {
-        let wire: Value = serde_json::from_str(line).unwrap();
-        assert_ne!(wire["body"]["in_reply_to"], "abandoned");
+    if exit.is_err() {
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
     }
+    let stderr = fs::read_to_string(stderr).unwrap();
+    let status = exit.unwrap_or_else(|error| panic!("MAG queue witness: {error}\n{stderr}"));
+    assert!(status.success(), "{stderr}");
+    assert!(stderr.contains("shutdown received"), "{stderr}");
+    reader.join().unwrap();
+    assert!(
+        rx.try_recv().is_err(),
+        "duplicate or abandoned compile reply"
+    );
 }
