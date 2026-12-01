@@ -111,7 +111,8 @@ end
 function M:apply(modification, opts)
   modification = modification or {}
   local pre = self:snapshot(modification)
-  local result = self.inventory.apply(modification, opts and opts.before_execute)
+  local result = self.inventory.apply(modification, opts and opts.before_execute,
+    opts and opts.index_sequences)
   return self:observe(modification, pre, result, opts)
 end
 

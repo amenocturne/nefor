@@ -32,7 +32,7 @@ M.declaration = {
 }
 
 function M.construct(id, _, emit)
-  local active, completed, stopped = nil, {}, false
+  local active, cursor, stopped = nil, 0, false
   local instance = { id = id }
 
   local function failure(kind, protocol)
@@ -42,15 +42,17 @@ function M.construct(id, _, emit)
   end
 
   function instance.deliver(activation)
-    local message = (((activation or {}).messages or {})[1] or {}).message or {}
+    local input = (((activation or {}).messages or {})[1] or {})
+    local message = input.message or {}
+    local sequence = input.arrival and input.arrival.collection_seq
     local protocol = message.dynamic
     if stopped or type(protocol) ~= "table" or type(protocol.collection) ~= "string"
-        or completed[protocol.collection] then
+        or math.type(sequence) ~= "integer" or sequence <= cursor then
       return failure("dynamic_each_invalid_protocol", protocol)
     end
     if active == nil then
-      active = { collection = protocol.collection, next_index = 0 }
-    elseif protocol.collection ~= active.collection then
+      active = { collection = protocol.collection, sequence = sequence, next_index = 0 }
+    elseif protocol.collection ~= active.collection or sequence ~= active.sequence then
       return failure("dynamic_each_collection_changed", protocol)
     end
     if protocol.kind == "item" then
@@ -61,7 +63,7 @@ function M.construct(id, _, emit)
       active.next_index = index + 1
       local semantic = message.semantic_value
       if semantic == nil then semantic = message.value end
-      emit({ kind = INDEXED, from = id, value = {
+      emit({ kind = INDEXED, from = id, collection_seq = sequence, value = {
         collection = active.collection, index = index, value = message.value,
       }, semantic_value = {
         collection = active.collection, index = index,
@@ -73,9 +75,9 @@ function M.construct(id, _, emit)
       if protocol.count ~= active.next_index then
         return failure("dynamic_each_wrong_final_count", protocol)
       end
-      completed[protocol.collection] = true
+      cursor = sequence
       active = nil
-      emit({ kind = COMPLETE, from = id,
+      emit({ kind = COMPLETE, from = id, collection_seq = sequence,
         value = { collection = protocol.collection, count = protocol.count } })
       return { status = "ok" }
     end
@@ -85,7 +87,6 @@ function M.construct(id, _, emit)
   function instance.handle_kill()
     stopped = true
     active = nil
-    completed = {}
   end
   function instance.handle_drain()
     if active ~= nil then

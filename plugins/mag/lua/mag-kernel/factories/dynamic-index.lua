@@ -25,10 +25,14 @@ M.declaration = {
   signals = {},
 }
 
-function M.construct(id, params, emit)
+function M.construct(id, params, emit, deps)
   if type(params) ~= "table" or type(params.collection) ~= "string"
       or type(params.index) ~= "number" or params.index < 0 or params.index % 1 ~= 0 then
     return nil, string.format("dynamic-index '%s': invalid collection/index", tostring(id))
+  end
+  local sequence = deps and deps.operation_collection_seq
+  if math.type(sequence) ~= "integer" or sequence < 1 then
+    return nil, string.format("dynamic-index '%s': missing operation collection sequence", tostring(id))
   end
   local instance = { id = id }
   function instance.deliver(activation)
@@ -43,7 +47,9 @@ function M.construct(id, params, emit)
       collection = params.collection, index = params.index,
       value = message.semantic_value or value,
     }
-    emit({ kind = OUTPUT, from = id,
+    local collection_seq = sequence
+    sequence = nil
+    emit({ kind = OUTPUT, from = id, collection_seq = collection_seq,
       value = { constructor = "Item", value = indexed_value },
       semantic_value = { constructor = "Item", value = semantic_indexed_value } })
     return { status = "ok" }

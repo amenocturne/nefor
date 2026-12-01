@@ -242,6 +242,7 @@ local function construct(id, params, emit, deps, full_turn, prompt_only)
   local function finish_dynamic(state, values)
     dynamic_sequence = dynamic_sequence + 1
     local collection = id .. "@" .. tostring(dynamic_sequence)
+    local sequence = deps.next_collection_seq()
     local messages = {}
     for index, item in ipairs(values) do
       local semantic_value = item
@@ -251,12 +252,14 @@ local function construct(id, params, emit, deps, full_turn, prompt_only)
         kind = RESULT,
         value = { constructor = "Ok", value = value },
         semantic_value = semantic_value,
+        collection_seq = sequence,
         dynamic = { kind = "item", collection = collection, index = index - 1 },
       }
     end
     messages[#messages + 1] = {
       kind = RESULT,
       value = { constructor = "Ok", value = nefor.json.decode("null") },
+      collection_seq = sequence,
       dynamic = { kind = "complete", collection = collection, count = #values },
     }
     state:finish_many(messages, {

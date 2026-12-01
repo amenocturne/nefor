@@ -22,6 +22,7 @@ local function build(fields)
     observation_shape = fields.observation_shape,
     discard_tool_batch = fields.discard_tool_batch,
     control_metadata = fields.control_metadata,
+    collection_seq = fields.collection_seq,
   }
   trusted[arrival] = true
   return arrival
@@ -52,6 +53,7 @@ function M.routed(source, destination, declared_type)
     product_position = destination.product_position,
     payload = source.payload,
     control_metadata = source.control_metadata,
+    collection_seq = source.collection_seq,
   })
 end
 

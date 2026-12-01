@@ -360,7 +360,9 @@ function M:factory_output_fields(id, wire, payload)
     local host = nefor and nefor.semantic_type
     if dynamic_item ~= nil then
       local protocol = payload.dynamic
+      local sequence = payload.collection_seq
       if type(protocol) ~= "table" or type(protocol.collection) ~= "string"
+          or math.type(sequence) ~= "integer" or sequence < 1
           or (protocol.kind ~= "item" and protocol.kind ~= "complete") then
         return nil, string.format(
           "actor '%s' emitted an invalid DynamicList protocol event on '%s'",
@@ -392,19 +394,19 @@ function M:factory_output_fields(id, wire, payload)
       end
       local route = streams[wire]
       if route == nil then
-        route = { completed = {} }
+        route = { cursor = 0 }
         streams[wire] = route
       end
-      if route.completed[protocol.collection] then
+      if sequence <= route.cursor then
         return nil, string.format(
           "actor '%s' emitted after DynamicList completion on '%s'",
           tostring(id), tostring(wire))
       end
       local stream = route.active
       if stream == nil then
-        stream = { collection = protocol.collection, next_index = 0 }
+        stream = { collection = protocol.collection, sequence = sequence, next_index = 0 }
         route.active = stream
-      elseif protocol.collection ~= stream.collection then
+      elseif protocol.collection ~= stream.collection or sequence ~= stream.sequence then
         return nil, string.format(
           "actor '%s' changed DynamicList collection on '%s'",
           tostring(id), tostring(wire))
@@ -422,7 +424,7 @@ function M:factory_output_fields(id, wire, payload)
           "actor '%s' emitted an invalid DynamicList completion on '%s'",
           tostring(id), tostring(wire))
       else
-        route.completed[protocol.collection] = true
+        route.cursor = sequence
         route.active = nil
       end
     elseif payload.value == nil or type(host) ~= "table"
@@ -464,10 +466,10 @@ function M:factory_output_fields(id, wire, payload)
       routed_payload.semantic_value = payload.semantic_value
     end
   end
-  if routed_payload == payload and payload.control_metadata ~= nil then
+  if routed_payload == payload and (payload.control_metadata ~= nil or payload.collection_seq ~= nil) then
     routed_payload = {}
     for key, value in pairs(payload) do
-      if key ~= "control_metadata" then routed_payload[key] = value end
+      if key ~= "control_metadata" and key ~= "collection_seq" then routed_payload[key] = value end
     end
   end
   return {
@@ -482,6 +484,7 @@ function M:factory_output_fields(id, wire, payload)
     product_position = -1,
     payload = routed_payload,
     control_metadata = plain_data.copy(payload.control_metadata),
+    collection_seq = payload.collection_seq,
   }
 end
 

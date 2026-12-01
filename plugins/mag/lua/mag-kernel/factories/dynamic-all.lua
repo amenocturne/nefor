@@ -32,7 +32,7 @@ function M.construct(id, params, emit)
       or type(params.item_schema.root) ~= "table" then
     return nil, string.format("dynamic-all '%s': item_schema is required", tostring(id))
   end
-  local active, completed, stopped = nil, {}, false
+  local active, cursor, stopped = nil, 0, false
   local instance = { id = id }
 
   local function failure(kind, protocol)
@@ -42,15 +42,17 @@ function M.construct(id, params, emit)
   end
 
   function instance.deliver(activation)
-    local message = (((activation or {}).messages or {})[1] or {}).message or {}
+    local input = (((activation or {}).messages or {})[1] or {})
+    local message = input.message or {}
+    local sequence = input.arrival and input.arrival.collection_seq
     local protocol = message.dynamic
     if stopped or type(protocol) ~= "table" or type(protocol.collection) ~= "string"
-        or completed[protocol.collection] then
+        or math.type(sequence) ~= "integer" or sequence <= cursor then
       return failure("dynamic_all_invalid_protocol", protocol)
     end
     if active == nil then
-      active = { collection = protocol.collection, next_index = 0, values = {} }
-    elseif protocol.collection ~= active.collection then
+      active = { collection = protocol.collection, sequence = sequence, next_index = 0, values = {} }
+    elseif protocol.collection ~= active.collection or sequence ~= active.sequence then
       return failure("dynamic_all_collection_changed", protocol)
     end
     if protocol.kind == "item" then
@@ -72,7 +74,7 @@ function M.construct(id, params, emit)
         root = { kind = "list", item = params.item_schema.root } },
       value = nefor.json.mark_array(active.values),
     }
-    completed[active.collection] = true
+    cursor = sequence
     active = nil
     emit({ kind = OUTPUT, from = id, value = { content = content },
       messages = { { role = "user", content = content } } })
@@ -82,7 +84,6 @@ function M.construct(id, params, emit)
   function instance.handle_kill()
     stopped = true
     active = nil
-    completed = {}
   end
   function instance.handle_drain()
     if active ~= nil then

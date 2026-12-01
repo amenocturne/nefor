@@ -172,6 +172,7 @@ function M:derived(arrival, descriptor, wire, value, semantic_value, constructor
     product_position = -1,
     payload = payload,
     control_metadata = arrival.control_metadata,
+    collection_seq = preserve and arrival.collection_seq or nil,
     observation = observation,
     observation_shape = observation_shape,
   })

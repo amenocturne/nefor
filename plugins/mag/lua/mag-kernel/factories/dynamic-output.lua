@@ -26,10 +26,10 @@ M.declaration = {
   signals = { "kill", "drain" },
 }
 
-function M.construct(id, _, emit)
+function M.construct(id, _, emit, deps)
   -- A traversal can receive the next collection while earlier workers are
   -- still running. Join results and the count only within their collection.
-  local pending, completed, stopped = {}, {}, false
+  local pending, cursor, stopped = {}, 0, false
   local instance = { id = id }
 
   local function failure(kind, value)
@@ -38,37 +38,46 @@ function M.construct(id, _, emit)
       value = { kind = kind, actor = id, value = value } }
   end
 
-  local function finish_if_ready(collection, state)
+  local function finish_if_ready(sequence, collection, state)
     if state.count == nil or state.received ~= state.count then return nil end
-    pending[collection] = nil
-    completed[collection] = true
+    pending[sequence] = nil
+    -- This is a new stream: worker completion can reorder input collections.
+    local output_sequence = deps.next_collection_seq()
     for index = 0, state.count - 1 do
-      emit({ kind = OUTPUT, from = id, value = state.values[index],
+      emit({ kind = OUTPUT, from = id, collection_seq = output_sequence, value = state.values[index],
         semantic_value = state.semantic_values[index], dynamic = {
           kind = "item", collection = collection, index = index,
         } })
     end
-    emit({ kind = OUTPUT, from = id, dynamic = {
+    emit({ kind = OUTPUT, from = id, collection_seq = output_sequence, dynamic = {
       kind = "complete", collection = collection, count = state.count,
     } })
     return { status = "ok" }
   end
 
   function instance.deliver(activation)
-    local message = (((activation or {}).messages or {})[1] or {}).message or {}
+    local input = (((activation or {}).messages or {})[1] or {})
+    local message = input.message or {}
+    local sequence = input.arrival and input.arrival.collection_seq
     local envelope = message.value
     local value = type(envelope) == "table" and envelope.value or nil
     local constructor = type(envelope) == "table" and envelope.constructor or nil
     if stopped or (constructor ~= "Item" and constructor ~= "Complete")
         or type(value) ~= "table" or type(value.collection) ~= "string"
-        or completed[value.collection] then
+        or math.type(sequence) ~= "integer" or sequence < 1 then
       return failure("dynamic_output_invalid_value", value)
     end
     local collection = value.collection
-    local state = pending[collection]
+    local state = pending[sequence]
     if state == nil then
-      state = { received = 0, max_index = -1, values = {}, semantic_values = {} }
-      pending[collection] = state
+      -- Counts arrive in stream order, before queued workers can finish.
+      -- Older sequences can still deliver worker results only while pending.
+      if sequence <= cursor then return failure("dynamic_output_invalid_value", value) end
+      cursor = sequence
+      state = { collection = collection, received = 0, max_index = -1, values = {}, semantic_values = {} }
+      pending[sequence] = state
+    elseif collection ~= state.collection then
+      return failure("dynamic_output_invalid_value", value)
     end
     if constructor == "Item" then
       if type(value.index) ~= "number" or value.index < 0 or value.index % 1 ~= 0
@@ -91,12 +100,12 @@ function M.construct(id, _, emit)
       end
       state.count = value.count
     end
-    return finish_if_ready(collection, state)
+    return finish_if_ready(sequence, collection, state)
   end
 
   function instance.handle_kill()
     stopped = true
-    pending, completed = {}, {}
+    pending = {}
   end
   function instance.handle_drain()
     if next(pending) ~= nil then

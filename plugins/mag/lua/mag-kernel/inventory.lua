@@ -210,7 +210,7 @@ end
 -- instance is built here: construction is lazy — the routing layer constructs
 -- via the factory at the actor's first satisfied input contract
 -- (actor-model.md, Lifecycle).
-local function do_spawn(self, actor)
+local function do_spawn(self, actor, index_sequence)
   local existing = self.actors[actor.id]
   if existing then
     -- Monotone lifecycle: an id that already exists (alive or dead) never
@@ -240,6 +240,7 @@ local function do_spawn(self, actor)
     outputs = actor.outputs,
     semantic_strict = actor.semantic_strict == true,
     spec = spec_of(actor),
+    operation_collection_seq = index_sequence,
     state = ALIVE,
     mailbox = {},
   }
@@ -282,6 +283,7 @@ local function do_kill(self, id)
   -- Unroute; the id stays in the map as a tombstone so the lifecycle stays
   -- monotone (spawn can never revive it). A registered-but-unconstructed
   -- actor dies the same way: the spec drops, no instance ever exists.
+  entry.operation_collection_seq = nil
   entry.state = DEAD
   entry.mailbox = {}
   -- Notify the routing layer so it drops the instance (when one was
@@ -295,10 +297,10 @@ end
 -- contract in the modification resolves before the first delivery can
 -- construct + fire an actor. Returns the set of ids spawned by this
 -- modification.
-local function execute(self, mod)
+local function execute(self, mod, index_sequences)
   local created = {}
   for _, actor in ipairs(mod.actors or {}) do
-    if do_spawn(self, actor) then
+    if do_spawn(self, actor, index_sequences and index_sequences[actor.id]) then
       created[actor.id] = true
     end
   end
@@ -325,14 +327,14 @@ end
 -- before the first lifecycle mutation. Observers use this narrow seam to
 -- publish metadata that must precede actor-spawn events without publishing it
 -- for rejected modifications.
-function M.apply(self, mod, before_execute)
+function M.apply(self, mod, before_execute, index_sequences)
   local _spawned, err = validate(self, mod)
   if err then
     self.log.error(string.format("modification rejected: %s", err))
     return { ok = false, error = err }
   end
   if before_execute then before_execute() end
-  local created = execute(self, mod)
+  local created = execute(self, mod, index_sequences)
   return { ok = true, spawned = created }
 end
 
@@ -360,6 +362,14 @@ end
 -- The live instance record for `id`, or nil. Callers must not mutate it.
 function M.get(self, id)
   return self.actors[id]
+end
+
+-- Consume the private operation input at lazy construction, not from authored params.
+function M.take_operation_collection_seq(self, id)
+  local record = self.actors[id]
+  local sequence = record.operation_collection_seq
+  record.operation_collection_seq = nil
+  return sequence
 end
 
 -- Iterate every actor record: `for id, record in inv.pairs() do ... end`.
@@ -417,8 +427,8 @@ function M.new(opts)
     -- (bare-VM fold tests), the check is skipped.
     registry = opts.registry,
   }
-  self.apply = function(mod, before_execute)
-    return M.apply(self, mod, before_execute)
+  self.apply = function(mod, before_execute, index_sequences)
+    return M.apply(self, mod, before_execute, index_sequences)
   end
   self.clear = function()
     return M.clear(self)
@@ -427,6 +437,7 @@ function M.new(opts)
     return M.state_of(self, id)
   end
   self.get = function(id)
+  self.take_operation_collection_seq = function(id) return M.take_operation_collection_seq(self, id) end
     return M.get(self, id)
   end
   self.pairs = function()

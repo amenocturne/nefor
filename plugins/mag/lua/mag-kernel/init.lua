@@ -375,7 +375,7 @@ local function new_run_context(meta)
 
   -- Actor outputs share terminal and operation observation before routing
   -- performs per-actor persistence and lifecycle publication.
-  local function observe_typed_output(endpoint, wire, output)
+  local function observe_typed_output(endpoint, wire, output, collection_seq)
     if ctx.operation_failed or ctx.run_failed then return false end
     ctx.emission_seq = ctx.emission_seq + 1
     for _, operation in ipairs(ctx.operations) do
@@ -385,6 +385,7 @@ local function new_run_context(meta)
         local value = output.semantic_value
         if value == nil then value = output.value end
         ctx.operation_queue[#ctx.operation_queue + 1] = {
+          collection_seq=collection_seq,
           operation=operation, emission_seq=ctx.emission_seq,
           source={endpoint=plain_data.copy(endpoint),wire=wire}, value=plain_data.copy(value),
         }
@@ -412,6 +413,11 @@ local function new_run_context(meta)
   -- tool.result dispatches to exactly one context (bus_response below tries
   -- each run; unique ids make at most one claim it).
   local cap_seq = 0
+  local collection_seq = 0
+  local function next_collection_seq()
+    collection_seq = collection_seq + 1
+    return collection_seq
+  end
   local topo
   local router
   local function publish_synthetic_result(actor, result, wire, descriptor, type_id, constructor_id, payload, observation)
@@ -468,7 +474,7 @@ local function new_run_context(meta)
       end)
     end,
     observe_output = function(actor, wire, output, arrival, persist_occurrence)
-      local accepted = observe_typed_output({constructor="ActorEndpoint",value={id=actor}}, wire, output)
+      local accepted = observe_typed_output({constructor="ActorEndpoint",value={id=actor}}, wire, output, arrival.collection_seq)
       if accepted == false then return false end
       return true, topo:observe_result({constructor="ActorEndpoint",value={id=actor}}, wire, arrival,
         function(result, transformed)
@@ -614,6 +620,8 @@ local function new_run_context(meta)
     for _, endpoint in ipairs(record.outputs or {}) do outputs[endpoint.wire] = true end
     local deps = {
       outputs = outputs,
+      next_collection_seq = next_collection_seq,
+      operation_collection_seq = inv.take_operation_collection_seq(record.id),
       compaction = ctx.compaction.facet(record.id),
       conversation = {
         id = actor_conversation_id,
@@ -698,7 +706,7 @@ local function new_run_context(meta)
         ctx.operation_error = string.format("operation %q materialization failed: %s",
           trigger.operation.id, tostring(materialize_error))
       else
-        local outcome = apply_typed_delta(ctx, delta)
+        local outcome = apply_typed_delta(ctx, delta, trigger.collection_seq)
         if not outcome.ok then
           ctx.operation_error = string.format("operation %q delta rejected: %s",
             trigger.operation.id, tostring(outcome.error or "unknown rejection"))
@@ -876,7 +884,7 @@ apply_with_logical_nodes = function(ctx, modification, opts)
   return result
 end
 
-apply_typed_delta = function(ctx, mod)
+apply_typed_delta = function(ctx, mod, collection_seq)
   if type(mod) ~= "table" then
     return { ok = false, error = "a typed run requires a delta object" }
   end
@@ -905,8 +913,15 @@ apply_typed_delta = function(ctx, mod)
     end
   end
   local prepared = plain_data.copy(mod)
-  for _, spec in ipairs(prepared.actors or {}) do spec.semantic_strict = true end
+  local index_sequences = {}
+  for _, spec in ipairs(prepared.actors or {}) do
+    spec.semantic_strict = true
+    if spec.factory == "nefor.factory.dynamic-index" or spec.factory == "dynamic-index" then
+      index_sequences[spec.id] = collection_seq
+    end
+  end
   return apply_with_logical_nodes(ctx, prepared, {
+    index_sequences = index_sequences,
     before_execute = function()
       ctx.router:register_type_declarations(prepared.types)
     end,

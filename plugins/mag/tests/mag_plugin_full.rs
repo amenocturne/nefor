@@ -1,5 +1,6 @@
 #[path = "support/canonical_conversation.rs"]
 mod canonical_conversation;
+mod dynamic_list_lua;
 mod topology_lua;
 
 pub mod bridge {
@@ -1185,6 +1186,9 @@ pub mod kernel {
             );
             let items = draft.as_array().unwrap();
             assert_eq!(model_arrivals.len(), items.len() + 2, "{model_arrivals:?}");
+            assert!(model_arrivals
+                .iter()
+                .all(|e| e["value"].get("collection_seq").is_none()));
             let marker = &model_arrivals[items.len()]["value"];
             let collection = marker["dynamic"]["collection"].as_str().unwrap();
             for (index, item) in items.iter().enumerate() {
