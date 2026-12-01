@@ -652,12 +652,12 @@ impl Broker {
                     self.handle_inbound_tick(id, msg).await;
                 }
                 while let Ok(id) = self.writer_rx.try_recv() {
-                    self.settle_writer_failure(id);
+                    self.settle_writer_failure(id).await;
                 }
             }
-            self.observe_local_deadlines();
+            self.observe_local_deadlines().await;
             for id in finished_exits {
-                self.account_exit(id);
+                self.account_exit(id).await;
             }
             self.drain_engine_envelopes();
             if self.has_pending_dispatch() {
@@ -668,12 +668,12 @@ impl Broker {
             // terminate every still-owned process tree and keep consuming exit
             // watchers so teardown cannot turn children into unaccounted work.
             if shutdown_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                self.force_terminate_all();
+                self.force_terminate_all().await;
                 shutdown_deadline = None;
                 forced_exit_deadline = Some(Instant::now() + Duration::from_secs(2));
             }
             if forced_exit_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                self.account_unreaped_processes();
+                self.account_unreaped_processes().await;
                 return BrokerStopReason::Shutdown;
             }
 
@@ -735,7 +735,7 @@ impl Broker {
                     self.handle_inbound_tick(conn_id, msg).await;
                 }
                 Some(conn_id) = self.writer_rx.recv() => {
-                    self.settle_writer_failure(conn_id);
+                    self.settle_writer_failure(conn_id).await;
                 }
                 Some((conn_id, outcome)) = self.exit_rx.recv() => {
                     self.handle_exit(conn_id, outcome).await;
@@ -892,7 +892,7 @@ impl Broker {
         // Closed-connection notices teardown last so any in-flight
         // batched lines from a peer that just closed still flushed above.
         for (id, reason) in closed_msgs {
-            self.handle_reader_closed(id, reason);
+            self.handle_reader_closed(id, reason).await;
         }
     }
 
@@ -955,7 +955,7 @@ impl Broker {
         }
     }
 
-    fn handle_reader_closed(&mut self, id: ConnectionId, reason: ReaderEnd) {
+    async fn handle_reader_closed(&mut self, id: ConnectionId, reason: ReaderEnd) {
         let kind = match reason {
             ReaderEnd::Eof => {
                 self.force_close(id);
@@ -964,10 +964,9 @@ impl Broker {
                     .get(&id)
                     .is_some_and(|record| !record.has_watcher)
                 {
-                    self.settle_writer_failure(id);
+                    self.settle_writer_failure(id).await;
                     if let Some(record) = self.conns_by_id.remove(&id) {
                         record.reader.abort();
-                        record.writer.abort();
                         if let Some(stderr) = record.stderr {
                             stderr.abort();
                         }
@@ -979,18 +978,21 @@ impl Broker {
             ReaderEnd::InvalidUtf8 => "invalid_utf8",
             ReaderEnd::LineTooLong => "frame_too_large",
         };
-        if !self.settle_writer_failure(id) {
+        if !self.settle_writer_failure(id).await {
             self.transport_failed(id, "read", kind);
         }
     }
 
-    fn settle_writer_failure(&mut self, id: ConnectionId) -> bool {
+    async fn settle_writer_failure(&mut self, id: ConnectionId) -> bool {
         let Some(record) = self.conns_by_id.get_mut(&id) else {
             return false;
         };
-        // Teardown and the writer's send race at close: a committed failure
-        // remains readable even if the wakeup is delayed or already consumed.
-        record.writer_failure.close();
+        // Abort cancels a pending write, not a poll already running on another
+        // thread. Let that poll publish its result before draining the one-shot.
+        if !record.writer.is_finished() {
+            record.writer.abort();
+            let _ = (&mut record.writer).await;
+        }
         let Ok(reason) = record.writer_failure.try_recv() else {
             return false;
         };
@@ -1010,7 +1012,6 @@ impl Broker {
         record.closing = true;
         record.close_deadline = Some(now + Duration::from_millis(2000));
         record.reader.abort();
-        record.writer.abort();
         if let Some(stderr) = &record.stderr {
             stderr.abort();
         }
@@ -1032,7 +1033,7 @@ impl Broker {
         }
     }
 
-    fn observe_local_deadlines(&mut self) {
+    async fn observe_local_deadlines(&mut self) {
         let now = Instant::now();
         let expired: Vec<_> = self
             .conns_by_id
@@ -1045,13 +1046,12 @@ impl Broker {
             })
             .collect();
         for id in expired {
-            self.settle_writer_failure(id);
+            self.settle_writer_failure(id).await;
             let Some(record) = self.conns_by_id.get_mut(&id) else {
                 continue;
             };
             record.close_deadline = None;
             record.reader.abort();
-            record.writer.abort();
             if let Some(stderr) = &record.stderr {
                 stderr.abort();
             }
@@ -1084,14 +1084,13 @@ impl Broker {
             .collect()
     }
 
-    fn account_exit(&mut self, id: ConnectionId) {
-        self.settle_writer_failure(id);
+    async fn account_exit(&mut self, id: ConnectionId) {
+        self.settle_writer_failure(id).await;
         let Some(record) = self.conns_by_id.remove(&id) else {
             return;
         };
         let name = record.name.as_str().to_owned();
         record.reader.abort();
-        record.writer.abort();
         if let Some(stderr) = record.stderr {
             stderr.abort();
         }
@@ -1137,11 +1136,11 @@ impl Broker {
         }
     }
 
-    fn force_terminate_all(&mut self) {
+    async fn force_terminate_all(&mut self) {
         self.host.terminate_runtime_processes();
         let ids: Vec<_> = self.conns_by_id.keys().copied().collect();
         for id in ids {
-            self.settle_writer_failure(id);
+            self.settle_writer_failure(id).await;
             let Some(record) = self.conns_by_id.get_mut(&id) else {
                 continue;
             };
@@ -1149,7 +1148,6 @@ impl Broker {
                 let _ = terminate.send(());
             }
             record.reader.abort();
-            record.writer.abort();
             if let Some(stderr) = &record.stderr {
                 stderr.abort();
             }
@@ -1162,10 +1160,10 @@ impl Broker {
         }
     }
 
-    fn account_unreaped_processes(&mut self) {
+    async fn account_unreaped_processes(&mut self) {
         let ids: Vec<ConnectionId> = self.conns_by_id.keys().copied().collect();
         for id in ids {
-            self.settle_writer_failure(id);
+            self.settle_writer_failure(id).await;
             let Some(record) = self.conns_by_id.remove(&id) else {
                 continue;
             };
@@ -1741,6 +1739,94 @@ mod tests {
         run.await.unwrap();
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn eof_waits_for_an_overflow_detected_before_publication() {
+        use std::io;
+        use std::sync::mpsc::{channel, Receiver, Sender};
+        use std::task::{Context, Poll};
+        use tokio::io::AsyncWrite;
+
+        struct PausedSink {
+            writing: Sender<()>,
+            resume_write: Receiver<()>,
+            dropping: Sender<()>,
+            resume_drop: Receiver<()>,
+        }
+        impl AsyncWrite for PausedSink {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                self.writing.send(()).unwrap();
+                self.resume_write
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap();
+                Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+        impl Drop for PausedSink {
+            fn drop(&mut self) {
+                let _ = self.dropping.send(());
+                let _ = self.resume_drop.recv_timeout(Duration::from_secs(3));
+            }
+        }
+
+        let shared = shared_state();
+        let host = build_host(&shared, "function dispatch(log) end");
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let (_peer, mut transport) = make_transport();
+        let (writing, started) = channel();
+        let (finish_write, resume_write) = channel();
+        let (dropping, detected) = channel();
+        let (finish_drop, resume_drop) = channel();
+        transport.writer = Box::pin(PausedSink {
+            writing,
+            resume_write,
+            dropping,
+            resume_drop,
+        });
+        let id = broker.attach_transport(transport, pn("slow"));
+        let ops = BrokerOps::new(Arc::clone(&shared));
+        ops.deliver(pn("slow"), "first".into()).unwrap();
+        started.recv_timeout(Duration::from_secs(3)).unwrap();
+        for _ in 0..=DEFAULT_QUEUE_CAPACITY {
+            ops.deliver(pn("slow"), "payload".into()).unwrap();
+        }
+        finish_write.send(()).unwrap();
+        // No IO fault or Close: the sink drops while run_writer returns overflow,
+        // before its caller can send the reason on the one-shot.
+        detected.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(
+            broker
+                .conns_by_id
+                .get_mut(&id)
+                .unwrap()
+                .writer_failure
+                .try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        let mut eof = std::pin::pin!(broker.handle_reader_closed(id, ReaderEnd::Eof));
+        assert!(futures::poll!(&mut eof).is_pending());
+        finish_drop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), eof)
+            .await
+            .unwrap();
+        assert_eq!(
+            engine_facts(&shared),
+            vec![serde_json::json!({
+                "kind": "engine.plugin_transport_failed", "plugin": "slow",
+                "phase": "write", "reason": {"kind": "queue_overflow"}
+            })]
+        );
+    }
+
     #[tokio::test]
     async fn overflow_survives_eof_from_the_last_transport_without_a_watcher() {
         let shared = shared_state();
@@ -1823,11 +1909,11 @@ mod tests {
             // Take the deadline path while the broker has yet to handle the wakeup.
             if global_shutdown {
                 broker.begin_shutdown();
-                broker.force_terminate_all();
+                broker.force_terminate_all().await;
             } else {
                 broker.force_close(id);
                 broker.conns_by_id.get_mut(&id).unwrap().close_deadline = Some(Instant::now());
-                broker.observe_local_deadlines();
+                broker.observe_local_deadlines().await;
             }
             assert_eq!(termination.try_recv(), Ok(()));
             let facts = engine_facts(&shared);
