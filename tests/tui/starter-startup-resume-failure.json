@@ -11,6 +11,7 @@
     {"kind": "wait_text", "text": "startup-missing-fixture", "timeout_ms": 10000},
     {"kind": "wait_text", "text": "does not exist", "timeout_ms": 10000},
     {"kind": "key", "key": "Escape"},
+    {"kind": "wait_not_text", "text": "Startup resume failed", "timeout_ms": 10000},
     {"kind": "type", "text": "/quit"},
     {"kind": "key", "key": "Enter"},
     {"kind": "wait_exit", "timeout_ms": 10000},
