@@ -621,8 +621,9 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
         let route = envelopes
             .iter()
             .find(|e| {
-                e["from"] == "tool-gate"
-                    && e["body"]["kind"] == "basic-tools.tool.invoke"
+                e["from"] == "mag"
+                    && e["body"]["kind"] == "tool-gate.tool.invoke"
+                    && e["body"]["file_approval"].is_number()
                     && e["body"]["args"]["path"] == *path
             })
             .unwrap();
@@ -666,14 +667,7 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
             let expected = match (e["from"].as_str(), b["kind"].as_str()) {
                 (Some("basic-tools"), Some("tool.result")) if b["id"] == route["body"]["id"] => {
                     assert_eq!(b["output"].as_str(), Some(full.as_str()));
-                    assert!(deliveries.insert("source to gate"));
-                    1
-                }
-                (Some("tool-gate"), Some("tool.result"))
-                    if b["id"] == route["body"]["caller_id"] =>
-                {
-                    assert_eq!(b["output"].as_str(), Some(full.as_str()));
-                    assert!(deliveries.insert("gate to caller"));
+                    assert!(deliveries.insert("source to MAG"));
                     1
                 }
                 (Some("conversation-manager"), Some("conversation.fact.recorded"))
@@ -699,7 +693,7 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
                 e["from"]
             );
         }
-        assert_eq!(deliveries, ["gate to caller", "source to gate"].into());
+        assert_eq!(deliveries, ["source to MAG"].into());
         assert!(
             settlement.is_some(),
             "missing canonical settlement for {call_id}"
@@ -1298,6 +1292,7 @@ nefor.bus.on_event("*", function(entry)
       or body.kind == "sessions.replay.end"
       or body.kind == "sessions.flush_request" or body.kind == "sessions.flush_done"
       or body.kind == "tool.result" or body.kind == "basic-tools.tool.invoke"
+      or body.kind == "basic-tools.file.execute"
 or body.kind == "tool-gate.tool.invoke" or body.kind == "tool.register"
 or body.kind == "action.request" or body.kind == "action.result"
 or body.kind == "action.cancel" or body.kind == "mag.run_result" then
@@ -1466,11 +1461,10 @@ end }
     assert!(bounded.len() < 2 * 1024 * 1024);
     assert!(native[0]["body"]["error"].is_null());
     assert!(
-        trace
-            .iter()
-            .any(|row| row["body"]["kind"] == "basic-tools.tool.invoke"
-                && row["body"]["name"] == "read_file"),
-        "later work in same physical tool process"
+        trace.iter().any(|row| row["from"] == "mag"
+            && row["body"]["kind"] == "basic-tools.file.execute"
+            && row["body"]["name"] == "read_file"),
+        "MAG dispatches the later read through the configured file source"
     );
     assert!(trace
         .iter()
@@ -1668,7 +1662,7 @@ fn unusable_tool_call_answers_with_the_callers_available_tools() {
     );
     let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
     assert!(
-        !trace.contains("basic-tools.tool.invoke"),
+        !trace.contains("basic-tools.file.execute") && !trace.contains("basic-tools.tool.invoke"),
         "no rejected call reaches a tool source"
     );
 }
