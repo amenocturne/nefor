@@ -365,3 +365,37 @@ fn full_queries_reject_oversized_replies_without_blocking_small_queries() {
         }
     }
 }
+
+#[test]
+fn inspection_availability_uses_native_filesystem_without_changing_canonical_preview() {
+    use nefor::events::EventBus;
+    use nefor::lua::LuaHost;
+    use nefor::ncp::{BrokerOps, BrokerShared, PluginRegistry};
+    use nefor::paths::DataDir;
+    use std::sync::{Arc, Mutex};
+
+    let data = tempfile::TempDir::new().expect("isolated engine data");
+    let host = LuaHost::new(
+        Arc::new(EventBus::new()),
+        Arc::new(Mutex::new(PluginRegistry::new())),
+        Arc::new(Mutex::new(BrokerOps::new(Arc::new(Mutex::new(
+            BrokerShared::default(),
+        ))))),
+        DataDir::new(data.path().to_path_buf()),
+    )
+    .expect("create engine Lua host with native fs");
+    let lua_root = repo_root().join("lua");
+    host.exec_str(
+        "inspection-native-path.lua",
+        &format!(
+            "package.path = \"{0}/?.lua;{0}/?/init.lua\"; package.searchers = {{ package.searchers[2] }}; package.cpath = ''",
+            lua_root.display(),
+        ),
+    )
+    .expect("use file-only loader");
+    host.exec_str(
+        "inspection_native_artifact_test.lua",
+        include_str!("../../tests/lua/conversation-manager/inspection_native_artifact_test.lua"),
+    )
+    .expect("native fs probe must change the indicator, not replayed provider text");
+}
