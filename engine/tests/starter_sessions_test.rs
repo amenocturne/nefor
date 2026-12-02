@@ -1676,6 +1676,23 @@ fn owned_decode_preserves_complete_replay_and_canonical_reconstruction() {
 }
 
 #[test]
+fn cooperative_replay_attributes_image_evidence_to_the_saved_producer() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("stub");
+    set_package_path(&lua).expect("paths");
+    lua.load("package.searchers = { package.searchers[2] }; package.cpath = ''")
+        .exec()
+        .expect("file-only loader");
+    lua.load(include_str!(
+        "../../tests/lua/sessions/cooperative_image_provenance_test.lua"
+    ))
+    .exec()
+    .expect("cooperative replay producer provenance");
+}
+
+#[test]
 fn malformed_interchunk_start_does_not_partition_image_evidence() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("stub");
@@ -1975,4 +1992,26 @@ async fn provider_session_start_is_classified_on_live_dispatch_and_attachment() 
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn cooperative_image_evidence_reconstructs_manager_and_independent_lead() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("stub");
+    lua.load(format!(
+        r#"package.path = "{0}/?.lua;{0}/?/init.lua"
+        package.searchers = {{ package.searchers[2] }}
+        package.cpath = ''"#,
+        lua_dir().display(),
+    ))
+    .exec()
+    .expect("file-only loader");
+    lua.load(include_str!(
+        "../../tests/lua/conversation-manager/image_producer_test.lua"
+    ))
+    .set_name("image_producer_test.lua")
+    .call::<()>("composed")
+    .expect("reconstruct both producers and keep live evidence independent");
 }

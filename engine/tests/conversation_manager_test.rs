@@ -220,6 +220,42 @@ fn conversation_manager_tool_result_lookup_contract() {
         .unwrap_or_else(|error| panic!("tool_result_lookup_test.lua failed:\n{error}"));
 }
 
+fn image_producer_scenario(scenario: &str) {
+    let lua = Lua::new();
+    let nefor = lua.create_table().expect("create nefor table");
+    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    lua.globals().set("nefor", nefor).expect("set nefor global");
+    lua.load(format!(
+        r#"package.path = "{0}/?.lua;{0}/?/init.lua"
+        package.searchers = {{ package.searchers[2] }}
+        package.cpath = ''"#,
+        repo_root().join("lua").display(),
+    ))
+    .exec()
+    .expect("file-only loader");
+    lua.load(include_str!(
+        "../../tests/lua/conversation-manager/image_producer_test.lua"
+    ))
+    .set_name("image_producer_test.lua")
+    .call::<()>(scenario)
+    .unwrap_or_else(|error| panic!("image producer scenario {scenario} failed:\n{error}"));
+}
+
+#[test]
+fn image_producer_live_handoff() {
+    image_producer_scenario("live");
+}
+
+#[test]
+fn image_producer_cold_import_and_seeded_reconstruction() {
+    image_producer_scenario("seeded");
+}
+
+#[test]
+fn image_producer_cooperative_chunks() {
+    image_producer_scenario("cooperative");
+}
+
 #[test]
 fn full_queries_reject_oversized_replies_without_blocking_small_queries() {
     use std::sync::{Arc, Mutex};

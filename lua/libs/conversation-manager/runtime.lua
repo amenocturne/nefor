@@ -6,6 +6,7 @@ local manager = require("libs.conversation-manager")
 local domain = manager.domain
 local projection = require("libs.conversation-manager.projection")
 local service_lib = require("libs.conversation-manager.service")
+local evidence = require("libs.conversation-manager.image-evidence")
 local replay = require("libs.sessions.replay")
 local images = require("libs.conversation-manager.image-occurrences")
 
@@ -39,18 +40,20 @@ function M.validate_import(rows)
   local json_null = nefor.json.decode("null")
   local store = manager.new()
   local media = images.new(function(id) return store:peek(id) end)
+  local saved_lane = evidence.saved_reader(json_null)
   for index, entry in ipairs(rows) do
     if type(entry.payload) == "string" and entry.payload ~= "" then
       local ok, decoded = pcall(json_decode.owned, entry.payload)
       local body = ok and type(decoded) == "table" and decoded.body
       if (entry.target == nil or entry.target == json_null) and type(body) == "table" then
-        local _, err = media:observe(body, decoded.from)
+        local lane = saved_lane(entry, decoded)
+        local _, err = media:observe(lane, body, decoded.from)
         if (decoded.from == "conversation-manager" or not images.has_acceptance(body)) and not err then
           if body.kind == conversation_protocol.fact_rejected.kind then
-            err = media:reject(body)
+            err = media:reject(lane, body)
           elseif imported_fact(entry, body, json_null) then
             local event, commit
-            event, err, commit = media:resolve(body)
+            event, err, commit = media:resolve(lane, body)
             if not err then
               local _
               _, err = store:apply_recorded(event)
@@ -79,7 +82,7 @@ function M.build(options)
   end) or function(payload) return nefor.engine.try_send(payload) end
   local check_frame = options.check_frame
     or function(payload) return nefor.engine.check_frame(payload) end
-  local history = replay.reader()
+  local classify = evidence.reader()
   local historical = false
   local replay_active = options.replay_active or function() return historical end
 
@@ -223,8 +226,8 @@ function M.build(options)
     append_fact(fact, attempt)
   end
 
-  local function handle_recorded(body, imported)
-    local event, resolution_error, commit = media:resolve(body)
+  local function handle_recorded(body, lane, imported)
+    local event, resolution_error, commit = media:resolve(lane, body)
     if resolution_error then
       if not imported then diagnose(body.event, resolution_error) end
       return
@@ -988,12 +991,12 @@ function M.build(options)
   }
 
   local catch_up_handler = require("nefor.message_type").receiver {
-    [conversation_protocol.fact_recorded] = function(body, from)
-      if from == "conversation-manager" or not images.has_acceptance(body) then handle_recorded(body) end
+    [conversation_protocol.fact_recorded] = function(body, from, lane)
+      if from == "conversation-manager" or not images.has_acceptance(body) then handle_recorded(body, lane) end
     end,
-    [conversation_protocol.fact_rejected] = function(body, from)
+    [conversation_protocol.fact_rejected] = function(body, from, lane)
       if from ~= "conversation-manager" then return end
-      local err = media:reject(body)
+      local err = media:reject(lane, body)
       if err then diagnose(body, err) end
     end,
     [conversation_protocol.usage_expose] = handle_usage_expose,
@@ -1040,23 +1043,22 @@ function M.build(options)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
 
+    local is_history, lane, control = classify(entry, decoded)
     local attempt, observation_error
-    if (not entry.historical or import_opening) and entry.target == nil then
-      attempt, observation_error = media:observe(body, decoded.from)
+    if not entry.historical or import_opening then
+      attempt, observation_error = media:observe(lane, body, decoded.from)
     end
     if entry.historical then
       -- Imported controls and requests never enter the legacy chunk reader
       -- or any live handler. The original bus already contains the facts.
       if import_opening and entry.target == nil
           and (decoded.from == "conversation-manager" or not images.has_acceptance(body)) then
-        if imported_fact(entry, body) then handle_recorded(body, true) end
-        if body.kind == conversation_protocol.fact_rejected.kind then media:reject(body) end
+        if imported_fact(entry, body) then handle_recorded(body, lane, true) end
+        if body.kind == conversation_protocol.fact_rejected.kind then media:reject(lane, body) end
       end
       return
     end
-    historical = history(entry, decoded)
-
-    local control = replay.bus_control(entry, decoded)
+    historical = is_history
     if control == session_protocol.session_end.kind then
       if not replay_active() and replay.same_session(active_session, body) then
         active_session = nil
@@ -1067,7 +1069,7 @@ function M.build(options)
       return
     end
     if control == session_protocol.session_start.kind then
-      if replay_active() then return end
+      if historical or replay_active() then return end
       if import_opening and body.resume_id == import_opening then
         session_id = body.session_id
       else
@@ -1093,7 +1095,7 @@ function M.build(options)
       return
     end
     local fold = catch_up_handler(body.kind)
-    if fold then fold(body, decoded.from); return end
+    if fold then fold(body, decoded.from, lane); return end
     if before_attachment then return end
     local handle_conversation = conversation_handler(body.kind)
     if body.kind == conversation_protocol.fact_append.kind then handle_append(body, attempt, observation_error); return end

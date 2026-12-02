@@ -328,6 +328,26 @@ Live rows between chunks are still live, and the frontend remains in resume
 mode until the matching `sessions.resume_done`. The session writer appends
 live bus rows, not copies of reconstructed rows.
 
+Cooperative `sessions.replay.start` may carry `source_producer_id` for
+image evidence. This identifies the original producer, not the live
+opening's `producer_id`. The session actor derives it from validated saved
+broadcast `session_start` events for the file's session, without replaying
+those controls. Frames do not straddle producer changes; several frames
+may name the same source. `libs.sessions.replay.reader()` returns this ID
+as its third value for broadcast step events inside a correlated frame.
+Missing or malformed source metadata leaves attribution unknown without
+changing replay classification. Only the matching replay end closes the
+frame, using the existing opening IDs. This metadata does not apply to
+live traffic or to exact originals inserted by `seed_log`.
+
+Conversation-manager and agentic-loop both use that classification before
+correlating image evidence. A chunk end does not discard unfinished evidence
+from the same source; a source change or retirement of the opening does. Live
+rows between chunks use separate evidence, even when the producer IDs match.
+Cold readers use the original saved starts only to partition evidence. Across
+these partitions, canonical facts, accepted receipts, and occurrence uniqueness
+remain part of the same fold.
+
 This is not a full historical import. The reader still projects the stored
 log for reconstruction. `engine.send` creates a new step-origin row with a new
 outer timestamp; `deliver` and `deliver_batch` go to a peer's stdin without

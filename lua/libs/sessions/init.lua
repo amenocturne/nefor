@@ -17,7 +17,7 @@
 --   sessions.session_end   { session_id }
 --   sessions.transition_failed { operation, request_id?, session_id?, message, resume_id? }
 --   sessions.resume_loading { session_id, request_id?, resume_id }
---   sessions.replay.start   { session_id, request_id?, resume_id, count }
+--   sessions.replay.start   { session_id, request_id?, resume_id, count, source_producer_id? }
 --   sessions.replay.progress { session_id, request_id?, resume_id, replayed, total }
 --   sessions.replay.end     { session_id, request_id?, resume_id }
 --   sessions.resume_done    { session_id, request_id?, replayed, resume_id }
@@ -358,6 +358,7 @@ local function new(options, test_hooks)
     local progress_step = math.max(1, math.ceil(total / MAX_PROGRESS_UPDATES))
     local next_progress = progress_step
     local delivered = 0
+    local source_producer_id
 
     local function step()
       if generation ~= state.replay_generation then
@@ -366,9 +367,9 @@ local function new(options, test_hooks)
 
       local chunk_start = cursor()
       if chunk_start == nil then return end
-      local replayed_entries = 0
       local replay_entries = {}
-      while replayed_entries < REPLAY_CHUNK_ENTRIES do
+      local chunk_producer_id = source_producer_id
+      while #replay_entries < REPLAY_CHUNK_ENTRIES do
         local offset = cursor()
         if offset == nil then return end
         if offset >= total then break end
@@ -392,10 +393,16 @@ local function new(options, test_hooks)
           if ok and type(decoded) == "table" and decoded.origin == "step"
               and type(decoded.payload) == "string" then
             local saved = event.decode(decoded)
-            if reconstructive_payload(saved) and (decoded.target == nil or (type(decoded.target) == "string"
+            if saved and replay.bus_control(decoded, saved.decoded) == session_protocol.session_start.kind
+                and saved.body.session_id == session_id then
+              -- The original start is evidence, not a control to republish.
+              -- If this chunk already has rows, the next chunk uses the new ID.
+              source_producer_id = saved.body.producer_id
+              if source_producer_id ~= chunk_producer_id and #replay_entries > 0 then break end
+              chunk_producer_id = source_producer_id
+            elseif reconstructive_payload(saved) and (decoded.target == nil or (type(decoded.target) == "string"
                 and not (images.is_image_append(saved.body) or images.is_action_image(saved.body) or images.is_action_request(saved.body)))) then
               replay_entries[#replay_entries + 1] = decoded
-              replayed_entries = replayed_entries + 1
             end
           end
         end
@@ -415,7 +422,7 @@ local function new(options, test_hooks)
       -- single chunk larger than REPLAY_CHUNK_BYTES.
       send_control(session_protocol.replay_start {
         session_id = session_id, request_id = request_id, resume_id = resume_id,
-        count = total,
+        count = total, source_producer_id = chunk_producer_id,
       })
       for _, decoded in ipairs(replay_entries) do
         nefor.engine.send(decoded.payload, decoded.target)

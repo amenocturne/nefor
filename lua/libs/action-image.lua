@@ -1,7 +1,6 @@
 -- A routed image's occurrence token names one action.result, not a file.
 local event = require("core.event")
 local action = require("nefor.action_protocol")
-local session = require("nefor.session_protocol")
 local replay = require("libs.sessions.replay")
 local model_context = require("nefor.image_media")
 local json = require("nefor.json_copy")
@@ -38,12 +37,11 @@ function M.events(rows, limit)
     if type(row) == "table" and replay.broadcast_step(row) then
       local ev = event.decode(row)
       if ev and ev.decoded.type == "event" and text(ev.decoded.from) then
-        -- Saved starts partition evidence, but have no live control authority.
-        local start = replay.event_control(ev.decoded) == session.session_start.kind and ev.body
+        local producer = replay.original_producer(row, ev.decoded)
         -- The cooperative projection never sends session_start. A new
         -- producer also ends any incomplete frame left by a dead process.
-        if start and start.producer_id ~= producer_id then
-          producer_id, producer_first = start.producer_id, i
+        if producer and producer ~= producer_id then
+          producer_id, producer_first = producer, i
           history = replay.reader()
         end
         -- seed_log marks the original rows, not emissions into this frame.

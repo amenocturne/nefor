@@ -16,6 +16,7 @@ local envelope        = require("core.envelope")
 local ids             = require("core.ids")
 local result_text     = require("nefor.mag_result_text")
 local error_value     = require("nefor.error")
+local evidence = require("libs.conversation-manager.image-evidence")
 local replay = require("libs.sessions.replay")
 local images = require("libs.conversation-manager.image-occurrences")
 local conversation_projection = require("libs.agentic-loop.conversation_projection")
@@ -209,7 +210,7 @@ local function new(opts, test_hooks)
         and state.pending_system_seed == nil
   end
 
-  local history = replay.reader()
+  local classify = evidence.reader()
   local media = images.new(function(id) return state.conversation:folded(id) end)
   local historical = false
 
@@ -1938,21 +1939,22 @@ local function new(opts, test_hooks)
     local body = decoded.body
     local kind = body.kind
 
-    if entry.target == nil then
-      media:observe(body, decoded.from)
+    local is_history, lane, control = classify(entry, decoded)
+    if not entry.historical then historical = is_history end
+    if lane then
+      media:observe(lane, body, decoded.from)
       if decoded.from == "conversation-manager" and kind == conversation_protocol.fact_rejected.kind then
-        local err = media:reject(body)
+        local err = media:reject(lane, body)
         if err then nefor.log.error("agentic-loop: image rejection mismatch", err) end
       end
     end
     if entry.historical and (entry.target ~= nil or kind ~= conversation_protocol.fact_recorded.kind) then return end
-    if not entry.historical then historical = history(entry, decoded) end
     -- Engine shutdown — sessions handles persistence; nothing for us.
     if kind == actor_protocol.shutdown.kind then return end
 
     if kind == conversation_protocol.fact_recorded.kind then
-      if decoded.from ~= "conversation-manager" and require("libs.conversation-manager.image-occurrences").has_acceptance(body) then return end
-      local event, err, commit = media:resolve(body)
+      if decoded.from ~= "conversation-manager" and images.has_acceptance(body) then return end
+      local event, err, commit = media:resolve(lane, body)
       if not err then
         err = state.conversation:apply_recorded(event, state.conversation_id)
         if not err and commit then commit() end
@@ -1981,7 +1983,6 @@ local function new(opts, test_hooks)
       return
     end
 
-    local control = replay.bus_control(entry, decoded)
     if control == session_protocol.session_end.kind then
       if not replay.same_session(active_session, body) then return end
       active_session = nil

@@ -66,19 +66,19 @@ local function key_for(from, id)
 end
 
 function M.new(lookup_conversation)
-  local pending, attempts, actions, used_actions, accepted = {}, {}, {}, {}, {}
-  local requests, routes = {}, {}
+  -- Keep identity and deduplication global, without retaining transient bytes.
+  local attempts, tokens, used_actions, accepted = {}, {}, {}, {}
   local fold = {}
 
   function fold:reset()
-    pending, attempts, actions, used_actions, accepted = {}, {}, {}, {}, {}
-    requests, routes = {}, {}
+    attempts, tokens, used_actions, accepted = {}, {}, {}, {}
   end
 
   -- Request/correlation IDs can restart with the process. The action token
   -- and append ID identify persisted occurrences, not the pending route IDs.
-  function fold:observe(body, from)
-    if not nonempty(from) then return end
+  function fold:observe(lane, body, from)
+    if not lane or not nonempty(from) then return end
+    local requests, routes, actions, pending = lane.requests, lane.routes, lane.actions, lane.pending
     if M.is_action_request(body) and nonempty(body.id) and nonempty(body.executor) then
       local key = key_for(from, body.id)
       if requests[key] ~= nil then requests[key] = false else
@@ -105,7 +105,7 @@ function M.new(lookup_conversation)
     if body.kind == tool.result.kind and model_context.is_image_reference(body.output)
         and body.error == nil and body.error_code == nil and nonempty(body.id) then
       local settled = actions[body.output.occurrence]
-      if settled then
+      if settled and tokens[body.output.occurrence] ~= false then
         local route = routes[key_for(from, body.id)]
         if route and settled.route == nil and domain.equal(settled.reference, body.output)
             and (not route.direct or (body.name == "read_image" and type(settled.tool_source) == "table"
@@ -119,7 +119,7 @@ function M.new(lookup_conversation)
         elseif settled.route and not settled.route.direct and from == settled.route.gate and body.id == settled.route.correlation
             and body.name == "read_image" and domain.equal(settled.reference, body.output) then
           if settled.source.correlation then
-            actions[body.output.occurrence] = false
+            tokens[body.output.occurrence] = false
             if used_actions[body.output.occurrence] then return domain.error("ambiguous_image_occurrence", {}) end
           else
             settled.source.gate, settled.source.correlation = from, body.id
@@ -130,10 +130,13 @@ function M.new(lookup_conversation)
     if body.kind == action.result.kind and nonempty(body.image_occurrence) then
       local request = nonempty(body.caller) and nonempty(body.id) and requests[key_for(body.caller, body.id)]
       local token = body.image_occurrence
-      if actions[token] ~= nil then
-        actions[token] = false
+      if tokens[token] ~= nil then
+        tokens[token] = false
         if used_actions[token] then return domain.error("ambiguous_image_occurrence", {}) end
-      elseif M.is_action_image(body) and nonempty(from) and nonempty(body.id) and nonempty(body.caller)
+      else
+        tokens[token] = true
+      end
+      if tokens[token] == true and M.is_action_image(body) and nonempty(from) and nonempty(body.id) and nonempty(body.caller)
           and body.error == nil and body.error_code == nil and request and request.executor == from then
         requests[key_for(body.caller, body.id)] = nil
         local reference = M.image_metadata(body.output)
@@ -159,7 +162,7 @@ function M.new(lookup_conversation)
     if settled and settled.source.correlation then
       attempt.source = domain.copy(settled.source)
     end
-    attempts[key] = attempt
+    attempts[key] = true
     -- Outcomes from the conversation writer follow append order even when
     -- other append requests are already queued ahead of those outcomes.
     local queue = pending[fact.event_id] or { first = 1, last = 0 }
@@ -174,7 +177,7 @@ function M.new(lookup_conversation)
     local value = media(fact)
     if model_context.is_image_media(value) and value.occurrence == nil then return fact end
     if not model_context.is_image_reference(value) then return domain.error("invalid_image_occurrence", {}) end
-    if attempt.action == false or actions[value.occurrence] == false then
+    if tokens[value.occurrence] == false then
       return domain.error("ambiguous_image_occurrence", {})
     end
     if not attempt.source then return domain.error("missing_image_occurrence", {}) end
@@ -204,11 +207,12 @@ function M.new(lookup_conversation)
     return { append = attempt.identity, source = attempt.source }
   end
 
-  local function take(event, receipt)
+  local function take(lane, event, receipt)
     if type(event) ~= "table" or not nonempty(event.event_id) or type(receipt) ~= "table" then
       return domain.error("invalid_image_occurrence", {})
     end
-    local queue = pending[event.event_id]
+    local pending = lane and lane.pending
+    local queue = pending and pending[event.event_id]
     local attempt = queue and queue[queue.first]
     if not attempt then return domain.error("missing_image_occurrence", {}) end
     if event.conversation_id ~= attempt.fact.conversation_id or not domain.equal(receipt.append, attempt.identity) then
@@ -220,16 +224,16 @@ function M.new(lookup_conversation)
     return attempt
   end
 
-  function fold:reject(body)
+  function fold:reject(lane, body)
     if body.image_acceptance == nil then return end
-    local attempt, err = take(body, body.image_acceptance)
+    local attempt, err = take(lane, body, body.image_acceptance)
     if attempt and not domain.equal(body.image_acceptance, fold:receipt(attempt)) then
       return { code = "image_occurrence_mismatch", context = {} }
     end
     return err
   end
 
-  function fold:resolve(body)
+  function fold:resolve(lane, body)
     local event = body.event
     local value = media(event)
     if body.image_acceptance == nil and body.image_append_occurrence == nil then
@@ -237,7 +241,7 @@ function M.new(lookup_conversation)
       return domain.error("invalid_image_occurrence", {})
     end
     if body.image_append_occurrence ~= nil then return domain.error("invalid_image_occurrence", {}) end
-    local attempt, err = take(event, body.image_acceptance)
+    local attempt, err = take(lane, event, body.image_acceptance)
     if not attempt then return nil, err end
     local fact
     fact, err = self:prepare(attempt)

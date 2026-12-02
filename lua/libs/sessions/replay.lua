@@ -54,8 +54,8 @@ function M.supplementary_control(from, body)
   if body.kind == protocol.resume_loading.kind or body.kind == protocol.replay_progress.kind then return body.kind end
 end
 
-function M.broadcast_step(entry)
-  return entry.origin == "step" and entry.target == nil
+function M.broadcast_step(entry, json_null)
+  return entry.origin == "step" and (entry.target == nil or entry.target == json_null)
 end
 
 function M.original_broadcast_step(entry)
@@ -65,6 +65,14 @@ end
 function M.bus_control(entry, envelope)
   if M.original_broadcast_step(entry) then
     return M.event_control(envelope)
+  end
+end
+
+-- Saved starts identify producers without conferring live control authority.
+function M.original_producer(entry, envelope, json_null)
+  if M.broadcast_step(entry, json_null)
+      and M.event_control(envelope) == protocol.session_start.kind then
+    return envelope.body.producer_id
   end
 end
 
@@ -89,9 +97,12 @@ end
 
 -- The second return value names only a validated chunk delimiter. An
 -- unmatched lookalike is ordinary traffic, unless it is itself in a chunk.
+-- The third return value is the original producer for broadcast replay
+-- events, if known. It is not the producer of the live opening.
 function M.reader()
   local opening
   local in_chunk = false
+  local source_producer_id
   return function(entry, envelope)
     -- Seeded rows are exact originals, never cooperative frame emissions.
     if entry.historical then return true end
@@ -101,9 +112,12 @@ function M.reader()
       local same_opening = M.same_opening(opening, body)
       if kind == protocol.replay_start.kind and not in_chunk and same_opening then
         in_chunk = true
+        -- Optional image attribution does not affect framing or NCP reservation.
+        source_producer_id = text(body.source_producer_id) and body.source_producer_id or nil
         return true, "start"
       elseif kind == protocol.replay_end.kind and in_chunk and same_opening then
         in_chunk = false
+        source_producer_id = nil
         return false, "end"
       elseif not in_chunk then
         if kind == protocol.session_start.kind then
@@ -118,6 +132,9 @@ function M.reader()
           opening = nil
         end
       end
+    end
+    if in_chunk and M.broadcast_step(entry) and envelope and envelope.type == "event" then
+      return true, nil, source_producer_id
     end
     return in_chunk
   end
