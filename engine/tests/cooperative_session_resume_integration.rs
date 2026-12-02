@@ -326,7 +326,8 @@ async fn cooperative_resume_rebuilds_tui_across_multiple_replay_chunks() {
         .collect();
     let mut lifecycle = Vec::new();
     let mut replayed_messages = Vec::new();
-    let mut projected_messages_completed = 0usize;
+    let mut compact_completions = 0usize;
+    let mut full_completions = 0usize;
     let mut progress_values = Vec::new();
     let mut replay_frame_sizes = Vec::new();
     let mut current_replay_frame = None;
@@ -358,10 +359,25 @@ async fn cooperative_resume_rebuilds_tui_across_multiple_replay_chunks() {
                 }
             }
             "conversation.projection.delta"
-                if envelope["body"]["change"]["kind"] == "message_completed"
-                    && envelope["body"]["change"]["message"]["role"] == "user" =>
+                if envelope["body"]["change"]["kind"] == "message_completed" =>
             {
-                projected_messages_completed += 1;
+                let change = &envelope["body"]["change"];
+                let message = match (change.get("completed_text_message"), change.get("message")) {
+                    (Some(compact), None) => {
+                        assert!(change.get("context_messages").is_none());
+                        compact_completions += 1;
+                        compact
+                    }
+                    (None, Some(full)) => {
+                        full_completions += 1;
+                        full
+                    }
+                    _ => panic!("expected exactly one completion projection variant: {change}"),
+                };
+                assert_eq!(message["role"], "user");
+                assert_eq!(message["status"], "completed");
+                let index = compact_completions + full_completions - 1;
+                assert_eq!(message["id"], format!("fixture-message-{index}"));
             }
             "sessions.replay.end" => replay_frame_sizes.push(
                 current_replay_frame
@@ -440,7 +456,7 @@ async fn cooperative_resume_rebuilds_tui_across_multiple_replay_chunks() {
 
         if resume_done_replayed.is_some()
             && replayed_messages.len() == REPLAY_MESSAGES
-            && projected_messages_completed == REPLAY_MESSAGES
+            && compact_completions + full_completions == REPLAY_MESSAGES
         {
             break;
         }
@@ -453,6 +469,11 @@ async fn cooperative_resume_rebuilds_tui_across_multiple_replay_chunks() {
     assert_eq!(
         replayed_messages, expected_messages,
         "all fixture messages must replay exactly in order"
+    );
+    assert_eq!(
+        (compact_completions, full_completions),
+        (REPLAY_MESSAGES, 0),
+        "every plain-text fixture completion must arrive in compact form"
     );
     assert_eq!(replay_frame_sizes, vec![64, 64, 2]);
     assert!(

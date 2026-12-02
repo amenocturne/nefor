@@ -903,6 +903,10 @@ do
       assert(wire.change.message == nil and wire.change.context_messages == nil)
       assert(compact.text == nil and compact.content == nil and compact.display_text == nil)
       local reconstructed = codec.decode(wire.change)
+      eq(compact.terminal.duration_ms, 42, event_id .. ": compact duration")
+      eq(compact.terminal.finish_reason, "stop", event_id .. ": compact finish reason")
+      eq(reconstructed.message.terminal.duration_ms, 42, event_id .. ": decoded duration")
+      eq(reconstructed.message.terminal.finish_reason, "stop", event_id .. ": decoded finish reason")
       assert(reconstructed.message.chunks ~= reconstructed.context_messages[1].chunks)
     end
     local full = { kind = wire.kind, conversation_id = wire.conversation_id,
@@ -947,7 +951,7 @@ do
       assert(store:apply_recorded(body_at(#emitted - 1).event))
     end
     check(case.id .. ":end", case.interrupt and "message_interrupted" or "message_completed",
-      { message_id = case.id, completion = { duration_ms = 42, finish_reason = "stop" } }, case.compact)
+      { message_id = case.id, duration_ms = 42, finish_reason = "stop" }, case.compact)
   end
 
   local fixture = { kind = "message_completed", message = { id = "fixture", text = "custom" } }

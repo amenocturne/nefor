@@ -121,7 +121,11 @@ local function observe(entry)
     resume_done = true
     edit_after_replay()
   elseif resumed and kind == "conversation.projection.delta" and not body.replay
-      and body.change.kind == "message_completed" and body.change.message.id == "edited" then
+      and body.change.kind == "message_completed" then
+    local change = body.change
+    assert((change.completed_text_message ~= nil) ~= (change.message ~= nil), "expected one completion variant")
+    local message = change.completed_text_message or change.message
+    if message.id ~= "edited" then return end
     assert(body.sequence == witness.sequence + 3)
     assert(table.concat(publication, ",") == "fact,delta")
     local c = assert(writer:owned("rewind"))
