@@ -4434,11 +4434,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             )
             .await
             .expect("load admission");
-        let completion = compiler
-            .running
-            .join_next()
-            .await
-            .expect("load task");
+        let completion = compiler.running.join_next().await.expect("load task");
         compiler
             .settle(&out_tx, &in_rx, &host, completion)
             .await
