@@ -52,7 +52,7 @@ function M.new(opts)
 
   -- A post-emission observer may only bind to known writes that are still
   -- pending. It is not a barrier and does not change write settlement.
-  function broker.watch_feedback(owner, event_ids, receipt, abort)
+  function broker.watch_feedback(owner, event_ids, receipt, abort, keep_for_writer)
     if #event_ids == 0 or #event_ids > 64 then return end
     local ids = {}
     for _, id in ipairs(event_ids) do
@@ -60,7 +60,7 @@ function M.new(opts)
       if not w or w.status ~= "pending" or w.watch or ids[id] then return end
       ids[id] = true
     end
-    local watch = { owner = owner, ids = ids, receipt = receipt, abort = abort }
+    local watch = { owner = owner, ids = ids, receipt = receipt, abort = abort, keep_for_writer = keep_for_writer == true }
     watchers[watch] = true
     for id in pairs(ids) do writes[id].watch = watch end
     return function() cancel_watch(watch) end
@@ -215,7 +215,9 @@ function M.new(opts)
           if not ok then
             cancel_watch(watch)
             if opts.observer_failed then pcall(opts.observer_failed) end
-          elseif not next(watch.ids) then watchers[watch] = nil end
+          elseif not next(watch.ids) and not watch.keep_for_writer then
+            watchers[watch] = nil
+          end
         end
       end
       if kind == conversation_protocol.fact_rejected.kind then return w ~= nil end

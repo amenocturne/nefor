@@ -256,15 +256,18 @@ local function new(options, test_hooks)
 
   local function send_control(body)
     body.producer_id = producer_id
-    if body.kind == session_protocol.session_start.kind then
+    local env = { type = "event", from = "sessions", ts = nefor.engine.now(), body = body }
+    if body.kind == session_protocol.session_start.kind and state.writer_opening_id then
       body.writer_opening_id = state.writer_opening_id
+      local ok, enriched = pcall(function()
+        local wire = json.encode(env)
+        if nefor.engine.check_frame(wire) then return wire end
+      end)
+      if ok and enriched then nefor.engine.send(enriched); return end
+      -- Never increase the required start frame beyond the admission limit.
+      body.writer_opening_id = nil
     end
-    nefor.engine.send(json.encode({
-      type = "event",
-      from = "sessions",
-      ts   = nefor.engine.now(),
-      body = body,
-    }))
+    nefor.engine.send(json.encode(env))
   end
 
   persistence_failed = function(message)

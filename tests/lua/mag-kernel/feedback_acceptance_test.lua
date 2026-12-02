@@ -110,3 +110,35 @@ assert(scoped.watch_feedback(owner, {two.result_event_id}, noop, function() erro
 scoped.interrupt("done")
 scoped.pump()
 assert(barriers == 2 and failed_receipts == 3)
+
+-- A run can be interrupted or an actor detached after the manager accepted
+-- the complete cohort but before the later evidence carrier reaches the VM.
+-- Keep the exact original bytes until that interval closes.
+for _, disposition in ipairs({"interrupt", "detach"}) do
+  local opening = "writer-opening"
+  local exact = "original batch bytes"
+  local writer = require("feedback-writer-cohort")
+  local discarded, saved, manager_done = false, nil, false
+  local pending = require("compaction-broker").new {
+    emit = function() end, live = function() return true end, complete = function() end,
+  }
+  local result_id, completion_id = "w-result", "w-completion"
+  local join = writer(opening, { result_id, completion_id }, function() discarded = true end)
+  for _, id in ipairs({ result_id, completion_id }) do
+    pending.emit({ kind = "message_completed", event_id = id, conversation_id = "conv" })
+  end
+  local consumed = 0
+  assert(pending.watch_feedback("worker", { result_id, completion_id }, function(body)
+    consumed = consumed + 1
+    join.canonical(body.event.event_id, body.event.sequence)
+    if consumed == 2 then manager_done = true; join.exact_acceptance() end
+  end, function() join.terminal(); saved = exact end, true))
+  for seq, id in ipairs({result_id, completion_id}) do
+    assert(pending.event("conversation-manager", {kind="conversation.fact.recorded",
+      duplicate=false,event={kind="message_completed",event_id=id,sequence=seq,conversation_id="conv"}}))
+  end
+  assert(manager_done and saved == nil and not discarded)
+  if disposition == "interrupt" then pending.interrupt("stop") else pending.detach_owner("worker") end
+  join.written(result_id, 1, opening); join.written(completion_id, 2, opening)
+  assert(saved == exact and not discarded, disposition)
+end

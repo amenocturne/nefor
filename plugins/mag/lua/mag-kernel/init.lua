@@ -543,7 +543,9 @@ local function new_run_context(meta)
         turn_id = turn_id, run_id = ctx.run_id, actor_id = destination }, expected,
         writer_cohort.exact_acceptance, handoff.fallback, writer_cohort.canonical)
       if observer then
-        cancel_watch = ctx.compaction.watch_feedback(destination, event_ids, observer.observe, observer.fallback)
+        -- Keep abort registration through the manager-to-writer interval.
+        -- The acceptance observer itself is already done in that interval.
+        cancel_watch = ctx.compaction.watch_feedback(destination, event_ids, observer.observe, handoff.fallback, true)
       end
       if not cancel_watch then
         handoff.fallback(); return
