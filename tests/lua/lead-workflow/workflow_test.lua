@@ -3,6 +3,11 @@
 -- `crates/nefor/tests/starter_lead_workflow_test.rs`. Mirrors the
 -- harness pattern in `starter_agentic_workflow_test.rs`.
 
+-- Load Lua files from this checkout; keep the explicit mock preload below.
+package.path = _repo_root .. "/lua/?.lua;" .. _repo_root .. "/lua/?/init.lua;"
+  .. _repo_root .. "/examples/nefor-agent/?.lua;" .. _repo_root .. "/examples/nefor-agent/?/init.lua"
+package.searchers = { package.searchers[1], package.searchers[2] }
+
 local workflow_factory = require("libs.lead-workflow")
 local json = nefor.json
 local lw
@@ -426,13 +431,31 @@ local function writer_modification()
   }
 end
 
+local function invocation(session_id, principal, capability_id, actor_id, run_id)
+  capability_id = capability_id or "r-provenance/cap-1"
+  return {
+    session_id = session_id,
+    run_id = run_id or "run-provenance",
+    run_scope = capability_id:match("^([^/]+)/") or "r-provenance",
+    actor_id = actor_id or (principal == "lead" and "lead.run-tool" or "worker.run-tool"),
+    capability_id = capability_id,
+    principal = principal,
+    creator_policy = "Default",
+    conversation_id = (actor_id or (principal == "lead" and "lead.run-tool" or "worker.run-tool"))
+      .. ":conversation",
+  }
+end
+
 local function invoke_tool(id, name, args)
+  local creator = name == "mag-apply" and invocation(sessions.current_id(), "lead") or nil
   feed("tool-gate", {
     kind = "lead-workflow.tool.invoke",
     id   = id,
     name = name,
     args = args or {},
-    operator_ingress = true,
+    invocation = creator,
+    caller_id = creator and creator.capability_id,
+    from = creator and creator.actor_id,
     approval_policy = "Default",
   })
 end
@@ -625,21 +648,6 @@ local function invoke_tool_with_metadata(id, name, args, metadata)
     name = name,
     args = args or {},
   })
-end
-
-local function invocation(session_id, principal, capability_id, actor_id, run_id)
-  capability_id = capability_id or "r-provenance/cap-1"
-  return {
-    session_id = session_id,
-    run_id = run_id or "run-provenance",
-    run_scope = capability_id:match("^([^/]+)/") or "r-provenance",
-    actor_id = actor_id or (principal == "lead" and "lead.run-tool" or "worker.run-tool"),
-    capability_id = capability_id,
-    principal = principal,
-    creator_policy = "Default",
-    conversation_id = (actor_id or (principal == "lead" and "lead.run-tool" or "worker.run-tool"))
-      .. ":conversation",
-  }
 end
 
 local function write_mag_file(id, file, content)
@@ -4114,14 +4122,64 @@ do
       end
     end
 
-    configured()
-    invoke_tool("operator-apply", "mag-apply", { file = "operator-apply.mag", content = READ_ONLY_MAG })
-    local load = assert(find_call(decode_calls(), function(c) return c.body.kind == "mag.load" end))
-    feed("mag", { kind = "mag.loaded", in_reply_to = load.body.id, hash = "sha256:operator",
-      factory_contracts = factory_contracts(), artifact = program({ agent("operator-child", "Default") }) })
-    assert_eq(gate.answers["operator-apply"].decision, "safe", "explicit operator ingress admits Default agents")
-    local execute = assert(find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end))
-    assert_eq(execute.body.parent_run_id, nil, "operator ingress does not borrow a parent run")
+    for _, status in ipairs({ "completed", "killed", "rejected" }) do
+      configured()
+      local session_id = sessions.current_id()
+      local loop = agentic_loop._internals
+      local request_id = "unrelated-lead-request"
+      local request = loop.request_lifecycle:accept(request_id, session_id)
+      loop.request_lifecycle:acquire(request_id, "turn:lead-live", session_id)
+      loop.state.current_turn = { run_id = "lead-live", request_ids = { request_id } }
+      loop.state.conversation_id = "lead-conversation"
+      assert_eq(agentic_loop.current_request_ids()[1], request_id)
+
+      feed("tool-gate", { kind = "lead-workflow.tool.invoke", id = "operator-apply", name = "mag-apply",
+        operator_ingress = true, approval_policy = "Default",
+        args = { file = "operator-apply.mag", content = READ_ONLY_MAG } })
+      local load = assert(find_call(decode_calls(), function(c) return c.body.kind == "mag.load" end))
+      assert_eq(lw.cancel_request(request_id), 0, "lead request cancellation cannot invalidate operator compilation")
+      feed("mag", { kind = "mag.loaded", in_reply_to = load.body.id, hash = "sha256:operator",
+        factory_contracts = factory_contracts(), artifact = program({ agent("operator-child", "Default") }) })
+      assert_eq(gate.answers["operator-apply"].decision, "safe", "explicit operator ingress admits Default agents")
+      local execute = assert(find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end))
+      local run_id = execute.body.run_id
+      assert_eq(execute.body.session_id, session_id, "operator execution remains in its session")
+      assert_eq(execute.body.parent_run_id, nil, "operator ingress does not borrow a parent run")
+      assert_eq(execute.body.conversation_id, nil, "operator ingress does not borrow the lead conversation")
+      assert_eq(request.obligations["run:" .. run_id], nil, "operator runs do not hold lead obligations")
+      assert_eq(tool_result("operator-apply").body.output.run_id, run_id, "the operator gets its own run handle")
+      if status ~= "rejected" then feed("mag", { kind = "mag.run_started", run_id = run_id }) end
+      assert_eq(lw.cancel_request(request_id), 0, "lead request cancellation cannot interrupt an operator run")
+
+      _test.calls_clear()
+      if status == "rejected" then
+        feed("mag", { kind = "mag.error", in_reply_to = run_id, message = "execute rejected" })
+      else
+        feed("mag", { kind = "mag.run_result", run_id = run_id, status = status,
+          persisted = true, output_path = "/operator/output.json", result = { text = "operator result" } })
+      end
+      local block = assert(find_call(decode_calls(), function(c)
+        return c.body.kind == "chat.graph_result.append" and c.body.run_id == run_id
+      end))
+      assert_eq(block.body.status, status == "completed" and "success" or "failed")
+      if status == "completed" then
+        assert_eq(block.body.output, "output_path: /operator/output.json")
+      end
+      invoke_tool("operator-await", "mag-await", { run_id = run_id })
+      local awaited = assert(tool_result("operator-await")).body
+      if status == "completed" then
+        assert_eq(awaited.output.result.text, "operator result", "await returns the operator result")
+      else
+        assert_true(type(awaited.error) == "string", "await returns the operator failure")
+      end
+      assert_eq(request.outcome, nil, "operator termination cannot set the lead request outcome")
+      assert_eq(request.completed, false, "operator termination cannot complete the lead request")
+      assert_eq(#loop.state.deferred_queue, 0, "operator result does not queue a fresh lead turn")
+      assert_eq(find_call(decode_calls(), function(c)
+        return c.body.kind == "mag.resume_actor" or c.body.kind == "mag.deferred_reply"
+          or c.body.kind == "agentic_loop.request_completed"
+      end), nil, "operator result is not routed to a model or the active request")
+    end
   end
 
   -- A compile failure ends the call with the compiler's message: there is

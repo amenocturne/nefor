@@ -920,7 +920,7 @@ local function new(opts, test_hooks)
     local failed = body.status == "failed" or body.status == "killed"
     local err = body.error
       or (body.status == "killed" and "run killed" or "mag run failed")
-    if failed then record_request_run_failure(run, body, err) end
+    if failed and #run.request_ids > 0 then record_request_run_failure(run, body, err) end
     local results = {}
     if not failed and type(run.terminal) == "string" and body.output_path ~= nil then
       results[run.terminal] = { output = { output_path = body.output_path } }
@@ -978,6 +978,8 @@ local function new(opts, test_hooks)
       emit_mag_result_block(run, failed and "failed" or "success",
         failed and nil or body.output_path, failed and err or nil)
     end
+    -- Operator results remain visible and awaitable, but are not lead input.
+    if run.operator_owned then return end
     local suppress = grace_waiter or termination_waiters or #settled.waiters > 0
     if run.deferred_call_id and (suppress or not run.deferred_acknowledged or run.terminate_reason) then
       if run.deferred_acknowledged then
@@ -1083,7 +1085,9 @@ local function new(opts, test_hooks)
     end
     if not grace and #rejected.waiters == 0 then
       emit_mag_result_block(run, "failed", nil, message)
-      relay_kernel_completion(run, false, nil, "Execute rejected before starting: " .. message)
+      if not run.operator_owned then
+        relay_kernel_completion(run, false, nil, "Execute rejected before starting: " .. message)
+      end
     end
     settle_request_run(run)
     return true
@@ -1144,7 +1148,7 @@ local function new(opts, test_hooks)
       end
       local caller_id = type(metadata) == "table" and metadata.caller_id or nil
       local principal = direct_default_principal or "subagent"
-      if type(caller_id) == "string" and type(al.lead_scoped_id) == "function"
+      if principal ~= "operator" and type(caller_id) == "string" and type(al.lead_scoped_id) == "function"
           and al.lead_scoped_id(caller_id) == true then
         principal = "lead"
       end
@@ -1685,6 +1689,7 @@ local function new(opts, test_hooks)
       file       = args.file,
       run_id     = run_id,
       run_name   = graph_name,
+      operator_owned = provenance.principal == "operator",
       invocation_kind = action == "assess" and "apply" or action,
       invocation_label = args.file,
       session_id = provenance.session_id,
@@ -1728,7 +1733,9 @@ local function new(opts, test_hooks)
 
   local function async_run_ack(pending, body)
     local message
-    if pending.dispatcher_id == nil then
+    if pending.operator_owned then
+      message = "Program submitted to the MAG actor kernel. Use mag-await with this run_id for the terminal result."
+    elseif pending.dispatcher_id == nil then
       message = "Program submitted to the MAG actor kernel. This acknowledgment is not " ..
         "completion; stop this turn and wait for the normal owner-scoped completion " ..
         "notification. Do not call mag-status merely to wait. Synchronously terminal " ..
@@ -1828,6 +1835,7 @@ local function new(opts, test_hooks)
     local run = register_active_run(pending.run_id, inventory, terminal_id,
       pending.firing_id, pending.run_name, pending.session_id, pending.dispatcher_id,
       owner_resume, pending.request_ids)
+    run.operator_owned = pending.operator_owned
     run.deferred_call_id = pending.deferred_call_id
     run.deferred_parent_run_id = pending.deferred_call_id and pending.owner_run_id or nil
     run.logical_nodes = modification.nodes or {}
@@ -1911,7 +1919,8 @@ local function new(opts, test_hooks)
     -- it a stable run identity, recording its turn run as the parent of the runs
     -- it dispatches) so it resolves like every other calling node and the
     -- hardcoded folder name disappears.
-    if provenance.principal == "lead" then
+    -- Operator apply keeps the same source workspace without becoming a lead call.
+    if provenance.principal == "lead" or provenance.principal == "operator" then
       local ws = workspace_store.lead_workspace(provenance.session_id)
       if not ws then return nil, "no data root available" end
       return ws
@@ -1927,8 +1936,8 @@ local function new(opts, test_hooks)
     return node_workspace(provenance.session_id, run, invocation)
   end
 
-  local function mag_workspace(firing_id, args, metadata, tool_name)
-    local provenance, provenance_error = resolve_invocation(metadata, "lead")
+  local function mag_workspace(firing_id, args, metadata, tool_name, direct_principal)
+    local provenance, provenance_error = resolve_invocation(metadata, direct_principal or "lead")
     if not provenance then
       emit_tool_result_err(firing_id, tool_name .. ": " .. provenance_error)
       return nil
@@ -2009,10 +2018,13 @@ local function new(opts, test_hooks)
   end
 
   local function mag_apply_prepare(firing_id, args, metadata, call)
-    local ws, provenance = mag_workspace(firing_id, args, metadata, "mag-apply")
-    if not ws then return end
     local creator_policy, problem = applying_creator(call.request)
     if not creator_policy then return emit_tool_result_err(firing_id, "mag-apply: " .. problem) end
+    -- Successful admission without a kernel invocation is explicit operator ingress,
+    -- not the direct-file helper's lead fallback.
+    local direct_principal = call.request.invocation == nil and "operator" or nil
+    local ws, provenance = mag_workspace(firing_id, args, metadata, "mag-apply", direct_principal)
+    if not ws then return end
     provenance.creator_policy = creator_policy
     local _, source_error
     if args.content ~= nil then
