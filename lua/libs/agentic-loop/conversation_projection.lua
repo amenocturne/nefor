@@ -3,6 +3,7 @@ local M = {}
 local store_factory = require("libs.conversation-manager")
 local canonical = require("libs.conversation-manager.projection")
 local copy = require("nefor.json_copy").copy
+local completed_text = require("nefor.completed_text_projection")
 
 function M.new()
   local store = store_factory.new()
@@ -49,6 +50,7 @@ function M.new()
           or rewinds[conversation_id] ~= delta.sequence then return false end
       messages = canonical.context(folded, { view = "history" }).messages
     elseif change.kind == "message_completed" or change.kind == "message_interrupted" then
+      change = completed_text.decode(change)
       for _, message in ipairs(change.context_messages or {}) do
         messages[#messages + 1] = copy(message)
       end
@@ -61,7 +63,7 @@ function M.new()
       end
     end
     sequence = delta.sequence
-    return true
+    return true, change
   end
 
   function projection:apply_snapshot(snapshot, resume)

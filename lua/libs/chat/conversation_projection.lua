@@ -1,4 +1,5 @@
 local conversation_protocol = require("nefor.conversation_protocol")
+local completed_text = require("nefor.completed_text_projection")
 local chat_text = require("nefor.chat_text")
 local domain = require("libs.conversation-manager.domain")
 local canonical_projection = require("libs.conversation-manager.projection")
@@ -332,7 +333,7 @@ function M.reduce(previous, body)
     return previous, {}
   end
 
-  local change = body.change
+  local change = completed_text.decode(body.change)
   local kind = change.kind
   if replacement then
     snapshot_actions(state, replacement, actions)

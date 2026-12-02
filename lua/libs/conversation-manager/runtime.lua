@@ -179,7 +179,7 @@ function M.build(options)
   local function publish_recorded(event, duplicate, conversation, previous_tool_call_id, attempt)
     send(recorded_fact(event, duplicate, attempt))
     if not duplicate then
-      local delta = projection_delta(event, projection.change(conversation, event, previous_tool_call_id))
+      local delta = projection_delta(event, projection.wire_change(conversation, event, previous_tool_call_id))
       if event.kind == "context_compaction_requested" then
         local sent, err = try_emit(encode(delta))
         if not sent then return admission_failure(err, compaction_too_large) end
@@ -240,7 +240,7 @@ function M.build(options)
     if selected then active_conversation_id = event.conversation_id end
     if imported then return end
     if replay_active() and event.kind ~= "context_compaction_requested" then
-      send(projection_delta(event, projection.change(conversation, event), true))
+      send(projection_delta(event, projection.wire_change(conversation, event), true))
     end
     if selected then
       send(conversation_protocol.active_changed {
@@ -383,7 +383,7 @@ function M.build(options)
       target_history_id = target and domain.copy(target.history_id),
       expected_head = domain.copy(body.expected_head),
     }, function(candidate, recorded)
-      local change = projection.change(candidate, recorded)
+      local change = projection.wire_change(candidate, recorded)
       frames = {
         encode(recorded_fact(recorded, false)),
         encode(projection_delta(recorded, change)),

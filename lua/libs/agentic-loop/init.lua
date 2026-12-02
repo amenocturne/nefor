@@ -1396,7 +1396,9 @@ local function new(opts, test_hooks)
     if change.kind == "conversation_created" then
       if state.pending_conversation_create == nil or body.conversation_id ~= state.conversation_id then return end
     end
-    if not state.conversation:apply_delta(body) then return end
+    local applied, decoded = state.conversation:apply_delta(body)
+    if not applied then return end
+    change = decoded or change
 
     if change.kind == "rewind_committed" then
       -- The chat replaces the old draft and its optimistic human queue. Relay

@@ -231,6 +231,7 @@ append_fact("tool-message", "message_started", {
   tool_call_id = "provider-call-42", tool_name = "read_file",
 })
 delta = append_fact("tool-message-done", "message_completed", { message_id = "tool-message" })
+eq(delta.change.completed_text_message, nil, "tool completion stays full")
 eq(delta.change.message.tool_call_id, "provider-call-42")
 eq(delta.change.message.content.text, "data", "structured tool content stays structured")
 eq(delta.change.message.tool_exchange_id, "call-1", "ordered record points to the canonical settlement")
@@ -867,4 +868,88 @@ do
   eq(rejected(nil), compactable, "a request without a view still allows /compact")
   eq(rejected("history"), "The conversation is too large to compact. Start a new session to continue.",
     "a failed history view rules out /compact")
+end
+
+-- Compare the actual wire publications against the old full projection, then
+-- feed both forms through the reducer APIs (not just through the codec).
+do
+  local manager = require("libs.conversation-manager")
+  local projection = require("libs.conversation-manager.projection")
+  local codec = require("nefor.completed_text_projection")
+  local chat = require("libs.chat.conversation_projection")
+  local lead = require("libs.agentic-loop.conversation_projection")
+  local equal = manager.domain.equal
+  local store = manager.new()
+  local chat_full = chat.reduce(nil, { kind = "conversation.active.changed", conversation_id = "replayed" })
+  local chat_compact = chat_full
+  local lead_full, lead_compact = lead.new(), lead.new()
+  for _, reducer in ipairs({ lead_full, lead_compact }) do
+    assert(reducer:apply_delta({ conversation_id = "replayed", sequence = 0,
+      change = { kind = "conversation_created" } }))
+  end
+
+  local function check(event_id, kind, fields, compact_expected)
+    local wire = append_fact(event_id, kind, fields)
+    local recorded = body_at(#emitted - 1).event
+    local current = actor._internals.get("replayed")
+    assert(store:apply_recorded(recorded))
+    assert(store:peek("replayed").last_sequence == current.last_sequence)
+    local expected = projection.change(store:peek("replayed"), recorded)
+    expected = json.decode(json.encode(expected))
+    assert((wire.change.completed_text_message ~= nil) == compact_expected, event_id)
+    assert(equal(codec.decode(wire.change), expected), event_id)
+    if compact_expected then
+      local compact = wire.change.completed_text_message
+      assert(wire.change.message == nil and wire.change.context_messages == nil)
+      assert(compact.text == nil and compact.content == nil and compact.display_text == nil)
+      local reconstructed = codec.decode(wire.change)
+      assert(reconstructed.message.chunks ~= reconstructed.context_messages[1].chunks)
+    end
+    local full = { kind = wire.kind, conversation_id = wire.conversation_id,
+      sequence = wire.sequence, change = expected }
+    local full_actions, compact_actions
+    chat_full, full_actions = chat.reduce(chat_full, full)
+    chat_compact, compact_actions = chat.reduce(chat_compact, wire)
+    assert(equal(chat_full, chat_compact) and equal(full_actions, compact_actions), event_id)
+    assert(lead_full:apply_delta(full))
+    assert(lead_compact:apply_delta(wire))
+    assert(equal(lead_full:history(), lead_compact:history()), event_id)
+  end
+
+  -- A fresh conversation allows this fixture to exercise actual manager
+  -- publications without depending on the preceding conversation's state.
+  receive({ kind = "sessions.session_end", session_id = "session-2", producer_id = "fixture-producer" }, "sessions")
+  receive({ kind = "sessions.session_start", session_id = "compact-tests", producer_id = "fixture-producer" }, "sessions")
+  emitted = {}
+  replaying = true
+  local creation = { event_id = "replayed-create", conversation_id = "replayed",
+    kind = "created", sequence = 1, provenance = { session = "compact-tests" } }
+  receive({ kind = "conversation.fact.recorded", event = creation }, "recording-fixture")
+  assert(store:apply_recorded(creation))
+  replaying = false
+
+  local text = { kind = "text", data = "\"quoted\" \\ slash\r\n\t 雪 👩🏽‍💻" }
+  for _, case in ipairs({
+    { id = "plain-assistant", role = "assistant", chunks = { text, { kind = "text", data = "" }, text }, compact = true },
+    { id = "plain-user", role = "user", chunks = { text }, delivery_id = "delivery-✓", compact = true },
+    { id = "plain-system", role = "system", chunks = { text }, compact = true },
+    { id = "authored", role = "user", authored_prompt = "custom input", chunks = { text }, compact = false },
+    { id = "reasoning", role = "assistant", chunks = { text, { kind = "reasoning", data = "" } }, compact = false },
+    { id = "native", role = "assistant", chunks = { text, { kind = "native", data = { label = "citation" } } }, compact = false },
+    { id = "structured", role = "assistant", chunks = { text, { kind = "structured", data = { value = "json" } } }, compact = false },
+    { id = "interrupted", role = "assistant", chunks = { text }, interrupt = true, compact = false },
+  }) do
+    append_fact(case.id .. ":start", "message_started", { message_id = case.id, role = case.role,
+      authored_prompt = case.authored_prompt, delivery_id = case.delivery_id })
+    assert(store:apply_recorded(body_at(#emitted - 1).event))
+    for i, chunk in ipairs(case.chunks) do
+      append_fact(case.id .. ":" .. i, "content_chunk_appended", { message_id = case.id, chunk = chunk })
+      assert(store:apply_recorded(body_at(#emitted - 1).event))
+    end
+    check(case.id .. ":end", case.interrupt and "message_interrupted" or "message_completed",
+      { message_id = case.id, completion = { duration_ms = 42, finish_reason = "stop" } }, case.compact)
+  end
+
+  local fixture = { kind = "message_completed", message = { id = "fixture", text = "custom" } }
+  assert(codec.decode(fixture) == fixture and fixture.context_messages == nil)
 end

@@ -4,6 +4,8 @@ local history_path = require("nefor.history_path")
 local model_context = require("libs.model-context")
 local images = require("libs.conversation-manager.image-occurrences")
 
+local completed_text = require("nefor.completed_text_projection")
+
 local M = {}
 
 local function projected_exchange(exchange, omit_settlement_body)
@@ -476,7 +478,7 @@ function M.accepted_compaction(conversation, request_id, sequence)
   return { context = context, request = compaction_request(op) }
 end
 
-function M.change(after, event, previous_tool_call_id)
+local function change_for(after, event, previous_tool_call_id, encode_completed_text)
   local kind = event.kind
   local change = {
     kind = kind, turn_id = event.turn_id, run_id = event.run_id,
@@ -502,6 +504,13 @@ function M.change(after, event, previous_tool_call_id)
     local message = after.message_by_id[event.message_id]
     local tool_batches = {}
     change.message = projected_message(after, message, false, tool_batches, true)
+    if kind == "message_completed" and encode_completed_text then
+      change.completed_text_message = encode_completed_text(change.message)
+      if change.completed_text_message then
+        change.message = nil
+        return change
+      end
+    end
     if kind ~= "message_started" then
       change.context_messages = { domain.copy(change.message) }
       if in_model_history(after, message) then
@@ -567,6 +576,14 @@ function M.change(after, event, previous_tool_call_id)
     change.terminal = domain.copy(after.terminal)
   end
   return change
+end
+
+function M.change(after, event, previous_tool_call_id)
+  return change_for(after, event, previous_tool_call_id)
+end
+
+function M.wire_change(after, event, previous_tool_call_id)
+  return change_for(after, event, previous_tool_call_id, completed_text.encode_message)
 end
 
 return M
