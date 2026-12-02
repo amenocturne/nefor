@@ -3916,6 +3916,15 @@ fn assert_standalone_image_terminal(direct: bool) {
     let raw = env(&rows[terminal])["body"].clone();
     assert_eq!(raw["status"], "completed");
     assert!(raw["in_reply_to"].is_string());
+    let mut starts = rows.iter().map(env).filter_map(|e| {
+        (e["from"] == "mag" && e["body"]["kind"] == "mag.run_started").then(|| e["body"].clone())
+    });
+    let lead = starts.clone().find(|b| b["principal"] == "lead").unwrap();
+    let child = starts.find(|b| b["run_id"] == raw["run_id"]).unwrap();
+    let lead_id = lead["run_id"].as_str().unwrap();
+    assert!(lead.get("parent_run_id").is_none());
+    assert_ne!(child["run_id"], lead_id);
+    assert_eq!(child["parent_run_id"], lead_id);
     assert_eq!(
         raw["result"]["semantic_type"]["name"],
         "nefor.wire.ToolHandle"
@@ -4332,7 +4341,41 @@ fn standalone_image_readback_across_same_engine_resume() {
             .count(),
         2
     );
+    let witness = "image-live-reopen";
+    // The second copy of the root's start is a saved fact inside the replay,
+    // not a new execution. Only the original live run can settle the held read.
+    for kind in ["mag.execute", "mag.run_started"] {
+        let matches = |b: &&Value| b["kind"] == kind && b["run_id"] == witness;
+        let live = bus_bodies[..reopen].iter().find(matches).unwrap();
+        assert!(live.get("parent_run_id").is_none(), "{live}");
+        if kind == "mag.execute" {
+            assert_eq!(live["id"], witness);
+        }
+        assert_eq!(bus_bodies.iter().filter(matches).count(), 2);
+        assert_eq!(
+            bus_bodies[reopen..done]
+                .iter()
+                .filter(matches)
+                .collect::<Vec<_>>(),
+            vec![live]
+        );
+        assert_eq!(
+            durable_bodies.iter().filter(matches).collect::<Vec<_>>(),
+            vec![live]
+        );
+    }
     let terminal = bus_bodies.last().unwrap();
+    assert_eq!(terminal["kind"], "mag.run_result");
+    assert_eq!(terminal["run_id"], witness);
+    assert_eq!(terminal["in_reply_to"], witness);
+    assert_eq!(terminal["status"], "completed");
+    assert_eq!(
+        bus_bodies
+            .iter()
+            .filter(|b| b["run_id"] == witness && b["kind"] == "mag.run_result")
+            .count(),
+        1
+    );
     let images = terminal["result"]["value"]["results"].as_array().unwrap();
     assert_eq!(images.len(), 2);
     let mut expected = Vec::new();

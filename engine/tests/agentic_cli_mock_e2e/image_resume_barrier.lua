@@ -5,16 +5,21 @@ local held, settled_first, resumed, released, session_id
 local hwm = 0
 local witness = 'image-live-reopen'
 local send = nefor.engine.send
--- The starter cancels its own workflows on session_end. Run the same
--- compiled graph as a fixture-owned standalone execute, without giving the
--- starter ownership of this run. Keep genuine teardown and replay in place.
+-- Session teardown cancels starter-owned workflows. Reuse the compiled
+-- program, not the child submission: only the fixture owns this root and
+-- its execute correlation. Leave the real teardown and replay in place.
 function nefor.engine.send(payload, target)
   if target == 'mag' then
     local ev = require('core.event').decode { payload = payload }
-    if ev and ev.kind == 'mag.execute' and ev.decoded.from == 'lead-workflow' then
-      ev.decoded.from = 'image-fixture'
-      ev.body.run_id = witness
-      payload = nefor.json.encode(ev.decoded)
+    if ev and ev.kind == 'mag.execute' and ev.decoded.from == 'lead-workflow'
+        and ev.body.invocation_label == 'witness.mag' then
+      payload = nefor.json.encode {
+        type = 'event', from = 'image-fixture', ts = nefor.engine.now(),
+        body = require('nefor.graph_protocol').execute {
+          id = witness, run_id = witness,
+          session_id = ev.body.session_id, artifact = ev.body.artifact,
+        },
+      }
     end
   end
   return send(payload, target)
@@ -59,9 +64,14 @@ function dispatch(log)
         assert(released == 'waiting')
         released = true
         deliver('basic-tools', held)
-      elseif ev.kind == 'mag.run_result' and body.image_references and released == true then
+      elseif ev.decoded.from == 'mag' and body.in_reply_to == witness
+          and (ev.kind == 'mag.error' or ev.kind == 'mag.run_result') then
+        local ok = ev.kind == 'mag.run_result' and body.status == 'completed' and released == true
         save_prefix(log, i)
-        nefor.engine.defer(function() nefor.engine.shutdown { code = 0, reason = "image fixture complete", grace_ms = 2000 } end)
+        if not ok then io.stderr:write('image fixture: ', nefor.json.encode(body), '\n') end
+        nefor.engine.defer(function() nefor.engine.shutdown {
+          code = ok and 0 or 1, reason = 'image fixture settled', grace_ms = 2000,
+        } end)
       end
     end
   end
