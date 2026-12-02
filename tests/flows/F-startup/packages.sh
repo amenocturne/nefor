@@ -6,7 +6,7 @@ pin=$(git -C "$repo" rev-parse HEAD)
 wrong="${pin%?}0"
 if [[ $wrong == "$pin" ]]; then wrong="${pin%?}1"; fi
 
-fixture="$PWD/package-startup"
+fixture=$(mktemp -d "${TMPDIR:?package fixture requires TMPDIR}/package startup.XXXXXX")
 mkdir -p "$fixture/bin" "$fixture/other"
 git -C "$fixture/other" init -q
 git -C "$fixture/other" -c user.name=fixture -c user.email=fixture@localhost commit -qm 'Different checkout' --allow-empty
@@ -58,7 +58,9 @@ flow_assert F-startup-05 test ! -s "$fixture/stdout"
 flow_assert F-startup-05 grep -Fxq "Installing package loader at $pin" "$fixture/stderr"
 flow_assert F-startup-05 grep -Fq 'nefor: package_bootstrap: exit ' "$fixture/stderr"
 flow_assert F-startup-05 grep -Fq "fatal: '$fixture/missing'" "$fixture/stderr"
-flow_assert F-startup-05 test -z "$(ls -A "$NEFOR_DATA_DIR/package-loader")"
+entries=$(ls -A "$NEFOR_DATA_DIR/package-loader")
+flow_assert F-startup-05 test -z "$entries"
+flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/packages"
 
 # Exercise the production stop with an error returned by the reviewed loader.
 export NEFOR_DATA_DIR="$fixture/loader-error" NEFOR_CONFIG_DIR="$fixture/installed"
@@ -123,6 +125,7 @@ flow_assert F-startup-05 test -z "$(find "$NEFOR_DATA_DIR" -name '*lockfile*' -o
 # bin directory, even when data and PREFIX are in other locations.
 cp -R "$fixture/installed" "$fixture/user-config"
 "$repo/tools/stamp-starter-packages.sh" --user-install "$fixture/user-config/config/packages.lua"
+export HOME="$fixture/home"
 mkdir -p "$fixture/user-prefix/bin" "$HOME/.local/share/nefor/bin"
 cp "$bundle/bin/nefor" "$fixture/user-prefix/bin/nefor"
 cp "$plugins/"* "$HOME/.local/share/nefor/bin/"

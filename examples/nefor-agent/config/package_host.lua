@@ -32,14 +32,10 @@ M.fs = {
     return "missing"
   end,
   stage = function(parent)
-    local token, err = os.tmpname()
-    if not token then return nil, err end
-    os.remove(token)
-    local dir = parent .. "/.stage-" .. token:match("[^/]+$")
-    local ok
-    ok, err = outcome(fs.mkdir_p(dir))
+    local ok, err = outcome(fs.mkdir_p(parent))
     if not ok then return nil, err end
-    return dir
+    -- Keep staging on the destination filesystem for the final rename.
+    return fs.temp_dir(parent)
   end,
   rename = os.rename,
   remove_tree = function(path) return outcome(fs.remove_dir_all(path)) end,

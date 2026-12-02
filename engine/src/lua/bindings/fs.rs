@@ -6,6 +6,9 @@
 //! Boolean-shaped queries (`exists`, `is_dir`, `is_symlink`) return
 //! plain `bool` to keep the call-sites readable.
 //!
+//! `nefor.fs.temp_dir(parent) -> path | nil, err` atomically creates a
+//! unique directory in an existing parent. The caller must move or remove it.
+//!
 //! `nefor.fs.list_dir(path) -> { { name=string, is_dir=bool }, ... } | nil, err`
 //! enumerates a directory non-recursively, skipping `.` / `..`. `is_dir`
 //! follows symlinks (matches the convention `nefor.fs.is_dir` already
@@ -47,6 +50,16 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
     fs_tbl.set(
         "mkdir_p",
         lua.create_function(|lua, path: String| ok_or_err(lua, fs::create_dir_all(&path)))?,
+    )?;
+
+    fs_tbl.set(
+        "temp_dir",
+        lua.create_function(|_, parent: String| {
+            match tempfile::Builder::new().prefix(".tmp-").tempdir_in(parent) {
+                Ok(dir) => Ok((Some(dir.keep().to_string_lossy().into_owned()), None)),
+                Err(err) => Ok((None, Some(err.to_string()))),
+            }
+        })?,
     )?;
 
     fs_tbl.set(
@@ -246,6 +259,35 @@ mod tests {
             .eval()
             .unwrap();
         assert!(ok2, "mkdir_p must be idempotent");
+    }
+
+    #[test]
+    fn temp_dir_creates_distinct_owned_directories_under_explicit_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("install parent");
+        fs::create_dir(&parent).unwrap();
+        let lua = setup();
+        lua.globals()
+            .set("parent", parent.to_str().unwrap())
+            .unwrap();
+        let (first, second): (String, String) = lua
+            .load("return (nefor.fs.temp_dir(parent)), (nefor.fs.temp_dir(parent))")
+            .eval()
+            .unwrap();
+        assert_ne!(first, second);
+        for path in [&first, &second] {
+            let path = Path::new(path);
+            assert_eq!(path.parent(), Some(parent.as_path()));
+            assert!(path.is_dir());
+            assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+        }
+        let (path, error): (Option<String>, String) = lua
+            .load("return nefor.fs.temp_dir(parent .. '/missing')")
+            .eval()
+            .unwrap();
+        assert!(path.is_none());
+        assert!(error.contains("missing"));
+        assert!(!parent.join("missing").exists());
     }
 
     #[test]
