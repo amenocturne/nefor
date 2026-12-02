@@ -822,19 +822,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "generic-tool"
-version = "0.4.0"
-dependencies = [
- "nefor-plugin-sdk",
- "nefor-protocol",
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
