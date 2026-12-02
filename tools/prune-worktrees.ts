@@ -247,6 +247,19 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   if (git(primary, ["merge-base", "--is-ancestor", head, main], { allowed: [0, 1] }).exitCode === 1) {
     return keep("HEAD is not reachable from local main");
   }
+  // The registration also owns detached HEAD recovery history. Never remove
+  // the last local recovery name merely because the current HEAD is landed.
+  const logs = text(git(path, ["reflog", "show", "--format=%H", "HEAD"]).stdout);
+  const recovery = new Set(logs.split("\n"));
+  if (!recovery.delete("")) return keep("could not establish worktree-local recovery history");
+  if (onDisk(join(admin, "ORIG_HEAD"))) recovery.add(gitLine(path, "rev-parse", "--verify", "ORIG_HEAD^{commit}"));
+  recovery.delete(head);
+  for (const commit of recovery) {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) return keep("could not establish worktree-local recovery history");
+    if (git(primary, ["merge-base", "--is-ancestor", commit, main], { allowed: [0, 1] }).exitCode === 1) {
+      return keep("has worktree-local recovery history not reachable from local main");
+    }
+  }
   return { ...status, directories: new Set([...contents.directories, ...adminContents.directories]) };
 }
 

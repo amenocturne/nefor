@@ -155,6 +155,31 @@ test.skipIf(!qualifiedHost)("preview and live removal preserve worktree-private 
   }
 });
 
+test.skipIf(!qualifiedHost)("landed HEAD is kept when a previous unlanded commit is recoverable only locally", () => {
+  const { scratch, repo, git, cmd, worktree } = fixture();
+  try {
+    const path = worktree("local-recovery");
+    const landed = git("rev-parse", "refs/heads/main").trim();
+    git("-C", path, "commit", "--allow-empty", "-m", "detached unlanded work");
+    const saved = git("-C", path, "rev-parse", "HEAD").trim();
+    git("-C", path, "reset", "--hard", landed);
+    expect(git("-C", path, "rev-parse", "ORIG_HEAD").trim()).toBe(saved);
+    fixturePids(repo);
+    for (const origHead of [true, false]) {
+      if (!origHead) git("-C", path, "update-ref", "-d", "ORIG_HEAD");
+      const before = snapshot(scratch);
+      for (const args of [["--dry-run"], []]) {
+        const output = cmd(repo, "just", "prune-worktrees", ...args);
+        expect(output).toContain(`keep ${JSON.stringify(path)}: has worktree-local recovery history not reachable from local main`);
+        expect(git("-C", path, "reflog", "show", "--format=%H", "HEAD").split("\n")).toContain(saved);
+        expect(snapshot(scratch)).toEqual(before);
+      }
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactive worktrees from a linked checkout", async () => {
   const { scratch, repo, env, git, cmd, worktree } = fixture();
   let child: ReturnType<typeof Bun.spawn> | undefined;
