@@ -87,6 +87,33 @@ function fixture() {
   return { scratch, repo, root, env, invoke, cmd, git, worktree };
 }
 
+test.skipIf(!qualifiedHost)("literal sentinel-named Git filters do not execute in preview or removal", () => {
+  const { scratch, repo, git, cmd, worktree } = fixture();
+  try {
+    const first = worktree("literal-unset");
+    const second = worktree("literal-unspecified");
+    fixturePids(repo);
+    // Both names are indistinguishable from attribute states in check-attr output.
+    for (const [path, name] of [[first, "unset"], [second, "unspecified"]]) {
+      put(join(path, ".gitattributes"), `tracked.txt filter=${name}\n`);
+      utimesSync(join(path, "tracked.txt"), 1, 1);
+      git("config", `filter.${name}.clean`, `touch ${JSON.stringify(join(scratch, name))}; cat`);
+    }
+    const before = snapshot(scratch);
+    for (const args of [["--dry-run"], []]) {
+      const output = cmd(repo, "just", "prune-worktrees", ...args);
+      for (const path of [first, second]) {
+        expect(output).toContain(`keep ${JSON.stringify(path)}: tracked files may require a Git filter`);
+      }
+      expect(snapshot(scratch)).toEqual(before);
+    }
+    expect(existsSync(join(scratch, "unset"))).toBe(false);
+    expect(existsSync(join(scratch, "unspecified"))).toBe(false);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactive worktrees from a linked checkout", async () => {
   const { scratch, repo, env, git, cmd, worktree } = fixture();
   let child: ReturnType<typeof Bun.spawn> | undefined;

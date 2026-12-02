@@ -123,6 +123,13 @@ function checkStatus(cwd: string): Keep | { removal: Removal } {
   // Refreshing tracked status may invoke a clean filter. Don't run external
   // drivers, even in a dry-run, or disable them and guess at cleanliness.
   if (paths.length) {
+    // check-attr prints the same tokens for sentinel states and for literal
+    // driver names. Without excluding those drivers, status is not read-only.
+    const ambiguous = git(cwd, ["config", "--name-only", "--get-regexp",
+      "^filter\\.(unset|unspecified)\\.(clean|process)$"], { allowed: [0, 1] });
+    if (ambiguous.exitCode !== 1 || ambiguous.stdout.length) {
+      return keep("tracked files may require a Git filter");
+    }
     const attributes = nulFields(git(cwd, ["check-attr", "-z", "--stdin", "filter"], {
       stdin: new TextEncoder().encode(paths.join("\0") + "\0"),
     }).stdout);
