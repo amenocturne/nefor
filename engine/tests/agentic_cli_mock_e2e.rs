@@ -719,6 +719,74 @@ mock.serve { respond = function() return mock.text("alias startup ok") end }"#,
 }
 
 #[test]
+fn starter_inspection_artifact_unlink_keeps_live_and_cold_provider_bytes() {
+    let dir = isolated_starter("inspection-artifact-");
+    let config = dir.join("fixture-config");
+    std::fs::write(
+        config.join("mock-provider/acceptance.lua"),
+        include_str!("agentic_cli_mock_e2e/inspection_artifact_provider.lua"),
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("inspection_artifact_observer.lua"),
+        include_str!("agentic_cli_mock_e2e/inspection_artifact_observer.lua"),
+    )
+    .unwrap();
+    let init = config.join("init.lua");
+    let code = std::fs::read_to_string(&init).unwrap();
+    let marker = "local active_session = sessions.init(";
+    assert_eq!(code.matches(marker).count(), 1);
+    let tap = r#"assert(loadfile(STARTER_ROOT .. "/inspection_artifact_observer.lua"))()"#;
+    std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
+    let start = "visible-artifact-prefix\n";
+    let tail = "\nonly-in-dump-tail\n";
+    let data = format!(
+        "{start}{}{tail}",
+        "x".repeat(32768 - start.len() - tail.len())
+    );
+    let input = dir.join("inspection-input.txt");
+    std::fs::write(&input, data).unwrap();
+    let env = [(
+        "GIT_CEILING_DIRECTORIES",
+        dir.parent().unwrap().to_str().unwrap(),
+    )];
+    let first = run_with_env(
+        &dir,
+        &["--frontend", "cli", "--prompt", "produce advertised output"],
+        &env,
+    );
+    assert_eq!(success(&first).trim(), "live preview received");
+    let stderr = String::from_utf8(first.stderr).unwrap();
+    let session = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("session_id: "))
+        .unwrap();
+    let preview = std::fs::read(dir.join("live-inspection-preview.bin")).unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("inspection-unlinked.ready")).unwrap(),
+        preview
+    );
+    std::fs::remove_file(input).unwrap();
+    let resumed = run_with_env(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--resume",
+            session,
+            "--prompt",
+            "use the saved preview",
+        ],
+        &env,
+    );
+    assert_eq!(success(&resumed).trim(), "cold preview received");
+    assert_eq!(
+        std::fs::read(dir.join("cold-inspection-preview.bin")).unwrap(),
+        preview
+    );
+}
+
+#[test]
 fn fresh_resume_reconstructs_exact_tool_result_bytes() {
     let dir = isolated_starter("canonical-tool-resume-");
     let config = dir.join("fixture-config");
