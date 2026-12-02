@@ -13840,3 +13840,67 @@ fn mixed_fifo_canonical_echo_claims_only_its_queued_prefix() {
     assert!(delivered.find("fifo-first") < delivered.find("between-prefixes"));
     assert!(delivered.find("between-prefixes") < delivered.find("fifo-second"));
 }
+
+#[test]
+fn already_open_node_inspector_renders_late_original_arrival_artifact() {
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("arrival.output");
+    std::fs::write(&file, "ORIGINAL-ARRIVAL-FILE-BYTES").unwrap();
+    for (status, path, expected) in [
+        ("written", file.clone(), "ORIGINAL-ARRIVAL-FILE-BYTES"),
+        (
+            "written",
+            scratch.path().join("absent"),
+            "Original arrival artifact unavailable",
+        ),
+        (
+            "collision",
+            file.clone(),
+            "Not written: original path already exists",
+        ),
+        (
+            "failed",
+            file.clone(),
+            "Original arrival artifact could not be written",
+        ),
+    ] {
+        let mut engine = Engine::new(120, 45).unwrap();
+        load_chat_scenario(&mut engine);
+        open_single_node(&mut engine, "third-party", "artifact.node");
+        dispatch_event(
+            &mut engine,
+            json!({
+                "kind": "mag.arrival", "run_id": "preview-run", "arrival_id": "arrival:late",
+                "from": "artifact.node", "wire": "output", "semantic_type_id": "output",
+                "value": "ORIGINAL-PREVIEW-STAYS"
+            }),
+        );
+        let before = render_snapshot(&mut engine);
+        assert!(before.contains("ORIGINAL-PREVIEW-STAYS"), "{before}");
+        assert!(!before.contains("Original arrival artifact"), "{before}");
+        let _ = engine.take_emit_queue();
+        let event = json!({
+            "kind": "mag.arrival_artifact", "run_id": "preview-run", "arrival_id": "arrival:late",
+            "status": status, "output_path": path, "_event_source": "mag"
+        });
+        engine
+            .dispatch_envelope_from(event.as_object().unwrap(), "untrusted")
+            .unwrap();
+        let spoof = render_snapshot(&mut engine);
+        assert!(!spoof.contains("Original arrival artifact"), "{spoof}");
+        engine
+            .dispatch_envelope_from(event.as_object().unwrap(), "mag")
+            .unwrap();
+        let after = render_snapshot(&mut engine);
+        assert!(after.contains("Original arrival artifact"), "{after}");
+        assert!(after.contains("ORIGINAL-PREVIEW-STAYS"), "{after}");
+        assert!(after.contains(expected), "{after}");
+        if expected != "ORIGINAL-ARRIVAL-FILE-BYTES" {
+            assert!(!after.contains("ORIGINAL-ARRIVAL-FILE-BYTES"), "{after}");
+        }
+        assert!(
+            engine.take_emit_queue().is_empty(),
+            "file view must not emit a lookup"
+        );
+    }
+}

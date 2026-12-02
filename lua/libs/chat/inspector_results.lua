@@ -7,7 +7,7 @@ local uuid = require("core.envelope").uuid_lite
 
 local M = { timeout_kind = "chat.inspector.tool_result_timeout" }
 
-local function read_artifact(path)
+local function read_artifact(path, limit)
   if type(path) ~= "string" or path == "" then
     return { status = "error", code = "no full-output file was retained" }
   end
@@ -15,10 +15,23 @@ local function read_artifact(path)
   -- not another result message or a source used to reconstruct a run.
   local file, err = io.open(path, "rb")
   if not file then return { status = "error", code = err } end
-  local text, failure = file:read("*a")
+  local text, failure = file:read(limit and (limit + 1) or "*a")
   file:close()
+  if limit and text == nil and failure == nil then text = "" end
+  if limit and text and #text > limit then return { status = "error", code = "artifact exceeds inspection limit" } end
   if text == nil then return { status = "error", code = failure or "read failed" } end
   return { status = "ready", text = text }
+end
+
+local function read_original_arrival(ref)
+  if ref.status == "collision" then return { status = "error", code = "Not written: original path already exists" } end
+  if ref.status == "failed" then return { status = "error", code = "Original arrival artifact could not be written" } end
+  if ref.status ~= "written" then return { status = "error", code = "Original arrival artifact unavailable" } end
+  -- MAG's private retained snapshot is limited to 16 MiB. A replaced file
+  -- must not cause unbounded local allocation just because the popup opened.
+  local result = read_artifact(ref.path, 16 * 1024 * 1024)
+  if result.status == "error" then result.code = "Original arrival artifact unavailable" end
+  return result
 end
 
 local function request_result(ref, effects, timeout_ms)
@@ -93,8 +106,16 @@ function M.reconcile(previous, state, effects, msg)
 
   local current = popup.tool_results or {}
   local visible = {}
+  local current_artifacts = popup.arrival_artifacts or {}
+  local artifacts = {}
   local changed = false
   popups.visit_inspector_results(state, function(ref)
+    if ref.disposition == "original_arrival_artifact" then
+      local key = preview_state.arrival_artifact_key(ref)
+      artifacts[key] = artifacts[key] or current_artifacts[key] or read_original_arrival(ref)
+      changed = changed or artifacts[key] ~= current_artifacts[key]
+      return
+    end
     local key = preview_state.result_key(ref)
     if visible[key] then return end
     local cached = current[key]
@@ -116,8 +137,11 @@ function M.reconcile(previous, state, effects, msg)
   for key in pairs(current) do
     if not visible[key] then changed = true; break end
   end
+  for key in pairs(current_artifacts) do
+    if not artifacts[key] then changed = true; break end
+  end
   if not changed then return state end
-  return merge(state, { popup = merge(popup, { tool_results = visible }) })
+  return merge(state, { popup = merge(popup, { tool_results = visible, arrival_artifacts = artifacts }) })
 end
 
 local function settle(msg, state, outcome)

@@ -313,3 +313,23 @@ fn starter_mag_kernel_tool_truncation_parity() {
 fn starter_mag_kernel_inspector_refresh() {
     run_lua_test("tests/lua/mag-kernel/inspector_refresh_test.lua");
 }
+
+#[test]
+fn starter_mag_kernel_feedback_persistence_predicate() {
+    run_lua_test("tests/lua/mag-kernel/feedback_persistence_predicate_test.lua");
+}
+
+#[test]
+fn starter_mag_kernel_output_persistence_capture() {
+    run_lua_test("tests/lua/mag-kernel/output_persistence_capture_test.lua");
+}
+
+#[test]
+fn starter_mag_kernel_feedback_slots() {
+    run_lua_test("tests/lua/mag-kernel/feedback_slots_test.lua");
+}
+
+#[test]
+fn starter_mag_kernel_feedback_acceptance() {
+    run_lua_test("tests/lua/mag-kernel/feedback_acceptance_test.lua");
+}

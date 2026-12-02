@@ -60,7 +60,7 @@ function M.new(options)
     if kind == "turn_completed" or kind == "turn_interrupted" or kind == "turn_failed" then
       turn_terminal = true
     end
-    return true
+    return true, fact.event_id
   end
 
   local function emit(kind, fields)
@@ -131,7 +131,8 @@ function M.new(options)
       if allocation and type(fields.result) == "string" then
         fields.original_size = fields.original_size or #fields.result
       end
-      emit_event("tool_result_recorded", fields, event_turn_id)
+      local _, event_id = emit_event("tool_result_recorded", fields, event_turn_id)
+      return event_id, exchange_id
     else
       fields.error = message.error
       local prefixed = type(message.error) == "string" and tool_error_prefix .. message.error or nil
@@ -219,7 +220,7 @@ function M.new(options)
       record_tool_calls(message_id, message.tool_calls)
     end
     completion = completion or {}
-    emit("message_completed", {
+    return emit("message_completed", {
       message_id = message_id,
       completion = completion.completion or {},
       provider_context = type(completion.provider_context) == "table"
@@ -240,7 +241,7 @@ function M.new(options)
     })
   end
 
-  function recorder:message(message, completion, allocation)
+  function recorder:message(message, completion, allocation, capture_tool_identity)
     if type(message) ~= "table" or type(message.role) ~= "string" then return nil end
     local message_id = self:start_message(message.role, {
       tool_call_id = message.tool_call_id,
@@ -251,13 +252,19 @@ function M.new(options)
       authored_prompt = message.authored_prompt,
       visibility = visibility_of(message),
     })
+    local result_event_id, exchange_id
     if message.role == "tool" then
-      settle_tool(message, turn_id, allocation)
+      result_event_id, exchange_id = settle_tool(message, turn_id, allocation)
     else
       local chunk = content_chunk(message.content)
       if chunk then self:content(message_id, chunk.kind, chunk.data) end
     end
-    self:finish_message(message_id, message, completion)
+    local _, message_event_id = self:finish_message(message_id, message, completion)
+    if capture_tool_identity and allocation == "continuation" and result_event_id and message_event_id then
+      -- Merely names the actual emitted writes. It is not a storage receipt.
+      return message_id, { exchange_id = exchange_id, message_id = message_id,
+        result_event_id = result_event_id, message_event_id = message_event_id }
+    end
     return message_id
   end
 

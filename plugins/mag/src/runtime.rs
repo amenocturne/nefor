@@ -461,13 +461,17 @@ async fn flush_emits(
 ) -> Result<(), MagError> {
     loop {
         let emits = host.drain_emits()?;
-        if emits.is_empty() { break; }
+        if emits.is_empty() {
+            // Canonical/provider output was enqueued before optional fallback I/O.
+            if host.pump_feedback_artifacts()? { continue; }
+            break;
+        }
         for body in emits {
             let kind = body.get("kind").and_then(Value::as_str).unwrap_or("").to_owned();
             let id = body.get("id").and_then(Value::as_str).map(str::to_owned);
             let run_id = body.get("run_id").and_then(Value::as_str).map(str::to_owned);
             if let Some(run_id) = &run_id {
-                if host.output_failed(run_id)? && kind != "tool.cancel" && kind != "conversation.context.compact.cancel" && kind != "mag.actor_killed" {
+                if host.output_failed(run_id)? && kind != "tool.cancel" && kind != "conversation.context.compact.cancel" && kind != "mag.actor_killed" && kind != "mag.arrival_artifact" {
                     continue;
                 }
             }
@@ -483,6 +487,7 @@ async fn flush_emits(
             for envelope in envelopes {
                 if let Err(error) = send_event(out_tx, envelope).await {
                     if !admission_rejection(&error) || kind == "tool.cancel" || kind == "conversation.context.compact.cancel" { return Err(error); }
+                    if kind == "mag.arrival_artifact" { continue; }
                     if kind == "tool.invoke" {
                         if let Some(id) = &id {
                             bridge.forget(id);
@@ -677,6 +682,8 @@ async fn handle_event(
             | "conversation.context.compact.rejected"
             | "conversation.context.compact.cancelled"
             | "conversation.compaction.prepared"
+            | "sessions.session_start"
+            | "sessions.session_end"
     )
     {
         let runs = host.canonical_event(source, body)?;

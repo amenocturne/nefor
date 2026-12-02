@@ -505,7 +505,7 @@ function M.construct(id, params, emit, options)
     reset_native_exchanges()
   end
 
-  function state:append(message, completion, allocation)
+  function state:append(message, completion, allocation, capture_tool_identity)
     if message.role == "assistant" and completion == nil then
       completion = provider_round_completion
     end
@@ -523,7 +523,7 @@ function M.construct(id, params, emit, options)
       streamed_message_id = nil
       streamed_text = ""
     else
-      facts:message(message, completion, allocation)
+      return facts:message(message, completion, allocation, capture_tool_identity)
     end
   end
   function state:complete_streamed_message(message, completion)
@@ -1193,10 +1193,11 @@ function M.construct(id, params, emit, options)
     end
     local metadata = incoming.arrival and incoming.arrival.control_metadata
     return deliver_input({ value = input.value.feedback }, discard, input.value.following,
-      stopping and stopping.reason or (metadata and metadata.interruption))
+      stopping and stopping.reason or (metadata and metadata.interruption), nil, nil,
+      incoming.arrival and incoming.arrival.private_feedback)
   end
 
-  deliver_input = function(input, discard, following, interruption, same_task, start)
+  deliver_input = function(input, discard, following, interruption, same_task, start, feedback)
     if (draining and not interruption) or boundary_wait or compact_wait or next(delivery_requests) ~= nil then
       if full_turn and discard then discard("feedback_while_unavailable") end
       return nil
@@ -1210,7 +1211,8 @@ function M.construct(id, params, emit, options)
       -- by routing. Reopen activity without publishing another graph firing.
       if full_turn and not slots then state:emit({ kind = kinds.busy }) end
     end
-    local continuation
+    local continuation, external_positions
+    if feedback and not feedback.closed then external_positions = {} end
     if slots then
       local function reject_batch(detail)
         if discard then discard("feedback_rejected") end
@@ -1263,6 +1265,7 @@ function M.construct(id, params, emit, options)
             return reject_batch(string.format("Tool result batch entry %d does not match the pending call", index))
           end
           results[i] = message
+          if external_positions then external_positions[message] = index end
         end
       end
       if index ~= count then
@@ -1332,7 +1335,16 @@ function M.construct(id, params, emit, options)
       return { status = "pending" }
     end
     if continuation then
-      for _, message in ipairs(continuation) do state:append(message, nil, "continuation") end
+      local expected = external_positions and {} or nil
+      for _, message in ipairs(continuation) do
+        local external_index = external_positions and external_positions[message]
+        local _, identity = state:append(message, nil, "continuation", external_index ~= nil)
+        if identity and external_index then
+          identity.tool_call_id, identity.name, identity.result = message.tool_call_id, message.name, message.content
+          expected[external_index] = identity
+        end
+      end
+      if expected then feedback.claim(expected, facts.conversation_id, firing_turn_id) end
     elseif start then
       for _, message in ipairs(start.messages) do
         state:append(prompt_message(message))

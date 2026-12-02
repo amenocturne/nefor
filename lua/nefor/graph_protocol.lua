@@ -36,6 +36,7 @@ return {
   run_failed = message_type.new("mag.run_failed"),
   run_interrupted = message_type.new("mag.run_interrupted"),
   arrival = message_type.new("mag.arrival"),
+  arrival_artifact = message_type.new("mag.arrival_artifact"),
   firing = message_type.new("mag.firing"),
   diagnostic = message_type.new("mag.diagnostic"),
   emission_ignored = message_type.new("mag.emission_ignored"),

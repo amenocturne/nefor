@@ -143,6 +143,24 @@ function M.finish_run(state, run_id, status, now_ms)
   return shallow_merge(state, { node_previews = all })
 end
 
+-- A late artifact updates only an already observed arrival; it is not a
+-- second arrival, firing, preview, or activity notification.
+function M.arrival_artifact(state, msg)
+  local all = state.mag_arrivals or {}
+  local run = all[msg.run_id]
+  local original = run and run[msg.arrival_id]
+  local status = msg.status
+  if not original or original.arrival_artifact or (status ~= "written" and status ~= "collision" and status ~= "failed") then
+    return state
+  end
+  local path = status == "written" and msg.output_path or nil
+  if status == "written" and (type(path) ~= "string" or path == "") then return state end
+  local rows, next_run = copy_map(all), copy_map(run)
+  next_run[msg.arrival_id] = shallow_merge(original, { arrival_artifact = { status = status, output_path = path } })
+  rows[msg.run_id] = next_run
+  return shallow_merge(state, { mag_arrivals = rows })
+end
+
 function M.arrival(state, msg, now_ms)
   local run_id, arrival_id = msg.run_id, msg.arrival_id
   if type(run_id) ~= "string" or type(arrival_id) ~= "string" then return state end
@@ -284,6 +302,20 @@ end
 
 -- The tool-result adapter keeps the handle's slot order in its prepared turn.
 -- Follow its input firing rather than guessing by a provider-local call ID.
+-- This keyspace and ref are separate from conversation tool result lookups.
+function M.arrival_artifact_ref(state, run_id, arrival_id)
+  local run = (state.mag_arrivals or {})[run_id]
+  local row = run and run[arrival_id]
+  local artifact = row and row.arrival_artifact
+  if not artifact then return nil end
+  return { disposition = "original_arrival_artifact", run_id = run_id, arrival_id = arrival_id,
+    status = artifact.status, path = artifact.output_path }
+end
+
+function M.arrival_artifact_key(ref)
+  return tostring(#ref.run_id) .. ":" .. ref.run_id .. ref.arrival_id
+end
+
 function M.result_slots(state, run_id, arrival_id)
   local arrivals = (state.mag_arrivals or {})[run_id] or {}
   local arrival = arrivals[arrival_id]

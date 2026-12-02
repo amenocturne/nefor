@@ -1258,6 +1258,11 @@ local function handle_mag_arrival(msg, state)
   return finish_projection_update(state, preview_state.arrival(state, msg, tui.now_ms()), msg)
 end
 
+local function handle_mag_arrival_artifact(msg, state)
+  if state.replay_mode or msg._event_source ~= "mag" then return state, {} end
+  return preview_state.arrival_artifact(state, msg), {}
+end
+
 local function handle_mag_firing(msg, state)
   if state.replay_mode then return state, {} end
   return finish_projection_update(state, preview_state.firing(state, msg, tui.now_ms()), msg)
@@ -1816,6 +1821,7 @@ local default_handlers = {
   [graph_protocol.run_started.kind] = handle_mag_run_started,
   [graph_protocol.nodes_declared.kind] = handle_mag_nodes_declared,
   [graph_protocol.arrival.kind] = handle_mag_arrival,
+  [graph_protocol.arrival_artifact.kind] = handle_mag_arrival_artifact,
   [graph_protocol.firing.kind] = handle_mag_firing,
   [graph_protocol.diagnostic.kind] = handle_mag_diagnostic,
   [graph_protocol.actor_spawned.kind] = handle_mag_actor_spawned,

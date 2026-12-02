@@ -437,8 +437,8 @@ local function batch_preserved(steps)
 end
 
 function M:route(sender_id, wire, arrival)
-  local discard = arrival.discard_tool_batch
-  arrival.discard_tool_batch = nil
+  local discard, feedback = arrival.discard_tool_batch, arrival.private_feedback
+  arrival.discard_tool_batch, arrival.private_feedback = nil, nil
   local routes = {}
   local raw = payload_values(arrival)
   for _, route in ipairs(self.routes) do
@@ -460,6 +460,9 @@ function M:route(sender_id, wire, arrival)
     if transformed then
       local _, destination_id = endpoint(route.to)
       if batch_preserved(steps) then transformed.discard_tool_batch = discard end
+      if feedback and #routes == 1 and destination_id == feedback.destination then
+        transformed.private_feedback = feedback
+      end
       transformed.reject_deferred = arrival.reject_deferred
       transformed.edge_id = route.id
       transformed.protocol_wire = route.to.wire

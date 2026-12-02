@@ -124,6 +124,9 @@ local function new(options, test_hooks)
     return nil, { code = "invalid_sessions_config", message = "sessions.new: root must be a non-empty string" }
   end
 
+  local observe_flushed_tool_row = options.observe_flushed_tool_row
+  if type(observe_flushed_tool_row) ~= "function" then observe_flushed_tool_row = nil end
+
   local state = {
     ---@type string|nil
     current_session_id   = nil,
@@ -253,6 +256,9 @@ local function new(options, test_hooks)
 
   local function send_control(body)
     body.producer_id = producer_id
+    if body.kind == session_protocol.session_start.kind then
+      body.writer_opening_id = state.writer_opening_id
+    end
     nefor.engine.send(json.encode({
       type = "event",
       from = "sessions",
@@ -278,6 +284,33 @@ local function new(options, test_hooks)
     })
     if not ok then return nil, line end
     return fh:write(line .. "\n")
+  end
+
+  -- Emit evidence for the exact rows just written, not the current logical
+  -- conversation or an independently requested generic flush. This callback
+  -- is private composition code; it cannot change the writer's outcome.
+  local function observe_flushed_rows(rows, session_id, opening_id)
+    if not observe_flushed_tool_row or not opening_id then return end
+    for _, row in ipairs(rows) do
+      if row.origin == "step" and row.target == nil and not row.historical then
+        local saved = event.decode(row)
+        local env = saved and saved.decoded
+        local body = env and env.body
+        local fact = body and body.event
+        if env and env.from == "conversation-manager" and env.replay ~= true
+            and body.kind == conversation_protocol.fact_recorded.kind and body.duplicate == false
+            and body.session_id == session_id and type(fact) == "table"
+            and (fact.kind == "tool_result_recorded" and fact.allocation == "continuation"
+              or fact.kind == "message_completed")
+            and type(fact.event_id) == "string" and fact.event_id ~= ""
+            and math.type(fact.sequence) == "integer" and fact.sequence > 0 then
+          pcall(observe_flushed_tool_row, {
+            session_id = session_id, opening_id = opening_id,
+            event_id = fact.event_id, sequence = fact.sequence, conversation_id = fact.conversation_id,
+          })
+        end
+      end
+    end
   end
 
   local function persist_envelope(entry, kind)
@@ -307,6 +340,7 @@ local function new(options, test_hooks)
       return
     end
     state.should_prune_session = false
+    observe_flushed_rows(pending, state.current_session_id, state.writer_opening_id)
   end
 
   -- Resume is a one-pass cooperative scan. Progress is file-byte progress,
@@ -581,6 +615,7 @@ local function new(options, test_hooks)
     close_and_prune_if_empty()
     state.current_session_id = target_session_id
     state.current_session_path = acquired.path
+    state.writer_opening_id = observe_flushed_tool_row and uuid_v4() or nil
     state.current_session_file = fh
     state.should_prune_session = not had_content
 
@@ -625,6 +660,7 @@ local function new(options, test_hooks)
     close_and_prune_if_empty()
     state.current_session_id = id
     state.current_session_path = acquired.path
+    state.writer_opening_id = observe_flushed_tool_row and uuid_v4() or nil
     send_control(session_protocol.session_start { session_id = id, request_id = request_id })
     return id
   end
@@ -668,6 +704,7 @@ local function new(options, test_hooks)
     end
     state.current_session_id = id
     state.current_session_path = acquired.path
+    state.writer_opening_id = observe_flushed_tool_row and uuid_v4() or nil
     state.current_session_file = nil
     state.should_prune_session = true
     send_control(session_protocol.session_start { session_id = id })
@@ -738,6 +775,7 @@ local function new(options, test_hooks)
     new              = do_new,
     ready            = function() return state.initialised and state.current_session_id ~= nil and state.replay_session_id == nil end,
     producer_id      = function() return producer_id end,
+    writer_opening     = function() return state.writer_opening_id end,
     current_id       = function() return state.current_session_id end,
     current_path     = function() return state.current_session_path end,
     handle_shutdown = do_shutdown,
@@ -764,6 +802,7 @@ local function new(options, test_hooks)
         state.pending = {}
         state.current_session_id    = nil
         state.current_session_path  = nil
+        state.writer_opening_id     = nil
         state.should_prune_session  = true
         state.initialised           = false
         cancel_replay()

@@ -169,7 +169,14 @@ if sessions_root == nil or sessions_root == "" then
   sessions_root = nefor.fs.data_root() .. "/sessions"
 end
 local sessions_factory = require("libs.sessions")
-local sessions, sessions_err = sessions_factory.new { root = sessions_root }
+local observe_mag_writer_row
+local mag_writer_deferral = os.getenv("NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS") == "1"
+local sessions, sessions_err = sessions_factory.new {
+  root = sessions_root,
+  observe_flushed_tool_row = mag_writer_deferral and function(receipt)
+    if observe_mag_writer_row then observe_mag_writer_row(receipt) end
+  end or nil,
+}
 local resume_id = startup.session_id and sessions_factory.new_resume_id()
 if sessions_err then return stop_startup(sessions_err) end
 local skills_folders = tool_settings.skills_folders
@@ -601,10 +608,85 @@ local provider_messages_not_for_mag = {
   [provider_protocol.event_rejected.kind] = true,
   [provider_protocol.context_usage.kind] = true,
 }
+-- Optional writer evidence shares an already-required native frame. Never
+-- enqueue a second frame or retry a required frame merely to give evidence.
+local writer_opened_kind = "conversation.feedback_writer.opened"
+local writer_flushed_kind = "conversation.feedback_writer.flushed"
+local receipt_limit = 256
+local receipt_opening, receipt_cursor = nil, 1
+local writer_receipts, receipt_ring = {}, {}
+observe_mag_writer_row = function(receipt)
+  -- This is a bounded hints mailbox, not history. Never hold large custom
+  -- identifiers solely to give optional evidence.
+  if type(receipt.event_id) ~= "string" or #receipt.event_id > 512
+      or type(receipt.conversation_id) ~= "string" or #receipt.conversation_id > 512 then return end
+  if receipt.opening_id ~= receipt_opening then
+    receipt_opening, receipt_cursor = receipt.opening_id, 1
+    writer_receipts, receipt_ring = {}, {}
+  end
+  local previous = receipt_ring[receipt_cursor]
+  if previous and writer_receipts[previous.event_id] == previous then
+    writer_receipts[previous.event_id] = nil
+  end
+  receipt_ring[receipt_cursor] = receipt
+  receipt_cursor = receipt_cursor % receipt_limit + 1
+  writer_receipts[receipt.event_id] = receipt
+end
+local function patch_writer_metadata(env)
+  local body = env.body
+  local opening_id, evidence
+  if mag_writer_deferral and not env.replay then
+    if env.session_control == session_protocol.session_start.kind and body.kind == session_protocol.session_start.kind then
+      opening_id = body.writer_opening_id
+    elseif env.original_broadcast_step and env.from == "conversation-manager"
+        and body.kind == "conversation.context.snapshot" and type(body.conversation_id) == "string" then
+      -- The actual manager snapshot request is produced only after MAG has
+      -- accepted this round's pending writes. The prior writer subscription
+      -- pass can now corroborate those rows; egress of the fact itself was
+      -- too early. Losing this hint never delays or duplicates the snapshot.
+      local batch = nefor.json.mark_array({})
+      for offset = 1, receipt_limit do
+        local item = receipt_ring[(receipt_cursor - offset - 1) % receipt_limit + 1]
+        if item and writer_receipts[item.event_id] == item and item.conversation_id == body.conversation_id then
+          batch[#batch + 1] = { event_id = item.event_id, sequence = item.sequence,
+            session_id = item.session_id, opening_id = item.opening_id }
+          if #batch == 64 then break end
+        end
+      end
+      if #batch > 0 then evidence = batch end
+    end
+  end
+  if opening_id == body.writer_opening_id and evidence == nil and body.writer_flush_receipts == nil then return env end
+  local copy, nested = {}, {}
+  for key, value in pairs(env) do copy[key] = value end
+  for key, value in pairs(body) do
+    if key ~= "writer_opening_id" and key ~= "writer_flush_receipts" then nested[key] = value end
+  end
+  copy.body = nested
+  nested.writer_opening_id = opening_id
+  if evidence then
+    nested.writer_flush_receipts = evidence
+    local ok, fits = pcall(function()
+      return nefor.engine.check_frame(nefor.json.encode({ type = copy.type, from = copy.from, ts = copy.ts, body = nested }))
+    end)
+    nested.writer_flush_receipts = ok and fits and evidence or nil
+    for _, item in ipairs(evidence) do writer_receipts[item.event_id] = nil end
+  end
+  return copy
+end
 local deliver_to_mag = mag.to_plugin
+local function deliver_ordinary_to_mag(envs)
+  local inputs = {}
+  for _, env in ipairs(envs) do
+    if env.body.kind ~= writer_opened_kind and env.body.kind ~= writer_flushed_kind then
+      inputs[#inputs + 1] = patch_writer_metadata(env)
+    end
+  end
+  deliver_to_mag(inputs)
+end
 mag.to_plugin = private_tool_replies.mag_egress {
   transport = private_tool_transport, error_kind = nefor.engine.error_kind,
-  ordinary = deliver_to_mag, deliver = function(...) return nefor.engine.deliver(...) end,
+  ordinary = deliver_ordinary_to_mag, deliver = function(...) return nefor.engine.deliver(...) end,
   mag_transport_lost = mag_transport_lost, not_for_mag = provider_messages_not_for_mag,
 }
 

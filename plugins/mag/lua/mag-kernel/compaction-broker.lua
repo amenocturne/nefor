@@ -30,6 +30,41 @@ function M.new(opts)
   local pending, writes, queue, watermarks, cancellations = {}, {}, {}, {}, {}
   local serial = 0
   local broker = {}
+  local watchers = {}
+  local function cancel_watch(watch)
+    if not watchers[watch] then return end
+    watchers[watch] = nil
+    for id in pairs(watch.ids) do
+      local w = writes[id]
+      if w and w.watch == watch then w.watch = nil end
+    end
+    local ok = pcall(watch.abort)
+    if not ok and opts.observer_failed then pcall(opts.observer_failed) end
+  end
+
+  local function abort_watches(owner)
+    local selected = {}
+    for watch in pairs(watchers) do
+      if owner == nil or rawequal(owner, watch.owner) then selected[#selected + 1] = watch end
+    end
+    for _, watch in ipairs(selected) do cancel_watch(watch) end
+  end
+
+  -- A post-emission observer may only bind to known writes that are still
+  -- pending. It is not a barrier and does not change write settlement.
+  function broker.watch_feedback(owner, event_ids, receipt, abort)
+    if #event_ids == 0 or #event_ids > 64 then return end
+    local ids = {}
+    for _, id in ipairs(event_ids) do
+      local w = writes[id]
+      if not w or w.status ~= "pending" or w.watch or ids[id] then return end
+      ids[id] = true
+    end
+    local watch = { owner = owner, ids = ids, receipt = receipt, abort = abort }
+    watchers[watch] = true
+    for id in pairs(ids) do writes[id].watch = watch end
+    return function() cancel_watch(watch) end
+  end
   local function settle(id, outcome)
     local p = pending[id]
     if not p then return end
@@ -134,6 +169,7 @@ function M.new(opts)
       end
     end
     for _, entry in ipairs(queue) do if entry.owner == owner then entry.done = nil end end
+    abort_watches(owner)
   end
   function broker.interrupt(reason)
     for _, entry in ipairs(queue) do entry.outcome = failure("compaction_interrupted", { reason = reason }) end
@@ -147,6 +183,7 @@ function M.new(opts)
       end
       if p then settle(id, failure("compaction_interrupted", { reason = reason })) end
     end
+    abort_watches(nil)
   end
   function broker.pump()
     while #queue > 0 do
@@ -170,7 +207,16 @@ function M.new(opts)
           w.status = "accepted"
           watermarks[w.conversation_id] = math.max(watermarks[w.conversation_id] or 0, event.sequence or 0)
         else w.status = "rejected"; w.error = body end
+        local watch = w.watch
+        if watch then w.watch, watch.ids[event_id] = nil, nil end
         check_barriers()
+        if watch then
+          local ok = pcall(watch.receipt, body)
+          if not ok then
+            cancel_watch(watch)
+            if opts.observer_failed then pcall(opts.observer_failed) end
+          elseif not next(watch.ids) then watchers[watch] = nil end
+        end
       end
       if kind == conversation_protocol.fact_rejected.kind then return w ~= nil end
       if not event or (event.kind ~= "context_compaction_completed" and event.kind ~= "context_compaction_failed") then return w ~= nil end

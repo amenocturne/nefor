@@ -124,6 +124,7 @@ function M.new(opts)
     -- backed writer, tests pass capturing stubs.
     events = opts.events or noop,
     persist_output = opts.persist_output or noop,
+    defer_feedback = opts.defer_feedback,
     observe_output = opts.observe_output or noop,
     transform_route = opts.transform_route,
     output_port = opts.output_port,
@@ -567,7 +568,11 @@ function M:route_output(sender_id, tag, message, fields, reject_deferred)
   end
   local accepted, terminal = self.observe_output(sender_id, tag, observed, source, persist_occurrence)
   if accepted == false then return false end
-  persist_occurrence()
+  local feedback
+  if not terminal and not attempted and self.defer_feedback then
+    feedback = self.defer_feedback(sender_id, tag, observed, source, ordinal)
+  end
+  if not feedback then persist_occurrence() end
   if not terminal and type(persisted) == "table" and type(persisted.output_path) == "string" then
     -- Preserve the existing downstream projection of nonterminal paths.
     observed.output_path = persisted.output_path
@@ -577,7 +582,9 @@ function M:route_output(sender_id, tag, message, fields, reject_deferred)
   end
   self:publish_arrival(source)
   source.reject_deferred = reject_deferred
+  source.private_feedback = feedback
   if self.transform_route then self.transform_route(sender_id, tag, source) end
+  if feedback and not feedback.claimed then feedback.fallback() end
 end
 
 function M:descriptor_for_id(actor_id, type_id)

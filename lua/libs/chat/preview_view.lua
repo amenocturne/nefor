@@ -217,20 +217,39 @@ local function result_widget(state, ref, name)
   return tui.column { gap = 0, children = children }
 end
 
-local function arrival_renderer(state, run_id, arrival_id, visit)
+local function arrival_artifact_widget(state, ref)
+  local cached = state.popup and state.popup.arrival_artifacts
+  local reply = cached and cached[preview_state.arrival_artifact_key(ref)]
+  local text = reply and (reply.status == "ready" and reply.text or reply.code)
+    or "Original arrival artifact not loaded"
+  return tui.column { gap = 0, children = {
+    tui.text { content = "Original arrival artifact", style = STYLE.system },
+    tui.text { content = text, style = STYLE.status, wrap = "word" },
+  } }
+end
+
+local function arrival_renderer(state, run_id, arrival_id, values, visit)
   return function(key)
-    local slots, refs = preview_state.result_slots(state, run_id, arrival_id(key))
-    if not refs then return nil end
+    local id = arrival_id(key)
+    local slots, refs = preview_state.result_slots(state, run_id, id)
+    local artifact = preview_state.arrival_artifact_ref(state, run_id, id)
+    if not refs and not artifact then return nil end
     if visit then
-      for index in ipairs(slots) do if refs[index] then visit(refs[index]) end end
+      if artifact then visit(artifact) end
+      for index in ipairs(slots or {}) do if refs[index] then visit(refs[index]) end end
       return nil
     end
     local children = { tui.text { content = tostring(key), style = STYLE.status_dim } }
-    for index, result in ipairs(slots) do
-      local ref = refs[index]
-      children[#children + 1] = ref and result_widget(state, ref, result.name)
-        or tui.text { content = encode(result), style = STYLE.status, wrap = "word" }
+    if refs then
+      for index, result in ipairs(slots) do
+        local ref = refs[index]
+        children[#children + 1] = ref and result_widget(state, ref, result.name)
+          or tui.text { content = encode(result), style = STYLE.status, wrap = "word" }
+      end
+    else
+      children[#children + 1] = tui.text { content = encode(values[key]), style = STYLE.status, wrap = "word" }
     end
+    if artifact then children[#children + 1] = arrival_artifact_widget(state, artifact) end
     return tui.column { gap = 0, children = children }
   end
 end
@@ -256,12 +275,12 @@ function M.node(state, run_id, actor_id, options, visit)
     add(section("Params", node.params))
   end
   add(section("Input", node.inputs, arrival_renderer(state, run_id,
-    function(key) return (node.input_arrivals or {})[key] end, visit), visit))
+    function(key) return (node.input_arrivals or {})[key] end, node.inputs, visit), visit))
   if not profile.source then
     add(section("Output", node.outputs, arrival_renderer(state, run_id, function(key)
       local fact = (node.output_facts or {})[key]
       return fact and fact.arrival_id
-    end, visit), visit))
+    end, node.outputs, visit), visit))
   end
   local items
   if factory_kind(node.factory) == "run-tool" then

@@ -647,6 +647,14 @@ impl LuaHost {
         Ok(f.call((source, self.lua.to_value(body)?))?)
     }
 
+    pub fn pump_feedback_artifacts(&self) -> Result<bool, MagError> {
+        let pump: Option<Function> = self.kernel.get("pump_feedback_artifacts")?;
+        match pump {
+            Some(pump) => Ok(pump.call(())?),
+            None => Ok(false),
+        }
+    }
+
     pub fn drain_emits(&self) -> Result<Vec<Map<String, JsonValue>>, MagError> {
         let pump: Option<Function> = self.kernel.get("pump_commands")?;
         if let Some(pump) = pump {
@@ -1001,6 +1009,20 @@ fn install_fs(
         })?,
     )?;
     fs_tbl.set(
+        "write_arrival_file_new",
+        lua.create_function(|lua, (path, content): (String, mlua::String)| {
+            use std::io::Write as _;
+            let result = publish_arrival_file(Path::new(&path), |file| file.write_all(&content.as_bytes()));
+            let code = result.as_ref().err().map(|error| match error.kind() {
+                std::io::ErrorKind::AlreadyExists => "already_exists",
+                _ => "write_failed",
+            });
+            let result = ok_or_err(lua, result)?;
+            result.set("code", code)?;
+            Ok(result)
+        })?,
+    )?;
+    fs_tbl.set(
         "write_file_atomic",
         lua.create_function(|lua, (path, content): (String, String)| {
             let destination = Path::new(&path);
@@ -1030,6 +1052,52 @@ fn install_fs(
 
     nefor_tbl.set("fs", fs_tbl)?;
     Ok(())
+}
+
+// A create-only link publishes the completed temporary file at the final
+// path atomically. An error after a partial write never exposes that prefix
+// at the final name, and a competing writer's final file stays untouched.
+fn publish_arrival_file(
+    destination: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let directory = destination.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "arrival path has no parent")
+    })?;
+    let temporary = directory.join(format!(".mag-arrival-{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = std::fs::File::create_new(&temporary)?;
+    let written = write(&mut file);
+    drop(file);
+    let result = written.and_then(|()| std::fs::hard_link(&temporary, destination));
+    let _ = std::fs::remove_file(&temporary);
+    result
+}
+
+#[cfg(test)]
+mod arrival_file_tests {
+    use super::*;
+    use std::io::{Error, ErrorKind, Write};
+
+    #[test]
+    fn failed_write_never_publishes_partial_arrival_and_retry_is_create_only() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("@arrival-5.output");
+        let err = publish_arrival_file(&destination, |file| {
+            file.write_all(b"partial")?;
+            Err(Error::other("injected failure"))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Other);
+        assert!(!destination.exists());
+        assert_eq!(root.path().read_dir().unwrap().count(), 0);
+        let expected = b"complete\0\xffbytes";
+        publish_arrival_file(&destination, |file| file.write_all(expected)).unwrap();
+        let collision = publish_arrival_file(&destination, |file| file.write_all(b"replace"))
+            .unwrap_err();
+        assert_eq!(collision.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(destination).unwrap(), expected);
+        assert_eq!(root.path().read_dir().unwrap().count(), 1);
+    }
 }
 
 fn ok_or_err(lua: &Lua, result: std::io::Result<()>) -> mlua::Result<Table> {

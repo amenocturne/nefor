@@ -68,6 +68,88 @@ fn session_factory_keeps_roots_identity_and_flush_state_separate() {
 }
 
 #[test]
+fn session_writer_tool_confirmation_follows_real_flush_and_never_crosses_openings() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("stub");
+    set_package_path(&lua).expect("paths");
+    lua.load(r#"
+      local factory = require("libs.sessions")
+      local confirmations, actor = {}, nil
+      local real_open = io.open
+      local fail_flush, fail_append, fail_observer = false, false, false
+      local intercepted_flush = false
+      io.open = function(path, mode)
+        local fh, err = real_open(path, mode)
+        if not fh or mode ~= "a" then return fh, err end
+        return {
+          write = function(_, content)
+            if fail_append and content:find("append-failed", 1, true) then return nil, "injected append failure" end
+            return fh:write(content)
+          end,
+          flush = function()
+            if fail_flush then intercepted_flush = true; return nil, "injected flush failure" end
+            return fh:flush()
+          end,
+          close = function() return fh:close() end,
+        }
+      end
+      actor = assert(factory.new { root = os.getenv("NEFOR_DATA_DIR") .. "/writer-proof",
+        observe_flushed_tool_row = function(receipt)
+          assert(receipt.opening_id == actor.writer_opening() and receipt.session_id == actor.current_id())
+          assert(receipt.text == nil and receipt.result == nil)
+          local f = assert(real_open(actor.current_path(), "rb"))
+          local bytes = assert(f:read("*a")); assert(f:close())
+          assert(bytes:find(receipt.event_id, 1, true), "receipt preceded file visibility")
+          confirmations[#confirmations+1] = receipt
+          if fail_observer then error("optional observer throws") end
+        end })
+      local id = assert(actor.init())
+      local original = assert(actor.writer_opening())
+      local function send(body, from, opts)
+        opts = opts or {}
+        actor.receive_msg { origin = opts.origin or "step", target = opts.target, historical = opts.historical,
+          ts = "at", payload = nefor.json.encode({ type = "event", from = from or "conversation-manager", body = body }) }
+      end
+      local function fact(key, sequence, options)
+        options = options or {}
+        send({ kind = "conversation.fact.recorded", session_id = options.session or actor.current_id(),
+          duplicate = options.duplicate or false, event = { kind = options.kind or "tool_result_recorded",
+          event_id = key, sequence = sequence, allocation = "continuation", result = "private result" } }, options.from, options)
+      end
+      fact("buffered-result", 1)
+      assert(#confirmations == 0)
+      send({ kind = "chat.input.submit", text = "open", submission_id = "s" }, "fixture")
+      assert(#confirmations == 1 and confirmations[1].event_id == "buffered-result")
+      assert(confirmations[1].opening_id == original)
+      fact("wrong-sender", 2, { from = "untrusted" })
+      fact("wrong-session", 3, { session = "other" })
+      fact("duplicate", 4, { duplicate = true })
+      fact("historical", 5, { historical = true })
+      assert(#confirmations == 1)
+      fail_observer = true
+      fact("matching-completion", 6, { kind = "message_completed" })
+      fail_observer = false
+      fact("still-working", 7)
+      assert(#confirmations == 3 and confirmations[2].sequence == 6 and confirmations[3].sequence == 7)
+      fail_append = true
+      fact("append-failed", 8); fail_append = false
+      assert(#confirmations == 3)
+      assert(actor.new() and actor.writer_opening() ~= original)
+      assert(actor.resume(id) == id)
+      local reopened = assert(actor.writer_opening())
+      assert(reopened ~= original)
+      fact("later-opening-success", 9)
+      assert(#confirmations == 4 and confirmations[4].opening_id == reopened)
+      fail_flush = true
+      fact("flush-failed", 10); fail_flush = false
+      assert(intercepted_flush and #confirmations == 4)
+      io.open = real_open
+    "#).exec().expect("same-opening writer confirmation");
+}
+
+#[test]
 fn jsonl_keeps_control_and_provider_traffic() {
     // Control and provider traffic are durable whether or not a consumer folds it.
     let tempdir = tempfile::tempdir().expect("tempdir");

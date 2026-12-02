@@ -30,7 +30,9 @@ local function output_text(output)
   return tostring(output)
 end
 
-function M.persist(root, body, output, arrival_ordinal)
+-- Capture before routing can change the value or attach artifact metadata.
+-- The captured bytes and arrival paths are independent of later mutations.
+function M.capture(root, body, output, arrival_ordinal)
   if type(body) ~= "table" or type(output) ~= "table" then return nil end
   local run_id = body.run_id
   local node_id = body.node_id
@@ -47,11 +49,21 @@ function M.persist(root, body, output, arrival_ordinal)
   local dir = root .. "/" .. session_id .. "/mag/runs/" .. run_segment
   local path = root .. "/" .. session_id .. "/mag/" .. relpath
 
-  if not mkdir_p(dir) then return nil end
-  local write = nefor.fs.write_file_new(path, output_text(output))
-  if not write.ok then return nil end
+  return { dir = dir, path = path, relpath = relpath, bytes = output_text(output) }
+end
 
-  return { output_path = path, output_relpath = relpath }
+function M.persist_captured(captured, atomic)
+  if not captured or not mkdir_p(captured.dir) then return nil, "directory_failed" end
+  local writer = atomic and nefor.fs.write_arrival_file_new or (not atomic and nefor.fs.write_file_new)
+  if not writer then return nil, "unavailable" end
+  local write = writer(captured.path, captured.bytes)
+  if not write.ok then return nil, write.code or "write_failed" end
+
+  return { output_path = captured.path, output_relpath = captured.relpath }
+end
+
+function M.persist(root, body, output, arrival_ordinal)
+  return M.persist_captured(M.capture(root, body, output, arrival_ordinal))
 end
 
 -- Unlike an arrival artifact this is one slot, not a graph value. Keep strings

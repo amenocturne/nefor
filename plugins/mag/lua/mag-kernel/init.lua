@@ -1,6 +1,13 @@
 local graph_protocol = require("nefor.graph_protocol")
 local run_result = require("libs.mag-run-result")
 local compaction_broker = require("compaction-broker")
+local feedback_persistence = require("feedback-persistence")
+local feedback_acceptance = require("feedback-acceptance")
+local new_writer_cohort = require("feedback-writer-cohort")
+local current_writer_opening
+local feedback_bank = require("feedback-slots").new(128, 16 * 1024 * 1024,
+  function(scope, ordinal, captured) return scope.write_feedback_snapshot(captured, ordinal) end)
+local defer_stock_feedback = os.getenv("NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS") == "1"
 local compaction_policy = require("nefor.compaction_policy")
 -- plugins/mag/lua/mag-kernel/init.lua — MAG actor-kernel entry.
 --
@@ -243,6 +250,7 @@ local function new_run_context(meta)
     actor_conversations = {},
     conversation_peers = {},
     last_output_path = nil,
+    last_output_ordinal = 0,
     run_complete = nil,
     run_complete_taken = false,
     terminal_settlement = nil,
@@ -295,11 +303,9 @@ local function new_run_context(meta)
   -- stays readable). Consumers are unaffected — the control plane reads output
   -- paths off the wire, never reconstructs them.
   local sessions_root = nefor.fs and nefor.fs.sessions_root and nefor.fs.sessions_root()
-  local function persist_output(node_id, output, arrival_ordinal)
-    if not persistence then
-      return
-    end
-    local persisted = persistence.persist(sessions_root,
+  local function capture_output(node_id, output, arrival_ordinal)
+    if not persistence then return end
+    return persistence.capture(sessions_root,
       {
         run_id = ctx.run_id,
         run_name = ctx.run_id,
@@ -307,13 +313,64 @@ local function new_run_context(meta)
         node_id = node_id,
       },
       output, arrival_ordinal)
-    if type(persisted) == "table" and type(persisted.output_path) == "string" then
-      ctx.last_output_path = persisted.output_path
-      return persisted
-    end
-    return nil
   end
 
+  local function persist_captured_output(captured, arrival_ordinal, atomic)
+    if not captured then return end
+    local persisted, reason = persistence.persist_captured(captured, atomic)
+    if type(persisted) ~= "table" or type(persisted.output_path) ~= "string" then return nil, reason end
+    if arrival_ordinal >= ctx.last_output_ordinal then
+      ctx.last_output_ordinal = arrival_ordinal
+      ctx.last_output_path = persisted.output_path
+    end
+    return persisted
+  end
+
+  local function persist_output(node_id, output, arrival_ordinal)
+    return persist_captured_output(capture_output(node_id, output, arrival_ordinal), arrival_ordinal)
+  end
+
+  local feedback_arrivals, feedback_writes = {}, {}
+  local cohort_by_event = {}
+  ctx.writer_receipt = function(body)
+    local cohort = cohort_by_event[body.event_id]
+    if cohort then cohort.written(body.event_id, body.sequence, body.opening_id) end
+  end
+  ctx.revoke_writer_opening = function()
+    local pending = {}
+    for _, cohort in pairs(cohort_by_event) do pending[cohort] = true end
+    for cohort in pairs(pending) do cohort.revoke() end
+  end
+  local function artifact_outcome(ordinal, status, artifact)
+    local arrival_id = feedback_arrivals[ordinal]
+    if not arrival_id then return end
+    feedback_arrivals[ordinal] = nil
+    emit_event(graph_protocol.arrival_artifact {
+      arrival_id = arrival_id, ordinal = ordinal, status = status,
+      output_path = artifact and artifact.output_path or nil,
+      output_relpath = artifact and artifact.output_relpath or nil,
+    })
+  end
+  ctx.write_feedback_snapshot = function(captured, ordinal)
+    local artifact, reason = persist_captured_output(captured, ordinal, true)
+    if artifact then artifact_outcome(ordinal, "written", artifact); return "written", artifact end
+    if reason == "already_exists" then artifact_outcome(ordinal, "collision"); return "terminal", "collision" end
+    return "retry", reason or "write_failed"
+  end
+  ctx.pump_feedback = function()
+    local pending = feedback_writes
+    feedback_writes = {}
+    for _, handle in ipairs(pending) do feedback_bank.fallback(ctx, handle) end
+    return #pending > 0
+  end
+  ctx.flush_feedback = function(final)
+    feedback_writes = {}
+    local failures = feedback_bank.drain(ctx)
+    if final then
+      for ordinal in pairs(feedback_arrivals) do artifact_outcome(ordinal, "failed") end
+    end
+    if failures and #failures > 0 then log.warn("some original feedback artifacts could not be written") end
+  end
   -- The sole terminal linearization point. Persistence and completion become
   -- visible together, and the accepted value remains latched after host take.
   local image_bindings = {}
@@ -426,6 +483,76 @@ local function new_run_context(meta)
     return collection_seq
   end
   local topo
+  local function defer_feedback(sender, wire, output, source, ordinal)
+    if not defer_stock_feedback or wire ~= "generic-tool.ToolHandle" then return end
+    local opening = current_writer_opening
+    if not opening or opening.session_id ~= ctx.session_id then return end
+    local destination = feedback_persistence.stock_right_destination(topo, inv.get, ctx.operations, sender, source.type_id)
+    local results = output.value and output.value.results
+    if not destination or type(results) ~= "table" or #results == 0 or #results > 32 then return end
+    local raw = {}
+    for i, result in ipairs(results) do
+      if type(result) ~= "table" or result.error ~= nil or type(result.output) ~= "string" then return end
+      raw[i] = { id = result.id, name = result.name, output = result.output }
+    end
+    local captured = capture_output(sender, output, ordinal)
+    if not captured then return end
+    local handle = feedback_bank.hold(ctx, ordinal, captured)
+    if not handle then return end
+    feedback_arrivals[ordinal] = source.arrival_id
+    local handoff, cancel_watch, writer_cohort, event_ids = { destination = destination }, nil, nil, {}
+    local function clear_cohort()
+      if writer_cohort then writer_cohort.terminal() end
+      for _, id in ipairs(event_ids) do
+        if cohort_by_event[id] == writer_cohort then cohort_by_event[id] = nil end
+      end
+    end
+    function handoff.fallback()
+      if handoff.closed then return end
+      handoff.closed, raw = true, nil
+      clear_cohort()
+      if cancel_watch then cancel_watch(); cancel_watch = nil end
+      feedback_writes[#feedback_writes + 1] = handle
+    end
+    function handoff.claim(expected, conversation_id, turn_id)
+      if handoff.closed or handoff.claimed then return end
+      if current_writer_opening ~= opening then handoff.fallback(); return end
+      for i, original in ipairs(raw) do
+        local item = expected[i]
+        if not item or item.result ~= original.output or item.tool_call_id ~= original.id or item.name ~= original.name then
+          handoff.fallback(); return
+        end
+        event_ids[#event_ids + 1] = item.result_event_id
+        event_ids[#event_ids + 1] = item.message_event_id
+      end
+      local unique = {}
+      for _, id in ipairs(event_ids) do
+        if unique[id] or cohort_by_event[id] then handoff.fallback(); return end
+        unique[id] = true
+      end
+      if #event_ids ~= 2 * #raw then handoff.fallback(); return end
+      writer_cohort = new_writer_cohort(opening.opening_id, event_ids, function()
+        handoff.closed = true
+        clear_cohort()
+        if cancel_watch then cancel_watch(); cancel_watch = nil end
+        if feedback_bank.discard_accepted(ctx, handle) then feedback_arrivals[ordinal] = nil end
+      end)
+      writer_cohort.revoke = handoff.fallback
+      for _, id in ipairs(event_ids) do cohort_by_event[id] = writer_cohort end
+      local observer = feedback_acceptance.new({ session_id = ctx.session_id, conversation_id = conversation_id,
+        turn_id = turn_id, run_id = ctx.run_id, actor_id = destination }, expected,
+        writer_cohort.exact_acceptance, handoff.fallback, writer_cohort.canonical)
+      if observer then
+        cancel_watch = ctx.compaction.watch_feedback(destination, event_ids, observer.observe, observer.fallback)
+      end
+      if not cancel_watch then
+        handoff.fallback(); return
+      end
+      handoff.claimed, raw = true, nil
+    end
+    return handoff
+  end
+
   local router
   local function publish_synthetic_result(actor, result, wire, descriptor, type_id, constructor_id, payload, observation)
     local artifact, arrival_id = router:synthesize_result(actor, wire, descriptor, type_id, constructor_id, payload, observation)
@@ -475,6 +602,7 @@ local function new_run_context(meta)
     record_image_binding = function(occurrence, binding) image_bindings[occurrence] = binding end,
     events = emit_event,
     persist_output = persist_output,
+    defer_feedback = defer_feedback,
     settle_result = function(actor, result, persisted_result)
       local record = inv.get(actor)
       local input = record and record.input
@@ -553,6 +681,7 @@ local function new_run_context(meta)
   -- (actor-model.md). A failure return escalates inside routing (mag.run_failed).
   ctx.compaction = compaction_broker.new({
     scope = ctx.scope,
+    observer_failed = function() log.warn("private feedback receipt observer failed") end,
     emit = function(body)
       body.run_id = ctx.run_id
       nefor.emit(body)
@@ -677,7 +806,8 @@ local function new_run_context(meta)
         return true
       end
       deps.persist_tool_slot = function(firing_id, index, output)
-        if persistence then
+        -- The embedded kernel can run without a filesystem-backed session.
+        if persistence and type(sessions_root) == "string" and sessions_root ~= "" then
           return persistence.persist_tool_slot(sessions_root, ctx.session_id, ctx.run_id, firing_id, index, output)
         end
       end
@@ -768,6 +898,8 @@ local function reap_run(run_id, reason)
     table.sort(leftovers)
     ctx.observer:apply({ kills = leftovers }, { kill_reason = reason })
   end
+  ctx.flush_feedback(true)
+  feedback_bank.abandon(ctx)
   ctx.topology:clear()
   runs[run_id] = nil
   return true
@@ -1162,6 +1294,7 @@ return {
 
   output_evidence = function(run_id)
     local ctx = runs[run_id]
+    if ctx then ctx.flush_feedback() end
     return ctx and ctx.last_output_path or nil
   end,
 
@@ -1225,7 +1358,39 @@ return {
     end
   end,
 
+  pump_feedback_artifacts = function()
+    local any = false
+    for _, ctx in pairs(runs) do if ctx.pump_feedback() then any = true end end
+    return any
+  end,
+
   canonical_event = function(source, body)
+    if body.kind == "sessions.session_start" or body.kind == "sessions.session_end" then
+      if not defer_stock_feedback or source ~= "sessions" or body.replay == true then return {} end
+      local prior = current_writer_opening
+      if body.kind == "sessions.session_end" and (not prior or prior.session_id ~= body.session_id) then return {} end
+      local opening_id = body.kind == "sessions.session_start" and body.writer_opening_id
+      if prior and prior.opening_id == opening_id and prior.session_id == body.session_id then return {} end
+      for _, ctx in pairs(runs) do ctx.revoke_writer_opening() end
+      current_writer_opening = nil
+      if type(opening_id) == "string" and opening_id ~= "" and type(body.session_id) == "string" and body.session_id ~= "" then
+        current_writer_opening = { session_id = body.session_id, opening_id = opening_id }
+      end
+      return {}
+    end
+    local opening = current_writer_opening
+    local evidence = body.writer_flush_receipts
+    if opening and source == "conversation-manager" and body.kind == "conversation.context.snapshot"
+        and body.replay ~= true and type(evidence) == "table" and #evidence <= 64 then
+      for _, row in ipairs(evidence) do
+        if type(row) == "table" and row.opening_id == opening.opening_id and row.session_id == opening.session_id
+            and type(row.event_id) == "string" and row.event_id ~= "" then
+          for _, ctx in pairs(runs) do
+            if ctx.session_id == row.session_id then ctx.writer_receipt(row) end
+          end
+        end
+      end
+    end
     local claimed = {}
     for run_id, ctx in pairs(runs) do
       if ctx.compaction.event(source, body) then claimed[#claimed + 1] = run_id end
