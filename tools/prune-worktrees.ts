@@ -234,6 +234,11 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   if (readdirSync(admin).some((name) => name.startsWith("sharedindex."))) {
     return keep("Git registration has a shared index");
   }
+  // HEAD can be landed while an unshared ref is the only name for other
+  // work. Git deletes these refs along with this worktree's registration.
+  const privateRefs = git(path, ["for-each-ref", "--count=1", "--format=%(refname)",
+    "refs/worktree/", "refs/bisect/", "refs/rewritten/"]);
+  if (privateRefs.stdout.length) return keep("has worktree-private refs");
   const status = checkStatus(path);
   if ("keep" in status) return status;
   const head = gitLine(path, "rev-parse", "--verify", "HEAD^{commit}");

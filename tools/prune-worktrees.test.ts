@@ -134,6 +134,27 @@ test.skipIf(!qualifiedHost)("preview and live removal keep a split index without
   }
 });
 
+test.skipIf(!qualifiedHost)("preview and live removal preserve worktree-private refs", () => {
+  const { scratch, repo, git, cmd, worktree } = fixture();
+  try {
+    const path = worktree("private-ref");
+    const tree = git("rev-parse", "HEAD^{tree}").trim();
+    const saved = git("commit-tree", tree, "-m", "reachable only from a worktree private ref").trim();
+    const ref = "refs/worktree/private-bookmark";
+    git("-C", path, "update-ref", ref, saved);
+    fixturePids(repo);
+    const before = snapshot(scratch);
+    for (const args of [["--dry-run"], []]) {
+      const output = cmd(repo, "just", "prune-worktrees", ...args);
+      expect(output).toContain(`keep ${JSON.stringify(path)}: has worktree-private refs`);
+      expect(git("-C", path, "rev-parse", "--verify", ref).trim()).toBe(saved);
+      expect(snapshot(scratch)).toEqual(before);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactive worktrees from a linked checkout", async () => {
   const { scratch, repo, env, git, cmd, worktree } = fixture();
   let child: ReturnType<typeof Bun.spawn> | undefined;
