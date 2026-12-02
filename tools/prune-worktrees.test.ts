@@ -206,6 +206,31 @@ test.skipIf(!qualifiedHost)("preserve an unlanded old side of the oldest retaine
   }
 });
 
+test.skipIf(!qualifiedHost)("keep FETCH_HEAD recovery from a fetch with no destination ref", () => {
+  const { scratch, repo, git, cmd, worktree } = fixture();
+  try {
+    const path = worktree("fetched");
+    const upstream = join(scratch, "upstream");
+    mkdirSync(upstream);
+    cmd(upstream, "git", "init", "-b", "topic");
+    cmd(upstream, "git", "commit", "--allow-empty", "-m", "only in FETCH_HEAD locally");
+    const saved = cmd(upstream, "git", "rev-parse", "HEAD").trim();
+    cmd(repo, "/usr/bin/env", "GIT_ALLOW_PROTOCOL=file", "git", "-C", path, "fetch", "--no-tags", upstream, "topic");
+    expect(git("-C", path, "rev-parse", "FETCH_HEAD").trim()).toBe(saved);
+    expect(git("for-each-ref", "--contains", saved)).toBe("");
+    fixturePids(repo);
+    const before = snapshot(scratch);
+    for (const args of [["--dry-run"], []]) {
+      const output = cmd(repo, "just", "prune-worktrees", ...args);
+      expect(output).toContain(`keep ${JSON.stringify(path)}: Git registration contains additional local state`);
+      expect(git("-C", path, "rev-parse", "FETCH_HEAD").trim()).toBe(saved);
+      expect(snapshot(scratch)).toEqual(before);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactive worktrees from a linked checkout", async () => {
   const { scratch, repo, env, git, cmd, worktree } = fixture();
   let child: ReturnType<typeof Bun.spawn> | undefined;

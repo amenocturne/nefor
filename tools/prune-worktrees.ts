@@ -258,6 +258,9 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   const logDir = join(admin, "logs");
   const dirInfo = onDisk(logDir);
   if (dirInfo && (!dirInfo.isDirectory() || realpathSync(logDir) !== logDir)) return unknownRecovery();
+  if (dirInfo && readdirSync(logDir).some((name) => name !== "HEAD")) {
+    return keep("Git registration contains additional local state");
+  }
   const logPath = join(logDir, "HEAD");
   const logInfo = dirInfo && onDisk(logPath);
   if (logInfo) {
@@ -281,6 +284,12 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
     if (git(primary, ["merge-base", "--is-ancestor", commit, main], { allowed: [0, 1] }).exitCode === 1) {
       return keep("has worktree-local recovery history not reachable from local main");
     }
+  }
+  // Removal deletes this registration, not just its checkout. Preserve
+  // FETCH_HEAD and any other state we do not explicitly know how to assess.
+  const understoodAdminEntries = new Set(["HEAD", "ORIG_HEAD", "commondir", "gitdir", "index", "logs", "refs"]);
+  if (readdirSync(admin).some((name) => !understoodAdminEntries.has(name))) {
+    return keep("Git registration contains additional local state");
   }
   return { ...status, directories: new Set([...contents.directories, ...adminContents.directories]) };
 }
