@@ -42,13 +42,13 @@ local function same_reference(x, y)
     and x.media_type == y.media_type and x.filename == y.filename
 end
 
-local function materialize(events, before, run_id, ref, value)
-  local gate, gate_index = images.unique(events, before, function(body)
+local function materialize(events, first, before, run_id, ref, value)
+  local gate, gate_index = images.unique(events, first, before, function(body)
     return body.kind == tool.result.kind and body.id == ref.capability_id and body.name == "read_image"
   end)
   if not gate then return nil, gate_index end
   local gate_name = gate.decoded.from
-  local route, route_index = images.unique(events, gate_index, function(body, from)
+  local route, route_index = images.unique(events, first, gate_index, function(body, from)
     return from == gate_name and tool.has_addressed_kind(body.kind, tool.invoke)
       and body.caller_id == ref.capability_id
   end)
@@ -62,7 +62,7 @@ local function materialize(events, before, run_id, ref, value)
       or gate.body.error ~= nil or gate.body.error_code ~= nil then
     return nil, "image reference does not match terminal invocation"
   end
-  local original, original_index = images.unique(events, before, function(body, from)
+  local original, original_index = images.unique(events, first, before, function(body, from)
     return from == "mag" and body.kind == gate_name .. "." .. tool.invoke.kind
       and body.id == ref.capability_id and type(body.invocation) == "table"
       and body.invocation.run_id == run_id
@@ -77,7 +77,7 @@ local function materialize(events, before, run_id, ref, value)
     return nil, "image reference does not match original MAG invocation"
   end
   local source_name = route.kind:sub(1, -#tool.invoke.kind - 2)
-  local reply, reply_index = images.unique(events, gate_index, function(body, from)
+  local reply, reply_index = images.unique(events, first, gate_index, function(body, from)
     return from == source_name and body.kind == tool.result.kind and body.id == route.body.id
   end)
   if not reply then return nil, reply_index end
@@ -131,7 +131,7 @@ function M.read(rows, index)
       return nil, "image reference does not match ToolHandle call"
     end
     paths[value] = true
-    local output, err = materialize(events, index, body.run_id, ref, value)
+    local output, err = materialize(events, terminal.opening, index, body.run_id, ref, value)
     if not output then return nil, err end
     parent[slot] = output
   end

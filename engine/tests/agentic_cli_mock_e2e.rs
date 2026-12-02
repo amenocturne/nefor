@@ -3521,7 +3521,11 @@ local mock = require("libs.mock-provider")
 mock.serve { respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == "tool" then return mock.text("standalone image finished") end
-  return mock.tool_call("mag-apply", {file="witness.mag",content=[=[
+  local id = "call_first_image"
+  for _, message in ipairs(request.messages) do
+    if message.role == "tool" then id = "call_second_image" end
+  end
+  return mock.tool_calls {{id=id, name="mag-apply", arguments={file="witness.mag",content=[=[
 import nefor.{>>>, ToolApprovalPolicy, ToolCalls, Toolset, compile_graph, source, tool_call, tools}
 let readers = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["read_image"]}
 let batch = ToolCalls {calls: [
@@ -3529,7 +3533,7 @@ let batch = ToolCalls {calls: [
   tool_call("img-b", "read_image", read_json("second.json")),
 ]}
 compile_graph(source("requests", batch) >>> tools("read", readers))
-]=]})
+]=]}}}
 end }
 "#,
     )
@@ -3550,7 +3554,8 @@ end }
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"));
-    let log = fs::read_to_string(logs.next().unwrap()).unwrap();
+    let path = logs.next().unwrap();
+    let log = fs::read_to_string(&path).unwrap();
     assert!(logs.next().is_none());
     let mut rows: Vec<Value> = log
         .lines()
@@ -3633,6 +3638,188 @@ end }
             env(&rows[*source])["body"]["output"].clone();
     }
     assert_eq!(decoded, expected);
+
+    // A real second engine opens the same session and starts the same local
+    // counters. Reuse the two names but not their bytes.
+    let session_id = path.file_stem().unwrap().to_str().unwrap();
+    let new_files = ["witness.png", "other/witness.png"];
+    for (name, suffix) in new_files.iter().zip([b"third", b"four!"]) {
+        fs::write(dir.join(name), [png.as_slice(), suffix].concat()).unwrap();
+    }
+    stage_starter_cold_import(&dir);
+    let resumed = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--resume",
+            session_id,
+            "--prompt",
+            "run fresh standalone image",
+        ],
+    );
+    assert_eq!(success(&resumed).trim(), "standalone image finished");
+    let after = fs::read_to_string(&path).unwrap();
+    let tail = after
+        .strip_prefix(&log)
+        .expect("cold opening rewrote history");
+    let all: Vec<Value> = after
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let new_terminal = (rows.len()..all.len())
+        .find(|&index| {
+            let e = env(&all[index]);
+            e["from"] == "mag"
+                && e["body"]["kind"] == "mag.run_result"
+                && e["body"]["result"]["value"]["results"][0]["id"] == "img-a"
+        })
+        .expect("fresh image terminal");
+    let fresh = env(&all[new_terminal])["body"].clone();
+    assert_eq!(fresh["status"], "completed");
+    assert_ne!(fresh["run_id"], raw["run_id"]);
+    let fresh_refs = fresh["image_references"].as_array().unwrap();
+    assert_eq!(fresh_refs.len(), refs.len());
+    let requests: Vec<_> = all[rows.len()..]
+        .iter()
+        .map(env)
+        .filter(|e| e["body"]["kind"] == "action.request" && e["body"]["operation"] == "read_image")
+        .collect();
+    assert_eq!(requests.len(), 2, "only the new tool calls may execute");
+    let read_action: mlua::Function = lua
+        .load("return require('libs.action-image').read")
+        .eval()
+        .unwrap();
+    let mut fresh_expected = fresh.clone();
+    fresh_expected
+        .as_object_mut()
+        .unwrap()
+        .remove("image_references");
+    let mut actions = Vec::new();
+    let mut repeated_action = None;
+    for (offset, (old, new)) in refs.iter().zip(fresh_refs).enumerate() {
+        assert_eq!(old["capability_id"], new["capability_id"]);
+        assert_ne!(old["occurrence"], new["occurrence"]);
+        let old_source = env(&all[sources[offset]])["body"].clone();
+        let new_source = all[rows.len()..new_terminal]
+            .iter()
+            .map(env)
+            .find(|e| {
+                e["body"]["kind"] == "action.result"
+                    && e["body"]["image_occurrence"] == new["occurrence"]
+            })
+            .unwrap()["body"]
+            .clone();
+        assert_eq!(old_source["caller"], new_source["caller"]);
+        // The two image reads are concurrent; unrelated work may consume
+        // a counter value between them, so require a collision, not that
+        // both sets of IDs repeat in lockstep.
+        if old_source["id"] == new_source["id"] {
+            repeated_action = Some((offset, new_source["id"].clone()));
+        }
+        let gate_id = |slice: &[Value], reference: &Value| {
+            slice
+                .iter()
+                .map(env)
+                .find(|e| {
+                    e["body"]["kind"] == "basic-tools.tool.invoke"
+                        && e["body"]["caller_id"] == reference["capability_id"]
+                })
+                .unwrap()["body"]["id"]
+                .clone()
+        };
+        assert_eq!(gate_id(&rows, old), gate_id(&all[rows.len()..], new));
+        let old_bytes = old_source["output"]["data"].as_str().unwrap();
+        let new_bytes = new_source["output"]["data"].as_str().unwrap();
+        assert_ne!(old_bytes, new_bytes);
+        assert_eq!(tail.matches(old_bytes).count(), 0);
+        assert_eq!(after.matches(new_bytes).count(), 1);
+        for (t, source) in [(&raw, old_source), (&fresh, new_source.clone())] {
+            let reference = &t["result"]["value"]["results"][offset]["output"];
+            assert!(reference.get("data").is_none());
+            actions.push((reference, source["output"].clone()));
+        }
+        fresh_expected["result"]["value"]["results"][offset]["output"] =
+            new_source["output"].clone();
+    }
+    for name in new_files {
+        fs::remove_file(dir.join(name)).unwrap();
+    }
+    if let Some(path) = fresh["output_path"].as_str() {
+        fs::remove_file(path).unwrap();
+    }
+    assert_eq!(
+        decode(&all, terminal),
+        (expected.clone(), None),
+        "old MAG result"
+    );
+    let fresh_decoded = decode(&all, new_terminal);
+    let decode_action = |rows: &[Value], reference: &Value| -> (Value, Option<String>) {
+        let (output, err): (mlua::Value, Option<String>) = read_action
+            .call((
+                lua.to_value(rows).unwrap(),
+                rows.len() + 1,
+                lua.to_value(reference).unwrap(),
+            ))
+            .unwrap();
+        (lua.from_value(output).unwrap(), err)
+    };
+    let action_results: Vec<_> = actions
+        .iter()
+        .map(|(reference, expected)| (decode_action(&all, reference), (expected.clone(), None)))
+        .collect();
+    assert!(
+        fresh_decoded == (fresh_expected, None)
+            && action_results
+                .iter()
+                .all(|(actual, expected)| actual == expected),
+        "fresh MAG error: {:?}; action errors: {:?}",
+        fresh_decoded.1,
+        action_results
+            .iter()
+            .map(|(actual, _)| &actual.1)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), after);
+
+    // A prior opening has the exact same local request ID. It cannot fill
+    // a hole in the fresh chain, nor excuse a duplicate in that chain.
+    let (repeated_offset, repeated_id) = repeated_action.expect("a real local action ID repeated");
+    let request = (rows.len()..new_terminal)
+        .find(|&index| {
+            let e = env(&all[index]);
+            requests.contains(&e) && e["body"]["id"] == repeated_id
+        })
+        .unwrap();
+    let mut missing_request = all.clone();
+    missing_request.remove(request);
+    let mut duplicate_request = all.clone();
+    duplicate_request.insert(request, all[request].clone());
+    for (bad, terminal) in [
+        (&missing_request, new_terminal - 1),
+        (&duplicate_request, new_terminal + 1),
+    ] {
+        assert!(decode(bad, terminal).1.is_some());
+        assert!(decode_action(bad, actions[2 * repeated_offset + 1].0)
+            .1
+            .is_some());
+    }
+
+    let route = (rows.len()..new_terminal)
+        .find(|&index| {
+            let e = env(&all[index]);
+            e["body"]["kind"] == "basic-tools.tool.invoke"
+                && e["body"]["caller_id"] == fresh_refs[0]["capability_id"]
+        })
+        .unwrap();
+    let mut wrong_call = all.clone();
+    let mut envelope = env(&all[route]);
+    envelope["body"]["invocation"]["tool_call_id"] = fresh_refs[1]["tool_call_id"].clone();
+    wrong_call[route]["payload"] = envelope.to_string().into();
+    assert!(decode(&wrong_call, new_terminal)
+        .1
+        .unwrap()
+        .contains("terminal invocation"));
 
     let missing = sources[0];
     for forward in [false, true] {

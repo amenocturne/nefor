@@ -1,6 +1,7 @@
 -- A routed image's occurrence token names one action.result, not a file.
 local event = require("core.event")
 local action = require("nefor.action_protocol")
+local sessions = require("nefor.session_protocol")
 local model_context = require("nefor.image_media")
 local json = require("nefor.json_copy")
 local M = {}
@@ -18,20 +19,29 @@ function M.matches(reference, body)
 end
 
 function M.events(rows, limit)
-  local events = {}
+  local events, opening = {}, 1
   for i = 1, limit do
     local row = rows[i]
     if type(row) == "table" and row.origin == "step" then
       local ev = event.decode(row)
-      if ev and ev.decoded.type == "event" and text(ev.decoded.from) then events[i] = ev end
+      if ev and ev.decoded.type == "event" and text(ev.decoded.from) then
+        -- Session logs retain the original start row on each opening, before
+        -- live calls. Process-local IDs must not join across that boundary.
+        if ev.decoded.from == "sessions" and ev.kind == sessions.session_start.kind
+            and text(ev.body.session_id) then
+          opening = i
+        end
+        ev.opening = opening
+        events[i] = ev
+      end
     end
   end
   return events
 end
 
-function M.unique(events, before, predicate)
+function M.unique(events, first, before, predicate)
   local found, index
-  for i = 1, before - 1 do
+  for i = first, before - 1 do
     local ev = events[i]
     if ev and predicate(ev.body, ev.decoded.from) then
       if found then return nil, "duplicate image reference evidence" end
@@ -44,7 +54,7 @@ end
 
 function M.resolve(events, before, reference)
   if not model_context.is_image_reference(reference) then return nil, "invalid image reference" end
-  local source, index = M.unique(events, before, function(body)
+  local source, index = M.unique(events, 1, before, function(body)
     return body.kind == action.result.kind and body.image_occurrence == reference.occurrence
   end)
   if not source then return nil, index end
@@ -52,7 +62,7 @@ function M.resolve(events, before, reference)
   if not M.matches(reference, body) or not text(body.id) or not text(body.caller) then
     return nil, "image reference does not match action result"
   end
-  local request, err = M.unique(events, index, function(b, from)
+  local request, err = M.unique(events, source.opening, index, function(b, from)
     return b.kind == action.request.kind and from == body.caller and b.id == body.id
   end)
   if not request then return nil, err end
