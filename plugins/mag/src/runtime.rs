@@ -386,6 +386,7 @@ async fn run_dispatch_loop(
     // join a running blocking task on shutdown: the process owns its lifetime.
     let mut compiler = CompilerQueue::default();
     let result = async { loop {
+        compiler.abandon_if_ingress_closed(in_rx);
         tokio::select! {
             _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
             maybe = in_rx.recv() => {
@@ -425,7 +426,7 @@ async fn run_dispatch_loop(
                 }
             }
             Some(completion) = compiler.running.join_next(), if !compiler.running.is_empty() => {
-                compiler.settle(out_tx, in_rx, host, completion?).await?;
+                compiler.settle(out_tx, in_rx, host, completion).await?;
             }
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("ctrl-c; exiting");
@@ -866,6 +867,20 @@ struct CompilerQueue {
 }
 
 impl CompilerQueue {
+    fn abandon_if_ingress_closed(
+        &mut self,
+        in_rx: &mpsc::Receiver<Result<Envelope, TransportError>>,
+    ) -> bool {
+        if !in_rx.is_closed() {
+            return false;
+        }
+        // Buffered noncompile envelopes can still drain. Dropping the join
+        // set doesn't wait for a blocking job that has already started.
+        self.pending.clear();
+        drop(std::mem::take(&mut self.running));
+        true
+    }
+
     async fn admit(
         &mut self,
         out_tx: &mpsc::Sender<PluginOutgoing>,
@@ -874,6 +889,12 @@ impl CompilerQueue {
         kind: &str,
         body: &Map<String, Value>,
     ) -> Result<(), MagError> {
+        if out_tx.is_closed() {
+            return Err(TransportError::WriterClosed.into());
+        }
+        if self.abandon_if_ingress_closed(in_rx) {
+            return Ok(());
+        }
         let id = body.get("id").and_then(Value::as_str);
         let request = match if kind == BUILD_KIND {
             parse_build_request(body).map(CompileRequest::Build)
@@ -887,13 +908,13 @@ impl CompilerQueue {
             // Input can win select even when the join is ready. Reclaim that
             // slot before declaring overload, without waiting for the worker.
             if let Some(completion) = self.running.try_join_next() {
-                self.settle(out_tx, in_rx, host, completion?).await?;
+                self.settle(out_tx, in_rx, host, completion).await?;
             }
         }
         if out_tx.is_closed() {
             return Err(TransportError::WriterClosed.into());
         }
-        if in_rx.is_closed() && in_rx.is_empty() {
+        if self.abandon_if_ingress_closed(in_rx) {
             return Ok(());
         }
         if self.pending.len() == PENDING_COMPILE_CAP {
@@ -919,16 +940,17 @@ impl CompilerQueue {
         out_tx: &mpsc::Sender<PluginOutgoing>,
         in_rx: &mpsc::Receiver<Result<Envelope, TransportError>>,
         host: &LuaHost,
-        (id, result): CompileCompletion,
+        completion: Result<CompileCompletion, tokio::task::JoinError>,
     ) -> Result<(), MagError> {
         if out_tx.is_closed() {
             return Err(TransportError::WriterClosed.into());
         }
-        if in_rx.is_closed() && in_rx.is_empty() {
+        if self.abandon_if_ingress_closed(in_rx) {
             return Ok(());
         }
+        let (id, result) = completion?;
         finish_compile(out_tx, id.as_deref(), host, result).await?;
-        if !out_tx.is_closed() && !(in_rx.is_closed() && in_rx.is_empty()) {
+        if !self.abandon_if_ingress_closed(in_rx) && !out_tx.is_closed() {
             self.start_next(host);
         }
         Ok(())

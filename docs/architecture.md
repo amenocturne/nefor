@@ -599,8 +599,10 @@ MAG replies with a correlated `mag.error`; the rejected job does not run.
 The queue holds request arguments and reply IDs, not file snapshots. A job
 reads project configuration, source files, and cache state when it runs.
 Dispatch alone preflights against the running Lua kernel and sends each reply
-before starting the oldest pending job. When dispatch observes shutdown or transport closure,
-dispatch abandons the pending jobs and any unsettled completion. The process
+before starting the oldest pending job. Once dispatch observes closed stdin
+ingress, it stops admitting and starting compiles and discards unsettled compile
+results, even while buffered noncompile events still drain. Observed writer
+closure or handling an explicit shutdown also stops compile work. The process
 exits without waiting for an executing blocking compiler job, which cannot
 publish a reply on its own.
 

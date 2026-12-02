@@ -1285,7 +1285,7 @@ mod project_build_tests {
             .unwrap();
         if let Some(completion) = compiler.running.join_next().await {
             compiler
-                .settle(&tx, &in_rx, host, completion.unwrap())
+                .settle(&tx, &in_rx, host, completion)
                 .await
                 .unwrap();
         }
@@ -1369,25 +1369,164 @@ mod project_build_tests {
         assert!(decode_build_artifact(b"{} {}").is_err());
     }
 
+    fn ingress_event(body: Value) -> Result<Envelope, TransportError> {
+        Ok(Envelope::event(
+            nefor_protocol::PluginName::engine(),
+            nefor_protocol::Timestamp::now(),
+            body.as_object().unwrap().clone(),
+        ))
+    }
+
     #[tokio::test]
-    async fn project_build_cache_equivalence_corruption_bypass_and_preflight() {
+    async fn observed_eof_suppresses_ready_reply_and_queued_build() {
+        let host = host();
+        let (out_tx, mut out_rx) = mpsc::channel(4);
+        let (in_tx, in_rx) = mpsc::channel(1);
         let project = tempfile::tempdir().unwrap();
-        let cache = tempfile::tempdir().unwrap();
-        std::fs::write(project.path().join("mag.toml"), "version = 1\n").unwrap();
+        write_empty_delta_project(project.path());
+        let running_cache = project.path().join("running-cache");
+        let queued_cache = project.path().join("queued-cache");
+        let request = |id: &str, cache: &Path| json!({"id": id, "project_root": project.path(), "entry": "main.mag", "cache_dir": cache});
+        let mut compiler = CompilerQueue::default();
+        for (id, cache) in [("running", &running_cache), ("queued", &queued_cache)] {
+            compiler
+                .admit(
+                    &out_tx,
+                    &in_rx,
+                    &host,
+                    BUILD_KIND,
+                    request(id, cache).as_object().unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(compiler.pending.len(), 1);
+        let completion = compiler.running.join_next().await.unwrap();
+        assert!(
+            completion.as_ref().unwrap().1.is_ok(),
+            "fixture must compile successfully"
+        );
+        assert!(running_cache.exists());
+        in_tx
+            .try_send(ingress_event(json!({"kind": PING_KIND, "id": "drain"})))
+            .unwrap();
+        drop(in_tx);
+        assert!(in_rx.is_closed() && !in_rx.is_empty());
+
+        compiler
+            .settle(&out_tx, &in_rx, &host, completion)
+            .await
+            .unwrap();
+        let replied = out_rx.try_recv().is_ok();
+        // If a regression starts the real queued worker, join it before checking
+        // the cache so the assertion cannot race the worker's publication.
+        let launched = if let Some(outcome) = compiler.running.join_next().await {
+            assert!(
+                outcome.unwrap().1.is_ok(),
+                "queued fixture must write its cache"
+            );
+            true
+        } else {
+            false
+        };
+        assert_eq!(
+            (replied, launched, queued_cache.exists()),
+            (false, false, false),
+            "observed EOF: (sent compile reply, launched next build, published next cache)"
+        );
+    }
+
+    #[tokio::test]
+    async fn observed_eof_rejects_build_admission_while_input_is_buffered() {
+        let host = host();
+        let (out_tx, mut out_rx) = mpsc::channel(4);
+        let (in_tx, in_rx) = mpsc::channel(1);
+        let project = tempfile::tempdir().unwrap();
+        write_empty_delta_project(project.path());
+        let cache = project.path().join("cache");
+        let request = json!({"id": "late", "project_root": project.path(), "entry": "main.mag", "cache_dir": cache});
+        in_tx
+            .try_send(ingress_event(json!({"kind": PING_KIND, "id": "drain"})))
+            .unwrap();
+        drop(in_tx);
+        assert!(in_rx.is_closed() && !in_rx.is_empty());
+
+        let mut compiler = CompilerQueue::default();
+        for body in [request, json!({"id": "invalid"})] {
+            compiler
+                .admit(
+                    &out_tx,
+                    &in_rx,
+                    &host,
+                    BUILD_KIND,
+                    body.as_object().unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        let replied = out_rx.try_recv().is_ok();
+        let launched = if let Some(outcome) = compiler.running.join_next().await {
+            assert!(
+                outcome.unwrap().1.is_ok(),
+                "admission fixture must write its cache"
+            );
+            true
+        } else {
+            false
+        };
+        assert_eq!(
+            (replied, launched, cache.exists()),
+            (false, false, false),
+            "observed EOF: (sent admission reply, launched a build, published cache)"
+        );
+    }
+
+    #[tokio::test]
+    async fn observed_eof_still_drains_noncompile_input() {
+        let host = host();
+        let (out_tx, mut out_rx) = mpsc::channel(4);
+        let (in_tx, mut in_rx) = mpsc::channel(2);
+        for body in [
+            json!({"kind": BUILD_KIND, "id": "ignored"}),
+            json!({"kind": PING_KIND, "id": "drain"}),
+        ] {
+            in_tx.try_send(ingress_event(body)).unwrap();
+        }
+        drop(in_tx);
+        assert!(in_rx.is_closed() && !in_rx.is_empty());
+
+        run_dispatch_loop(&out_tx, &mut in_rx, &host).await.unwrap();
+        let Body::Event(reply) = out_rx.try_recv().unwrap().body else {
+            panic!("expected pong");
+        };
+        assert_eq!(reply["kind"], "mag.pong");
+        assert_eq!(reply["in_reply_to"], "drain");
+        assert!(out_rx.try_recv().is_err());
+    }
+
+    fn write_empty_delta_project(project: &Path) {
+        std::fs::write(project.join("mag.toml"), "version = 1\n").unwrap();
         // An empty delta is accepted without starting any actors.
         let artifact = json!({"format":"nefor.mag", "version":4, "kind":"delta",
             "delta":{"types":{},"actors":[],"routes":[],"messages":[],"nodes":[],"kills":[]}});
         // Use read-json so the artifact and deeply nested extension are ordinary observed data.
         std::fs::write(
-            project.path().join("main.mag"),
+            project.join("main.mag"),
             "artifact(read_json(\"artifact.json\"))",
         )
         .unwrap();
         std::fs::write(
-            project.path().join("artifact.json"),
+            project.join("artifact.json"),
             serde_json::to_vec(&artifact).unwrap(),
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn project_build_cache_equivalence_corruption_bypass_and_preflight() {
+        let project = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        write_empty_delta_project(project.path());
         let request =
             json!({"project_root":project.path(), "entry":"main.mag", "cache_dir":cache.path()});
         let host = host();
