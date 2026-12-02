@@ -1688,6 +1688,25 @@ fn malformed_interchunk_start_does_not_partition_image_evidence() {
 }
 
 #[test]
+fn seeded_image_readers_keep_prior_engine_producers_distinct() {
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("stub");
+    let root = lua_dir();
+    let package: Table = lua.globals().get("package").expect("package");
+    package
+        .set("path", format!("{0}/?.lua;{0}/?/init.lua", root.display()))
+        .expect("file paths");
+    lua.load("package.searchers = { package.searchers[2] }; package.cpath = ''")
+        .exec()
+        .expect("file-only loader");
+    lua.load(include_str!(
+        "../../tests/lua/sessions/seeded_image_reader_test.lua"
+    ))
+    .exec()
+    .expect("saved image evidence keeps producer provenance");
+}
+
+#[test]
 fn adjacent_replay_consumers_keep_decode_equivalence_and_mutation_isolation() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("stub");

@@ -35,10 +35,11 @@ function M.events(rows, limit)
   local history = replay.reader()
   for i = 1, limit do
     local row = rows[i]
-    if type(row) == "table" and row.origin == "step" and row.target == nil then
+    if type(row) == "table" and replay.broadcast_step(row) then
       local ev = event.decode(row)
       if ev and ev.decoded.type == "event" and text(ev.decoded.from) then
-        local start = replay.bus_control(row, ev.decoded) == session.session_start.kind and ev.body
+        -- Saved starts partition evidence, but have no live control authority.
+        local start = replay.event_control(ev.decoded) == session.session_start.kind and ev.body
         -- The cooperative projection never sends session_start. A new
         -- producer also ends any incomplete frame left by a dead process.
         if start and start.producer_id ~= producer_id then

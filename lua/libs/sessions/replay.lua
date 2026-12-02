@@ -54,8 +54,12 @@ function M.supplementary_control(from, body)
   if body.kind == protocol.resume_loading.kind or body.kind == protocol.replay_progress.kind then return body.kind end
 end
 
+function M.broadcast_step(entry)
+  return entry.origin == "step" and entry.target == nil
+end
+
 function M.original_broadcast_step(entry)
-  return not entry.historical and entry.origin == "step" and entry.target == nil
+  return not entry.historical and M.broadcast_step(entry)
 end
 
 function M.bus_control(entry, envelope)
