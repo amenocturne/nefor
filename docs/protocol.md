@@ -91,7 +91,12 @@ with the other bus rows; saved controls do not drive a new opening.
 
 The session actor also records its engine-lifetime `producer_id` on
 `session_start` so log readers can scope process-local invocation IDs. It
-is not a resume ID and does not change on an in-process reopen.
+is not a resume ID and does not change on an in-process reopen. A replay
+chunk is framed only by broadcast `event` envelopes published by `sessions`
+with the session, producer, and opening IDs of the active resume (and the
+same request ID, when present). Lookalikes outside a chunk are ordinary bus
+rows. Cooperative replay emissions inside the chunk are not appended again;
+seeded originals retain their exact payloads and do not enter live dispatch.
 
 ## Errors and shutdown
 

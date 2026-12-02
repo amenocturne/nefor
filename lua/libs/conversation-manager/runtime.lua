@@ -1053,7 +1053,7 @@ function M.build(options)
       end
       return
     end
-    historical = history(body.kind, body)
+    historical = history(entry, decoded)
 
     if body.kind == session_protocol.session_end.kind then
       if not replay_active() then

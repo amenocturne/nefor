@@ -252,50 +252,69 @@ end
 
 local function test_late_attacher_preserves_replay_flags_from_prior_log()
   reset()
-  _test.set_plugins({})
-
-  local function send_step(from, body)
-    nefor.engine.send(json.encode({
-      type = "event",
-      from = from,
-      ts   = "2026-05-04T00:00:00.000Z",
-      body = body,
-    }))
+  local function send_step(from, body, target, envelope_type)
+    nefor.engine.send(json.encode({ type = envelope_type or "event", from = from, body = body }), target)
   end
-
-  send_step("live",     { kind = "chat.message.append", role = "user", text = "before" })
-  send_step("sessions", { kind = "sessions.replay.start", session_id = "s", count = 1 })
-  send_step("ollama",   { kind = "ollama.chat.complete", chat_id = "c1" })
-  send_step("sessions", { kind = "sessions.replay.end",   session_id = "s" })
-  send_step("live",     { kind = "chat.message.append", role = "user", text = "after" })
-
+  local function control(kind, fields, from, target, envelope_type)
+    local body = { kind = "sessions." .. kind, session_id = "s", producer_id = "p", resume_id = "r" }
+    for key, value in pairs(fields or {}) do body[key] = value end
+    send_step(from or "sessions", body, target, envelope_type)
+  end
+  local function call(id)
+    send_step("ollama", { kind = "ollama.chat.complete", chat_id = id })
+  end
+  local function observe(name)
+    local seen, frames = {}, {}
+    ncp._test_set_transforms(name, { to_plugin = function(envs)
+      for _, env in ipairs(envs) do
+        if env.replay_frame then frames[#frames + 1] = env.replay_frame end
+        if env.body.chat_id then seen[env.body.chat_id] = env.replay end
+      end
+    end })
+    return seen, frames
+  end
+  local live, live_frames = observe("attached")
+  _test.set_plugins({ "attached" })
+  ncp._test_set_ready("attached", true)
+  control("replay.start", { resume_id = "" })
+  call("before")
+  control("session_start", { from_resume = true })
+  control("replay.start", nil, "sessions", "late")
+  control("replay.start", nil, "foreign")
+  control("replay.start", { producer_id = "old" })
+  control("replay.start", { resume_id = "old" })
+  control("replay.start", { session_id = "old" })
+  control("replay.start", nil, "sessions", nil, "not-event")
+  call("unframed")
+  control("replay.start")
+  control("replay.end", nil, "foreign")
+  control("replay.end", { producer_id = "old" })
+  call("saved")
+  control("replay.end")
+  control("replay.start", nil, "sessions", "late")
+  call("between")
+  control("replay.start")
+  call("second-saved")
+  control("replay.end")
+  control("resume_done")
+  control("replay.start")
+  call("after")
   ncp.dispatch(_test.bus_log())
 
-  local seen = {}
-  ncp._test_set_transforms("late", {
-    to_plugin = function(envs)
-      for _, env in ipairs(envs) do
-        seen[#seen + 1] = { kind = env.body.kind, replay = env.replay }
-      end
-    end,
-  })
-
-  _test.set_plugins({ "late" })
-  _test.calls_clear()
+  local late, late_frames = observe("late")
+  _test.set_plugins({ "attached", "late" })
   ready("late")
-
-  assert_eq(#seen, 5, "late attacher saw the whole prior bus log")
-  assert_eq(seen[1].kind, "chat.message.append", "pre-replay entry preserved")
-  assert_eq(seen[1].replay, false, "pre-replay entry is live")
-  assert_eq(seen[2].kind, "sessions.replay.start", "start marker preserved")
-  assert_eq(seen[2].replay, true, "start marker opens replay for late attach")
-  assert_eq(seen[3].kind, "ollama.chat.complete", "provider command preserved")
-  assert_eq(seen[3].replay, true,
-    "replayed provider command must not be delivered as fresh live work")
-  assert_eq(seen[4].kind, "sessions.replay.end", "end marker preserved")
-  assert_eq(seen[4].replay, false, "end marker closes replay for late attach")
-  assert_eq(seen[5].kind, "chat.message.append", "post-replay entry preserved")
-  assert_eq(seen[5].replay, false, "post-replay entry is live")
+  for _, seen in ipairs({ live, late }) do
+    for _, id in ipairs({ "before", "unframed", "between", "after" }) do
+      assert_eq(seen[id], false, id .. " is live")
+    end
+    for _, id in ipairs({ "saved", "second-saved" }) do
+      assert_eq(seen[id], true, id .. " must not produce effects")
+    end
+  end
+  for _, frames in ipairs({ live_frames, late_frames }) do
+    assert_eq(table.concat(frames, ","), "start,end,start,end", "only real chunks delimit replay")
+  end
 end
 
 -- ------------------------------------------------------------------
@@ -930,7 +949,13 @@ local function test_tool_permission_response_dropped_during_replay()
   spawn_tool_gate_wrapper()
 
   -- Open the replay window on the bus the way sessions does.
-  nefor.engine.send(make_event({ kind = "sessions.replay.start", session_id = "s", count = 1 }))
+  local function open(kind, from_resume)
+    nefor.engine.send(json.encode({ type = "event", from = "sessions", body = {
+      kind = kind, session_id = "s", producer_id = "p", resume_id = "r", from_resume = from_resume,
+    } }))
+  end
+  open("sessions.session_start", true)
+  open("sessions.replay.start")
   _test.calls_clear()
 
   drive_inbound("nefor-tui", make_event({
@@ -962,12 +987,14 @@ local function test_replay_frame_suppresses_replayed_tool_invoke_in_same_batch()
       body = body,
     }))
   end
-  send_step("sessions", { kind = "sessions.replay.start", session_id = "s", count = 1 })
+  send_step("sessions", { kind = "sessions.session_start", session_id = "s", from_resume = true,
+    producer_id = "p", resume_id = "r" })
+  send_step("sessions", { kind = "sessions.replay.start", session_id = "s", producer_id = "p", resume_id = "r" })
   send_step("ollama",   { kind = "tool-gate.tool.invoke",
                           id   = "outer-replay",
                           name = "read_file",
                           args = { path = "README.md" } })
-  send_step("sessions", { kind = "sessions.replay.end",   session_id = "s" })
+  send_step("sessions", { kind = "sessions.replay.end", session_id = "s", producer_id = "p", resume_id = "r" })
   _test.calls_clear()
 
   ncp.dispatch(_test.bus_log())
@@ -997,9 +1024,11 @@ local function test_replay_frame_does_not_starve_nefor_tui()
       body = body,
     }))
   end
-  send_step("sessions", { kind = "sessions.replay.start", session_id = "s", count = 1 })
+  send_step("sessions", { kind = "sessions.session_start", session_id = "s", from_resume = true,
+    producer_id = "p", resume_id = "r" })
+  send_step("sessions", { kind = "sessions.replay.start", session_id = "s", producer_id = "p", resume_id = "r" })
   send_step("ollama",   { kind = "chat.message.append", role = "user", text = "hi" })
-  send_step("sessions", { kind = "sessions.replay.end",   session_id = "s" })
+  send_step("sessions", { kind = "sessions.replay.end", session_id = "s", producer_id = "p", resume_id = "r" })
   _test.calls_clear()
 
   ncp.dispatch(_test.bus_log())

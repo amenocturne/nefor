@@ -408,10 +408,9 @@ replay_prior_events = function(target, current_log)
       if entry.target == nil or entry.target == target then
         local decoded = select(1, try_decode(entry.payload))
         if type(decoded) == "table" and decoded.type == "event"
-            and type(decoded.body) == "table"
-            and (not dispatch_route or dispatch_route(decoded, target, "attach")) then
-          local kind = decoded.body.kind
-          local current_replay = history(kind, decoded.body)
+            and type(decoded.body) == "table" then
+          local current_replay, frame = history(entry, decoded)
+          if dispatch_route and not dispatch_route(decoded, target, "attach") then goto next_entry end
           local from = (type(decoded.from) == "string") and decoded.from or "engine"
           local transform = plugin_transforms[target]
           local pure = transform == nil or transform.to_plugin == nil
@@ -422,11 +421,13 @@ replay_prior_events = function(target, current_log)
             ts     = decoded.ts,
             body   = pure and decoded.body or deep_copy(decoded.body, true),
             replay = current_replay,
+            replay_frame = frame,
           }
           entry_targets[#entry_targets + 1] = entry.target
         end
       end
     end
+    ::next_entry::
   end
   call_to_plugin_for_batch(target, envs, entry_targets)
 end
@@ -674,18 +675,19 @@ function M.dispatch(current_log, route)
       local decoded = select(1, try_decode(entry.payload))
       if type(decoded) == "table" and decoded.type == "event"
           and type(decoded.body) == "table" then
-        local kind = decoded.body.kind
         local from = (type(decoded.from) == "string") and decoded.from or "engine"
         local shared = {}
         for _, name in ipairs(plugins_snapshot) do
           local history = ready_plugins[name]
-          if history and (not route or route(decoded, name, "step")) then
-            local current_replay = history(kind, decoded.body)
-            local shared_env = shared[current_replay]
+          if history then
+            local current_replay, frame = history(entry, decoded)
+            if route and not route(decoded, name, "step") then goto next_peer end
+            local key = frame or current_replay
+            local shared_env = shared[key]
             if not shared_env then
               shared_env = { type = decoded.type, from = from, ts = decoded.ts,
-                body = decoded.body, replay = current_replay }
-              shared[current_replay] = shared_env
+                body = decoded.body, replay = current_replay, replay_frame = frame }
+              shared[key] = shared_env
             end
             local transform = plugin_transforms[name]
             local pure = transform == nil or transform.to_plugin == nil
@@ -700,11 +702,13 @@ function M.dispatch(current_log, route)
                 ts     = decoded.ts,
                 body   = deep_copy(decoded.body, true),
                 replay = current_replay,
+                replay_frame = frame,
               }
             end
             local tgts = per_peer_targets[name]
             tgts[#tgts + 1] = entry.target
           end
+          ::next_peer::
         end
       end
     end

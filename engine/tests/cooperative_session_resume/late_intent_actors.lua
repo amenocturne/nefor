@@ -9,6 +9,13 @@ local function publish(kind, body)
   nefor.engine.send(json.encode { type = "event", from = "test", body = body })
 end
 
+local function session_control(kind, fields)
+  local body = fields or {}
+  body.kind = "sessions." .. kind
+  body.session_id, body.producer_id, body.resume_id = "test", "fixture-producer", "fixture-opening"
+  nefor.engine.send(json.encode { type = "event", from = "sessions", body = body })
+end
+
 local root = nefor.fs.data_root() .. "/sessions"
 local sessions = assert(require("libs.sessions").new { root = root })
 local loop = assert(require("libs.agentic-loop").new {
@@ -78,11 +85,12 @@ end)
 nefor.bus.on_event("test.barrier", function() publish("test.report") end)
 
 actor.install()
-publish("sessions.replay.start")
+session_control("session_start", { from_resume = true })
+session_control("replay.start")
 publish("conversation.fact.recorded", { event = {
   kind = "created", event_id = "saved-created", conversation_id = "saved-conversation", sequence = 1,
 } })
-publish("sessions.replay.end")
+session_control("replay.end")
 publish("conversation.usage.expose", {usage_ids = {"test/limiter"}})
 exchange_usage("old")
 provider_request("old")

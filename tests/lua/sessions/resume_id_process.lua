@@ -37,6 +37,7 @@ runtime.spawn(loop)
 -- reconstruction's production projection. Forward the saved end immediately
 -- before the saved submit, exactly as a less selective importer would.
 local original_send = nefor.engine.send
+local injected = {}
 nefor.engine.send = function(payload, target)
   local ev = event.decode { payload = payload }
   if ev and ev.body.submission_id == "old-turn" then
@@ -50,21 +51,40 @@ nefor.engine.send = function(payload, target)
     end
     assert(file:close())
   end
-  return original_send(payload, target)
+  original_send(payload, target)
+  -- Put live traffic just after the first real chunk, before the next
+  -- continuation. Copy the full opening identity into a targeted lookalike.
+  if ev and ev.kind == protocol.replay_end.kind and not injected[ev.body.resume_id] then
+    local body = ev.body
+    injected[body.resume_id] = true
+    emit("sessions", "resume-fixture", protocol.replay_start {
+      session_id = body.session_id, producer_id = body.producer_id,
+      resume_id = body.resume_id, request_id = body.request_id, fixture_interchunk = true,
+    })
+    emit("fixture", nil, { kind = "action.request", id = "interchunk-action" })
+    emit("fixture", nil, protocol.flush_requested { request_id = "interchunk-flush" })
+  end
 end
 
 local live_reader = require("libs.sessions.replay").reader()
 local context_requests = 0
 local opening, historic, stale, completed = nil, 0, 0, 0
 local ids = {}
-local stale_frames = 0
+local stale_frames, interchunk_flushes = 0, 0
 runtime.spawn {
   name = "resume-fixture",
   receive_msg = function(entry)
     local evt = event.decode(entry)
     if not evt then return end
     local kind, body = evt.kind, evt.body
-    local historical = live_reader(kind, body)
+    local historical = live_reader(entry, evt.decoded)
+    if body.fixture_interchunk or body.id == "interchunk-action" or body.request_id == "interchunk-flush" then
+      assert(not historical, "inter-chunk traffic became historical: " .. kind)
+      if kind == protocol.flush_done.kind then
+        assert(not body.error)
+        interchunk_flushes = interchunk_flushes + 1
+      end
+    end
     if body.fixture_stale_frame then
       assert(historical, "saved end disturbed current replay")
       stale_frames = stale_frames + 1
@@ -96,6 +116,7 @@ runtime.spawn {
       assert(stale == 1 and historic == 1 and body.replayed == 68)
       assert(stale_frames == 2 * (completed + 1))
       completed = completed + 1
+      assert(interchunk_flushes == completed, "lookalike hid inter-chunk flush")
       local witness = assert(io.open(nefor.fs.data_root() .. "/openings", "a"))
       assert(witness:write(opening .. "\n"))
       assert(witness:close())

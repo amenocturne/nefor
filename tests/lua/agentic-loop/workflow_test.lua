@@ -59,7 +59,7 @@ end
 local function make_entry(origin, body)
   return {
     ts      = "2026-05-04T00:00:00.000Z",
-    origin  = origin,
+    origin  = origin == "sessions" and "step" or origin,
     payload = json.encode({ type = "event", from = origin, body = body }),
   }
 end
@@ -640,21 +640,24 @@ end
 -- different lifetimes. Direct, live intake can also run from a Lua callback.
 do
   fresh_loop()
-  local function marker(id)
-    _test.fire_bus("sessions.resume_done", { session_id = session_id, resume_id = id })
+  local function control(kind, id, fields)
+    local body = fields or {}
+    body.kind, body.session_id, body.resume_id, body.producer_id = kind, session_id, id, "fixture-producer"
+    raw_send_to_loop("sessions", body)
   end
+  local function marker(id) control("sessions.resume_done", id) end
   local function live(text)
     raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = text, submission_id = text })
   end
-  _test.fire_bus("sessions.session_start", { session_id = session_id, from_resume = true, resume_id = "fifo-opening" })
+  control("sessions.session_start", "fifo-opening", { from_resume = true })
   assert_eq(agentic_loop.is_ready(), false)
   live("before-chunk")
   for i = 1, 2 do
-    _test.fire_bus("sessions.replay.start", { session_id = session_id, count = 1 })
+    control("sessions.replay.start", "fifo-opening", { count = 1 })
     live("saved-" .. i)
     assert_eq(agentic_loop.submit("direct-" .. i, { submission_id = "direct-" .. i }), nil)
     marker("fifo-opening") -- even the right id is inert inside a replay chunk
-    _test.fire_bus("sessions.replay.end", { session_id = session_id })
+    control("sessions.replay.end", "fifo-opening")
     marker("older-opening")
     live("after-chunk-" .. i)
     assert_eq(#decode_calls(), 0, "no context query, fact, load or work during opening")
@@ -2232,18 +2235,22 @@ do
 
   -- A fresh instance receives only the persisted facts, in multiple chunks.
   fresh_loop()
-  _test.fire_bus("sessions.session_start", { session_id = "rewind-replay", from_resume = true, resume_id = "rewind-opening" })
   actor = new_manager()
+  local function control(kind, from_resume)
+    local body = { kind = kind, session_id = "rewind-replay", from_resume = from_resume,
+      producer_id = "fixture-producer", resume_id = "rewind-opening" }
+    raw_send_to_loop("sessions", body)
+    actor.receive_msg(make_entry("sessions", body))
+  end
+  control("sessions.session_start", true)
   for i, body in ipairs(recorded) do
-    _test.fire_bus("sessions.replay.start", { session_id = "rewind-replay", count = 1 })
-    send({ kind = "sessions.replay.start", session_id = "rewind-replay", count = 1 })
+    control("sessions.replay.start")
     if i == 1 then
       send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "replayed input" })
     end
     send(body)
     raw_send_to_loop("conversation-manager", body)
-    _test.fire_bus("sessions.replay.end", { session_id = "rewind-replay" })
-    send({ kind = "sessions.replay.end", session_id = "rewind-replay" })
+    control("sessions.replay.end")
     deliver(false) -- replay-marked deltas can arrive after the chunk closes
   end
   assert_eq(find_kind(decode_calls(), "mag.load"), nil, "replayed input does not load a program")

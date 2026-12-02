@@ -12,6 +12,13 @@ local function publish(kind, fields)
   nefor.engine.send(json.encode { type = "event", from = "mock-gate", body = body })
 end
 
+local function session_control(kind, fields)
+  local body = fields or {}
+  body.kind = "sessions." .. kind
+  body.session_id, body.producer_id, body.resume_id = "test", "fixture-producer", "fixture-opening"
+  nefor.engine.send(json.encode { type = "event", from = "sessions", body = body })
+end
+
 local executions, popups = {}, {}
 local advertisements, workflow_advertisements = 0, 0
 local workflow_preparations, workflow_results = {}, {}
@@ -108,17 +115,18 @@ end)
 nefor.bus.on_event("tool.permission_response", function()
   -- Tool result and permission response have both been published and read by now.
   original_active = false
-  publish("sessions.replay.start", { session_id = "test", chunk = 1 })
+  session_control("session_start", { from_resume = true })
+  session_control("replay.start", { chunk = 1 })
 end)
 nefor.bus.on_event("sessions.replay.start", function(entry)
   if json.decode(entry.payload).body.chunk ~= 1 then return end
   spawn_workers(actor.spawn) -- actual registration, not just a late first delivery
   commands("saved-one")
-  publish("sessions.replay.end", { session_id = "test" })
+  session_control("replay.end")
   commands("between")
-  publish("sessions.replay.start", { session_id = "test", chunk = 2 })
+  session_control("replay.start", { chunk = 2 })
   commands("saved-two")
-  publish("sessions.replay.end", { session_id = "test" })
+  session_control("replay.end")
   commands("after")
   workflow_call("workflow-live")
 end)

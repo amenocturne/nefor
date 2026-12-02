@@ -72,14 +72,19 @@ runtime.spawn {
     elseif kind == "sessions.resume_done" then
       -- Two positional replay windows in the broker log, with real work
       -- between windows (no replay flags on the raw entries).
-      emit("sessions", nil, { kind = "sessions.replay.start" })
+      local function replay_control(kind, from_resume)
+        emit("sessions", nil, { kind = "sessions." .. kind, from_resume = from_resume,
+          session_id = body.session_id, producer_id = body.producer_id, resume_id = "fixture-opening" })
+      end
+      replay_control("session_start", true)
+      replay_control("replay.start")
       direct("saved-framed-1", "saved-framed-1")
-      emit("sessions", nil, { kind = "sessions.replay.end" })
+      replay_control("replay.end")
       direct("live-direct", "live-direct")
       routed("live-routed", "live-routed")
-      emit("sessions", nil, { kind = "sessions.replay.start" })
+      replay_control("replay.start")
       routed("saved-framed-2", "saved-framed-2")
-      emit("sessions", nil, { kind = "sessions.replay.end" })
+      replay_control("replay.end")
       nefor.engine.send('{"type":"system","from":"fixture","body":{"kind":"action.request","executor":"actions","id":"malformed","operation":"read_file","args":{"path":"malformed"}}}')
     elseif kind == "action.result" or kind == "tool.result" then
       if kind == "action.result" and body.caller ~= "fixture" then return end

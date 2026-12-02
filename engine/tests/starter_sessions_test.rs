@@ -995,6 +995,7 @@ fn replay_frames_resume_and_skips_persistence_inside() {
     lua.load(
         r#"
         _emits = {}
+        _rows = {}
         local json = nefor.json
         nefor.engine.send = function(payload, target)
             local ok, decoded = pcall(json.decode, payload)
@@ -1002,12 +1003,14 @@ fn replay_frames_resume_and_skips_persistence_inside() {
                and type(decoded.body) == "table"
                and type(decoded.body.kind) == "string" then
                 _emits[#_emits + 1] = decoded.body.kind
+                _rows[#_rows + 1] = { origin = "step", payload = payload, target = target }
             end
         end
         sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
         sessions_test = require("sessions.test")(sessions)
         sessions.init()
         _emits = {}
+        _rows = {}
         "#,
     )
     .exec()
@@ -1058,23 +1061,16 @@ fn replay_frames_resume_and_skips_persistence_inside() {
     lua.load(
         r#"
         local json = nefor.json
-        local function entry(origin, body)
-            return {
-                ts      = "2026-05-04T00:00:00.000Z",
-                origin  = origin,
-                payload = json.encode({ type = "event", body = body }),
-            }
+        local function entry(from, body)
+            return { origin = "step", payload = json.encode({ type = "event", from = from, body = body }) }
         end
-        -- Open the window via the public bus protocol path.
-        sessions.receive_msg(entry("sessions",
-            { kind = "sessions.replay.start", session_id = "x", count = 0 }))
-        -- A pure-Lua actor's derived emission lands at the persist
-        -- handler — must be DROPPED.
-        sessions.receive_msg(entry("agentic-loop",
-            { kind = "chat.message.append", role = "system", text = "derived" }))
-        -- Close the window.
-        sessions.receive_msg(entry("sessions",
-            { kind = "sessions.replay.end", session_id = "x" }))
+        for i, row in ipairs(_rows) do
+            sessions.receive_msg(row)
+            if _emits[i] == "sessions.replay.start" then
+                sessions.receive_msg(entry("agentic-loop",
+                    { kind = "chat.message.append", role = "system", text = "derived" }))
+            end
+        end
         -- A live emission after the window must be PERSISTED.
         sessions.receive_msg(entry("agentic-loop",
             { kind = "chat.message.append", role = "user", text = "live" }))
@@ -1787,6 +1783,16 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
                 .strip_prefix(&seed)
                 .expect("resume rewrote saved bytes");
             assert!(!tail.is_empty(), "resume did not record its live traffic");
+            for required in [
+                "fixture_interchunk",
+                "interchunk-action",
+                "interchunk-flush",
+            ] {
+                assert!(
+                    tail.contains(required),
+                    "inter-chunk row not durable: {required}"
+                );
+            }
             for historical in [
                 "old-turn",
                 "old-invoke",

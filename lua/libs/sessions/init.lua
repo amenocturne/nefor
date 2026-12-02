@@ -252,7 +252,7 @@ local function new(options, test_hooks)
   end
 
   local function send_control(body)
-    if body.kind == session_protocol.session_start.kind then body.producer_id = producer_id end
+    body.producer_id = producer_id
     nefor.engine.send(json.encode({
       type = "event",
       from = "sessions",
@@ -662,7 +662,7 @@ local function new(options, test_hooks)
   local function receive_msg(entry, before_attachment)
     local saved = event.decode(entry)
     local kind = saved and saved.kind
-    local historical, frame = history(kind, saved and saved.body)
+    local historical, frame = history(entry, saved and saved.decoded)
     if not historical or frame == "start" then persist_envelope(entry, kind) end
     if historical then return end
     if not saved then return end

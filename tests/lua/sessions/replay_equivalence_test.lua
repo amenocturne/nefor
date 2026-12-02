@@ -63,7 +63,7 @@ local function run(decode)
   local manager = require("libs.conversation-manager.runtime").build()
   local sent = {}
   nefor.engine.send = function(payload, target)
-    sent[#sent + 1] = { payload = payload, target = target }
+    sent[#sent + 1] = { origin = "step", payload = payload, target = target }
   end
   sessions.init("equivalence", "request", "opening-under-comparison")
   local cursor, replayed, closed_frames = 1, 0, 0

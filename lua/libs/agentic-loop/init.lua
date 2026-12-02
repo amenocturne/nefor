@@ -1939,7 +1939,7 @@ local function new(opts, test_hooks)
       end
     end
     if entry.historical and (entry.target ~= nil or kind ~= conversation_protocol.fact_recorded.kind) then return end
-    if not entry.historical then historical = history(kind, body) end
+    if not entry.historical then historical = history(entry, decoded) end
     -- Engine shutdown — sessions handles persistence; nothing for us.
     if kind == actor_protocol.shutdown.kind then return end
 

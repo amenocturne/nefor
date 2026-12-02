@@ -6,7 +6,7 @@ nefor.bus = { on_event = function(pattern, receive)
   subscribers[#subscribers + 1] = { receive = receive, next = 1 }
 end }
 local function publish(payload)
-  log[#log + 1] = { payload = payload, origin = "engine" }
+  log[#log + 1] = { payload = payload, origin = "step" }
   if draining then return end
   draining = true
   local i = 1
@@ -53,18 +53,21 @@ local definition, define_err = actor.define {
     return { label = options.label, count = 0, history = replay.reader() }
   end,
   receive = {
-    [input] = function(state, body)
+    [input] = function(state, body, entry)
       state.count = state.count + 1
       record(state.label .. state.count)
       if body.fail and state.label == "a" then error("fixture failure", 0) end
       -- The effect guard remains explicit; replay still updates actor state.
-      if not state.history(body.kind) and state.label == "a" then emit(nil, own {}) end
+      if not state.history(entry, require("core.event").decode(entry).decoded) and state.label == "a" then emit(nil, own {}) end
     end,
     [own] = function(state) record(state.label .. ":self") end,
   },
   any = function(state, body, kind, entry)
-    assert(entry.origin == "engine" and body.kind == kind)
-    if kind == session.replay_start.kind or kind == session.replay_end.kind then state.history(kind); return end
+    assert(body.kind == kind)
+    if kind == session.session_start.kind or kind == session.replay_start.kind or kind == session.replay_end.kind then
+      state.history(entry, require("core.event").decode(entry).decoded)
+      return
+    end
     record(state.label .. ":" .. kind)
     if kind == "actor.handler_failed" then
       assert(body.actor == "fixture" and body.message == "fixture failure")
@@ -100,10 +103,12 @@ expect("a:fixture.unmatched", "b:fixture.unmatched")
 emit(nil, input {})
 expect("a1", "a:fixture.input", "b1", "b:fixture.input",
   "a:self", "a:fixture.own", "b:self", "b:fixture.own")
-emit(nil, session.replay_start { session_id = "s", count = 2 })
+local emit_as = require("core.envelope").emit_as
+emit_as("sessions", nil, session.session_start { session_id = "s", producer_id = "p", resume_id = "r", from_resume = true })
+emit_as("sessions", nil, session.replay_start { session_id = "s", producer_id = "p", resume_id = "r", count = 2 })
 emit(nil, input {})
 emit(nil, input {})
-emit(nil, session.replay_end { session_id = "s" })
+emit_as("sessions", nil, session.replay_end { session_id = "s", producer_id = "p", resume_id = "r" })
 expect("a2", "a:fixture.input", "b2", "b:fixture.input",
   "a3", "a:fixture.input", "b3", "b:fixture.input")
 emit(nil, input { fail = true })

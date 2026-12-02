@@ -151,12 +151,18 @@ for _, spec in ipairs({ basic, worktree }) do
   spec.from_plugin({ { body = { kind = spec.name .. ".hello" } } })
 end
 
+local function replay_control(kind, from_resume)
+  return raw("sessions", { kind = "sessions." .. kind, from_resume = from_resume,
+    session_id = "s", producer_id = "p", resume_id = "r" })
+end
+
 -- Replayed hello and replayed invocations are inert.
 local before = #sent
 basic.to_plugin({ { type = "event", from = "tool-gate", body = { kind = "tool-gate.hello" }, replay = true } })
-basic.receive_msg(raw("sessions", { kind = "sessions.replay.start" }))
+basic.receive_msg(replay_control("session_start", true))
+basic.receive_msg(replay_control("replay.start"))
 invoke(basic, "replayed", "read_file", { path = "x" })
-basic.receive_msg(raw("sessions", { kind = "sessions.replay.end" }))
+basic.receive_msg(replay_control("replay.end"))
 routed(basic, { kind = "basic-tools.tool.invoke", id = "pre-attach", name = "read_file", args = { path = "x" } }, true)
 eq(#sent, before, "replayed traffic emits nothing")
 eq(#delivered, 0, "replayed traffic delivers nothing")
@@ -284,9 +290,10 @@ do
   end
   local before = #delivered
   local open = request("first", "shared", "git_worktree_open", { repository = "/r", path = "/p", branch = "" })
-  actions.receive_msg(raw("sessions", { kind = "sessions.replay.start" }), true)
+  actions.receive_msg(replay_control("session_start", true), true)
+  actions.receive_msg(replay_control("replay.start"), true)
   actions.receive_msg(open)
-  actions.receive_msg(raw("sessions", { kind = "sessions.replay.end" }))
+  actions.receive_msg(replay_control("replay.end"))
   actions.receive_msg(open, true)
   eq(#delivered, before, "historical worktree requests are inert")
   actions.receive_msg(open)

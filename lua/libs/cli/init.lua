@@ -110,7 +110,7 @@ function M.start(opts)
     if phase == "finished" or (entry.origin == "step" and entry.target ~= nil) then return end
     local ok, env = pcall(json_decode.owned, entry.payload or "")
     local body = ok and type(env) == "table" and env.body
-    if type(body) ~= "table" or history(body.kind, body) then return end
+    if type(body) ~= "table" or history(entry, env) then return end
     local kind = body.kind
     if kind == actor_protocol.handler_failed.kind then
       stderr("nefor: Lua actor failed: " .. body.actor .. ": " .. body.message .. "\n")

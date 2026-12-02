@@ -1078,7 +1078,7 @@ function M.spawn_spec(name, command, opts)
           fold_recorded_contribution(env.body)
           suppress_usage_notifications = false
         end
-      elseif kind == session_protocol.replay_end.kind then
+      elseif env.replay_frame == "end" then
         for _, rule in ipairs((usage_config and usage_config.contributions) or {}) do
           if contribution_totals[rule.usage_id] ~= nil then notify_usage(rule.usage_id) end
         end
@@ -1352,7 +1352,7 @@ function M.spawn_spec(name, command, opts)
       if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
       local body = env.body
       if (not before_attachment and entry.origin == "engine" and body.plugin == name and is_overflow(body))
-          or (not history(body.kind, body) and body.kind == ncp_protocol.delivery_failed.kind and body.peer == name) then
+          or (not history(entry, env) and body.kind == ncp_protocol.delivery_failed.kind and body.peer == name) then
         to_plugin({ env })
       end
     end,
