@@ -3991,7 +3991,7 @@ do
     assert_eq(unsure.prepared.reason,
       "the workflow declares 1 node not shown to be allowed under the Default approval policy:\n"
       .. "- node `build` (shell script) `make all`: not shown to be safe", "the reason the user is shown")
-    assert_true(unsure.execute ~= nil, "when the gate lets it run (asked and approved, auto, or yolo) it runs")
+    assert_true(unsure.execute ~= nil, "when the gate lets it run (asked and approved, or yolo) it runs")
     configured()
     local denied = apply(program({ script("build", "make all"), script("wipe", "rm -rf /") }), "Default",
       { verdict = function() return false end })

@@ -360,8 +360,19 @@ do
     for k, v in pairs(fields or {}) do fact[k] = v end
     local conversation, err, _, recorded = store:append(fact)
     assert(conversation, err and err.code)
+    local accepted = { kind = "conversation.fact.recorded", event = recorded }
+    live = handlers[accepted.kind](accepted, live)
+    assert(not live_context:apply_recorded(recorded, id))
     local delta = { kind = "conversation.projection.delta", conversation_id = id,
-      sequence = recorded.sequence, change = canonical_projection.change(store:peek(id), recorded) }
+      sequence = recorded.sequence, change = canonical_projection.wire_change(store:peek(id), recorded) }
+    local function no_text(message)
+      if message and message.tool_text_ref then
+        assert(message.content == nil and message.text == nil and message.display_text == nil)
+      end
+    end
+    no_text(delta.change.message)
+    for _, message in ipairs(delta.change.context_messages or {}) do no_text(message) end
+    for _, message in ipairs(delta.change.context_message_updates or {}) do no_text(message) end
     live = handlers[delta.kind](delta, live)
     assert(live_context:apply_delta(delta))
     return delta.change
@@ -394,7 +405,8 @@ do
       add("tool_result_recorded", fact)
     end
     local change = add("message_completed", { message_id = name })
-    assert(change.message.content == (i == 1 and expected[i] or nil), "no provisional body in the tool delta")
+    assert(change.message.content == nil and (change.message.tool_text_ref == true) == (i == 1),
+      "only a ready tool delta references the body")
     if i > 1 then
       for _, entry in pairs(tools(live)) do
         assert(entry.output == nil, "no provisional tool completions")

@@ -94,7 +94,7 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
     assert_eq!(popup.len(), 1, "{case}: {trace}");
     assert_eq!(
         popup[0]["args"]["path"],
-        dir.join("original.txt").to_str().unwrap()
+        dir.join("edited.txt").to_str().unwrap()
     );
     assert_eq!(rows("mag.run_result").len(), 1, "{case}: {trace}");
     assert_eq!(
@@ -126,8 +126,15 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
     }
     let position = |row: &Value| events.iter().position(|event| event == row).unwrap();
     let source = rows("basic-tools.file.execute");
-    let native = rows("capability.result");
-    let actions = rows("action.request");
+    let native = rows("basic-tools.write.result");
+    let actions = rows("basic-tools.write.execute");
+    assert!(rows("action.request").is_empty(), "{trace}");
+    assert!(rows("capability.result").is_empty(), "{trace}");
+    assert_eq!(
+        rows("basic-tools.write.discard").len(),
+        usize::from(case == "cancel-first"),
+        "{trace}"
+    );
     let edited = fs::read_to_string(dir.join("edited.txt")).unwrap();
     assert_eq!(
         (source.len(), actions.len(), native.len(), edited.as_str()),
@@ -230,16 +237,18 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value], read_only: b
     };
     let trace = || serde_json::to_string_pretty(events).unwrap();
     let manual = mode == "safe" && !read_only;
+    let auto_refuses = mode == "auto" && !read_only;
+    let actions = usize::from(!auto_refuses);
     for (kind, count) in [
         ("tool-gate.tool.invoke", 2),
         ("basic-tools.tool.prepare", 2),
         ("chat.tool.permission_request", if manual { 2 } else { 0 }),
         ("tool.permission_response", if manual { 2 } else { 0 }),
-        ("basic-tools.file.execute", if manual { 2 } else { 1 }),
+        ("basic-tools.file.execute", actions + usize::from(manual)),
         ("basic-tools.tool.invoke", 0),
-        ("action.request", 1),
-        ("capability.result", 1),
-        ("action.result", 1),
+        ("action.request", actions),
+        ("capability.result", actions),
+        ("action.result", actions),
         ("conversation.fact.recorded", 2),
         ("mag.run_result", 1),
         ("action.cancel", 0),
@@ -275,13 +284,20 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value], read_only: b
         "new_string"
     };
     assert!(error.contains(refusal), "{mode}: {invalid}");
-    let expected_action = if read_only { "read_file" } else { "write_file" };
-    assert_eq!(rows("basic-tools.file.execute")[0]["name"], expected_action);
-    assert!(sibling["error"].is_null(), "{mode}: {sibling}");
-    assert_eq!(
-        rows("action.request")[0]["args"]["path"],
-        path("sibling.txt")
-    );
+    if auto_refuses {
+        assert!(sibling["error"]
+            .as_str()
+            .unwrap()
+            .contains("auto mode refuses uncertain calls"));
+    } else {
+        let expected_action = if read_only { "read_file" } else { "write_file" };
+        assert_eq!(rows("basic-tools.file.execute")[0]["name"], expected_action);
+        assert!(sibling["error"].is_null(), "{mode}: {sibling}");
+        assert_eq!(
+            rows("action.request")[0]["args"]["path"],
+            path("sibling.txt")
+        );
+    }
     if manual {
         let responses = rows("tool.permission_response");
         assert_eq!(&responses[1]["id"], outer("original.txt"));
@@ -299,6 +315,8 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value], read_only: b
             fs::read_to_string(dir.join("sibling.txt")).unwrap(),
             "read-only payload"
         );
+    } else if auto_refuses {
+        assert!(!dir.join("sibling.txt").exists());
     } else {
         assert_eq!(
             fs::read_to_string(dir.join("sibling.txt")).unwrap(),
@@ -335,6 +353,8 @@ fn check_mixed(mode: &str, dir: &std::path::Path, events: &[Value], read_only: b
     assert!(
         feedback[1]["content"].to_string().contains(if read_only {
             "read-only payload"
+        } else if auto_refuses {
+            sibling["error"].as_str().unwrap()
         } else {
             "sibling.txt"
         }),
@@ -347,8 +367,8 @@ async fn safe_rejects_invalid_edit_after_sibling_settles() {
     check("mixed", 1, true, "safe").await;
 }
 #[tokio::test]
-async fn auto_runs_unsure_write_but_rejects_invalid_arguments() {
-    check("mixed", 1, true, "auto").await;
+async fn auto_refuses_unsure_write_and_rejects_invalid_arguments() {
+    check("mixed", 0, true, "auto").await;
 }
 #[tokio::test]
 async fn yolo_runs_unsure_write_but_rejects_invalid_arguments() {

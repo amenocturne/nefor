@@ -74,7 +74,7 @@ executes before the decision.
    | assessment | ReadOnly (every mode) | Default, safe | Default, auto | Default, yolo |
    | ---------- | --------------------- | ------------- | ------------- | ------------- |
    | safe       | run                   | run           | run           | run           |
-   | unsure     | deny                  | ask the user  | run           | run           |
+   | unsure     | deny                  | ask the user  | deny          | run           |
    | denied     | deny                  | deny          | deny          | run           |
 
    Run: `<source>.tool.invoke` under the id the source prepared, with

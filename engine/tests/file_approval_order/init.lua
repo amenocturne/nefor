@@ -50,11 +50,26 @@ end
 actor.spawn(mag)
 local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() end }
 actor.spawn(actions)
+local prepared = CASE ~= 'mixed' and CASE ~= 'read-only' and CASE ~= 'alternate-owner'
 local basic = assert(require("libs.compositors.tools").basic_actor_spec {
   binary = BIN .. "/basic-tools", actions = actions, gate = "tool-gate", max_read_bytes = 1024,
   ordered_file_approval = true,
-  decide_write = { "unsure", "it writes a file" }, on_capability_lost = function() end,
+  decide_write = { 'unsure', 'fixture review' }, on_capability_lost = function() end,
+  prepared_writes = prepared and { cwd = nefor.engine.cwd(), decide = function() return 'unsure', 'fixture review' end } or nil,
 })
+if prepared then
+  local deliver = nefor.engine.deliver
+  nefor.engine.deliver = function(peer, payload)
+    if peer == 'basic-tools' then
+      local body = nefor.json.decode(payload).body
+      if body.kind == 'basic-tools.write.execute' or body.kind == 'basic-tools.write.discard' then
+        witness { kind = body.kind, id = body.id }
+      end
+      assert(not (body.kind == 'basic-tools.capability.invoke' and body.capability == 'write_file'))
+    end
+    return deliver(peer, payload)
+  end
+end
 local basic_publish, held_results = basic.from_plugin, {}
 local function release_results()
   basic_publish(held_results)
@@ -62,7 +77,7 @@ local function release_results()
 end
 basic.from_plugin = function(envs)
   for _, env in ipairs(envs) do
-    if env.body.kind == "capability.result" then
+    if env.body.kind == 'capability.result' or env.body.kind == 'basic-tools.write.result' then
       -- The actual native process has executed; delay only the acknowledgement.
       witness(env.body)
       emit { kind = "test.native_seen" }

@@ -178,3 +178,76 @@ async fn actions_detach_work_on_abrupt_requester_exit() {
 
 #[path = "file_approval_order/oracle.rs"]
 mod file_approval_order;
+
+#[tokio::test]
+async fn actions_keep_private_read_replies_out_of_real_action_log() {
+    use serde_json::Value;
+    use std::{fs, process::Stdio, time::Duration};
+
+    let root = repo_root();
+    let scratch = tempfile::tempdir().unwrap();
+    let data = scratch.path().join("data");
+    fs::create_dir_all(data.join("sessions")).unwrap();
+    fs::write(data.join("sessions/saved.jsonl"), "").unwrap();
+    fs::write(
+        scratch.path().join("init.lua"),
+        include_str!("../../tests/lua/tool/action_private_broker_fixture.lua"),
+    )
+    .unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(8),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .env_clear()
+            .env("HOME", scratch.path())
+            .env("FIXTURE_ROOT", &root)
+            .env("NEFOR_LOG_STDERR", "1")
+            .current_dir(scratch.path())
+            .arg("--config")
+            .arg(scratch.path())
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("run")
+            .output(),
+    )
+    .await
+    .expect("private action broker fixture timed out")
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("private action broker fixture complete"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let rows = fs::read_to_string(data.join("sessions/saved.jsonl")).unwrap();
+    assert!(!rows.contains("forged-inbound") && !rows.contains("detached-result-absent"));
+    let mut markers = 0;
+    let mut outputs = Vec::new();
+    for row in rows.lines() {
+        let row: Value = serde_json::from_str(row).unwrap();
+        let Some(payload) = row["payload"].as_str() else {
+            continue;
+        };
+        let envelope: Value = serde_json::from_str(payload).unwrap();
+        let body = &envelope["body"];
+        let kind = body["kind"].as_str().unwrap_or_default();
+        if kind == "action.result.pending" {
+            assert_eq!(body.as_object().unwrap().len(), 2);
+            markers += 1;
+        }
+        if let Some(output) = body["output"].as_str() {
+            outputs.push((kind.to_owned(), output.to_owned()));
+        }
+    }
+    assert_eq!(markers, 1);
+    assert_eq!(
+        outputs,
+        [
+            ("action.result".into(), "direct-result-plain".into()),
+            ("tool.result".into(), "routed-result-private".into())
+        ]
+    );
+    let native = fs::read_to_string(data.join("native.jsonl")).unwrap();
+    assert_eq!(native.lines().count(), 3);
+}

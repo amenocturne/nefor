@@ -2117,6 +2117,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lead_folds_buffered_mag_terminal_before_native_clean_exit_in_same_tail() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.parent().unwrap();
+        let package_path = serde_json::to_string(&format!(
+            "{0}/lua/?.lua;{0}/lua/?/init.lua;{0}/examples/nefor-agent/?.lua;",
+            root.display()
+        ))
+        .unwrap();
+        let init = format!(
+            "package.path = {package_path} .. package.path\n{}",
+            include_str!("../../../tests/lua/lead-workflow/native_exit_same_tail.lua")
+        );
+        let shared = shared_state();
+        let host = build_host(&shared, &init);
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let (mut mag, transport, exit_tx) = make_transport_with_exit();
+        let id = broker.attach_transport(transport, pn("mag"));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            send_line(&mut mag, r#"{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}"#).await;
+            let (ready_id, ready) = broker.inbound_rx.recv().await.unwrap();
+            assert_eq!(ready_id, id);
+            broker.handle_inbound_tick(id, ready).await;
+            assert!(recv_line(&mut mag).await.unwrap().contains("ready_ok"));
+
+            send_line(&mut mag, r#"{"type":"event","from":"mag","body":{"kind":"mag.run_result","run_id":"mag-run-finished","status":"completed","duration_ms":1,"result":{"text":"usable result"}}}"#).await;
+            mag.writer.shutdown().await.unwrap();
+            let (result_id, result) = broker.inbound_rx.recv().await.unwrap();
+            assert_eq!(result_id, id);
+            assert!(matches!(result, ConnectionInbound::Line(_)));
+            assert!(broker.dispatch_inbound_batch(Some((id, result)), 0).is_empty());
+            let (eof_id, eof) = broker.inbound_rx.recv().await.unwrap();
+            assert_eq!(eof_id, id);
+            assert!(matches!(eof, ConnectionInbound::Closed { reason: ReaderEnd::Eof }));
+            broker.handle_inbound_tick(id, eof).await;
+
+            exit_tx.send(ExitOutcome::CleanExit).unwrap();
+            let (exit_id, outcome) = broker.exit_rx.recv().await.unwrap();
+            assert_eq!(exit_id, id);
+            assert!(matches!(outcome, ExitOutcome::CleanExit));
+            broker.handle_exit(id, outcome).await;
+            assert!(recv_line(&mut mag).await.is_none());
+            while !broker.finished_exits().contains(&id) {
+                tokio::task::yield_now().await;
+            }
+            assert!(broker.inbound_rx.is_empty());
+            assert!(engine_facts(&shared).is_empty());
+            broker.host.exec_str("release terminal", "release_terminal()").unwrap();
+            assert_eq!(broker.pending_log_entries(), 1);
+            // account_exit is the next broker operation, and on this clean
+            // path it dispatches the buffered terminal and exit together.
+            broker.account_exit(id).await;
+            broker.host.exec_str("verify exit tail", "verify_exit_tail()").unwrap();
+        })
+        .await
+        .expect("broker did not finish the stepped MAG clean exit");
+    }
+
+    #[tokio::test]
     async fn overflow_is_reported_before_an_already_pending_process_exit() {
         let shared = shared_state();
         let host = build_host(&shared, "function dispatch(log) end");

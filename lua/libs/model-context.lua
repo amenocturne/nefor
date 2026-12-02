@@ -133,7 +133,7 @@ local function allocations(sizes, total)
   return result
 end
 
-function M.project(entries, preserve_under_limit)
+local function project(entries, preserve_under_limit)
   local texts, sizes, total = {}, {}, 0
   for index, entry in ipairs(entries or {}) do
     local text = textual(entry.value)
@@ -150,6 +150,11 @@ function M.project(entries, preserve_under_limit)
       projected[index] = render(texts[index], budgets[index], entry.output_path, entry.original_size)
     end
   end
+  return projected, budgets
+end
+
+function M.project(entries, preserve_under_limit)
+  local projected = project(entries, preserve_under_limit)
   return projected
 end
 
@@ -158,8 +163,10 @@ M.is_image_media = image.is_image_media
 M.is_image_reference = image.is_image_reference
 
 -- Images retain their structured representation and do not share the text budget.
-function M.project_tool_contents(contents)
-  local projected, entries, positions = {}, {}, {}
+-- The sparse receipt is keyed by original entry position; image entries have
+-- no budget. A stored byte share can reproduce the render without its peers.
+function M.project_tool_contents_with_budgets(contents)
+  local projected, budgets, entries, positions = {}, {}, {}, {}
   for i, entry in ipairs(contents) do
     if M.is_image_media(entry.value) or M.is_image_reference(entry.value) then
       projected[i] = entry.value
@@ -168,8 +175,20 @@ function M.project_tool_contents(contents)
       positions[#positions + 1] = i
     end
   end
-  for i, content in ipairs(M.project(entries)) do projected[positions[i]] = content end
+  local rendered, shares = project(entries)
+  for i, content in ipairs(rendered) do
+    projected[positions[i]], budgets[positions[i]] = content, shares[i]
+  end
+  return projected, budgets
+end
+
+function M.project_tool_contents(contents)
+  local projected = M.project_tool_contents_with_budgets(contents)
   return projected
+end
+
+function M.render_tool_text_at_budget(entry, budget)
+  return render(textual(entry.value), budget, entry.output_path, entry.original_size)
 end
 
 M._utf8_head = utf8_head

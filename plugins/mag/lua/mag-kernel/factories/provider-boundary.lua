@@ -31,10 +31,12 @@ local function project_feedback(nudges, tools)
   end
   -- A continuation's tool results precede its FIFO nudges. Allocate both at
   -- once, leaving person messages out of the byte budget altogether.
-  local projected = has_workflows and model_context.project_tool_contents(entries)
-  if projected then
+  local projected
+  if has_workflows then
+    local budgets
+    projected, budgets = model_context.project_tool_contents_with_budgets(entries)
     for i, message in ipairs(tools or {}) do
-      if type(projected[i]) == "string" then message.context_preview = projected[i] end
+      message.context_budget = budgets[i]
     end
   end
   local messages = {}

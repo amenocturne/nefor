@@ -90,6 +90,8 @@ local chat_protocol = require("nefor.chat_protocol")
 local json = nefor.json
 local json_data = require("nefor.json_copy")
 local replay = require("libs.sessions.replay")
+local private_action_marker = require("nefor.action_protocol").pending_result_kind
+local private_tool_marker = require("nefor.tool_protocol").pending_result_kind
 
 local M = {}
 
@@ -290,6 +292,16 @@ local function delivery_failed(target, phase, extent, err, envs, error_kind)
       peer = target, error = bounded_diagnostic(failure),
     })
   end
+  return ok
+end
+
+-- A local producer that cannot enqueue a terminal retires authority through
+-- the same ordered consumer as NCP egress failures, including detached runs.
+-- Keep diagnostic content fixed and put only correlation metadata in the log.
+function M.report_private_tool_terminal_failure(peer, id)
+  local correlation = type(id) == "string" and #id > 0 and #id <= 512 and id or nil
+  return delivery_failed(peer, "publication", "none", "Private tool terminal could not be published",
+    { { body = { kind = "tool.result", id = correlation } } })
 end
 
 local function delivery_phase(kind)
@@ -409,7 +421,8 @@ replay_prior_events = function(target, current_log)
       if entry.target == nil or entry.target == target then
         local decoded = select(1, try_decode(entry.payload))
         if type(decoded) == "table" and decoded.type == "event"
-            and type(decoded.body) == "table" then
+            and type(decoded.body) == "table" and decoded.body.kind ~= private_action_marker
+            and decoded.body.kind ~= private_tool_marker then
           local current_replay, frame = history(entry, decoded)
           local session_control = replay.bus_control(entry, decoded)
           if dispatch_route and not dispatch_route(decoded, target, "attach") then goto next_entry end
@@ -538,6 +551,10 @@ local function classify_inbound_payload(source, raw_payload)
     -- trusted Lua, not received on a plugin pipe. Match before a wrapper
     -- republishes anything: its virtual label is not transport provenance.
     local kind = decoded.body.kind
+    if kind == private_action_marker or kind == private_tool_marker then
+      deliver_error(source, "reserved_action_control", "private action markers belong to local composition")
+      return { kind = "drop" }
+    end
     if kind == "mag.execute" or kind == "mag.apply"
         or (from == "cli" and kind == "tool.permission_response")
         or (from == "lead-workflow" and (kind == "tool.prepared" or kind == "tool.result")) then
@@ -548,6 +565,14 @@ local function classify_inbound_payload(source, raw_payload)
     -- can only be used by the process connected under that identity.
     if from ~= source and (plugin_transforms[from] or ready_plugins[from] or from == "engine" or from == "nefor-tui") then
       deliver_error(source, "invalid_sender", "event claims another transport identity")
+      return { kind = "drop" }
+    end
+    if kind == "conversation.tool_settlement.pending"
+        or kind == "conversation.inspection.request_pending" or kind == "conversation.inspection.reply_pending"
+        or kind == "conversation.tool_result.reply"
+        or (kind == "conversation.tool_result.request" and (source ~= "nefor-tui" or from ~= source))
+        or (from == "conversation-manager" and (kind == "conversation.fact.recorded" or kind == "conversation.fact.rejected")) then
+      deliver_error(source, "reserved_conversation_control", "settlement control belongs to local composition")
       return { kind = "drop" }
     end
     if replay.frame_control(from, decoded.body) or replay.supplementary_control(from, decoded.body) then
@@ -702,7 +727,7 @@ function M.dispatch(current_log, route)
     elseif entry.origin == "step" then
       local decoded = select(1, try_decode(entry.payload))
       if type(decoded) == "table" and decoded.type == "event"
-          and type(decoded.body) == "table" then
+          and type(decoded.body) == "table" and decoded.body.kind ~= private_action_marker then
         local from = (type(decoded.from) == "string") and decoded.from or "engine"
         local session_control = replay.bus_control(entry, decoded)
         local original_broadcast_step = replay.original_broadcast_step(entry)
@@ -711,13 +736,20 @@ function M.dispatch(current_log, route)
           local history = ready_plugins[name]
           if history then
             local current_replay, frame = history(entry, decoded)
-            if route and not route(decoded, name, "step") then goto next_peer end
+            local private_tool = decoded.body.kind == private_tool_marker
+            if private_tool and (not route or name ~= "mag" or current_replay or not original_broadcast_step
+                or not plugin_transforms[name] or not plugin_transforms[name].to_plugin) then goto next_peer end
+            if route then
+              local allowed, route_scope = route(decoded, name, "step")
+              if not allowed or (private_tool and route_scope ~= "private_tool_reply") then goto next_peer end
+            end
             local key = frame or current_replay
             local shared_env = shared[key]
             if not shared_env then
               shared_env = { type = decoded.type, from = from, ts = decoded.ts,
                 body = decoded.body, replay = current_replay, replay_frame = frame,
-                session_control = session_control, original_broadcast_step = original_broadcast_step }
+                session_control = session_control, original_broadcast_step = original_broadcast_step,
+                private_tool_marker_payload = private_tool and entry.payload or nil }
               shared[key] = shared_env
             end
             local transform = plugin_transforms[name]
@@ -736,6 +768,7 @@ function M.dispatch(current_log, route)
                 replay_frame = frame,
                 session_control = session_control,
                 original_broadcast_step = original_broadcast_step,
+                private_tool_marker_payload = private_tool and entry.payload or nil,
               }
             end
             local tgts = per_peer_targets[name]

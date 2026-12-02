@@ -181,3 +181,32 @@ cleanup path; malformed bounded JSON remains parse noise. Accepted effects are
 unknown after transport loss. Required startup/advertisement failures are fatal;
 goodbye is checked but best effort during selected teardown. Frame admission is separate from the per-stream logical capture and preview
 bounds; IDs, rendered errors and serialization add further memory.
+
+## Native prepared-write candidate (not wired)
+
+`PreparedWrite` is a private Rust value for a future caller to assess, then
+consume or drop. It binds the write or exact edit to a resolved target without
+writing at preparation time. `~/` uses the caller-supplied home, relative paths
+use the supplied launch directory, and the OS resolves symlinks and `..` in
+lookup order. An existing regular file resolves to its canonical path. For
+creation, only an absent final entry in an existing resolved directory is
+accepted; a dangling link, missing parent, or lookup error is not a plan to
+create a file. The caller can compare `resolved_path()` to a canonical folder
+using `Path::starts_with`, which compares components, not string prefixes.
+This code does not decide which folders are allowed.
+
+Execution verifies that the request still resolves to the prepared target and
+walks the canonical directory components by descriptor without following links.
+It checks the existing leaf's type and identity before truncating, or creates
+an absent leaf exclusively. An edit reads and writes through the same file
+descriptor. The descriptors pin identities, not names: this is not a filesystem
+transaction, a lock against concurrent content edits or renames, or a check for
+other names of the same inode (hard links). An I/O error after creation or
+truncation can leave partial effects.
+
+The implementation is compiled on macOS and Linux, using `O_EVTONLY` and
+`O_PATH` respectively for the non-writing handles; only macOS arm64 has been
+verified. No new dependencies are needed. There is no wire capability, gate
+integration, or shell sandbox. The shipped unprepared `write_file` retains its
+existing behavior, including parent creation. This candidate does not change
+starter containment.

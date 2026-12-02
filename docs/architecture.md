@@ -156,7 +156,7 @@ not. Nothing executes before the decision. Three owners take part:
   | assessment | ReadOnly (every mode) | Default, safe | Default, auto | Default, yolo |
   | ---------- | --------------------- | ------------- | ------------- | ------------- |
   | safe       | run                   | run           | run           | run           |
-  | unsure     | deny                  | ask the user  | run           | run           |
+  | unsure     | deny                  | ask the user  | deny          | run           |
   | denied     | deny                  | deny          | deny          | run           |
 
   The table is in the Rust gate because deciding whether a call may execute is

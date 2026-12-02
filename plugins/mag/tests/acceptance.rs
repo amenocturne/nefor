@@ -1736,22 +1736,27 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
 
 #[tokio::test]
 async fn authored_tools_waits_for_out_of_order_gate_replies() {
-    check_authored_tools(false).await;
+    check_authored_tools(false, "echo", GATE).await;
 }
 
 #[tokio::test]
 async fn authored_tools_sends_an_explicit_empty_scope() {
-    check_authored_tools(true).await;
+    check_authored_tools(true, "echo", GATE).await;
 }
 
-async fn check_authored_tools(empty_scope: bool) {
+#[tokio::test]
+async fn standalone_file_tools_accept_correlated_non_gate_results() {
+    check_authored_tools(false, "read_file", "legacy-files").await;
+}
+
+async fn check_authored_tools(empty_scope: bool, tool: &str, result_source: &str) {
     let batch = include_str!("fixtures/tools-node/batch.mag");
     let batch = if empty_scope {
         batch.replace("tools: [\"echo\"]", "tools: []")
     } else {
-        batch.to_owned()
+        batch.replace("echo", tool)
     };
-    run_authored_tools(&batch, empty_scope, None).await;
+    run_authored_tools(&batch, empty_scope, None, tool, result_source).await;
 }
 
 #[tokio::test]
@@ -1760,6 +1765,8 @@ async fn raw_tools_without_scope_fails_before_dispatch() {
         include_str!("fixtures/tools-node/missing-scope.mag"),
         false,
         Some("provide an explicit list of tool names"),
+        "echo",
+        GATE,
     )
     .await;
 }
@@ -1770,6 +1777,8 @@ async fn raw_tools_with_empty_object_scope_fails_before_dispatch() {
         include_str!("fixtures/tools-node/object-scope.mag"),
         false,
         Some("provide an explicit list of tool names (use [] for no tools)"),
+        "echo",
+        GATE,
     )
     .await;
 }
@@ -1780,11 +1789,19 @@ async fn authored_non_object_arguments_settle_without_dispatch() {
         include_str!("fixtures/tools-node/batch.mag"),
         false,
         Some("Tool arguments must be a JSON object"),
+        "echo",
+        GATE,
     )
     .await;
 }
 
-async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&str>) {
+async fn run_authored_tools(
+    batch: &str,
+    empty_scope: bool,
+    rejection: Option<&str>,
+    tool: &str,
+    result_source: &str,
+) {
     let temp = tempfile::tempdir().expect("create test directory");
     let project = temp.path().join("project");
     std::fs::create_dir(&project).expect("create MAG project");
@@ -1893,18 +1910,24 @@ async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&s
     }
 
     let mut ids = std::collections::BTreeMap::new();
+    // Check the approval marker after settlement so red proves the reply was ignored.
+    let mut prepared = false;
     while ids.len() < 3 {
         let outgoing = read_outgoing(&mut reader, "tool invocation").await;
         let body = event_body(&outgoing).expect("runtime event");
         match body_kind(body).expect("event kind") {
             k if k == format!("{GATE}.tool.invoke") => {
-                assert_eq!(body["name"], "echo");
+                assert_eq!(body["name"], tool);
+                assert_eq!(body["invocation"]["capability_id"], body["id"]);
+                assert_eq!(body["from"], "execute");
+                assert_eq!(body["invocation"]["actor_id"], body["from"]);
+                prepared |= body.contains_key("file_approval");
                 assert_eq!(
                     body["allowlist"],
                     if empty_scope {
                         json!([])
                     } else {
-                        json!(["echo"])
+                        json!([tool])
                     }
                 );
                 assert_eq!(body["approval_policy"], "ReadOnly");
@@ -1934,7 +1957,7 @@ async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&s
         write_env(
             &mut stdin,
             Envelope::event(
-                PluginName::new(GATE).expect("gate name"),
+                PluginName::new(result_source).expect("tool result source"),
                 Timestamp::now(),
                 reply,
             ),
@@ -1966,6 +1989,10 @@ async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&s
                 "mag.run_result" => {
                     assert_eq!(slot, 1, "result escaped before all slots settled");
                     assert!(terminal_observation);
+                    assert!(
+                        !prepared,
+                        "standalone calls must not request prepared file approval"
+                    );
                     assert_eq!(body["status"], "completed");
                     assert_eq!(
                         body["result"]["value"]["results"],
@@ -1977,9 +2004,9 @@ async fn run_authored_tools(batch: &str, empty_scope: bool, rejection: Option<&s
                             ])
                         } else {
                             json!([
-                                {"id": "call-a", "name": "echo", "output": "reply-1"},
-                                {"id": "call-b", "name": "echo", "error": "gate rejected slot 2"},
-                                {"id": "call-c", "name": "echo", "output": "reply-3"},
+                                {"id": "call-a", "name": tool, "output": "reply-1"},
+                                {"id": "call-b", "name": tool, "error": "gate rejected slot 2"},
+                                {"id": "call-c", "name": tool, "output": "reply-3"},
                             ])
                         }
                     );

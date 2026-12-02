@@ -106,6 +106,15 @@ end
 local reader = service:reader()
 local function context() return reader:context("actual") end
 local before = context()
+-- The same settled service remains readable, but stock manager ingress must
+-- not mint a legacy result reply into its bus before the private transport.
+local private_only = runtime.build({ service = service, now = function() return "t" end,
+  replay_active = function() return false end, private_tool_result_lookup_only = true,
+  emit = function() error("stock manager emitted a raw lookup reply") end })
+assert(type(reader:tool_result_text("actual", "first")) == "string")
+private_only.receive_msg({ origin = "fixture", payload = json.encode({ type = "event", from = "trusted-lua",
+  body = protocol.tool_result_request { request_id = "raw-denied", conversation_id = "actual", tool_call_id = "first" } }) })
+
 local last_text, first_text = lookup("actual", "last"), lookup("actual", "first")
 local share = (model_context.TURN_LIMIT - 1) // 4
 assert((model_context.TURN_LIMIT - 1) % 4 ~= 0, "fixture needs a remainder")
@@ -155,8 +164,9 @@ end
 assert(image_update and image_update.tool_image_media_type == "image/png"
   and image_update.content == nil and #image_update.structured == 0, "release carries only image metadata")
 local _, completion = finish_result("empty")
-assert(completion.message.content == "" and completion.context_messages[1].content == "",
-  "a real empty string stays distinct from omitted image content")
+assert(completion.message.content == nil and completion.context_messages[1].content == nil
+  and completion.message.tool_text_ref and completion.context_messages[1].tool_text_ref,
+  "the ready empty string is referenced, not confused with an image or unsettled output")
 lookup("actual", "image", "unsupported_tool_result_text")
 assert(lookup("actual", "error") == "[tool error] failed")
 assert(lookup("actual", "empty") == "")

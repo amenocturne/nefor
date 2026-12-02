@@ -6,6 +6,18 @@ return function(case, session, roots, gate, backend, agentic_loop)
   local run = "starter-file-loss"
   local popup, seen, holding, released = nil, 0, false, false
   local route = dispatch
+  local delivery = nefor.engine.deliver
+  nefor.engine.deliver = function(peer, payload)
+    if peer == backend then
+      local body = nefor.json.decode(payload).body
+      if body.kind == backend .. '.write.execute' then
+        local f = assert(io.open('file-loss-trace.jsonl', 'a'))
+        assert(f:write('{"kind":"fixture.native_write_execute"}\n')); assert(f:close())
+      end
+      assert(not (body.kind == backend .. '.capability.invoke' and body.capability == 'write_file'))
+    end
+    return delivery(peer, payload)
+  end
   local function event(entry)
     local ok, env = pcall(nefor.json.decode, entry.payload)
     if ok and type(env) == "table" and type(env.body) == "table" then return env end

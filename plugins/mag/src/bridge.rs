@@ -129,10 +129,11 @@ impl CapabilityBridge {
                     return Err("Tool gate unavailable");
                 }
                 let mut request = gate_invoke(&self.gate, &body);
-                if body
-                    .get("args")
-                    .and_then(|args| args.get("file_continuation"))
-                    == Some(&Value::Bool(true))
+                if self.file_source.is_some()
+                    && body
+                        .get("args")
+                        .and_then(|args| args.get("file_continuation"))
+                        == Some(&Value::Bool(true))
                 {
                     self.register_file(&mut request)?;
                 } else if self.file_source.is_some() {
@@ -612,4 +613,73 @@ fn gate_cancel(gate: &str, id: &str) -> Map<String, Value> {
     out.insert("kind".into(), Value::String(format!("{gate}.tool.cancel")));
     out.insert("id".into(), Value::String(id.to_owned()));
     out
+}
+
+#[cfg(test)]
+mod file_continuation_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn object(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn configured_file_source_preserves_approval_and_provenance() {
+        let mut bridge = CapabilityBridge::new("gate", "actions");
+        bridge.file_source = Some("files".into());
+        let invocation = json!({"run_id":"run-1", "actor_id":"worker", "capability_id":"cap-1"});
+        let invoke = json!({
+            "kind":"tool.invoke", "id":"cap-1", "name":"read_file", "from":"worker",
+            "invocation":invocation,
+            "args":{"args":{"path":"fixture.txt"}, "approval_policy":"ReadOnly"}
+        });
+        for marker in [None, Some(json!(false)), Some(json!("true"))] {
+            let mut ordinary = invoke.clone();
+            if let Some(marker) = marker {
+                ordinary["args"]["file_continuation"] = marker;
+            }
+            let outgoing = bridge.translate_emit(object(ordinary)).unwrap();
+            assert!(!outgoing[0].contains_key("file_approval"));
+            assert!(!bridge.accept_tool_result("files", "cap-1"));
+            assert!(bridge.accept_tool_result("gate", "cap-1"));
+        }
+
+        let mut prepared = invoke;
+        prepared["args"]["file_continuation"] = json!(true);
+        let mut bad = prepared.clone();
+        bad["invocation"]["capability_id"] = json!("other");
+        assert_eq!(
+            bridge.translate_emit(object(bad)),
+            Err("invalid file continuation provenance")
+        );
+        let outgoing = bridge.translate_emit(object(prepared)).unwrap();
+        assert_eq!(outgoing.len(), 1);
+        assert_eq!(outgoing[0]["kind"], "gate.tool.invoke");
+        assert_eq!(outgoing[0]["file_approval"], 1);
+        assert_eq!(outgoing[0]["approval_policy"], "ReadOnly");
+        assert_eq!(outgoing[0]["invocation"], invocation);
+
+        let selection = object(json!({"file_approval_id":"cap-1"}));
+        let allowed = object(json!({"id":"cap-1", "args":{"path":"prepared.txt"}}));
+        assert!(!bridge.accept_tool_result("files", "cap-1"));
+        assert!(bridge
+            .select_file("other", "files.tool.prepare", &selection)
+            .is_none());
+        assert!(bridge.file_allowed("gate", &allowed).is_none());
+        bridge.select_file("gate", "files.tool.prepare", &selection);
+        assert!(bridge.file_allowed("other", &allowed).is_none());
+        assert_eq!(
+            bridge.file_allowed("gate", &allowed),
+            Some(object(json!({
+                "kind":"files.file.execute", "id":"cap-1", "name":"read_file", "from":"worker",
+                "invocation":invocation, "args":{"path":"prepared.txt"}, "sequence":1,
+                "subscribed":true
+            })))
+        );
+        assert!(bridge.file_allowed("gate", &allowed).is_none());
+        assert!(!bridge.accept_tool_result("gate", "cap-1"));
+        assert!(!bridge.accept_tool_result("other", "cap-1"));
+        assert!(bridge.accept_tool_result("files", "cap-1"));
+    }
 }

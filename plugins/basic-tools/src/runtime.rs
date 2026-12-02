@@ -17,7 +17,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use nefor_plugin_sdk::{await_ready_ok, checked_send, spawn_stdin_reader, spawn_stdout_writer, TransportError};
+use nefor_plugin_sdk::{
+    await_ready_ok, checked_send, spawn_stdin_reader, spawn_stdout_writer, TransportError,
+};
 use nefor_protocol::{Body, Envelope, PluginOutgoing, SystemBody};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -55,9 +57,9 @@ async fn main() {
         )
         .init();
 
-    parse_args();
+    let prepared_writes_only = parse_args();
 
-    if let Err(e) = run().await {
+    if let Err(e) = run(prepared_writes_only).await {
         tracing::error!(error = %e, "basic-tools exited with error");
         eprintln!("basic-tools: {e}");
         std::process::exit(1);
@@ -70,7 +72,7 @@ async fn main() {
 }
 
 /// Parse `--read-file-max-bytes` and configure the read_file cap.
-fn parse_args() {
+fn parse_args() -> bool {
     use clap::{Arg, Command};
     let matches = Command::new("basic-tools")
         .arg(
@@ -80,15 +82,22 @@ fn parse_args() {
                 .required(true)
                 .help("Composition-supplied maximum bytes returned by read_file."),
         )
+        .arg(
+            Arg::new("prepared-writes-only")
+                .long("prepared-writes-only")
+                .action(clap::ArgAction::SetTrue)
+                .help("Disable the ordinary write_file capability; use private prepared writes."),
+        )
         .get_matches();
     let max_read_bytes = *matches
         .get_one::<u64>("read-file-max-bytes")
         .expect("clap requires read-file-max-bytes");
     crate::tools::read_file::configure_max_bytes(max_read_bytes)
         .expect("read_file maximum configured once at startup");
+    matches.get_flag("prepared-writes-only")
 }
 
-async fn run() -> Result<(), TransportError> {
+async fn run(prepared_writes_only: bool) -> Result<(), TransportError> {
     let (out_tx, _writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
     let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
     let _reader_handle = spawn_stdin_reader(in_tx);
@@ -102,9 +111,14 @@ async fn run() -> Result<(), TransportError> {
 
     send_event(&out_tx, hello_body()).await?;
 
-    run_dispatch_loop(&out_tx, &mut in_rx).await?;
+    run_dispatch_loop(&out_tx, &mut in_rx, prepared_writes_only).await?;
 
-    if let Err(error) = send_event(&out_tx, goodbye_body()).await {
+    let goodbye = if prepared_writes_only {
+        send_write_event(&out_tx, goodbye_body()).await
+    } else {
+        send_event(&out_tx, goodbye_body()).await
+    };
+    if let Err(error) = goodbye {
         tracing::warn!(%error, "goodbye unavailable during teardown");
     }
     Ok(())
@@ -113,16 +127,50 @@ async fn run() -> Result<(), TransportError> {
 async fn run_dispatch_loop(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     in_rx: &mut mpsc::Receiver<Result<Envelope, TransportError>>,
+    prepared_writes_only: bool,
+) -> Result<(), TransportError> {
+    dispatch(
+        out_tx,
+        in_rx,
+        prepared_writes_only,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        prepared_writes_only.then(crate::tools::write_preparations::WritePreparations::default),
+    )
+    .await
+}
+
+async fn dispatch(
+    out_tx: &mpsc::Sender<PluginOutgoing>,
+    in_rx: &mut mpsc::Receiver<Result<Envelope, TransportError>>,
+    prepared_writes_only: bool,
+    #[cfg(any(target_os = "macos", target_os = "linux"))] mut writes: Option<
+        crate::tools::write_preparations::WritePreparations,
+    >,
 ) -> Result<(), TransportError> {
     let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
     let mut tasks = tokio::task::JoinSet::new();
     let termination = termination_signal();
     tokio::pin!(termination);
     let outcome = loop {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(writes) = &mut writes {
+            writes.start_next();
+        }
         tokio::select! {
+            reply = async {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                if let Some(writes) = &mut writes { return writes.next_reply().await; }
+                std::future::pending::<std::io::Result<Option<Map<String, Value>>>>().await
+            } => {
+                match reply {
+                    Ok(Some(reply)) => if let Err(error) = send_write_event(out_tx, reply).await { break Err(error); },
+                    Ok(None) => {},
+                    Err(error) => break Err(TransportError::Io(error)),
+                }
+            }
             maybe = in_rx.recv() => {
                 match maybe {
-                    Some(Ok(env)) => match &env.body {
+                    Some(Ok(env)) => match env.body {
                         Body::System(SystemBody::Shutdown { .. }) => {
                             tracing::info!("shutdown received");
                             break Ok(());
@@ -131,10 +179,25 @@ async fn run_dispatch_loop(
                             tracing::warn!(?env, "unexpected system envelope after handshake");
                         }
                         Body::Event(map) => {
-                            if is_kind(map, INVOKE_SUFFIX) {
-                                tasks.spawn(tool_invocation(out_tx, map, &cancels));
-                            } else if is_kind(map, CANCEL_SUFFIX) {
-                                handle_cancel(&cancels, map);
+                            #[cfg(any(target_os = "macos", target_os = "linux"))]
+                            if let Some(writes) = &mut writes {
+                                if matches!(map.get("kind").and_then(Value::as_str), Some("basic-tools.write.prepare" | "basic-tools.write.execute" | "basic-tools.write.discard")) {
+                                    if let Some(reply) = prepared_write_message(writes, map) {
+                                        if let Err(error) = send_write_event(out_tx, reply).await { break Err(error); }
+                                    }
+                                    continue;
+                                }
+                            }
+                            if is_kind(&map, INVOKE_SUFFIX) {
+                                if prepared_writes_only && map.get("capability").and_then(Value::as_str) == Some("write_file") {
+                                    if let Some(id) = map.get("id").and_then(Value::as_str) {
+                                        if let Err(error) = send_write_event(out_tx, result_error_body(id, "write_file requires a prepared write")).await { break Err(error); }
+                                    }
+                                    continue;
+                                }
+                                tasks.spawn(tool_invocation(out_tx, &map, &cancels));
+                            } else if is_kind(&map, CANCEL_SUFFIX) {
+                                handle_cancel(&cancels, &map);
                             }
                         }
                     },
@@ -167,6 +230,11 @@ async fn run_dispatch_loop(
             }
         }
     };
+    // Ending the service drops queued work and pins. A running syscall cannot
+    // be cancelled; main exits without joining it. Missing execute results
+    // are service loss, not a refusal or a reason to run the call again.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    drop(writes);
     let cleanup = cancel_and_wait(&cancels, tasks).await;
     outcome.and(cleanup)
 }
@@ -632,8 +700,56 @@ async fn send_event(
     checked_send(out_tx, PluginOutgoing::event(body)).await
 }
 
+async fn send_write_event(
+    out: &mpsc::Sender<PluginOutgoing>,
+    body: Map<String, Value>,
+) -> Result<(), TransportError> {
+    // Never let a stalled writer block discard or teardown indefinitely. A
+    // private reply we cannot enqueue ends the service, just like writer loss.
+    tokio::time::timeout(std::time::Duration::ZERO, send_event(out, body))
+        .await
+        .map_err(|_| {
+            TransportError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "outbound queue blocked during prepared write delivery",
+            ))
+        })?
+}
+
 async fn send_ready(out_tx: &mpsc::Sender<PluginOutgoing>) -> Result<(), TransportError> {
-    checked_send(out_tx, PluginOutgoing::system(SystemBody::Ready {
-        protocol_version: PROTOCOL_VERSION.into(),
-    })).await
+    checked_send(
+        out_tx,
+        PluginOutgoing::system(SystemBody::Ready {
+            protocol_version: PROTOCOL_VERSION.into(),
+        }),
+    )
+    .await
+}
+
+// Private composition/backend exchange, consumed by the Lua plugin ingress hook
+// instead of being republished onto the replayable bus.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn prepared_write_message(
+    writes: &mut crate::tools::write_preparations::WritePreparations,
+    mut body: Map<String, Value>,
+) -> Option<Map<String, Value>> {
+    use crate::tools::write_preparations::reply;
+    let id = body.remove("id")?;
+    let id = id.as_str()?;
+    if is_kind(&body, "write.prepare") {
+        writes
+            .prepare(id, &body)
+            .err()
+            .map(|error| reply("basic-tools.write.prepared", id, Err(error)))
+    } else if is_kind(&body, "write.execute") {
+        let args = body.remove("args");
+        let handle = body.get("handle").and_then(Value::as_str);
+        writes
+            .accept(id, args, handle)
+            .err()
+            .map(|error| reply("basic-tools.write.result", id, Err(error)))
+    } else {
+        writes.discard(id);
+        None
+    }
 }

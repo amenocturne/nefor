@@ -7,11 +7,12 @@ local envelope = require("core.envelope")
 local event = require("core.event")
 local replay = require("libs.sessions.replay")
 local model_context = require("libs.model-context")
+local private_replies = require("libs.actions.private-replies")
 local M = {}
 
 function M.new(opts)
   local name, on_loss = assert(opts.name), assert(opts.on_loss)
-  local peers, callers = {}, {}
+  local peers, callers, private = {}, {}, {}
   local history = replay.reader()
 
   local function publish(entry, message, fields)
@@ -27,6 +28,17 @@ function M.new(opts)
   end
 
   local function reply(entry, fields)
+    if entry.private then
+      fields.id, fields.caller = entry.id, entry.caller
+      fields = action.result(fields)
+      if entry.private.finish(entry.slot, fields) or entry.private.finish(entry.slot, action.result {
+        id = entry.id, caller = entry.caller,
+        error = "Capability response publication failed; prior effects are unknown",
+        error_code = "output_rejected",
+      }) then return true end
+      entry.private.fail(entry.slot)
+      return false
+    end
     return publish(entry, action.result, fields) or publish(entry, action.result, {
       error = "Capability response publication failed; prior effects are unknown",
       error_code = "output_rejected",
@@ -116,6 +128,12 @@ function M.new(opts)
       -- cannot replace an outstanding request. Native replies use a fresh id.
       if existing then return end
       local entry = { id = id, caller = caller }
+      if private[caller] then
+        entry.private = private[caller]
+        if body.operation ~= "read_file" then return end
+        entry.slot = entry.private.claim(raw, id)
+        if not entry.slot then return end
+      end
       local spec, err = contracts.validate(body.operation, body.args)
       if not spec then return settle(entry, { error = err }) end
       local backend = peers[spec.peer]
@@ -136,7 +154,7 @@ function M.new(opts)
         if delivered and unavailable(fault) then lose(spec.peer, backend, message)
         else settle(entry, { error = message }) end
       end
-    elseif body.kind == action.cancel.kind and existing then
+    elseif body.kind == action.cancel.kind and existing and not existing.private then
       -- Dropping the waiter neither rolls back file/Git effects nor confirms
       -- that a running process stopped. Late replies have no waiter.
       remove(existing)
@@ -162,7 +180,9 @@ function M.new(opts)
               settle(entry, fields)
             end
           elseif body.kind == native.capability_stream.kind then
-            if entry and not publish(entry, action.stream, {
+            if entry and entry.private then
+              settle(entry, { error_code = "output_rejected", error = "Unexpected stream from read capability" })
+            elseif entry and not publish(entry, action.stream, {
               stream = body.stream, text = body.text, skipped_bytes = body.skipped_bytes,
             }) then
               local replied = terminal(entry, { error_code = "output_rejected",
@@ -188,7 +208,14 @@ function M.new(opts)
     end
   end
 
-  return { name = name, receive_msg = receive, bind_peer = bind_peer }
+  local function private_reply_binding(requester)
+    assert(not private[requester], "Action private requester already bound")
+    local binding = private_replies.new(name, requester)
+    private[requester] = binding
+    return { request = binding.request, detach = binding.detach, take = binding.take }
+  end
+
+  return { name = name, receive_msg = receive, bind_peer = bind_peer, private_reply_binding = private_reply_binding }
 end
 
 return M

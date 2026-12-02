@@ -182,6 +182,12 @@ local prompts        = require("config.prompts").load(STARTER_ROOT)
 local file_backend
 local file_gate
 local lifecycle_hwm = 0
+local inspector_transport
+local private_tool_transport
+local function mag_transport_lost(body)
+  return body.plugin == "mag" and (body.kind == engine_protocol.plugin_transport_failed.kind
+    or body.kind == engine_protocol.plugin_delivery_lost.kind or body.kind == engine_protocol.plugin_process_terminated.kind)
+end
 local overflowed = {}
 local provider_peers = {}
 
@@ -194,6 +200,15 @@ local function dispatch_lifecycle(current_log)
       local ok, decoded = pcall(nefor.json.decode, entry.payload)
       local body = ok and type(decoded) == "table" and decoded.body or nil
       if type(body) == "table" then
+        if private_tool_transport and decoded.from == "engine" and mag_transport_lost(body) then
+          private_tool_transport.close_wire()
+        end
+        if inspector_transport and body.plugin == "nefor-tui"
+            and (body.kind == engine_protocol.plugin_transport_failed.kind
+              or body.kind == engine_protocol.plugin_process_terminated.kind) then
+          -- The disconnected peer is no longer enumerated for egress.
+          inspector_transport.disconnect()
+        end
         if body.kind == engine_protocol.plugin_transport_failed.kind and body.phase == "write"
             and type(body.reason) == "table" and body.reason.kind == "queue_overflow"
             and (body.plugin == "mag" or provider_peers[body.plugin]) then
@@ -230,10 +245,6 @@ function plugin_process_terminated(fact)
   if overflowed[fact.plugin] then
     overflowed[fact.plugin] = nil
     return
-  end
-  if fact.plugin == "mag" then
-    lead_workflow.reconcile_mag_authority_loss(
-      "MAG process terminated; accepted run outcomes are unknown")
   end
   if startup and startup.frontend == "cli" then return end
   nefor.engine.shutdown {
@@ -346,6 +357,7 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
   current_session_id = sessions.current_id,
   resolve_model_snapshot = resolve_model_snapshot,
   tool_gate        = tool_settings.gate,
+  private_read_source = "basic-tools",
   provider         = lead_settings.provider,
   login_message    = lead_settings.login_message,
   model            = cfg.default_model,
@@ -397,6 +409,12 @@ local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
   actions = actions,
 }
 if git_worktree_err then return stop_startup(git_worktree_err) end
+local private_tool_replies = require("libs.compositors.private-tool-replies")
+private_tool_transport = private_tool_replies.new {
+  source = "basic-tools", now = nefor.engine.now, encode = nefor.json.encode,
+  check_frame = nefor.engine.check_frame, try_send = nefor.engine.try_send,
+  mint = require("core.envelope").uuid_lite,
+}
 local basic_tools, basic_tools_err = tools.basic_actor_spec {
   binary = executables["basic-tools"],
   actions = actions,
@@ -404,8 +422,11 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   on_capability_lost = agentic_loop.capability_lost,
   observe_file_dispatch = function(env) observe_action_scope(env) end,
   max_read_bytes = model_context_policy.item_limit,
-  decide_write = { "unsure", "it writes a file" },
+  prepared_writes = require('config.write-folders').new(nefor.engine.cwd(), {}),
   ordered_file_approval = true,
+  private_ordered_read_replies = true,
+  private_file_result_transport = private_tool_transport,
+  publish_private_file_failure = function(id) return ncp.report_private_tool_terminal_failure("mag", id) end,
 }
 if basic_tools_err then return stop_startup(basic_tools_err) end
 file_backend = basic_tools.name
@@ -540,6 +561,14 @@ end
 -- above) into the plugin's embedded VM so the kernel resolves both its own
 -- tree and the shared libs (`output-persistence`) regardless of where the
 -- config dir lives — installed configs carry no `lua/` tree of their own.
+local settlement_ingress = require("libs.conversation-manager.settlement-ingress").new {
+  now = nefor.engine.now, encode = nefor.json.encode, try_send = nefor.engine.try_send,
+  mint = require("core.envelope").uuid_lite,
+}
+inspector_transport = startup.frontend == "tui" and require("libs.conversation-manager.inspector-transport").new {
+  now = nefor.engine.now, encode = nefor.json.encode, try_send = nefor.engine.try_send,
+  check_frame = nefor.engine.check_frame, mint = require("core.envelope").uuid_lite,
+} or nil
 local mag = actor.identity_spec("mag", {
   executables["mag-plugin"],
   "--tool-gate", tool_settings.gate,
@@ -549,6 +578,13 @@ local mag = actor.identity_spec("mag", {
   "--data-root=" .. nefor.fs.data_root(),
   "--sessions-root", sessions_root,
 })
+
+local publish_from_mag = mag.from_plugin
+mag.from_plugin = function(envs)
+  for _, env in ipairs(envs) do
+    if not settlement_ingress.publish(env) then publish_from_mag({ env }) end
+  end
+end
 
 -- MAG reads the manager's validated events and the provider's context
 -- inclusion attestations. Keep the rest of the provider operation exchange
@@ -566,15 +602,11 @@ local provider_messages_not_for_mag = {
   [provider_protocol.context_usage.kind] = true,
 }
 local deliver_to_mag = mag.to_plugin
-mag.to_plugin = function(envs)
-  local inputs = {}
-  for _, env in ipairs(envs) do
-    if not provider_messages_not_for_mag[env.body.kind] then
-      inputs[#inputs + 1] = env
-    end
-  end
-  deliver_to_mag(inputs)
-end
+mag.to_plugin = private_tool_replies.mag_egress {
+  transport = private_tool_transport, error_kind = nefor.engine.error_kind,
+  ordinary = deliver_to_mag, deliver = function(...) return nefor.engine.deliver(...) end,
+  mag_transport_lost = mag_transport_lost, not_for_mag = provider_messages_not_for_mag,
+}
 
 -- Validate the actual gate sources before installing actors or activating a
 -- session. In particular provider aliases use their translator's own source.
@@ -590,6 +622,9 @@ actor.spawn(sessions)
 actor.spawn(require("libs.conversation-manager.runtime").build({
   service = conversation_service,
   resume_id = resume_id,
+  settlement_ingress = settlement_ingress,
+  inspector_transport = inspector_transport,
+  private_tool_result_lookup_only = true,
 }))
 
 require("libs.generic-provider").declare()
@@ -620,7 +655,7 @@ actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({
   -- as mag's --lua-root). The chat script's env-based fallbacks can
   -- otherwise resolve a different tree than the one this init picked.
   "--lua-root", NEFOR_ROOT .. "/lua",
-}))
+}, inspector_transport))
 
 end
 

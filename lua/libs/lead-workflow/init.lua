@@ -2243,6 +2243,13 @@ local function new(opts, test_hooks)
     if not ok then return end
     local body = decoded.body
     local kind = body.kind
+    if not before_attachment and not entry.historical and entry.target == nil
+        and decoded.type == "event" and decoded.from == "engine" and entry.origin == "engine"
+        and body.plugin == "mag" and (kind == engine_protocol.plugin_process_terminated.kind
+          or kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind) then
+      reconcile_mag_authority_loss("MAG transport capability was lost; accepted outcomes are unknown")
+      return
+    end
     if history(entry, decoded) then return end
     -- Catch-up can supply readiness but must not reissue tool commands.
     if before_attachment and (kind == prepare_kind or kind == invoke_kind or kind == cancel_kind) then return end
@@ -2388,12 +2395,6 @@ local function new(opts, test_hooks)
       else
         reconcile_mag_authority_loss("MAG delivery failed; accepted effects are unknown")
       end
-      return
-    end
-    if (kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind)
-        and body.plugin == "mag" then
-        reconcile_mag_authority_loss("MAG transport capability was lost; accepted outcomes are unknown")
-
       return
     end
 

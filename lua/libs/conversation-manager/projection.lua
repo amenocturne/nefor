@@ -57,8 +57,16 @@ local function continuation_contents(conversation, assistant_id)
       local value = settlement_content(exchange)
       -- The worker can allocate against workflow results in the same round.
       -- Replay must use that text rather than expand it with a tool-only budget.
-      if exchange.context_preview ~= nil then
+      if exchange.context_budget ~= nil then
+        by_exchange[id] = model_context.render_tool_text_at_budget({ value = value,
+          original_size = exchange.original_size, output_path = exchange.output_path }, exchange.context_budget)
+      elseif exchange.context_preview ~= nil then
+        -- Backward-compatible read of older mixed rounds.
         by_exchange[id] = exchange.context_preview
+      elseif exchange.status == "result" and images.is_image_metadata(value) then
+        -- Chat folds metadata from recorded inline-image facts. Preserve the
+        -- image's exemption without resolving or copying its unavailable bytes.
+        by_exchange[id] = value
       elseif value ~= nil then
         ids[#ids + 1] = id
         entries[#entries + 1] = { value = value,
@@ -582,8 +590,114 @@ function M.change(after, event, previous_tool_call_id)
   return change_for(after, event, previous_tool_call_id)
 end
 
+local function carries_tool_text(message)
+  return message and message.role == "tool" and message.tool_allocation == "continuation"
+    and type(message.content) == "string"
+end
+
+local function visit_change_messages(change, visit)
+  if change.message ~= nil then
+    if type(change.message) ~= "table" then return false end
+    visit(change.message, "message", 1)
+  end
+  for _, field in ipairs({ "context_messages", "context_message_updates" }) do
+    local messages = change[field]
+    if messages ~= nil then
+      if type(messages) ~= "table" then return false end
+      for index, message in ipairs(messages) do
+        if type(message) ~= "table" then return false end
+        visit(message, field, index)
+      end
+    end
+  end
+  return true
+end
+
+-- The producer knows that these values are already derivable from recorded
+-- facts. Preserve the ordered releases and all non-body metadata on the wire.
 function M.wire_change(after, event, previous_tool_call_id)
-  return change_for(after, event, previous_tool_call_id, completed_text.encode_message)
+  local change = change_for(after, event, previous_tool_call_id, completed_text.encode_message)
+  visit_change_messages(change, function(message)
+    if carries_tool_text(message) then
+      message.content, message.text, message.display_text = nil, nil, nil
+      message.tool_text_ref = true
+    end
+  end)
+  return change
+end
+
+-- The marker may arrive after more facts (including a rewind). Capture only
+-- the rendered tool text, from the fold at the triggering fact's sequence.
+function M.capture_tool_text(after, event)
+  local kind = event.kind
+  if kind == "message_completed" or kind == "message_interrupted" then
+    local message = after.message_by_id[event.message_id]
+    if not message or (message.role ~= "tool" and #message.exchange_ids == 0) then return nil end
+  elseif kind ~= "tool_result_recorded" and kind ~= "tool_error_recorded" then
+    return nil
+  end
+  local change = change_for(after, event)
+  local captured = { kind = change.kind, layout = {}, messages = {}, text_count = 0, slot_count = 0,
+    ready_ids = change.tool_result_ready_ids }
+  visit_change_messages(change, function(message, field, index)
+    local text = carries_tool_text(message)
+    local slots = captured.layout[field] or {}
+    slots[index] = { id = message.id, text = text == true }
+    captured.layout[field] = slots
+    captured.slot_count = captured.slot_count + 1
+    if text then
+      captured.messages[message.id] = { content = message.content, text = message.text, display_text = message.display_text }
+      captured.text_count = captured.text_count + 1
+    end
+  end)
+  return captured.text_count > 0 and captured or nil
+end
+
+function M.resolve_tool_text(change, captured)
+  if captured and captured.kind ~= change.kind then return nil end
+  local references, legacy, slots_seen, unmatched = 0, 0, 0, false
+  local valid = visit_change_messages(change, function(message, field, index)
+    slots_seen = slots_seen + 1
+    local slots = captured and captured.layout[field]
+    local expected = slots and slots[index]
+    if captured and (not expected or message.id ~= expected.id) then unmatched = true; return end
+    if message.tool_text_ref == true then
+      references = references + 1
+      if not expected or not expected.text or message.content ~= nil
+          or message.text ~= nil or message.display_text ~= nil then unmatched = true end
+    elseif expected and expected.text then
+      local body = captured.messages[expected.id]
+      if message.content == body.content and message.text == body.text and message.display_text == body.display_text then
+        legacy = legacy + 1
+      else
+        unmatched = true
+      end
+    end
+  end)
+  -- Validate every ordered release slot, not just those containing text.
+  -- A partially received marker must not spend any captured text.
+  if not valid or unmatched then return nil end
+  if not captured then return change, false end
+  if slots_seen ~= captured.slot_count or not domain.equal(change.tool_result_ready_ids, captured.ready_ids) then return nil end
+  if legacy == captured.text_count and references == 0 then return change, true end
+  if references ~= captured.text_count or legacy ~= 0 then return nil end
+  change = domain.copy(change)
+  visit_change_messages(change, function(message)
+    if message.tool_text_ref ~= true then return end
+    local body = captured.messages[message.id]
+    message.content, message.text, message.display_text = body.content, body.text, body.display_text
+    message.tool_text_ref = nil
+  end)
+  return change, true
+end
+
+-- Facts may be ahead of a marker. Retire only sequences that have fallen
+-- behind ordered delta delivery, or the matching capture just consumed.
+function M.retire_tool_text(by_sequence, sequence, consumed)
+  if not by_sequence then return end
+  for earlier in pairs(by_sequence) do
+    if earlier < sequence or (consumed and earlier == sequence) then by_sequence[earlier] = nil end
+  end
 end
 
 return M

@@ -218,6 +218,33 @@ fn conversation_manager_tool_result_lookup_contract() {
         .set_name(test_path.display().to_string())
         .exec()
         .unwrap_or_else(|error| panic!("tool_result_lookup_test.lua failed:\n{error}"));
+    lua.load(include_str!(
+        "../../tests/lua/conversation-manager/tool_context_budget_test.lua"
+    ))
+    .set_name("tool_context_budget_test.lua")
+    .exec()
+    .unwrap_or_else(|error| panic!("tool_context_budget_test.lua failed:\n{error}"));
+    for (name, source) in [
+        (
+            "tool_settlement_admission_test.lua",
+            include_str!("../../tests/lua/conversation-manager/tool_settlement_admission_test.lua"),
+        ),
+        (
+            "settlement_ingress_test.lua",
+            include_str!("../../tests/lua/conversation-manager/settlement_ingress_test.lua"),
+        ),
+        (
+            "private_inspector_transport_test.lua",
+            include_str!(
+                "../../tests/lua/conversation-manager/private_inspector_transport_test.lua"
+            ),
+        ),
+    ] {
+        lua.load(source)
+            .set_name(name)
+            .exec()
+            .unwrap_or_else(|error| panic!("{name} failed:\n{error}"));
+    }
 }
 
 fn image_producer_scenario(scenario: &str) {

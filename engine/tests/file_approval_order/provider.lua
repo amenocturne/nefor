@@ -13,6 +13,9 @@ nefor.on("gpt.completion.request", function(body)
     result = { finish_reason = "tool_calls", tool_calls = { { id = "write-occurrence", name = "write_file",
       arguments = { path = DIR .. "/original.txt", new_string = "unapproved" } } } }
   end
+  if round == 1 and CASE ~= 'mixed' and CASE ~= 'read-only' and CASE ~= 'alternate-owner' then
+    result.tool_calls[1].arguments = { path = DIR .. '/edited.txt', old_string = 'seed', new_string = 'unapproved' }
+  end
   if round == 1 and CASE == "mixed" then
     local first = result.tool_calls[1]
     if MODE ~= "safe" then first.arguments.new_string = 42 end

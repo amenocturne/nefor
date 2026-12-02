@@ -120,7 +120,7 @@ function M.new(options)
       allocation = allocation,
       original_size = allocation and message.original_size or nil,
       output_path = allocation and message.output_path or nil,
-      context_preview = allocation and message.context_preview or nil,
+      context_budget = allocation and message.context_budget or nil,
     }
     if not tool_protocol.has_error(message) then
       local path = message.full_tool_output_path

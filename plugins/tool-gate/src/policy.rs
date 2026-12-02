@@ -9,7 +9,7 @@
 //! | assessment | ReadOnly (every mode) | Default, safe | Default, auto | Default, yolo |
 //! |------------|-----------------------|---------------|---------------|---------------|
 //! | safe       | run                   | run           | run           | run           |
-//! | unsure     | deny                  | ask           | run           | run           |
+//! | unsure     | deny                  | ask           | deny          | run           |
 //! | denied     | deny                  | deny          | deny          | run           |
 //!
 //! The policy is consulted before the mode: no mode widens a `ReadOnly`
@@ -109,13 +109,13 @@ pub fn verdict(policy: ApprovalPolicy, mode: GateMode, assessment: Assessment) -
         (_, Assessment::Safe, _) => Verdict::Run,
         (ApprovalPolicy::ReadOnly, Assessment::Unsure | Assessment::Denied, _) => Verdict::Deny,
         (ApprovalPolicy::Default, Assessment::Unsure, GateMode::Safe) => Verdict::Ask,
-        (ApprovalPolicy::Default, Assessment::Unsure, GateMode::Auto | GateMode::Yolo) => {
+        (ApprovalPolicy::Default, Assessment::Unsure | Assessment::Denied, GateMode::Yolo) => {
             Verdict::Run
         }
+        (ApprovalPolicy::Default, Assessment::Unsure, GateMode::Auto) => Verdict::Deny,
         (ApprovalPolicy::Default, Assessment::Denied, GateMode::Safe | GateMode::Auto) => {
             Verdict::Deny
         }
-        (ApprovalPolicy::Default, Assessment::Denied, GateMode::Yolo) => Verdict::Run,
     }
 }
 
@@ -163,7 +163,7 @@ mod tests {
             (Default, Auto, Safe, Run),
             (Default, Yolo, Safe, Run),
             (Default, SafeMode, Unsure, Ask),
-            (Default, Auto, Unsure, Run),
+            (Default, Auto, Unsure, Deny),
             (Default, Yolo, Unsure, Run),
             (Default, SafeMode, Denied, Deny),
             (Default, Auto, Denied, Deny),

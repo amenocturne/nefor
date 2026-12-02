@@ -829,8 +829,14 @@ async fn handle_event(
         }
         bridge::FILE_ALLOWED => {
             if let Some(command) = bridge.file_allowed(source, body) {
-                if let Err(error) = send_event(out_tx, command).await {
+                if let Err(error) = send_event(out_tx, command.clone()).await {
                     if !admission_rejection(&error) { return Err(error); }
+                    if let Some(kind) = command.get("kind").and_then(Value::as_str).and_then(|kind| kind.strip_suffix(".execute")) {
+                        send_event(out_tx, Map::from_iter([
+                            ("kind".into(), format!("{kind}.abandon").into()),
+                            ("id".into(), command["id"].clone()),
+                        ])).await?;
+                    }
                     if let Some(id) = in_reply_to {
                         bridge.forget(id);
                         let advanced = host.bus_response(id, None, Some(OUTPUT_FAILURE), None)?;

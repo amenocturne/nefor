@@ -3,6 +3,20 @@ mod error {
 }
 
 mod tools {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub mod prepared_write {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/tools/prepared_write.rs"
+        ));
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub mod write_preparations {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/tools/write_preparations.rs"
+        ));
+    }
 
     pub mod process {
         include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/tools/process.rs"));
@@ -624,7 +638,8 @@ mod producer_failure_tests {
         );
         let (out, _incoming) = mpsc::channel(4);
         let (input, mut envelopes) = mpsc::channel(4);
-        let supervisor = tokio::spawn(async move { run_dispatch_loop(&out, &mut envelopes).await });
+        let supervisor =
+            tokio::spawn(async move { run_dispatch_loop(&out, &mut envelopes, false).await });
         let envelope =
             |body: Map<String, Value>| {
                 Envelope::parse_line(&serde_json::json!({

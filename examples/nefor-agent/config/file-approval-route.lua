@@ -1,5 +1,7 @@
 local engine = require("nefor.engine_protocol")
+local conversation = require("nefor.conversation_protocol")
 
+local tool = require("nefor.tool_protocol")
 local M = {}
 
 function M.new(gate, source, after_dispatch)
@@ -9,10 +11,17 @@ function M.new(gate, source, after_dispatch)
         or body.kind == engine.plugin_process_terminated.kind
         or body.kind == engine.plugin_delivery_lost.kind
     if origin == "engine" then
-      return env.from == "engine" and loss and ((peer == "mag" and body.plugin == gate)
+      return env.from == "engine" and loss and ((peer == "mag" and (body.plugin == gate or body.plugin == "mag"))
         or ((peer == "mag" or peer == gate) and body.plugin == source))
     end
     if loss then return false end
+    if body.kind == tool.pending_result_kind then
+      return origin == "step" and env.from == source and peer == "mag", "private_tool_reply"
+    end
+    if body.kind == conversation.inspector_request_pending.kind then return false end
+    if body.kind == conversation.inspector_reply_pending.kind then
+      return origin == "step" and env.from == "conversation-manager" and peer == "nefor-tui"
+    end
     if body.kind == "tool.file_allowed" or body.file_approval_id then
       return origin == "step" and env.from == gate and peer == "mag"
     end
@@ -23,7 +32,8 @@ function M.new(gate, source, after_dispatch)
       return origin == "step" and peer == gate
     end
     if body.kind == source .. ".file.execute"
-        or body.kind == source .. ".file.detach" then
+        or body.kind == source .. ".file.detach"
+        or body.kind == source .. ".file.abandon" then
       -- Only the Lua source consumes these from the ordered log.
       return false
     end

@@ -1249,7 +1249,16 @@ async fn settle_prepared(
             send_event(out_tx, request).await?;
         }
         Verdict::Deny => {
-            let message = denial_message(&call.name, approval_policy, reason);
+            let message = if (approval_policy, state.mode, assessment)
+                == (ApprovalPolicy::Default, GateMode::Auto, Assessment::Unsure)
+            {
+                format!(
+                    "tool `{}` was not run: auto mode refuses uncertain calls: {reason}",
+                    call.name
+                )
+            } else {
+                denial_message(&call.name, approval_policy, reason)
+            };
             deny(out_tx, state, &call, &message).await?;
         }
     }
@@ -4115,7 +4124,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_mode_auto_emits_mode_changed_and_runs_an_unsure_call() {
+    async fn set_mode_auto_emits_mode_changed_and_refuses_an_unsure_call() {
         let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
         let mut state = make_state();
         let body = json!({
@@ -4150,14 +4159,19 @@ mod tests {
         .unwrap()
         .clone();
         invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
-        let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let result = wire_body(rx.recv().await.unwrap());
+        assert_eq!(result["kind"], "tool.result");
+        assert_eq!(result["id"], "prov-read");
+        assert!(result["error"]
+            .as_str()
+            .unwrap()
+            .contains("auto mode refuses uncertain calls"));
         assert_eq!(
-            body.get("kind").and_then(Value::as_str),
-            Some("basic-tools.tool.invoke"),
-            "auto mode runs a call that is only unsure instead of asking"
+            wire_body(rx.recv().await.unwrap())["kind"],
+            "basic-tools.tool.cancel"
         );
+        assert!(rx.try_recv().is_err());
+        assert!(state.pending.is_empty());
         assert!(state.awaiting_approval.is_empty());
     }
 
@@ -4444,7 +4458,7 @@ mod tests {
             ("Default", GateMode::Auto, "safe", Runs),
             ("Default", GateMode::Yolo, "safe", Runs),
             ("Default", GateMode::Safe, "unsure", Asks),
-            ("Default", GateMode::Auto, "unsure", Runs),
+            ("Default", GateMode::Auto, "unsure", Denied),
             ("Default", GateMode::Yolo, "unsure", Runs),
             ("Default", GateMode::Safe, "denied", Denied),
             ("Default", GateMode::Auto, "denied", Denied),
@@ -4489,6 +4503,9 @@ mod tests {
                 Denied => {
                     assert_eq!(first["id"], "outer-1", "{case}");
                     assert!(first.get("output").is_none(), "{case}");
+                    if (policy, mode, assessment) == ("Default", GateMode::Auto, "unsure") {
+                        assert_eq!(first["error"], "tool `tool` was not run: auto mode refuses uncertain calls: it changes files");
+                    }
                     // The source drops the prepared call; it is never invoked.
                     let dropped = next(&mut rx);
                     assert_eq!(dropped["kind"], "tools.tool.cancel", "{case}");

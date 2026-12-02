@@ -35,6 +35,7 @@ end
 
 -- Keep the handlers and their storage in the same instance scope.
 local function new(opts, test_hooks)
+  local private_read_source = opts and opts.private_read_source
   if type(opts) ~= "table" then return invalid("options must be a table") end
   local current_session_id = opts.current_session_id
   if type(current_session_id) ~= "function" then
@@ -1959,7 +1960,7 @@ local function new(opts, test_hooks)
       if decoded.from ~= "conversation-manager" and images.has_acceptance(body) then return end
       local event, err, commit = media:resolve(lane, body)
       if not err then
-        err = state.conversation:apply_recorded(event, state.conversation_id)
+        err = state.conversation:apply_recorded(event, state.conversation_id, entry.historical or historical)
         if not err and commit then commit() end
       end
       if err then nefor.log.error("agentic-loop: recorded conversation fact rejected", err) end
@@ -2050,6 +2051,21 @@ local function new(opts, test_hooks)
     if kind == graph_protocol.host_admitted.kind and decoded.from == "mag" then handle_host_admission(body); return end
     if kind == graph_protocol.host_outcome.kind and decoded.from == "mag" then handle_host_outcome(body); return end
     if kind == graph_protocol.run_result.kind and decoded.from == "mag" then handle_mag_run_result(body); return end
+
+    -- The private read keeps the ordinary start/end pairing. Its terminal
+    -- reports only success/failure here; output remains private to MAG.
+    if private_read_source and not before_attachment and replay.original_broadcast_step(entry)
+        and decoded.type == "event" and decoded.from == private_read_source
+        and kind == tool_protocol.pending_result_kind and type(body.id) == "string"
+        and type(body.failed) == "boolean" then
+      local calls = state.lead_program.tool_turns
+      local turn_id = calls and calls[body.id]
+      if turn_id then
+        calls[body.id] = nil
+        fire_observers(state.tool_end_observers, body.id, nil, body.failed, turn_id)
+      end
+      return
+    end
 
     -- Lead-scoped tool + stream observation.
     if type(kind) == "string" then

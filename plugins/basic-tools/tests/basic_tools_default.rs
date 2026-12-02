@@ -3,6 +3,21 @@ mod error {
 }
 
 mod tools {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub mod write_preparations {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/tools/write_preparations.rs"
+        ));
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub mod prepared_write {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/tools/prepared_write.rs"
+        ));
+        include!("support/prepared_write_tests.rs");
+    }
 
     pub mod process {
         include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/tools/process.rs"));
@@ -972,11 +987,344 @@ mod admission_tests {
             }
             assert!(timeout(
                 Duration::from_secs(2),
-                run_dispatch_loop(&out, &mut envelopes)
+                run_dispatch_loop(&out, &mut envelopes, false)
             )
             .await
             .unwrap()
             .is_err());
         }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod prepared_write_wire {
+    use super::*;
+    use serde_json::json;
+    use std::{fs, path::Path};
+
+    use crate::tools::write_preparations::WritePreparations;
+    use std::time::Duration;
+
+    const TEST_WAIT: Duration = Duration::from_secs(3);
+
+    // Dropping release also unblocks the worker on an assertion failure.
+    fn pause_work(
+        test_id: &'static str,
+        skip: usize,
+    ) -> (
+        WritePreparations,
+        oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (started, waiting) = oneshot::channel();
+        let (release, paused) = std::sync::mpsc::channel();
+        let gate = Mutex::new((skip, Some(started), paused));
+        let mut writes = WritePreparations::default();
+        writes.before_work = Some(Arc::new(move |id| {
+            if id == test_id {
+                let mut gate = gate.lock().unwrap();
+                if gate.0 > 0 {
+                    gate.0 -= 1;
+                } else if let Some(started) = gate.1.take() {
+                    started.send(()).unwrap();
+                    let _ = gate.2.recv_timeout(Duration::from_secs(10));
+                }
+            }
+        }));
+        (writes, waiting, release)
+    }
+
+    struct Backend {
+        input: mpsc::Sender<Result<Envelope, TransportError>>,
+        output: mpsc::Receiver<PluginOutgoing>,
+        task: tokio::task::JoinHandle<Result<(), TransportError>>,
+    }
+
+    impl Backend {
+        fn new() -> Self {
+            Self::with_writes(WritePreparations::default())
+        }
+
+        fn with_writes(writes: WritePreparations) -> Self {
+            let (input, mut envelopes) = mpsc::channel(8);
+            let (out, output) = mpsc::channel(8);
+            let task =
+                tokio::spawn(
+                    async move { dispatch(&out, &mut envelopes, true, Some(writes)).await },
+                );
+            Self {
+                input,
+                output,
+                task,
+            }
+        }
+
+        async fn send(&self, body: Value) {
+            let line =
+                json!({"type":"event", "from":"engine", "ts":"2026-12-02T00:00:00Z", "body":body});
+            self.input
+                .send(Ok(Envelope::parse_line(&line.to_string()).unwrap()))
+                .await
+                .unwrap();
+        }
+
+        async fn request(&mut self, body: Value, response_kind: &str) -> Value {
+            let id = body["id"].clone();
+            self.send(body).await;
+            self.receive(id, response_kind).await
+        }
+
+        async fn receive(&mut self, id: Value, kind: &str) -> Value {
+            let message = tokio::time::timeout(TEST_WAIT, self.output.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let response: Value = serde_json::from_str(&message.to_line()).unwrap();
+            assert_eq!(response["body"]["id"], id);
+            assert_eq!(response["body"]["kind"], kind);
+            response["body"].clone()
+        }
+
+        async fn ingress_barrier(&mut self) {
+            let reply = self.request(json!({"kind":"basic-tools.capability.invoke", "id":"barrier", "capability":"write_file"}), "capability.result").await;
+            assert!(reply["error"].is_string());
+        }
+
+        async fn prepare(&mut self, cwd: &Path, id: &str, args: Value) -> Value {
+            self.request(
+                json!({"kind":"basic-tools.write.prepare", "id":id, "cwd":cwd, "args":args}),
+                "basic-tools.write.prepared",
+            )
+            .await
+        }
+
+        async fn execute(&mut self, id: &str, handle: Option<&Value>, args: Value) -> Value {
+            let mut body = json!({"kind":"basic-tools.write.execute", "id":id, "args":args});
+            if let Some(handle) = handle {
+                body["handle"] = handle.clone();
+            }
+            self.request(body, "basic-tools.write.result").await
+        }
+
+        async fn finish(self) {
+            drop(self.input);
+            self.task.await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn discard_while_prepare_is_blocked_releases_late_pins() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let args = json!({"path":"leaf", "new_string":"untouched"});
+        let (writes, waiting, release) = pause_work("late", 0);
+        let mut backend = Backend::with_writes(writes);
+        backend
+            .send(json!({"kind":"basic-tools.write.prepare", "id":"late", "cwd":cwd, "args":args}))
+            .await;
+        tokio::time::timeout(TEST_WAIT, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        backend
+            .send(json!({"kind":"basic-tools.write.discard", "id":"late"}))
+            .await;
+        backend.ingress_barrier().await;
+        release.send(()).unwrap();
+        // Observe the next prepare: the earlier completion must have been dropped.
+        assert!(backend.prepare(cwd, "later", args.clone()).await["output"].is_object());
+        assert!(backend.prepare(cwd, "late", args).await["output"].is_object());
+        assert!(!cwd.join("leaf").exists());
+        backend.finish().await;
+    }
+
+    #[tokio::test]
+    async fn admitted_writes_stay_in_order_while_discard_and_control_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let leaf = cwd.join("leaf");
+        fs::write(&leaf, "start").unwrap();
+        let first = json!({"path":"leaf", "old_string":"start", "new_string":"mid"});
+        let second = json!({"path":"leaf", "old_string":"mid", "new_string":"done"});
+        let (writes, waiting, release) = pause_work("first", 1);
+        let mut backend = Backend::with_writes(writes);
+        let a = backend.prepare(cwd, "first", first.clone()).await;
+        let b = backend.prepare(cwd, "second", second.clone()).await;
+        let a = json!({"kind":"basic-tools.write.execute", "id":"first", "handle":a["output"]["handle"], "args":first});
+        backend.send(a.clone()).await;
+        tokio::time::timeout(TEST_WAIT, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        backend.send(json!({"kind":"basic-tools.write.execute", "id":"second", "handle":b["output"]["handle"], "args":second})).await;
+        backend.send(a).await;
+        for id in ["first", "second"] {
+            backend
+                .send(json!({"kind":"basic-tools.write.discard", "id":id}))
+                .await;
+        }
+        backend.ingress_barrier().await;
+        assert_eq!(fs::read_to_string(&leaf).unwrap(), "start");
+        release.send(()).unwrap();
+        for id in ["first", "second"] {
+            assert!(
+                backend.receive(json!(id), "basic-tools.write.result").await["output"].is_string()
+            );
+        }
+        assert_eq!(fs::read_to_string(&leaf).unwrap(), "done");
+        backend.finish().await;
+    }
+
+    #[tokio::test]
+    async fn writer_loss_does_not_wait_for_the_blocked_native_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let (writes, waiting, release) = pause_work("slow", 0);
+        let backend = Backend::with_writes(writes);
+        backend.send(json!({"kind":"basic-tools.write.prepare", "id":"slow", "cwd":cwd, "args":{"path":"leaf","new_string":"unused"}})).await;
+        tokio::time::timeout(TEST_WAIT, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(backend.output);
+        assert!(matches!(
+            tokio::time::timeout(TEST_WAIT, backend.task)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(TransportError::WriterClosed)
+        ));
+        release.send(()).unwrap();
+        assert!(!cwd.join("leaf").exists());
+    }
+
+    #[tokio::test]
+    async fn shutdown_does_not_wait_for_a_blocked_prepare() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writes, waiting, release) = pause_work("slow", 0);
+        let backend = Backend::with_writes(writes);
+        backend.send(json!({"kind":"basic-tools.write.prepare", "id":"slow", "cwd":dir.path(), "args":{"path":"leaf","new_string":"unused"}})).await;
+        tokio::time::timeout(TEST_WAIT, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        let line = json!({"type":"system", "from":"engine", "ts":"2026-12-02T00:00:00Z", "body":{"kind":"shutdown", "reason":"test"}});
+        backend
+            .input
+            .send(Ok(Envelope::parse_line(&line.to_string()).unwrap()))
+            .await
+            .unwrap();
+        tokio::time::timeout(TEST_WAIT, backend.task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        release.send(()).unwrap();
+        assert!(!dir.path().join("leaf").exists());
+    }
+
+    #[tokio::test]
+    async fn private_prepare_edits_content_and_consumes_once_without_raw_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
+        let mut backend = Backend::new();
+        let leaf = cwd.join("leaf");
+        let original = json!({"path":"leaf", "new_string":"original"});
+        let edited = json!({"path":"leaf", "new_string":"edited"});
+        let raw = backend.request(json!({"kind":"basic-tools.capability.invoke", "id":"raw", "capability":"write_file", "args":{"path":leaf, "new_string":"bypass"}}), "capability.result").await;
+        assert!(raw["error"]
+            .as_str()
+            .unwrap()
+            .contains("requires a prepared write"));
+        let prepared = backend.prepare(&cwd, "assessment", original).await;
+        assert_eq!(prepared["output"]["resolved"], json!(leaf));
+        let handle = &prepared["output"]["handle"];
+        assert!(handle.is_string());
+        assert!(!leaf.exists());
+        let reply = backend
+            .execute("assessment", Some(handle), edited.clone())
+            .await;
+        assert_eq!(reply["output"], "wrote 6 bytes to leaf");
+        assert_eq!(fs::read(&leaf).unwrap(), b"edited");
+        fs::write(&leaf, "after").unwrap();
+        assert!(backend.execute("assessment", Some(handle), edited).await["error"].is_string());
+        assert_eq!(fs::read(&leaf).unwrap(), b"after");
+        backend.finish().await;
+    }
+
+    #[tokio::test]
+    async fn absent_wrong_discarded_and_previous_instance_handles_are_inert() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let mut backend = Backend::new();
+        let args = json!({"path":"leaf", "new_string":"no"});
+        let a = backend.prepare(cwd, "a", args.clone()).await;
+        let b = backend.prepare(cwd, "b", args.clone()).await;
+        let ah = &a["output"]["handle"];
+        let bh = &b["output"]["handle"];
+        assert!(ah.is_string() && bh.is_string());
+        assert!(backend.prepare(cwd, "b", args.clone()).await["error"].is_string());
+        assert!(backend.execute("outer-a", Some(ah), args.clone()).await["error"].is_string());
+        assert!(backend.execute("a", Some(bh), args.clone()).await["error"].is_string());
+        assert!(backend.execute("a", Some(ah), args.clone()).await["error"].is_string());
+        assert!(backend.execute("b", None, args.clone()).await["error"].is_string());
+        let c = backend.prepare(cwd, "c", args.clone()).await;
+        assert!(c["output"]["handle"].is_string());
+        for _ in 0..2 {
+            backend
+                .send(json!({"kind":"basic-tools.write.discard", "id":"c"}))
+                .await;
+        }
+        assert!(backend
+            .execute("c", Some(&c["output"]["handle"]), args.clone())
+            .await["error"]
+            .is_string());
+        backend.finish().await;
+        let mut successor = Backend::new();
+        let next = successor.prepare(cwd, "a", args.clone()).await;
+        assert!(next["output"]["handle"].is_string());
+        assert!(successor.execute("a", Some(ah), args).await["error"].is_string());
+        assert!(!cwd.join("leaf").exists());
+        successor.finish().await;
+    }
+
+    #[tokio::test]
+    async fn edited_destination_or_operation_and_retargeted_alias_do_not_write() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let mut backend = Backend::new();
+        let args = json!({"path":"alias", "new_string":"replacement"});
+        fs::write(cwd.join("leaf"), "first").unwrap();
+        fs::write(cwd.join("other"), "second").unwrap();
+        symlink("leaf", cwd.join("alias")).unwrap();
+        for (case, edited, reason) in [
+            (
+                "path",
+                json!({"path":"other","new_string":"bad"}),
+                "destination",
+            ),
+            (
+                "operation",
+                json!({"path":"alias","old_string":"first","new_string":"bad"}),
+                "operation",
+            ),
+        ] {
+            let prepared = backend.prepare(cwd, case, args.clone()).await;
+            let reply = backend
+                .execute(case, Some(&prepared["output"]["handle"]), edited)
+                .await;
+            assert!(reply["error"].as_str().unwrap().contains(reason));
+        }
+        let prepared = backend.prepare(cwd, "retarget", args.clone()).await;
+        fs::remove_file(cwd.join("alias")).unwrap();
+        symlink("other", cwd.join("alias")).unwrap();
+        assert!(backend
+            .execute("retarget", Some(&prepared["output"]["handle"]), args)
+            .await["error"]
+            .is_string());
+        assert_eq!(fs::read(cwd.join("leaf")).unwrap(), b"first");
+        assert_eq!(fs::read(cwd.join("other")).unwrap(), b"second");
+        backend.finish().await;
     }
 }

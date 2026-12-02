@@ -4,8 +4,11 @@
 local json = nefor.json
 
 local action_protocol = require("nefor.action_protocol")
+local private_replies = require("libs.actions.private-replies")
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
+local engine_protocol = require("nefor.engine_protocol")
+local ncp_protocol = require("nefor.ncp_protocol")
 local actor        = require("core.actor")
 local envelope     = require("core.envelope")
 local event = require("core.event")
@@ -201,26 +204,56 @@ function M.capability_tools_spec(opts)
   local action_image = require("libs.action-image")
   local requester = envelope.next_id(name .. "-tool-source")
   local file_subscribers, last_file_dispatch = {}, 0
-  local by_action, by_call = {}, {}
+  local result_transport, result_slots = opts.private_file_result_transport, {}
+  local publish_private_failure = opts.publish_private_file_failure
+  local function private_failure(id)
+    if not publish_private_failure or not publish_private_failure(id) then
+      on_capability_lost(name, "Private tool reply authority unavailable; accepted outcomes are unknown")
+    end
+  end
+  local by_action, by_call, private_calls = {}, {}, {}
+  local private = opts.private_ordered_read_replies and opts.ordered_file_approval
+    and actions.private_reply_binding(envelope.next_id(name .. "-private-read-source"))
   local history = replay.reader()
   local function detach(call)
     local id = by_call[call.id]
     if not id then return end
     by_call[call.id], by_action[id] = nil, nil
+    if private_calls[id] then
+      private_calls[id] = nil
+      private.detach(id)
+    end
     return id
   end
 
+  local writes = opts.prepared_writes and require('libs.basic-tools.write-continuation').new(name,
+    opts.prepared_writes, on_capability_lost)
+  local source
   local capability = {}
+  if writes then
+    capability.assess_write = function(args, call)
+      return writes.assess(args, call, source, opts.prepared_writes.decide)
+    end
+  end
   function capability.invoke(call, operation, args)
+    if writes and operation == 'write_file' then return writes.execute(call, args) end
     -- A replacement tool call may be admitted before a queued reply for its
     -- predecessor is consumed. Never reuse that predecessor's action id.
     local id = envelope.next_id("routed-action")
     by_call[call.id], by_action[id] = id, call
-    if envelope.checked_emit_as(requester, nil, action_protocol.request {
+    local request = action_protocol.request {
       id = id, executor = actions.name, operation = operation, args = args,
       image_reference = operation == "read_image" or nil,
       tool_source = operation == "read_image" and { name = name, id = call.id } or nil,
-    }) then return end
+    }
+    if private and operation == "read_file" and file_subscribers[call.id] ~= nil then
+      private_calls[id] = true
+      local subscribed = file_subscribers[call.id] ~= false
+      if private.request(request, subscribed) then return end
+      if not subscribed then
+        on_capability_lost(name, "Approved capability execution could not be published")
+      end
+    elseif envelope.checked_emit_as(requester, nil, request) then return end
     detach(call)
     call.err("Capability invocation publication failed; prior effects are unknown")
   end
@@ -234,7 +267,6 @@ function M.capability_tools_spec(opts)
     end
   end
 
-  local source
   local function publish(body)
     if tool_protocol.result.kind == body.kind and file_subscribers[body.id] ~= nil then
       local subscriber = file_subscribers[body.id]
@@ -242,6 +274,14 @@ function M.capability_tools_spec(opts)
       if not subscriber then return end
       body.name = subscriber
       body = gate_lib.maybe_dump_output(body, nil)
+      local slot = result_slots[body.id]
+      if slot then
+        result_slots[body.id] = nil
+        if not result_transport.publish(slot, body) then
+          private_failure(body.id)
+        end
+        return
+      end
     end
     local admitted = envelope.checked_emit_as(name, nil, body)
     if admitted then return end
@@ -269,17 +309,56 @@ function M.capability_tools_spec(opts)
     end
   end
   source = tool.source { name = name, tools = opts.tools(capability), emit = publish }
+  if result_transport then
+    result_transport.bind_source(function()
+      -- MAG is gone, not basic-tools. Detach waiters without sending a
+      -- cancel to the backend or retracting already approved execution.
+      for id in pairs(result_slots) do
+        result_slots[id] = nil
+        source.cancel { id = id }
+        file_subscribers[id] = nil
+      end
+    end)
+  end
 
   local cancel_kind = tool_protocol.addressed(name, tool_protocol.cancel).kind
   local function receive(entry, before_attachment)
-    if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= name) then return end
+    if (entry.origin ~= "step" and not ((writes or result_transport) and entry.origin == "engine"))
+        or (entry.target ~= nil and entry.target ~= name) then return end
     local ev = event.decode(entry)
-    if not ev or ev.decoded.type ~= "event" or history(entry, ev.decoded) or before_attachment then return end
+    if not ev or ev.decoded.type ~= "event" then return end
     local body, from = ev.body, ev.decoded.from
-    if opts.ordered_file_approval and from == "mag" then
+    if result_transport and not before_attachment and not entry.historical and entry.target == nil and from == "engine" then
+      if (entry.origin == "engine" and body.plugin == "mag"
+          and (body.kind == engine_protocol.plugin_transport_failed.kind
+            or body.kind == engine_protocol.plugin_process_terminated.kind
+            or body.kind == engine_protocol.plugin_delivery_lost.kind))
+          or (entry.origin == "step" and body.kind == ncp_protocol.delivery_failed.kind
+            and body.peer == "mag" and body.error_kind ~= "writer_closed") then
+        result_transport.disconnect()
+        return
+      end
+    end
+    if history(entry, ev.decoded) or before_attachment then return end
+    if writes and entry.origin == 'engine' then
+      if from == 'engine' and (body.kind == 'engine.plugin_process_terminated'
+          or body.kind == 'engine.plugin_transport_failed' or body.kind == 'engine.plugin_delivery_lost') then
+        writes.loss(body.plugin, gate)
+      end
+      return
+    end
+    if writes and from == gate then
+      if body.kind == 'tool.file_allowed' then writes.allowed(body.id) end
+      if body.kind == tool_protocol.result.kind then writes.terminal(body.id) end
+    end
+    if opts.ordered_file_approval and from == 'mag' then
+      if writes and body.kind == name .. '.file.abandon' then writes.abandon(body.id); return end
       if body.kind == name .. ".file.detach" then
         local id = body.id
         if file_subscribers[id] ~= nil then
+          local slot = result_slots[id]
+          result_slots[id] = nil
+          if slot then result_transport.cancel(slot) end
           source.cancel(body) -- Detach from the action without stopping it.
           file_subscribers[id] = nil
         end
@@ -293,13 +372,22 @@ function M.capability_tools_spec(opts)
             or invocation.capability_id ~= body.id
             or (body.name ~= "read_file" and body.name ~= "read_image" and body.name ~= "write_file") then return end
         last_file_dispatch = sequence
+        if result_transport and body.name == "read_file" and body.subscribed == true then
+          if file_subscribers[body.id] ~= nil or by_call[body.id] then return end
+          result_slots[body.id] = result_transport.reserve(body.id, body.name)
+          if not result_slots[body.id] then
+            private_failure(body.id)
+            return
+          end
+        end
         file_subscribers[body.id] = body.subscribed == true and body.name or false
         if opts.observe_file_dispatch then
           local ok, err = pcall(opts.observe_file_dispatch, { body = { kind = body.kind, id = body.id,
             from = body.from, invocation = body.invocation, operation = body.name, args = body.args } })
           if not ok then nefor.log.warn("File instruction scope observation failed", { error = tostring(err) }) end
         end
-        source.invoke(body) -- Reuse the same schema check and action executor for edited args.
+        source.invoke(body) -- Reuse the same schema check for edited args.
+        if writes and body.name == 'write_file' then writes.abandon(body.id) end
         if not body.subscribed and file_subscribers[body.id] ~= nil then
           source.cancel(body)
           file_subscribers[body.id] = nil
@@ -310,14 +398,21 @@ function M.capability_tools_spec(opts)
     if from == gate then
       if opts.ordered_file_approval and body.kind == name .. ".tool.prepare" and body.file_approval_id then
         source.prepare(body)
-        source.cancel(body) -- Assessment retains no execution state on this route.
+        -- The gate replies under the outer id instead of canceling this assessment.
+        -- Only a continuation that owns it can release it later.
+        if not (writes and writes.owns_assessment(body.id)) then source.cancel(body) end
         return
       end
       -- The gate cannot replace a running routed call, including with a new prepare.
       if body.kind == cancel_kind or not by_call[body.id] then source.receive(body) end
       return
     end
-    if from ~= actions.name or body.caller ~= requester then return end
+    if from ~= actions.name then return end
+    if body.kind == private_replies.marker then
+      if not private or type(body.token) ~= "string" then return end
+      body = private.take(entry, body.token)
+      if not body or not private_calls[body.id] then return end
+    elseif body.caller ~= requester or private_calls[body.id] then return end
     local call = by_action[body.id]
     if not call then return end
     if body.kind == action_protocol.result.kind then
@@ -344,11 +439,16 @@ function M.capability_tools_spec(opts)
     end
   end
 
+  local native_ingress = actions.bind_peer(name)
   return {
-    name        = name,
-    command     = command,
-    source      = source,
-    from_plugin = actions.bind_peer(name),
+    name = name,
+    command = command,
+    source = source,
+    from_plugin = writes and function(envs)
+      for _, env in ipairs(envs) do
+        if not writes.ingress(env.body) then native_ingress { env } end
+      end
+    end or native_ingress,
     to_plugin   = to_plugin,
     to_plugin_readonly = true,
     receive_msg = receive,
@@ -366,14 +466,19 @@ function M.basic_actor_spec(options)
   if binary_err then return nil, binary_err end
   local gate, gate_err = required_string(options.gate, "tools.basic_actor_spec gate")
   if gate_err then return nil, gate_err end
+  local command = { binary, '--read-file-max-bytes', tostring(max_read_bytes) }
+  if options.prepared_writes then
+    assert(options.ordered_file_approval, 'Prepared writes require ordered file approval')
+    command[#command + 1] = '--prepared-writes-only'
+  end
   return M.capability_tools_spec {
-    name = "basic-tools",
-    command = {
-      binary,
-      "--read-file-max-bytes", tostring(max_read_bytes),
-    },
+    name = 'basic-tools', command = command,
+    prepared_writes = options.prepared_writes,
     gate = gate,
     ordered_file_approval = options.ordered_file_approval,
+    private_ordered_read_replies = options.private_ordered_read_replies,
+    private_file_result_transport = options.private_file_result_transport,
+    publish_private_file_failure = options.publish_private_file_failure,
     observe_file_dispatch = options.observe_file_dispatch,
     on_capability_lost = options.on_capability_lost,
     actions = options.actions,
@@ -382,7 +487,7 @@ function M.basic_actor_spec(options)
         max_read_bytes = max_read_bytes,
         invoke = capability.invoke,
         cancel = capability.cancel,
-        decide_write = options.decide_write,
+        decide_write = capability.assess_write or options.decide_write,
       }
     end,
   }

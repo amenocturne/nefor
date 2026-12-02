@@ -218,6 +218,12 @@ fn semantic_projection_oracle_contract() {
         .set_name(test_path.display().to_string())
         .exec()
         .unwrap_or_else(|error| panic!("semantic projection oracle failed:\n{error}"));
+    lua.load(include_str!(
+        "../../tests/lua/chat/tool_projection_reference_test.lua"
+    ))
+    .set_name("tool_projection_reference_test.lua")
+    .exec()
+    .unwrap_or_else(|error| panic!("tool_projection_reference_test.lua failed:\n{error}"));
 }
 
 #[test]

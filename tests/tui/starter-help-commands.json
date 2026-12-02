@@ -13,7 +13,7 @@
     {"kind": "wait_text", "text": "Slash commands", "timeout_ms": 10000},
     {"kind": "wait_text", "text": "/compact", "timeout_ms": 10000},
     {"kind": "wait_text", "text": "/effort / /think", "timeout_ms": 10000},
-    {"kind": "wait_text", "text": "run unsure calls without asking", "timeout_ms": 10000},
+    {"kind": "wait_text", "text": "run only safe calls without asking", "timeout_ms": 10000},
     {"kind": "wait_text", "text": "under Default policy", "timeout_ms": 10000},
     {"kind": "wait_text", "text": "/raw", "timeout_ms": 10000},
     {"kind": "key", "key": "Enter"},

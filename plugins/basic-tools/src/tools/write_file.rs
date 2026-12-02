@@ -16,18 +16,18 @@ pub const NAME: &str = "write_file";
 pub async fn run(args: &Value) -> Result<String, ToolError> {
     let parsed = parse_args(args)?;
     match parsed.old_string {
-        Some(old_string) => edit_text_file(&parsed.path, &old_string, &parsed.new_string).await,
-        None => write_text_file(&parsed.path, &parsed.new_string).await,
+        Some(old_string) => edit_text_file(parsed.path, old_string, parsed.new_string).await,
+        None => write_text_file(parsed.path, parsed.new_string).await,
     }
 }
 
-struct ParsedArgs {
-    path: String,
-    new_string: String,
-    old_string: Option<String>,
+pub(super) struct ParsedArgs<'a> {
+    pub(super) path: &'a str,
+    pub(super) new_string: &'a str,
+    pub(super) old_string: Option<&'a str>,
 }
 
-fn parse_args(args: &Value) -> Result<ParsedArgs, ToolError> {
+pub(super) fn parse_args(args: &Value) -> Result<ParsedArgs<'_>, ToolError> {
     let obj = args.as_object().ok_or_else(|| ToolError::BadArgs {
         tool: NAME.into(),
         message: "args must be a JSON object".into(),
@@ -57,20 +57,20 @@ fn parse_args(args: &Value) -> Result<ParsedArgs, ToolError> {
         Some(Value::String(value)) if value.is_empty() => {
             return Err(bad_args("`old_string` must be non-empty when present"));
         }
-        Some(Value::String(value)) => Some(value.to_owned()),
+        Some(Value::String(value)) => Some(value.as_str()),
         Some(_) => return Err(bad_args("`old_string` must be a string when present")),
     };
-    if old_string.as_deref() == Some(new_string) {
+    if old_string == Some(new_string) {
         return Err(bad_args("`old_string` and `new_string` must differ"));
     }
     Ok(ParsedArgs {
-        path: raw_path.to_owned(),
-        new_string: new_string.to_owned(),
+        path: raw_path,
+        new_string,
         old_string,
     })
 }
 
-fn bad_args(message: &str) -> ToolError {
+pub(crate) fn bad_args(message: &str) -> ToolError {
     ToolError::BadArgs {
         tool: NAME.into(),
         message: message.into(),
@@ -140,21 +140,7 @@ async fn edit_text_file(
         path: path.into(),
         message: e.to_string(),
     })?;
-    if bytes.iter().take(8192).any(|byte| *byte == 0) {
-        return Err(ToolError::BinaryContent { path: path.into() });
-    }
-    let old_content =
-        String::from_utf8(bytes).map_err(|_| ToolError::NotUtf8 { path: path.into() })?;
-    match old_content.matches(old_string).count() {
-        0 => return Err(bad_args("`old_string` was not found in the file")),
-        1 => {}
-        _ => {
-            return Err(bad_args(
-                "`old_string` matched multiple locations; provide more surrounding context",
-            ))
-        }
-    }
-    let new_content = old_content.replacen(old_string, new_string, 1);
+    let (old_content, new_content) = replace_text(bytes, path, old_string, new_string)?;
     let mut file = tokio::fs::File::create(path)
         .await
         .map_err(|e| ToolError::Io {
@@ -179,20 +165,52 @@ async fn edit_text_file(
     ))
 }
 
-fn changed_lines(old_content: &str, new_content: &str) -> usize {
-    let old_lines: Vec<&str> = old_content.lines().collect();
-    let new_lines: Vec<&str> = new_content.lines().collect();
-    let shared = old_lines.len().min(new_lines.len());
-    old_lines
-        .iter()
-        .zip(new_lines.iter())
-        .take(shared)
-        .filter(|(old, new)| old != new)
-        .count()
-        + old_lines.len().max(new_lines.len())
-        - shared
+pub(super) fn replace_text(
+    bytes: Vec<u8>,
+    path: &str,
+    old_string: &str,
+    new_string: &str,
+) -> Result<(String, String), ToolError> {
+    let (old_content, _) = locate_edit(bytes, path, old_string)?;
+    let new_content = old_content.replacen(old_string, new_string, 1);
+    Ok((old_content, new_content))
 }
 
-fn byte_delta(old_len: usize, new_len: usize) -> isize {
+pub(super) fn locate_edit(
+    bytes: Vec<u8>,
+    path: &str,
+    old: &str,
+) -> Result<(String, usize), ToolError> {
+    if bytes.iter().take(8192).any(|byte| *byte == 0) {
+        return Err(ToolError::BinaryContent { path: path.into() });
+    }
+    let text = String::from_utf8(bytes).map_err(|_| ToolError::NotUtf8 { path: path.into() })?;
+    let mut matches = text.match_indices(old);
+    let (offset, _) = matches
+        .next()
+        .ok_or_else(|| bad_args("`old_string` was not found in the file"))?;
+    if matches.next().is_some() {
+        return Err(bad_args(
+            "`old_string` matched multiple locations; provide more surrounding context",
+        ));
+    }
+    Ok((text, offset))
+}
+
+pub(super) fn changed_lines(old_content: &str, new_content: &str) -> usize {
+    let mut old = old_content.lines();
+    let mut new = new_content.lines();
+    let mut changed = 0;
+    loop {
+        match (old.next(), new.next()) {
+            (Some(a), Some(b)) => changed += usize::from(a != b),
+            (None, None) => return changed,
+            (Some(_), None) => return changed + 1 + old.count(),
+            (None, Some(_)) => return changed + 1 + new.count(),
+        }
+    }
+}
+
+pub(super) fn byte_delta(old_len: usize, new_len: usize) -> isize {
     new_len as isize - old_len as isize
 }

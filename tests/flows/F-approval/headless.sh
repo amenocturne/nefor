@@ -26,7 +26,12 @@ while read -r mode assessment outcome id; do
       flow_assert "$id" cmp "$marker" <(printf 'amber\n')
       ;;
     refuse)
-      flow_assert "$id" jq -e '.answer | startswith("Workflow review returned: [tool error]") and contains("forbidden by the command classifier")' "$response"
+      reason="forbidden by the command classifier"
+      if [[ $assessment == uncertain ]]; then
+        reason="auto mode refuses uncertain calls"
+        flow_assert "$id" jq -e '.answer | contains("not shown to be safe")' "$response"
+      fi
+      flow_assert "$id" jq -e --arg reason "$reason" '.answer | startswith("Workflow review returned: [tool error]") and contains($reason)' "$response"
       flow_assert "$id" test ! -e "$marker"
       ;;
   esac
@@ -34,7 +39,7 @@ done <<'TABLE'
 safe allowed   run    F-approval-01
 auto allowed   run    F-approval-01
 yolo allowed   run    F-approval-01
-auto uncertain run    F-approval-03
+auto uncertain refuse F-approval-03
 yolo uncertain run    F-approval-04
 safe denied    refuse F-approval-05
 auto denied    refuse F-approval-05

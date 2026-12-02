@@ -2,6 +2,7 @@ local M = {}
 local json_data = require("nefor.json_copy")
 local chat_text = require("nefor.chat_text")
 local history_path = require("nefor.history_path")
+local context_policy = require("libs.model-context-policy")
 
 -- Within this domain, the fold is the sole transcript authority: events are
 -- immutable facts, while lookup maps are derived indexes removed from the
@@ -282,6 +283,19 @@ local function finish_exchange(c, event, status, field)
   if full_path ~= nil and (status ~= "result" or type(full_path) ~= "string" or full_path == "") then
     return err("invalid_full_tool_output_path", { exchange_id = exchange.id })
   end
+  local budget = event.context_budget
+  if budget ~= nil then
+    local text
+    if status == "result" then text = event.result
+    elseif event.error_format == "prefixed" or event.error_format == "verbatim" then text = event.error
+    else text = event.error_content end
+    if event.allocation ~= "continuation" or event.context_preview ~= nil or type(text) ~= "string"
+        or type(budget) ~= "number" or math.tointeger(budget) == nil or budget < 0
+        or budget > context_policy.item_limit then
+      return err("invalid_tool_context_budget", { exchange_id = exchange.id })
+    end
+  end
+  exchange.context_budget = budget
   exchange.full_tool_output_path = full_path
   exchange.context_preview = event.context_preview
   exchange.allocation = event.allocation

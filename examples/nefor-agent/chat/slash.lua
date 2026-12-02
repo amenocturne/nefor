@@ -25,7 +25,7 @@ M.BASE_COMMANDS = {
   { name = "compact", aliases = {},          hint = "compact active model context",           takes_args = false },
   { name = "resume",  aliases = {},          hint = "open session picker or use /resume <id>",                takes_args = true },
   { name = "safe",    aliases = {},          hint = "ask before unsure calls; deny denied calls",           takes_args = false },
-  { name = "auto",    aliases = {},          hint = "run unsure calls without asking; deny denied calls",      takes_args = false },
+  { name = "auto",    aliases = {},          hint = "run only safe calls without asking",      takes_args = false },
   { name = "yolo",    aliases = {},          hint = "run even denied calls under Default policy (DANGEROUS)",  takes_args = false },
   { name = "raw",     aliases = {},          hint = "reveal a tool receipt: /raw <id>",       takes_args = true },
 }

@@ -8,6 +8,7 @@ local completed_text = require("nefor.completed_text_projection")
 function M.new()
   local store = store_factory.new()
   local rewinds = {}
+  local tool_text = {}
   local conversation_id = nil
   local sequence = 0
   local messages = {}
@@ -16,7 +17,7 @@ function M.new()
 
   -- Replay and live delivery both carry the recorded facts. The store is local
   -- to this lead; the manager still decides which facts are accepted.
-  function projection:apply_recorded(event, expected_id)
+  function projection:apply_recorded(event, expected_id, historical)
     if type(event) ~= "table" or type(event.conversation_id) ~= "string" then return end
     local id = event.conversation_id
     if not store:peek(id) and id ~= expected_id then
@@ -24,8 +25,12 @@ function M.new()
           or event.provenance.surface ~= "lead" then return end
     end
     local folded, err, duplicate = store:apply_recorded(event)
-    if folded and not duplicate and event.kind == "rewind_committed" then
-      rewinds[id] = event.sequence
+    if folded and not duplicate then
+      if event.kind == "rewind_committed" then rewinds[id] = event.sequence end
+      if not historical and id == (conversation_id or expected_id) then
+        local bodies = canonical.capture_tool_text(folded, event)
+        if bodies then tool_text[event.sequence] = bodies end
+      end
     end
     return err
   end
@@ -44,6 +49,9 @@ function M.new()
       return true
     end
     if delta.conversation_id ~= conversation_id or delta.sequence <= sequence then return false end
+    local consumed
+    change, consumed = canonical.resolve_tool_text(change, tool_text[delta.sequence])
+    if not change then return false end
     if change.kind == "rewind_committed" then
       local folded = store:peek(conversation_id)
       if not folded or folded.last_sequence ~= delta.sequence
@@ -62,6 +70,7 @@ function M.new()
         if by_id[message.id] then messages[i] = copy(by_id[message.id]) end
       end
     end
+    canonical.retire_tool_text(tool_text, delta.sequence, consumed)
     sequence = delta.sequence
     return true, change
   end
@@ -90,6 +99,7 @@ function M.new()
   function projection:reset()
     store = store_factory.new()
     rewinds = {}
+    tool_text = {}
     conversation_id = nil
     sequence = 0
     messages = {}

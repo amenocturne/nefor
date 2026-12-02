@@ -720,6 +720,15 @@ mock.serve { respond = function() return mock.text("alias startup ok") end }"#,
 
 #[test]
 fn starter_inspection_artifact_unlink_keeps_live_and_cold_provider_bytes() {
+    run_inspection_artifact_unlink(false);
+}
+
+#[test]
+fn starter_stock_private_inspector_observes_advertised_artifact_unlink() {
+    run_inspection_artifact_unlink(true);
+}
+
+fn run_inspection_artifact_unlink(native: bool) {
     let dir = isolated_starter("inspection-artifact-");
     let config = dir.join("fixture-config");
     std::fs::write(
@@ -733,11 +742,25 @@ fn starter_inspection_artifact_unlink_keeps_live_and_cold_provider_bytes() {
     )
     .unwrap();
     let init = config.join("init.lua");
-    let code = std::fs::read_to_string(&init).unwrap();
-    let marker = "local active_session = sessions.init(";
-    assert_eq!(code.matches(marker).count(), 1);
-    let tap = r#"assert(loadfile(STARTER_ROOT .. "/inspection_artifact_observer.lua"))()"#;
-    std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
+    let mut code = std::fs::read_to_string(&init).unwrap();
+    let legacy = "private_tool_result_lookup_only = true";
+    assert_eq!(code.matches(legacy).count(), 1);
+    if native {
+        std::fs::write(
+            config.join("private_inspector_peer.lua"),
+            include_str!("agentic_cli_mock_e2e/private_inspection_artifact_peer.lua"),
+        )
+        .unwrap();
+        code = stage_private_inspector_bridge(code);
+        write_raw_fixture_tap(&init, code);
+    } else {
+        // Separately test the reusable legacy manager compatibility path.
+        let code = code.replace(legacy, "private_tool_result_lookup_only = false");
+        let marker = "local active_session = sessions.init(";
+        assert_eq!(code.matches(marker).count(), 1);
+        let tap = r#"assert(loadfile(STARTER_ROOT .. "/inspection_artifact_observer.lua"))()"#;
+        std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
+    }
     let start = "visible-artifact-prefix\n";
     let tail = "\nonly-in-dump-tail\n";
     let data = format!(
@@ -766,7 +789,30 @@ fn starter_inspection_artifact_unlink_keeps_live_and_cold_provider_bytes() {
         std::fs::read(dir.join("inspection-unlinked.ready")).unwrap(),
         preview
     );
+    let session_log = dir
+        .join("data/nefor/sessions")
+        .join(format!("{session}.jsonl"));
+    let raw = dir.join("raw-append-bus.jsonl");
+    let mut live_bytes = 0;
+    if native {
+        verify_native_inspector_transport(&dir, &session_log, true, 2);
+        assert_eq!(
+            std::fs::read(dir.join("native-artifact-present.bin")).unwrap(),
+            preview
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("live-inspector.receipts")).unwrap(),
+            "artifact-present\nartifact-unlinked\n"
+        );
+        verify_advertised_artifact_log(&raw);
+        verify_advertised_artifact_log(&session_log);
+        live_bytes = std::fs::metadata(&raw).unwrap().len() as usize;
+    }
     std::fs::remove_file(input).unwrap();
+    let mut resume_env = env.to_vec();
+    if native {
+        resume_env.push(("NEFOR_PRIVATE_INSPECTOR_PHASE", "cold"));
+    }
     let resumed = run_with_env(
         &dir,
         &[
@@ -777,17 +823,141 @@ fn starter_inspection_artifact_unlink_keeps_live_and_cold_provider_bytes() {
             "--prompt",
             "use the saved preview",
         ],
-        &env,
+        &resume_env,
     );
     assert_eq!(success(&resumed).trim(), "cold preview received");
     assert_eq!(
         std::fs::read(dir.join("cold-inspection-preview.bin")).unwrap(),
         preview
     );
+    if native {
+        verify_native_inspector_transport(&dir, &session_log, false, 2);
+        verify_advertised_artifact_log(&session_log);
+        let bytes = std::fs::read(&raw).unwrap();
+        for line in std::str::from_utf8(&bytes[live_bytes..]).unwrap().lines() {
+            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+            let env: serde_json::Value =
+                serde_json::from_str(row["payload"].as_str().unwrap()).unwrap();
+            let body = &env["body"];
+            assert!(
+                body["kind"] != "action.request" || body["operation"] != "read_file",
+                "cold provider preview must not admit another read"
+            );
+        }
+    }
+}
+
+fn verify_advertised_artifact_log(path: &Path) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut canonical = 0;
+    for line in text.lines() {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        let Some(payload) = row["payload"].as_str() else {
+            continue;
+        };
+        let env: serde_json::Value = serde_json::from_str(payload).unwrap();
+        let event = &env["body"]["event"];
+        let expected = env["from"] == "conversation-manager"
+            && env["body"]["kind"] == "conversation.fact.recorded"
+            && event["kind"] == "tool_result_recorded"
+            && event["full_tool_output_path"].is_string();
+        if expected {
+            canonical += 1;
+            assert!(event["result"].as_str().unwrap().len() <= 32768);
+        }
+        assert_eq!(
+            payload.matches("visible-artifact-prefix").count(),
+            usize::from(expected),
+            "unexpected unbounded observation in {}",
+            path.display()
+        );
+        assert!(
+            !payload.contains("only-in-dump-tail"),
+            "dump-only bytes entered {}",
+            path.display()
+        );
+    }
+    assert_eq!(canonical, 1);
 }
 
 #[test]
 fn fresh_resume_reconstructs_exact_tool_result_bytes() {
+    run_canonical_tool_result_resume(true, true);
+}
+
+#[test]
+fn starter_live_settlement_appends_are_body_free_and_cold_resume_exact() {
+    run_canonical_tool_result_resume(false, false);
+}
+
+#[test]
+fn starter_private_inspector_native_peer_keeps_order_and_text_off_log() {
+    run_canonical_tool_result_resume(true, false);
+}
+
+fn stage_private_inspector_bridge(mut code: String) -> String {
+    for (old, new) in [
+        (
+            r#"inspector_transport = startup.frontend == "tui" and require"#,
+            "inspector_transport = require",
+        ),
+        (
+            r#"if startup.frontend == "tui" then
+actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({"#,
+            r#"do
+local inspector_peer = require("libs.compositors.chat_bridge").spawn_spec({
+  executables["mock-plugin"], "--script", STARTER_ROOT .. "/private_inspector_peer.lua",
+  "--lua-root", LUA_ROOT,
+}, inspector_transport)
+inspector_peer.terminal = nil
+actor.spawn(inspector_peer)
+end
+if startup.frontend == "tui" then
+actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({"#,
+        ),
+        (
+            "    required_plugins = {",
+            "    required_plugins = {\n      \"nefor-tui\",",
+        ),
+        (
+            "actor.install()\nactor.spawn(sessions)",
+            r#"do
+  local protocol = require("nefor.conversation_protocol")
+  local sequence = 0
+  nefor.bus.on_event(protocol.inspector_request_pending.kind, function(row, attached)
+    if attached or row.historical then return end
+    sequence = sequence + 1
+    require("core.envelope").emit_as("fixture-inspector-fence", nil, {
+      kind = "fixture.inspector_fence", occurrence = sequence,
+    })
+  end)
+end
+actor.install()
+actor.spawn(sessions)"#,
+        ),
+    ] {
+        assert_eq!(code.matches(old).count(), 1, "fixture hook {old}");
+        code = code.replace(old, new);
+    }
+    code
+}
+
+fn write_raw_fixture_tap(init: &Path, code: String) {
+    let marker = "local active_session = sessions.init(";
+    assert_eq!(code.matches(marker).count(), 1);
+    let tap = r#"
+local json = nefor.json
+nefor.bus.on_entry(function(entry, before_attachment)
+  if before_attachment or entry.historical then return end
+  local f = assert(io.open('raw-append-bus.jsonl', 'ab'))
+  assert(f:write(json.encode({ts=entry.ts,origin=entry.origin,target=entry.target,payload=entry.payload}), '\n'))
+  assert(f:close())
+end)
+"#;
+    std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
+}
+
+fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
     let dir = isolated_starter("canonical-tool-resume-");
     let config = dir.join("fixture-config");
     std::fs::write(
@@ -795,17 +965,33 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
         include_str!("agentic_cli_mock_e2e/tool_resume_provider.lua"),
     )
     .unwrap();
-    std::fs::write(
-        config.join("tool_resume_inspector.lua"),
-        include_str!("agentic_cli_mock_e2e/tool_resume_inspector.lua"),
-    )
-    .unwrap();
     let init = config.join("init.lua");
-    let code = std::fs::read_to_string(&init).unwrap();
-    let marker = "local active_session = sessions.init(";
-    assert_eq!(code.matches(marker).count(), 1);
-    let tap = r#"assert(loadfile(STARTER_ROOT .. "/tool_resume_inspector.lua"))()(NEFOR_ROOT)"#;
-    std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
+    let mut code = std::fs::read_to_string(&init).unwrap();
+    if native_inspector {
+        std::fs::write(
+            config.join("private_inspector_peer.lua"),
+            include_str!("agentic_cli_mock_e2e/private_inspector_peer.lua"),
+        )
+        .unwrap();
+        let provider = config.join("mock-provider/acceptance.lua");
+        let before = std::fs::read_to_string(&provider).unwrap();
+        let needle = r#"  return mock.text(phase .. " tool result received")"#;
+        let wait = r#"
+  if phase == "live" then
+    for _ = 1, 200 do
+      local f = io.open("native-inspector.ready", "rb")
+      if f then assert(f:close()); break end
+      nefor.sleep(20)
+    end
+    local f = assert(io.open("native-inspector.ready", "rb"), "native inspector did not settle")
+    assert(f:close())
+  end
+"#;
+        assert_eq!(before.matches(needle).count(), 1);
+        std::fs::write(provider, before.replace(needle, &format!("{wait}{needle}"))).unwrap();
+        code = stage_private_inspector_bridge(code);
+    }
+    write_raw_fixture_tap(&init, code);
     let fixtures: Vec<_> = (1..=4)
         .map(|i| {
             let path = format!("settlement-input-{i}.txt");
@@ -841,9 +1027,26 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
         .lines()
         .find_map(|line| line.strip_prefix("session_id: "))
         .unwrap();
+    let original_session = dir
+        .join("data/nefor/sessions")
+        .join(format!("{session}.jsonl"));
+    verify_settlement_append_rows(&dir, &original_session, &fixtures);
+    let raw_live = dir.join("raw-append-bus.jsonl");
+    let settled_len = std::fs::metadata(&raw_live).unwrap().len() as usize;
+    if strict {
+        verify_exact_one_copy(&raw_live, &fixtures);
+        verify_exact_one_copy(&original_session, &fixtures);
+    }
+    if native_inspector {
+        verify_native_inspector_transport(&dir, &original_session, true, 4);
+    }
     // The new process cannot repeat the original file read.
     for (path, _, _) in &fixtures {
         std::fs::remove_file(dir.join(path)).unwrap();
+    }
+    let mut resume_env = env.to_vec();
+    if native_inspector {
+        resume_env.push(("NEFOR_PRIVATE_INSPECTOR_PHASE", "cold"));
     }
     let resumed = run_with_env(
         &dir,
@@ -855,133 +1058,349 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
             "--prompt",
             "inspect resumed tool history",
         ],
-        &env,
+        &resume_env,
     );
     assert_eq!(success(&resumed).trim(), "resumed tool result received");
-    let log = std::fs::read_to_string(
-        dir.join("data/nefor/sessions")
-            .join(format!("{session}.jsonl")),
-    )
-    .unwrap();
-    let rows: Vec<serde_json::Value> = log
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let envelopes: Vec<serde_json::Value> = rows
-        .iter()
-        .filter_map(|row| row["payload"].as_str())
-        .map(|payload| serde_json::from_str(payload).unwrap())
-        .collect();
-    assert!(
-        envelopes.iter().all(|e| !matches!(
-            e["body"]["kind"].as_str(),
-            Some("conversation.tool_result.request" | "conversation.tool_result.reply")
-        )),
-        "inspector lookups must not be persisted"
-    );
-    let lookups = std::fs::read_to_string(dir.join("inspector-lookups.jsonl"))
-        .expect("live inspector exchanges observed on the bus");
-    let lookups: Vec<serde_json::Value> = lookups
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(
-        lookups.len(),
-        fixtures.len() * 2,
-        "one lookup pair per call"
-    );
-    let mut request_ids = std::collections::BTreeSet::new();
-    for (index, (path, signature, full)) in fixtures.iter().enumerate() {
+    for (index, (_, signature, _)) in fixtures.iter().enumerate() {
         let slot = index + 1;
-        let live = std::fs::read_to_string(dir.join(format!("live-tool-{slot}.bin"))).unwrap();
-        let resumed =
-            std::fs::read_to_string(dir.join(format!("resumed-tool-{slot}.bin"))).unwrap();
+        let live = std::fs::read(dir.join(format!("live-tool-{slot}.bin"))).unwrap();
+        let resumed = std::fs::read(dir.join(format!("resumed-tool-{slot}.bin"))).unwrap();
         assert_eq!(
             resumed, live,
-            "provider continuation and replay differ for call {slot}"
+            "first cold provider bytes differ for call {slot}"
         );
-        assert!(live.contains(signature) && live.contains("[output truncated:"));
-        let route = envelopes
-            .iter()
-            .find(|e| {
-                e["from"] == "mag"
-                    && e["body"]["kind"] == "tool-gate.tool.invoke"
-                    && e["body"]["file_approval"].is_number()
-                    && e["body"]["args"]["path"] == *path
-            })
-            .unwrap();
-        let call_id = format!("fixture-canonical-tool{slot}");
-        let exchange = envelopes
-            .iter()
-            .find(|e| {
-                e["from"] == "conversation-manager"
-                    && e["body"]["kind"] == "conversation.fact.recorded"
-                    && e["body"]["event"]["kind"] == "tool_exchange_started"
-                    && e["body"]["event"]["tool_call_id"] == call_id
-            })
-            .unwrap();
-        let exchange = &exchange["body"]["event"];
-        let pair: Vec<_> = lookups
-            .iter()
-            .filter(|e| e["body"]["tool_call_id"] == call_id)
-            .collect();
-        assert_eq!(pair.len(), 2, "lookup pair for {call_id}");
-        assert_eq!(pair[0]["from"], "fixture-inspector");
-        assert_eq!(pair[1]["from"], "conversation-manager");
-        let request = &pair[0]["body"];
-        let reply = &pair[1]["body"];
-        assert_eq!(request["kind"], "conversation.tool_result.request");
-        assert_eq!(reply["kind"], "conversation.tool_result.reply");
-        assert_eq!(request["conversation_id"], exchange["conversation_id"]);
-        assert_eq!(reply["conversation_id"], request["conversation_id"]);
-        let request_id = request["request_id"].as_str().unwrap();
-        assert!(!request_id.is_empty() && request_ids.insert(request_id));
-        assert_eq!(reply["request_id"], request["request_id"]);
-        assert!(reply["error"].is_null(), "lookup failed for {call_id}");
-        assert!(
-            reply["text"].as_str() == Some(live.as_str()),
-            "live manager reply and provider differ for {call_id}"
-        );
-        let mut deliveries = std::collections::BTreeSet::new();
-        let mut settlement = None;
-        for e in &envelopes {
-            let b = &e["body"];
-            let fact = &b["event"];
-            let expected = match (e["from"].as_str(), b["kind"].as_str()) {
-                (Some("basic-tools"), Some("tool.result")) if b["id"] == route["body"]["id"] => {
-                    assert_eq!(b["output"].as_str(), Some(full.as_str()));
-                    assert!(deliveries.insert("source to MAG"));
-                    1
-                }
-                (Some("conversation-manager"), Some("conversation.fact.recorded"))
-                    if fact["kind"] == "tool_result_recorded"
-                        && fact["exchange_id"] == exchange["exchange_id"]
-                        && fact["conversation_id"] == exchange["conversation_id"] =>
-                {
-                    let result = fact["result"].as_str().unwrap();
-                    assert!(result.len() <= 32768);
-                    assert!(
-                        settlement.replace(result).is_none(),
-                        "duplicate settlement for {call_id}"
-                    );
-                    1
-                }
-                _ => 0,
-            };
+        assert!(String::from_utf8_lossy(&live).contains(signature));
+        if native_inspector {
             assert_eq!(
-                e.to_string().matches(signature).count(),
-                expected,
-                "unexpected result copy count for {call_id} in {} from {}",
-                b["kind"],
-                e["from"]
+                std::fs::read(dir.join(format!("native-inspector-{slot}.bin"))).unwrap(),
+                live
             );
         }
-        assert_eq!(deliveries, ["source to MAG"].into());
-        assert!(
-            settlement.is_some(),
-            "missing canonical settlement for {call_id}"
+    }
+    if native_inspector {
+        verify_native_inspector_transport(&dir, &original_session, false, 4);
+    }
+    if strict {
+        verify_exact_one_copy(&original_session, &fixtures);
+        verify_no_cold_tool_admission(&std::fs::read(&raw_live).unwrap(), settled_len, &fixtures);
+    }
+}
+
+fn verify_no_cold_tool_admission(
+    raw: &[u8],
+    settled_len: usize,
+    fixtures: &[(String, String, String)],
+) {
+    use serde_json::Value;
+    fn decode(line: &str) -> Value {
+        let row: Value = serde_json::from_str(line).unwrap();
+        serde_json::from_str(row["payload"].as_str().unwrap()).unwrap()
+    }
+    let target_path = |body: &Value| {
+        fixtures
+            .iter()
+            .any(|(path, _, _)| body["args"]["path"] == *path)
+    };
+    let live: Vec<_> = std::str::from_utf8(&raw[..settled_len])
+        .unwrap()
+        .lines()
+        .map(decode)
+        .collect();
+    let cold = std::str::from_utf8(&raw[settled_len..])
+        .unwrap()
+        .lines()
+        .map(decode);
+    let gates: Vec<_> = live
+        .iter()
+        .filter(|env| {
+            env["from"] == "mag"
+                && env["body"]["kind"] == "tool-gate.tool.invoke"
+                && target_path(&env["body"])
+        })
+        .collect();
+    assert_eq!(gates.len(), fixtures.len());
+    for (path, _, _) in fixtures {
+        assert_eq!(
+            live.iter()
+                .filter(|env| env["body"]["kind"] == "action.request"
+                    && env["body"]["operation"] == "read_file"
+                    && env["body"]["args"]["path"] == *path)
+                .count(),
+            1,
+            "the trace must see the real read admission for {path}"
         );
     }
+    let mut replaying = false;
+    for env in cold {
+        let body = &env["body"];
+        match body["kind"].as_str() {
+            Some("sessions.replay.start") if env["from"] == "sessions" => replaying = true,
+            Some("sessions.replay.end") if env["from"] == "sessions" => replaying = false,
+            Some("tool-gate.tool.invoke") if target_path(body) => {
+                assert!(
+                    replaying && gates.contains(&&env),
+                    "cold gate row must be an exact original envelope inside the replay fence"
+                );
+            }
+            Some("action.request") if body["operation"] == "read_file" => {
+                panic!(
+                    "cold resume issued a native read admission: {}",
+                    body["args"]["path"]
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn verify_exact_one_copy(tape: &Path, fixtures: &[(String, String, String)]) {
+    use serde_json::Value;
+    let text = std::fs::read_to_string(tape).unwrap();
+    let envelopes: Vec<Value> = text
+        .lines()
+        .filter_map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let payload = row["payload"].as_str()?;
+            Some(serde_json::from_str(payload).unwrap())
+        })
+        .collect();
+    for (index, (path, signature, _)) in fixtures.iter().enumerate() {
+        let call_id = format!("fixture-canonical-tool{}", index + 1);
+        let mut exchange = None;
+        let mut invocations = 0;
+        for env in &envelopes {
+            let body = &env["body"];
+            let fact = &body["event"];
+            if env["from"] == "mag"
+                && body["kind"] == "tool-gate.tool.invoke"
+                && body["args"]["path"] == *path
+            {
+                assert!(
+                    body["file_approval"].is_number(),
+                    "stock gate approval must remain ordered"
+                );
+                invocations += 1;
+            }
+            if env["from"] == "conversation-manager"
+                && body["kind"] == "conversation.fact.recorded"
+                && fact["kind"] == "tool_exchange_started"
+                && fact["tool_call_id"] == call_id
+            {
+                assert!(exchange
+                    .replace((&fact["conversation_id"], &fact["exchange_id"]))
+                    .is_none());
+            }
+        }
+        assert_eq!(
+            invocations, 1,
+            "exactly one original tool invocation {call_id}"
+        );
+        let (conversation_id, exchange_id) = exchange.expect("missing canonical exchange");
+        let mut canonical = 0;
+        for env in &envelopes {
+            let body = &env["body"];
+            let fact = &body["event"];
+            assert!(
+                !matches!(
+                    body["kind"].as_str(),
+                    Some("conversation.tool_result.request" | "conversation.tool_result.reply")
+                ),
+                "inspection wire leaked into {}",
+                tape.display()
+            );
+            let expected = if env["from"] == "conversation-manager"
+                && body["kind"] == "conversation.fact.recorded"
+                && fact["kind"] == "tool_result_recorded"
+                && fact["allocation"] == "continuation"
+                && &fact["conversation_id"] == conversation_id
+                && &fact["exchange_id"] == exchange_id
+            {
+                let result = fact["result"].as_str().unwrap();
+                assert!(result.len() <= 32768 && result.contains(signature));
+                canonical += 1;
+                1
+            } else {
+                0
+            };
+            assert_eq!(
+                env.to_string().matches(signature).count(),
+                expected,
+                "result copy for {call_id} in {} ({} from {})",
+                tape.display(),
+                body["kind"],
+                env["from"]
+            );
+        }
+        assert_eq!(
+            canonical,
+            1,
+            "one bounded canonical settlement for {call_id} in {}",
+            tape.display()
+        );
+    }
+}
+
+fn verify_native_inspector_transport(dir: &Path, session: &Path, live: bool, expected: usize) {
+    use serde_json::Value;
+    for (name, tape) in [
+        ("raw bus", dir.join("raw-append-bus.jsonl")),
+        ("saved", session.into()),
+    ] {
+        let mut requests = Vec::new();
+        let mut replies = Vec::new();
+        let mut fences = Vec::new();
+        for (index, line) in std::fs::read_to_string(&tape).unwrap().lines().enumerate() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let Some(payload) = row["payload"].as_str() else {
+                continue;
+            };
+            let event: Value = serde_json::from_str(payload).unwrap();
+            let body = &event["body"];
+            match body["kind"].as_str() {
+                Some("conversation.tool_result.request" | "conversation.tool_result.reply") => {
+                    panic!("private envelope leaked to {name}")
+                }
+                Some("conversation.inspection.request_pending") => {
+                    requests.push(index);
+                    assert_eq!(body.as_object().unwrap().len(), 2);
+                }
+                Some("conversation.inspection.reply_pending") => {
+                    replies.push(index);
+                    assert_eq!(body.as_object().unwrap().len(), 2);
+                }
+                Some("fixture.inspector_fence") => fences.push(index),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            (requests.len(), replies.len()),
+            (expected, expected),
+            "{name}: no new private lookups on resume"
+        );
+        // Ordinary fences may replay as ordinary bus traffic. Check their
+        // ordering in the first process; after cold resume verify that no
+        // private exchange or body was regenerated by historical input.
+        if live {
+            assert_eq!(fences.len(), expected, "{name}");
+            for ((request, fence), reply) in requests.iter().zip(fences).zip(replies) {
+                assert!(
+                    request < &fence && fence < reply,
+                    "private marker crossed its fence in {name}"
+                );
+            }
+        }
+    }
+    let receipts = std::fs::read_to_string(dir.join("live-inspector.receipts")).unwrap();
+    assert_eq!(
+        receipts.lines().count(),
+        expected,
+        "including unexpected native receipts"
+    );
+    if !live {
+        assert_eq!(
+            std::fs::read_to_string(dir.join("cold-inspector.shutdown"))
+                .unwrap()
+                .trim(),
+            "clean",
+            "cold peer must receive orderly shutdown rather than die before accepting traffic"
+        );
+        assert!(
+            !dir.join("cold-inspector.receipts").exists(),
+            "unexpected cold native reply"
+        );
+    }
+    let wire = std::fs::read_to_string(dir.join("native-inspector-order.txt")).unwrap();
+    assert_eq!(
+        wire.lines()
+            .filter(|line| line.starts_with("reply "))
+            .count(),
+        expected
+    );
+    for i in 1..=expected {
+        assert!(
+            wire.find(&format!("fence {i}\n")).unwrap()
+                < wire.find(&format!("reply {i}\n")).unwrap()
+        );
+    }
+}
+
+fn verify_settlement_append_rows(
+    dir: &Path,
+    session: &Path,
+    fixtures: &[(String, String, String)],
+) {
+    use serde_json::Value;
+    fn rows(path: &Path) -> Vec<(Value, Value)> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let row: Value = serde_json::from_str(line).unwrap();
+                let payload = row["payload"].as_str()?;
+                let envelope: Value = serde_json::from_str(payload).unwrap();
+                Some((row, envelope))
+            })
+            .collect()
+    }
+    fn relevant(rows: &[(Value, Value)]) -> Vec<(&Value, &Value, &Value)> {
+        rows.iter()
+            .filter(|(_, e)| {
+                let body = &e["body"];
+                body["kind"] == "conversation.tool_settlement.pending"
+                    || (body["kind"] == "conversation.fact.recorded"
+                        && body["event"]["kind"] == "tool_result_recorded"
+                        && body["event"]["allocation"] == "continuation")
+            })
+            .map(|(row, _)| (&row["ts"], &row["origin"], &row["payload"]))
+            .collect()
+    }
+    let saved = rows(session);
+    let live = rows(&dir.join("raw-append-bus.jsonl"));
+    assert_eq!(
+        relevant(&saved),
+        relevant(&live),
+        "raw bus and persisted rows must agree"
+    );
+    let mut pending = std::collections::BTreeMap::new();
+    let mut settlements = 0;
+    for (row, env) in &saved {
+        let body = &env["body"];
+        match body["kind"].as_str() {
+            Some("conversation.fact.append") => assert!(
+                fixtures
+                    .iter()
+                    .all(|(_, signature, _)| !row["payload"].as_str().unwrap().contains(signature)),
+                "a body-bearing append reached the real bus"
+            ),
+            Some("conversation.tool_settlement.pending") => {
+                assert_eq!(env["from"], "mag");
+                let keys = body.as_object().unwrap();
+                assert_eq!(keys.len(), 4, "marker carries only correlation");
+                assert!(pending
+                    .insert(body["event_id"].as_str().unwrap(), &body["conversation_id"])
+                    .is_none());
+            }
+            Some("conversation.fact.recorded")
+                if body["event"]["kind"] == "tool_result_recorded"
+                    && body["event"]["allocation"] == "continuation" =>
+            {
+                assert_eq!(env["from"], "conversation-manager");
+                let event = &body["event"];
+                assert_eq!(
+                    pending.remove(event["event_id"].as_str().unwrap()),
+                    Some(&event["conversation_id"])
+                );
+                let result = event["result"].as_str().unwrap();
+                assert!(fixtures
+                    .iter()
+                    .any(|(_, signature, _)| result.contains(signature)));
+                settlements += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(pending.is_empty());
+    assert_eq!(settlements, fixtures.len());
 }
 
 #[test]
@@ -1578,7 +1997,10 @@ nefor.bus.on_event("*", function(entry)
       or body.kind == "basic-tools.file.execute"
 or body.kind == "tool-gate.tool.invoke" or body.kind == "tool.register"
 or body.kind == "action.request" or body.kind == "action.result"
-or body.kind == "action.cancel" or body.kind == "mag.run_result" then
+or body.kind == "action.cancel" or body.kind == "mag.run_result"
+or body.kind == "mag.execute" or body.kind == "chat.tool.permission_request"
+or body.kind == "lead-workflow.tool.prepare" or body.kind == "basic-tools.tool.prepare"
+or body.kind == "tool.prepared" then
     local f = assert(io.open("boundary-trace.jsonl", "a"))
     f:write(nefor.json.encode({from=env.from,body=body}), "\n"); f:close()
   end
@@ -1593,6 +2015,59 @@ end)
 #[test]
 fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
     let dir = isolated_starter("tool-output-admission-");
+    let init = dir.join("fixture-config/init.lua");
+    let original = std::fs::read_to_string(&init).unwrap();
+    std::fs::write(
+        &init,
+        format!(
+            "{original}\n{}",
+            r#"
+nefor.bus.on_event("actor.handler_failed", function(entry)
+  local f = assert(io.open("read-actor-faults.jsonl", "a"))
+  f:write(entry.payload, "\n"); f:close()
+end)
+local function observe_read(phase, id, turn_id, output, failed)
+  local f = assert(io.open("read-observers.jsonl", "a"))
+  f:write(nefor.json.encode({phase=phase, id=id, turn_id=turn_id, output=output, failed=failed}), "\n"); f:close()
+end
+local started_reads = {}
+agentic_loop.on_tool_start(function(id, name, _, turn_id)
+  if name == "read_file" then
+    started_reads[id] = true
+    observe_read("start", id, turn_id)
+  end
+end)
+agentic_loop.on_tool_end(function(id, output, failed, turn_id)
+  if started_reads[id] then observe_read("end", id, turn_id, output, failed) end
+end)
+local deliver = nefor.engine.deliver
+nefor.engine.deliver = function(target, payload, ...)
+  local ok, decoded = pcall(nefor.json.decode, payload)
+  if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then
+    return deliver(target, payload, ...)
+  end
+  local body = decoded.body
+  local kind = body.kind
+  if kind == "basic-tools.file.execute" or kind == "basic-tools.file.detach"
+      or kind == "basic-tools.file.abandon" or kind == "action.result.pending" or kind == "tool.result.pending"
+      or (kind == "tool.result" and body.name == "read_file")
+      or (kind == "basic-tools.capability.invoke" and body.capability == "read_file") then
+    local f = assert(io.open("read-wire.jsonl", "a"))
+    f:write(nefor.json.encode({target=target, source=decoded.from, ts=decoded.ts, kind=kind, id=body.id, output=body.output}), "\n"); f:close()
+  end
+  return deliver(target, payload, ...)
+end
+"#
+        ),
+    )
+    .unwrap();
+    let read_wires = || {
+        std::fs::read_to_string(dir.join("read-wire.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
     for args in [
         vec!["init", "-q", "repository"],
         vec![
@@ -1626,6 +2101,7 @@ mock.serve { respond = function(request)
     return mock.tool_call("read_file", {path="README.md"})
   end
   if last.role == "tool" and last.name == "read_file" then
+    if last.content ~= "later operation" then return mock.error("Provider did not get exact read bytes") end
     return mock.text("bounded result and later operation completed")
   end
   if tostring(last.content) == "read readme" then return mock.tool_call("read_file", {path="README.md"}) end
@@ -1719,7 +2195,7 @@ end }
                     && row["body"]["caller"] == caller
                     && row["body"]["error"].is_null())
                 .count(),
-            1
+            usize::from(operation != "read_file")
         );
     }
     let registrations = trace
@@ -1754,12 +2230,73 @@ end }
     assert!(text.ends_with(&"x".repeat(512 * 1024)));
     assert!(bounded.len() < 2 * 1024 * 1024);
     assert!(native[0]["body"]["error"].is_null());
+    let executes = trace
+        .iter()
+        .filter(|row| {
+            row["from"] == "mag"
+                && row["body"]["kind"] == "basic-tools.file.execute"
+                && row["body"]["name"] == "read_file"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(executes.len(), 1, "one ordered read execution on the bus");
+    let outer = &executes[0]["body"]["id"];
     assert!(
-        trace.iter().any(|row| row["from"] == "mag"
-            && row["body"]["kind"] == "basic-tools.file.execute"
-            && row["body"]["name"] == "read_file"),
-        "MAG dispatches the later read through the configured file source"
+        !trace.iter().any(|row| row["from"] == "basic-tools"
+            && row["body"]["kind"] == "tool.result"
+            && row["body"]["id"] == *outer),
+        "scoped tool.result never enters the live bus"
     );
+    let persisted_read_rows: Vec<serde_json::Value> = persisted
+        .lines()
+        .filter_map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+            serde_json::from_str(row["payload"].as_str()?).ok()
+        })
+        .collect();
+    assert!(!persisted_read_rows
+        .iter()
+        .any(|row| row["from"] == "basic-tools"
+            && row["body"]["kind"] == "tool.result"
+            && row["body"]["id"] == *outer));
+    let marker = persisted_read_rows
+        .iter()
+        .filter(|row| row["from"] == "basic-tools" && row["body"]["kind"] == "tool.result.pending")
+        .collect::<Vec<_>>();
+    assert_eq!(marker.len(), 1);
+    assert_eq!(marker[0]["body"].as_object().unwrap().len(), 4);
+    assert_eq!(marker[0]["body"]["id"], *outer);
+    assert_eq!(marker[0]["body"]["failed"], false);
+    assert_eq!(
+        persisted_read_rows
+            .iter()
+            .filter(|row| row["from"] == "conversation-manager"
+                && row["body"]["kind"] == "conversation.fact.recorded"
+                && row["body"]["event"]["kind"] == "tool_result_recorded"
+                && row["body"]["event"]["result"] == "later operation")
+            .count(),
+        1
+    );
+    let read_request = &requests[2]["body"]["id"];
+    assert!(!trace
+        .iter()
+        .any(|row| row["body"]["kind"] == "action.result" && row["body"]["id"] == *read_request));
+    let before_resume_wire = read_wires();
+    assert_eq!(
+        before_resume_wire.len(),
+        2,
+        "one native request and one private MAG reply; no controls on wire"
+    );
+    assert_eq!(before_resume_wire[0]["target"], "basic-tools");
+    assert_eq!(
+        before_resume_wire[0]["kind"],
+        "basic-tools.capability.invoke"
+    );
+    assert_eq!(before_resume_wire[1]["kind"], "tool.result");
+    assert_eq!(before_resume_wire[1]["target"], "mag");
+    assert_eq!(before_resume_wire[1]["source"], "basic-tools");
+    assert_eq!(before_resume_wire[1]["ts"], marker[0]["ts"]);
+    assert_eq!(before_resume_wire[1]["id"], *outer);
+    assert_eq!(before_resume_wire[1]["output"], "later operation");
     assert!(trace
         .iter()
         .any(|row| row["body"]["kind"] == "sessions.flush_done"
@@ -1796,6 +2333,49 @@ end }
         .map(|row| row["body"]["operation"].clone())
         .collect();
     assert_eq!(operations, ["read_file"], "resume only runs the new read");
+    let observed = std::fs::read_to_string(dir.join("read-observers.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        observed.len(),
+        4,
+        "one start and one end for each of two fresh reads"
+    );
+    assert_eq!(observed[0]["id"], *outer);
+    assert_ne!(observed[2]["id"], *outer);
+    for pair in observed.chunks_exact(2) {
+        assert_eq!(pair[0]["phase"], "start");
+        assert_eq!(pair[1]["phase"], "end");
+        assert_eq!(pair[0]["id"], pair[1]["id"]);
+        assert_eq!(pair[0]["turn_id"], pair[1]["turn_id"]);
+        assert_eq!(pair[1]["failed"], false);
+        assert!(
+            pair[1]["output"].is_null(),
+            "private observer never sees raw output"
+        );
+    }
+    let faults = dir.join("read-actor-faults.jsonl");
+    assert!(
+        !faults.exists(),
+        "{}",
+        std::fs::read_to_string(&faults).unwrap_or_default()
+    );
+    let after_resume_wire = read_wires();
+    assert_eq!(
+        after_resume_wire.len(),
+        4,
+        "resume dispatches and delivers only the new native read"
+    );
+    assert_eq!(
+        after_resume_wire[2]["kind"],
+        "basic-tools.capability.invoke"
+    );
+    assert_eq!(after_resume_wire[2]["target"], "basic-tools");
+    assert_eq!(after_resume_wire[3]["kind"], "tool.result");
+    assert_eq!(after_resume_wire[3]["target"], "mag");
+    assert_ne!(after_resume_wire[3]["id"], *outer);
 }
 
 /// A model that calls a tool it cannot use is told which tools it can call.
@@ -2394,12 +2974,236 @@ end }}
     );
 }
 
+#[test]
+fn uncertain_workflow_is_not_prompted_or_dispatched_in_auto() {
+    check_uncertain_call(
+        "workflow",
+        "lead-workflow.tool.prepare",
+        "mag-apply",
+        "not shown to be safe",
+    );
+}
+
+#[test]
+fn uncertain_file_write_is_not_prompted_or_dispatched_in_auto() {
+    check_uncertain_call(
+        "file",
+        "basic-tools.tool.prepare",
+        "write_file",
+        "fixture could not establish write safety",
+    );
+}
+
+fn stage_native_write_trace(dir: &Path) {
+    std::fs::write(
+        dir.join("fixture-config/trace-native-writes.lua"),
+        include_str!("file_approval_order/trace_native_writes.lua"),
+    )
+    .unwrap();
+}
+
+fn check_uncertain_call(probe: &str, prepare_kind: &str, tool: &str, reason: &str) {
+    for (mode, prompts, dispatches) in [("safe", 1, 0), ("auto", 0, 0), ("yolo", 0, 1)] {
+        let dir = isolated_starter("uncertain-call-");
+        if probe == "file" {
+            // The starter lists writes for workers, not its lead. Give this fixture's lead
+            // the ordinary write tool without changing its route.
+            let path = dir.join("fixture-config/mag/lib/nefor/toolsets.json");
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            manifest["lead"]["tools"]
+                .as_array_mut()
+                .unwrap()
+                .push("write_file".into());
+            std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+            stage_native_write_trace(&dir);
+            let init = dir.join("fixture-config/init.lua");
+            let source = std::fs::read_to_string(&init).unwrap();
+            std::fs::write(
+                init,
+                format!(
+                    "{source}\n{}",
+                    r#"
+            assert(loadfile(STARTER_ROOT .. '/trace-native-writes.lua'))()(basic_tools.name, function(row)
+              local f = assert(io.open('native-write-trace.jsonl', 'a'))
+              assert(f:write(nefor.json.encode(row), '\n')); assert(f:close())
+            end)
+            "#
+                ),
+            )
+            .unwrap();
+            // Real containment is categorical. Inject uncertainty after native
+            // preparation for this one fixture destination only.
+            let folders = dir.join("fixture-config/config/write-folders.lua");
+            let source = std::fs::read_to_string(&folders).unwrap();
+            let marker = "decide = function(resolved)";
+            assert_eq!(source.matches(marker).count(), 1);
+            std::fs::write(
+                folders,
+                source.replace(
+                    marker,
+                    concat!(
+                        "decide = function(resolved)\n",
+                        "    if resolved:match('/uncertain%-marker%.txt$') then ",
+                        "return 'unsure', 'fixture could not establish write safety' end",
+                    ),
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            dir.join("fixture-config/mock-provider/acceptance.lua"),
+            include_str!("agentic_cli_mock_e2e/uncertain_call_provider.lua"),
+        )
+        .unwrap();
+        let output = run(
+            &dir,
+            &[
+                "--frontend",
+                "cli",
+                "--mode",
+                mode,
+                "--format",
+                "json",
+                "--prompt",
+                probe,
+            ],
+        );
+        if mode == "safe" {
+            assert!(!output.status.success());
+            let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(response["error"]["code"], "approval_required", "{response}");
+        } else {
+            let response: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+            assert_eq!(response["status"], "success", "{mode}: {response}");
+            if mode == "auto" {
+                let answer = response["answer"].as_str().unwrap();
+                assert!(
+                    answer.contains("auto mode refuses uncertain calls"),
+                    "{answer}"
+                );
+                assert!(answer.contains(reason), "{answer}");
+            }
+        }
+
+        // Read live envelopes: action requests need not be persisted in sessions.
+        let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
+        let bodies: Vec<_> = trace
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["body"].take())
+            .collect();
+        let rows = |kind: &str| {
+            bodies
+                .iter()
+                .filter(|body| body["kind"] == kind)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            rows("mag.execute")
+                .iter()
+                .any(|body| body["run_name"] == "lead"),
+            "{mode}: no lead execution"
+        );
+        let prepares = rows(prepare_kind);
+        assert_eq!(prepares.len(), 1, "{probe}/{mode}: {prepares:?}");
+        let prepare = prepares[0];
+        assert_eq!(prepare["name"], tool);
+        let gate_id = prepare["id"].as_str().expect("prepare has a gate ID");
+        assert!(
+            rows("tool.prepared")
+                .iter()
+                .any(|body| body["id"] == gate_id && body["decision"] == "unsure"),
+            "{probe}/{mode}: the same call must be assessed as uncertain in each mode"
+        );
+        assert_eq!(
+            rows("chat.tool.permission_request").len(),
+            prompts,
+            "{mode}: permission requests"
+        );
+        assert_eq!(
+            rows("mag.execute")
+                .into_iter()
+                .filter(|body| body["invocation_kind"] == "apply")
+                .count(),
+            if probe == "workflow" { dispatches } else { 0 },
+            "{mode}: workflow dispatches"
+        );
+        assert!(
+            rows("basic-tools.tool.invoke").is_empty(),
+            "{probe}/{mode}: direct file invoke"
+        );
+        assert_eq!(
+            rows("basic-tools.file.execute").len(),
+            if probe == "file" { dispatches } else { 0 },
+            "{probe}/{mode}: ordered file dispatches"
+        );
+        let actions = rows("action.request");
+        assert_eq!(
+            actions.len(),
+            if probe == "workflow" { dispatches } else { 0 },
+            "{probe}/{mode}: action dispatches: {actions:?}"
+        );
+        if let Some(action) = actions.first() {
+            assert_eq!(action["args"]["script"], "touch uncertain-marker.txt");
+        }
+        if probe == "file" {
+            assert_uncertain_native_write(&dir, mode, gate_id, dispatches);
+        }
+        assert_eq!(
+            dir.join("uncertain-marker.txt").exists(),
+            dispatches == 1,
+            "{mode}: marker"
+        );
+    }
+}
+
 /// An agent's approval policy is enforced end to end. The lead (Default)
 /// applies a workflow holding a ReadOnly worker. The worker applies a workflow
 /// whose command only reads: it is approved as a unit and its command runs
 /// without anyone being asked. The worker then applies a workflow whose
 /// command writes: the gate refuses it with an explanation and the command
 /// never runs. No permission mode widens the worker.
+fn assert_uncertain_native_write(dir: &Path, mode: &str, gate_id: &str, dispatches: usize) {
+    use serde_json::Value;
+    let trace = std::fs::read_to_string(dir.join("native-write-trace.jsonl")).unwrap();
+    let rows: Vec<Value> = trace
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let by_kind = |kind: &str| {
+        rows.iter()
+            .filter(|row| row["kind"] == kind)
+            .collect::<Vec<_>>()
+    };
+    let prepares = by_kind("basic-tools.write.prepare");
+    let executes = by_kind("basic-tools.write.execute");
+    assert_eq!(prepares.len(), 1, "{mode}: {trace}");
+    assert_eq!(prepares[0]["id"], gate_id, "{mode}: {trace}");
+    assert_eq!(
+        prepares[0]["path"], "uncertain-marker.txt",
+        "{mode}: {trace}"
+    );
+    assert!(
+        by_kind("basic-tools.capability.invoke").is_empty(),
+        "{mode}: {trace}"
+    );
+    assert_eq!(executes.len(), dispatches, "{mode}: {trace}");
+    if let Some(execute) = executes.first() {
+        assert_eq!(execute["id"], prepares[0]["id"], "{mode}: {trace}");
+        assert_eq!(execute["path"], prepares[0]["path"], "{mode}: {trace}");
+        assert!(
+            execute["handle"]
+                .as_str()
+                .is_some_and(|handle| !handle.is_empty()),
+            "{mode}: {trace}"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("uncertain-marker.txt")).unwrap(),
+            b"ordinary write"
+        );
+    }
+}
+
 #[test]
 fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
     for mode in ["safe", "auto", "yolo"] {
@@ -3128,7 +3932,12 @@ fn starter_dispatch_preserves_file_order_across_authentic_process_exit() {
         // Drive the real starter without the noninteractive frontend's auto-deny.
         let interface = "require(\"libs.cli\").start {";
         assert_eq!(original.matches(interface).count(), 1);
-        let source = original.replace(interface, "(function() return 'fixture-frontend' end) {");
+        let policy =
+            "  prepared_writes = require('config.write-folders').new(nefor.engine.cwd(), {}),";
+        assert_eq!(original.matches(policy).count(), 1);
+        let source = original
+            .replace(interface, "(function() return 'fixture-frontend' end) {")
+            .replace(policy, "  prepared_writes = { cwd = nefor.engine.cwd(), decide = function() return 'unsure', 'fixture review' end },");
         std::fs::write(&init, format!("{source}\nassert(loadfile(STARTER_ROOT .. '/file-loss-driver.lua'))()({case:?}, active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, agentic_loop)\n")).unwrap();
         let output = run(
             &dir,
@@ -3214,7 +4023,7 @@ fn starter_dispatch_preserves_file_order_across_authentic_process_exit() {
         } else {
             let dispatch = one("basic-tools.file.execute");
             let receipt = one("tool.result");
-            one("action.request");
+            one("fixture.native_write_execute");
             assert!(rows[receipt]["error"].is_null(), "{trace}");
             assert_eq!(
                 rows[canonical]["event"]["kind"], "tool_result_recorded",
@@ -3499,7 +4308,10 @@ fn ordinary_gate_file_image_is_recorded_once_and_restored_without_effects() {
 fn use_ordinary_file_gate(dir: &Path) {
     let init = dir.join("fixture-config/init.lua");
     let source = std::fs::read_to_string(&init).unwrap();
+    let prepared =
+        "  prepared_writes = require('config.write-folders').new(nefor.engine.cwd(), {}),\n";
     for marker in [
+        prepared,
         "  ordered_file_approval = true,\n",
         "tool_gate_argv[#tool_gate_argv + 1] = \"--file-tool-source\"\n",
         "tool_gate_argv[#tool_gate_argv + 1] = file_backend\n",
@@ -3508,6 +4320,10 @@ fn use_ordinary_file_gate(dir: &Path) {
         assert_eq!(source.matches(marker).count(), 1, "{marker}");
     }
     let source = source
+        .replace(
+            prepared,
+            "  decide_write = { \"denied\", \"read-only image fixture\" },\n",
+        )
         .replace("  ordered_file_approval = true,\n", "")
         .replace(
             "tool_gate_argv[#tool_gate_argv + 1] = \"--file-tool-source\"\n",
@@ -5229,4 +6045,160 @@ fn assert_linked_image_effects(
         .unwrap();
     assert_eq!(last["role"], "user");
     assert_eq!(last["content"], "fresh after linked image import");
+}
+
+#[test]
+fn starter_containment_uses_actual_cwd_and_never_replays_native_writes() {
+    use serde_json::Value;
+    use std::{fs, os::unix::fs::symlink};
+
+    for mode in ["safe", "auto", "yolo"] {
+        let dir = isolated_starter("contain-");
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("target.txt");
+        fs::write(&outside_file, b"seed outside").unwrap();
+        symlink(outside.path(), dir.join("escape")).unwrap();
+        stage_native_write_trace(&dir);
+        let config = dir.join("fixture-config");
+        fs::write(
+            dir.join("file-containment.mag"),
+            include_str!("file_approval_order/program.mag"),
+        )
+        .unwrap();
+        fs::write(
+            config.join("containment-driver.lua"),
+            include_str!("file_approval_order/containment_driver.lua"),
+        )
+        .unwrap();
+        fs::write(
+            config.join("mock-provider/acceptance.lua"),
+            include_str!("file_approval_order/containment_provider.lua"),
+        )
+        .unwrap();
+        let init = config.join("init.lua");
+        let original = fs::read_to_string(&init).unwrap();
+        let interface = "require(\"libs.cli\").start {";
+        assert_eq!(original.matches(interface).count(), 1);
+        let custom = original.replace(interface, "(function() return 'fixture-frontend' end) {");
+        fs::write(&init, format!("{custom}\nassert(loadfile(STARTER_ROOT .. '/containment-driver.lua'))()(active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(STARTER_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
+        let output = run_with_env(
+            &dir,
+            &[
+                "--frontend",
+                "cli",
+                "--mode",
+                mode,
+                "--prompt",
+                "containment fixture",
+            ],
+            &[("PWD", outside.path().to_str().unwrap())],
+        );
+        let trace = fs::read_to_string(dir.join("containment-trace.jsonl")).unwrap_or_default();
+        assert!(
+            output.status.success(),
+            "{mode}: {trace}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let rows: Vec<Value> = trace
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let by_kind = |kind: &str| {
+            rows.iter()
+                .filter(|row| row["kind"] == kind)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            by_kind("chat.tool.permission_request").is_empty(),
+            "{mode}: {trace}"
+        );
+        assert!(
+            by_kind("actor.handler_failed").is_empty(),
+            "{mode}: {trace}"
+        );
+        assert!(
+            by_kind("basic-tools.capability.invoke").is_empty(),
+            "{mode}: {trace}"
+        );
+        assert_eq!(
+            by_kind("mag.run_result")[0]["status"],
+            "completed",
+            "{mode}: {trace}"
+        );
+        let prepares = by_kind("basic-tools.write.prepare");
+        let executes = by_kind("basic-tools.write.execute");
+        assert_eq!(prepares.len(), 3, "{mode}: {trace}");
+        assert_eq!(
+            executes.len(),
+            if mode == "yolo" { 2 } else { 1 },
+            "{mode}: {trace}"
+        );
+        for p in &prepares {
+            assert_eq!(p["cwd"], serde_json::json!(dir.canonicalize().unwrap()));
+            assert!(p["id"].as_str().unwrap().starts_with("file-assessment/"));
+        }
+        for e in &executes {
+            assert!(prepares
+                .iter()
+                .any(|p| p["id"] == e["id"] && p["path"] == e["path"]));
+        }
+        assert!(
+            by_kind("readonly")[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("ReadOnly"),
+            "{mode}: {trace}"
+        );
+        assert_eq!(fs::read(dir.join("inside.txt")).unwrap(), b"inside bytes");
+        assert!(!outside.path().join("inside.txt").exists());
+        assert_eq!(
+            fs::read(&outside_file).unwrap(),
+            if mode == "yolo" {
+                b"outside bytes".as_slice()
+            } else {
+                b"seed outside".as_slice()
+            }
+        );
+        assert!(!dir.join("missing-parent").exists());
+        assert!(!dir.join("readonly.txt").exists());
+        let feedback = fs::read_to_string(dir.join("feedback.json")).unwrap();
+        assert!(feedback.contains("invalid.txt"), "{mode}: {feedback}");
+        assert_eq!(
+            feedback.contains("outside the configured write folders"),
+            mode != "yolo",
+            "{mode}: {feedback}"
+        );
+        let sessions = dir.join("data/nefor/sessions");
+        let path = fs::read_dir(sessions)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .expect("persisted session");
+        let body = fs::read_to_string(&path).unwrap();
+        for e in executes {
+            let handle = e["handle"].as_str().unwrap();
+            assert!(!feedback.contains(handle));
+            assert!(!body.contains(handle));
+        }
+        fs::write(dir.join("inside.txt"), b"after live run").unwrap();
+        fs::write(&outside_file, b"after live run").unwrap();
+        fs::write(init, original).unwrap();
+        let id = path.file_stem().unwrap();
+        let output = run_with_env(
+            &dir,
+            &[
+                "--frontend",
+                "cli",
+                "--resume",
+                id.to_str().unwrap(),
+                "--prompt",
+                "replay witness",
+            ],
+            &[("M6_REPLAY", "1")],
+        );
+        assert_eq!(success(&output).trim(), "resumed");
+        assert_eq!(fs::read(dir.join("inside.txt")).unwrap(), b"after live run");
+        assert_eq!(fs::read(outside_file).unwrap(), b"after live run");
+    }
 }

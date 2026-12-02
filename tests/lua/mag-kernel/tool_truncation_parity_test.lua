@@ -22,7 +22,7 @@ local function turn(message)
   } }
 end
 
-local function continuation_request(results, label, history)
+local function continuation_request(results, label, history, following)
   local service = service_lib.new()
   local reader = service:reader()
   local persisted = {}
@@ -85,6 +85,7 @@ local function continuation_request(results, label, history)
     request.provider, request.request_id = message.capability, message.ref
     send(request)
   end, {
+    full_turn = following ~= nil,
     conversation = { id = conversation_id, turn_id = id .. ":turn",
       provenance = { actor_id = id, run_id = id .. ":run" },
       emit = function(fact) send(conversation_protocol.fact_append { fact = fact }) end },
@@ -100,7 +101,8 @@ local function continuation_request(results, label, history)
     end,
   }))
   transport.wrap(instance)
-  instance.deliver(turn({ messages = { { role = "user", content = "read" } } }))
+  if following then instance.deliver(turn({ value = { constructor = "Left", value = "read" } }))
+  else instance.deliver(turn({ messages = { { role = "user", content = "read" } } })) end
   assert(#requests == 1, label .. ": no initial provider request: " .. table.concat(errors, "\n"))
 
   if history then return requests[1].body.messages end
@@ -120,7 +122,13 @@ local function continuation_request(results, label, history)
   for _, result in ipairs(results) do
     if not result.local_result then external[#external + 1] = result end
   end
-  adapter.deliver({ firing_id = "firing:2", messages = { { message = { value = { results = external } } } } })
+  if following then
+    instance.deliver(turn({ value = { constructor = "Right", value = {
+      feedback = { results = nefor.json.mark_array(external) }, following = following,
+    } } }))
+  else
+    adapter.deliver({ firing_id = "firing:2", messages = { { message = { value = { results = external } } } } })
+  end
 
   assert(#requests == 2, label .. ": no unique continuation request: " .. table.concat(errors, "\n"))
   local request = requests[2]
@@ -318,4 +326,49 @@ end
 
 if not baseline then
   dofile(root .. "/tests/lua/mag-kernel/tool_artifact_parity_fixture.lua")(continuation_request, cases[2].results)
+  -- A real typed Right round reaches the same provider compositor with both
+  -- tool settlements and ordered workflow/person nudges. Cold canonical fold
+  -- must reconstruct those bytes without a stored second preview.
+  local peers = { large, result("mixed-peer", 1900), result("mixed-error", 2200) }
+  peers[3].error, peers[3].output = peers[3].output, nil
+  local workflow_a = result("workflow-a", 1800).output
+  local workflow_b = result("workflow-b", 1700).output
+  local function workflow(text, path)
+    return { constructor = "InternalAsyncCompletion", value = {
+      before = "[[", text = text, after = "]]", output_path = { present = true, value = path },
+    } }
+  end
+  local following = nefor.json.mark_array({
+    workflow(workflow_a, "fixture/workflow-a"),
+    { constructor = "Person", value = { text = "person outside the budget" } },
+    workflow(workflow_b, "fixture/workflow-b"),
+  })
+  local entries = {}
+  for i, peer in ipairs(peers) do
+    entries[i] = require("conversation-facts").tool_context_entry(assert(tool_result.prepare_raw(peer)))
+  end
+  entries[4] = { value = workflow_a, output_path = "fixture/workflow-a" }
+  entries[5] = { value = workflow_b, output_path = "fixture/workflow-b" }
+  local expected, budgets = model_context.project_tool_contents_with_budgets(entries)
+  local outbound, facts, _, retained, id = continuation_request(peers, "typed mixed round", nil, following)
+  assert(budgets[1] < model_context.ITEM_LIMIT and #outbound == 8)
+  local cold = service_lib.new()
+  local k = 0
+  for _, line in ipairs(retained) do assert(cold:writer():apply_recorded(json.decode(line).body.event)) end
+  for _, fact in ipairs(facts) do
+    if fact.kind == "tool_result_recorded" or fact.kind == "tool_error_recorded" then
+      k = k + 1
+      assert(fact.context_budget == budgets[k] and fact.context_preview == nil)
+    end
+  end
+  assert(k == #peers)
+  local restored = assert(cold:reader():context(id, { provider = "parity", model = "offline" }))
+  assert(#restored.messages == #outbound)
+  for i, peer in ipairs(peers) do
+    assert(outbound[i + 2].tool_call_id == peer.id and outbound[i + 2].content == expected[i])
+    assert(restored.messages[i + 2].tool_call_id == peer.id and restored.messages[i + 2].content == expected[i])
+  end
+  assert(outbound[6].content == "[[" .. expected[4] .. "]]" and outbound[7].content == "person outside the budget"
+    and outbound[8].content == "[[" .. expected[5] .. "]]")
+  for i = 6, 8 do assert(outbound[i].content == restored.messages[i].content) end
 end

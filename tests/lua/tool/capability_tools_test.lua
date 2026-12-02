@@ -490,6 +490,105 @@ do
   eq(#delivered, before_cancel, "a call that never executed has nothing to cancel in the binary")
 end
 
+-- Ordered writes use distinct ids for the source assessment and MAG execution.
+do
+  local ordered_actions = require("libs.actions.actor").new { name = "ordered-actions", on_loss = error }
+  local ordered = assert(tools.basic_actor_spec {
+    gate = "tool-gate", binary = "/bin/basic-tools", actions = ordered_actions,
+    max_read_bytes = 1024, on_capability_lost = function(_, message) error(message) end,
+    ordered_file_approval = true,
+    prepared_writes = { cwd = "/fixture", decide = function(resolved)
+      eq(resolved, "/fixture/ordered.txt", "Default decides on the prepared destination")
+      return "unsure", "fixture review"
+    end },
+  })
+  local function ingress(body)
+    ordered.from_plugin { { type = "event", from = "basic-tools", body = body } }
+  end
+  ingress { kind = "basic-tools.hello" }
+
+  local function prepare(id, policy)
+    routed(ordered, { kind = "basic-tools.tool.prepare", id = id, file_approval_id = id .. "-outer",
+      name = "write_file", approval_policy = policy, args = { path = "ordered.txt", new_string = "original" } })
+  end
+  local function prepared(id)
+    ingress { kind = "basic-tools.write.prepared", id = id,
+      output = { handle = "handle-" .. id, resolved = "/fixture/ordered.txt" } }
+  end
+  local function terminal(id)
+    routed(ordered, { kind = "tool.result", id = id .. "-outer", error = "canceled or denied" })
+  end
+  local function allow(id)
+    routed(ordered, { kind = "tool.file_allowed", id = id .. "-outer" })
+  end
+  local function execute(id, sequence, subscribed)
+    local outer = id .. "-outer"
+    ordered.receive_msg(raw("mag", { kind = "basic-tools.file.execute", id = outer, sequence = sequence,
+      subscribed = subscribed, name = "write_file", from = "node",
+      invocation = { actor_id = "node", capability_id = outer },
+      args = { path = "ordered.txt", new_string = "approved edit" } }))
+  end
+  local function native(kind, id, label)
+    local body = delivered[#delivered].envelope.body
+    eq(body.kind, "basic-tools.write." .. kind, label)
+    eq(body.id, id, label .. " uses the assessment id")
+    return body
+  end
+
+  local before = #delivered
+  local original_prepare = ordered.source.prepare
+  local watched = setmetatable({}, { __mode = "v" })
+  ordered.source.prepare = function(body)
+    watched.args = body.args
+    return original_prepare(body)
+  end
+  prepare("readonly", "ReadOnly")
+  ordered.source.prepare = original_prepare
+  eq(last_sent("tool.prepared", "readonly").decision, "denied", "ReadOnly denies synchronously")
+  eq(#delivered, before, "synchronous denial sends no native preparation")
+  -- The gate sends only the outer terminal, not a cancel of this assessment.
+  collectgarbage("collect")
+  eq(watched.args, nil, "synchronous denial releases assessment args before the gate terminal")
+  eq(ordered.source.cancel { id = "readonly" }, nil, "synchronous denial leaves no source call")
+  terminal("readonly")
+  local emitted = #sent
+  prepared("readonly")
+  eq(#sent, emitted, "late preparation cannot reopen a denied assessment")
+  allow("readonly")
+  execute("readonly", 1, true)
+  eq(last_sent("tool.result", "readonly-outer").error, "Approved write preparation unavailable",
+    "late dispatch cannot acquire a denied write")
+  eq(#delivered, before, "denial and late events send no native work")
+
+  before = #delivered
+  prepare("cancel-first", "Default")
+  eq(#delivered, before + 1, "Default starts exactly one native preparation")
+  native("prepare", "cancel-first", "Default starts native preparation")
+  eq(last_sent("tool.prepared", "cancel-first"), nil, "Default waits for native preparation")
+  terminal("cancel-first")
+  eq(#delivered, before + 2, "cancel-first delivers exactly one discard")
+  native("discard", "cancel-first", "cancel-first releases native preparation")
+  eq(ordered.source.cancel { id = "cancel-first" }, nil, "cancel-first releases the source call")
+  prepared("cancel-first")
+  eq(last_sent("tool.prepared", "cancel-first"), nil, "late preparation after cancel is inert")
+
+  before = #delivered
+  prepare("allow-first", "Default")
+  prepared("allow-first")
+  eq(last_sent("tool.prepared", "allow-first").decision, "unsure", "Default publishes the deferred decision")
+  allow("allow-first")
+  terminal("allow-first")
+  execute("allow-first", 2, false)
+  eq(#delivered, before + 2, "detached allow-first sends only prepare and execute")
+  local write = native("execute", "allow-first", "detached allow-first still dispatches")
+  eq(write.handle, "handle-allow-first", "execution uses the authorized native handle")
+  eq(write.args.new_string, "approved edit", "execution uses approved args")
+  eq(ordered.source.cancel { id = "allow-first" }, nil, "execute releases the source assessment")
+  emitted = #sent
+  ingress { kind = "basic-tools.write.result", id = "allow-first", output = "written" }
+  eq(#sent, emitted, "detached write does not publish a result to the former subscriber")
+end
+
 -- Other binary events are republished verbatim.
 basic.from_plugin({ { type = "event", from = "basic-tools", body = { kind = "basic-tools.hello", version = "v" } } })
 eq(last_sent("basic-tools.hello").version, "v", "hello republished")
@@ -614,4 +713,160 @@ do
   assert(barrier.snapshot().ready)
 end
 
+-- Keep admission capacity for detached executions distinct from reply slots.
+-- Exercise real encoding and exact raw frames, not a decoded/re-encoded mock.
+do
+  local binding = require("libs.actions.private-replies").new("actions", "private-reader")
+  local raw_frames, fail_send = {}, false
+  local send = nefor.engine.send
+  nefor.engine.send = function(payload)
+    if fail_send then error("simulated append rejection") end
+    raw_frames[#raw_frames + 1] = { origin = "step", payload = payload }
+  end
+  local function request(id, subscribed)
+    return binding.request(action.request { id = id, executor = "actions", operation = "read_file",
+      args = { path = id } }, subscribed)
+  end
+  fail_send = true
+  eq(request("could-not-send", true), false)
+  fail_send = false
+  assert(request("could-not-send", true), "failed append releases registration")
+  binding.detach("could-not-send")
+  local queued = raw_frames[#raw_frames]
+  local early = assert(binding.claim(queued, "could-not-send"))
+  eq(binding.claim(queued, "could-not-send"), nil, "detached dispatch is one-shot")
+  assert(binding.finish(early, action.result { id = "could-not-send", caller = "private-reader", output = "secret" }))
+  eq(#raw_frames, 1, "detached result has no marker or public body")
+
+  local pending = {}
+  for i = 1, 128 do
+    local id = "read-" .. i
+    assert(request(id, true))
+    pending[i] = assert(binding.claim(raw_frames[#raw_frames], id))
+  end
+  eq(request("reply-overflow", true), false)
+  assert(request("no-waiter", false), "reply count cap must not reject an unsubscribed request")
+  local detached = assert(binding.claim(raw_frames[#raw_frames], "no-waiter"))
+  assert(binding.finish(detached, action.result { id = "no-waiter", caller = "private-reader", output = "secret" }))
+  binding.detach("read-128")
+  assert(request("late-subscription", true), "detach after claim releases reply capacity")
+  assert(binding.finish(pending[128], action.result { id = "read-128", caller = "private-reader", output = "secret" }))
+  local first = action.result { id = "read-1", caller = "private-reader", output = string.rep("a", 4 * 1024 * 1024 - 132 * 1024) }
+  assert(binding.finish(pending[1], first))
+  local marker = raw_frames[#raw_frames]
+  local body = json.decode(marker.payload).body
+  eq(body.kind, "action.result.pending")
+  eq(body.output, nil)
+  eq(binding.take({ payload = marker.payload, target = "basic-tools" }, body.token), nil)
+  eq(binding.take({ payload = marker.payload .. " " }, body.token), nil)
+  eq(binding.finish(pending[2], action.result { id = "read-2", caller = "private-reader", output = string.rep("b", 64 * 1024) }), false)
+  assert(binding.finish(pending[2], action.result { id = "read-2", caller = "private-reader",
+    error = "bounded terminal", error_code = "output_rejected" }), "reserve survives full success pool")
+  local m2 = raw_frames[#raw_frames]
+  eq(binding.take(m2, json.decode(m2.payload).body.token).error_code, "output_rejected")
+  eq(binding.take(marker, body.token).output, first.output)
+  eq(binding.take(marker, body.token), nil, "marker is one-shot")
+  nefor.engine.send = send
+end
+
+
+-- Run the exact stock private egress wrapper against deterministic ordered
+-- tails. The real starter test separately verifies native wire substitution.
+do
+  local module = require("libs.compositors.private-tool-replies")
+  local function run(events, injection)
+    local writes, attempts, frames = {}, {}, {}
+    local seq = 0
+    local stage = module.new { source = "basic-tools", now = function() return "stamp" end,
+      encode = json.encode, check_frame = function() return true end,
+      try_send = function(wire) frames[#frames + 1] = wire; return true end,
+      mint = function() seq = seq + 1; return "token-" .. seq end }
+    local source_retired = 0
+    stage.bind_source(function() source_retired = source_retired + 1 end)
+    local function marker(id)
+      local slot = assert(stage.reserve(id, "read_file"))
+      assert(stage.publish(slot, { kind = "tool.result", id = id, name = "read_file", output = id }))
+      local wire = frames[#frames]
+      local env = json.decode(wire)
+      env.private_tool_marker_payload = wire
+      return env
+    end
+    local envs = { prefix = { body = { kind = "prefix" } }, ordinary = { body = { kind = "ordinary" } },
+      a = marker("a"), b = marker("b"), loss = { from = "engine", body = { kind = "test-loss", plugin = "mag" } } }
+    local wrapper = module.mag_egress { transport = stage, not_for_mag = {},
+      error_kind = function(err) return err end,
+      mag_transport_lost = function(body) return body.kind == "test-loss" end,
+      ordinary = function(entries)
+        for _, env in ipairs(entries) do
+          attempts[#attempts + 1] = env.body.kind
+          if injection == "prefix" and env.body.kind == "prefix" then error("writer_closed", 0) end
+          writes[#writes + 1] = env.body.kind
+        end
+      end,
+      deliver = function(peer, wire)
+        eq(peer, "mag")
+        local body = json.decode(wire).body
+        attempts[#attempts + 1] = body.id
+        if injection == "a" and body.id == "a" then error("unavailable", 0) end
+        writes[#writes + 1] = body.id
+      end }
+    local tail = {}
+    for i, key in ipairs(events) do tail[i] = envs[key] end
+    local ok = pcall(wrapper, tail)
+    eq(source_retired, 0, "egress has not advanced the source fold")
+    local wire_open = stage.wire_open()
+    assert(stage.reserve("earlier-execute", "read_file"), "an earlier approved execution can still fold")
+    stage.disconnect()
+    stage.disconnect()
+    eq(source_retired, 1, "ordered source retirement is idempotent")
+    return ok, table.concat(writes, ","), table.concat(attempts, ","), wire_open
+  end
+  local ok, writes, attempts, live = run({ "prefix", "a", "loss", "b" })
+  assert(ok and not live)
+  eq(writes, "prefix,a"); eq(attempts, "prefix,a")
+  ok, writes, attempts, live = run({ "prefix", "ordinary", "a", "b" }, "prefix")
+  assert(not ok and not live, "closed writer awaits ordered broker loss")
+  eq(writes, ""); eq(attempts, "prefix")
+  ok, writes, attempts, live = run({ "prefix", "a", "b" }, "a")
+  assert(not ok and not live, "unavailable writer stops egress")
+  eq(writes, "prefix"); eq(attempts, "prefix,a")
+end
+-- The source detaches an already dispatched read on MAG loss without a
+-- backend cancel, without a second loss, and without publishing late bytes.
+do
+  local module = require("libs.compositors.private-tool-replies")
+  local frames, invokes = {}, {}
+  local send, deliver = nefor.engine.send, nefor.engine.deliver
+  nefor.engine.send = function(payload) frames[#frames + 1] = { origin = "step", payload = payload } end
+  nefor.engine.deliver = function(target, payload)
+    eq(target, "basic-tools")
+    invokes[#invokes + 1] = json.decode(payload).body
+  end
+  local stage = module.new { source = "basic-tools", now = function() return "stamp" end,
+    encode = json.encode, check_frame = function() return true end,
+    try_send = function() error("late reply must not publish") end, mint = function() return "private-slot" end }
+  local losses = 0
+  local function loss() losses = losses + 1 end
+  local actions = require("libs.actions.actor").new { name = "actions", on_loss = loss }
+  local source = tools.basic_actor_spec { binary = "/bin/basic-tools", actions = actions,
+    gate = "gate", max_read_bytes = 1024, decide_write = "safe", ordered_file_approval = true,
+    private_ordered_read_replies = true, private_file_result_transport = stage, on_capability_lost = loss }
+  source.from_plugin { { body = { kind = "basic-tools.hello" } } }
+  source.receive_msg(raw("mag", { kind = "basic-tools.file.execute", sequence = 1, id = "private",
+    from = "read-node", name = "read_file", subscribed = true, args = { path = "fixture" },
+    invocation = { actor_id = "read-node", capability_id = "private" } }))
+  actions.receive_msg(frames[#frames])
+  eq(#invokes, 1, "exactly one native read before MAG loss")
+  local before = #frames
+  stage.close_wire()
+  local engine_loss = raw("engine", { kind = "engine.plugin_process_terminated", plugin = "mag" })
+  engine_loss.origin = "engine"
+  source.receive_msg(engine_loss)
+  source.receive_msg(engine_loss)
+  source.from_plugin { { body = { kind = "capability.result", id = invokes[1].id, output = "late-result" } } }
+  eq(#invokes, 1, "no native cancellation")
+  eq(#frames, before, "no post-loss result or marker")
+  eq(losses, 0, "already known MAG loss does not manufacture another loss")
+  nefor.engine.send, nefor.engine.deliver = send, deliver
+end
 return true

@@ -9,6 +9,7 @@
 
 local replay = require("libs.sessions.replay")
 local session_protocol = require("nefor.session_protocol")
+local conversation = require("nefor.conversation_protocol")
 local json = nefor.json
 
 local M = {}
@@ -44,7 +45,7 @@ local function admits_lifecycle(env, kind)
     or (env.original_broadcast_step and replay.supplementary_control(env.from, env.body) == kind)
 end
 
-function M.spawn_spec(command)
+function M.spawn_spec(command, inspector)
   if type(command) ~= "table" then
     error("chat_bridge.spawn_spec: command must be a table, got " .. type(command))
   end
@@ -52,7 +53,7 @@ function M.spawn_spec(command)
 
   local function from_plugin(envs)
     for _, env in ipairs(envs) do
-      if type(env.body) == "table" then
+      if type(env.body) == "table" and not (inspector and inspector.publish_request(env)) then
         nefor.engine.send(json.encode({
           type = "event",
           from = env.from or name,
@@ -68,7 +69,12 @@ function M.spawn_spec(command)
     local needs_protected_delivery = false
     for _, env in ipairs(envs) do
       local kind = type(env.body) == "table" and env.body.kind
-      if env.from ~= name and (not lifecycle[kind] or admits_lifecycle(env, kind)) then
+      if kind == conversation.inspector_reply_pending.kind then
+        local reply = inspector and inspector.take_reply(env)
+        if reply then payloads[#payloads + 1] = reply end
+      elseif kind ~= conversation.inspector_request_pending.kind
+          and env.from ~= name and (not lifecycle[kind] or admits_lifecycle(env, kind)) then
+        if inspector and lifecycle[kind] then inspector.lifecycle(kind, env.body) end
         payloads[#payloads + 1] = json.encode({
           type = env.type,
           from = env.from,

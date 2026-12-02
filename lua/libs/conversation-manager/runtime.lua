@@ -213,6 +213,43 @@ function M.build(options)
     return conversation, duplicate, event, nil, publication_error
   end
 
+  local function accept_tool_settlement(fact)
+    local frames
+    local function prepare(candidate, event, duplicate)
+      frames = { encode(recorded_fact(event, duplicate)) }
+      local replay_frame
+      if not duplicate then
+        local change = projection.wire_change(candidate, event)
+        frames[2] = encode(projection_delta(event, change))
+        replay_frame = encode(projection_delta(event, change, true))
+      end
+      local function admit(frame)
+        local ok, err = check_frame(frame)
+        if ok then return true end
+        return nil, { code = err and err.code == "frame_too_large" and "tool_settlement_frame_too_large"
+          or "tool_settlement_frame_rejected" }
+      end
+      for _, frame in ipairs(frames) do
+        local ok, err = admit(frame)
+        if not ok then return nil, err end
+      end
+      if replay_frame then return admit(replay_frame) end
+      return true
+    end
+    local conversation, e = store:append_tool_settlement(fact, function(...)
+      local ok, admitted, failure = pcall(prepare, ...)
+      if not ok then
+        if nefor.log and nefor.log.error then
+          nefor.log.error("tool settlement publication preflight failed", { error = tostring(admitted) })
+        end
+        return nil, { code = "tool_settlement_preparation_failed" }
+      end
+      return admitted, failure
+    end)
+    if not conversation then reject(fact, e); return end
+    for _, frame in ipairs(frames) do emit(frame) end
+  end
+
   local function handle_append(body, attempt, observation_error)
     if replay_active() then return end
     if observation_error then reject(body.fact, observation_error); return end
@@ -290,7 +327,7 @@ function M.build(options)
     }, full_query_too_large)
   end
 
-  local function handle_tool_result(body)
+  local function handle_tool_result(body, private_opening)
     if replay_active() then return end
     local reply = conversation_protocol.tool_result_reply {
       request_id = body.request_id,
@@ -311,6 +348,7 @@ function M.build(options)
         end
       end
     end
+    if private_opening then options.inspector_transport.publish_reply(reply, private_opening); return end
     local sent, err = try_emit(encode(reply))
     if sent then return end
     if err.code ~= "frame_too_large" or reply.text == nil then error(err.message, 0) end
@@ -1015,7 +1053,11 @@ function M.build(options)
     [conversation_protocol.get_request] = handle_get,
     [conversation_protocol.list_request] = handle_list,
     [conversation_protocol.context_request] = handle_context,
-    [conversation_protocol.tool_result_request] = handle_tool_result,
+    [conversation_protocol.tool_result_request] = function(body)
+      -- Stock lookup requests arrive through the private transport above.
+      -- A raw legacy Lua request on its bus must not create another copy.
+      if not options.private_tool_result_lookup_only then handle_tool_result(body) end
+    end,
     [conversation_protocol.active_set] = handle_active_set,
     [conversation_protocol.rewind_request] = handle_rewind_request,
     [conversation_protocol.context_notice_append] = function(body) handle_notice(body, "context_notice_appended") end,
@@ -1105,6 +1147,28 @@ function M.build(options)
     end
     local fold = catch_up_handler(body.kind)
     if fold then fold(body, decoded.from, lane); return end
+    if body.kind == conversation_protocol.tool_settlement_pending.kind then
+      if options.settlement_ingress then
+        local fact = options.settlement_ingress.take(entry, decoded.from, body)
+        if fact then
+          if before_attachment or historical or replay_active() then
+            -- This can only acknowledge an exactly matching original live
+            -- ingress slot; an imported or copied row cannot own it.
+            reject(fact, { code = "tool_settlement_opening_unavailable" })
+          else
+            accept_tool_settlement(fact)
+          end
+        end
+      end
+      return
+    end
+    if body.kind == conversation_protocol.inspector_request_pending.kind then
+      if options.inspector_transport and not before_attachment and not historical and not replay_active() then
+        local request, opening = options.inspector_transport.take_request(entry, decoded, active_session)
+        if request then handle_tool_result(request, opening) end
+      end
+      return
+    end
     if before_attachment then return end
     local handle_conversation = conversation_handler(body.kind)
     if body.kind == conversation_protocol.fact_append.kind then handle_append(body, attempt, observation_error); return end

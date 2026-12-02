@@ -21,7 +21,7 @@ local function initial(active_conversation_id, facts)
     user_prompts = {},
     history_head = {},
     pending_edit = nil,
-    facts = facts or { conversations = {}, rewinds = {} },
+    facts = facts or { conversations = {}, rewinds = {}, tool_text = {} },
   }
 end
 
@@ -271,6 +271,12 @@ local function fold_recorded(facts, body)
       event.kind, id, event.sequence, failure.code))
   end
   facts.conversations[id] = folded
+  local tool_text = canonical_projection.capture_tool_text(folded, event)
+  if tool_text then
+    local by_sequence = facts.tool_text[id] or {}
+    by_sequence[event.sequence] = tool_text
+    facts.tool_text[id] = by_sequence
+  end
   if event.kind == "rewind_committed" then
     -- Replay can deliver later facts before this rewind's projection marker.
     -- Capture the branch at the fact, not at marker delivery.
@@ -299,15 +305,29 @@ function M.reduce(previous, body)
     }
   end
 
-  local replacement
-  if body.kind == conversation_protocol.projection_delta.kind
-      and type(body.change) == "table" and body.change.kind == "rewind_committed" then
-    local rewinds = previous.facts.rewinds[body.conversation_id]
-    replacement = assert(rewinds and rewinds[body.sequence], "rewind marker has no recorded fact")
-    rewinds[body.sequence] = nil
+  local active = previous.active_conversation_id
+  local change, by_sequence, sequence, consumed
+  if body.kind == conversation_protocol.projection_delta.kind then
+    if type(body.change) ~= "table" or type(body.change.kind) ~= "string" then return previous, {} end
+    by_sequence = previous.facts.tool_text[body.conversation_id]
+    sequence = type(body.sequence) == "number" and body.sequence or nil
+    local wire = body.change
+    if wire.completed_text_message ~= nil then
+      if active == nil or body.conversation_id ~= active then return previous, {} end
+      wire = completed_text.decode(wire)
+    end
+    change, consumed = canonical_projection.resolve_tool_text(wire, by_sequence and sequence and by_sequence[sequence])
+    if not change then return previous, {} end
   end
 
-  local active = previous.active_conversation_id
+  local replacement
+  if change and change.kind == "rewind_committed" then
+    local rewinds = previous.facts.rewinds[body.conversation_id]
+    replacement = rewinds and rewinds[body.sequence]
+    if not replacement then return previous, {} end
+    rewinds[body.sequence] = nil
+  end
+  if sequence then canonical_projection.retire_tool_text(by_sequence, sequence, consumed) end
   if active == nil or body.conversation_id ~= active then return previous, {} end
 
   local state = {
@@ -329,11 +349,7 @@ function M.reduce(previous, body)
     end
     return state, actions
   end
-  if body.kind ~= conversation_protocol.projection_delta.kind or type(body.change) ~= "table" then
-    return previous, {}
-  end
-
-  local change = completed_text.decode(body.change)
+  if not change then return previous, {} end
   local kind = change.kind
   if replacement then
     snapshot_actions(state, replacement, actions)
