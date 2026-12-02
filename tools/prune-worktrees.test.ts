@@ -22,6 +22,28 @@ function snapshot(root: string) {
   return walk(root);
 }
 
+const pidObservation = "const after = await developerPids();";
+
+function replaceObservation(source: string, observation: string, replacement: string) {
+  expect(source.split(observation)).toHaveLength(2);
+  return source.replace(observation, () => replacement);
+}
+
+function patchEntry(repo: string, observation: string, replacement: string) {
+  const entry = join(repo, "tools/prune-worktrees.ts");
+  put(entry, replaceObservation(readFileSync(entry, "utf8"), observation, replacement));
+}
+
+const gitSpawn = "  const result = Bun.spawnSync([";
+
+function fixturePids(repo: string, ...pids: number[]) {
+  // Keep the native lsof cwd lookup but use a fixed process inventory. A
+  // developer's other processes are not part of this test, and macOS blocks
+  // the setuid /bin/ps binary under the offline test sandbox.
+  patchEntry(repo, pidObservation,
+    `const after = new Set([process.pid, ...${JSON.stringify(pids)}]);`);
+}
+
 function fixture() {
   const scratch = mkdtempSync(join(realpathSync(tmpdir()), "npw-"));
   const repo = join(scratch, "primary");
@@ -35,8 +57,11 @@ function fixture() {
     GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "Fixture",
     GIT_COMMITTER_EMAIL: "fixture@example.invalid",
   };
+  function invoke(cwd: string, ...args: string[]) {
+    return Bun.spawnSync(args, { cwd, env, timeout: 45_000 });
+  }
   function cmd(cwd: string, ...args: string[]) {
-    const result = Bun.spawnSync(args, { cwd, env, timeout: 45_000 });
+    const result = invoke(cwd, ...args);
     const out = result.stdout.toString();
     if (result.exitCode !== 0) throw new Error(`${args.join(" ")}\n${out}${result.stderr}`);
     return out;
@@ -59,7 +84,7 @@ function fixture() {
     git("worktree", "add", ...options, path, "main");
     return path;
   };
-  return { scratch, repo, root, env, cmd, git, worktree };
+  return { scratch, repo, root, env, invoke, cmd, git, worktree };
 }
 
 test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactive worktrees from a linked checkout", async () => {
@@ -115,6 +140,7 @@ test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactiv
       ready.releaseLock();
     }
 
+    fixturePids(outside, child.pid);
     const stale = worktree("unrelated-stale", ["--detach"], join(scratch, "unrelated-stale"));
     const staleAdmin = git("-C", stale, "rev-parse", "--absolute-git-dir").trim();
     rmSync(stale, { recursive: true });
@@ -141,9 +167,10 @@ test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactiv
       expect(line).toContain(reason);
     }
 
+    const staleBefore = [staleAdmin, malformedAdmin].map(snapshot);
     const output = cmd(outside, "just", "prune-worktrees");
+    expect([staleAdmin, malformedAdmin].map(snapshot)).toEqual(staleBefore);
     expect(output).toContain("removed=2 would-remove=0 kept=16 failed=0");
-    expect(output).toContain("skipped registration prune");
     for (const path of [disposable, detached]) expect(existsSync(path)).toBe(false);
     for (const path of [staged, unstaged, hidden, untracked, ignored, untrackedNeighbor, ignoredDraft,
       unlanded, outside, lookalike,
@@ -158,17 +185,174 @@ test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactiv
   }
 });
 
-test.skipIf(!qualifiedHost)("normal cleanup leaves branches and can finish registration pruning", () => {
+test.skipIf(!qualifiedHost)("only candidates with untracked disposable drafts need force", () => {
   const { scratch, repo, cmd, git, worktree } = fixture();
   try {
-    const landed = worktree("landed", ["-b", "landed"]);
-    const admin = git("-C", landed, "rev-parse", "--absolute-git-dir").trim();
+    const clean = worktree("clean", ["-b", "clean"]);
+    const ignored = worktree("ignored-only", ["-b", "ignored-only"]);
+    put(join(ignored, "target/handwritten.txt"));
+    const drafts = worktree("drafts", ["-b", "drafts"]);
+    put(join(drafts, "plugins/mag/output-drafts/handwritten.txt"));
+    const paths = [clean, ignored, drafts];
+    const admins = paths.map((path) => git("-C", path, "rev-parse", "--absolute-git-dir").trim());
+    fixturePids(repo);
+    // Observe Git worktree commands in the scratch copy without replacing Git.
+    patchEntry(repo, gitSpawn,
+      '  if (args[0] === "worktree") console.log("git command: " + JSON.stringify(args));\n' + gitSpawn);
+    const refs = git("show-ref");
+    const before = snapshot(scratch);
+    const preview = cmd(repo, "just", "prune-worktrees", "--dry-run");
+    expect(snapshot(scratch)).toEqual(before);
+    expect(preview).toContain("removed=0 would-remove=3 kept=0 failed=0");
     const output = cmd(repo, "just", "prune-worktrees");
-    expect(output).toContain("removed=1 would-remove=0 kept=0 failed=0");
-    expect(output).not.toContain("skipped registration prune");
+    expect(output).toContain("removed=3 would-remove=0 kept=0 failed=0");
+    const list = 'git command: ["worktree","list","--porcelain","-z"]';
+    expect(output.split("\n").filter((line) => line.startsWith("git command: ")).sort()).toEqual([
+      list, list, list, list,
+      'git command: ' + JSON.stringify(["worktree", "remove", "--", clean]),
+      'git command: ' + JSON.stringify(["worktree", "remove", "--", ignored]),
+      'git command: ' + JSON.stringify(["worktree", "remove", "--force", "--", drafts]),
+    ].sort());
+    expect(git("show-ref")).toBe(refs);
+    for (const path of [...paths, ...admins]) expect(existsSync(path)).toBe(false);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!qualifiedHost)("keep a candidate inconclusive only at the live recheck and remove the other", () => {
+  const { scratch, repo, cmd, git, worktree } = fixture();
+  try {
+    const recheck = worktree("recheck", ["-b", "recheck"]);
+    const landed = worktree("landed", ["-b", "landed"]);
+    const admin = git("-C", recheck, "rev-parse", "--absolute-git-dir").trim();
+    fixturePids(repo);
+    // Fail an actual Git safety query only on the candidate's second pass in a single run.
+    patchEntry(repo, "function git(cwd:", "let fixtureQueries = 0;\n\nfunction git(cwd:");
+    patchEntry(repo, gitSpawn, `  if (cwd === ${JSON.stringify(recheck)} && args[0] === "ls-files" && ++fixtureQueries === 2) {
+    args.push("--fixture-invalid-option");
+  }
+${gitSpawn}`);
+    const refs = git("show-ref");
+    const before = snapshot(scratch);
+    const preview = cmd(repo, "just", "prune-worktrees", "--dry-run");
+    for (const path of [recheck, landed]) expect(preview).toContain(`would remove ${JSON.stringify(path)}: `);
+    expect(preview).toContain("removed=0 would-remove=2 kept=0 failed=0");
+    expect(snapshot(scratch)).toEqual(before);
+
+    const keptBefore = [recheck, admin].map(snapshot);
+    const output = cmd(repo, "just", "prune-worktrees");
+    expect(output).toContain(`keep ${JSON.stringify(recheck)}: could not confirm worktree safety: git ls-files failed or warned`);
+    expect(output).toContain(`removed ${JSON.stringify(landed)}: `);
+    expect(output).toContain("removed=1 would-remove=0 kept=1 failed=0");
+    expect([recheck, admin].map(snapshot)).toEqual(keptBefore);
     expect(existsSync(landed)).toBe(false);
-    expect(existsSync(admin)).toBe(false);
-    expect(git("show-ref", "--verify", "refs/heads/landed")).toContain("refs/heads/landed");
+    expect(git("show-ref")).toBe(refs);
+    const inventory = git("worktree", "list", "--porcelain");
+    expect(inventory).toContain(`worktree ${recheck}\n`);
+    expect(inventory).not.toContain(`worktree ${landed}\n`);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!qualifiedHost)("a failed targeted removal still lets the next eligible worktree be removed", () => {
+  const { scratch, repo, cmd, git, invoke, worktree } = fixture();
+  try {
+    const paths = [worktree("one", ["-b", "one"]), worktree("two", ["-b", "two"])];
+    fixturePids(repo);
+    const refs = git("show-ref");
+    const inventory = git("worktree", "list", "--porcelain");
+    // Select the first candidate in Git's order, independent of filesystem order.
+    const [blocked, later] = paths.sort((a, b) => inventory.indexOf(`worktree ${a}\n`) - inventory.indexOf(`worktree ${b}\n`));
+    const preview = cmd(repo, "just", "prune-worktrees", "--dry-run");
+    expect(preview).toContain("removed=0 would-remove=2 kept=0 failed=0");
+    // Lock it after the final safety check, so real Git rejects the actual remove.
+    patchEntry(repo, gitSpawn, `  if (args[0] === "worktree" && args[1] === "remove" && args.at(-1) === ${JSON.stringify(blocked)}) {
+    console.log("blocked attempt: " + JSON.stringify(args));
+    if (!args.includes("--force")) git(cwd, ["worktree", "lock", "--", args.at(-1)!]);
+  }
+${gitSpawn}`);
+    const blockedBefore = snapshot(blocked);
+    const result = invoke(repo, "just", "prune-worktrees");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(`unable to remove ${JSON.stringify(blocked)}: git worktree remove failed or warned`);
+    expect(result.stdout.toString()).toContain(`removed ${JSON.stringify(later)}: `);
+    expect(result.stdout.toString()).toContain("removed=1 would-remove=0 kept=0 failed=1");
+    expect(result.stdout.toString().split("\n").filter((line) => line.startsWith("blocked attempt: "))).toEqual([
+      "blocked attempt: " + JSON.stringify(["worktree", "remove", "--", blocked]),
+    ]);
+    expect(snapshot(blocked)).toEqual(blockedBefore);
+    expect(existsSync(later)).toBe(false);
+    expect(git("show-ref")).toBe(refs);
+    const after = git("worktree", "list", "--porcelain");
+    expect(after).toContain(`worktree ${blocked}\n`);
+    expect(after).toContain("\nlocked\n");
+    expect(after).not.toContain(`worktree ${later}\n`);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!qualifiedHost)("failure to establish the initial inventory is fatal", () => {
+  const { scratch, repo, invoke, worktree } = fixture();
+  try {
+    worktree("landed", ["-b", "landed"]);
+    patchEntry(repo, gitSpawn, `  if (args[0] === "worktree" && args[1] === "list") args.push("--fixture-invalid-option");
+${gitSpawn}`);
+    const before = snapshot(scratch);
+    for (const args of [["--dry-run"], []]) {
+      const result = invoke(repo, "just", "prune-worktrees", ...args);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr.toString()).toContain("prune-worktrees: git worktree list failed or warned");
+      expect(result.stdout.toString()).toBe("");
+      expect(snapshot(scratch)).toEqual(before);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!qualifiedHost)("one failed live inventory refresh keeps only that candidate", () => {
+  const { scratch, repo, git, invoke, cmd, worktree } = fixture();
+  try {
+    const paths = [worktree("one", ["-b", "one"]), worktree("two", ["-b", "two"])];
+    const registrations = () => git("worktree", "list", "--porcelain", "-z").split("\0\0");
+    const initial = registrations();
+    const blockFor = (path: string) => initial.find((block) => block.startsWith(`worktree ${path}\0`))!;
+    // Git's order, not creation order, determines which candidate sees the failure.
+    const [kept, later] = paths.sort((a, b) => initial.indexOf(blockFor(a)) - initial.indexOf(blockFor(b)));
+    const admin = (path: string) => git("-C", path, "rev-parse", "--absolute-git-dir").trim();
+    const keptAdmin = admin(kept), laterAdmin = admin(later);
+    fixturePids(repo);
+    patchEntry(repo, "function git(cwd:", "let fixtureInventories = 0;\n\nfunction git(cwd:");
+    patchEntry(repo, gitSpawn, `  if (args[0] === "worktree" && args[1] === "list") {
+    console.log("inventory query " + ++fixtureInventories);
+    if (fixtureInventories === 2) args.push("--fixture-invalid-option");
+  }
+${gitSpawn}`);
+    const refs = git("show-ref");
+    const before = snapshot(scratch);
+    const preview = cmd(repo, "just", "prune-worktrees", "--dry-run");
+    const queries = (out: string) => out.split("\n").filter((line) => line.startsWith("inventory query "));
+    expect(queries(preview)).toEqual(["inventory query 1"]);
+    for (const path of paths) expect(preview).toContain(`would remove ${JSON.stringify(path)}: `);
+    expect(preview).toContain("removed=0 would-remove=2 kept=0 failed=0");
+    expect(snapshot(scratch)).toEqual(before);
+
+    const keptBefore = [kept, keptAdmin].map(snapshot);
+    const result = invoke(repo, "just", "prune-worktrees");
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr.toString()).toBe("");
+    const output = result.stdout.toString();
+    expect(queries(output)).toEqual(["inventory query 1", "inventory query 2", "inventory query 3"]);
+    expect(output).toContain(`inventory query 2\nkeep ${JSON.stringify(kept)}: could not confirm worktree safety: git worktree list failed or warned\ninventory query 3\nremoved ${JSON.stringify(later)}: `);
+    expect(output).toContain("removed=1 would-remove=0 kept=1 failed=0");
+    expect([kept, keptAdmin].map(snapshot)).toEqual(keptBefore);
+    expect(existsSync(later)).toBe(false);
+    expect(existsSync(laterAdmin)).toBe(false);
+    expect(registrations()).toEqual(initial.filter((block) => block !== blockFor(later)));
+    expect(git("show-ref")).toBe(refs);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -193,8 +377,8 @@ test("mount aliases cannot hide ancestor or descendant overlap", () => {
   expect(overlappingMount(path, ["/", `${alias}${path}/target/data`], identity)).toBe(`${alias}${path}/target/data`);
 });
 
-test.skipIf(!qualifiedHost)("an injected mount table and a failed mount inspection both prevent removal", () => {
-  const { scratch, repo, env, cmd, worktree } = fixture();
+test.skipIf(!qualifiedHost)("an injected mount table prevents removal", () => {
+  const { scratch, repo, cmd, worktree } = fixture();
   try {
     const path = worktree("landed");
     const descendant = join(path, "target", "foreign data");
@@ -208,12 +392,67 @@ test.skipIf(!qualifiedHost)("an injected mount table and a failed mount inspecti
       expect(cmd(repo, "just", "prune-worktrees")).toContain("worktree overlaps a mount point");
       expect(snapshot(scratch)).toEqual(before);
     }
-    put(helper, original.replace("overlappingMount(path, mountPaths())", "overlappingMount(path, [])"));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!qualifiedHost)("keep inconclusive candidates and still remove a conclusively eligible worktree", () => {
+  const { scratch, repo, git, cmd, worktree } = fixture();
+  try {
+    const cwd = worktree("a-cwd", ["-b", "keep-cwd"]);
+    const mount = worktree("b-mount", ["-b", "keep-mount"]);
+    const corrupt = worktree("c-index", ["-b", "keep-index"]);
+    const dirty = worktree("d-dirty", ["-b", "keep-dirty"]);
+    const outside = worktree("e-outside", ["--detach"], join(scratch, "outside"));
+    const landed = worktree("z-landed", ["-b", "landed"]);
+    put(join(dirty, "tracked.txt"), "real changes\n");
+    put(git("-C", corrupt, "rev-parse", "--path-format=absolute", "--git-path", "index").trimEnd(), "broken index\n");
+
+    // Model a stable process inventory in the copied fixture only. For one
+    // candidate it includes a PID without a cwd observation on every retry.
+    const entry = join(repo, "tools/prune-worktrees.ts");
+    const entrySource = readFileSync(entry, "utf8");
+    const withCwds = replaceObservation(entrySource, "const cwdOf = macCwds();",
+      "const cwdOf = new Map([[process.pid, selfCwd]]);");
+    put(entry, replaceObservation(withCwds, pidObservation, `const after = new Set([process.pid]);
+    if (directories.has(directoryKey(statSync(${JSON.stringify(cwd)}, { bigint: true })))) after.add(0);`));
+    const helper = join(repo, "tools/prune-worktree-mounts.ts");
+    const mountCheck = "overlappingMount(path, mountPaths())";
+    const helperSource = readFileSync(helper, "utf8");
+    expect(helperSource).toContain(mountCheck);
+    put(helper, helperSource.replace(mountCheck,
+      'overlappingMount(path, path === ' + JSON.stringify(mount) + ' ? [] : mountPaths())'));
+
+    const refs = git("show-ref");
+    const kept = [cwd, mount, corrupt, dirty, outside];
+    const keptBefore = kept.map(snapshot);
     const before = snapshot(scratch);
-    const failed = Bun.spawnSync(["just", "prune-worktrees"], { cwd: repo, env, timeout: 45_000 });
-    expect(failed.exitCode).toBe(1);
-    expect(failed.stderr.toString()).toContain("could not establish mount boundaries");
+    const preview = cmd(repo, "just", "prune-worktrees", "--dry-run");
+    expect(preview).toContain('would remove ' + JSON.stringify(landed) + ': ');
+    expect(preview).toContain("removed=0 would-remove=1 kept=5 failed=0");
     expect(snapshot(scratch)).toEqual(before);
+
+    const output = cmd(repo, "just", "prune-worktrees");
+    const keepLines = (out: string) => out.split("\n").filter((line) => line.startsWith("keep "));
+    expect(keepLines(output)).toEqual(keepLines(preview));
+    for (const [path, reason] of [
+      [cwd, "could not confirm cwd safety: could not establish cwd for all developer processes"],
+      [mount, "could not confirm worktree safety: could not establish mount boundaries for worktree"],
+      [corrupt, "could not confirm worktree safety: git ls-files failed or warned"],
+      [dirty, "has staged or unstaged tracked changes"],
+      [outside, "outside the primary .worktrees/"],
+    ]) {
+      expect(keepLines(output)).toContain('keep ' + JSON.stringify(path) + ': ' + reason);
+    }
+    expect(output).toContain('removed ' + JSON.stringify(landed) + ': ');
+    expect(output).toContain("removed=1 would-remove=0 kept=5 failed=0");
+    expect(existsSync(landed)).toBe(false);
+    expect(kept.map(snapshot)).toEqual(keptBefore);
+    expect(git("show-ref")).toBe(refs);
+    const inventory = git("worktree", "list", "--porcelain");
+    expect(inventory).not.toContain('worktree ' + landed + '\n');
+    for (const path of kept) expect(inventory).toContain('worktree ' + path + '\n');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

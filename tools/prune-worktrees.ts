@@ -14,15 +14,15 @@ const gitEnv = {
   GIT_GRAFT_FILE: "/dev/null",
 };
 
-function git(cwd: string, args: string[], options: { allowed?: number[]; stdin?: Uint8Array; reportOnStderr?: boolean } = {}) {
-  const { allowed = [0], stdin, reportOnStderr = false } = options;
+function git(cwd: string, args: string[], options: { allowed?: number[]; stdin?: Uint8Array } = {}) {
+  const { allowed = [0], stdin } = options;
   const result = Bun.spawnSync([
     "git", "-c", "core.fsmonitor=false", "-c", "core.ignoreStat=false",
     "-c", "core.symlinks=true", "-c", "core.fileMode=true", "-c", "core.checkStat=default", "-c", "core.trustctime=true",
     "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null",
     "-c", "advice.graftFileDeprecated=false", ...args,
   ], { cwd, env: gitEnv, stdin, timeout: 60_000 });
-  if (!allowed.includes(result.exitCode) || (!reportOnStderr && result.stderr.length)) {
+  if (!allowed.includes(result.exitCode) || result.stderr.length) {
     throw new Error(`git ${args.slice(0, args[0] === "worktree" ? 2 : 1).join(" ")} failed or warned`);
   }
   return result;
@@ -80,8 +80,10 @@ function onDisk(path: string) {
   }
 }
 
-type Inspection = { keep: string } | { directories: Set<string> };
-const keep = (reason: string): Inspection => ({ keep: reason });
+type Keep = { keep: string };
+type Removal = "normal" | "force";
+type Inspection = Keep | { directories: Set<string> };
+const keep = (reason: string): Keep => ({ keep: reason });
 
 function checkTreeContents(root: string): Inspection {
   const device = lstatSync(dirname(root), { bigint: true }).dev;
@@ -110,12 +112,12 @@ function checkTreeContents(root: string): Inspection {
   return { directories };
 }
 
-function checkStatus(cwd: string) {
+function checkStatus(cwd: string): Keep | { removal: Removal } {
   const index = nulFields(git(cwd, ["ls-files", "-v", "--stage", "-z"]).stdout);
   const paths: string[] = [];
   for (const entry of index) {
     const match = /^H (100644|100755|120000) [0-9a-f]+ 0\t([\s\S]+)$/.exec(entry);
-    if (!match) return "index contains conflicts, submodules, or flags that can hide changes";
+    if (!match) return keep("index contains conflicts, submodules, or flags that can hide changes");
     paths.push(match[2]);
   }
   // Refreshing tracked status may invoke a clean filter. Don't run external
@@ -127,33 +129,49 @@ function checkStatus(cwd: string) {
     if (attributes.length !== paths.length * 3 || paths.some((path, i) =>
       attributes[3 * i] !== path || attributes[3 * i + 1] !== "filter" ||
       !["unspecified", "unset"].includes(attributes[3 * i + 2]))) {
-      return "tracked files may require a Git filter";
+      return keep("tracked files may require a Git filter");
     }
   }
   const status = nulFields(git(cwd, ["status", "--porcelain=v1", "-z", "--no-renames",
     "--untracked-files=all", "--ignored=traditional", "--ignore-submodules=none"]).stdout);
+  let removal: Removal = "normal";
   for (const entry of status) {
     const path = entry.slice(3);
     if (entry.startsWith("?? ") || entry.startsWith("!! ")) {
-      if (entry.startsWith("?? ") && path.startsWith("plugins/mag/output-drafts/")) continue;
+      // Git's non-force removal accepts ignored files, but not untracked drafts.
+      if (entry.startsWith("?? ") && path.startsWith("plugins/mag/output-drafts/")) {
+        removal = "force";
+        continue;
+      }
       if (entry.startsWith("!! ") && path.startsWith("target/")) continue;
-      return entry.startsWith("?? ") ? "has other untracked files" : "has other ignored data";
+      return keep(entry.startsWith("?? ") ? "has other untracked files" : "has other ignored data");
     }
-    return "has staged or unstaged tracked changes";
+    return keep("has staged or unstaged tracked changes");
   }
+  return { removal };
 }
 
-function overlapsMount(path: string) {
-  const mount = Bun.spawnSync([process.execPath, "--no-env-file",
-    join(import.meta.dir, "prune-worktree-mounts.ts"), path], {
-    timeout: 10_000, killSignal: "SIGKILL",
-    env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
-  });
-  const decision = text(mount.stdout);
-  if (!mount.success || mount.stderr.length || (decision !== "clear\n" && decision !== "overlap\n")) {
-    throw new Error("could not establish mount boundaries");
+function errorDetail(error: unknown) {
+  if (!(error instanceof Error)) return "unknown error";
+  const { code, syscall } = error as NodeJS.ErrnoException;
+  return code ? [syscall, code].filter(Boolean).join(" ") : error.message;
+}
+
+function overlapsMount(path: string, subject: "worktree" | "Git registration") {
+  try {
+    const mount = Bun.spawnSync([process.execPath, "--no-env-file",
+      join(import.meta.dir, "prune-worktree-mounts.ts"), path], {
+      timeout: 10_000, killSignal: "SIGKILL",
+      env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
+    });
+    const decision = text(mount.stdout);
+    if (mount.success && !mount.stderr.length && (decision === "clear\n" || decision === "overlap\n")) {
+      return decision === "overlap\n";
+    }
+  } catch (error) {
+    throw new Error(`could not establish mount boundaries for ${subject}: ${errorDetail(error)}`);
   }
-  return decision === "overlap\n";
+  throw new Error(`could not establish mount boundaries for ${subject}`);
 }
 
 function registrationDir(path: string, root: string) {
@@ -167,7 +185,7 @@ function registrationDir(path: string, root: string) {
   return admin;
 }
 
-function eligible(primary: string, root: string, original: Worktree, trees: Worktree[]): Inspection {
+function eligible(primary: string, root: string, original: Worktree, trees: Worktree[]) {
   const { path } = original;
   const matches = trees.filter((tree) => tree.path === path);
   const [current] = matches;
@@ -178,7 +196,7 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   if (!current.head || current.prunable || current.bare) {
     return keep("missing, stale, bare, or unborn worktree");
   }
-  if (overlapsMount(path)) return keep("worktree overlaps a mount point");
+  if (overlapsMount(path, "worktree")) return keep("worktree overlaps a mount point");
   if (!onDisk(path)?.isDirectory()) return keep("missing or non-directory worktree");
   if (realpathSync(root) !== root || realpathSync(path) !== path) return keep("path is not canonical");
   if (trees.slice(1).some((other) => below(path, other.path) || below(other.path, path))) {
@@ -187,7 +205,7 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   const commonDir = gitLine(primary, "rev-parse", "--path-format=absolute", "--git-common-dir");
   const admin = registrationDir(path, join(commonDir, "worktrees"));
   if (!admin) return keep("Git registration path is not a canonical entry under the common worktrees directory");
-  if (overlapsMount(admin)) return keep("Git registration overlaps a mount point");
+  if (overlapsMount(admin, "Git registration")) return keep("Git registration overlaps a mount point");
   const backlink = join(admin, "gitdir");
   if (!onDisk(backlink)?.isFile() || text(readFileSync(backlink)) !== join(path, ".git") + "\n") {
     return keep("Git registration does not point back to the checkout");
@@ -205,14 +223,14 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   const adminContents = checkTreeContents(admin);
   if ("keep" in adminContents) return keep(`Git registration ${adminContents.keep}`);
   const status = checkStatus(path);
-  if (status) return keep(status);
+  if ("keep" in status) return status;
   const head = gitLine(path, "rev-parse", "--verify", "HEAD^{commit}");
   if (head !== current.head) return keep("checkout HEAD changed");
   const main = gitLine(primary, "show-ref", "--verify", "--hash", "refs/heads/main");
   if (git(primary, ["merge-base", "--is-ancestor", head, main], { allowed: [0, 1] }).exitCode === 1) {
     return keep("HEAD is not reachable from local main");
   }
-  return { directories: new Set([...contents.directories, ...adminContents.directories]) };
+  return { ...status, directories: new Set([...contents.directories, ...adminContents.directories]) };
 }
 
 async function developerPids() {
@@ -275,56 +293,55 @@ async function checkCwd(directories: Set<string>) {
   throw new Error("could not establish cwd for all developer processes");
 }
 
+async function assess(primary: string, root: string, tree: Worktree, inventory: () => Worktree[]) {
+  let result: ReturnType<typeof eligible>;
+  try {
+    result = eligible(primary, root, tree, inventory());
+  } catch (error) {
+    return keep(`could not confirm worktree safety: ${errorDetail(error)}`);
+  }
+  if ("keep" in result) return result;
+  try {
+    const reason = await checkCwd(result.directories);
+    return reason ? keep(reason) : { removal: result.removal };
+  } catch (error) {
+    return keep(`could not confirm cwd safety: ${errorDetail(error)}`);
+  }
+}
+
 async function run(dryRun: boolean) {
   const unqualified = "mount and cwd inspection are only qualified on Apple Silicon macOS";
   if (!qualifiedHost && !dryRun) throw new Error(`removal disabled: ${unqualified}`);
-  const [first, ...linked] = registrations(process.cwd());
+  const trees = registrations(process.cwd());
+  const [first, ...linked] = trees;
   if (first.bare) throw new Error("requires a primary checkout");
   const primary = realpathSync(first.path);
   const root = join(primary, ".worktrees");
   let removed = 0, wouldRemove = 0, kept = 0, failed = 0;
   for (const tree of linked) {
     const label = JSON.stringify(tree.path);
-    try {
-      if (!below(root, tree.path)) {
-        console.log(`keep ${label}: outside the primary .worktrees/`);
-        kept++;
-        continue;
-      }
-      const inspect = async (trees: Worktree[]) => {
-        const result = eligible(primary, root, tree, trees);
-        return "keep" in result ? result.keep : await checkCwd(result.directories);
-      };
-      let reason = qualifiedHost ? await inspect([first, ...linked]) : unqualified;
-      // Recheck, but do not mistake the snapshots for an atomic check-and-remove.
-      if (!reason && !dryRun) reason = await inspect(registrations(primary));
-      if (reason) {
-        console.log(`keep ${label}: ${reason}`);
-        kept++;
-      } else if (dryRun) {
-        console.log(`would remove ${label}: landed and no protected data or cwd found`);
-        wouldRemove++;
-      } else {
-        git(primary, ["worktree", "remove", "--force", "--", tree.path]);
+    const initial = !below(root, tree.path) ? keep("outside the primary .worktrees/")
+      : !qualifiedHost ? keep(unqualified) : await assess(primary, root, tree, () => trees);
+    // Both eligibility and the use of force must come from this candidate's
+    // fresh checks, which are still not atomic with removal.
+    const decision = dryRun || "keep" in initial ? initial
+      : await assess(primary, root, tree, () => registrations(primary));
+    if ("keep" in decision) {
+      console.log(`keep ${label}: ${decision.keep}`);
+      kept++;
+    } else if (dryRun) {
+      console.log(`would remove ${label}: landed and no protected data or cwd found`);
+      wouldRemove++;
+    } else {
+      try {
+        const force = decision.removal === "force" ? ["--force"] : [];
+        git(primary, ["worktree", "remove", ...force, "--", tree.path]);
         console.log(`removed ${label}: landed and no protected data or cwd found`);
         removed++;
+      } catch (error) {
+        console.error(`unable to remove ${label}: ${errorDetail(error)}`);
+        failed++;
       }
-    } catch (error) {
-      const reason = error instanceof Error && !("code" in error) ? error.message : "filesystem or inspection error";
-      console.error(`unable to prune ${label}: ${reason}`);
-      failed++;
-    }
-  }
-  if (removed > 0) {
-    // remove already unregisters the target. An expired or malformed entry
-    // elsewhere is not ours to clean up, even if Git would prune it now.
-    const args = ["worktree", "prune", "--verbose", "--expire=never"];
-    const preview = git(primary, [...args, "--dry-run"], { reportOnStderr: true });
-    if (preview.stdout.length || preview.stderr.length) {
-      console.log("skipped registration prune: it would affect unrelated registrations");
-    } else {
-      git(primary, args);
-      console.log("checked registration prune: no unrelated entries selected");
     }
   }
   console.log(`removed=${removed} would-remove=${wouldRemove} kept=${kept} failed=${failed}`);
@@ -339,7 +356,7 @@ if (args.length > 1 || (args.length === 1 && args[0] !== "--dry-run")) {
   try {
     await run(args.length === 1);
   } catch (error) {
-    console.error(`prune-worktrees: ${error instanceof Error && !("code" in error) ? error.message : "inspection failed"}`);
+    console.error(`prune-worktrees: ${errorDetail(error)}`);
     process.exitCode = 1;
   }
 }

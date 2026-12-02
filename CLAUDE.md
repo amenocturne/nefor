@@ -100,14 +100,26 @@ and any tracked change keep the entire worktree out of cleanup.
 
 Removal is supported only with native Bun on Apple Silicon macOS. The recipe
 checks a bounded kernel mount listing for mounts at, above, or beneath a
-candidate (except the host root), and uses Apple's `lsof` to check cwd for
-processes running as your effective user. An inconclusive mount or cwd check
-prevents removal. Linux removal stays disabled until same-device bind mounts
-and cwd inspection can be qualified. On unqualified hosts `--dry-run` only
-inventories registrations; it does not report any as safe to remove.
+candidate (except the host root) and needs Apple's `ps` and `lsof` to inspect
+cwd for processes running as your effective user. Linux removal stays disabled until
+same-device bind mounts and cwd inspection can be qualified. On unqualified
+hosts `--dry-run` only inventories registrations; it does not report any as
+safe to remove.
 
-These are snapshots: the final cwd check is not atomic with removal, and
-neither are the mount and Git checks or the registration prune preview. Run
+Each worktree is decided separately. If a candidate's cwd, mount, or Git
+safety check is inconclusive, the recipe reports the reason, counts it as
+`kept`, and continues. A successful run can leave worktrees behind; read the
+`keep` lines before assuming cleanup is complete. Dry-run applies the same
+eligibility checks without deleting anything; live cleanup checks again before
+removal. Failure to establish the initial registration inventory is fatal;
+a failed refresh keeps only the candidate being rechecked. A failed targeted
+removal makes the command fail, but later eligible candidates are still processed.
+Git removes only the selected checkout and its registration, never unrelated
+registrations. Cleanup passes force only when the final checks find permitted
+untracked drafts, which Git's non-force removal would refuse. A failed removal
+is never retried with force.
+
+The checks are snapshots, not atomic with removal. Run
 cleanup only while no other cleanup is running and no process can start using
 a worktree, change cwd into or within one, edit files, change mounts, or change
 Git refs or worktree registrations. The cwd check does not account for other
