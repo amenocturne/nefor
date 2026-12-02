@@ -231,6 +231,49 @@ test.skipIf(!qualifiedHost)("keep FETCH_HEAD recovery from a fetch with no desti
   }
 });
 
+test.skipIf(!qualifiedHost)("keep an in-progress update to a worktree-private ref", () => {
+  const { scratch, repo, git, cmd, worktree } = fixture();
+  try {
+    const path = worktree("new-private-ref");
+    const admin = git("-C", path, "rev-parse", "--absolute-git-dir").trim();
+    put(join(admin, "refs/worktree/new-ref.lock"), git("rev-parse", "HEAD"));
+    expect(git("-C", path, "for-each-ref", "refs/worktree/")).toBe("");
+    fixturePids(repo);
+    const before = snapshot(scratch);
+    for (const args of [["--dry-run"], []]) {
+      const output = cmd(repo, "just", "prune-worktrees", ...args);
+      expect(output).toContain(`keep ${JSON.stringify(path)}: has worktree-private ref storage`);
+      expect(snapshot(scratch)).toEqual(before);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!qualifiedHost)("keep a clean index that still carries Git resolve-undo records", () => {
+  const { scratch, repo, git, cmd, worktree, env } = fixture();
+  try {
+    const path = worktree("resolve-undo");
+    const oid = git("-C", path, "rev-parse", "HEAD:tracked.txt").trim();
+    const index = Bun.spawnSync(["git", "-C", path, "update-index", "--index-info"], {
+      env, stdin: new TextEncoder().encode(`0 ${"0".repeat(oid.length)}\ttracked.txt\n100644 ${oid} 1\ttracked.txt\n100644 ${oid} 2\ttracked.txt\n100644 ${oid} 3\ttracked.txt\n`),
+    });
+    expect(index.exitCode).toBe(0);
+    git("-C", path, "add", "tracked.txt");
+    expect(git("-C", path, "status", "--porcelain")).toBe("");
+    expect(git("-C", path, "ls-files", "--resolve-undo")).toContain("tracked.txt");
+    fixturePids(repo);
+    const before = snapshot(scratch);
+    for (const args of [["--dry-run"], []]) {
+      const output = cmd(repo, "just", "prune-worktrees", ...args);
+      expect(output).toContain(`keep ${JSON.stringify(path)}: index has conflict recovery records`);
+      expect(snapshot(scratch)).toEqual(before);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactive worktrees from a linked checkout", async () => {
   const { scratch, repo, env, git, cmd, worktree } = fixture();
   let child: ReturnType<typeof Bun.spawn> | undefined;
@@ -373,7 +416,7 @@ test.skipIf(!qualifiedHost)("keep a candidate inconclusive only at the live rech
     fixturePids(repo);
     // Fail an actual Git safety query only on the candidate's second pass in a single run.
     patchEntry(repo, "function git(cwd:", "let fixtureQueries = 0;\n\nfunction git(cwd:");
-    patchEntry(repo, gitSpawn, `  if (cwd === ${JSON.stringify(recheck)} && args[0] === "ls-files" && ++fixtureQueries === 2) {
+    patchEntry(repo, gitSpawn, `  if (cwd === ${JSON.stringify(recheck)} && args[0] === "ls-files" && args[1] === "-v" && ++fixtureQueries === 2) {
     args.push("--fixture-invalid-option");
   }
 ${gitSpawn}`);

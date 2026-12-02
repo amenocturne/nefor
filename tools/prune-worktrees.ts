@@ -139,6 +139,9 @@ function checkStatus(cwd: string): Keep | { removal: Removal } {
       return keep("tracked files may require a Git filter");
     }
   }
+  if (git(cwd, ["ls-files", "--resolve-undo", "-z"]).stdout.length) {
+    return keep("index has conflict recovery records");
+  }
   const status = nulFields(git(cwd, ["status", "--porcelain=v1", "-z", "--no-renames",
     "--untracked-files=all", "--ignored=traditional", "--ignore-submodules=none"]).stdout);
   let removal: Removal = "normal";
@@ -239,6 +242,18 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   const privateRefs = git(path, ["for-each-ref", "--count=1", "--format=%(refname)",
     "refs/worktree/", "refs/bisect/", "refs/rewritten/"]);
   if (privateRefs.stdout.length) return keep("has worktree-private refs");
+  const refDir = join(admin, "refs");
+  if (onDisk(refDir)) {
+    const pending = [refDir];
+    while (pending.length) {
+      const dir = pending.pop()!;
+      if (!onDisk(dir)?.isDirectory()) return keep("has worktree-private ref storage");
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) return keep("has worktree-private ref storage");
+        pending.push(join(dir, entry.name));
+      }
+    }
+  }
   const status = checkStatus(path);
   if ("keep" in status) return status;
   const head = gitLine(path, "rev-parse", "--verify", "HEAD^{commit}");
