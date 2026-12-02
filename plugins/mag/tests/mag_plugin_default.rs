@@ -1901,6 +1901,7 @@ compile_graph(left &&& right)"#,
     async fn rejected_terminal_fallback_is_once_only_and_preserves_path_evidence() {
         let (tx, mut rx) = mpsc::channel(4);
         let rc = RunCompletion {
+            image_references: None,
             output_path: Some("retained.output".into()),
             persisted: true,
             result: Some(json!("x".repeat(16 * 1024 * 1024))),

@@ -198,6 +198,7 @@ function M.capability_tools_spec(opts)
   end
 
   -- The Lua tool source survives a native backend exit and still owes the gate a reply.
+  local action_image = require("libs.action-image")
   local requester = envelope.next_id(name .. "-tool-source")
   local file_subscribers, last_file_dispatch = {}, 0
   local by_action, by_call = {}, {}
@@ -218,6 +219,7 @@ function M.capability_tools_spec(opts)
     if envelope.checked_emit_as(requester, nil, action_protocol.request {
       id = id, executor = actions.name, operation = operation, args = args,
       image_reference = operation == "read_image" or nil,
+      tool_source = operation == "read_image" and { name = name, id = call.id } or nil,
     }) then return end
     detach(call)
     call.err("Capability invocation publication failed; prior effects are unknown")
@@ -324,8 +326,7 @@ function M.capability_tools_spec(opts)
         source.result(call.id, { error = body.error, error_code = body.error_code })
       elseif tool_protocol.has_error(body) then call.err(body.error)
       elseif body.image_occurrence then
-        call.ok({ type = "media", media_type = body.output.media_type,
-          filename = body.output.filename, occurrence = body.image_occurrence })
+        call.ok(action_image.reference(body.output, body.image_occurrence))
       else call.ok(body.output) end
     elseif body.kind == action_protocol.stream.kind then
       call.stream(body.stream, body.text, { skipped_bytes = body.skipped_bytes })

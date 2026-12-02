@@ -153,20 +153,9 @@ function M.project(entries, preserve_under_limit)
   return projected
 end
 
-function M.is_image_media(value)
-  return type(value) == "table"
-    and value.type == "media"
-    and type(value.media_type) == "string"
-    and value.media_type:sub(1, 6) == "image/"
-    and type(value.data) == "string"
-    and value.data ~= ""
-end
-
-function M.is_image_reference(value)
-  return type(value) == "table" and value.type == "media"
-    and type(value.media_type) == "string" and value.media_type:sub(1, 6) == "image/"
-    and value.data == nil and type(value.occurrence) == "string" and value.occurrence ~= ""
-end
+local image = require("nefor.image_media")
+M.is_image_media = image.is_image_media
+M.is_image_reference = image.is_image_reference
 
 -- Images retain their structured representation and do not share the text budget.
 function M.project_tool_contents(contents)

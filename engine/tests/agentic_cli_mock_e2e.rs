@@ -3487,3 +3487,196 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
         assert_eq!(tools[0]["content"]["filename"], "witness.png");
     }
 }
+
+#[test]
+fn standalone_image_terminal_resolves_exact_png_from_bus() {
+    use mlua::LuaSerdeExt;
+    use serde_json::{json, Value};
+    use std::fs;
+
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
+    let dir = isolated_starter("img-terminal-");
+    let png = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x04\x00\x00\x00\xb5\x1c\x0c\x02\x00\x00\x00\x0b\x49\x44\x41\x54\x78\xda\x63\xfc\xff\x1f\x00\x03\x03\x02\x00\xef\x9a\xf9\x7f\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+    fs::write(dir.join("witness.png"), png).unwrap();
+    fs::create_dir(dir.join("other")).unwrap();
+    fs::write(
+        dir.join("other/witness.png"),
+        [png.as_slice(), b"second"].concat(),
+    )
+    .unwrap();
+    for (name, image) in [
+        ("first.json", "witness.png"),
+        ("second.json", "other/witness.png"),
+    ] {
+        fs::write(
+            dir.join("fixture-config/mag/lib").join(name),
+            json!({"path": dir.join(image)}).to_string(),
+        )
+        .unwrap();
+    }
+    fs::write(
+        dir.join("fixture-config/mock-provider/acceptance.lua"),
+        r#"
+local mock = require("libs.mock-provider")
+mock.serve { respond = function(request)
+  local last = request.messages[#request.messages]
+  if last.role == "tool" then return mock.text("standalone image finished") end
+  return mock.tool_call("mag-apply", {file="witness.mag",content=[=[
+import nefor.{>>>, ToolApprovalPolicy, ToolCalls, Toolset, compile_graph, source, tool_call, tools}
+let readers = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["read_image"]}
+let batch = ToolCalls {calls: [
+  tool_call("img-a", "read_image", read_json("first.json")),
+  tool_call("img-b", "read_image", read_json("second.json")),
+]}
+compile_graph(source("requests", batch) >>> tools("read", readers))
+]=]})
+end }
+"#,
+    )
+    .unwrap();
+    let output = run(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--format",
+            "json",
+            "--prompt",
+            "run standalone image",
+        ],
+    );
+    let result: Value = serde_json::from_str(&success(&output)).unwrap();
+    let mut logs = fs::read_dir(dir.join("data/nefor/sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"));
+    let log = fs::read_to_string(logs.next().unwrap()).unwrap();
+    assert!(logs.next().is_none());
+    let mut rows: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let env = |row: &Value| {
+        serde_json::from_str::<Value>(row["payload"].as_str().unwrap_or_default())
+            .unwrap_or_default()
+    };
+    let terminal = rows
+        .iter()
+        .position(|row| {
+            let e = env(row);
+            e["from"] == "mag"
+                && e["body"]["kind"] == "mag.run_result"
+                && e["body"]["result"]["value"]["results"][0]["id"] == "img-a"
+        })
+        .unwrap_or_else(|| panic!("no standalone ToolHandle in bus log: {result}"));
+    let raw = env(&rows[terminal])["body"].clone();
+    assert_eq!(raw["status"], "completed");
+    assert!(raw["in_reply_to"].is_string());
+    assert_eq!(
+        raw["result"]["semantic_type"]["name"],
+        "nefor.wire.ToolHandle"
+    );
+    let refs = raw["image_references"].as_array().unwrap();
+    assert_eq!(refs.len(), 2);
+    let mut sources = Vec::new();
+    for (offset, r) in refs.iter().enumerate() {
+        let slot = &raw["result"]["value"]["results"][offset];
+        assert_eq!(r["path"], json!(["value", "results", offset + 1, "output"]));
+        assert_eq!(r["tool_call_id"], slot["id"]);
+        assert_eq!(r["occurrence"], slot["output"]["occurrence"]);
+        assert!(slot["output"].get("data").is_none());
+        let index = rows
+            .iter()
+            .position(|row| {
+                let b = &env(row)["body"];
+                b["kind"] == "action.result" && b["image_occurrence"] == r["occurrence"]
+            })
+            .unwrap();
+        assert!(index < terminal);
+        sources.push(index);
+        let bytes = env(&rows[index])["body"]["output"]["data"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        if offset == 0 {
+            assert_eq!(bytes, PNG);
+        } else {
+            assert_ne!(bytes, PNG);
+        }
+        assert_eq!(log.matches(&bytes).count(), 1);
+    }
+
+    let lua = mlua::Lua::new();
+    let runtime = lua.create_table().unwrap();
+    nefor::lua::bindings::install_json(&lua, &runtime).unwrap();
+    lua.globals().set("nefor", runtime).unwrap();
+    let read: mlua::Function = lua.load(format!(
+        "package.path = {path:?} .. ';' .. package.path; return require('libs.mag-run-result').read",
+        path = root().join("lua/?.lua").to_str().unwrap(),
+    )).eval().unwrap();
+    let decode = |rows: &[Value], index| -> (Value, Option<String>) {
+        let (body, err): (mlua::Value, Option<String>) =
+            read.call((lua.to_value(rows).unwrap(), index + 1)).unwrap();
+        (lua.from_value(body).unwrap(), err)
+    };
+    // The source file and the graph artifact are not needed by the reader.
+    fs::remove_file(dir.join("witness.png")).unwrap();
+    if let Some(path) = raw["output_path"].as_str() {
+        fs::remove_file(path).unwrap();
+    }
+    let (decoded, problem) = decode(&rows, terminal);
+    assert_eq!(problem, None);
+    let mut expected = raw.clone();
+    expected.as_object_mut().unwrap().remove("image_references");
+    for (offset, source) in sources.iter().enumerate() {
+        expected["result"]["value"]["results"][offset]["output"] =
+            env(&rows[*source])["body"]["output"].clone();
+    }
+    assert_eq!(decoded, expected);
+
+    let missing = sources[0];
+    for forward in [false, true] {
+        let mut bad = rows.clone();
+        let row = bad.remove(missing);
+        if forward {
+            bad.push(row);
+        } // forward-only source
+        assert!(decode(&bad, terminal - 1).1.is_some());
+    }
+    let mut duplicate = rows.clone();
+    duplicate.insert(terminal, rows[missing].clone());
+    assert!(decode(&duplicate, terminal + 1).1.is_some());
+    let replace_terminal = |rows: &mut [Value], body| {
+        let mut e = env(&rows[terminal]);
+        e["body"] = body;
+        rows[terminal]["payload"] = e.to_string().into();
+    };
+    let mut mismatched = raw.clone();
+    mismatched["image_references"][0]["occurrence"] = refs[1]["occurrence"].clone();
+    mismatched["result"]["value"]["results"][0]["output"] =
+        raw["result"]["value"]["results"][1]["output"].clone();
+    replace_terminal(&mut rows, mismatched);
+    assert!(decode(&rows, terminal)
+        .1
+        .unwrap()
+        .contains("terminal invocation"));
+    let mut missing_manifest = raw.clone();
+    missing_manifest
+        .as_object_mut()
+        .unwrap()
+        .remove("image_references");
+    replace_terminal(&mut rows, missing_manifest);
+    assert!(decode(&rows, terminal)
+        .1
+        .unwrap()
+        .contains("missing terminal image"));
+    let mut duplicate_path = raw.clone();
+    duplicate_path["image_references"]
+        .as_array_mut()
+        .unwrap()
+        .push(refs[0].clone());
+    replace_terminal(&mut rows, duplicate_path);
+    assert!(decode(&rows, terminal).1.is_some());
+    replace_terminal(&mut rows, expected.clone());
+    assert_eq!(decode(&rows, terminal), (expected, None)); // legacy inline
+}

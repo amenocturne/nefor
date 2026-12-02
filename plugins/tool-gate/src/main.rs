@@ -2343,6 +2343,11 @@ mod tests {
             end
             basic.from_plugin({{ body = { kind = "basic-tools.hello" } }})
             _engine_calls = {}
+            local rows = {}
+            function read_image_reference(payload)
+              local value, err = require("libs.action-image").read(rows, #rows + 1, json.decode(payload))
+              return json.encode(assert(value, err))
+            end
             function take()
               local visible = {}
               local index = 1
@@ -2350,6 +2355,7 @@ mod tests {
                 local payload = _engine_calls[index]
                 local body = json.decode(payload).body
                 if action.is_transport(body.kind) then
+                  rows[#rows + 1] = { origin = "step", payload = payload }
                   actions.receive_msg({ origin = "step", payload = payload })
                   basic.receive_msg({ origin = "step", payload = payload })
                 else
@@ -2508,7 +2514,19 @@ mod tests {
                     .unwrap();
                 let settled = next(&mut rx);
                 assert_eq!(settled["id"], outer);
-                assert_eq!(settled[field], value);
+                if outer == "image" {
+                    let reference = &settled[field];
+                    assert_eq!(reference["media_type"], value["media_type"]);
+                    assert_eq!(reference["filename"], value["filename"]);
+                    assert!(reference["occurrence"].is_string());
+                    assert!(reference.get("data").is_none());
+                    assert!(reference.get("debug_path").is_none());
+                    let read: Function = lua.globals().get("read_image_reference").unwrap();
+                    let resolved: String = read.call(reference.to_string()).unwrap();
+                    assert_eq!(serde_json::from_str::<Value>(&resolved).unwrap(), value);
+                } else {
+                    assert_eq!(settled[field], value);
+                }
                 from_native.call::<()>(reply.to_string()).unwrap();
                 assert!(
                     drain().is_empty(),

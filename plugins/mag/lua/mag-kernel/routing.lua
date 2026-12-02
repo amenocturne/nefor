@@ -70,6 +70,8 @@ local graph_protocol = require("nefor.graph_protocol")
 local typed_value = require("typed-value")
 local plain_data = require("plain-data")
 
+local model_context = require("libs.model-context")
+
 local M = {}
 M.__index = M
 
@@ -124,6 +126,7 @@ function M.new(opts)
     observe_output = opts.observe_output or noop,
     transform_route = opts.transform_route,
     output_port = opts.output_port,
+    record_image_binding = opts.record_image_binding,
     settle_result = opts.settle_result or function(id, result, persist_result, persisted)
       (opts.events or noop)(graph_protocol.run_complete {
         from = id,
@@ -930,6 +933,7 @@ function M:on_capability_invoke(id, message)
   if invocation and message.capability == "read_image" and type(tracked.ref) == "table"
       and type(tracked.ref.call_id) == "string" and tracked.ref.call_id ~= "" then
     invocation.tool_call_id = tracked.ref.call_id
+    tracked.image_binding = { capability_id = request_id, tool_call_id = tracked.ref.call_id }
   end
   if invocation and message.deferred_output then
     local record = self.inventory.get(id)
@@ -989,6 +993,10 @@ function M:bus_response(response)
   local instance = self.instances[entry.requester]
   if not instance or type(instance.deliver) ~= "function" then
     return true
+  end
+  if self.record_image_binding and entry.image_binding and not response.error
+      and model_context.is_image_reference(response.result) then
+    self.record_image_binding(response.result.occurrence, entry.image_binding)
   end
   local completion = instance.deliver({
     kind = "reply",

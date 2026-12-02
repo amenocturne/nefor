@@ -387,6 +387,22 @@ settles completed, failed, or killed. An execute rejected before a context is
 created receives `mag.error` without `duration_ms`, including rejection of an
 already-live run ID. Preflight does not fire the graph or change incumbent runs.
 
+For routed `read_image` results, the raw terminal carries an `image_references`
+array. Each entry names a path relative to `result` (object keys and one-based
+array indices), the occurrence token of the prior canonical `action.result`,
+and the MAG capability and tool call IDs. The image bytes are not repeated on
+the terminal. The token must occur once in the prior log, and its action
+request, source reply and gate route must match the terminal invocation.
+
+To obtain the ordinary typed result, call
+`require("libs.mag-run-result").read(rows, terminal_index)`, where `rows` are
+the exact ordered actor bus rows (including the terminal row) and the index
+is one-based. The supported Lua reader returns a detached terminal body with
+the original media objects and the same result type, correlation, and status;
+it also accepts legacy inline results. It returns `nil, error` for missing,
+ambiguous, forward, or mismatched references. It does not emit a message,
+open the image or output artifact, or run the tool again.
+
 ## Session handover and modification rejection
 
 A successful `begin_run` is the handover commit point: it reaps live contexts

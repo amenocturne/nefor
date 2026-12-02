@@ -1,4 +1,5 @@
 local graph_protocol = require("nefor.graph_protocol")
+local run_result = require("libs.mag-run-result")
 local compaction_broker = require("compaction-broker")
 local compaction_policy = require("nefor.compaction_policy")
 -- plugins/mag/lua/mag-kernel/init.lua — MAG actor-kernel entry.
@@ -314,6 +315,7 @@ local function new_run_context(meta)
 
   -- The sole terminal linearization point. Persistence and completion become
   -- visible together, and the accepted value remains latched after host take.
+  local image_bindings = {}
   local function publish_completion(settlement)
     local artifact = settlement.artifact()
     local path = artifact and artifact.output_path or nil
@@ -321,6 +323,7 @@ local function new_run_context(meta)
       output_path = path,
       persisted = path ~= nil,
       result = settlement.result,
+      image_references = run_result.references(settlement.result, image_bindings),
     }
     settlement.completion = completion
     ctx.terminal_settlement = settlement
@@ -468,6 +471,7 @@ local function new_run_context(meta)
       end
       return provenance
     end,
+    record_image_binding = function(occurrence, binding) image_bindings[occurrence] = binding end,
     events = emit_event,
     persist_output = persist_output,
     settle_result = function(actor, result, persisted_result)

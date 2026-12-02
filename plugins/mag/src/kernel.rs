@@ -185,6 +185,7 @@ pub struct RunCompletion {
     pub output_path: Option<String>,
     pub persisted: bool,
     pub result: Option<JsonValue>,
+    pub image_references: Option<JsonValue>,
 }
 
 /// Owns the Lua VM and the kernel table it produced.
@@ -483,6 +484,7 @@ impl LuaHost {
             persisted: path.is_some(),
             output_path: path,
             result: None,
+            image_references: None,
         })
     }
 
@@ -587,6 +589,10 @@ impl LuaHost {
                     output_path: t.get::<Option<String>>("output_path")?,
                     persisted: t.get::<Option<bool>>("persisted")?.unwrap_or(false),
                     result,
+                    image_references: match t.get::<Value>("image_references")? {
+                        Value::Nil => None,
+                        v => Some(self.lua.from_value(v)?),
+                    },
                 }))
             }
         }

@@ -2359,6 +2359,9 @@ fn run_result_ok(
     if let Some(path) = &rc.output_path {
         m.insert("output_path".into(), Value::String(path.clone()));
     }
+    if let Some(references) = &rc.image_references {
+        m.insert("image_references".into(), references.clone());
+    }
     if let Some(result) = &rc.result {
         m.insert("result".into(), result.clone());
     }
