@@ -632,6 +632,7 @@ if startup.frontend == "cli" then
     },
     required_provider = function() return agentic_loop.model_snapshot().provider end,
     required_tools = tool_readiness.required_tools,
+    tool_gate = tool_settings.gate,
     tool_sources = tool_readiness.tool_sources,
     timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
   }

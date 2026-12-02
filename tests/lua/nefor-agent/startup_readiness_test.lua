@@ -117,4 +117,33 @@ do
   assert(failure:find("installed", 1, true), "diagnostic gives corrective direction")
 end
 
+-- The CLI supplies the configured gate name. Test the bus adapter as well
+-- as the barrier: only the gate's current broadcast contributes its catalog.
+do
+  local observe
+  nefor.bus = { on_event = function(pattern, callback)
+    assert_eq(pattern, "*")
+    observe = callback
+  end }
+  nefor.process = { spawn = function() end }
+  local barrier = readiness.wait { tool_gate = tool_gate, required_tools = { "read_file" } }
+  local function register(from, fields)
+    local entry = fields or {}
+    entry.origin = entry.origin or "step"
+    entry.payload = nefor.json.encode({ type = "event", from = from,
+      body = { kind = "tool.register", tools = { { name = "read_file" } } },
+    })
+    observe(entry)
+  end
+  register("another-source")
+  assert_eq(barrier.snapshot().ready, false, "another source cannot supply the catalog")
+  register(tool_gate, { target = "other-peer" })
+  assert_eq(barrier.snapshot().ready, false, "a targeted registration is not the public catalog")
+  register(tool_gate, { historical = true })
+  assert_eq(barrier.snapshot().ready, false, "a saved catalog does not establish current readiness")
+  register(tool_gate)
+  assert_eq(barrier.snapshot().ready, true, "the configured gate's live broadcast supplies the catalog")
+  nefor.bus, nefor.process = nil, nil
+end
+
 print("startup_readiness_test: all assertions passed")

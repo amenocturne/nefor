@@ -178,7 +178,8 @@ local function render_public_modules(modules)
 end
 
 local function decode_json(source)
-  if not (nefor and nefor.json and type(nefor.json.decode) == "function") then
+  if not (nefor and nefor.json and type(nefor.json.decode) == "function"
+      and type(nefor.json.is_array) == "function") then
     error("mag-context: toolsets require the engine JSON binding", 4)
   end
   return pcall(nefor.json.decode, source)
@@ -200,7 +201,7 @@ local function toolsets(opts)
   if not ok then
     error("mag-context: toolsets manifest " .. path .. " is not valid JSON: " .. tostring(manifest), 3)
   end
-  if type(manifest) ~= "table" then
+  if type(manifest) ~= "table" or nefor.json.is_array(manifest) then
     error("mag-context: toolsets manifest " .. path .. " must be a JSON object", 3)
   end
   local out, seen = {}, {}
@@ -213,7 +214,7 @@ local function toolsets(opts)
     seen[key] = true
     local where = "mag-context: toolsets manifest " .. path .. " toolset `" .. key .. "`"
     local set = manifest[key]
-    if type(set) ~= "table" or #set > 0 then
+    if type(set) ~= "table" or nefor.json.is_array(set) then
       error(where .. " must be an object with `policy` and `tools`", 3)
     end
     for field in pairs(set) do
@@ -230,11 +231,9 @@ local function toolsets(opts)
         .. table.concat(approval.POLICIES, " or "), 3)
     end
     local tools = set.tools
-    local valid = type(tools) == "table"
+    local valid = nefor.json.is_array(tools)
     if valid then
-      local count = 0
-      for _ in pairs(tools) do count = count + 1 end
-      for position = 1, count do
+      for position = 1, #tools do
         if type(tools[position]) ~= "string" or tools[position] == "" then valid = false end
       end
     end

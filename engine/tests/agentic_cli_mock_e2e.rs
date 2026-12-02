@@ -511,6 +511,66 @@ fn change_startup_toolsets(dir: &Path, change: impl FnOnce(&mut serde_json::Valu
 }
 
 #[test]
+fn starter_rejects_object_tool_lists_before_session_activation() {
+    for set in ["lead", "read_only", "general"] {
+        let dir = isolated_starter("object-tool-list-");
+        change_startup_toolsets(&dir, |sets| {
+            sets[set]["tools"] = serde_json::json!({});
+        });
+        let init = dir.join("fixture-config/init.lua");
+        let original = std::fs::read_to_string(&init).unwrap();
+        std::fs::write(
+            init,
+            format!(
+                "{}\n{original}",
+                r#"
+nefor.bus.on_event("chat.input.submit", function()
+  local file = assert(io.open("unexpected-submit", "w"))
+  file:close()
+end)
+"#,
+            ),
+        )
+        .unwrap();
+        let output = run(&dir, &["--frontend", "cli", "--prompt", "must not submit"]);
+        assert!(
+            !dir.join("data/nefor/sessions").exists(),
+            "{set}: activated a session with tools:{{}}"
+        );
+        assert!(!dir.join("unexpected-submit").exists(), "{set}: submitted");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains(&format!(
+                "toolset `{set}` field `tools` must be an array of tool names"
+            )),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn starter_accepts_empty_tool_lists() {
+    let dir = isolated_starter("empty-tool-list-");
+    change_startup_toolsets(&dir, |sets| {
+        for set in ["lead", "read_only", "general"] {
+            sets[set]["tools"] = serde_json::json!([]);
+        }
+    });
+    std::fs::write(
+        dir.join("fixture-config/mock-provider/acceptance.lua"),
+        r#"local mock = require("libs.mock-provider")
+mock.serve { respond = function() return mock.text("empty tool lists accepted") end }"#,
+    )
+    .unwrap();
+    let prompt = "empty tool list probe";
+    let output = run(&dir, &["--frontend", "cli", "--prompt", prompt]);
+    assert!(success(&output).contains("empty tool lists accepted"));
+    assert!(accepted_session_text(&dir, prompt).contains("chat.input.submit"));
+}
+
+#[test]
 fn starter_rejects_bad_toolset_membership_before_session_activation() {
     let cases = [
         (

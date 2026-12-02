@@ -36,9 +36,12 @@ local manifest = write("config/mag/lib/nefor/toolsets.json",
   .. ' "none": {"policy": "ReadOnly", "tools": []},'
   .. ' "bare": ["read_file"], "no_policy": {"tools": ["read_file"]},'
   .. ' "odd_policy": {"policy": "Yolo", "tools": []},'
-  .. ' "extra": {"policy": "Default", "tools": [], "zebra": true, "gate": "auto"},'
+  .. ' "extra": {"policy": "Default", "tools": [], "gate": "auto"},'
   .. ' "broken": {"policy": "Default", "tools": {"read_file": true}},'
-  .. ' "mixed": {"policy": "Default", "tools": ["read_file", 7]}}')
+  .. ' "mixed": {"policy": "Default", "tools": ["read_file", 7]},'
+  .. ' "array_entry": [], "no_tools": {"policy": "Default"},'
+  .. ' "null_item": {"policy": "Default", "tools": ["read_file", null]},'
+  .. ' "numeric_keys": {"policy": "Default", "tools": {"1": "read_file"}}}')
 
 local function context(overrides)
   local opts = {
@@ -54,7 +57,10 @@ local function context(overrides)
   return mag_context.new(opts)
 end
 
-expect_error("mag-context reasoner_intro", function() context { reasoner_intro = false } end)
+do
+  local value, err = context { reasoner_intro = false }
+  assert(value == nil and err.message == "mag-context reasoner_intro must be a non-empty string")
+end
 
 -- No public modules and no toolsets: the references name the book only.
 do
@@ -153,6 +159,10 @@ expect_error("cannot read", function()
   context({ toolsets = { manifest = _scratch .. "/absent.json",
     names = { { key = "general", name = "g" } } } })
 end)
+expect_error("must be a JSON object", function()
+  context({ toolsets = { manifest = write("array-manifest.json", "[]"),
+    names = { { key = "general", name = "g" } } } })
+end)
 -- A toolset states its policy and its tools and nothing else; anything short
 -- of that is an error when the prompt context is built.
 for key, message in pairs({
@@ -163,6 +173,10 @@ for key, message in pairs({
   extra = "toolset `extra` has unknown key `gate`; a toolset has exactly `policy` and `tools`",
   broken = "toolset `broken` field `tools` must be an array of tool names",
   mixed = "toolset `mixed` field `tools` must be an array of tool names",
+  array_entry = "toolset `array_entry` must be an object with `policy` and `tools`",
+  no_tools = "toolset `no_tools` field `tools` must be an array of tool names",
+  null_item = "toolset `null_item` field `tools` must be an array of tool names",
+  numeric_keys = "toolset `numeric_keys` field `tools` must be an array of tool names",
 }) do
   expect_error(message, function()
     context({ toolsets = { manifest = manifest, names = { { key = key, name = "g" } } } })
