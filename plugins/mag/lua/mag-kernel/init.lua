@@ -687,6 +687,11 @@ local function new_run_context(meta)
   ctx.compaction = compaction_broker.new({
     scope = ctx.scope,
     observer_failed = function() log.warn("private feedback receipt observer failed") end,
+    writer_evidence = function(row)
+      local opening = current_writer_opening
+      if opening and row.opening_id == opening.opening_id and row.session_id == opening.session_id
+          and ctx.session_id == row.session_id then ctx.writer_receipt(row) end
+    end,
     emit = function(body)
       body.run_id = ctx.run_id
       nefor.emit(body)
@@ -1382,19 +1387,6 @@ return {
         current_writer_opening = { session_id = body.session_id, opening_id = opening_id }
       end
       return {}
-    end
-    local opening = current_writer_opening
-    local evidence = body.writer_flush_receipts
-    if opening and source == "conversation-manager" and body.kind == "conversation.context.snapshot"
-        and body.replay ~= true and type(evidence) == "table" and #evidence <= 64 then
-      for _, row in ipairs(evidence) do
-        if type(row) == "table" and row.opening_id == opening.opening_id and row.session_id == opening.session_id
-            and type(row.event_id) == "string" and row.event_id ~= "" then
-          for _, ctx in pairs(runs) do
-            if ctx.session_id == row.session_id then ctx.writer_receipt(row) end
-          end
-        end
-      end
     end
     local claimed = {}
     for run_id, ctx in pairs(runs) do

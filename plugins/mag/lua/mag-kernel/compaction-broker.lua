@@ -54,13 +54,16 @@ function M.new(opts)
   -- pending. It is not a barrier and does not change write settlement.
   function broker.watch_feedback(owner, event_ids, receipt, abort, keep_for_writer)
     if #event_ids == 0 or #event_ids > 64 then return end
-    local ids = {}
+    local ids, conversation_id = {}, nil
     for _, id in ipairs(event_ids) do
       local w = writes[id]
       if not w or w.status ~= "pending" or w.watch or ids[id] then return end
-      ids[id] = true
+      if conversation_id and conversation_id ~= w.conversation_id then return end
+      conversation_id, ids[id] = w.conversation_id, true
     end
-    local watch = { owner = owner, ids = ids, receipt = receipt, abort = abort, keep_for_writer = keep_for_writer == true }
+    local watch = { owner = owner, ids = ids, receipt = receipt, abort = abort,
+      keep_for_writer = keep_for_writer == true, exact_ids = copy(event_ids), conversation_id = conversation_id }
+
     watchers[watch] = true
     for id in pairs(ids) do writes[id].watch = watch end
     return function() cancel_watch(watch) end
@@ -138,6 +141,30 @@ function M.new(opts)
       else
         if op == "append_notice" or op == "bind_notice" or op == "acknowledge_notice" then input.command_id = id
         elseif op ~= "cancel_compaction" then input.request_id = id end
+        if op == "read" then
+          local selected, selected_ids, selected_array = {}, {}, {}
+          for watch in pairs(watchers) do
+            if watch.keep_for_writer and not watch.carrier and not next(watch.ids)
+                and watch.owner == owner and watch.conversation_id == input.conversation_id
+                and #selected_array + #watch.exact_ids <= 64 then
+              selected[#selected + 1] = watch
+              for _, event_id in ipairs(watch.exact_ids) do
+                if not selected_ids[event_id] then
+                  selected_ids[event_id] = true
+                  selected_array[#selected_array + 1] = event_id
+                end
+              end
+            end
+          end
+          if #selected_array > 0 then
+            for _, watch in ipairs(selected) do watch.carrier = id end
+            pending[id].writer_event_ids = selected_ids
+            -- Starter consumes this hint from the native wire only; manager
+            -- queries do not publish or depend on it.
+            table.sort(selected_array)
+            input.writer_event_ids = selected_array
+          end
+        end
         opts.emit(commands[op](input))
       end
       return { id = id }
@@ -260,6 +287,14 @@ function M.new(opts)
       if not body.found or type(body.context) ~= "table" then settle(id, failure("conversation_not_found"))
       elseif (body.context.watermark or 0) < (p.args.min_watermark or 0) then settle(id, failure("conversation_watermark_stale"))
       else
+        local evidence = body.writer_flush_receipts
+        if p.writer_event_ids and opts.writer_evidence and type(evidence) == "table" and #evidence <= 64 then
+          for _, row in ipairs(evidence) do
+            if type(row) == "table" and type(row.event_id) == "string" and p.writer_event_ids[row.event_id] then
+              pcall(opts.writer_evidence, row)
+            end
+          end
+        end
         local view = copy(body.context); view.context = body.context
         settle(id, ok(view))
       end

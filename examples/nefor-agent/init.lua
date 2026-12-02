@@ -589,9 +589,18 @@ local mag = actor.identity_spec("mag", {
   "--sessions-root", sessions_root,
 })
 
+local capture_writer_context_read
 local publish_from_mag = mag.from_plugin
 mag.from_plugin = function(envs)
   for _, env in ipairs(envs) do
+    if env.body.kind == "conversation.context.request" and env.body.writer_event_ids ~= nil then
+      if capture_writer_context_read then capture_writer_context_read(env) end
+      local forwarded, request = {}, {}
+      for key, value in pairs(env) do forwarded[key] = value end
+      for key, value in pairs(env.body) do if key ~= "writer_event_ids" then request[key] = value end end
+      forwarded.body = request
+      env = forwarded
+    end
     if not settlement_ingress.publish(env) then publish_from_mag({ env }) end
   end
 end
@@ -618,6 +627,26 @@ local writer_flushed_kind = "conversation.feedback_writer.flushed"
 local receipt_limit = 256
 local receipt_opening, receipt_cursor = nil, 1
 local writer_receipts, receipt_ring = {}, {}
+local writer_reads, read_ring, read_cursor = {}, {}, 1
+capture_writer_context_read = function(env)
+  local b = env.body
+  local opening_id, session_id = sessions.writer_opening(), sessions.current_id()
+  if not mag_writer_deferral or env.from ~= "mag" or not opening_id or not session_id
+      or type(b.request_id) ~= "string" or #b.request_id > 512
+      or type(b.conversation_id) ~= "string" or #b.conversation_id > 512
+      or type(b.writer_event_ids) ~= "table" or #b.writer_event_ids == 0 or #b.writer_event_ids > 64 then return end
+  local ids = {}
+  for _, id in ipairs(b.writer_event_ids) do
+    if type(id) ~= "string" or id == "" or #id > 512 then return end
+    ids[#ids + 1] = id
+  end
+  local previous = read_ring[read_cursor]
+  if previous and writer_reads[previous.request_id] == previous then writer_reads[previous.request_id] = nil end
+  local read = { request_id = b.request_id, conversation_id = b.conversation_id,
+    opening_id = opening_id, session_id = session_id, ids = ids }
+  read_ring[read_cursor], writer_reads[b.request_id] = read, read
+  read_cursor = read_cursor % 32 + 1
+end
 observe_mag_writer_row = function(receipt)
   -- This is a bounded hints mailbox, not history. Never hold large custom
   -- identifiers solely to give optional evidence.
@@ -643,20 +672,22 @@ local function patch_writer_metadata(env)
       opening_id = body.writer_opening_id
     elseif env.original_broadcast_step and env.from == "conversation-manager"
         and body.kind == "conversation.context.snapshot" and type(body.conversation_id) == "string" then
-      -- The actual manager snapshot request is produced only after MAG has
-      -- accepted this round's pending writes. The prior writer subscription
-      -- pass can now corroborate those rows; egress of the fact itself was
-      -- too early. Losing this hint never delays or duplicates the snapshot.
-      local batch = nefor.json.mark_array({})
-      for offset = 1, receipt_limit do
-        local item = receipt_ring[(receipt_cursor - offset - 1) % receipt_limit + 1]
-        if item and writer_receipts[item.event_id] == item and item.conversation_id == body.conversation_id then
-          batch[#batch + 1] = { event_id = item.event_id, sequence = item.sequence,
-            session_id = item.session_id, opening_id = item.opening_id }
-          if #batch == 64 then break end
+      local read = writer_reads[body.request_id]
+      if read and read.conversation_id == body.conversation_id then
+        writer_reads[body.request_id] = nil
+        if body.found == true and read.opening_id == sessions.writer_opening() then
+          local batch = nefor.json.mark_array({})
+          for _, id in ipairs(read.ids) do
+            local item = writer_receipts[id]
+            if item and item.conversation_id == read.conversation_id and item.session_id == read.session_id
+                and item.opening_id == read.opening_id then
+              batch[#batch + 1] = { event_id = id, sequence = item.sequence,
+                session_id = item.session_id, opening_id = item.opening_id }
+            end
+          end
+          if #batch > 0 then evidence = batch end
         end
       end
-      if #batch > 0 then evidence = batch end
     end
   end
   if opening_id == body.writer_opening_id and evidence == nil and body.writer_flush_receipts == nil then return env end
@@ -673,7 +704,9 @@ local function patch_writer_metadata(env)
       return nefor.engine.check_frame(nefor.json.encode({ type = copy.type, from = copy.from, ts = copy.ts, body = nested }))
     end)
     nested.writer_flush_receipts = ok and fits and evidence or nil
-    for _, item in ipairs(evidence) do writer_receipts[item.event_id] = nil end
+    if nested.writer_flush_receipts then
+      for _, item in ipairs(evidence) do writer_receipts[item.event_id] = nil end
+    end
   end
   return copy
 end
