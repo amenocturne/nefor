@@ -68,6 +68,44 @@ fn session_factory_keeps_roots_identity_and_flush_state_separate() {
 }
 
 #[test]
+fn optional_writer_stamp_does_not_overrun_required_session_start() {
+    let scratch = tempfile::tempdir().unwrap();
+    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", scratch.path());
+    let lua = Lua::new();
+    install_stub_nefor(&lua).unwrap();
+    set_package_path(&lua).unwrap();
+    lua.load(r#"
+      local factory = require("libs.sessions")
+      local root = os.getenv("NEFOR_DATA_DIR")
+      local limit = 16 * 1024 * 1024
+      local starts, preflights = {}, {}
+      nefor.engine.check_frame = function(wire)
+        local size = #wire + 1 -- NCP includes its newline in admission.
+        preflights[#preflights+1] = size
+        return size <= limit
+      end
+      nefor.engine.send = function(wire)
+        assert(#wire + 1 <= limit, "required control exceeded frame limit")
+        local body = nefor.json.decode(wire).body
+        if body.kind == "sessions.session_start" then
+          starts[#starts+1] = { size = #wire + 1, stamp = body.writer_opening_id,
+            request_size = body.request_id and #body.request_id or 0 }
+        end
+      end
+      local bare = assert(factory.new { root = root .. "/bare" })
+      assert(bare.init() and bare.new("a"))
+      local baseline = assert(starts[2])
+      assert(baseline.request_size == 1 and baseline.stamp == nil and #preflights == 0)
+      local opted = assert(factory.new { root = root .. "/opted", observe_flushed_tool_row = function() end })
+      assert(opted.init() and starts[3].stamp == opted.writer_opening())
+      assert(opted.new(string.rep("a", limit - baseline.size + 1)))
+      assert(#starts == 4 and #preflights == 2)
+      assert(preflights[2] > limit and starts[4].size == limit and starts[4].stamp == nil)
+      assert(opted.ready() and opted.current_id())
+    "#).exec().expect("required LF-inclusive session-start frame");
+}
+
+#[test]
 fn session_writer_tool_confirmation_follows_real_flush_and_never_crosses_openings() {
     let tempdir = tempfile::tempdir().expect("tempdir");
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
