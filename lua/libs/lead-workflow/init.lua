@@ -2260,7 +2260,9 @@ local function new(opts, test_hooks)
 
     if kind == prepare_kind or kind == invoke_kind or kind == cancel_kind then
       if decoded.type ~= "event" or decoded.from ~= tool_gate or (entry.origin ~= "step" and entry.origin ~= tool_gate) then return end
-    elseif kind == graph_protocol.loaded.kind or kind == graph_protocol.hello.kind then
+    elseif kind == graph_protocol.loaded.kind or kind == graph_protocol.hello.kind
+        or kind == graph_protocol.error.kind or kind == graph_protocol.run_result.kind then
+      -- Correlation identifies the run or load, not who may settle it.
       if decoded.from ~= "mag" or (entry.origin ~= "step" and entry.origin ~= "mag") then return end
     end
 

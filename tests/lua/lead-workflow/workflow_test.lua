@@ -4152,12 +4152,24 @@ do
       assert_eq(lw.cancel_request(request_id), 0, "lead request cancellation cannot interrupt an operator run")
 
       _test.calls_clear()
+      local terminal
       if status == "rejected" then
-        feed("mag", { kind = "mag.error", in_reply_to = run_id, message = "execute rejected" })
+        terminal = { kind = "mag.error", in_reply_to = run_id, message = "execute rejected" }
       else
-        feed("mag", { kind = "mag.run_result", run_id = run_id, status = status,
-          persisted = true, output_path = "/operator/output.json", result = { text = "operator result" } })
+        terminal = { kind = "mag.run_result", run_id = run_id, status = status,
+          persisted = true, output_path = "/operator/output.json", result = { text = "operator result" } }
       end
+      local registry = lw._internals.run_registry
+      local phase = registry:get(run_id).phase
+      -- Unit-level receiver inputs; no NCP or process injection.
+      lw.receive_msg(make_entry("step", terminal, "other-peer"))
+      assert_eq(registry:get(run_id).phase, phase, "another peer cannot settle the operator run")
+      lw.receive_msg(make_entry("other-peer", terminal, "mag"))
+      assert_eq(registry:get(run_id).phase, phase, "the MAG label alone cannot settle the operator run")
+      assert_eq(#decode_calls(), 0, "an unauthorized terminal produces no output")
+
+      local origin = status == "completed" and "step" or "mag"
+      lw.receive_msg(make_entry(origin, terminal, "mag"))
       local block = assert(find_call(decode_calls(), function(c)
         return c.body.kind == "chat.graph_result.append" and c.body.run_id == run_id
       end))
