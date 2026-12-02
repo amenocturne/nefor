@@ -34,6 +34,11 @@ done | LC_ALL=C sort > "$actual"
 diff -u "$expected" "$dist_dir/share/nefor/plugins.manifest"
 diff -u "$expected" "$actual"
 grep -qx 'mag-plugin' "$expected"
+if grep -qx 'generic-tool' "$expected"; then
+  echo "generic-tool declarations must not add a standalone runtime plugin" >&2
+  exit 1
+fi
+test -f "$dist_dir/share/nefor/runtime/lua/libs/generic-tool/init.lua"
 if grep -qx 'mag' "$expected"; then
   echo "compiler CLI 'mag' must not be packaged as a runtime plugin" >&2
   exit 1
