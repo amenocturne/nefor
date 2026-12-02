@@ -23,14 +23,6 @@
 //   where `output` follows `generic-provider.ProviderOut`'s shape.
 // - `<prefix>.chat.delete  { chat_id }` — drop the chat.
 //
-// ### Legacy wire API (compat for nefor-chat)
-//
-// - `<prefix>.prompt { text }` — operates on the per-prefix default
-//   chat (`<prefix>:default`); ensure-default + append-user +
-//   complete in one shot. The chat plugin keeps using this until T7
-//   rewires it to drive `chat.*` directly.
-// - `<prefix>.interrupt`, `<prefix>.reset` — operate on the default
-//   chat for the same reason.
 // - `<prefix>.auth.set`, `<prefix>.login_requested`,
 //   `<prefix>.logout_requested`, `<prefix>.model.set`,
 //   `<prefix>.models.list_requested` — provider-wide; not chat-scoped.
@@ -57,7 +49,6 @@ use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody};
 
 const CHANNEL_CAP: usize = 256;
 use openai_provider::auth::{AuthSnapshot, AuthState, AuthStore, LogoutOutcome};
-use openai_provider::broker::{ToolBroker, ToolResult};
 use openai_provider::catalog::ToolCatalog;
 use openai_provider::config::Config;
 use openai_provider::openai::{
@@ -88,18 +79,6 @@ const HTTP_401_MESSAGE: &str =
 
 const PROTOCOL_VERSION: &str = "0.1";
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Cap on tool-call iterations per turn. The model can in principle
-/// loop forever asking for tools; this prevents one buggy or stuck
-/// session from becoming a runaway. 20 matches a typical agent
-/// budget — generous for legit work, tight enough to fail fast.
-const TOOL_LOOP_MAX_ITERATIONS: u32 = 20;
-
-/// Hard cap on how long we'll wait for a `tool.result` before giving up
-/// on the in-flight tool call. Keeps a hung tool plugin from wedging
-/// the provider's turn slot indefinitely. The token-based cancel
-/// (`<prefix>.interrupt`) still fires earlier when the user hits Esc.
-const TOOL_RESULT_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[tokio::main]
 async fn main() {
@@ -164,7 +143,6 @@ async fn run() -> Result<(), LlmError> {
     let chats = Arc::new(Chats::with_default_model(config.model.clone()));
     let completions = Arc::new(CompletionRuns::new());
     let catalog = Arc::new(ToolCatalog::new());
-    let broker = Arc::new(ToolBroker::new());
 
     let tasks = Arc::new(publisher::Tasks::default());
     let result = publisher::TASKS
@@ -177,7 +155,6 @@ async fn run() -> Result<(), LlmError> {
                 &completions,
                 &auth,
                 &catalog,
-                &broker,
                 &config,
                 &client,
                 &out_tx,
@@ -226,7 +203,6 @@ async fn run_dispatch_loop(
     completions: &Arc<CompletionRuns>,
     auth: &Arc<AuthStore>,
     catalog: &Arc<ToolCatalog>,
-    broker: &Arc<ToolBroker>,
     config: &Config,
     client: &reqwest::Client,
     out_tx: &mpsc::Sender<PluginOutgoing>,
@@ -252,7 +228,6 @@ async fn run_dispatch_loop(
                                 completions,
                                 auth,
                                 catalog,
-                                broker,
                                 config,
                                 client,
                                 out_tx,
@@ -287,7 +262,6 @@ async fn dispatch_event_with_completions(
     completions: &Arc<CompletionRuns>,
     auth: &Arc<AuthStore>,
     catalog: &Arc<ToolCatalog>,
-    broker: &Arc<ToolBroker>,
     config: &Config,
     client: &reqwest::Client,
     out_tx: &mpsc::Sender<PluginOutgoing>,
@@ -312,10 +286,7 @@ async fn dispatch_event_with_completions(
         return Ok(());
     }
 
-    dispatch_event(
-        chats, auth, catalog, broker, config, client, out_tx, from, body,
-    )
-    .await
+    dispatch_event(chats, auth, catalog, config, client, out_tx, from, body).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -323,7 +294,6 @@ async fn dispatch_event(
     chats: &Arc<Chats>,
     auth: &Arc<AuthStore>,
     catalog: &Arc<ToolCatalog>,
-    broker: &Arc<ToolBroker>,
     config: &Config,
     client: &reqwest::Client,
     out_tx: &mpsc::Sender<PluginOutgoing>,
@@ -335,43 +305,16 @@ async fn dispatch_event(
         None => return Ok(()),
     };
 
-    // Non-prefixed cross-plugin events first: tool.register and
-    // tool.result. These don't carry our provider-prefix because they
-    // are part of the plugin-layer chat-contract, not provider-internal.
-    match kind {
-        "tool.register" => {
-            let tools = body
-                .get("tools")
-                .map(ToolCatalog::parse_tools)
-                .unwrap_or_default();
-            let from_str = from.as_str().to_owned();
-            tracing::info!(plugin = %from_str, count = tools.len(), "tool.register");
-            catalog.register_from(&from_str, tools).await;
-            return Ok(());
-        }
-        "tool.result" => {
-            let id = match body.get("id").and_then(Value::as_str) {
-                Some(s) if !s.is_empty() => s.to_owned(),
-                _ => {
-                    tracing::warn!("tool.result missing required `id`; dropping");
-                    return Ok(());
-                }
-            };
-            let output = body.get("output").map(tool_output_for_text_model);
-            let error = body.get("error").and_then(Value::as_str).map(str::to_owned);
-            let delivered = broker
-                .deliver(ToolResult {
-                    id: id.clone(),
-                    output,
-                    error,
-                })
-                .await;
-            if !delivered {
-                tracing::debug!(id = %id, "tool.result for unknown id; dropping");
-            }
-            return Ok(());
-        }
-        _ => {}
+    // Catalog advertisements use a shared, non-prefixed kind.
+    if kind == "tool.register" {
+        let tools = body
+            .get("tools")
+            .map(ToolCatalog::parse_tools)
+            .unwrap_or_default();
+        let from_str = from.as_str().to_owned();
+        tracing::info!(plugin = %from_str, count = tools.len(), "tool.register");
+        catalog.register_from(&from_str, tools).await;
+        return Ok(());
     }
 
     let prefix = config.event_prefix();
@@ -680,12 +623,10 @@ async fn dispatch_event(
                 chats,
                 auth,
                 catalog,
-                broker,
                 config,
                 client,
                 out_tx,
                 chat_id,
-                None,
                 extra_tools,
                 response_format,
             )
@@ -758,65 +699,6 @@ async fn dispatch_event(
             }
         },
 
-        // ---- legacy default-chat compat path --------------------------
-        "prompt" => {
-            let text = body
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            if text.is_empty() {
-                send_event(
-                    out_tx,
-                    turn_error_body(config, "openai-provider: prompt text must be non-empty"),
-                )
-                .await?;
-                return Ok(());
-            }
-            // This path runs the model's tool calls itself. Each of them goes
-            // through the tool gate, which needs the caller's approval
-            // policy; whoever sends the prompt states it.
-            let Some(approval_policy) = body
-                .get("approval_policy")
-                .and_then(Value::as_str)
-                .filter(|policy| !policy.is_empty())
-                .map(str::to_owned)
-            else {
-                send_event(
-                    out_tx,
-                    turn_error_body(
-                        config,
-                        "openai-provider: prompt needs `approval_policy`, the approval policy its tool calls are made under",
-                    ),
-                )
-                .await?;
-                return Ok(());
-            };
-            let chat_id = ChatId::default_for_prefix(&prefix);
-            if let Err(e) = chats.ensure(chat_id.clone()).await {
-                send_event(
-                    out_tx,
-                    turn_error_body(config, &format!("openai-provider: {e}")),
-                )
-                .await?;
-                return Ok(());
-            }
-            chats.push_user(&chat_id, text).await?;
-            start_completion_turn(
-                chats,
-                auth,
-                catalog,
-                broker,
-                config,
-                client,
-                out_tx,
-                chat_id,
-                Some(approval_policy),
-                Vec::new(),
-                None,
-            )
-            .await?;
-        }
         "interrupt" => {
             // Per-chat when `chat_id` is present and known; fall back to
             // global cancel-all when omitted (preserves the original
@@ -926,8 +808,7 @@ async fn dispatch_event(
                 }
             };
             // Update the default-model seed so freshly-created chats
-            // pick it up. Also retarget the legacy default chat (the
-            // one nefor-chat is talking to via `<prefix>.prompt`) so
+            // pick it up. Also retarget the default chat so
             // the next turn uses the new model — matching the v1
             // singleton's "set_active_model" behaviour.
             //
@@ -1537,33 +1418,19 @@ fn completion_error_body(config: &Config, request_id: &str, message: &str) -> Ma
     )
 }
 
-/// Begin a completion turn for `chat_id`. Routes both the explicit
-/// `<prefix>.chat.complete` path and the legacy default-chat
-/// `<prefix>.prompt` path.
-///
-/// `legacy_default_chat = true` selects the original wire shape used by
-/// nefor-chat (`<prefix>.stream.delta` / `<prefix>.stream.end` /
-/// `<prefix>.session.stats` / `<prefix>.turn.error`). The new
-/// `chat.complete` path emits the same delta/end events plus a
-/// `<prefix>.chat.complete.result` reply at the end so reasoner-graph
-/// (T5) can correlate output to the originating chat.
+/// Start the caller-driven chat completion without executing its tool calls.
 #[allow(clippy::too_many_arguments)]
 async fn start_completion_turn(
     chats: &Arc<Chats>,
     auth: &Arc<AuthStore>,
     catalog: &Arc<ToolCatalog>,
-    broker: &Arc<ToolBroker>,
     config: &Config,
     client: &reqwest::Client,
     out_tx: &mpsc::Sender<PluginOutgoing>,
     chat_id: ChatId,
-    legacy_tool_policy: Option<String>,
     extra_tools: Vec<Value>,
     response_format: Option<Value>,
 ) -> Result<(), LlmError> {
-    // The legacy `<prefix>.prompt` path is the one that states a policy for
-    // the tool calls this provider then makes itself.
-    let legacy_default_chat = legacy_tool_policy.is_some();
     let history = match chats.request_history_snapshot(&chat_id).await {
         Ok(h) => h,
         Err(e) => {
@@ -1574,12 +1441,11 @@ async fn start_completion_turn(
     if !request_history_has_model_input(&history) {
         let message =
             "openai-provider: chat.complete needs at least one non-empty user message or tool result";
-        let body = if legacy_default_chat {
-            turn_error_body(config, message)
-        } else {
-            chat_error_body_msg(config, &chat_id, message.to_owned())
-        };
-        send_event(out_tx, body).await?;
+        send_event(
+            out_tx,
+            chat_error_body_msg(config, &chat_id, message.to_owned()),
+        )
+        .await?;
         return Ok(());
     }
 
@@ -1598,13 +1464,11 @@ async fn start_completion_turn(
         chats.clone(),
         auth.clone(),
         catalog.clone(),
-        broker.clone(),
         config.clone(),
         client.clone(),
         out_tx.clone(),
         chat_id,
         cancel,
-        legacy_tool_policy,
         extra_tools,
         response_format,
     );
@@ -1616,17 +1480,14 @@ fn spawn_turn(
     chats: Arc<Chats>,
     auth: Arc<AuthStore>,
     catalog: Arc<ToolCatalog>,
-    broker: Arc<ToolBroker>,
     config: Config,
     client: reqwest::Client,
     out_tx: mpsc::Sender<PluginOutgoing>,
     chat_id: ChatId,
     cancel: TurnToken,
-    legacy_tool_policy: Option<String>,
     extra_tools: Vec<Value>,
     response_format: Option<Value>,
 ) {
-    let legacy_default_chat = legacy_tool_policy.is_some();
     let stop = publisher::shutdown_token();
     publisher::spawn(async move {
         let wire = out_tx;
@@ -1636,7 +1497,7 @@ fn spawn_turn(
             &cancel.suppression_token(),
         );
         let work = async {
-            // The streaming/tool helpers only need the abort signal; the
+            // The stream only needs the abort signal; the
             // suppress flag stays with `cancel` for this task's own
             // terminal-emission decisions.
             let cancel_token = out_tx.cancellation_token();
@@ -1657,18 +1518,13 @@ fn spawn_turn(
             let mut total_prompt_tokens: u64 = 0;
             let mut total_completion_tokens: u64 = 0;
             let mut observed_usage = false;
-            let mut iterations: u32 = 0;
 
-            // Final outcome of the *last* HTTP call — what we emit
-            // `chat.stream.end` from. Filled by the loop below.
+            // Outcome used to emit `stream.end`.
             let mut final_text = String::new();
             #[allow(unused_assignments)]
             let mut final_finish_reason: Option<String> = None;
             let mut final_tool_calls: Vec<ToolCall> = Vec::new();
-            // Reasoning trace from the last firing only — reasoning is
-            // per-message, not accumulated across tool-loop iterations
-            // (each firing produces its own thinking trace; we surface the
-            // most recent one on `chat.complete.result`).
+            // Reasoning trace for `chat.complete.result`.
             let mut final_reasoning = String::new();
             let mut final_reasoning_continuation: Option<ReasoningContinuation> = None;
             let mut final_error: Option<String> = None;
@@ -1676,7 +1532,6 @@ fn spawn_turn(
             let mut errored = false;
 
             loop {
-                iterations += 1;
                 let history = match chats
                     .request_history_snapshot_for_model(&chat_id, &active_model)
                     .await
@@ -1698,7 +1553,6 @@ fn spawn_turn(
                     tracing::info!(
                         target: "openai_provider::turn",
                         chat_id = %chat_id,
-                        iteration = iterations,
                         history_len = history.len(),
                         roles = ?history.iter().map(|m| m.role()).collect::<Vec<_>>(),
                         "history snapshot for turn iteration",
@@ -1886,117 +1740,13 @@ fn spawn_turn(
                                 .append_for_model(&chat_id, &active_model, assistant)
                                 .await;
 
-                            // Stage 1+ (chat.complete API): defer the tool
-                            // loop to the caller. reasoner-graph dispatches
-                            // tools via tool-executor + tool-gate; the
-                            // adapter reasoner translates ToolResults back
-                            // into chat.append messages on the next firing.
-                            // Running our own tool loop here would race
-                            // those external dispatches and our internal
-                            // tool-id broker would wait
-                            // TOOL_RESULT_TIMEOUT (120s) for a tool.result
-                            // that never matches because the gate-side ids
-                            // are minted independently. Yield by returning
-                            // the tool_calls in chat.complete.result.
-                            if !legacy_default_chat {
-                                final_text = outcome.full_text;
-                                final_reasoning = outcome.reasoning_text;
-                                final_reasoning_continuation = outcome.reasoning_continuation;
-                                final_finish_reason = outcome.finish_reason;
-                                final_tool_calls = outcome.tool_calls;
-                                break;
-                            }
-
-                            // Legacy `<prefix>.prompt` API: run each tool
-                            // call (sequentially — the API requires every
-                            // call's tool message to be present before the
-                            // next chat-completions request, so there's no
-                            // win in parallelism for a single round trip).
-                            //
-                            // Capture the call ids upfront so an interrupt
-                            // partway through can synthesise tool_result
-                            // messages for the cancelled tool AND any
-                            // unstarted ones — the assistant turn pushed
-                            // earlier carried every tool_call, and the
-                            // OpenAI history shape requires a matching
-                            // tool message per call. Without this, the
-                            // next user submit would fail validation with
-                            // "tool_call has no tool message".
-                            let tool_call_ids: Vec<String> =
-                                outcome.tool_calls.iter().map(|tc| tc.id.clone()).collect();
-                            let mut tool_loop_failed = false;
-                            let mut cancelled_idx: Option<usize> = None;
-                            for (idx, tc) in outcome.tool_calls.into_iter().enumerate() {
-                                let tool_step = run_one_tool_call_published(
-                                    &catalog,
-                                    &broker,
-                                    &out_tx,
-                                    &cancel_token,
-                                    legacy_tool_policy.as_deref().unwrap_or_default(),
-                                    tc,
-                                )
-                                .await;
-                                match tool_step {
-                                    ToolStepOutcome::Result { id, content } => {
-                                        let _ = chats.push_tool_result(&chat_id, id, content).await;
-                                    }
-                                    ToolStepOutcome::Cancelled { id } => {
-                                        let _ = chats
-                                            .push_tool_result(
-                                                &chat_id,
-                                                id,
-                                                "(tool was interrupted by the user)".to_owned(),
-                                            )
-                                            .await;
-                                        interrupted = true;
-                                        tool_loop_failed = true;
-                                        cancelled_idx = Some(idx);
-                                        break;
-                                    }
-                                }
-                            }
-                            if let Some(c_idx) = cancelled_idx {
-                                for unstarted_id in tool_call_ids.iter().skip(c_idx + 1) {
-                                    let _ = chats
-                                    .push_tool_result(
-                                        &chat_id,
-                                        unstarted_id.clone(),
-                                        "(tool not run; previous tool call in this turn was interrupted)"
-                                            .to_owned(),
-                                    )
-                                    .await;
-                                }
-                            }
-
-                            if tool_loop_failed {
-                                final_finish_reason = Some("interrupted".to_string());
-                                break;
-                            }
-
-                            if iterations >= TOOL_LOOP_MAX_ITERATIONS {
-                                tracing::warn!(
-                                    cap = TOOL_LOOP_MAX_ITERATIONS,
-                                    "tool-loop iteration cap hit; aborting turn"
-                                );
-                                errored = true;
-                                final_finish_reason = Some("error".to_string());
-                                // Emit the cap diagnostic via turn.error
-                                // *after* the stream.end — same pattern as
-                                // existing failure paths.
-                                let _ = out_tx
-                                    .send(PluginOutgoing::event(turn_error_body(
-                                        &config,
-                                        &format!(
-                                            "tool-loop iteration cap hit ({} iterations); aborting",
-                                            TOOL_LOOP_MAX_ITERATIONS
-                                        ),
-                                    )))
-                                    .await;
-                                break;
-                            }
-                            // Loop back: another chat-completions call with the
-                            // tool result(s) appended to history.
-                            continue;
+                            // Return tool calls to the caller, which owns execution.
+                            final_text = outcome.full_text;
+                            final_reasoning = outcome.reasoning_text;
+                            final_reasoning_continuation = outcome.reasoning_continuation;
+                            final_finish_reason = outcome.finish_reason;
+                            final_tool_calls = outcome.tool_calls;
+                            break;
                         }
 
                         // No tool calls — the turn is done.
@@ -2021,7 +1771,6 @@ fn spawn_turn(
                         // model is "I sent a message, the model should reply" —
                         // surfacing the raw 400 fails that. Mark the model as
                         // tools-incapable for the rest of this process and the
-                        // chat as tools-off so subsequent iterations + future
                         // turns skip the round-trip, then `continue` to retry
                         // *this* iteration with no tools array. The retry can't
                         // re-enter this arm because the next iteration's
@@ -2036,7 +1785,6 @@ fn spawn_turn(
                         );
                         chats.mark_model_tools_unsupported(&active_model).await;
                         let _ = chats.set_tool_allowlist(&chat_id, Some(vec![])).await;
-                        iterations = iterations.saturating_sub(1);
                         continue;
                     }
                     Err(e) => {
@@ -2148,20 +1896,14 @@ fn spawn_turn(
                     .await;
             }
 
-            // Explicit `chat.complete` path: emit a closing
-            // `<prefix>.chat.complete.result` carrying the
-            // generic-provider.ProviderOut-shaped output. Legacy
-            // `<prefix>.prompt` path skips it — the chat plugin reads
-            // stream.end directly and doesn't speak the chat.* protocol
-            // yet.
-            if !legacy_default_chat && errored {
+            if errored {
                 let message = final_error
                     .as_deref()
                     .unwrap_or("provider turn failed")
                     .to_owned();
                 let body = chat_error_body_msg(&config, &chat_id, message);
                 let _ = out_tx.send(PluginOutgoing::event(body)).await;
-            } else if !legacy_default_chat {
+            } else {
                 let body = chat_complete_result_body(
                     &config,
                     &chat_id,
@@ -2178,7 +1920,6 @@ fn spawn_turn(
         };
         let result = out_tx.run(&wire, rx, &stop, work).await;
         cancel.cancellation_token().cancel();
-        broker.reap_abandoned().await;
         let terminal = if result.is_err()
             && !cancel.is_suppressed()
             && !stop.is_cancelled()
@@ -2187,11 +1928,7 @@ fn spawn_turn(
                 .err()
                 .is_some_and(|error| error.recoverable())
         {
-            let body = if legacy_default_chat {
-                turn_error_body(&config, ADMISSION_FAILURE)
-            } else {
-                chat_error_body_msg(&config, &chat_id, ADMISSION_FAILURE.to_owned())
-            };
+            let body = chat_error_body_msg(&config, &chat_id, ADMISSION_FAILURE.to_owned());
             publisher::terminal(
                 &wire,
                 &stop,
@@ -2216,169 +1953,6 @@ fn spawn_turn(
     });
 }
 
-/// Outcome of running a single tool call inside the agent loop. The
-/// content carries either the tool's `output` (success) or its `error`
-/// message (failure) — both are fed back to the model verbatim, since
-/// from the model's POV "the tool said X" is the same shape regardless
-/// of who labelled it an error.
-enum ToolStepOutcome {
-    Result { id: String, content: String },
-    Cancelled { id: String },
-}
-
-/// Run a single tool call: emit `chat.tool.start`, route the
-/// `<plugin>.tool.invoke`, await the matching `tool.result`, emit
-/// `chat.tool.end`. Returns the content the model should see in the
-/// follow-up request.
-async fn run_one_tool_call_published(
-    catalog: &Arc<ToolCatalog>,
-    broker: &Arc<ToolBroker>,
-    out_tx: &Publisher,
-    cancel: &tokio_util::sync::CancellationToken,
-    approval_policy: &str,
-    tc: ToolCall,
-) -> ToolStepOutcome {
-    let id = tc.id.clone();
-    let name = tc.function.name.clone();
-    let args_str = tc.function.arguments.clone();
-
-    let args_value: Value = match serde_json::from_str(&args_str) {
-        Ok(v) => v,
-        Err(e) => {
-            let err = format!(
-                "tool `{name}` arguments are not valid JSON: {e}. Raw arguments: {}",
-                snippet(&args_str)
-            );
-            let _ = out_tx
-                .send(PluginOutgoing::event(chat_tool_start_body(
-                    &id,
-                    &name,
-                    &Value::String(args_str),
-                )))
-                .await;
-            let _ = out_tx
-                .send(PluginOutgoing::event(chat_tool_end_body(&id, &err, true)))
-                .await;
-            return ToolStepOutcome::Result {
-                id: id.clone(),
-                content: err,
-            };
-        }
-    };
-    if !args_value.is_object() {
-        let err = format!(
-            "tool `{name}` arguments must be a JSON object; got {}. Raw arguments: {}",
-            json_type_name(&args_value),
-            snippet(&args_str)
-        );
-        let _ = out_tx
-            .send(PluginOutgoing::event(chat_tool_start_body(
-                &id,
-                &name,
-                &args_value,
-            )))
-            .await;
-        let _ = out_tx
-            .send(PluginOutgoing::event(chat_tool_end_body(&id, &err, true)))
-            .await;
-        return ToolStepOutcome::Result {
-            id: id.clone(),
-            content: err,
-        };
-    }
-
-    // chat.tool.start — emit `input` (the chat-contract's optional
-    // events section field name). The new tool-calling section in
-    // chat-contract.md uses `args`; we follow the existing nefor-chat
-    // consumer which reads `input`.
-    let _ = out_tx
-        .send(PluginOutgoing::event(chat_tool_start_body(
-            &id,
-            &name,
-            &args_value,
-        )))
-        .await;
-
-    // Resolve the owning plugin. If unknown — model hallucinated a
-    // tool that wasn't in the catalog — synthesize an immediate error.
-    let owner = match catalog.owner_of(&name).await {
-        Some(o) => o,
-        None => {
-            let err = format!("no tool plugin registered tool `{}`", name);
-            let _ = out_tx
-                .send(PluginOutgoing::event(chat_tool_end_body(&id, &err, true)))
-                .await;
-            return ToolStepOutcome::Result {
-                id: id.clone(),
-                content: err,
-            };
-        }
-    };
-
-    // Register the pending invocation BEFORE emitting the invoke,
-    // otherwise a fast-replying tool plugin can race us and
-    // `broker.deliver` would drop on the floor.
-    let rx = broker.register(id.clone()).await;
-    let _ = out_tx
-        .send(PluginOutgoing::event(tool_invoke_body(
-            &owner,
-            &id,
-            &name,
-            args_value,
-            approval_policy,
-        )))
-        .await;
-
-    // Await the matching tool.result OR cancellation OR timeout. The
-    // broker's oneshot fires on result; `cancel.cancelled()` fires on
-    // user interrupt; the sleep is the safety-net.
-    let result = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => {
-            broker.cancel(&id).await;
-            return ToolStepOutcome::Cancelled { id: id.clone() };
-        }
-        r = rx => r.ok(),
-        _ = tokio::time::sleep(TOOL_RESULT_TIMEOUT) => {
-            broker.cancel(&id).await;
-            let err = format!(
-                "tool `{}` did not reply within {}s",
-                name,
-                TOOL_RESULT_TIMEOUT.as_secs()
-            );
-            let _ = out_tx
-                .send(PluginOutgoing::event(chat_tool_end_body(
-                    &id, &err, true,
-                )))
-                .await;
-            return ToolStepOutcome::Result {
-                id,
-                content: err,
-            };
-        }
-    };
-
-    let (content, is_error) = match result {
-        Some(ToolResult {
-            output: Some(out), ..
-        }) => (out, false),
-        Some(ToolResult {
-            error: Some(err), ..
-        }) => (err, true),
-        Some(_) => ("tool replied without output or error".into(), true),
-        // Receiver dropped without a result — broker contract violation
-        // OR the broker was cancelled. Treat as error.
-        None => ("tool reply channel closed".into(), true),
-    };
-
-    let _ = out_tx
-        .send(PluginOutgoing::event(chat_tool_end_body(
-            &id, &content, is_error,
-        )))
-        .await;
-    ToolStepOutcome::Result { id, content }
-}
-
 fn snippet(s: &str) -> String {
     if s.len() <= 200 {
         s.to_owned()
@@ -2392,42 +1966,6 @@ fn valid_tool_call_arguments(call: &ToolCall) -> bool {
         serde_json::from_str::<Value>(&call.function.arguments),
         Ok(Value::Object(_))
     )
-}
-
-fn json_type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
-fn tool_output_for_text_model(value: &Value) -> String {
-    if let Some(s) = value.as_str() {
-        return s.to_owned();
-    }
-
-    if value.get("type").and_then(Value::as_str) == Some("media") {
-        let media_type = value
-            .get("media_type")
-            .and_then(Value::as_str)
-            .unwrap_or("media");
-        if media_type.starts_with("image/") {
-            let filename = value
-                .get("filename")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("image");
-            return format!(
-                "ERROR: Cannot read \"{filename}\" (this model does not support image input). Inform the user."
-            );
-        }
-    }
-
-    value.to_string()
 }
 
 /// Extract a human-friendly message from an HTTP error body. The
@@ -3144,56 +2682,6 @@ fn register_into_entry(in_type: &str, out_type: &str, handler: &str) -> Value {
     entry.insert("out".into(), Value::String(out_type.into()));
     entry.insert("handler".into(), Value::String(handler.into()));
     Value::Object(entry)
-}
-
-/// Build a `chat.tool.start` body. Fields match the `chat.*` section of
-/// `docs/chat-contract.md` (the optional events list — `id`, `name`,
-/// `input`). The new tool-calling section uses `args`; we send `input`
-/// to match the existing nefor-chat UI consumer (which reads `input`).
-fn chat_tool_start_body(id: &str, name: &str, input: &Value) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("kind".into(), Value::String("chat.tool.start".into()));
-    m.insert("id".into(), Value::String(id.to_owned()));
-    m.insert("name".into(), Value::String(name.to_owned()));
-    m.insert("input".into(), input.clone());
-    m
-}
-
-/// Build a `chat.tool.end` body. `error: bool` matches what nefor-chat
-/// expects (red-tints the row when true).
-fn chat_tool_end_body(id: &str, output: &str, error: bool) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("kind".into(), Value::String("chat.tool.end".into()));
-    m.insert("id".into(), Value::String(id.to_owned()));
-    m.insert("output".into(), Value::String(output.to_owned()));
-    m.insert("error".into(), Value::Bool(error));
-    m
-}
-
-/// Build a `<plugin>.tool.invoke` body. The kind is prefix-routed by
-/// the engine to deliver only to the named plugin (see
-/// `examples/nefor-agent/ncp.lua` `handle_event`).
-fn tool_invoke_body(
-    plugin: &str,
-    id: &str,
-    name: &str,
-    args: Value,
-    approval_policy: &str,
-) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{plugin}.tool.invoke")),
-    );
-    m.insert("id".into(), Value::String(id.to_owned()));
-    m.insert("name".into(), Value::String(name.to_owned()));
-    m.insert("args".into(), args);
-    // The policy the prompt's sender stated; the gate decides the call from it.
-    m.insert(
-        "approval_policy".into(),
-        Value::String(approval_policy.to_owned()),
-    );
-    m
 }
 
 async fn send_event(

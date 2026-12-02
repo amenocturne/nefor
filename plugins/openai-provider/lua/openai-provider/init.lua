@@ -58,7 +58,6 @@ function M.translator(name)
     login_requested         = prefix .. "login_requested",
     logout_requested        = prefix .. "logout_requested",
     interrupt               = prefix .. "interrupt",
-    prompt                  = prefix .. "prompt",
   }
 
   local injected_static = false
@@ -186,11 +185,7 @@ function M.translator(name)
       return body
     end
 
-    -- The openai-provider binary doesn't speak the UI-shaped prompt
-    -- contract: prompts arrive via tool.invoke + the binary's own
-    -- chat.complete flow. Drop on delivery so a stale fan-out wiring
-    -- can't accidentally re-introduce the legacy path. Single-chat
-    -- cancel still uses chat.interrupt below.
+    -- The compositor supplies model input; UI submissions are not provider requests.
     if k == chat_protocol.submitted.kind or k == chat_protocol.interrupt_all.kind then
       return nil
     elseif k == chat_protocol.cancel_requested.kind then

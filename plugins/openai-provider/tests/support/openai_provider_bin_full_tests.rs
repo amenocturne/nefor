@@ -87,7 +87,6 @@
             completions: &'a Arc<CompletionRuns>,
             auth: &'a Arc<AuthStore>,
             catalog: &'a Arc<ToolCatalog>,
-            broker: &'a Arc<ToolBroker>,
         }
 
         async fn read_request(stream: &mut tokio::net::TcpStream) -> Value {
@@ -154,7 +153,6 @@
                 deps.completions,
                 deps.auth,
                 deps.catalog,
-                deps.broker,
                 config,
                 client,
                 tx,
@@ -221,13 +219,11 @@
         let chats = fresh_chats("test-model");
         let completions = Arc::new(CompletionRuns::new());
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let deps = DirectTestDeps {
             chats: &chats,
             completions: &completions,
             auth: &auth,
             catalog: &catalog,
-            broker: &broker,
         };
         let mut config = cfg("ollama");
         config.base_url = format!("http://{addr}");
@@ -278,7 +274,6 @@
         let (auth, tx, mut rx) = auth_test_rig(Some("envkey"));
         let chats = fresh_chats("any");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let mut config = cfg("ollama");
         config.base_url = format!("http://{}", addr);
         let client = reqwest::Client::builder().build().expect("client");
@@ -288,7 +283,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -310,92 +304,6 @@
         // Sorted alphabetically.
         assert_eq!(arr[0].as_str(), Some("llama3:8b"));
         assert_eq!(arr[1].as_str(), Some("qwen2.5-coder:7b"));
-    }
-
-    /// End-to-end: queue a tool call, simulate a fast tool reply via
-    /// the broker, and verify run_one_tool_call emits the right
-    /// chat.tool.start / <plugin>.tool.invoke / chat.tool.end sequence.
-    #[tokio::test]
-    async fn run_one_tool_call_routes_invoke_then_emits_end_on_success() {
-        let catalog = Arc::new(ToolCatalog::new());
-        catalog
-            .register_from(
-                "basic-tools",
-                vec![openai_provider::catalog::ToolSpec {
-                    name: "read_file".into(),
-                    owner: "basic-tools".into(),
-                    description: "Read a file.".into(),
-                    parameters: serde_json::json!({"type": "object"}),
-                    execution: openai_provider::catalog::ToolExecution::Routed,
-                }],
-            )
-            .await;
-        let broker = Arc::new(ToolBroker::new());
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(16);
-        let cancel = tokio_util::sync::CancellationToken::new();
-
-        let tc = ToolCall {
-            id: "call_1".into(),
-            kind: "function".into(),
-            function: ToolCallFunction {
-                name: "read_file".into(),
-                arguments: "{\"path\":\"/tmp/x\"}".into(),
-            },
-        };
-
-        // Spawn the tool runner; meanwhile deliver a result via the
-        // broker as if the tool plugin had replied.
-        let broker_clone = broker.clone();
-        let runner = tokio::spawn(async move {
-            run_one_tool_call(&catalog, &broker_clone, &tx, &cancel, tc).await
-        });
-
-        // Give the runner a tick to register pending + emit invoke.
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        broker
-            .deliver(ToolResult {
-                id: "call_1".into(),
-                output: Some("file body".into()),
-                error: None,
-            })
-            .await;
-
-        let outcome = runner.await.expect("runner");
-        match outcome {
-            ToolStepOutcome::Result { id, content } => {
-                assert_eq!(id, "call_1");
-                assert_eq!(content, "file body");
-            }
-            ToolStepOutcome::Cancelled { .. } => panic!("unexpected cancel"),
-        }
-
-        // Inspect the event sequence.
-        let mut events = Vec::new();
-        while let Ok(msg) = rx.try_recv() {
-            let line = msg.to_line();
-            let v: Value = serde_json::from_str(&line).expect("json");
-            if v.get("type").and_then(Value::as_str) == Some("event") {
-                events.push(v.get("body").unwrap().clone());
-            }
-        }
-        assert_eq!(events.len(), 3, "start + invoke + end");
-        assert_eq!(
-            events[0].get("kind").and_then(Value::as_str),
-            Some("chat.tool.start")
-        );
-        assert_eq!(
-            events[1].get("kind").and_then(Value::as_str),
-            Some("basic-tools.tool.invoke")
-        );
-        assert_eq!(
-            events[2].get("kind").and_then(Value::as_str),
-            Some("chat.tool.end")
-        );
-        assert_eq!(
-            events[2].get("output").and_then(Value::as_str),
-            Some("file body")
-        );
-        assert_eq!(events[2].get("error").and_then(Value::as_bool), Some(false));
     }
 
     /// Regression for the cancel-mid-stream contract: when a `/cancel`
@@ -481,7 +389,6 @@
         let (auth, tx, mut rx) = auth_test_rig(Some("envkey"));
         let chats = fresh_chats("test-model");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let mut config = cfg("ollama");
         config.base_url = format!("http://{}", addr);
         let client = reqwest::Client::builder().build().expect("client");
@@ -497,7 +404,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -526,7 +432,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -545,7 +450,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -735,7 +639,6 @@
         let (auth, tx, mut rx) = auth_test_rig(Some("envkey"));
         let chats = fresh_chats("test-model");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let mut config = cfg("ollama");
         config.base_url = format!("http://{}", addr);
         let client = reqwest::Client::builder().build().expect("client");
@@ -749,7 +652,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -774,7 +676,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -813,7 +714,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -917,7 +817,6 @@
         let (auth, tx, mut rx) = auth_test_rig(Some("envkey"));
         let chats = fresh_chats("test-model");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let mut config = cfg("ollama");
         config.base_url = format!("http://{}", addr);
         let client = reqwest::Client::builder().build().expect("client");
@@ -930,7 +829,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -954,7 +852,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -973,7 +870,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1119,7 +1015,6 @@
                 ],
             )
             .await;
-        let broker = Arc::new(ToolBroker::new());
         let mut config = cfg("ollama");
         config.base_url = format!("http://{}", addr);
         let client = reqwest::Client::builder().build().expect("client");
@@ -1139,7 +1034,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1164,7 +1058,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1183,7 +1076,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1328,7 +1220,6 @@
         let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(64);
         let chats = fresh_chats("test-model");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let mut config = cfg("ollama");
         config.base_url = format!("http://{}", addr);
         let client = reqwest::Client::builder().build().expect("client");
@@ -1338,7 +1229,6 @@
             let chats = chats.clone();
             let auth = auth.clone();
             let catalog = catalog.clone();
-            let broker = broker.clone();
             let config = config.clone();
             let client = client.clone();
             let tx = tx.clone();
@@ -1347,7 +1237,6 @@
                     &chats,
                     &auth,
                     &catalog,
-                    &broker,
                     &config,
                     &client,
                     &tx,
@@ -1547,13 +1436,12 @@
         chats.push_user(&chat_id, "answer".into()).await.expect("input");
         let auth = Arc::new(AuthStore::from_env_key(None));
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let client = reqwest::Client::new();
         let (wire, mut output) = mpsc::channel(32);
         let tasks = Arc::new(publisher::Tasks::default());
         publisher::TASKS.scope(tasks.clone(), async {
             for expected in ["fixture.chat.error", "fixture.chat.complete.result"] {
-                start_completion_turn(&chats, &auth, &catalog, &broker, &config, &client, &wire, chat_id.clone(), None, Vec::new(), Some(serde_json::json!({"type":"json_object"}))).await.expect("start");
+                start_completion_turn(&chats, &auth, &catalog, &config, &client, &wire, chat_id.clone(), Vec::new(), Some(serde_json::json!({"type":"json_object"}))).await.expect("start");
                 let terminal = tokio::time::timeout(Duration::from_secs(20), async {
                     loop {
                         let body = match output.recv().await.expect("output").body { Body::Event(body) => body, _ => panic!("event") };
@@ -1585,12 +1473,11 @@
         let completions = Arc::new(CompletionRuns::new());
         let auth = Arc::new(AuthStore::from_env_key(None));
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let client = reqwest::Client::new();
         let (wire, mut output) = mpsc::channel(32);
         let tasks = Arc::new(publisher::Tasks::default());
         publisher::TASKS.scope(tasks.clone(), async {
-            start_completion_turn(&chats, &auth, &catalog, &broker, &config, &client, &wire, chat_id.clone(), None, Vec::new(), None).await.expect("start");
+            start_completion_turn(&chats, &auth, &catalog, &config, &client, &wire, chat_id.clone(), Vec::new(), None).await.expect("start");
             dispatch_completion_request(&completions, &auth, &catalog, &config, &client, &wire, &make_event_body("fixture.completion.request", &[("request_id", Value::String("shutdown-request".into())), ("messages", serde_json::json!([{"role":"user", "content":"answer"}]))])).await.expect("completion");
         }).await;
         let (mut first, _) = listener.accept().await.expect("first HTTP request");

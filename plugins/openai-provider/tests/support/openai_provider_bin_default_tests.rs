@@ -273,7 +273,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -285,7 +284,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -310,7 +308,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -319,7 +316,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -341,7 +337,6 @@
         let (auth, tx, mut rx) = auth_test_rig(Some("envkey"));
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -350,7 +345,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -379,7 +373,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -388,7 +381,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -408,7 +400,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -446,7 +437,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("initial-model");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -458,7 +448,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -483,7 +472,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("seed");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -492,7 +480,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -571,7 +558,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -580,7 +566,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -597,49 +582,6 @@
 
     // --- Tool-calling event shapes -----------------------------------
 
-    #[test]
-    fn chat_tool_start_body_uses_input_field_per_chat_contract() {
-        let args = serde_json::json!({"path": "/tmp/x"});
-        let b = chat_tool_start_body("call_1", "read_file", &args);
-        assert_eq!(
-            b.get("kind").and_then(Value::as_str),
-            Some("chat.tool.start")
-        );
-        assert_eq!(b.get("id").and_then(Value::as_str), Some("call_1"));
-        assert_eq!(b.get("name").and_then(Value::as_str), Some("read_file"));
-        assert_eq!(b.get("input"), Some(&args));
-    }
-
-    #[test]
-    fn chat_tool_end_body_carries_output_and_error_bool() {
-        let b = chat_tool_end_body("call_1", "result text", false);
-        assert_eq!(b.get("kind").and_then(Value::as_str), Some("chat.tool.end"));
-        assert_eq!(b.get("id").and_then(Value::as_str), Some("call_1"));
-        assert_eq!(b.get("output").and_then(Value::as_str), Some("result text"));
-        assert_eq!(b.get("error").and_then(Value::as_bool), Some(false));
-
-        let err_body = chat_tool_end_body("call_2", "boom", true);
-        assert_eq!(err_body.get("error").and_then(Value::as_bool), Some(true));
-    }
-
-    #[test]
-    fn tool_invoke_body_uses_plugin_prefix_routing() {
-        let args = serde_json::json!({"path": "/tmp/x"});
-        let b = tool_invoke_body("basic-tools", "call_1", "read_file", args.clone(), "ReadOnly");
-        assert_eq!(
-            b.get("kind").and_then(Value::as_str),
-            Some("basic-tools.tool.invoke")
-        );
-        assert_eq!(b.get("id").and_then(Value::as_str), Some("call_1"));
-        assert_eq!(b.get("name").and_then(Value::as_str), Some("read_file"));
-        assert_eq!(b.get("args"), Some(&args));
-        assert_eq!(
-            b.get("approval_policy").and_then(Value::as_str),
-            Some("ReadOnly"),
-            "the prompt's stated policy travels with its tool calls"
-        );
-    }
-
     // --- Catalog wiring through dispatch ----------------------------
 
     #[tokio::test]
@@ -647,7 +589,6 @@
         let (auth, tx, _rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -666,7 +607,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -678,260 +618,27 @@
 
         let tools = catalog.to_openai_tools().await;
         assert_eq!(tools.len(), 1);
-        assert_eq!(
-            catalog.owner_of("read_file").await.as_deref(),
-            Some("basic-tools")
-        );
-    }
-
-    #[tokio::test]
-    async fn dispatch_tool_result_delivers_to_pending_invocation() {
-        let (auth, tx, _rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        // Register a pending invocation, then deliver a tool.result via
-        // dispatch_event.
-        let rx_pending = broker.register("call_xyz".into()).await;
-        let body = make_event_body(
-            "tool.result",
-            &[
-                ("id", Value::String("call_xyz".into())),
-                ("output", Value::String("file contents".into())),
-            ],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &broker,
-            &config,
-            &client,
-            &tx,
-            &from_plugin("basic-tools"),
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let result = rx_pending.await.expect("oneshot resolved");
-        assert_eq!(result.id, "call_xyz");
-        assert_eq!(result.output.as_deref(), Some("file contents"));
-        assert!(result.error.is_none());
+        let advertised = catalog.project_names(&["read_file".into()]).await;
+        assert_eq!(advertised[0].owner, "basic-tools");
     }
 
     #[test]
-    fn media_tool_output_becomes_user_visible_error_for_text_model() {
-        let output = serde_json::json!({
-            "type": "media",
-            "media_type": "image/png",
-            "filename": "diagram.png",
-            "data": "abc"
-        });
-        let text = tool_output_for_text_model(&output);
-        assert_eq!(
-            text,
-            "ERROR: Cannot read \"diagram.png\" (this model does not support image input). Inform the user."
-        );
-    }
-
-    #[tokio::test]
-    async fn dispatch_tool_result_with_error_string_routes_through() {
-        let (auth, tx, _rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let rx_pending = broker.register("call_err".into()).await;
-        let body = make_event_body(
-            "tool.result",
-            &[
-                ("id", Value::String("call_err".into())),
-                ("error", Value::String("file not found".into())),
-            ],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &broker,
-            &config,
-            &client,
-            &tx,
-            &from_plugin("basic-tools"),
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let result = rx_pending.await.expect("resolved");
-        assert!(result.output.is_none());
-        assert_eq!(result.error.as_deref(), Some("file not found"));
-    }
-
-    #[tokio::test]
-    async fn dispatch_tool_result_for_unknown_id_is_silently_dropped() {
-        let (auth, tx, _rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let body = make_event_body(
-            "tool.result",
-            &[
-                ("id", Value::String("never-registered".into())),
-                ("output", Value::String("x".into())),
-            ],
-        );
-        // Just must not error. There's no caller to address.
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &broker,
-            &config,
-            &client,
-            &tx,
-            &from_plugin("basic-tools"),
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-    }
-
-    #[tokio::test]
-    async fn run_one_tool_call_emits_error_end_on_unknown_tool() {
-        let catalog = Arc::new(ToolCatalog::new()); // empty
-        let broker = Arc::new(ToolBroker::new());
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(16);
-        let cancel = tokio_util::sync::CancellationToken::new();
-
-        let tc = ToolCall {
-            id: "call_1".into(),
-            kind: "function".into(),
-            function: ToolCallFunction {
-                name: "nonexistent".into(),
-                arguments: "{}".into(),
-            },
-        };
-        let outcome = run_one_tool_call(&catalog, &broker, &tx, &cancel, tc).await;
-        match outcome {
-            ToolStepOutcome::Result { id, content } => {
-                assert_eq!(id, "call_1");
-                assert!(content.contains("nonexistent"));
-            }
-            ToolStepOutcome::Cancelled { .. } => panic!("unexpected cancel"),
-        }
-        // chat.tool.start, then chat.tool.end with error=true. No
-        // tool.invoke (no owner).
-        let mut events = Vec::new();
-        while let Ok(msg) = rx.try_recv() {
-            let line = msg.to_line();
-            let v: Value = serde_json::from_str(&line).expect("json");
-            if v.get("type").and_then(Value::as_str) == Some("event") {
-                events.push(v.get("body").unwrap().clone());
-            }
-        }
-        assert_eq!(events.len(), 2);
-        assert_eq!(
-            events[0].get("kind").and_then(Value::as_str),
-            Some("chat.tool.start")
-        );
-        assert_eq!(
-            events[1].get("kind").and_then(Value::as_str),
-            Some("chat.tool.end")
-        );
-        assert_eq!(events[1].get("error").and_then(Value::as_bool), Some(true));
-    }
-
-    #[test]
-    fn legacy_history_normalizes_malformed_tool_arguments_but_execution_keeps_raw_feedback() {
+    fn history_serialization_normalizes_malformed_tool_arguments() {
         let raw = r#"{"path":"x""#;
-        let execution_call = ToolCall {
+        let call = ToolCall {
             id: "call-bad".into(),
             kind: "function".into(),
-            function: ToolCallFunction {
+            function: openai_provider::openai::ToolCallFunction {
                 name: "read_file".into(),
                 arguments: raw.into(),
             },
         };
-        assert_eq!(execution_call.function.arguments, raw);
-        let request = serde_json::to_value(Message::assistant_tool_calls(vec![execution_call]))
+        let request = serde_json::to_value(Message::assistant_tool_calls(vec![call]))
             .expect("serialize provider history");
         let arguments = request["tool_calls"][0]["function"]["arguments"]
             .as_str()
             .expect("arguments string");
         assert_eq!(serde_json::from_str::<Value>(arguments).unwrap(), raw);
-    }
-
-    #[tokio::test]
-    async fn run_one_tool_call_reports_malformed_arguments_to_model() {
-        let catalog = Arc::new(ToolCatalog::new());
-        catalog
-            .register_from(
-                "basic-tools",
-                vec![openai_provider::catalog::ToolSpec {
-                    name: "read_file".into(),
-                    owner: "basic-tools".into(),
-                    description: "Read a file.".into(),
-                    parameters: serde_json::json!({"type": "object"}),
-                    execution: openai_provider::catalog::ToolExecution::Routed,
-                }],
-            )
-            .await;
-        let broker = Arc::new(ToolBroker::new());
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(16);
-        let cancel = tokio_util::sync::CancellationToken::new();
-
-        let tc = ToolCall {
-            id: "call_bad".into(),
-            kind: "function".into(),
-            function: ToolCallFunction {
-                name: "read_file".into(),
-                arguments: "{\"path\":".into(),
-            },
-        };
-
-        let outcome = run_one_tool_call(&catalog, &broker, &tx, &cancel, tc).await;
-        match outcome {
-            ToolStepOutcome::Result { id, content } => {
-                assert_eq!(id, "call_bad");
-                assert!(content.contains("not valid JSON"), "{content}");
-                assert!(content.contains("Raw arguments: {\"path\":"), "{content}");
-            }
-            ToolStepOutcome::Cancelled { .. } => panic!("unexpected cancel"),
-        }
-
-        let mut events = Vec::new();
-        while let Ok(msg) = rx.try_recv() {
-            let line = msg.to_line();
-            let v: Value = serde_json::from_str(&line).expect("json");
-            if v.get("type").and_then(Value::as_str) == Some("event") {
-                events.push(v.get("body").unwrap().clone());
-            }
-        }
-        assert_eq!(events.len(), 2, "start + error end, no tool.invoke");
-        assert_eq!(
-            events[0].get("kind").and_then(Value::as_str),
-            Some("chat.tool.start")
-        );
-        assert_eq!(
-            events[1].get("kind").and_then(Value::as_str),
-            Some("chat.tool.end")
-        );
-        assert_eq!(events[1].get("error").and_then(Value::as_bool), Some(true));
-        assert!(events[1]
-            .get("output")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .contains("not valid JSON"));
     }
 
     // --- New explicit chat.* API -------------------------------------
@@ -941,7 +648,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -956,7 +662,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -991,7 +696,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -1008,7 +712,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1035,7 +738,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -1053,7 +755,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1084,7 +785,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
         let chat_id = ChatId::new("empty-tool-results");
@@ -1133,7 +833,6 @@
                 &chats,
                 &auth,
                 &catalog,
-                &broker,
                 &config,
                 &client,
                 &tx,
@@ -1176,7 +875,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
         let chat_id = ChatId::new("restored-whitespace-tool-result");
@@ -1205,7 +903,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1239,7 +936,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("initial-model");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let mut config = cfg("ollama");
         config.model = Some("initial-model".into());
         let client = reqwest::Client::new();
@@ -1249,7 +945,7 @@
             &[("model", Value::String("selected-model".into()))],
         );
         dispatch_event(
-            &chats, &auth, &catalog, &broker, &config, &client, &tx, &sender, &switch,
+            &chats, &auth, &catalog, &config, &client, &tx, &sender, &switch,
         )
         .await
         .expect("switch default model");
@@ -1272,7 +968,7 @@
             ],
         );
         dispatch_event(
-            &chats, &auth, &catalog, &broker, &config, &client, &tx, &sender, &restore,
+            &chats, &auth, &catalog, &config, &client, &tx, &sender, &restore,
         )
         .await
         .expect("restore");
@@ -1301,7 +997,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
         let chat_id = ChatId::new("append-malformed");
@@ -1330,7 +1025,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1351,7 +1045,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
         let raw = r#"{"path":"x""#;
@@ -1375,7 +1068,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1397,7 +1089,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -1414,7 +1105,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1447,7 +1137,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -1460,7 +1149,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1483,7 +1171,6 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -1500,7 +1187,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1520,52 +1206,23 @@
     }
 
     #[tokio::test]
-    async fn legacy_prompt_creates_default_chat_lazily() {
-        // The chat-app flow: nefor-chat sends `<prefix>.prompt`. Before
-        // any chat exists, this must seed the per-prefix default chat
-        // and append the user's text to it. We can't drive a real HTTP
-        // turn from a unit test (no upstream), so we observe the
-        // pre-turn state mutations by creating the chat ourselves with
-        // a non-default model and asserting the prompt's text landed in
-        // the default-chat history. Here we just check that after
-        // dispatch the default chat exists.
-        let (auth, tx, _rx) = auth_test_rig(Some("envkey"));
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
+    async fn retired_prompt_does_not_start_a_turn() {
         let config = cfg("ollama");
-        // Point at a localhost address that won't accept — the spawned
-        // turn task hits a request error and exits cleanly. The
-        // dispatcher itself still returns Ok, which is what we assert.
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let body = make_event_body(
-            "ollama.prompt",
-            &[
-                ("text", Value::String("hi".into())),
-                ("approval_policy", Value::String("Default".into())),
-            ],
-        );
+        let chats = fresh_chats("m");
+        let (auth, tx, mut rx) = auth_test_rig(None);
+        let catalog = Arc::new(ToolCatalog::new());
+        let client = reqwest::Client::new();
+        let caller = from_plugin("caller");
+        let body = serde_json::json!({
+            "kind": "ollama.prompt", "text": "retired", "approval_policy": "Default"
+        });
         dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &broker,
-            &config,
-            &client,
-            &tx,
-            &from_plugin("nefor-chat"),
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let default_id = ChatId::default_for_prefix(&config.event_prefix());
-        assert!(chats.exists(&default_id).await);
-        let history = chats.history_snapshot(&default_id).await.expect("h");
-        assert_eq!(history.len(), 1);
-        assert_eq!(history[0].role(), "user");
-        assert_eq!(history[0].content(), Some("hi"));
+            &chats, &auth, &catalog, &config, &client, &tx, &caller,
+            body.as_object().expect("prompt object"),
+        ).await.expect("ignore unknown event");
+        let default_chat = ChatId::default_for_prefix(&config.event_prefix());
+        assert!(matches!(chats.request_history_snapshot(&default_chat).await, Err(ChatsError::NotFound(_))));
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -1821,7 +1478,7 @@
         let calls = vec![ToolCall {
             id: "call_1".into(),
             kind: "function".into(),
-            function: ToolCallFunction {
+            function: openai_provider::openai::ToolCallFunction {
                 name: "read_file".into(),
                 arguments: "{\"path\":\"/x\"}".into(),
             },
@@ -1877,7 +1534,6 @@
         let (auth, tx, _rx) = auth_test_rig(Some("envkey"));
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -1902,7 +1558,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1931,7 +1586,6 @@
         let (auth, tx, _rx) = auth_test_rig(Some("envkey"));
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -1953,7 +1607,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -1975,7 +1628,6 @@
         let (auth, tx, _rx) = auth_test_rig(Some("envkey"));
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -2000,7 +1652,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -2028,7 +1679,6 @@
         let (auth, tx, _rx) = auth_test_rig(Some("envkey"));
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -2053,7 +1703,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -2082,7 +1731,6 @@
         let (auth, tx, _rx) = auth_test_rig(Some("envkey"));
         let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
@@ -2102,7 +1750,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -2118,7 +1765,6 @@
             &chats,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,
@@ -2178,26 +1824,6 @@
         assert!(output.try_recv().is_err());
         drop(output);
         assert!(matches!(publisher::terminal(&wire, &CancellationToken::new(), &CancellationToken::new(), PluginOutgoing::event(completion_error_body(&config, "req", ADMISSION_FAILURE)), "output_admission").await, Err(TransportError::WriterClosed)));
-    }
-
-    #[tokio::test]
-    async fn rejected_tool_invoke_releases_broker_before_waiting_for_impossible_reply() {
-        let catalog = Arc::new(ToolCatalog::new());
-        catalog.register_from("tool-owner", ToolCatalog::parse_tools(&serde_json::json!([{"name":"large", "parameters":{"type":"object"}}]))).await;
-        let broker = Arc::new(ToolBroker::new());
-        let (wire, mut output) = mpsc::channel(16);
-        let (publisher, input) = Publisher::new(16);
-        let call = ToolCall { id: "call-large".into(), kind: "function".into(), function: ToolCallFunction { name: "large".into(), arguments: serde_json::json!({"value": "x".repeat(16 * 1024 * 1024)}).to_string() } };
-        // chat.tool.start includes a 200-byte input preview; the invoke owns
-        // the full arguments and must fail before the broker await.
-        let result = publisher.run(&wire, input, &CancellationToken::new(), async {
-            run_one_tool_call_published(&catalog, &broker, &publisher, &CancellationToken::new(), "Default", call).await;
-        }).await;
-        assert!(matches!(result, Err(publisher::OutputFailure::Transport(TransportError::FrameTooLarge { .. }))));
-        broker.reap_abandoned().await;
-        assert!(!broker.deliver(ToolResult { id: "call-large".into(), output: Some("late".into()), error: None }).await);
-        let events = drain(&mut output).await;
-        assert!(!events.iter().any(|body| body.get("kind").and_then(Value::as_str) == Some("tool-owner.tool.invoke")));
     }
 
     #[tokio::test]

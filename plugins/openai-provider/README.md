@@ -9,7 +9,7 @@ to run several providers in parallel.
 
 NCP can spawn the same executable any number of times under different plugin names. `openai-provider` is built around that: each spawn takes a `--name` CLI flag and uses that string as the **event-kind prefix** for everything it emits and consumes. So:
 
-- `--name ollama` -> emits `ollama.hello`, `ollama.stream.delta`, `ollama.stream.end`, `ollama.session.stats`, `ollama.turn.error`, `ollama.goodbye`; consumes chat-scoped `ollama.chat.*` events plus legacy `ollama.prompt`, `ollama.interrupt`, `ollama.reset`.
+- `--name ollama` -> emits `ollama.hello`, `ollama.stream.delta`, `ollama.stream.end`, `ollama.session.stats`, `ollama.turn.error`, `ollama.goodbye`; consumes chat-scoped `ollama.chat.*` events plus `ollama.interrupt` and `ollama.reset`.
 - `--name groq` -> same shape, but `groq.*`.
 - `--name openrouter` -> `openrouter.*`. Etc.
 
@@ -29,7 +29,7 @@ The current API is chat-scoped:
 4. Successful completion responses must be SSE (`Content-Type: text/event-stream`); non-stream JSON fails explicitly rather than being mistaken for an empty stream. Connection failures, transient HTTP 429 responses, and every HTTP 5xx response share a bounded retry budget. A 429 body that reports exhausted quota, credits, balance, or a billing hard limit is terminal and is never replayed. An SSE transport failure after HTTP success may use the same budget only before text, reasoning, or tool-call state exists; after that boundary it fails without replay. SSE frames become `<prefix>.stream.delta` and `<prefix>.stream.end`; token accounting becomes `<prefix>.session.stats`. Direct completion usage preserves optional standard token fields, nests every unknown upstream usage member under `usage.extensions`, rejects malformed or duplicate usage payloads, and carries the upstream completion ID when one was supplied.
 5. `<prefix>.chat.delete` drops the in-memory chat.
 
-The provider consumes `tool.register`, sends model `tool_calls` to the registered tool's `<plugin>.tool.invoke` endpoint, waits for matching `tool.result`, emits `chat.tool.start` / `chat.tool.end`, and loops until the model returns final text. This works with gated tools because `tool-gate` advertises itself as the tool entry point.
+The provider consumes `tool.register` for model-facing schemas and returns the model’s tool calls to the caller. The caller executes the tools and supplies their results as messages in the next completion request.
 
 `<prefix>.interrupt` cancels an in-flight HTTP request via a `CancellationToken`. The legacy default-chat path maps `chat.interrupt` -> `<prefix>.interrupt`, so an ESC keypress in the chat surface aborts the active turn. `<prefix>.reset` clears legacy default-chat history.
 
@@ -50,7 +50,7 @@ Completed arrays restored from history are not reinterpreted as streaming deltas
 - **Persistence** -- chat history lives in process memory. Restarting the plugin starts fresh.
 - **Resume** -- there is no `<prefix>.resume` analogue. Restart = blank slate.
 
-Legacy `<prefix>.prompt`, `<prefix>.interrupt`, and `<prefix>.reset` remain as default-chat compatibility events; new integrations should prefer `<prefix>.chat.*`.
+`<prefix>.interrupt` and `<prefix>.reset` remain available for chat control. The provider does not accept a standalone prompt event.
 
 ## Configuration
 
@@ -242,8 +242,7 @@ Some servers ride multiple semantic fields on the same chunk. The parser preserv
 
 - `<prefix>.chat.create` / `.chat.append` / `.chat.complete` / `.chat.delete` -- current chat-scoped API.
 - `<prefix>.model.set`, `<prefix>.models.list_requested` -- model selection/listing.
-- `tool.register`, `tool.result` -- maintain the tool catalog and receive tool outputs.
-- `<prefix>.prompt` `{ text }` -- legacy default-chat compatibility: append `text` as user message, fire request, stream back.
+- `tool.register` -- maintain the model-facing tool catalog.
 - `<prefix>.interrupt` -- cancel the in-flight request. The turn finalizes with `finish_reason: "interrupted"` and a `turn.error { message: "interrupted" }`.
 - `<prefix>.reset` -- clear legacy conversation history (no events emitted).
 - `<prefix>.auth.set` `{ token }` -- adopt `token` as the bearer for subsequent requests; transition to `connected`; emit `<prefix>.auth.status`. The token's source is recorded as "auth.set" so `<prefix>.logout_requested` knows it can be cleared. Empty tokens are ignored (no state change, no status emitted).
@@ -293,7 +292,7 @@ local ollama = mk("ollama")          -- transforms scoped to ollama.*
 local groq   = mk("groq")            -- transforms scoped to groq.*
 ```
 
-Each pair maps `<prefix>.stream.delta` -> `chat.stream.delta`, `<prefix>.stream.end` -> `chat.stream.end`, `<prefix>.session.stats` -> `chat.session.stats`, `<prefix>.auth.status` -> `chat.auth.status` (injecting `provider = name` so chat can group by provider), `<prefix>.turn.error` -> `chat.message.append { role = "system" }`, and drops the internal `<prefix>.hello` / `<prefix>.ready` / `<prefix>.goodbye` lifecycle events. In the other direction it maps `chat.input.submit` -> `<prefix>.prompt`, `chat.interrupt` -> `<prefix>.interrupt`, plus the auth-targeted events `chat.auth.set` -> `<prefix>.auth.set`, `chat.login_requested` -> `<prefix>.login_requested`, `chat.logout_requested` -> `<prefix>.logout_requested`. The auth-targeted events carry a `provider` field; the adapter forwards only when `provider == name` and drops otherwise, so the right plugin reacts when multiple providers are wired up. The `chat.interrupt` mapping is what makes the ESC interrupt path work end-to-end through the chat surface.
+Each pair maps `<prefix>.stream.delta` -> `chat.stream.delta`, `<prefix>.stream.end` -> `chat.stream.end`, `<prefix>.session.stats` -> `chat.session.stats`, `<prefix>.auth.status` -> `chat.auth.status` (injecting `provider = name` so chat can group by provider), `<prefix>.turn.error` -> `chat.message.append { role = "system" }`, and drops the internal `<prefix>.hello` / `<prefix>.ready` / `<prefix>.goodbye` lifecycle events. In the other direction it drops UI submissions and maps chat cancellation to `<prefix>.interrupt`, plus the auth-targeted events `chat.auth.set` -> `<prefix>.auth.set`, `chat.login_requested` -> `<prefix>.login_requested`, `chat.logout_requested` -> `<prefix>.logout_requested`. The auth-targeted events carry a `provider` field; the adapter forwards only when `provider == name` and drops otherwise, so the right plugin reacts when multiple providers are wired up. The `chat.interrupt` mapping is what makes the ESC interrupt path work end-to-end through the chat surface.
 
 ## Multi-instance pattern
 
@@ -310,9 +309,7 @@ Completion and chat turns own bounded progress publishers. Synchronous stream
 callbacks hand off to a 256-item invocation-local queue; queue-full is a terminal
 invocation failure, not a silent dropped delta. The publisher preserves order
 and stops the invocation on rejected progress, tool calls, or completed output.
-It drops the active HTTP stream, removes abandoned tool-result waiters, and
-releases only that request/turn's registry generation. Earlier bus output,
-provider requests, and external tool effects are not rolled back or replayed.
+It drops the active HTTP stream and releases only that request/turn’s registry generation. Earlier bus output and provider requests are not rolled back or replayed.
 
 With a live writer, a rejected invocation emits at most one small existing error:
 
@@ -320,8 +317,6 @@ With a live writer, a rejected invocation emits at most one small existing error
   caller's exact `request_id`. There is no separate `completion.error` event or
   replacement `id` correlation.
 - Chat completion: `<prefix>.chat.error` with the exact `chat_id`.
-- Legacy prompt: the existing `<prefix>.turn.error` shape, not a fabricated
-  completion request identity.
 
 These fallback events add `error_category="output_admission"` for frame rejection
 or `"output_backpressure"` for callback queue-full, and a constant diagnostic:

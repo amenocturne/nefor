@@ -37,7 +37,6 @@
         let chats = fresh_chats("test-model");
         let completions = Arc::new(CompletionRuns::new());
         let catalog = Arc::new(ToolCatalog::new());
-        let broker = Arc::new(ToolBroker::new());
         let mut config = cfg("ollama");
         config.base_url = format!("http://{addr}");
         let client = reqwest::Client::builder().build().expect("client");
@@ -61,7 +60,6 @@
             &completions,
             &auth,
             &catalog,
-            &broker,
             &config,
             &client,
             &tx,

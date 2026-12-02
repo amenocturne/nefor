@@ -110,16 +110,6 @@ impl ToolCatalog {
             .collect()
     }
 
-    pub async fn owner_of(&self, name: &str) -> Option<String> {
-        self.inner
-            .lock()
-            .await
-            .values()
-            .flat_map(|tools| tools.iter())
-            .find(|tool| tool.name == name && tool.execution.is_routed())
-            .map(|tool| tool.owner.clone())
-    }
-
     pub fn parse_tools(value: &Value) -> Vec<ToolSpec> {
         let Some(tools) = value.as_array() else {
             return Vec::new();
@@ -193,7 +183,6 @@ mod tests {
         let tools = catalog.to_openai_tools().await;
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["function"]["name"], "read_file");
-        assert_eq!(catalog.owner_of("web_search").await, None);
     }
 
     #[test]
