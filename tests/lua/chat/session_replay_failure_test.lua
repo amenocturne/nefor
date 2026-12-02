@@ -13,11 +13,12 @@ package.preload["nefor-tui"] = function()
     bordered_box = function() end,
   } }
 end
-local handlers = require("libs.chat.controller").default_handlers()
+local controller = require("libs.chat.controller")
+local handlers = controller.default_handlers()
 local function apply(kind, body, state) return handlers["sessions." .. kind](body, state) end
 local initial = { entries = {}, runs = {}, usage = {}, gate_mode = "safe" }
 local fresh = apply("session_start", { session_id = "old", producer_id = "sessions-1" }, initial)
-local opening = { session_id = "selected", producer_id = "sessions-1", request_id = "request-1",
+local opening = { session_id = "selected", producer_id = "sessions-1",
   resume_id = "opening-1", from_resume = true, count = 100 }
 local function with(patch)
   local result = {}
@@ -25,10 +26,13 @@ local function with(patch)
   for k, v in pairs(patch) do result[k] = v or nil end
   return result
 end
-local pending = require("libs.chat.controller").lifecycle_context.begin_session_transition(fresh, "resume", {
-  resume_loading = { session_id = "selected" },
-})
-opening.request_id = pending.pending_session_transition.request_id
+local pending, effects = controller.lifecycle_context.request_session_resume(fresh, opening.session_id)
+assert(#effects == 1 and effects[1].kind == "send_to" and effects[1].target == "engine")
+local request = effects[1].body
+assert(request.kind == "sessions.resume_request" and request.session_id == opening.session_id)
+assert(type(request.request_id) == "string" and request.request_id ~= "")
+assert(request.request_id == pending.pending_session_transition.request_id and not pending.resume_loading)
+opening.request_id = request.request_id
 local failure = { session_id = "selected", producer_id = "sessions-1", request_id = opening.request_id,
   operation = "resume", before_activation = true, message = "disk unavailable" }
 assert(apply("session_start", with { session_id = "other" }, pending) == pending)
@@ -77,6 +81,11 @@ local progress = apply("replay.progress", with { replayed = 50, total = 100 }, g
 assert(progress.resume_loading.replayed == 50 and progress.resume_loading.total == 100)
 assert(apply("replay.progress", with { replayed = 2 }, progress).resume_loading.replayed == 50)
 assert(apply("resume_loading", opening, progress).resume_loading.replayed == 50)
+local failed = apply("transition_failed", with { operation = "resume", message = "reader failed" }, progress)
+assert(failed.session_id == "selected" and not failed.resume_loading and not failed.replay_mode and not failed.resume_opening)
+assert(#failed.entries == 1 and failed.entries[1].kind == "error")
+assert(failed.entries[1].title == "Session switch failed" and failed.entries[1].message == "reader failed")
+
 local second = apply("replay.start", opening, progress)
 assert(second.replay_chunk_active and second.resume_loading.replayed == 50)
 local done = apply("resume_done", opening, apply("replay.end", opening, second))

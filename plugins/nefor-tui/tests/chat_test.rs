@@ -8345,12 +8345,8 @@ fn session_end_does_not_wipe_entries() {
     );
 }
 
-/// Local entry-clear is owned by the trigger paths — `/new`, `/resume`,
-/// picker selection. The lifecycle envelopes are NOT responsible for
-/// wiping entries (see `session_end_does_not_wipe_entries`). This test
-/// pins the picker-selection clear: hitting Enter on a session row
-/// emits `sessions.resume_request` AND locally empties `entries` so
-/// the imminent replay paints onto a clean slate.
+/// Picker selection must preserve the old transcript until the request is
+/// accepted, then replace it rather than just hiding it during replay.
 #[test]
 fn picker_preserves_transcript_until_resume_is_accepted() {
     let env = ResumeEnv::new();
@@ -8383,13 +8379,20 @@ fn picker_preserves_transcript_until_resume_is_accepted() {
             "from_resume": true, "resume_id": "fixture-opening", "request_id": request_id }),
     );
     assert_selected_session(&mut engine, target);
-    let _ = render_str(&mut engine);
-
-    let out = engine.snapshot();
+    assert!(render_snapshot(&mut engine).contains("loading session"));
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": target,
+            "resume_id": "fixture-opening", "request_id": request_id }),
+    );
+    let out = render_snapshot(&mut engine);
+    assert!(
+        !out.contains("loading session"),
+        "matching completion: {out}"
+    );
     assert!(
         !out.contains("old-content"),
-        "accepted picker request must clear the transcript so replay \
-         paints fresh:\n{out}",
+        "old entries must not reappear after loading clears:\n{out}",
     );
 }
 
