@@ -148,11 +148,12 @@ for _, stage in ipairs({ "before activation", "reconstruction" }) do
   failure({ resume_id = "other", before_activation = true })
   failure({ request_id = "other", before_activation = true })
   no_activation()
+  ready = true
   if stage == "before activation" then
     failure() -- Only an explicitly marked rejection can fail before the opening.
     no_activation()
     failure({ before_activation = true })
-    assert(#sent == 0, "pre-activation rejection has nothing to flush")
+    assert(#sent == 0, "pre-activation rejection must neither submit nor flush")
   else
     failure()
     assert(#exits == 0 and #sent == 1 and sent[1].body.kind == "sessions.flush_request")
@@ -160,6 +161,7 @@ for _, stage in ipairs({ "before activation", "reconstruction" }) do
   end
   local outcome = nefor.json.decode(table.concat(out))
   assert(exits[1].code == 1 and outcome.error.code == "session_failure" and outcome.error.message == stage)
+  assert(table.concat(err) == "nefor: " .. stage .. "\n")
 end
 
 reset()

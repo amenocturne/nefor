@@ -64,6 +64,48 @@ fn dispatch_event(engine: &mut Engine, body: JsonValue) {
     chat_harness::dispatch_event(engine, body);
 }
 
+fn session_request_id(engine: &mut Engine, kind: &str) -> String {
+    let emits = engine.take_emit_queue();
+    let mut requests = emits.iter().filter(|(_, body)| body["kind"] == kind);
+    let (_, body) = requests
+        .next()
+        .unwrap_or_else(|| panic!("missing {kind}: {emits:?}"));
+    assert!(requests.next().is_none(), "duplicate {kind}: {emits:?}");
+    body["request_id"].as_str().expect("request id").to_owned()
+}
+
+fn fixture_session_start(engine: &mut Engine, session: &str) {
+    dispatch_event(
+        engine,
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": session }),
+    );
+}
+
+fn fixture_session_end(engine: &mut Engine, session: &str) {
+    dispatch_event(
+        engine,
+        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": session }),
+    );
+}
+
+fn assert_selected_session(engine: &mut Engine, session: &str) {
+    let state = engine.state_table().expect("state");
+    assert_eq!(state.get::<String>("session_id").unwrap(), session);
+    assert!(state
+        .get::<mlua::Value>("pending_session_transition")
+        .unwrap()
+        .is_nil());
+}
+
+fn accept_new_session(engine: &mut Engine, old: &str, new: &str, request_id: &str) {
+    fixture_session_end(engine, old);
+    dispatch_event(
+        engine,
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": new, "request_id": request_id }),
+    );
+    assert_selected_session(engine, new);
+}
+
 fn activate_conversation(engine: &mut Engine, conversation_id: &str) {
     chat_harness::activate_conversation(engine, conversation_id);
 }
@@ -634,6 +676,7 @@ fn context_bar_first_display_preserves_slots_through_data_order_and_resize() {
                 "a-long-identity-that-must-yield-to-the-meter",
             )
             .unwrap();
+        fixture_session_start(&mut engine, "meter-old");
         let capacities = json!({
             "kind": "chat.models.listed", "provider": "mock-plugin",
             "models": ["mock-model"], "context_windows": { "mock-model": 500000 },
@@ -672,11 +715,8 @@ fn context_bar_first_display_preserves_slots_through_data_order_and_resize() {
                         &mut engine,
                         json!({ "kind": "input.submit", "value": "/new" }),
                     );
-                    dispatch_event(
-                        &mut engine,
-                        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "meter-new",
-                        "request_id": "chat-transition-1" }),
-                    );
+                    let request_id = session_request_id(&mut engine, "sessions.new_request");
+                    accept_new_session(&mut engine, "meter-old", "meter-new", &request_id);
                 }
                 5 | 6 => {
                     activate_conversation(&mut engine, "meter-resume");
@@ -938,6 +978,7 @@ fn context_bar_keeps_percentage_visible_with_long_model_and_sidebar() {
 fn slash_new_clears_session_owned_context_usage() {
     let mut engine = Engine::new(120, 24).expect("engine");
     load_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "old");
     dispatch_event(
         &mut engine,
         json!({
@@ -963,6 +1004,8 @@ fn slash_new_clears_session_owned_context_usage() {
         &mut engine,
         json!({ "kind": "input.submit", "value": "/new" }),
     );
+    let request_id = session_request_id(&mut engine, "sessions.new_request");
+    accept_new_session(&mut engine, "old", "new", &request_id);
     let out = render_str(&mut engine);
     assert!(
         !out.contains("63%"),
@@ -985,11 +1028,8 @@ fn slash_new_during_cooperative_resume_waits_for_takeover() {
         json!({ "kind": "input.submit", "value": "/new" }),
     );
     assert!(render_snapshot(&mut engine).contains("loading session"));
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "replacement",
-            "request_id": "chat-transition-1" }),
-    );
+    let request_id = session_request_id(&mut engine, "sessions.new_request");
+    accept_new_session(&mut engine, "resume-1", "replacement", &request_id);
     let out = render_snapshot(&mut engine);
     assert!(!out.contains("loading session"), "{out}");
     assert!(
@@ -2367,6 +2407,7 @@ fn ctrl_d_exits() {
 fn slash_new_clears_transcript_and_mints_new_session() {
     let mut engine = Engine::new(80, 24).expect("engine");
     load_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "old");
     let _ = render_str(&mut engine);
 
     // Seed a couple of entries first.
@@ -2405,6 +2446,12 @@ fn slash_new_clears_transcript_and_mints_new_session() {
         "missing sessions.new_request in {kinds:?}"
     );
 
+    let request_id = emits
+        .iter()
+        .find(|(_, body)| body["kind"] == "sessions.new_request")
+        .and_then(|(_, body)| body["request_id"].as_str())
+        .expect("request id");
+    accept_new_session(&mut engine, "old", "new", &request_id);
     let out = render_str(&mut engine);
     assert!(
         !out.contains("previous"),
@@ -2416,6 +2463,7 @@ fn slash_new_clears_transcript_and_mints_new_session() {
 fn failed_new_retains_transcript_and_ignores_late_acknowledgements() {
     let mut engine = Engine::new(100, 24).expect("engine");
     engine.load_scenario(&chat_lua_source()).expect("load");
+    fixture_session_start(&mut engine, "old");
     let _ = render_str(&mut engine);
     fixture_message(&mut engine, "user", "authoritative old transcript");
 
@@ -2423,6 +2471,7 @@ fn failed_new_retains_transcript_and_ignores_late_acknowledgements() {
         &mut engine,
         json!({ "kind": "input.submit", "value": "/new" }),
     );
+    let request_id = session_request_id(&mut engine, "sessions.new_request");
     let _ = render_str(&mut engine);
     assert!(engine.snapshot().contains("authoritative old transcript"));
 
@@ -2437,7 +2486,7 @@ fn failed_new_retains_transcript_and_ignores_late_acknowledgements() {
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "new",
-            "request_id": "chat-transition-1", "message": "disk unavailable" }),
+            "request_id": request_id, "message": "disk unavailable" }),
     );
     let _ = render_str(&mut engine);
     let failed = engine.snapshot();
@@ -2450,19 +2499,12 @@ fn failed_new_retains_transcript_and_ignores_late_acknowledgements() {
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "late-session",
-            "request_id": "chat-transition-1" }),
+            "request_id": request_id }),
     );
     let _ = render_str(&mut engine);
     let late = engine.snapshot();
     assert!(late.contains("authoritative old transcript"), "{late}");
-    let state = engine.state_table().expect("state");
-    assert_ne!(
-        state
-            .get::<Option<String>>("session_id")
-            .unwrap()
-            .as_deref(),
-        Some("late-session")
-    );
+    assert_selected_session(&mut engine, "old");
 }
 
 #[test]
@@ -2473,7 +2515,7 @@ fn rejected_replacement_preserves_active_resume_guard() {
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "saved",
-            "from_resume": true, "resume_id": "fixture-opening", "request_id": "cold-request", "resume_id": "opening" }),
+            "from_resume": true, "request_id": "cold-request", "resume_id": "opening" }),
     );
     let _ = engine.take_emit_queue();
     dispatch_event(
@@ -2568,26 +2610,25 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
         &mut engine,
         json!({ "kind": "input.submit", "value": "/resume resume-a" }),
     );
+    let resume_id = session_request_id(&mut engine, "sessions.resume_request");
+    fixture_session_end(&mut engine, "session-old");
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-a",
-            "from_resume": true, "resume_id": "fixture-opening", "request_id": "chat-transition-1" }),
+            "from_resume": true, "resume_id": "fixture-opening", "request_id": resume_id }),
     );
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.resume_loading", "producer_id": "fixture-sessions", "session_id": "resume-a",
-            "request_id": "chat-transition-1" }),
+            "request_id": resume_id, "resume_id": "fixture-opening" }),
     );
 
     dispatch_event(
         &mut engine,
         json!({ "kind": "input.submit", "value": "/new" }),
     );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "session-b",
-            "request_id": "chat-transition-2" }),
-    );
+    let new_id = session_request_id(&mut engine, "sessions.new_request");
+    accept_new_session(&mut engine, "resume-a", "session-b", &new_id);
     activate_conversation(&mut engine, "conversation-b");
     append_canonical_message(
         &mut engine,
@@ -2607,9 +2648,9 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
 
     for body in [
         json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": "resume-a",
-            "request_id": "chat-transition-1", "count": 100 }),
+            "request_id": resume_id, "resume_id": "fixture-opening", "count": 100 }),
         json!({ "kind": "sessions.replay.progress", "producer_id": "fixture-sessions", "session_id": "resume-a",
-            "request_id": "chat-transition-1", "replayed": 50, "total": 100 }),
+            "request_id": resume_id, "resume_id": "fixture-opening", "replayed": 50, "total": 100 }),
         json!({ "kind": "conversation.active.changed", "session_id": "resume-a",
             "conversation_id": "conversation-a", "replay": true }),
         json!({ "kind": "conversation.projection.delta", "session_id": "resume-a",
@@ -2617,11 +2658,11 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
             "change": { "kind": "message_completed",
                 "message": { "id": "late-a", "role": "user", "text": "STALE REPLAY A" } } }),
         json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-a",
-            "request_id": "chat-transition-1" }),
+            "request_id": resume_id, "resume_id": "fixture-opening" }),
         json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-a",
-            "request_id": "chat-transition-1", "replayed": 100 }),
+            "request_id": resume_id, "resume_id": "fixture-opening", "replayed": 100 }),
         json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "resume",
-            "session_id": "resume-a", "request_id": "chat-transition-1",
+            "session_id": "resume-a", "request_id": resume_id, "resume_id": "fixture-opening",
             "message": "stale failure" }),
     ] {
         dispatch_event(&mut engine, body);
@@ -2657,6 +2698,78 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
 }
 
 #[test]
+fn session_acquisition_is_single_flight_and_releases_on_acceptance_or_failure() {
+    let env = ResumeEnv::new();
+    let picker_target = "deadbeef-aaaa-4bbb-8ccc-000000000001";
+    env.write_session(picker_target, "2026-05-04T12:00:00.000Z", Some("seed"));
+    let mut engine = Engine::new(100, 24).expect("engine");
+    load_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "old");
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "input.submit", "value": "/resume selected" }),
+    );
+    let selected_request = session_request_id(&mut engine, "sessions.resume_request");
+
+    for text in ["/resume missing", "/new", "do not send to old", "/resume"] {
+        dispatch_event(
+            &mut engine,
+            json!({ "kind": "input.submit", "value": text }),
+        );
+        assert!(
+            engine.take_emit_queue().is_empty(),
+            "unexpected egress for {text}"
+        );
+    }
+    let snapshot = render_snapshot(&mut engine);
+    assert!(snapshot.contains("seed"), "picker did not open: {snapshot}");
+    engine.handle_key(key("enter")).expect("picker Enter");
+    assert!(
+        engine.take_emit_queue().is_empty(),
+        "picker bypassed single flight"
+    );
+
+    fixture_session_end(&mut engine, "old");
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "input.submit", "value": "do not send between end and start" }),
+    );
+    assert!(engine.take_emit_queue().is_empty());
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "selected",
+        "from_resume": true, "request_id": selected_request, "resume_id": "selected-opening" }),
+    );
+    assert_selected_session(&mut engine, "selected");
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "selected",
+        "request_id": selected_request, "resume_id": "selected-opening", "replayed": 0 }),
+    );
+
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "input.submit", "value": "/resume missing" }),
+    );
+    let missing_request = session_request_id(&mut engine, "sessions.resume_request");
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "session_id": "missing",
+        "operation": "resume", "request_id": missing_request, "message": "session does not exist" }),
+    );
+    assert_selected_session(&mut engine, "selected");
+    assert!(render_snapshot(&mut engine).contains("session does not exist"));
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "input.submit", "value": "continue in selected" }),
+    );
+    let effects = engine.take_emit_queue();
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].1["kind"], "chat.input.submit");
+    assert_eq!(effects[0].1["text"], "continue in selected");
+}
+
+#[test]
 fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
     let mut engine = Engine::new(100, 24).expect("engine");
     load_chat_scenario(&mut engine);
@@ -2669,37 +2782,36 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
         &mut engine,
         json!({ "kind": "input.submit", "value": "/resume resume-a" }),
     );
+    let request_id = session_request_id(&mut engine, "sessions.resume_request");
+    fixture_session_end(&mut engine, "session-old");
     dispatch_event(
         &mut engine,
-        json!({ "kind": "input.submit", "value": "/resume resume-c" }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-a",
+            "from_resume": true, "resume_id": "opening-a", "request_id": request_id }),
     );
+    assert_selected_session(&mut engine, "resume-a");
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-c",
-            "from_resume": true, "resume_id": "opening-c", "request_id": "chat-transition-2" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.resume_loading", "producer_id": "fixture-sessions", "session_id": "resume-c", "resume_id": "opening-c",
-            "request_id": "chat-transition-2" }),
+        json!({ "kind": "sessions.resume_loading", "producer_id": "fixture-sessions", "session_id": "resume-a", "resume_id": "opening-a",
+            "request_id": request_id }),
     );
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": "resume-c",
-            "resume_id": "opening-c", "request_id": "chat-transition-2", "count": 100 }),
+        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": "resume-a",
+            "resume_id": "opening-a", "request_id": request_id, "count": 100 }),
     );
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-a",
-        "request_id": "chat-transition-1", "replayed": 1 }),
+        "request_id": "unrelated-request", "resume_id": "opening-a", "replayed": 1 }),
     );
     let _ = render_str(&mut engine);
     assert!(engine.snapshot().contains("loading session"));
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-c",
-        "resume_id": "previous-opening", "request_id": "chat-transition-2" }),
+        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-a",
+        "resume_id": "previous-opening", "request_id": request_id }),
     );
     dispatch_event(
         &mut engine,
@@ -2722,18 +2834,18 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
     assert!(engine.snapshot().contains("loading session"));
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-c",
-        "resume_id": "opening-c", "request_id": "chat-transition-2" }),
+        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-a",
+        "resume_id": "opening-a", "request_id": request_id }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-c",
-        "resume_id": "opening-c", "request_id": "chat-transition-2", "replayed": 1 }),
+        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-a",
+        "resume_id": "opening-a", "request_id": request_id, "replayed": 1 }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-c",
-        "resume_id": "opening-c", "request_id": "chat-transition-2", "replayed": 1 }),
+        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-a",
+        "resume_id": "opening-a", "request_id": request_id, "replayed": 1 }),
     );
     let snapshot = render_str(&mut engine);
     assert!(!snapshot.contains("loading session"), "{snapshot}");
@@ -2743,7 +2855,7 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
             .get::<Option<String>>("session_id")
             .unwrap()
             .as_deref(),
-        Some("resume-c")
+        Some("resume-a")
     );
     assert!(!state.get::<bool>("replay_mode").unwrap_or(false));
 }
@@ -2752,6 +2864,7 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
 fn slash_new_clears_panel_runs() {
     let mut engine = Engine::new(120, 24).expect("engine");
     load_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "old");
     let _ = render_str(&mut engine);
 
     // Seed an active kernel run.
@@ -2774,10 +2887,11 @@ fn slash_new_clears_panel_runs() {
     }
     let _ = engine.take_emit_queue();
     engine.handle_key(key("enter")).expect("enter");
-    let _ = engine.take_emit_queue();
+    let request_id = session_request_id(&mut engine, "sessions.new_request");
+    accept_new_session(&mut engine, "old", "new", &request_id);
     let out = render_str(&mut engine);
     assert!(
-        !out.contains("MAG run-aaaa"),
+        !out.contains("run-aaaa"),
         "run panel should be empty after /new: {out:?}"
     );
 }
@@ -7210,6 +7324,7 @@ fn command_and_statusline_usage_ids_are_independent_and_context_bar_coexists() {
 fn session_transition_clears_session_usage_but_keeps_account_usage() {
     let mut engine = Engine::new(120, 28).expect("engine");
     load_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "old");
     let _ = render_str(&mut engine);
     dispatch_event(
         &mut engine,
@@ -7230,12 +7345,10 @@ fn session_transition_clears_session_usage_but_keeps_account_usage() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old" }),
+        json!({ "kind": "input.submit", "value": "/new" }),
     );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new" }),
-    );
+    let request_id = session_request_id(&mut engine, "sessions.new_request");
+    accept_new_session(&mut engine, "old", "new", &request_id);
     let after = render_snapshot(&mut engine);
     assert!(
         after.contains("free"),
@@ -8075,59 +8188,34 @@ fn chat_toast_slides_horizontally_during_enter() {
 // observable from the test other than (a) what it renders and (b) what it
 // emits — the assertions reflect that.
 
-/// `/new` immediately followed by a submit must show the user's text. The
-/// conversation manager projects the submitted text back as a canonical message
-/// role=user` so it persists + replays; the chat side has a `pending_user_echo`
-/// dedup marker so the echo doesn't double-render the live message. The
-/// regression: the lifecycle events from `/new` (session_end,
-/// session_start, resume_done) used to land BEFORE the echo, and
-/// session_end's `entries = {}` clear wiped the locally-pushed user message.
-/// Then when the echo arrived, `pending_user_echo` was nil → `push_entry`
-/// fires → the message appears. So the order is what matters: this test
-/// drives the pessimistic order (lifecycle events arrive AFTER the local
-/// submit, then the echo arrives) and asserts the message is visible.
+/// Text submitted during acquisition must not go to the old session. An
+/// explicit submit after the matching start goes to the replacement.
 #[test]
 fn slash_new_then_submit_shows_user_message_after_lifecycle_round_trip() {
     let mut engine = Engine::new(80, 24).expect("engine");
     load_chat_scenario(&mut engine);
-    let _ = render_str(&mut engine);
-
-    // `/new` + Enter — locally clears state, emits chat.interrupt_all +
-    // sessions.new_request.
-    for ch in "/new".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    engine.handle_key(key("enter")).expect("enter");
-    let _ = engine.take_emit_queue();
-    let _ = render_str(&mut engine);
-
-    // "hello" + Enter immediately — local push of user message,
-    // pending_user_echo set to "hello", emits chat.input.submit.
-    for ch in "hello".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    engine.handle_key(key("enter")).expect("enter");
-    let _ = engine.take_emit_queue();
-    let _ = render_str(&mut engine);
-
-    // The session lifecycle events and the echo for the first new input arrive.
+    fixture_session_start(&mut engine, "old-id");
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old-id" }),
+        json!({ "kind": "input.submit", "value": "/new" }),
     );
+    let request_id = session_request_id(&mut engine, "sessions.new_request");
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new-id" }),
+        json!({ "kind": "input.submit", "value": "hello" }),
     );
+    assert!(engine.take_emit_queue().is_empty());
+    accept_new_session(&mut engine, "old-id", "new-id", &request_id);
+    let _ = render_str(&mut engine);
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "input.submit", "value": "hello" }),
+    );
+    let effects = engine.take_emit_queue();
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].1["kind"], "chat.input.submit");
     fixture_message(&mut engine, "user", "hello");
-
-    let _ = render_str(&mut engine);
-    let out = engine.snapshot();
-    assert!(
-        out.contains("hello"),
-        "user's first post-/new message must remain visible after the \
-         lifecycle round-trip; transcript was:\n{out}",
-    );
+    assert!(render_snapshot(&mut engine).contains("hello"));
 }
 
 /// Live submit (no `/new` preceding) must dedup the echo. Local push +
@@ -8264,13 +8352,14 @@ fn session_end_does_not_wipe_entries() {
 /// emits `sessions.resume_request` AND locally empties `entries` so
 /// the imminent replay paints onto a clean slate.
 #[test]
-fn picker_enter_locally_clears_transcript_before_resume() {
+fn picker_preserves_transcript_until_resume_is_accepted() {
     let env = ResumeEnv::new();
     let target = "deadbeef-aaaa-4bbb-8ccc-000000000001";
     env.write_session(target, "2026-05-04T12:00:00.000Z", Some("seed"));
 
     let mut engine = Engine::new(120, 30).expect("engine");
     load_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "old");
     let _ = render_str(&mut engine);
 
     // Old content from the current session.
@@ -8285,17 +8374,21 @@ fn picker_enter_locally_clears_transcript_before_resume() {
     let _ = render_str(&mut engine);
     let _ = engine.take_emit_queue();
     engine.handle_key(key("enter")).expect("enter pick");
+    let request_id = session_request_id(&mut engine, "sessions.resume_request");
+    assert!(render_snapshot(&mut engine).contains("old-content"));
+    fixture_session_end(&mut engine, "old");
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": target,
-            "from_resume": true, "resume_id": "fixture-opening", "request_id": "chat-transition-1" }),
+            "from_resume": true, "resume_id": "fixture-opening", "request_id": request_id }),
     );
+    assert_selected_session(&mut engine, target);
     let _ = render_str(&mut engine);
 
     let out = engine.snapshot();
     assert!(
         !out.contains("old-content"),
-        "picker Enter must locally clear the transcript so replay \
+        "accepted picker request must clear the transcript so replay \
          paints fresh:\n{out}",
     );
 }
@@ -8309,6 +8402,7 @@ fn picker_enter_locally_clears_transcript_before_resume() {
 fn slash_new_clears_pending_user_echo_so_repeated_text_is_not_swallowed() {
     let mut engine = Engine::new(80, 24).expect("engine");
     load_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "old");
     let _ = render_str(&mut engine);
 
     // First submit — sets pending_user_echo to "abc".
@@ -8320,12 +8414,13 @@ fn slash_new_clears_pending_user_echo_so_repeated_text_is_not_swallowed() {
     let _ = render_str(&mut engine);
 
     // `/new` BEFORE the orchestrator's echo arrives, so the marker is
-    // stranded. Then immediately submit the same text again.
+    // stranded. Then submit the same text after acceptance.
     for ch in "/new".chars() {
         engine.handle_key(key(&ch.to_string())).expect("type");
     }
     engine.handle_key(key("enter")).expect("enter");
-    let _ = engine.take_emit_queue();
+    let request_id = session_request_id(&mut engine, "sessions.new_request");
+    accept_new_session(&mut engine, "old", "new", &request_id);
     let _ = render_str(&mut engine);
 
     // Second submit, identical text — different new session, NOT a
@@ -8334,18 +8429,11 @@ fn slash_new_clears_pending_user_echo_so_repeated_text_is_not_swallowed() {
         engine.handle_key(key(&ch.to_string())).expect("type");
     }
     engine.handle_key(key("enter")).expect("enter");
-    let _ = engine.take_emit_queue();
+    let effects = engine.take_emit_queue();
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].1["kind"], "chat.input.submit");
     let _ = render_str(&mut engine);
 
-    // Lifecycle catches up + echo arrives for the post-/new submit.
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new" }),
-    );
     fixture_message(&mut engine, "user", "abc");
 
     let _ = render_str(&mut engine);
@@ -8398,6 +8486,7 @@ fn slash_new_does_not_emit_resume_request() {
 fn realistic_new_flow_with_prior_content_displays_first_message() {
     let mut engine = Engine::new(80, 24).expect("engine");
     load_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "old");
     let _ = render_str(&mut engine);
 
     // Prior session content.
@@ -8410,20 +8499,12 @@ fn realistic_new_flow_with_prior_content_displays_first_message() {
         engine.handle_key(key(&ch.to_string())).expect("type");
     }
     engine.handle_key(key("enter")).expect("enter");
-    let _ = engine.take_emit_queue();
     let _ = render_str(&mut engine);
 
     // Lifecycle catches up FIRST (engine is fast → events arrive before
     // the user finishes typing the next prompt).
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new",
-            "request_id": "chat-transition-1" }),
-    );
+    let request_id = session_request_id(&mut engine, "sessions.new_request");
+    accept_new_session(&mut engine, "old", "new", &request_id);
     let _ = render_str(&mut engine);
 
     // Old content is gone.
@@ -8601,21 +8682,13 @@ fn first_submit_after_slash_new_renders_user_message_when_tool_call_follows() {
         "boot session must show user message:\n{first}"
     );
 
-    // Step 2: /new receives session_end, session_start, and resume_done.
+    // Step 2: /new receives session_end and session_start.
     for ch in "/new".chars() {
         engine.handle_key(key(&ch.to_string())).expect("type");
     }
     engine.handle_key(key("enter")).expect("enter");
-    let _ = engine.take_emit_queue();
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "boot" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new",
-            "request_id": "chat-transition-1" }),
-    );
+    let request_id = session_request_id(&mut engine, "sessions.new_request");
+    accept_new_session(&mut engine, "boot", "new", &request_id);
     let _ = render_str(&mut engine);
     let mid = engine.snapshot();
     assert!(
@@ -10775,6 +10848,7 @@ fn tool_input_long_single_line_wraps_fully() {
 fn slash_new_collapses_stale_scroll_region() {
     let mut engine = Engine::new(60, 12).expect("engine");
     load_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "old");
     let _ = render_str(&mut engine);
 
     // Overflow the viewport so the virtual-scroll cache has real extent.
@@ -10799,11 +10873,8 @@ fn slash_new_collapses_stale_scroll_region() {
         engine.handle_key(key(&ch.to_string())).expect("type");
     }
     engine.handle_key(key("enter")).expect("enter");
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new",
-            "request_id": "chat-transition-1" }),
-    );
+    let request_id = session_request_id(&mut engine, "sessions.new_request");
+    accept_new_session(&mut engine, "old", "new", &request_id);
     let _ = render_str(&mut engine);
     let after = engine.snapshot();
 

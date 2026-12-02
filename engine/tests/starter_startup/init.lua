@@ -15,6 +15,7 @@ package.preload.config = function()
   assert(fixture ~= "prepare", "preparation must not compose actors")
   if fixture == "bad-config" then error("fixture: malformed config", 0) end
   local no_peers = fixture == "mag-clean-exit" or fixture == "capability-loss" or fixture == "resume-prompt"
+    or fixture == "missing-cli-resume"
   return { active = { providers = no_peers and {} or { { kind = "fixture-unknown" } } } }
 end
 if fixture == "mag-clean-exit" or fixture == "capability-loss" then
@@ -155,5 +156,10 @@ if fixture == "resume-prompt" then
   assert(#events("agentic_loop.request_completed") == 1)
   print("fixture: startup prompt interrupted and not retried")
   os.exit(0)
+end
+if fixture == "missing-cli-resume" then
+  for _, kind in ipairs({ "chat.input.submit", "sessions.flush_request" }) do
+    nefor.bus.on_event(kind, function() io.stderr:write("unexpected startup event: " .. kind .. "\n") end)
+  end
 end
 return dofile(NEFOR_CONFIG_DIR .. "/init.lua")

@@ -25,7 +25,7 @@ local queued_input = require("libs.chat.queued_input")
 local model_selection = require("libs.chat.model_selection")
 local controller = require("libs.chat.controller")
 local begin_session_transition = controller.lifecycle_context.begin_session_transition
-local prepare_transition_effects = controller.lifecycle_context.prepare_transition_effects
+local request_session_resume = controller.lifecycle_context.request_session_resume
 
 return function(msg, state)
   local text = msg.value or ""
@@ -52,17 +52,18 @@ return function(msg, state)
     return controller.lifecycle_context.exit(state)
   end
   if cmd == "new" or cmd == "clear" then
-    local pending, request_id = begin_session_transition(state, "new")
-    local effects = {}
-    -- During reconstruction, session_end interrupts the old opening only
-    -- after acquisition succeeds. Do not cancel its queue on the attempt.
-    if state.resume_loading == nil then
+    return begin_session_transition(state, "new", nil, function(request_id)
+      local effects = {}
+      -- During reconstruction, session_end interrupts the old opening only
+      -- after acquisition succeeds. Do not cancel its queue on the attempt.
+      if state.resume_loading == nil then
+        effects[#effects + 1] = { kind = "send_to", target = "engine",
+          body = chat_protocol.interrupt_all { session_transition_request_id = request_id } }
+      end
       effects[#effects + 1] = { kind = "send_to", target = "engine",
-        body = chat_protocol.interrupt_all { session_transition_request_id = request_id } }
-    end
-    effects[#effects + 1] = { kind = "send_to", target = "engine",
-      body = session_protocol.new_requested { request_id = request_id } }
-    return pending, effects
+        body = session_protocol.new_requested { request_id = request_id } }
+      return effects
+    end)
   end
   if cmd == "help" then
     return shallow_merge(state, {
@@ -257,12 +258,7 @@ return function(msg, state)
   if cmd == "resume" then
     if args and #args > 0 then
       local id = args:match("^([%w%-]+)") or args
-      local pending, request_id = begin_session_transition(state, "resume", {
-        resume_loading = { session_id = id, replayed = 0 },
-        replay_mode = true,
-      })
-      return prepare_transition_effects(
-        pending, { sessions.emit_resume_request(id) }, request_id)
+      return request_session_resume(state, id)
     end
     local rows = sessions.list_recent()
     return shallow_merge(state, {
@@ -281,6 +277,8 @@ return function(msg, state)
         body = "Unknown command /" .. cmd .. ". See /help for available commands." },
     }), {}
   end
+  -- Until acceptance, plain text has no established destination. Keep the draft.
+  if state.pending_session_transition ~= nil then return state, {} end
   -- Plain text submit. The widget is disabled while rebuilding, but an
   -- already-delivered submit still belongs to the lead's intake FIFO.
   local wire_text = at_path.expand(text)

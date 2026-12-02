@@ -191,3 +191,38 @@ async fn clean_mag_exit_without_transport_failure_settles_outstanding_request() 
     );
     assert_eq!(output.stdout, b"fixture: clean MAG exit settled\n");
 }
+
+#[tokio::test]
+async fn missing_cli_resume_preserves_acquisition_error_without_submit_or_flush() {
+    let output = run_starter(
+        "missing-cli-resume",
+        &[
+            "--frontend",
+            "cli",
+            "--resume",
+            "missing",
+            "--prompt",
+            "must not submit",
+            "--format",
+            "json",
+        ],
+    )
+    .await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let outcome: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("CLI JSON outcome");
+    assert_eq!(outcome["status"], "error");
+    assert_eq!(outcome["error"]["code"], "session_failure");
+    assert_eq!(
+        outcome["error"]["message"],
+        "session 'missing' does not exist"
+    );
+    assert!(outcome.get("session_id").is_none());
+    assert!(
+        stderr.contains("session 'missing' does not exist"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("No session transcript"), "{stderr}");
+    assert!(!stderr.contains("unexpected startup event"), "{stderr}");
+}

@@ -137,7 +137,14 @@ local function apply(label, msg)
       and #(msg.text or "") > 0 then
     next_legacy.pending = true
   end
-  local legacy_state_view = stable(next_legacy)
+  -- Compare the acquisition identity, not the legacy deferred reset patch.
+  local legacy_view = copy(next_legacy)
+  local pending = legacy_view.pending_session_transition
+  if pending and pending.patch then
+    pending.session_id = pending.patch.resume_loading and pending.patch.resume_loading.session_id
+    pending.patch = nil
+  end
+  local legacy_state_view = stable(legacy_view)
   local current_state_view = stable(next_current)
   assert(legacy_state_view == current_state_view,
     string.format("differential state divergence at step %d (%s)\nlegacy: %s\ncurrent: %s",

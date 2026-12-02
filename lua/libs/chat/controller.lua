@@ -178,7 +178,9 @@ local function reset_transcript_scroll()
   if type(tui.virtual_scroll_invalidate) == "function" then
     tui.virtual_scroll_invalidate("transcript")
   end
-  if type(tui.scroll_to) == "function" then
+  -- The last rendered tree can still be the concealed replay tree even
+  -- after session_end clears resume_loading in state.
+  if type(tui.scroll_to) == "function" and pcall(tui.scroll_position, "transcript") then
     tui.scroll_to("transcript", 0)
   end
 end
@@ -194,55 +196,33 @@ local function flush_before_transcript_replace(state)
   return transcript.flush_graph_results(state)
 end
 
-local function begin_session_transition(state, operation, patch)
+local function begin_session_transition(state, operation, session_id, acquire)
+  -- Do not replace the correlation slot before sessions accepts or rejects it.
+  if state.pending_session_transition ~= nil then return state, {} end
   local request_id = next_transition_id()
-  local transition_patch = {
+  return shallow_merge(state, {
     input_value = "",
     completion = NIL_SENTINEL,
     popup = NIL_SENTINEL,
     pending_session_transition = {
       request_id = request_id,
       operation = operation,
-      patch = patch or {},
+      session_id = session_id,
     },
-  }
-  return shallow_merge(state, transition_patch), request_id
+  }), acquire(request_id)
 end
 
--- Effects which configure the acknowledged session must not run while the old
--- session is still authoritative. Interruption and the acquisition request are
--- the only immediate effects.
-local function prepare_transition_effects(state, effects, request_id)
-  local immediate, deferred = {}, {}
-  for _, effect in ipairs(effects or {}) do
-    if effect.kind == "send_to" and effect.target == "engine"
-        and type(effect.body) == "table"
-        and (effect.body.kind == session_protocol.new_requested.kind
-          or effect.body.kind == session_protocol.resume_requested.kind) then
-      immediate[#immediate + 1] = shallow_merge(effect, {
-        body = shallow_merge(effect.body, { request_id = request_id }),
-      })
-    elseif effect.kind == "send_to" and type(effect.body) == "table"
-        and effect.body.kind == chat_protocol.interrupt_all.kind then
-      immediate[#immediate + 1] = effect
-    else
-      deferred[#deferred + 1] = effect
-    end
-  end
-  if #deferred > 0 then
-    local pending = shallow_merge(state.pending_session_transition, {
-      effects = deferred,
-    })
-    state = shallow_merge(state, { pending_session_transition = pending })
-  end
-  return state, immediate
+local function request_session_resume(state, session_id)
+  return begin_session_transition(state, "resume", session_id, function(request_id)
+    return { sessions.emit_resume_request(session_id, request_id) }
+  end)
 end
 
-local function reset_session_state(state, patch)
+local function reset_session_state(state)
   state = flush_before_transcript_replace(state)
   if state.resume_loading == nil then reset_transcript_scroll() end
   run_bindings = mag_run_bindings.new()
-  return shallow_merge(state, shallow_merge({
+  return shallow_merge(state, {
     entries = {},
     in_flight = NIL_SENTINEL,
     pending_graph_results = NIL_SENTINEL,
@@ -279,7 +259,7 @@ local function reset_session_state(state, patch)
     history_cursor = NIL_SENTINEL,
     pending_rewind = NIL_SENTINEL,
     rewind_notice = NIL_SENTINEL,
-  }, patch or {}))
+  })
 end
 
 local function handle_input_changed(msg, state)
@@ -607,15 +587,12 @@ local function handle_session_start(msg, state, account_ids)
   local fresh = (msg.from_resume == nil or msg.from_resume == false) and msg.resume_id == nil
   if not resuming and not fresh then return state, {} end
   local pending_transition = state.pending_session_transition
-  local effects = {}
   if pending_transition ~= nil then
     if msg.request_id ~= pending_transition.request_id then return state, {} end
     if pending_transition.operation == "resume" then
-      if not resuming or msg.session_id ~= pending_transition.patch.resume_loading.session_id then return state, {} end
+      if not resuming or msg.session_id ~= pending_transition.session_id then return state, {} end
     elseif pending_transition.operation ~= "new" or not fresh then return state, {} end
-    state = reset_session_state(shallow_merge(state, { pending_session_transition = NIL_SENTINEL }),
-      pending_transition.patch)
-    effects = pending_transition.effects or {}
+    state = reset_session_state(shallow_merge(state, { pending_session_transition = NIL_SENTINEL }))
   elseif state.session_producer_id ~= nil
       or (msg.request_id ~= nil and not (state.session_id == nil and resuming)) then
     return state, {}
@@ -657,7 +634,7 @@ local function handle_session_start(msg, state, account_ids)
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
     usage = clear_session_usage(state, account_ids),
-  }), effects
+  }), {}
 end
 
 -- The adapter admits only authoritative lifecycle rows, including real chunk
@@ -676,7 +653,7 @@ local function handle_transition_failed(msg, state)
     and (msg.before_activation == nil or msg.before_activation == true)
     and (state.session_producer_id == nil or msg.producer_id == state.session_producer_id)
     and ((msg.operation == "new" and msg.session_id == nil)
-      or (msg.operation == "resume" and msg.session_id == pending.patch.resume_loading.session_id))
+      or (msg.operation == "resume" and msg.session_id == pending.session_id))
   local opening_matches = msg.operation == "resume" and msg.before_activation == nil
     and not state.replay_chunk_active and matches_opening(msg, state)
   if not pending_matches and not opening_matches then return state, {} end
@@ -2012,13 +1989,7 @@ local function route_keys_and_popups(msg, state)
     }, msg)
     if result ~= nil then
       if result.selected ~= nil and result.selected.id then
-        local id = result.selected.id
-        local pending, request_id = begin_session_transition(state, "resume", {
-          resume_loading = { session_id = id, replayed = 0 },
-          replay_mode = true,
-        })
-        return prepare_transition_effects(
-          pending, { sessions.emit_resume_request(id) }, request_id)
+        return request_session_resume(state, result.selected.id)
       end
       return shallow_merge(state, {
         popup = shallow_merge(p, result.state),
@@ -2295,7 +2266,7 @@ end
 M.lifecycle_context = {
   exit = exit_effects,
   begin_session_transition = begin_session_transition,
-  prepare_transition_effects = prepare_transition_effects,
+  request_session_resume = request_session_resume,
 }
 
 return M

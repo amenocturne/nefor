@@ -173,11 +173,11 @@ end
 -- starter's sessions module subscribes to this kind and runs the swap
 -- sequence in-process. No process exit, no file write — the TUI stays
 -- alive across the resume.
-function M.emit_resume_request(id)
+function M.emit_resume_request(id, request_id)
   return {
     kind   = "send_to",
     target = "engine",
-    body   = session_protocol.resume_requested { session_id = id },
+    body   = session_protocol.resume_requested { session_id = id, request_id = request_id },
   }
 end
 
