@@ -378,9 +378,7 @@ fn inspection_availability_uses_native_filesystem_without_changing_canonical_pre
     let host = LuaHost::new(
         Arc::new(EventBus::new()),
         Arc::new(Mutex::new(PluginRegistry::new())),
-        Arc::new(Mutex::new(BrokerOps::new(Arc::new(Mutex::new(
-            BrokerShared::default(),
-        ))))),
+        Arc::new(BrokerOps::new(Arc::new(Mutex::new(BrokerShared::new())))),
         DataDir::new(data.path().to_path_buf()),
     )
     .expect("create engine Lua host with native fs");
