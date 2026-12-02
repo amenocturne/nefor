@@ -3153,11 +3153,45 @@ fn starter_cold_import_rejects_bad_rows_before_activation() {
 
 #[test]
 fn starter_file_image_is_recorded_once_and_restored_without_effects() {
+    assert_starter_file_image(true);
+}
+
+#[test]
+fn ordinary_gate_file_image_is_recorded_once_and_restored_without_effects() {
+    assert_starter_file_image(false);
+}
+
+fn use_ordinary_file_gate(dir: &Path) {
+    let init = dir.join("fixture-config/init.lua");
+    let source = std::fs::read_to_string(&init).unwrap();
+    for marker in [
+        "  ordered_file_approval = true,\n",
+        "tool_gate_argv[#tool_gate_argv + 1] = \"--file-tool-source\"\n",
+        "tool_gate_argv[#tool_gate_argv + 1] = file_backend\n",
+        "  \"--file-tool-source\", file_backend,\n",
+    ] {
+        assert_eq!(source.matches(marker).count(), 1, "{marker}");
+    }
+    let source = source
+        .replace("  ordered_file_approval = true,\n", "")
+        .replace(
+            "tool_gate_argv[#tool_gate_argv + 1] = \"--file-tool-source\"\n",
+            "",
+        )
+        .replace("tool_gate_argv[#tool_gate_argv + 1] = file_backend\n", "")
+        .replace("  \"--file-tool-source\", file_backend,\n", "");
+    std::fs::write(init, source).unwrap();
+}
+
+fn assert_starter_file_image(direct: bool) {
     use serde_json::Value;
     use std::fs;
 
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
     let dir = isolated_starter("img-");
+    if !direct {
+        use_ordinary_file_gate(&dir);
+    }
     fs::write(dir.join("witness.png"), b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x04\x00\x00\x00\xb5\x1c\x0c\x02\x00\x00\x00\x0b\x49\x44\x41\x54\x78\xda\x63\xfc\xff\x1f\x00\x03\x03\x02\x00\xef\x9a\xf9\x7f\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82").unwrap();
     fs::write(
         dir.join("fixture-config/mock-provider/acceptance.lua"),
@@ -3327,14 +3361,29 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
     for (row, mut env) in before.lines().filter_map(decode) {
         let body = &mut env["body"];
         let id = body["id"].as_str().unwrap_or_default();
-        if body["kind"] == "basic-tools.tool.invoke" && id == binding["source_call"] {
+        if body["kind"]
+            == (if direct {
+                "basic-tools.file.execute"
+            } else {
+                "basic-tools.tool.invoke"
+            })
+            && id == binding["source_call"]
+        {
             body["id"] = "gate-second".into();
-            body["caller_id"] = "correlation-second".into();
-            body["invocation"]["capability_id"] = "correlation-second".into();
+            if !direct {
+                body["caller_id"] = "correlation-second".into();
+            }
+            body["invocation"]["capability_id"] = (if direct {
+                "gate-second"
+            } else {
+                "correlation-second"
+            })
+            .into();
             assert_eq!(body["invocation"]["tool_call_id"], provider_call);
             body["invocation"]["tool_call_id"] = "provider-second".into();
         } else if body["kind"] == "action.request" && id == binding["id"] {
             body["id"] = "action-second".into();
+            body["tool_source"]["id"] = "gate-second".into();
         } else if body["kind"] == "action.result" && body["image_occurrence"] == token {
             body["id"] = "action-second".into();
             body["image_occurrence"] = "token-second".into();
@@ -3352,7 +3401,7 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
         }
         second.push_str(&encode(row, &env));
     }
-    assert_eq!(second.lines().count(), 5);
+    assert_eq!(second.lines().count(), if direct { 4 } else { 5 });
     let mut redirected = accepted_env.clone();
     redirected["body"]["event"]["result"]["occurrence"] = "token-second".into();
     redirected["body"]["image_acceptance"]["append"]["id"] = "token-second".into();
@@ -3360,7 +3409,12 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
     redirected_source["token"] = "token-second".into();
     redirected_source["id"] = "action-second".into();
     redirected_source["source_call"] = "gate-second".into();
-    redirected_source["correlation"] = "correlation-second".into();
+    redirected_source["correlation"] = (if direct {
+        "gate-second"
+    } else {
+        "correlation-second"
+    })
+    .into();
     redirected_source["tool_call_id"] = "provider-second".into();
     let append_line = before
         .lines()
@@ -3488,22 +3542,18 @@ fn starter_file_image_is_recorded_once_and_restored_without_effects() {
     }
 }
 
-#[test]
-fn standalone_image_terminal_resolves_exact_png_from_bus() {
-    use mlua::LuaSerdeExt;
-    use serde_json::{json, Value};
-    use std::fs;
+const IMAGE_WITNESS_BYTES: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x04\x00\x00\x00\xb5\x1c\x0c\x02\x00\x00\x00\x0b\x49\x44\x41\x54\x78\xda\x63\xfc\xff\x1f\x00\x03\x03\x02\x00\xef\x9a\xf9\x7f\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+const IMAGE_WITNESS_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
 
-    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
+fn stage_image_terminal() -> PathBuf {
+    use serde_json::json;
+    use std::fs;
     let dir = isolated_starter("img-terminal-");
-    let png = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x04\x00\x00\x00\xb5\x1c\x0c\x02\x00\x00\x00\x0b\x49\x44\x41\x54\x78\xda\x63\xfc\xff\x1f\x00\x03\x03\x02\x00\xef\x9a\xf9\x7f\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+    let png = IMAGE_WITNESS_BYTES;
     fs::write(dir.join("witness.png"), png).unwrap();
     fs::create_dir(dir.join("other")).unwrap();
-    fs::write(
-        dir.join("other/witness.png"),
-        [png.as_slice(), b"second"].concat(),
-    )
-    .unwrap();
+    fs::write(dir.join("other/witness.png"), [png, b"second"].concat()).unwrap();
     for (name, image) in [
         ("first.json", "witness.png"),
         ("second.json", "other/witness.png"),
@@ -3538,6 +3588,28 @@ end }
 "#,
     )
     .unwrap();
+    dir
+}
+
+#[test]
+fn standalone_image_terminal_resolves_exact_png_from_bus() {
+    assert_standalone_image_terminal(true);
+}
+
+#[test]
+fn ordinary_gate_standalone_image_terminal_resolves_exact_png_from_bus() {
+    assert_standalone_image_terminal(false);
+}
+
+fn assert_standalone_image_terminal(direct: bool) {
+    use mlua::LuaSerdeExt;
+    use serde_json::{json, Value};
+    use std::fs;
+
+    let dir = stage_image_terminal();
+    if !direct {
+        use_ordinary_file_gate(&dir);
+    }
     let output = run(
         &dir,
         &[
@@ -3604,9 +3676,9 @@ end }
             .unwrap()
             .to_owned();
         if offset == 0 {
-            assert_eq!(bytes, PNG);
+            assert_eq!(bytes, IMAGE_WITNESS_PNG);
         } else {
-            assert_ne!(bytes, PNG);
+            assert_ne!(bytes, IMAGE_WITNESS_PNG);
         }
         assert_eq!(log.matches(&bytes).count(), 1);
     }
@@ -3644,9 +3716,20 @@ end }
     let session_id = path.file_stem().unwrap().to_str().unwrap();
     let new_files = ["witness.png", "other/witness.png"];
     for (name, suffix) in new_files.iter().zip([b"third", b"four!"]) {
-        fs::write(dir.join(name), [png.as_slice(), suffix].concat()).unwrap();
+        fs::write(dir.join(name), [IMAGE_WITNESS_BYTES, suffix].concat()).unwrap();
     }
     stage_starter_cold_import(&dir);
+    let init = dir.join("fixture-config/init.lua");
+    let source = fs::read_to_string(&init).unwrap();
+    fs::write(
+        &init,
+        format!(
+            "{source}\n{}",
+            include_str!("agentic_cli_mock_e2e/image_cold_prefix.lua")
+        ),
+    )
+    .unwrap();
+
     let resumed = run(
         &dir,
         &[
@@ -3722,8 +3805,13 @@ end }
                 .iter()
                 .map(env)
                 .find(|e| {
-                    e["body"]["kind"] == "basic-tools.tool.invoke"
-                        && e["body"]["caller_id"] == reference["capability_id"]
+                    if direct {
+                        e["body"]["kind"] == "basic-tools.file.execute"
+                            && e["body"]["id"] == reference["capability_id"]
+                    } else {
+                        e["body"]["kind"] == "basic-tools.tool.invoke"
+                            && e["body"]["caller_id"] == reference["capability_id"]
+                    }
                 })
                 .unwrap()["body"]["id"]
                 .clone()
@@ -3769,7 +3857,7 @@ end }
         .map(|(reference, expected)| (decode_action(&all, reference), (expected.clone(), None)))
         .collect();
     assert!(
-        fresh_decoded == (fresh_expected, None)
+        fresh_decoded == (fresh_expected.clone(), None)
             && action_results
                 .iter()
                 .all(|(actual, expected)| actual == expected),
@@ -3781,6 +3869,30 @@ end }
             .collect::<Vec<_>>()
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), after);
+
+    let cold_bus: Vec<Value> = fs::read_to_string(dir.join("image-cold-prefix.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let cold_terminal = |body: &Value| {
+        cold_bus
+            .iter()
+            .position(|row| env(row)["body"] == *body)
+            .unwrap()
+    };
+    let old_index = cold_terminal(&raw);
+    let new_index = cold_terminal(&fresh);
+    assert_eq!(cold_bus[old_index]["historical"], true);
+    assert!(cold_bus[new_index].get("historical").is_none());
+    assert_eq!(decode(&cold_bus, old_index), (expected.clone(), None));
+    assert_eq!(decode(&cold_bus, new_index), (fresh_expected, None));
+    for (reference, expected) in &actions {
+        assert_eq!(
+            decode_action(&cold_bus, reference),
+            (expected.clone(), None)
+        );
+    }
 
     // A prior opening has the exact same local request ID. It cannot fill
     // a hole in the fresh chain, nor excuse a duplicate in that chain.
@@ -3808,8 +3920,13 @@ end }
     let route = (rows.len()..new_terminal)
         .find(|&index| {
             let e = env(&all[index]);
-            e["body"]["kind"] == "basic-tools.tool.invoke"
-                && e["body"]["caller_id"] == fresh_refs[0]["capability_id"]
+            if direct {
+                e["body"]["kind"] == "basic-tools.file.execute"
+                    && e["body"]["id"] == fresh_refs[0]["capability_id"]
+            } else {
+                e["body"]["kind"] == "basic-tools.tool.invoke"
+                    && e["body"]["caller_id"] == fresh_refs[0]["capability_id"]
+            }
         })
         .unwrap();
     let mut wrong_call = all.clone();
@@ -3843,10 +3960,11 @@ end }
     mismatched["result"]["value"]["results"][0]["output"] =
         raw["result"]["value"]["results"][1]["output"].clone();
     replace_terminal(&mut rows, mismatched);
-    assert!(decode(&rows, terminal)
-        .1
-        .unwrap()
-        .contains("terminal invocation"));
+    assert!(decode(&rows, terminal).1.unwrap().contains(if direct {
+        "direct result"
+    } else {
+        "terminal invocation"
+    }));
     let mut missing_manifest = raw.clone();
     missing_manifest
         .as_object_mut()
@@ -3866,4 +3984,205 @@ end }
     assert!(decode(&rows, terminal).1.is_some());
     replace_terminal(&mut rows, expected.clone());
     assert_eq!(decode(&rows, terminal), (expected, None)); // legacy inline
+}
+
+#[test]
+fn standalone_image_readback_across_same_engine_resume() {
+    use mlua::LuaSerdeExt;
+    use serde_json::Value;
+    use std::fs;
+
+    let dir = stage_image_terminal();
+    let init = dir.join("fixture-config/init.lua");
+    let source = fs::read_to_string(&init).unwrap();
+    let marker = "local active_session = sessions.init(";
+    assert_eq!(source.matches(marker).count(), 1);
+    fs::write(
+        &init,
+        source.replace(
+            marker,
+            &format!(
+                "{}\n{marker}",
+                include_str!("agentic_cli_mock_e2e/image_resume_barrier.lua")
+            ),
+        ),
+    )
+    .unwrap();
+    let output = run(
+        &dir,
+        &["--frontend", "cli", "--prompt", "run image across reopen"],
+    );
+    success(&output);
+    let before = fs::read_to_string(dir.join("image-before-reopen.jsonl")).unwrap();
+    let durable = accepted_session_text(&dir, "run image across reopen");
+    assert!(durable.starts_with(&before));
+    let bus = fs::read_to_string(dir.join("image-live-prefix.jsonl")).unwrap();
+    let parse = |text: &str| {
+        text.lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let payload = |row: &Value| {
+        serde_json::from_str::<Value>(row["payload"].as_str().unwrap_or_default())
+            .unwrap_or_default()
+    };
+    let bodies = |rows: &[Value]| {
+        rows.iter()
+            .map(|row| payload(row)["body"].clone())
+            .collect::<Vec<_>>()
+    };
+    let bus_rows = parse(&bus);
+    let bus_bodies = bodies(&bus_rows);
+    let durable_rows = parse(&durable);
+    let durable_bodies = bodies(&durable_rows);
+    let position =
+        |bodies: &[Value], kind: &str| bodies.iter().position(|b| b["kind"] == kind).unwrap();
+    let reopen = bus_bodies
+        .iter()
+        .position(|b| b["kind"] == "sessions.session_start" && b["from_resume"] == true)
+        .unwrap();
+    let done = position(&bus_bodies, "sessions.resume_done");
+    let between = position(&bus_bodies, "fixture.between_chunks");
+    assert_eq!(
+        bus_bodies[reopen]["session_id"],
+        bus_bodies[position(&bus_bodies, "sessions.session_start")]["session_id"]
+    );
+    assert_eq!(
+        bus_bodies[reopen]["resume_id"],
+        bus_bodies[done]["resume_id"]
+    );
+    assert!(bus_bodies[reopen..between]
+        .iter()
+        .any(|b| b["kind"] == "sessions.replay.end"));
+    assert!(bus_bodies[between..done]
+        .iter()
+        .any(|b| b["kind"] == "sessions.replay.start"));
+    position(&durable_bodies, "fixture.between_chunks");
+    assert_eq!(
+        durable_bodies
+            .iter()
+            .filter(|b| b["kind"] == "action.request" && b["operation"] == "read_image")
+            .count(),
+        2
+    );
+    let terminal = bus_bodies.last().unwrap();
+    let images = terminal["result"]["value"]["results"].as_array().unwrap();
+    assert_eq!(images.len(), 2);
+    let mut expected = Vec::new();
+    for (offset, image) in images.iter().enumerate() {
+        let token = &image["output"]["occurrence"];
+        let occurrences = |bodies: &[Value]| {
+            bodies
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b["kind"] == "action.result" && &b["image_occurrence"] == token)
+                .map(|(i, b)| (i, b.clone()))
+                .collect::<Vec<_>>()
+        };
+        let live = occurrences(&bus_bodies);
+        let disk = occurrences(&durable_bodies);
+        assert_eq!(disk.len(), 1);
+        assert_eq!(live[0].1, disk[0].1);
+        if offset == 0 {
+            assert_eq!(live.len(), 2);
+            assert!(live[0].0 < reopen && reopen < live[1].0 && live[1].0 < done);
+            assert_eq!(disk[0].1["output"]["data"], IMAGE_WITNESS_PNG);
+            assert_eq!(live[0].1, live[1].1);
+        } else {
+            assert_eq!(live.len(), 1);
+            assert!(done < live[0].0);
+            assert_ne!(disk[0].1["output"]["data"], IMAGE_WITNESS_PNG);
+        }
+        assert_eq!(
+            durable
+                .matches(disk[0].1["output"]["data"].as_str().unwrap())
+                .count(),
+            1
+        );
+        expected.push(disk[0].1["output"].clone());
+    }
+    fs::remove_file(dir.join("witness.png")).unwrap();
+    fs::remove_file(dir.join("other/witness.png")).unwrap();
+    if let Some(path) = terminal["output_path"].as_str() {
+        fs::remove_file(path).unwrap();
+    }
+
+    let lua = mlua::Lua::new();
+    let runtime = lua.create_table().unwrap();
+    nefor::lua::bindings::install_json(&lua, &runtime).unwrap();
+    lua.globals().set("nefor", runtime).unwrap();
+    let (read_terminal, read_action): (mlua::Function, mlua::Function) = lua.load(format!(
+        "package.path = {path:?} .. ';' .. package.path; return require('libs.mag-run-result').read, require('libs.action-image').read",
+        path = root().join("lua/?.lua").to_str().unwrap(),
+    )).eval().unwrap();
+    let mut failures = Vec::new();
+    for (label, rows, bodies) in [
+        ("bus", &bus_rows, &bus_bodies),
+        ("disk", &durable_rows, &durable_bodies),
+    ] {
+        let index = bodies.iter().position(|b| b == terminal).unwrap() + 1;
+        let rows = lua.to_value(rows).unwrap();
+        let (body, err): (mlua::Value, Option<String>) =
+            read_terminal.call((rows.clone(), index)).unwrap();
+        if let Some(err) = err {
+            failures.push(format!("{label} terminal: {err}"));
+        } else {
+            let mut materialized = terminal.clone();
+            materialized
+                .as_object_mut()
+                .unwrap()
+                .remove("image_references");
+            for (offset, value) in expected.iter().enumerate() {
+                materialized["result"]["value"]["results"][offset]["output"] = value.clone();
+            }
+            assert_eq!(lua.from_value::<Value>(body).unwrap(), materialized);
+        }
+        for (offset, image) in images.iter().enumerate() {
+            let (value, err): (mlua::Value, Option<String>) = read_action
+                .call((rows.clone(), index, lua.to_value(&image["output"]).unwrap()))
+                .unwrap();
+            if let Some(err) = err {
+                failures.push(format!("{label} action {offset}: {err}"));
+            } else {
+                assert_eq!(lua.from_value::<Value>(value).unwrap(), expected[offset]);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // Put genuine-looking evidence in the inter-chunk slot. It must count
+    // as a duplicate, whereas a privately targeted lookalike is not evidence.
+    let second = &images[1]["output"];
+    let request = bus_bodies[..reopen]
+        .iter()
+        .position(|body| {
+            body["kind"] == "action.request"
+                && body["args"]["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("/other/witness.png"))
+        })
+        .unwrap();
+    let mut interleaved = bus_rows.clone();
+    interleaved[between] = bus_rows[request].clone();
+    let check_interleaved = |rows: &[Value]| {
+        let rows = lua.to_value(rows).unwrap();
+        let (_, terminal_err): (mlua::Value, Option<String>) =
+            read_terminal.call((rows.clone(), bus_rows.len())).unwrap();
+        let (_, action_err): (mlua::Value, Option<String>) = read_action
+            .call((rows, bus_rows.len(), lua.to_value(second).unwrap()))
+            .unwrap();
+        (terminal_err, action_err)
+    };
+    let (terminal_err, action_err) = check_interleaved(&interleaved);
+    assert!(terminal_err
+        .unwrap()
+        .contains("duplicate image reference evidence"));
+    assert!(action_err
+        .unwrap()
+        .contains("duplicate image reference evidence"));
+    interleaved[between]["target"] = "private-peer".into();
+    assert_eq!(check_interleaved(&interleaved), (None, None));
+    assert_eq!(
+        accepted_session_text(&dir, "run image across reopen"),
+        durable
+    );
 }

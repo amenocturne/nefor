@@ -86,8 +86,12 @@ older opening's completion does not end reconstruction. A
 `sessions.transition_failed` carries the `resume_id` if reconstruction already
 started or startup preallocated the ID. An in-process acquisition rejected
 before takeover does not carry an opening ID. An accepted takeover ends the
-old session before starting its replacement. These controls are not written
-to the session file.
+old session before starting its replacement. The live controls are recorded
+with the other bus rows; saved controls do not drive a new opening.
+
+The session actor also records its engine-lifetime `producer_id` on
+`session_start` so log readers can scope process-local invocation IDs. It
+is not a resume ID and does not change on an in-process reopen.
 
 ## Errors and shutdown
 

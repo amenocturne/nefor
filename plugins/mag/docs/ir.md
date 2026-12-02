@@ -392,16 +392,36 @@ array. Each entry names a path relative to `result` (object keys and one-based
 array indices), the occurrence token of the prior canonical `action.result`,
 and the MAG capability and tool call IDs. The image bytes are not repeated on
 the terminal. The token must occur once in the prior log, and its action
-request, source reply and gate route must match the terminal invocation.
+request and source reply must match the terminal invocation. The ordinary
+route also requires the gate relay; the ordered file-approval route instead
+binds MAG's subscribed file dispatch to the direct source result.
 
 To obtain the ordinary typed result, call
-`require("libs.mag-run-result").read(rows, terminal_index)`, where `rows` are
-the exact ordered actor bus rows (including the terminal row) and the index
-is one-based. The supported Lua reader returns a detached terminal body with
-the original media objects and the same result type, correlation, and status;
-it also accepts legacy inline results. It returns `nil, error` for missing,
-ambiguous, forward, or mismatched references. It does not emit a message,
-open the image or output artifact, or run the tool again.
+`require("libs.mag-run-result").read(rows, terminal_index)` with the one-based
+index of the original broadcast `mag.run_result`. To read an individual
+image, call `require("libs.action-image").read(rows, before, reference)` with
+the exclusive one-based bound (use `#rows + 1` for the whole prefix).
+
+Pass an exact ordered bus prefix, or the decoded original JSONL rows in
+file order. Keep positional fields (`origin`, `target`, and `payload`) and
+replay controls; do not pass decoded envelopes alone or a filtered event
+list. Evidence comes from broadcast step events (no `target`). Copies inside
+matching cooperative replay chunks are not evidence; fresh rows between
+chunks and originals seeded at cold startup are. A replay-only bus without
+the original evidence is not a substitute for the session log.
+
+The sessions actor records a `producer_id` on `sessions.session_start`. It
+stays fixed across reopens in the same engine and changes for a new engine.
+This scopes recycled local action, route and capability IDs without cutting
+an in-flight invocation at a resume marker. An unmarked prefix is one
+producer scope; readers do not infer missing process boundaries from older
+opening markers.
+
+The readers return detached values or `nil, error` for missing, ambiguous,
+forward, or mismatched references. The terminal reader preserves the result
+type, correlation, and status and also accepts legacy inline results.
+Neither reader emits messages, opens the image or output artifact, or runs
+the tool again.
 
 ## Session handover and modification rejection
 

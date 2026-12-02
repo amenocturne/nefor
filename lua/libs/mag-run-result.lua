@@ -42,7 +42,53 @@ local function same_reference(x, y)
     and x.media_type == y.media_type and x.filename == y.filename
 end
 
+local function materialize_direct(events, first, before, run_id, ref, value, route, route_index, source_name)
+  local invocation = route.body.invocation
+  if invocation.run_id ~= run_id or invocation.tool_call_id ~= ref.tool_call_id then
+    return nil, "image reference does not match terminal invocation"
+  end
+  local original, original_index = images.unique(events, first, route_index, function(body, from)
+    return from == "mag" and tool.has_addressed_kind(body.kind, tool.invoke)
+      and body.id == ref.capability_id and body.file_approval ~= nil
+  end)
+  if not original then return nil, original_index end
+  local authored = original.body.invocation
+  if original.body.name ~= "read_image" or original.body.from ~= route.body.from
+      or type(authored) ~= "table" or authored.capability_id ~= ref.capability_id
+      or authored.run_id ~= run_id or authored.tool_call_id ~= ref.tool_call_id
+      or authored.session_id ~= invocation.session_id or authored.run_scope ~= invocation.run_scope
+      or authored.actor_id ~= invocation.actor_id or authored.conversation_id ~= invocation.conversation_id
+      or authored.turn_id ~= invocation.turn_id then
+    return nil, "image reference does not match original MAG invocation"
+  end
+  local reply, reply_index = images.unique(events, route_index + 1, before, function(body, from)
+    return from == source_name and body.kind == tool.result.kind and body.id == route.body.id
+  end)
+  if not reply then return nil, reply_index end
+  if reply.body.name ~= "read_image" or not same_reference(reply.body.output, value)
+      or reply.body.error ~= nil or reply.body.error_code ~= nil then
+    return nil, "image reference does not match direct result"
+  end
+  local output, source, source_index, request_index = images.resolve(events, before, value)
+  if not output then return nil, source end
+  if type(source) ~= "table" or source.name ~= source_name or source.id ~= route.body.id
+      or request_index <= route_index or source_index >= reply_index then
+    return nil, "image reference does not match source invocation"
+  end
+  return output
+end
+
 local function materialize(events, first, before, run_id, ref, value)
+  local direct, direct_index, source_name
+  for i = first, before - 1 do
+    local ev = events[i]
+    local source = ev and images.direct_route(ev.body, ev.decoded.from)
+    if source and ev.body.id == ref.capability_id then
+      if direct then return nil, "duplicate image reference evidence" end
+      direct, direct_index, source_name = ev, i, source
+    end
+  end
+  if direct then return materialize_direct(events, first, before, run_id, ref, value, direct, direct_index, source_name) end
   local gate, gate_index = images.unique(events, first, before, function(body)
     return body.kind == tool.result.kind and body.id == ref.capability_id and body.name == "read_image"
   end)
@@ -131,7 +177,7 @@ function M.read(rows, index)
       return nil, "image reference does not match ToolHandle call"
     end
     paths[value] = true
-    local output, err = materialize(events, terminal.opening, index, body.run_id, ref, value)
+    local output, err = materialize(events, terminal.producer_first, index, body.run_id, ref, value)
     if not output then return nil, err end
     parent[slot] = output
   end

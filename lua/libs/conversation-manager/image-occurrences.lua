@@ -4,6 +4,7 @@ local protocol = require("nefor.conversation_protocol")
 local model_context = require("libs.model-context")
 local domain = require("libs.conversation-manager.domain")
 
+local action_image = require("libs.action-image")
 local M = {}
 
 local function media_slot(fact)
@@ -80,7 +81,12 @@ function M.new(lookup_conversation)
     if not nonempty(from) then return end
     if M.is_action_request(body) and nonempty(body.id) and nonempty(body.executor) then
       local key = key_for(from, body.id)
-      if requests[key] ~= nil then requests[key] = false else requests[key] = body.executor end
+      if requests[key] ~= nil then requests[key] = false else
+        local source = body.tool_source
+        local route = type(source) == "table" and nonempty(source.name) and nonempty(source.id)
+          and routes[key_for(source.name, source.id)]
+        requests[key] = { executor = body.executor, tool_source = source, route = route }
+      end
     end
     if type(body.kind) == "string" and tool.has_addressed_kind(body.kind, tool.invoke)
         and body.name == "read_image" and nonempty(body.id) and nonempty(body.caller_id)
@@ -90,17 +96,27 @@ function M.new(lookup_conversation)
       if routes[key] ~= nil then routes[key] = false
       else routes[key] = { gate = from, source = source, correlation = body.caller_id, invocation = body.invocation } end
     end
+    local direct = action_image.direct_route(body, from)
+    if direct then
+      local key = key_for(direct, body.id)
+      if routes[key] ~= nil then routes[key] = false
+      else routes[key] = { direct = true, correlation = body.id, invocation = body.invocation } end
+    end
     if body.kind == tool.result.kind and model_context.is_image_reference(body.output)
         and body.error == nil and body.error_code == nil and nonempty(body.id) then
       local settled = actions[body.output.occurrence]
       if settled then
         local route = routes[key_for(from, body.id)]
-        if route and settled.route == nil and domain.equal(settled.reference, body.output) then
+        if route and settled.route == nil and domain.equal(settled.reference, body.output)
+            and (not route.direct or (body.name == "read_image" and type(settled.tool_source) == "table"
+              and settled.tool_source.name == from and settled.tool_source.id == body.id
+              and settled.dispatched == route)) then
           routes[key_for(from, body.id)] = nil
           settled.route = route
           settled.source.source, settled.source.source_call = from, body.id
           settled.source.tool_call_id = route.invocation.tool_call_id
-        elseif settled.route and from == settled.route.gate and body.id == settled.route.correlation
+          if route.direct then settled.source.correlation = route.correlation end
+        elseif settled.route and not settled.route.direct and from == settled.route.gate and body.id == settled.route.correlation
             and body.name == "read_image" and domain.equal(settled.reference, body.output) then
           if settled.source.correlation then
             actions[body.output.occurrence] = false
@@ -112,16 +128,18 @@ function M.new(lookup_conversation)
       end
     end
     if body.kind == action.result.kind and nonempty(body.image_occurrence) then
+      local request = nonempty(body.caller) and nonempty(body.id) and requests[key_for(body.caller, body.id)]
       local token = body.image_occurrence
       if actions[token] ~= nil then
         actions[token] = false
         if used_actions[token] then return domain.error("ambiguous_image_occurrence", {}) end
       elseif M.is_action_image(body) and nonempty(from) and nonempty(body.id) and nonempty(body.caller)
-          and body.error == nil and body.error_code == nil and requests[key_for(body.caller, body.id)] == from then
+          and body.error == nil and body.error_code == nil and request and request.executor == from then
         requests[key_for(body.caller, body.id)] = nil
         local reference = M.image_metadata(body.output)
         reference.occurrence = token
-        actions[token] = { image = body.output, reference = reference,
+        actions[token] = { image = body.output, reference = reference, tool_source = request.tool_source,
+          dispatched = request.route,
           source = { executor = from, id = body.id, caller = body.caller, token = token } }
       end
     end

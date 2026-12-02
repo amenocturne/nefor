@@ -13,7 +13,7 @@
 --
 -- Control events. Live controls are recorded, not re-executed.
 --
---   sessions.session_start { session_id, from_resume?, request_id?, resume_id? }
+--   sessions.session_start { session_id, producer_id, from_resume?, request_id?, resume_id? }
 --   sessions.session_end   { session_id }
 --   sessions.transition_failed { operation, request_id?, session_id?, message, resume_id? }
 --   sessions.resume_loading { session_id, request_id?, resume_id }
@@ -83,6 +83,9 @@ local function uuid_v4()
     hex_n(3), hex_n(12)
   )
 end
+
+-- Stable across opens in this Lua VM, where the action and run producers live.
+local producer_id = uuid_v4()
 
 -- Temporary reconstruction projection: the old persistence selection is
 -- applied only when reading. Sending every row through ordinary engine.send
@@ -249,6 +252,7 @@ local function new(options, test_hooks)
   end
 
   local function send_control(body)
+    if body.kind == session_protocol.session_start.kind then body.producer_id = producer_id end
     nefor.engine.send(json.encode({
       type = "event",
       from = "sessions",
