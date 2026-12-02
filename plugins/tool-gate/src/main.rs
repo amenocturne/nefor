@@ -262,6 +262,7 @@ struct ToolSpec {
 /// source under the inner id).
 #[derive(Debug, Clone)]
 struct PendingForward {
+    cancel_owner: Option<&'static str>,
     file_only: bool,
     outer_id: String,
     source: String,
@@ -284,6 +285,24 @@ struct PendingApproval {
     allowlist: Option<Value>,
     approval_policy: ApprovalPolicy,
     file_only: bool,
+}
+
+impl PendingApproval {
+    fn cancel_owner(&self) -> Option<&'static str> {
+        if self.file_only {
+            Some("mag")
+        } else if self.source == "lead-workflow" {
+            if self.operator_ingress {
+                Some("nefor-tui")
+            } else if self.invocation.is_some() {
+                Some("mag")
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    }
 }
 
 struct GateState {
@@ -423,7 +442,9 @@ async fn dispatch_from(
             .get("id")
             .and_then(Value::as_str)
             .and_then(|id| state.pending.get(id))
-            .is_some_and(|pending| pending.file_only && pending.source != source)
+            .is_some_and(|pending| {
+                (pending.file_only || pending.source == "lead-workflow") && pending.source != source
+            })
     {
         return Ok(());
     }
@@ -464,6 +485,18 @@ async fn dispatch_from(
         }
 
         "tool.prepared" => settle_prepared(out_tx, body, state).await?,
+        "tool.permission_response"
+            if source != "nefor-tui"
+                && !(source == "cli"
+                    && body.get("decision").and_then(Value::as_str) == Some("deny"))
+                && body
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| state.awaiting_approval.get(id))
+                    .is_some_and(|call| call.source == "lead-workflow") =>
+        {
+            return Ok(());
+        }
         "tool.permission_response" => settle_permission_response(out_tx, body, state).await?,
         _ if kind == advertise_kind => return handle_tools_advertise(out_tx, body, state).await,
         _ if kind == invoke_kind => {
@@ -526,12 +559,10 @@ async fn dispatch_from(
             return handle_invoke_from(out_tx, body, state, source == "nefor-tui").await;
         }
         _ if kind == cancel_kind => {
-            if source != "mag"
-                && state.pending.values().any(|call| {
-                    call.file_only
-                        && body.get("id").and_then(Value::as_str) == Some(call.outer_id.as_str())
-                })
-            {
+            if state.pending.values().any(|call| {
+                call.cancel_owner.is_some_and(|owner| owner != source)
+                    && body.get("id").and_then(Value::as_str) == Some(call.outer_id.as_str())
+            }) {
                 return Ok(());
             }
             return handle_tool_cancel(out_tx, body, state).await;
@@ -1128,6 +1159,7 @@ async fn prepare(
     state.pending.insert(
         call.inner_id.clone(),
         PendingForward {
+            cancel_owner: call.cancel_owner(),
             file_only: call.file_only,
             outer_id: call.outer_id.clone(),
             source: call.source.clone(),
@@ -1246,6 +1278,7 @@ async fn execute(
     state.pending.insert(
         call.inner_id.clone(),
         PendingForward {
+            cancel_owner: call.cancel_owner(),
             file_only: call.file_only,
             outer_id: call.outer_id.clone(),
             source: call.source.clone(),
@@ -1756,6 +1789,39 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn workflow_assessment_and_approval_require_matching_responders() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = make_state();
+        let mut call = pending_invocation(json!({}));
+        call.source = "lead-workflow".into();
+        call.operator_ingress = true;
+        assert_eq!(call.cancel_owner(), Some("nefor-tui"));
+        prepare(&tx, &mut state, call).await.unwrap();
+        next(&mut rx);
+        let assessment = json!({"kind":"tool.prepared", "id":"gate-1", "decision":"unsure", "reason":"requires review"});
+        let assessment = assessment.as_object().unwrap();
+        dispatch_from(&tx, "other", assessment, &mut state)
+            .await
+            .unwrap();
+        assert!(state.preparing.contains_key("gate-1"));
+        dispatch_from(&tx, "lead-workflow", assessment, &mut state)
+            .await
+            .unwrap();
+        assert!(state.awaiting_approval.contains_key("outer"));
+        let response =
+            json!({"kind":"tool.permission_response", "id":"outer", "decision":"approve"});
+        let response = response.as_object().unwrap();
+        dispatch_from(&tx, "other", response, &mut state)
+            .await
+            .unwrap();
+        assert!(state.awaiting_approval.contains_key("outer"));
+        dispatch_from(&tx, "nefor-tui", response, &mut state)
+            .await
+            .unwrap();
+        assert!(!state.awaiting_approval.contains_key("outer"));
+    }
+
     /// Invoke a tool as a Default caller and answer the gate's prepare request
     /// as a source would: `write_file` is safe here, every other tool unsure.
     async fn invoke_as_default(
@@ -1807,7 +1873,12 @@ mod tests {
     ) {
         answer["kind"] = json!("tool.prepared");
         answer["id"] = prepare["id"].clone();
-        dispatch_event(tx, answer.as_object().unwrap(), state)
+        let owner = prepare["kind"]
+            .as_str()
+            .unwrap()
+            .strip_suffix(".tool.prepare")
+            .unwrap();
+        dispatch_from(tx, owner, answer.as_object().unwrap(), state)
             .await
             .unwrap();
     }
@@ -3246,7 +3317,9 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        dispatch_event(&tx, &response, &mut state).await.unwrap();
+        dispatch_from(&tx, "nefor-tui", &response, &mut state)
+            .await
+            .unwrap();
         let forwarded: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
         assert_eq!(
             forwarded["body"]["invocation"]["session_id"],
@@ -3632,6 +3705,7 @@ mod tests {
         state.pending.insert(
             "gate-1".into(),
             PendingForward {
+                cancel_owner: None,
                 file_only: false,
                 outer_id: "prov-42".into(),
                 source: "basic-tools".into(),
@@ -3892,6 +3966,7 @@ mod tests {
         state.pending.insert(
             "gate-1".into(),
             PendingForward {
+                cancel_owner: None,
                 file_only: false,
                 outer_id: "r21/cap-1".into(),
                 source: "basic-tools".into(),

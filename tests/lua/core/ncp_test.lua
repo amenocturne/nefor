@@ -1387,7 +1387,28 @@ local function test_transport_sender_cannot_be_impersonated()
   end
 end
 
-local function test_gate_invocation_is_bound_to_sender_call_and_session()
+local function test_workflow_control_is_local_to_composition()
+  reset()
+  _test.set_plugins({ "publisher" })
+  ready_each({ "publisher" })
+  for _, kind in ipairs({ "mag.execute", "mag.apply", "tool.prepared", "tool.result", "ordinary" }) do
+    _test.calls_clear()
+    ncp.invoke_from_plugin("publisher", json.encode {
+      type = "event", from = "lead-workflow", body = { kind = kind },
+    })
+    local calls = _test.calls()
+    assert_eq(#calls, 1)
+    local env = json.decode(calls[1].payload)
+    if kind == "ordinary" then
+      assert_eq(env.from, "lead-workflow")
+      assert_eq(env.body.kind, kind)
+    else
+      assert_eq(env.body.code, "reserved_workflow_control")
+    end
+  end
+end
+
+local function test_gate_invocation_is_bound_to_call_and_session()
   local emitter = require("libs.chat-emitter")
   local body = {
     id = "gate-1", caller_id = "scope/cap-1", from = "worker", approval_policy = "Default",
@@ -1396,19 +1417,17 @@ local function test_gate_invocation_is_bound_to_sender_call_and_session()
       capability_id = "scope/cap-1", principal = "subagent", creator_policy = "ReadOnly",
     },
   }
-  local env = { type = "event", from = "tool-gate", body = body }
-  local accepted = assert(emitter.validate_gate_invocation(env, "tool-gate", "session"))
+  local accepted = assert(emitter.validate_gate_invocation(body, "session"))
   assert_eq(accepted.creator_policy, "ReadOnly")
   assert_eq(accepted.run_id, "parent")
-  assert_eq(emitter.validate_gate_invocation(env, "tool-gate", "stale"), nil)
-  env.from = "other"
-  assert_eq(emitter.validate_gate_invocation(env, "tool-gate", "session"), nil)
-  env.from, body.caller_id = "tool-gate", "scope/cap-2"
-  assert_eq(emitter.validate_gate_invocation(env, "tool-gate", "session"), nil)
+  assert_eq(emitter.validate_gate_invocation(body, "stale"), nil)
+  body.caller_id = "scope/cap-2"
+  assert_eq(emitter.validate_gate_invocation(body, "session"), nil)
 end
 
 local tests = {
-  { name = "gate_invocation_is_bound_to_sender_call_and_session", fn = test_gate_invocation_is_bound_to_sender_call_and_session },
+  { name = "workflow_control_is_local_to_composition", fn = test_workflow_control_is_local_to_composition },
+  { name = "gate_invocation_is_bound_to_call_and_session", fn = test_gate_invocation_is_bound_to_call_and_session },
   { name = "transport_sender_cannot_be_impersonated", fn = test_transport_sender_cannot_be_impersonated },
   { name = "chat_bridge_lifecycle_provenance", fn = test_chat_bridge_lifecycle_provenance },
   { name = "providerless_effort_follows_current_provider_without_mutating_broadcast", fn = test_providerless_effort_follows_current_provider_without_mutating_broadcast },

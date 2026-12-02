@@ -534,6 +534,16 @@ local function classify_inbound_payload(source, raw_payload)
     end
 
     local from = (type(decoded.from) == "string") and decoded.from or source
+    -- Run creation and mutation in the shipped workflow are published by
+    -- trusted Lua, not received on a plugin pipe. Match before a wrapper
+    -- republishes anything: its virtual label is not transport provenance.
+    local kind = decoded.body.kind
+    if kind == "mag.execute" or kind == "mag.apply"
+        or (from == "cli" and kind == "tool.permission_response")
+        or (from == "lead-workflow" and (kind == "tool.prepared" or kind == "tool.result")) then
+      deliver_error(source, "reserved_workflow_control", "workflow control belongs to local composition")
+      return { kind = "drop" }
+    end
     -- Virtual senders may label events, but a registered transport identity
     -- can only be used by the process connected under that identity.
     if from ~= source and (plugin_transforms[from] or ready_plugins[from] or from == "engine" or from == "nefor-tui") then
