@@ -1,5 +1,7 @@
 -- Cross-process command ownership only. The manager remains the sole memory owner.
 local conversation_protocol = require("nefor.conversation_protocol")
+local image_media = require("nefor.image_media")
+local uuid_lite = require("core.envelope").uuid_lite
 local M = {}
 local commands = {
   prepare = conversation_protocol.compaction_prepare_request,
@@ -65,7 +67,11 @@ function M.new(opts)
   function broker.emit(fact)
     assert(type(fact.event_id) == "string", "canonical write needs event_id")
     writes[fact.event_id] = writes[fact.event_id] or { conversation_id = fact.conversation_id, status = "pending" }
-    opts.emit(conversation_protocol.fact_append { fact = fact })
+    local image = fact.kind == "tool_result_recorded" and fact.result
+    -- An inline image's source is this append; a routed image must keep its
+    -- existing action occurrence and pass the manager's route validation.
+    local image_append_id = image_media.is_image_media(image) and image.occurrence == nil and uuid_lite() or nil
+    opts.emit(conversation_protocol.fact_append { fact = fact, image_append_id = image_append_id })
   end
   function broker.facet(owner)
     local facet = {}
