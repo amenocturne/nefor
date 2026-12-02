@@ -229,6 +229,11 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   if ("keep" in contents) return contents;
   const adminContents = checkTreeContents(admin);
   if ("keep" in adminContents) return keep(`Git registration ${adminContents.keep}`);
+  // Even read-only index commands can freshen a split index's backing file.
+  // An old shared file is conservatively enough to keep this candidate.
+  if (readdirSync(admin).some((name) => name.startsWith("sharedindex."))) {
+    return keep("Git registration has a shared index");
+  }
   const status = checkStatus(path);
   if ("keep" in status) return status;
   const head = gitLine(path, "rev-parse", "--verify", "HEAD^{commit}");

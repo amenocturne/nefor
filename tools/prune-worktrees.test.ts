@@ -87,28 +87,48 @@ function fixture() {
   return { scratch, repo, root, env, invoke, cmd, git, worktree };
 }
 
-test.skipIf(!qualifiedHost)("literal sentinel-named Git filters do not execute in preview or removal", () => {
+for (const name of ["unset", "unspecified"]) {
+  for (const kind of ["clean", "process"]) {
+    test.skipIf(!qualifiedHost)(`literal sentinel Git filter ${name}.${kind} cannot execute`, () => {
+      const { scratch, repo, git, cmd, worktree } = fixture();
+      try {
+        const path = worktree("literal-filter");
+        fixturePids(repo);
+        put(join(path, ".gitattributes"), `tracked.txt filter=${name}\n`);
+        utimesSync(join(path, "tracked.txt"), 1, 1);
+        const marker = join(scratch, "filter-executed");
+        git("config", `filter.${name}.${kind}`, `touch ${JSON.stringify(marker)}; cat`);
+        const before = snapshot(scratch);
+        for (const args of [["--dry-run"], []]) {
+          const output = cmd(repo, "just", "prune-worktrees", ...args);
+          expect(output).toContain(`keep ${JSON.stringify(path)}: tracked files may require a Git filter`);
+          expect(snapshot(scratch)).toEqual(before);
+        }
+        expect(existsSync(marker)).toBe(false);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
+test.skipIf(!qualifiedHost)("preview and live removal keep a split index without freshening its shared file", () => {
   const { scratch, repo, git, cmd, worktree } = fixture();
   try {
-    const first = worktree("literal-unset");
-    const second = worktree("literal-unspecified");
+    const path = worktree("split-index");
+    const admin = git("-C", path, "rev-parse", "--absolute-git-dir").trim();
+    git("-C", path, "update-index", "--split-index");
+    const [shared, ...others] = readdirSync(admin).filter((name) => name.startsWith("sharedindex."));
+    expect(shared).toBeDefined();
+    expect(others).toEqual([]);
+    utimesSync(join(admin, shared), 1, 1);
     fixturePids(repo);
-    // Both names are indistinguishable from attribute states in check-attr output.
-    for (const [path, name] of [[first, "unset"], [second, "unspecified"]]) {
-      put(join(path, ".gitattributes"), `tracked.txt filter=${name}\n`);
-      utimesSync(join(path, "tracked.txt"), 1, 1);
-      git("config", `filter.${name}.clean`, `touch ${JSON.stringify(join(scratch, name))}; cat`);
-    }
     const before = snapshot(scratch);
     for (const args of [["--dry-run"], []]) {
       const output = cmd(repo, "just", "prune-worktrees", ...args);
-      for (const path of [first, second]) {
-        expect(output).toContain(`keep ${JSON.stringify(path)}: tracked files may require a Git filter`);
-      }
+      expect(output).toContain(`keep ${JSON.stringify(path)}: Git registration has a shared index`);
       expect(snapshot(scratch)).toEqual(before);
     }
-    expect(existsSync(join(scratch, "unset"))).toBe(false);
-    expect(existsSync(join(scratch, "unspecified"))).toBe(false);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
