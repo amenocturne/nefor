@@ -1,3 +1,4 @@
+local node_approval = require("node-approval")
 -- File slots register a one-shot continuation with the MAG host. The gate
 -- orders approval against cancellation; the graph only subscribes to the result.
 -- The factory forwards the agent's policy and tool scope, then
@@ -20,8 +21,10 @@ M.declaration = {
   -- is decided by the gate when it is made. As a node of a workflow someone
   -- applies, an agent may not have a wider policy than the agent applying it.
   approval = {
-    kind = "agent", noun = "agent", policy = "tool_approval_policy",
-    wider = { "denied", "its approval policy is wider than that of the agent applying the workflow" },
+    noun = "agent",
+    permission = { kind = "agent", parameter = "tool_approval_policy" },
+    judge = node_approval.noop(),
+    cancel = node_approval.noop(),
   },
   semantic = {
     input={kind="named",name="nefor.wire.ToolCalls",arguments={}},

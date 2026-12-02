@@ -25,7 +25,7 @@ use tokio::task::JoinSet;
 
 use crate::bridge::CapabilityBridge;
 use crate::error::MagError;
-use crate::kernel::{ExecutionModelSnapshot, LuaHost, RunCompletion, TeardownReason};
+use crate::kernel::{ExecutionModelSnapshot, LuaHost, RunCompletion, RunMetadata, TeardownReason};
 
 /// A run driven asynchronously to completion: the execute reply is deferred
 /// until that run signals `mag.run_complete` or `mag.run_failed` (via inbound
@@ -1300,6 +1300,13 @@ async fn handle_execute(
     // ambient runtime values such as system context. Shallow per-actor
     // top-level merge; unknown ids are ignored (a race artifact, not an error).
     if let Some(overlay) = body.get("params_overlay").and_then(Value::as_object) {
+        // The workflow source assessed the compiled actor parameters, not this
+        // overlay. Its sole runtime patch composes ambient model system text.
+        if source == "lead-workflow" {
+            if let Err(error) = validate_assessed_overlay(&execution, overlay) {
+                return send_event(out_tx, error_body(in_reply_to, &error)).await;
+            }
+        }
         if let Err(error) = apply_params_overlay(&mut execution, overlay) {
             return send_event(out_tx, error_body(in_reply_to, &error)).await;
         }
@@ -1344,6 +1351,12 @@ async fn handle_execute(
         Ok(principal) => principal,
         Err(error) => return send_event(out_tx, error_body(in_reply_to, &error)).await,
     };
+    let parent_run_id = match body.get("parent_run_id") {
+        None => None,
+        Some(Value::String(id)) if principal == RunPrincipal::Subagent && !id.is_empty() && id != &run_id => Some(id.as_str()),
+        _ => return send_event(out_tx, error_body(in_reply_to,
+            "only a workflow submission can name a non-empty parent_run_id different from run_id")).await,
+    };
     let model_snapshot = match parse_model_snapshot(body, principal) {
         Ok(snapshot) => snapshot,
         Err(error) => return send_event(out_tx, error_body(in_reply_to, &error)).await,
@@ -1366,14 +1379,15 @@ async fn handle_execute(
     // No earlier validation may reap the incumbent. Bootstrap runs only after
     // begin_run commits the new context and reaps runs from other sessions.
     let started_at = Instant::now();
-    let begun = host.begin_run_with_principal(
-        &run_id,
+    let begun = host.begin_run_with_metadata(RunMetadata {
+        run_id: &run_id,
         run_name,
-        Some(session_id),
-        Some(principal.as_str()),
-        Some(&conversation_id),
-        model_snapshot.as_ref(),
-    )?;
+        session_id: Some(session_id),
+        principal: Some(principal.as_str()),
+        conversation_id: Some(&conversation_id),
+        model_snapshot: model_snapshot.as_ref(),
+        parent_run_id,
+    })?;
     if !begun.ok {
         let msg = begun.error.unwrap_or_else(|| "begin_run failed".into());
         return send_event(out_tx, error_body(in_reply_to, &msg)).await;
@@ -1501,6 +1515,31 @@ fn apply_actor_patch(address: &str, actor: &mut Value, overlay: &Map<String, Val
     Ok(())
 }
 
+fn validate_assessed_overlay(program: &DecodedProgram, overlay: &Map<String, Value>) -> Result<(), String> {
+    let mut contexts = std::collections::HashSet::new();
+    let mut allow_model = |actor: &Value, address: String| {
+        if matches!(actor.get("factory").and_then(Value::as_str), Some("nefor.factory.llm" | "nefor.factory.model-turn" | "nefor.factory.model-prompt" | "nefor.factory.structured-output" | "nefor.factory.structured-turn" | "nefor.factory.structured-prompt")) {
+            contexts.insert(address);
+        }
+    };
+    for actor in program.initial["actors"].as_array().into_iter().flatten() {
+        if let Some(id) = actor["id"].as_str() { allow_model(actor, initial_actor_address(id)); }
+    }
+    for op in &program.operations {
+        for actor in op["template"]["actors"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(slot)) = (op["id"].as_str(), actor["slot"].as_str()) {
+                allow_model(actor, template_actor_address(id, slot));
+            }
+        }
+    }
+    for (address, patch) in overlay {
+        if !contexts.contains(address) || !patch.as_object().is_some_and(|p| p.len() == 1 && p.get("system").is_some_and(Value::is_string)) {
+            return Err(format!("assessed workflow overlay at {address:?} must only compose model system text"));
+        }
+    }
+    Ok(())
+}
+
 fn apply_params_overlay(program: &mut DecodedProgram, overlay: &Map<String, Value>) -> Result<(), String> {
     for actor in program
         .initial
@@ -1575,12 +1614,14 @@ async fn handle_apply(
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
-    if body.contains_key("model_snapshot") {
-        return send_event(
-            out_tx,
-            error_body(in_reply_to, "mag.apply cannot replace a run model_snapshot"),
-        )
-        .await;
+    for field in ["model_snapshot", "parent_run_id"] {
+        if body.contains_key(field) {
+            return send_event(
+                out_tx,
+                error_body(in_reply_to, &format!("mag.apply cannot replace a run {field}")),
+            )
+            .await;
+        }
     }
     // Resolve the target run: explicit run_id, else the single live run.
     let run_id = match body.get("run_id").and_then(Value::as_str) {

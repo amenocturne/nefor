@@ -1,3 +1,4 @@
+local node_approval = require("node-approval")
 local kinds = require("kinds")
 local action_protocol = require("nefor.action_protocol")
 local action_invoke = require("nefor.tool_protocol").capability_invoke
@@ -30,9 +31,14 @@ local function declaration(config)
   return {
     name = config.factory,
     approval = {
-      kind = "capability",
       noun = config.operation == "create" and "worktree creation" or "worktree",
-      tool = config.tool, arguments = arguments, shown = "path", runtime_bound = runtime_bound,
+      permission = config.operation == "create" and {
+        kind = "minimum", policy = "Default", reason = "it creates a Git worktree and a branch",
+      } or node_approval.noop(),
+      judge = {
+        kind = "capability", tool = config.tool, arguments = arguments, shown = "path", runtime_bound = runtime_bound,
+      },
+      cancel = node_approval.noop(),
     },
     semantic = {
       input={kind="primitive",name="Unit"},

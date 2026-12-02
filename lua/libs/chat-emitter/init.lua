@@ -5,6 +5,7 @@
 -- caller supplies provenance stamped by the authoritative MAG run context.
 
 local chat_protocol = require("nefor.chat_protocol")
+local approval = require("nefor.tool_approval")
 local M = {}
 
 local REQUIRED = {
@@ -27,12 +28,18 @@ local function validate(invocation)
   if invocation.principal ~= "lead" and invocation.principal ~= "subagent" then
     return nil, "unknown invocation principal"
   end
-  if invocation.capability_id:sub(1, #invocation.run_scope + 1)
-      ~= invocation.run_scope .. "/" then
+  if #invocation.capability_id <= #invocation.run_scope + 1
+      or invocation.capability_id:sub(1, #invocation.run_scope + 1) ~= invocation.run_scope .. "/" then
     return nil, "capability id contradicts run scope"
   end
   local copy = {}
   for _, field in ipairs(REQUIRED) do copy[field] = invocation[field] end
+  if invocation.creator_policy ~= nil then
+    if not approval.is_policy(invocation.creator_policy) then
+      return nil, "invalid invocation provenance field creator_policy"
+    end
+    copy.creator_policy = invocation.creator_policy
+  end
   for _, field in ipairs(OWNERSHIP) do
     if invocation[field] ~= nil then
       if not nonempty_string(invocation[field]) then
@@ -91,5 +98,21 @@ function M.instruction(invocation, emit_fn)
 end
 
 M.validate_invocation = validate
+
+-- Use at the workflow ingress for a live prepare or execute envelope from
+-- the configured gate. Its firing id is different from the MAG call id.
+function M.validate_gate_invocation(body, session_id)
+  local invocation, err = validate(body.invocation)
+  if not invocation then return nil, err end
+  if not nonempty_string(body.id) or invocation.capability_id ~= body.caller_id
+      or invocation.actor_id ~= body.from then
+    return nil, "invocation does not match the gate's call correlation"
+  end
+  if not nonempty_string(session_id) or invocation.session_id ~= session_id then
+    return nil, "invocation session is no longer active"
+  end
+  if not invocation.creator_policy then return nil, "missing invocation creator policy" end
+  return invocation
+end
 
 return M

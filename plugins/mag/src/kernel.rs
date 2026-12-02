@@ -46,6 +46,16 @@ pub struct BeginRunOutcome {
     pub reaped: Vec<String>,
 }
 
+pub struct RunMetadata<'a> {
+    pub run_id: &'a str,
+    pub run_name: &'a str,
+    pub session_id: Option<&'a str>,
+    pub principal: Option<&'a str>,
+    pub conversation_id: Option<&'a str>,
+    pub model_snapshot: Option<&'a ExecutionModelSnapshot>,
+    pub parent_run_id: Option<&'a str>,
+}
+
 // Serde's JsonValue otherwise accepts a missing field as null.
 fn required_compaction_policy<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -301,31 +311,37 @@ impl LuaHost {
         run_name: &str,
         session_id: Option<&str>,
     ) -> Result<BeginRunOutcome, MagError> {
-        self.begin_run_with_principal(run_id, run_name, session_id, None, None, None)
+        self.begin_run_with_metadata(RunMetadata {
+            run_id,
+            run_name,
+            session_id,
+            principal: None,
+            conversation_id: None,
+            model_snapshot: None,
+            parent_run_id: None,
+        })
     }
 
-    pub fn begin_run_with_principal(
+    pub fn begin_run_with_metadata(
         &self,
-        run_id: &str,
-        run_name: &str,
-        session_id: Option<&str>,
-        principal: Option<&str>,
-        conversation_id: Option<&str>,
-        model_snapshot: Option<&ExecutionModelSnapshot>,
+        run: RunMetadata<'_>,
     ) -> Result<BeginRunOutcome, MagError> {
         let meta = self.lua.create_table()?;
-        meta.set("run_id", run_id)?;
-        meta.set("run_name", run_name)?;
-        if let Some(s) = session_id {
+        meta.set("run_id", run.run_id)?;
+        meta.set("run_name", run.run_name)?;
+        if let Some(id) = run.parent_run_id {
+            meta.set("parent_run_id", id)?;
+        }
+        if let Some(s) = run.session_id {
             meta.set("session_id", s)?;
         }
-        if let Some(p) = principal {
+        if let Some(p) = run.principal {
             meta.set("principal", p)?;
         }
-        if let Some(id) = conversation_id {
+        if let Some(id) = run.conversation_id {
             meta.set("conversation_id", id)?;
         }
-        if let Some(snapshot) = model_snapshot {
+        if let Some(snapshot) = run.model_snapshot {
             meta.set("model_snapshot", self.lua.to_value(snapshot)?)?;
         }
         let f: Function = self.kernel.get("begin_run")?;

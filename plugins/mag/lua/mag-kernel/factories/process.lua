@@ -1,3 +1,4 @@
+local node_approval = require("node-approval")
 local kinds = require("kinds")
 local action_protocol = require("nefor.action_protocol")
 local action_invoke = require("nefor.tool_protocol").capability_invoke
@@ -201,12 +202,16 @@ M.exec = factory({
   -- vector bound at run time cannot be classified before the run; the working
   -- directory and the timeout are no part of what is classified.
   approval = {
-    kind = "capability", noun = "process", tool = "process.exec",
-    arguments = { "argv" }, shown = "argv",
-    runtime_bound = {
-      argv = { "unsure", "its command is bound to a value known only at run time" },
-      cwd = "ignored", timeout = "ignored",
+    noun = "process",
+    permission = node_approval.noop(),
+    judge = {
+      kind = "capability", tool = "process.exec", arguments = { "argv" }, shown = "argv",
+      runtime_bound = {
+          argv = { "unsure", "its command is bound to a value known only at run time" },
+          cwd = "ignored", timeout = "ignored",
+      },
     },
+    cancel = node_approval.noop(),
   },
   validate = validate_exec,
 })
@@ -220,12 +225,16 @@ M.script = factory({
   -- at run time cannot be classified before the run; the working directory
   -- and the timeout are no part of what is classified.
   approval = {
-    kind = "capability", noun = "shell script", tool = "shell.script",
-    arguments = { "script" }, shown = "script",
-    runtime_bound = {
-      script = { "unsure", "its command is bound to a value known only at run time" },
-      cwd = "ignored", timeout = "ignored",
+    noun = "shell script",
+    permission = node_approval.noop(),
+    judge = {
+      kind = "capability", tool = "shell.script", arguments = { "script" }, shown = "script",
+      runtime_bound = {
+          script = { "unsure", "its command is bound to a value known only at run time" },
+          cwd = "ignored", timeout = "ignored",
+      },
     },
+    cancel = node_approval.noop(),
   },
   validate = validate_script,
 })

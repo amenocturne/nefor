@@ -278,6 +278,7 @@ struct PendingApproval {
     source: String,
     name: String,
     args: Value,
+    operator_ingress: bool,
     invoking_from: Option<String>,
     invocation: Option<Value>,
     allowlist: Option<Value>,
@@ -466,6 +467,53 @@ async fn dispatch_from(
         "tool.permission_response" => settle_permission_response(out_tx, body, state).await?,
         _ if kind == advertise_kind => return handle_tools_advertise(out_tx, body, state).await,
         _ if kind == invoke_kind => {
+            // Do not settle a claimed MAG id on behalf of another sender.
+            if source != "mag" && body.contains_key("invocation") {
+                return Ok(());
+            }
+            if let Some(invocation) = body.get("invocation") {
+                // The gate is the only sender downstream sees. Do not confer
+                // its authority on provenance supplied by another caller.
+                let actor = invocation.get("actor_id").and_then(Value::as_str);
+                let capability = invocation.get("capability_id").and_then(Value::as_str);
+                let scope = invocation.get("run_scope").and_then(Value::as_str);
+                let scoped = scope.zip(capability).is_some_and(|(scope, capability)| {
+                    !scope.is_empty()
+                        && capability
+                            .strip_prefix(scope)
+                            .and_then(|suffix| suffix.strip_prefix('/'))
+                            .is_some_and(|suffix| !suffix.is_empty())
+                });
+                let creator_policy = invocation.get("creator_policy");
+                if !actor.is_some_and(|actor| !actor.is_empty())
+                    || actor != body.get("from").and_then(Value::as_str)
+                    || capability != body.get("id").and_then(Value::as_str)
+                    || !scoped
+                    || !["session_id", "run_id"].iter().all(|field| {
+                        invocation
+                            .get(*field)
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| !id.is_empty())
+                    })
+                    || !matches!(
+                        invocation.get("principal").and_then(Value::as_str),
+                        Some("lead" | "subagent" | "untrusted")
+                    )
+                    || creator_policy.is_some_and(|policy| {
+                        policy.as_str().and_then(ApprovalPolicy::parse).is_none()
+                            || Some(policy) != body.get("approval_policy")
+                    })
+                {
+                    if let Some(id) = body.get("id").and_then(Value::as_str) {
+                        return send_event(
+                            out_tx,
+                            tool_result_error_body(id, "Invalid MAG invocation provenance"),
+                        )
+                        .await;
+                    }
+                    return Ok(());
+                }
+            }
             if let Some(sequence) = body.get("file_approval") {
                 let Some(sequence) = sequence
                     .as_u64()
@@ -475,7 +523,7 @@ async fn dispatch_from(
                 };
                 state.last_file_approval = sequence;
             }
-            return handle_tool_invoke(out_tx, body, state).await;
+            return handle_invoke_from(out_tx, body, state, source == "nefor-tui").await;
         }
         _ if kind == cancel_kind => {
             if source != "mag"
@@ -727,7 +775,7 @@ fn validate_display_contract(display: &Value) -> Result<(), String> {
             _ => {
                 return Err(format!(
                     "{location}.result must be content or a receipt with text"
-                ))
+                ));
             }
         }
         fields(result.get("fields"), &format!("{location}.result.fields"))
@@ -848,7 +896,7 @@ async fn handle_tools_advertise(
                 _ => {
                     return Err(format!(
                         "workflow_only for `{name}` must be true when present"
-                    ))
+                    ));
                 }
             };
             if workflow_only && execution != ToolExecution::Routed {
@@ -897,10 +945,20 @@ async fn handle_tools_advertise(
     Ok(())
 }
 
+#[cfg(test)]
 async fn handle_tool_invoke(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
     state: &mut GateState,
+) -> Result<(), TransportError> {
+    handle_invoke_from(out_tx, body, state, false).await
+}
+
+async fn handle_invoke_from(
+    out_tx: &mpsc::Sender<PluginOutgoing>,
+    body: &Map<String, Value>,
+    state: &mut GateState,
+    operator_ingress: bool,
 ) -> Result<(), TransportError> {
     let outer_id = match body.get("id").and_then(Value::as_str) {
         Some(s) => s.to_owned(),
@@ -1048,6 +1106,7 @@ async fn handle_tool_invoke(
             source,
             name,
             args,
+            operator_ingress,
             invoking_from,
             invocation,
             allowlist: allowlist.map(|values| Value::Array(values.clone())),
@@ -1515,6 +1574,9 @@ fn source_request_body(phase: &str, call: &PendingApproval) -> Map<String, Value
     );
     m.insert("id".into(), Value::String(call.inner_id.clone()));
     m.insert("caller_id".into(), Value::String(call.outer_id.clone()));
+    if call.operator_ingress {
+        m.insert("operator_ingress".into(), true.into());
+    }
     if let Some(from) = &call.invoking_from {
         m.insert("from".into(), Value::String(from.clone()));
     }
@@ -1687,6 +1749,7 @@ mod tests {
             source: "source".into(),
             name: "test".into(),
             args,
+            operator_ingress: false,
             invoking_from: None,
             invocation: None,
             allowlist: None,
@@ -2843,7 +2906,10 @@ mod tests {
             .unwrap();
         let event: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
         assert_eq!(event["body"]["kind"], "tool-gate.advertise_error");
-        assert_eq!(event["body"]["message"], "duplicate tool name `search_text` advertised by sources `basic-tools` and `read-only-tools`");
+        assert_eq!(
+            event["body"]["message"],
+            "duplicate tool name `search_text` advertised by sources `basic-tools` and `read-only-tools`"
+        );
         assert_eq!(
             state.tool_owner.get("search_text").map(String::as_str),
             Some("basic-tools")
@@ -3094,6 +3160,44 @@ mod tests {
             json!(["read_file", "read_image"])
         );
         assert!(permission["body"].get("read_only").is_none());
+    }
+
+    #[tokio::test]
+    async fn invocation_provenance_requires_mag_and_matching_call() {
+        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let mut state = make_state();
+        let request = json!({
+            "kind": "tool-gate.tool.invoke", "id": "scope/cap-1", "from": "worker",
+            "name": "mag-apply", "approval_policy": "ReadOnly",
+            "invocation": {"session_id": "s", "run_id": "run", "run_scope": "scope",
+                "actor_id": "worker", "capability_id": "scope/cap-1", "principal": "subagent",
+                "creator_policy": "ReadOnly"}
+        });
+        dispatch_from(
+            &tx,
+            "other-plugin",
+            request.as_object().unwrap(),
+            &mut state,
+        )
+        .await
+        .unwrap();
+        assert!(rx.try_recv().is_err());
+        for (field, value) in [
+            ("capability_id", "scope/cap-2"),
+            ("run_scope", "different"),
+            ("actor_id", "other"),
+            ("session_id", ""),
+            ("creator_policy", "Default"),
+        ] {
+            let mut invalid = request.clone();
+            invalid["invocation"][field] = value.into();
+            dispatch_from(&tx, "mag", invalid.as_object().unwrap(), &mut state)
+                .await
+                .unwrap();
+            let reply: Value = serde_json::from_str(&rx.try_recv().unwrap().to_line()).unwrap();
+            assert_eq!(reply["body"]["error"], "Invalid MAG invocation provenance");
+            assert!(state.preparing.is_empty());
+        }
     }
 
     #[tokio::test]

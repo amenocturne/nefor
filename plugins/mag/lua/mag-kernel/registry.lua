@@ -27,6 +27,7 @@
 
 local shape = require("shape")
 local node_approval = require("node-approval")
+local approval_contract = require("nefor.mag_factory_approval")
 local type_node = require("type-node")
 local plain_data = require("plain-data")
 
@@ -267,7 +268,7 @@ function registry:register(entry)
     return nil, string.format("factory %q already registered", decl.name)
   end
   local identity = decl.identity or ("nefor.factory." .. decl.name)
-  if type(identity) ~= "string" or identity == "" or not identity:find("%.") then
+  if not approval_contract.qualified(identity) then
     return nil, string.format("factory %q: identity must be a qualified symbol", decl.name)
   end
   if self.identities[identity] then
@@ -276,7 +277,7 @@ function registry:register(entry)
   decl.identity = identity
   self.factories[decl.name] = { declaration = decl, construct = entry.construct }
   self.identities[identity] = decl.name
-  return decl
+  return plain_data.copy(decl)
 end
 
 -- Look up a factory by name; nil if unknown.
@@ -363,7 +364,7 @@ function registry:approvals()
   local out = {}
   for _, name in ipairs(self:names()) do
     local decl = self.factories[name].declaration
-    out[decl.identity] = decl.approval
+    out[decl.identity] = plain_data.copy(decl.approval)
   end
   return out
 end

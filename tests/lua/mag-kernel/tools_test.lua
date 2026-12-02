@@ -121,7 +121,8 @@ do
   local routing = require("routing")
   local id = "overlapping-batches"
   local calls_wire, handle_wire = "generic-tool.ToolCalls", "generic-tool.ToolHandle"
-  local actor = { id = id, state = "alive", factory = "run-tool" }
+  local actor = { id = id, state = "alive", factory = "run-tool",
+    params = { tool_approval_policy = { constructor = "ReadOnly" } } }
   local registry = Registry.new()
   assert(registry:register(run_tool))
   local bus, emit_bus = capture()
@@ -160,6 +161,7 @@ do
   assert_eq(#firings, 2)
   assert_true(firings[1].firing_id ~= firings[2].firing_id)
   for i, request in ipairs(requests) do
+    assert_eq(request.invocation.creator_policy, "ReadOnly", "policy comes from the installed actor")
     assert_eq(request.invocation.tool_slot.firing_id, firings[i].firing_id)
     assert_eq(request.invocation.tool_slot.index, 1)
   end

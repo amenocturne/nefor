@@ -2423,16 +2423,40 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
             "{mode}: the model is told why its workflow was not run"
         );
 
-        assert_eq!(applies[3]["args"]["file"], "wider.mag");
-        assert_eq!(applies[3]["approval_policy"], "ReadOnly");
-        assert!(
-            result_of(applies[3])["error"]
+        assert_eq!(applies[3]["args"]["file"], "wider.mag", "{mode}");
+        assert_eq!(applies[3]["approval_policy"], "ReadOnly", "{mode}");
+        assert_eq!(
+            result_of(applies[3])["error"],
+            concat!(
+                "mag-apply: the workflow does not satisfy its creator's approval ceiling:\n",
+                "- node `worker.tools`: the agent's approval policy is wider than its creator's ",
+                "(requires Default)"
+            ),
+            "{mode}: the wider policy is a structural error, not a gate denial"
+        );
+
+        // The gate uses its own ID for the source's preparation and verdict.
+        let prepared_for = |call: &serde_json::Value| {
+            let prepare = bodies
+                .iter()
+                .find(|body| {
+                    body["kind"] == "lead-workflow.tool.prepare" && body["caller_id"] == call["id"]
+                })
+                .unwrap_or_else(|| panic!("{mode}: no prepare request for {}", call["id"]));
+            let gate_id = prepare["id"]
                 .as_str()
-                .is_some_and(|error| error.contains(
-                    "its approval policy is wider than that of the agent applying the workflow"
-                )),
-            "{mode}: {}",
-            result_of(applies[3])
+                .expect("prepare request has a gate ID");
+            bodies
+                .iter()
+                .any(|body| body["kind"] == "tool.prepared" && body["id"] == gate_id)
+        };
+        assert!(
+            prepared_for(applies[2]),
+            "{mode}: the writing workflow received a gate verdict"
+        );
+        assert!(
+            !prepared_for(applies[3]),
+            "{mode}: the structurally rejected workflow must not emit tool.prepared"
         );
         assert!(
             !bodies.iter().any(
@@ -2506,6 +2530,34 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
                 ),
             "{mode}: {worker_description}"
         );
+
+        let started = bodies
+            .iter()
+            .copied()
+            .filter(|body| body["kind"] == "mag.run_started")
+            .collect::<Vec<_>>();
+        assert_eq!(started.len(), 3, "{mode}: {started:?}");
+        let started_run = |name: &str| {
+            started
+                .iter()
+                .copied()
+                .find(|body| body["run_name"] == name)
+                .unwrap_or_else(|| panic!("{mode}: no persisted start for {name}: {started:?}"))
+        };
+        let [lead, outer, reads] = ["lead", "outer", "reads"].map(started_run);
+        let [lead_id, outer_id, reads_id] = [lead, outer, reads].map(|body| {
+            body["run_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| panic!("{mode}: missing run ID: {body}"))
+        });
+        assert!(
+            lead_id != outer_id && outer_id != reads_id && lead_id != reads_id,
+            "{mode}: the three starts must have distinct IDs: {started:?}"
+        );
+        assert!(lead.get("parent_run_id").is_none(), "{mode}: {lead}");
+        assert_eq!(outer["parent_run_id"], lead_id, "{mode}: {outer}");
+        assert_eq!(reads["parent_run_id"], outer_id, "{mode}: {reads}");
 
         // The writing workflow's file was written by prepare into the worker's
         // own node workspace, inside the run that holds the worker, and it

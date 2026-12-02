@@ -1369,7 +1369,47 @@ local function test_chat_bridge_lifecycle_provenance()
   end
 end
 
+local function test_transport_sender_cannot_be_impersonated()
+  reset()
+  _test.set_plugins({ "mag", "tool-gate", "other" })
+  ready_each({ "mag", "tool-gate", "other" })
+  _test.calls_clear()
+  for _, name in ipairs({ "mag", "tool-gate" }) do
+    ncp.invoke_from_plugin("other", json.encode {
+      type = "event", from = name, body = { kind = "test.event" },
+    })
+  end
+  local calls = _test.calls()
+  assert_eq(#calls, 2)
+  for _, call in ipairs(calls) do
+    assert_eq(call.target, "other")
+    assert_eq(json.decode(call.payload).body.code, "invalid_sender")
+  end
+end
+
+local function test_gate_invocation_is_bound_to_sender_call_and_session()
+  local emitter = require("libs.chat-emitter")
+  local body = {
+    id = "gate-1", caller_id = "scope/cap-1", from = "worker", approval_policy = "Default",
+    invocation = {
+      session_id = "session", run_id = "parent", run_scope = "scope", actor_id = "worker",
+      capability_id = "scope/cap-1", principal = "subagent", creator_policy = "ReadOnly",
+    },
+  }
+  local env = { type = "event", from = "tool-gate", body = body }
+  local accepted = assert(emitter.validate_gate_invocation(env, "tool-gate", "session"))
+  assert_eq(accepted.creator_policy, "ReadOnly")
+  assert_eq(accepted.run_id, "parent")
+  assert_eq(emitter.validate_gate_invocation(env, "tool-gate", "stale"), nil)
+  env.from = "other"
+  assert_eq(emitter.validate_gate_invocation(env, "tool-gate", "session"), nil)
+  env.from, body.caller_id = "tool-gate", "scope/cap-2"
+  assert_eq(emitter.validate_gate_invocation(env, "tool-gate", "session"), nil)
+end
+
 local tests = {
+  { name = "gate_invocation_is_bound_to_sender_call_and_session", fn = test_gate_invocation_is_bound_to_sender_call_and_session },
+  { name = "transport_sender_cannot_be_impersonated", fn = test_transport_sender_cannot_be_impersonated },
   { name = "chat_bridge_lifecycle_provenance", fn = test_chat_bridge_lifecycle_provenance },
   { name = "providerless_effort_follows_current_provider_without_mutating_broadcast", fn = test_providerless_effort_follows_current_provider_without_mutating_broadcast },
   { name = "typed_admission_failures_are_not_enqueue_failures", fn = test_typed_admission_failures_are_not_enqueue_failures },

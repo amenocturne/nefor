@@ -33,6 +33,7 @@ local json = nefor.json
 local mag            = require("libs.mag-workspace")
 local run_projection = require("nefor.mag_run_projection")
 local RunRegistry    = require("libs.lead-workflow.run-registry")
+local creator_ceiling = require("libs.mag-workspace.creator-ceiling")
 local chat_emitter   = require("libs.chat-emitter")
 local envelope       = require("core.envelope")
 local replay = require("libs.sessions.replay")
@@ -486,41 +487,19 @@ local function new(opts, test_hooks)
   -- factory declares it (`state.factory_approvals`, from the MAG runtime), and
   -- a capability node means what the tool of that capability says. Anything
   -- that is not defined raises; nothing is assumed safe, unsure or denied.
-  local function assess_node(policy, node)
+  local function assess_node(policy, node, approvals)
     local actor = node.actor
     local params = type(actor.params) == "table" and actor.params or {}
-    local declared = state.factory_approvals[actor.factory]
-    if type(declared) ~= "table" then
-      error("the MAG runtime does not say what a `" .. tostring(actor.factory) .. "` node means for approval", 0)
-    end
-    local noun = declared.noun
-
-    if declared.kind == "fixed" then
-      local decision = declared.decisions[policy]
-      if type(decision) ~= "table" then
-        error("its factory does not say what it means under the " .. policy .. " policy", 0)
-      end
-      return decision[1], decision[2], noun
-    end
-
-    if declared.kind == "agent" then
-      local name = node_name(node):gsub("%.run%-tool", "", 1)
-      local node_policy, problem = approval.from_mag(params[declared.policy])
-      if node_policy == nil then error("its approval policy is not one: " .. problem, 0) end
-      if approval.wider(node_policy, policy) then
-        return declared.wider[1], declared.wider[2] .. " (" .. policy .. ")",
-          noun, "with approval policy " .. node_policy, name
-      end
-      return approval.safe, nil, noun, nil, name
-    end
-
-    if declared.kind == "capability" then
-      local detail = shown(params[declared.shown])
+    local declared = approvals[actor.factory]
+    local noun, judge = declared.noun, declared.judge
+    if judge.kind == "noop" then return approval.safe, nil, noun end
+    if judge.kind == "capability" then
+      local detail = shown(params[judge.shown])
       -- A param bound at run time means what the factory says it means.
       local bound_result, bound_reason
       for _, binding in ipairs(type(actor.parameter_bindings) == "table" and actor.parameter_bindings or {}) do
         local param = type(binding) == "table" and type(binding.path) == "table" and binding.path[1] or nil
-        local meaning = declared.runtime_bound[param]
+        local meaning = judge.runtime_bound[param]
         if meaning == nil then
           error("its factory does not say what binding `" .. tostring(param) .. "` at run time means", 0)
         end
@@ -531,12 +510,12 @@ local function new(opts, test_hooks)
       end
       if bound_result ~= nil then return bound_result, bound_reason, noun, detail end
       local args = {}
-      for _, name in ipairs(declared.arguments) do args[name] = params[name] end
-      local result, reason = decide_capability(declared.tool, policy, args)
+      for _, name in ipairs(judge.arguments) do args[name] = params[name] end
+      local result, reason = decide_capability(judge.tool, policy, args)
       return result, reason, noun, detail
     end
 
-    error("its factory declares the unknown approval kind `" .. tostring(declared.kind) .. "`", 0)
+    error("its factory declares the unknown approval kind `" .. tostring(judge.kind) .. "`", 0)
   end
 
   -- Fold a decoded workflow into one result for `policy`: denied dominates,
@@ -544,13 +523,12 @@ local function new(opts, test_hooks)
   -- reason, not only the first. A node that cannot be assessed is an error,
   -- not a result: then the function returns nil and a message listing every
   -- such node.
-  local function assess_workflow(policy, decoded)
-    if not approval.is_policy(policy) then
-      return nil, "the call names no approval policy (got `" .. tostring(policy) .. "`)"
-    end
+  local function assess_workflow(policy, decoded, approvals)
+    local ceiling = creator_ceiling.check(policy, decoded, approvals)
+    if not ceiling.allowed then return nil, creator_ceiling.describe(ceiling) end
     local state_ = mag.fold_nodes(decoded, { result = approval.safe, offenders = {}, failures = {} },
       function(sofar, node)
-        local ok, result, why, kind, detail, name = pcall(assess_node, policy, node)
+        local ok, result, why, kind, detail, name = pcall(assess_node, policy, node, approvals)
         if not ok then
           sofar.failures[#sofar.failures + 1] = "- node `" .. node_name(node) .. "`: " .. tostring(result)
           return sofar
@@ -1712,6 +1690,10 @@ local function new(opts, test_hooks)
       session_id = provenance.session_id,
       dispatcher_id = provenance.dispatcher_id,
       conversation_id = provenance.conversation_id,
+      parent_run_id = provenance.invocation and provenance.invocation.run_id,
+      creator_policy = provenance.creator_policy,
+      creator_call_id = provenance.invocation and provenance.invocation.capability_id,
+      creator_actor_id = provenance.invocation and provenance.invocation.actor_id,
       owner_run_id = provenance.owner_run_id,
       deferred_call_id = provenance.owner_run_id and provenance.deferred_reply
         and provenance.invocation.capability_id or nil,
@@ -1830,7 +1812,7 @@ local function new(opts, test_hooks)
       modification.nodes)
     local exec = graph_protocol.execute {
       id = pending.run_id, run_id = pending.run_id,
-      run_name = pending.run_name, session_id = pending.session_id,
+      run_name = pending.run_name, session_id = pending.session_id, parent_run_id = pending.parent_run_id,
       principal = "subagent", invocation_kind = pending.invocation_kind,
       invocation_label = pending.invocation_label, conversation_id = pending.conversation_id,
       artifact = body.artifact, model_snapshot = snapshot,
@@ -1893,7 +1875,7 @@ local function new(opts, test_hooks)
     if pending.action == "assess" then
       local call = pending.call
       pending.call = nil
-      local result, reason = assess_workflow(pending.policy, decoded)
+      local result, reason = assess_workflow(pending.creator_policy, decoded, body.factory_approvals)
       if result == nil then
         -- Failing to assess is an error for the call, never a decision.
         emit_tool_result_err(pending.firing_id, "mag-apply: " .. reason)
@@ -2009,9 +1991,29 @@ local function new(opts, test_hooks)
   -- The three steps of one call use one workspace, the calling node's own:
   -- prepare resolves it once and keeps it on the call, the decision compiles
   -- the file there, and execute runs the artifact that compile produced.
+  -- receive_msg admits only the configured gate's transport. For MAG calls,
+  -- bind its forwarded outer id and actor to the kernel-issued invocation.
+  local function applying_creator(body)
+    local policy
+    if body.invocation ~= nil then
+      local stamped, err = chat_emitter.validate_gate_invocation(body, current_session_id())
+      if not stamped then return nil, err end
+      policy = stamped.creator_policy
+    elseif body.operator_ingress == true then
+      policy = "Default"
+    else
+      return nil, "missing authenticated creator"
+    end
+    if body.approval_policy ~= policy then return nil, "gate policy contradicts the creator's declaration" end
+    return policy
+  end
+
   local function mag_apply_prepare(firing_id, args, metadata, call)
     local ws, provenance = mag_workspace(firing_id, args, metadata, "mag-apply")
     if not ws then return end
+    local creator_policy, problem = applying_creator(call.request)
+    if not creator_policy then return emit_tool_result_err(firing_id, "mag-apply: " .. problem) end
+    provenance.creator_policy = creator_policy
     local _, source_error
     if args.content ~= nil then
       _, source_error = workspace_store.write_file(ws, args.file, args.content)
@@ -2034,7 +2036,6 @@ local function new(opts, test_hooks)
     local pending = begin_mag_load(firing_id, "assess", args, workspace.path, workspace.provenance)
     if not pending then return end
     pending.call = call
-    pending.policy = call.policy
   end
 
   -- Runs only what the gate approved: the artifact assess_workflow saw. A call
@@ -2049,6 +2050,13 @@ local function new(opts, test_hooks)
     if current_session_id() ~= assessed.pending.session_id then
       emit_tool_result_err(firing_id, "mag-apply: the session that approved this workflow has ended")
       return
+    end
+    local request, pending = call.request, assessed.pending
+    local policy, err = applying_creator(request)
+    local inv = request.invocation
+    if policy ~= pending.creator_policy or (inv and inv.run_id) ~= pending.parent_run_id
+        or (inv and inv.capability_id) ~= pending.creator_call_id or (inv and inv.actor_id) ~= pending.creator_actor_id then
+      return emit_tool_result_err(firing_id, "mag-apply: " .. (err or "creator changed since assessment"))
     end
     submit_loaded_run(assessed.pending, assessed.body, "mag apply")
   end
@@ -2236,6 +2244,12 @@ local function new(opts, test_hooks)
         terminate_active_graph(body.session_id)
       end
       return
+    end
+
+    if kind == prepare_kind or kind == invoke_kind or kind == cancel_kind then
+      if decoded.type ~= "event" or decoded.from ~= tool_gate or (entry.origin ~= "step" and entry.origin ~= tool_gate) then return end
+    elseif kind == graph_protocol.loaded.kind or kind == graph_protocol.hello.kind then
+      if decoded.from ~= "mag" or (entry.origin ~= "step" and entry.origin ~= "mag") then return end
     end
 
     -- Tool invocations from the gate.

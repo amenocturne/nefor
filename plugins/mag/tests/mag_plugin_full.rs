@@ -3205,14 +3205,15 @@ nefor.artifact.compile_graph(contextual)
             let launch = |run_id: &str, source: &str, snapshot: &ExecutionModelSnapshot| {
                 let modification = compile_mag_source(&host, run_id, source);
                 let begun = host
-                    .begin_run_with_principal(
+                    .begin_run_with_metadata(crate::kernel::RunMetadata {
                         run_id,
-                        run_id,
-                        Some("session"),
-                        Some("subagent"),
-                        Some("conversation"),
-                        Some(snapshot),
-                    )
+                        run_name: run_id,
+                        session_id: Some("session"),
+                        principal: Some("subagent"),
+                        conversation_id: Some("conversation"),
+                        model_snapshot: Some(snapshot),
+                        parent_run_id: None,
+                    })
                     .expect("begin run");
                 assert!(begun.ok, "begin failed: {:?}", begun.error);
                 drain_canonical(&host).expect("drain begin");
@@ -3366,14 +3367,15 @@ nefor.artifact.compile_graph(contextual)
                     profiles,
                 };
                 let begun = host
-                    .begin_run_with_principal(
+                    .begin_run_with_metadata(crate::kernel::RunMetadata {
                         run_id,
-                        run_id,
-                        Some("session"),
-                        Some("subagent"),
-                        Some("conversation"),
-                        Some(&snapshot),
-                    )
+                        run_name: run_id,
+                        session_id: Some("session"),
+                        principal: Some("subagent"),
+                        conversation_id: Some("conversation"),
+                        model_snapshot: Some(&snapshot),
+                        parent_run_id: None,
+                    })
                     .expect("begin profiled run");
                 assert!(begun.ok, "begin failed: {:?}", begun.error);
                 drain_canonical(&host).expect("drain begin");
@@ -3444,14 +3446,15 @@ nefor.artifact.compile_graph(contextual)
                 profiles,
             };
             let begun = host
-                .begin_run_with_principal(
-                    "profile-clears-options",
-                    "profile-clears-options",
-                    Some("session"),
-                    Some("subagent"),
-                    Some("conversation"),
-                    Some(&snapshot),
-                )
+                .begin_run_with_metadata(crate::kernel::RunMetadata {
+                    run_id: "profile-clears-options",
+                    run_name: "profile-clears-options",
+                    session_id: Some("session"),
+                    principal: Some("subagent"),
+                    conversation_id: Some("conversation"),
+                    model_snapshot: Some(&snapshot),
+                    parent_run_id: None,
+                })
                 .expect("begin standard-profile run");
             assert!(begun.ok, "begin failed: {:?}", begun.error);
             drain_canonical(&host).expect("drain begin");
@@ -3480,14 +3483,15 @@ nefor.artifact.compile_graph(contextual)
                 profiles: Default::default(),
             };
             let begun = host
-                .begin_run_with_principal(
-                    "missing-profile",
-                    "missing-profile",
-                    Some("session"),
-                    Some("subagent"),
-                    Some("conversation"),
-                    Some(&snapshot),
-                )
+                .begin_run_with_metadata(crate::kernel::RunMetadata {
+                    run_id: "missing-profile",
+                    run_name: "missing-profile",
+                    session_id: Some("session"),
+                    principal: Some("subagent"),
+                    conversation_id: Some("conversation"),
+                    model_snapshot: Some(&snapshot),
+                    parent_run_id: None,
+                })
                 .expect("begin missing-profile run");
             assert!(begun.ok);
             drain_canonical(&host).expect("drain missing-profile begin");
@@ -3920,14 +3924,15 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             let expression = r#"nefor.process.exec("command", nefor.process.ProcessExecParams {argv: ["printf", "provenance"], cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Unlimited})"#;
             let modification = compile_mag_eval_expression(&host, run_id, expression);
             let begun = host
-                .begin_run_with_principal(
+                .begin_run_with_metadata(crate::kernel::RunMetadata {
                     run_id,
-                    "scout",
-                    Some("session-1"),
-                    Some("subagent"),
-                    Some("conversation-1"),
-                    None,
-                )
+                    run_name: "scout",
+                    session_id: Some("session-1"),
+                    principal: Some("subagent"),
+                    conversation_id: Some("conversation-1"),
+                    model_snapshot: None,
+                    parent_run_id: None,
+                })
                 .expect("begin provenance run");
             assert!(begun.ok, "begin failed: {:?}", begun.error);
             drain_canonical(&host).expect("drain begin event");

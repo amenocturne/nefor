@@ -634,6 +634,7 @@ local function open_host(text, submission_id)
   local exec = find_kind(calls, "mag.execute")
   assert(exec ~= nil, "submit produces a mag.execute")
   assert_eq(exec.target, "mag", "mag.execute targets the mag plugin")
+  assert_eq(exec.body.parent_run_id, nil, "the lead run has no parent")
   return exec
 end
 

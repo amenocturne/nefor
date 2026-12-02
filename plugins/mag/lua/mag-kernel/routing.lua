@@ -66,6 +66,7 @@ local firing = require("firing")
 local correlation = require("correlation")
 local kinds = require("kinds")
 local tool_protocol = require("nefor.tool_protocol")
+local approval = require("nefor.tool_approval")
 local graph_protocol = require("nefor.graph_protocol")
 local typed_value = require("typed-value")
 local plain_data = require("plain-data")
@@ -928,6 +929,12 @@ function M:on_capability_invoke(id, message)
   local invocation = nil
   if type(self.invocation_provenance) == "function" then
     invocation = self.invocation_provenance(id, request_id, message)
+    local actor = self.inventory.get(id)
+    -- Use the emitting instance's installed declaration, not a policy or
+    -- actor name carried in the message or its tool arguments.
+    if invocation and actor and (actor.factory == "nefor.factory.run-tool" or actor.factory == "run-tool") and actor.params then
+      invocation.creator_policy = approval.from_mag(actor.params.tool_approval_policy)
+    end
   end
   -- Bind the image occurrence to the provider call before any reply or fact append.
   if invocation and message.capability == "read_image" and type(tracked.ref) == "table"

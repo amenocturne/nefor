@@ -115,11 +115,11 @@ local function find_calls(calls, predicate)
   return out
 end
 
-local function make_entry(origin, body)
+local function make_entry(origin, body, from)
   return {
     ts      = "2026-05-08T00:00:00.000Z",
     origin  = origin,
-    payload = json.encode({ type = "event", from = origin, body = body }),
+    payload = json.encode({ type = "event", from = from or origin, body = body }),
   }
 end
 
@@ -185,9 +185,6 @@ local function feed(origin, body)
     local prepare = {}
     for key, value in pairs(body) do prepare[key] = value end
     prepare.kind = "lead-workflow.tool.prepare"
-    -- The gate only prepares a call that states its agent's policy; the
-    -- tests that do not care are a Default agent's calls.
-    if prepare.approval_policy == nil then prepare.approval_policy = "Default" end
     gate.prepared[body.id] = prepare
     lw.receive_msg(make_entry(origin, prepare))
   else
@@ -435,6 +432,8 @@ local function invoke_tool(id, name, args)
     id   = id,
     name = name,
     args = args or {},
+    operator_ingress = true,
+    approval_policy = "Default",
   })
 end
 
@@ -619,8 +618,10 @@ local function invoke_tool_with_metadata(id, name, args, metadata)
   feed("tool-gate", {
     kind = "lead-workflow.tool.invoke",
     id = id,
-    caller_id = metadata and metadata.caller_id,
+    caller_id = metadata and (metadata.caller_id or (metadata.invocation and metadata.invocation.capability_id)),
     invocation = metadata and metadata.invocation,
+    approval_policy = metadata and metadata.invocation and metadata.invocation.creator_policy,
+    from = metadata and metadata.invocation and metadata.invocation.actor_id,
     name = name,
     args = args or {},
   })
@@ -635,6 +636,7 @@ local function invocation(session_id, principal, capability_id, actor_id, run_id
     actor_id = actor_id or (principal == "lead" and "lead.run-tool" or "worker.run-tool"),
     capability_id = capability_id,
     principal = principal,
+    creator_policy = "Default",
     conversation_id = (actor_id or (principal == "lead" and "lead.run-tool" or "worker.run-tool"))
       .. ":conversation",
   }
@@ -912,7 +914,7 @@ do
         id = "expand", on = actor_port("source", {}, "result"),
         captures = {}, expressions = {}, template = {
           actors = { {
-            slot = "worker", factory = "nefor.factory.llm", type_arguments = {},
+            slot = "worker", factory = "nefor.factory.llm", type_arguments = {}, parameter_bindings = {},
             params = { ["$mag"] = "packed-value", value = {
               system = "template authored system", tools = { "read_file" },
             } },
@@ -2492,15 +2494,17 @@ do
   _test.calls_clear()
   invoke_tool_with_metadata("provenance-mag-lead", "mag-apply", {
     file = "provenance.mag",
-  }, { caller_id = "opaque-gate-inner", invocation = invocation(owning_session, "lead") })
+  }, { invocation = invocation(owning_session, "lead") })
   feed_loaded(read_only_modification())
+  local lead_exec = find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end)
+  assert_eq(lead_exec.body.parent_run_id, "run-provenance", "a lead child names its creator run")
   local lead_ack = find_call(decode_calls(), function(c)
     return c.body.kind == "tool.result" and c.body.id == "provenance-mag-lead"
   end)
   assert_true(lead_ack ~= nil and lead_ack.body.output.status == "executing",
     "lead provenance yields the immediate stable mag acknowledgement")
   assert_true(lw._internals.state.active_runs[lead_ack.body.output.run_id] ~= nil,
-    "lead provenance selects detached awaitable routing independently of caller_id")
+    "lead provenance preserves the awaitable acknowledgement")
 
   fresh()
   owning_session = sessions.current_id()
@@ -2516,6 +2520,8 @@ do
   local detached_exec = find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end)
   assert_true(detached_exec ~= nil and lw._internals.state.active_runs[detached_exec.body.run_id] ~= nil,
     "subagent file mag is detached and registered under its direct dispatcher")
+  assert_eq(detached_exec.body.parent_run_id, "mag-run-provenance",
+    "a detached child still names its creator run")
   assert_eq(lw._internals.run_registry.run_dispatchers[detached_exec.body.run_id],
     "worker.run-tool", "kernel-stamped actor owns the detached file run")
   assert_true(find_call(decode_calls(), function(c)
@@ -2532,7 +2538,7 @@ do
   _test.calls_clear()
   invoke_tool_with_metadata("stale-mag", "mag-apply", {
     file = "never-loaded.mag",
-  }, { caller_id = "r-current/cap-1", invocation = stale_mag })
+  }, { invocation = stale_mag })
   local calls = decode_calls()
   local stale_error = find_call(calls, function(c)
     return c.body.kind == "tool.result" and c.body.id == "stale-mag"
@@ -3561,7 +3567,7 @@ do
       operations = { {
         id = "expand", on = actor_port("source", {}, "result"),
         captures = {}, expressions = {}, template = {
-          actors = { { slot = "item", factory = "nefor.factory.llm", type_arguments = {},
+          actors = { { slot = "item", factory = "nefor.factory.llm", type_arguments = {}, parameter_bindings = {},
             params = packed({ system = "item system" }) } },
           messages = {}, kills = {}, nodes = {},
         },
@@ -3741,12 +3747,16 @@ do
     sequence = sequence + 1
     local id = "approval-" .. sequence
     local file = "approval-" .. sequence .. ".mag"
+    local creator = options.invocation
+      or invocation(sessions.current_id(), "lead", "r-approval/cap-" .. sequence)
+    creator.creator_policy = policy
     gate.verdict = options.verdict
     _test.calls_clear()
     feed("tool-gate", {
       kind = "lead-workflow.tool.invoke", id = id, name = "mag-apply",
       args = { file = file, content = options.content or READ_ONLY_MAG },
-      approval_policy = policy, caller_id = options.caller_id, invocation = options.invocation,
+      approval_policy = policy, caller_id = creator.capability_id, from = creator.actor_id,
+      invocation = creator,
     })
     local load = find_call(decode_calls(), function(c) return c.body.kind == "mag.load" and c.target == "mag" end)
     assert_true(load ~= nil, "the decision compiles the workflow: " .. json.encode(decode_calls()))
@@ -3817,16 +3827,15 @@ do
     configured()
     local artifact = program({
       script("list", "ls"), script("wipe", "rm -rf build"), script("build", "make all"),
-      exec("exec-wipe", { "rm", "-rf", "it's here" }), agent("writer", "Default"),
+      exec("exec-wipe", { "rm", "-rf", "it's here" }),
     }, { operation("each", { script("per-item", "make item") }) })
     local outcome = apply(artifact, "ReadOnly", { verdict = function() return false end })
     assert_eq(outcome.prepared.decision, "denied", "a denied node denies the workflow")
     assert_eq(outcome.prepared.reason, table.concat({
-      "the workflow declares 5 nodes not shown to be allowed under the ReadOnly approval policy:",
+      "the workflow declares 4 nodes not shown to be allowed under the ReadOnly approval policy:",
       "- node `wipe` (shell script) `rm -rf build`: forbidden by the command classifier",
       "- node `build` (shell script) `make all`: not shown to be read-only",
       "- node `exec-wipe` (process) `'rm' '-rf' 'it'\\''s here'`: forbidden by the command classifier",
-      "- node `writer` (agent) with approval policy Default: its approval policy is wider than that of the agent applying the workflow (ReadOnly)",
       "- node `per-item (template of each)` (shell script) `make item`: not shown to be read-only",
     }, "\n"), "the reason lists every offending node with its kind, its command or policy, and why")
     assert_true(outcome.execute == nil, "a refused workflow runs nothing")
@@ -3845,20 +3854,34 @@ do
       "and still runs nothing")
   end
 
-  -- An agent node with a wider policy is a denial on its own; a narrower or
-  -- equal one is fine, and a Default caller may run Default agents.
+  -- The creator ceiling is checked before any capability judge or gate verdict.
+  -- No mode (including an unconditional approval) may widen it.
   do
     configured()
-    local outcome = apply(program({ agent("writer", "Default") }), "ReadOnly", { verdict = function() return false end })
-    assert_eq(outcome.prepared.decision, "denied", "a wider agent is denied, not narrowed")
-    assert_eq(outcome.prepared.reason,
-      "the workflow declares 1 node not shown to be allowed under the ReadOnly approval policy:\n"
-      .. "- node `writer` (agent) with approval policy Default: its approval policy is wider than that of the agent applying the workflow (ReadOnly)",
-      "the message names the node and both policies")
-    assert_true(outcome.execute == nil, "nothing runs")
+    local judged = 0
+    lw._internals.configure_approval { decide_capability = function(...)
+      judged = judged + 1
+      return decide_capability(...)
+    end }
+    local bound = agent("bound", "ReadOnly")
+    bound.parameter_bindings = { { path = { "tool_approval_policy" }, value = "item" } }
+    local outcome = apply(program({ script("list", "ls"), agent("writer", "Default") },
+      { operation("each", { agent("template-writer", "Default"), bound }) }), "ReadOnly")
+    assert_eq(judged, 0, "permission failure stops before any judge")
+    assert_eq(outcome.prepared, nil, "a wider agent never reaches the gate verdict")
+    assert_eq(outcome.execute, nil, "the approving gate cannot run a wider workflow")
+    local err = assert(outcome.result).body.error
+    for _, detail in ipairs({ "creator's approval ceiling", "node `writer.run-tool`",
+        "node `template-writer.run-tool (template of each)`", "requires Default",
+        "node `bound.run-tool (template of each)`", "bound at run time" }) do
+      assert_true(err:find(detail, 1, true), "ceiling error identifies " .. detail)
+    end
+
     configured()
-    assert_eq(apply(program({ agent("a", "ReadOnly"), agent("b", "Default") }), "Default").prepared.decision,
-      "safe", "a Default caller may run ReadOnly and Default agents")
+    lw._internals.configure_approval { decide_capability = function() error("agent judges are noops") end }
+    local allowed = apply(program({ agent("a", "ReadOnly"), agent("b", "Default") }), "Default")
+    assert_eq(allowed.prepared.decision, "safe", "a Default caller may run ReadOnly and Default agents")
+    assert_true(allowed.execute ~= nil, "noop judges do not prevent valid dispatch")
   end
 
   -- A nested apply from a ReadOnly agent inside another workflow reaches the
@@ -3894,9 +3917,10 @@ do
     -- Another node of the same run does not see that file.
     _test.calls_clear()
     local other = node_call("mag-run-outer", "other.run-tool").invocation
+    other.creator_policy = "ReadOnly"
     feed("tool-gate", { kind = "lead-workflow.tool.invoke", id = "other-apply", name = "mag-apply",
       args = { file = refused.file }, approval_policy = "ReadOnly",
-      caller_id = other.capability_id, invocation = other })
+      caller_id = other.capability_id, from = other.actor_id, invocation = other })
     local missing = find_call(decode_calls(), function(c)
       return c.body.kind == "tool.result" and c.body.id == "other-apply" end)
     assert_eq(missing.body.error, "mag-apply: file does not exist: " .. refused.file,
@@ -3982,11 +4006,10 @@ do
     local open = { id = "wt-open", factory = "worktree-open",
       params = { repository = "/r", path = "/r/.worktrees/x", branch = "b" } }
     local read_only = apply(program({ create, open }), "ReadOnly", { verdict = function() return false end })
-    assert_eq(read_only.prepared.decision, "denied", "creating a worktree is not read-only")
-    assert_eq(read_only.prepared.reason,
-      "the workflow declares 1 node not shown to be allowed under the ReadOnly approval policy:\n"
-      .. "- node `wt` (worktree creation) `/r/.worktrees/x`: it creates a Git worktree and a branch",
-      "the worktree node gives the tool's own reason; opening one is read-only")
+    assert_eq(read_only.prepared, nil, "worktree creation exceeds the creator ceiling before a verdict")
+    assert_eq(read_only.execute, nil, "no worktree workflow can run under ReadOnly")
+    assert_true(read_only.result.body.error:find("node `wt`: it creates a Git worktree and a branch (requires Default)", 1, true))
+    assert_true(not read_only.result.body.error:find("wt-open", 1, true), "opening an existing worktree fits ReadOnly")
     configured()
     local default = apply(program({ create }), "Default", { verdict = function() return false end })
     assert_eq(default.prepared.decision, "unsure", "under Default the node means what the configuration chose for its tool")
@@ -4007,16 +4030,15 @@ do
       local outcome = apply(artifact, policy, options)
       assert_true(outcome.prepared == nil, "no decision is answered: " .. expected)
       assert_true(outcome.execute == nil, "nothing runs: " .. expected)
-      assert_eq(outcome.result.body.error, expected, "the error names what is undefined")
+      assert_true(outcome.result and outcome.result.body.error:find(expected, 1, true),
+        "expected " .. expected .. "; got " .. json.encode(outcome.result and outcome.result.body or {}))
     end
     local teleport_factories = { "adapter", "llm", "teleport" }
     undecidable(program({ { id = "x", factory = "teleport", params = {} } }), "Default",
       { factories = teleport_factories },
-      "mag-apply: the workflow could not be assessed:\n"
-      .. "- node `x`: the MAG runtime does not say what a `nefor.factory.teleport` node means for approval")
+      "node `x`: the runtime did not advertise this factory's approval contract")
     undecidable(program({ { id = "odd.run-tool", factory = "run-tool", params = {} } }), "Default", {},
-      "mag-apply: the workflow could not be assessed:\n"
-      .. "- node `odd.run-tool`: its approval policy is not one: expected a ToolApprovalPolicy (ReadOnly | Default)")
+      "node `odd.run-tool`: invalid `tool_approval_policy`:")
     undecidable(program({ script("list", "ls"), script("other", "ls") }), "ReadOnly",
       { configure = function()
           lw._internals.configure_approval { decide_capability = tool_lib.decision {
@@ -4035,23 +4057,71 @@ do
       .. "- node `list`: the command could not be classified: the classifier exited with the unknown status 70")
     local incomplete = {}
     for identity, declared in pairs(FACTORY_APPROVALS) do incomplete[identity] = declared end
-    incomplete["nefor.factory.shell-script"] = { kind = "capability", noun = "shell script",
-      tool = "shell.script", arguments = { "script" }, shown = "script", runtime_bound = {} }
+    incomplete["nefor.factory.shell-script"] = {
+      noun = "shell script", permission = { kind = "noop" }, cancel = { kind = "noop" },
+      judge = { kind = "capability", tool = "shell.script", arguments = { "script" },
+        shown = "script", runtime_bound = {} },
+    }
     local bound = script("per-item", "placeholder")
     bound.parameter_bindings = { { path = { "script" }, value = "item" } }
     undecidable(program({}, { operation("each", { bound }) }), "Default", { factory_approvals = incomplete },
-      "mag-apply: the workflow could not be assessed:\n"
-      .. "- node `per-item (template of each)`: its factory does not say what binding `script` at run time means")
+      "node `per-item (template of each)`: judge.arguments must list distinct declared parameters with runtime_bound meanings")
+  end
+
+  -- Only a correlated kernel invocation or the configured gate's explicit
+  -- operator ingress can authorize compilation, even when policy is supplied.
+  do
+    local cases = {
+      { "missing-invocation", function(body)
+        body.invocation = nil
+        body.approval_policy = "Default"
+      end },
+      { "missing-creator-policy", function(body) body.invocation.creator_policy = nil end },
+      { "invalid-creator-policy", function(body) body.invocation.creator_policy = "Unknown" end },
+      { "missing-forwarded-policy", function(body) body.approval_policy = nil end },
+      { "forged-policy", function(body) body.approval_policy = "Default" end },
+      { "forged-caller-id", function(body) body.caller_id = "other/cap-1" end },
+      { "forged-actor", function(body) body.from = "other.run-tool" end },
+      { "operator-wrong-policy", function(body) body.invocation = nil; body.operator_ingress = true end },
+      { "operator-forged-origin", function(body)
+        body.invocation = nil
+        body.approval_policy = "Default"
+        body.operator_ingress = true
+      end, "untrusted", "tool-gate" },
+      { "kernel-forged-sender", function() end, "tool-gate", "untrusted" },
+    }
+    for _, case in ipairs(cases) do
+      configured()
+      local label, alter, origin, sender = table.unpack(case)
+      local creator = invocation(sessions.current_id(), "lead")
+      creator.creator_policy = "ReadOnly"
+      local file = label .. ".mag"
+      local request = { kind = "lead-workflow.tool.prepare", id = label, name = "mag-apply",
+        args = { file = file, content = READ_ONLY_MAG }, approval_policy = "ReadOnly",
+        caller_id = creator.capability_id, from = creator.actor_id, invocation = creator }
+      alter(request)
+      lw.receive_msg(make_entry(origin or "tool-gate", request, sender))
+      assert_eq(find_call(decode_calls(), function(c)
+        return c.body.kind == "mag.load" or c.body.kind == "mag.build"
+          or c.body.kind == "tool.prepared" or c.body.kind == "mag.execute"
+      end), nil, label .. " never reaches compilation, verdict or dispatch")
+      assert_true(not nefor.fs.exists(workspace.lead_workspace(sessions.current_id()) .. "/" .. file),
+        label .. " cannot write in the lead workspace")
+      if origin == nil then
+        assert_true(tool_result(label) and tool_result(label).body.error, label .. " returns a tool error")
+      else
+        assert_eq(tool_result(label), nil, label .. " is ignored rather than admitted as a gate request")
+      end
+    end
+
     configured()
-    _test.calls_clear()
-    lw.receive_msg(make_entry("tool-gate", { kind = "lead-workflow.tool.prepare", id = "no-policy",
-      name = "mag-apply", args = { file = "no-policy.mag", content = READ_ONLY_MAG } }))
-    local refused = find_call(decode_calls(), function(c) return c.body.kind == "tool.result" and c.body.id == "no-policy" end)
-    assert_eq(refused.body.error,
-      "mag-apply: this call could not be decided: no approval policy `nil`; the caller must state one of ReadOnly, Default",
-      "a call without a policy is an error before anything is compiled")
-    assert_true(find_call(decode_calls(), function(c) return c.body.kind == "mag.load" end) == nil,
-      "and nothing is compiled for it")
+    invoke_tool("operator-apply", "mag-apply", { file = "operator-apply.mag", content = READ_ONLY_MAG })
+    local load = assert(find_call(decode_calls(), function(c) return c.body.kind == "mag.load" end))
+    feed("mag", { kind = "mag.loaded", in_reply_to = load.body.id, hash = "sha256:operator",
+      factory_contracts = factory_contracts(), artifact = program({ agent("operator-child", "Default") }) })
+    assert_eq(gate.answers["operator-apply"].decision, "safe", "explicit operator ingress admits Default agents")
+    local execute = assert(find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end))
+    assert_eq(execute.body.parent_run_id, nil, "operator ingress does not borrow a parent run")
   end
 
   -- A compile failure ends the call with the compiler's message: there is
@@ -4059,8 +4129,11 @@ do
   do
     configured()
     _test.calls_clear()
+    local creator = invocation(sessions.current_id(), "lead")
+    creator.creator_policy = "ReadOnly"
     feed("tool-gate", { kind = "lead-workflow.tool.invoke", id = "approval-compile-error", name = "mag-apply",
-      args = { file = "broken.mag", content = "nonsense" }, approval_policy = "ReadOnly" })
+      args = { file = "broken.mag", content = "nonsense" }, approval_policy = "ReadOnly",
+      caller_id = creator.capability_id, from = creator.actor_id, invocation = creator })
     local load = find_call(decode_calls(), function(c) return c.body.kind == "mag.load" end)
     feed("mag", { kind = "mag.error", in_reply_to = load.body.id, message = "parse error at 1:1" })
     local result = find_call(decode_calls(), function(c)

@@ -994,6 +994,30 @@ mod tests {
     }
 
     #[test]
+    fn assessed_overlay_only_composes_model_context() {
+        use serde_json::json;
+        let program = DecodedProgram {
+            initial: json!({"actors": [{"id":"a", "factory":"nefor.factory.llm"}]}),
+            operations: vec![
+                json!({"id":"op", "template":{"actors":[{"slot":"x","factory":"nefor.factory.run-tool"}]}}),
+            ],
+        };
+        let model = initial_actor_address("a");
+        let template = template_actor_address("op", "x");
+        assert!(validate_assessed_overlay(
+            &program,
+            json!({(&model): {"system":"context"}}).as_object().unwrap()
+        )
+        .is_ok());
+        for patch in [
+            json!({(&model): {"tools":["write_file"]}}),
+            json!({(&template): {"tool_approval_policy":{"constructor":"Default"}}}),
+        ] {
+            assert!(validate_assessed_overlay(&program, patch.as_object().unwrap()).is_err());
+        }
+    }
+
+    #[test]
     fn params_overlay_patches_named_actors_only() {
         let mut modification = serde_json::json!({
             "actors": [
@@ -1688,6 +1712,110 @@ compile_graph(source("input", "MARKER") >>> identity<String>("answer"))"#,
     }
 
     #[tokio::test]
+    async fn parent_run_id_is_immediate_optional_and_fixed_at_execute() {
+        let host = host();
+        let artifact = compile(
+            &host,
+            r#"import nefor.{compile_graph, script, ShellScriptParams, Timeout}
+compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)}))"#,
+        );
+        let (tx, mut rx) = mpsc::channel(128);
+        let mut active = ActiveExecutes::new();
+        let mut bridge = CapabilityBridge::new("gate", "actions");
+        for (run_id, parent, source, principal) in [
+            ("root", None, "agentic-loop", "lead"),
+            ("child", Some("root"), "lead-workflow", "subagent"),
+            ("grandchild", Some("child"), "lead-workflow", "subagent"),
+        ] {
+            let mut request = json!({
+                "artifact": artifact, "run_id": run_id, "session_id": "lineage-test",
+                "principal": principal, "conversation_id": "conversation",
+                "model_snapshot": {
+                    "provider": "mock", "model": "mock", "compaction_policy": {"kind": "Disabled"},
+                },
+            });
+            if let Some(parent) = parent {
+                request["parent_run_id"] = json!(parent);
+            }
+            handle_execute(
+                &tx,
+                source,
+                request.as_object().unwrap(),
+                Some(run_id),
+                (&host, &mut active, &mut bridge),
+            )
+            .await
+            .unwrap();
+            let first = rx.try_recv().unwrap();
+            let Body::Event(started) = first.body else {
+                panic!("expected a run start")
+            };
+            assert_eq!(started["kind"], "mag.run_started");
+            assert_eq!(started["run_id"], run_id);
+            assert_eq!(
+                started.get("parent_run_id"),
+                parent.map(|id| json!(id)).as_ref()
+            );
+            assert!(active.contains_key(run_id));
+            while rx.try_recv().is_ok() {}
+        }
+
+        let mut apply = json!({
+            "run_id": "grandchild", "parent_run_id": "root",
+            "artifact": {"format": "nefor.mag", "version": 4, "kind": "delta",
+                "delta": {"types": {}, "actors": [], "routes": [], "messages": [], "nodes": [], "kills": []}}
+        }).as_object().unwrap().clone();
+        handle_apply(
+            &tx,
+            &apply,
+            Some("reparent"),
+            &host,
+            &mut active,
+            &mut bridge,
+        )
+        .await
+        .unwrap();
+        let Body::Event(error) = rx.try_recv().unwrap().body else {
+            panic!("expected an error")
+        };
+        assert_eq!(error["kind"], "mag.error");
+        assert_eq!(
+            error["message"],
+            "mag.apply cannot replace a run parent_run_id"
+        );
+        assert!(rx.try_recv().is_err());
+
+        apply.remove("parent_run_id");
+        handle_apply(
+            &tx,
+            &apply,
+            Some("continue"),
+            &host,
+            &mut active,
+            &mut bridge,
+        )
+        .await
+        .unwrap();
+        let mut applied = false;
+        while let Ok(message) = rx.try_recv() {
+            if let Body::Event(body) = message.body {
+                assert_ne!(body["kind"], "mag.run_started");
+                if body["kind"] == "mag.applied" {
+                    assert_eq!(body["in_reply_to"], "continue");
+                    assert_eq!(body["ok"], true);
+                    applied = true;
+                }
+            }
+        }
+        assert!(applied);
+        assert_eq!(active.len(), 3);
+        assert_eq!(
+            active["grandchild"].in_reply_to.as_deref(),
+            Some("grandchild")
+        );
+    }
+
+    #[tokio::test]
     async fn accepted_giant_terminal_releases_kernel_and_allows_later_run() {
         let host = host();
         let mut artifact = program(&host);
@@ -1930,14 +2058,15 @@ compile_graph(left &&& right)"#,
         for writer_closed in [false, true] {
             let host = host();
             assert!(
-                host.begin_run_with_principal(
-                    "idle",
-                    "idle",
-                    Some("admission-test"),
-                    None,
-                    None,
-                    None
-                )
+                host.begin_run_with_metadata(crate::kernel::RunMetadata {
+                    run_id: "idle",
+                    run_name: "idle",
+                    session_id: Some("admission-test"),
+                    principal: None,
+                    conversation_id: None,
+                    model_snapshot: None,
+                    parent_run_id: None,
+                })
                 .unwrap()
                 .ok
             );

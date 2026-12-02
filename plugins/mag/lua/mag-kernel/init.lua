@@ -219,7 +219,7 @@ local function lower_model_profile(value)
 end
 
 -- Build one run context. `meta` carries the host-provided run identity
--- (run_id/run_name/session_id/model_snapshot) — injected, never ambient
+-- (run_id/parent_run_id/run_name/session_id/model_snapshot) — injected, never ambient
 -- (docs/ir.md).
 local apply_with_logical_nodes
 local apply_typed_delta
@@ -232,6 +232,7 @@ local function new_run_context(meta)
   local ctx = {
     scope = scope,
     run_id = meta.run_id,
+    parent_run_id = meta.parent_run_id,
     run_name = meta.run_name,
     session_id = meta.session_id,
     principal = meta.principal,
@@ -985,6 +986,7 @@ return {
     -- without parsing them (observer.lua run_started).
     ctx.observer:run_started({
       run_id = ctx.run_id,
+      parent_run_id = ctx.parent_run_id,
       run_name = ctx.run_name,
       session_id = ctx.session_id,
       scope = ctx.scope,

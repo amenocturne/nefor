@@ -88,6 +88,7 @@ function M:run_started(meta)
   meta = meta or {}
   self.emit_event(graph_protocol.run_started {
     run_id = meta.run_id,
+    parent_run_id = meta.parent_run_id,
     run_name = meta.run_name,
     session_id = meta.session_id,
     scope = meta.scope,

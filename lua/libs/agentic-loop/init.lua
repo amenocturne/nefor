@@ -471,6 +471,7 @@ local function new(opts, test_hooks)
     p.run_id = ids.mint_chat_run_id()
     p.binding = "lead-opening-" .. envelope.uuid_lite()
     p.occurrence = 0
+    -- The lead program is a root; only a dispatched child has a parent_run_id.
     local ok, failure = envelope.checked_emit_as("agentic-loop", "mag", graph_protocol.execute {
       id = p.run_id, run_id = p.run_id, run_name = "lead",
       conversation_id = state.conversation_id, session_id = current_session_id(),
