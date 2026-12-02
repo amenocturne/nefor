@@ -222,7 +222,7 @@ function M.tool_result_text(conversation, tool_call_id)
     content = settlement_content(exchange)
   end
   if type(content) ~= "string" then return nil, "unsupported_tool_result_text" end
-  return content
+  return content, nil, exchange.full_tool_output_path
 end
 
 -- A rewind snapshot already describes the canonical active branch. The lead

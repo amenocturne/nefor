@@ -127,7 +127,7 @@ function M.construct(id, params, emit, deps)
       local result = batch.results[index]
       if result and not batch.interrupted[index] then
         local failed = tool_protocol.has_error(result)
-        local path = batch.output_paths[index]
+        local path = result.full_tool_output_path
         -- A producer-provided full artifact may be missing or unreadable;
         -- the forwarded preview is not a substitute for its bytes.
         local artifact_error
@@ -179,16 +179,17 @@ function M.construct(id, params, emit, deps)
       -- Batch gone (killed, or a duplicate/late reply): not an activation.
       return nil
     end
+    local path = activation.full_tool_output_path
     batch.received = batch.received + 1
     batch.results[ref.index] = {
       id = ref.call_id,
       name = ref.name,
       output = activation.result,
       output_path = activation.output_path,
+      full_tool_output_path = type(path) == "string" and path ~= "" and path or nil,
       error = activation.error,
       completion_delivery = activation.completion_delivery,
     }
-    batch.output_paths[ref.index] = activation.full_tool_output_path
     batch.interrupted[ref.index] = activation.synthetic_interrupt
     if activation.synthetic_interrupt then batch.interruption = activation.error end
     if batch.received >= batch.expected then
@@ -228,7 +229,7 @@ function M.construct(id, params, emit, deps)
 
     batch_seq = batch_seq + 1
     local bid = batch_seq
-    batches[bid] = { expected = #calls, received = 0, results = {}, output_paths = {}, interrupted = {}, call_refs = by_index,
+    batches[bid] = { expected = #calls, received = 0, results = {}, interrupted = {}, call_refs = by_index,
       standalone = input_tag == PENDING_CALLS, control_metadata = control_metadata,
       cancel_group = metadata and metadata.cancel_group }
 

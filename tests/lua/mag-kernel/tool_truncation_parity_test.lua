@@ -132,7 +132,7 @@ local function continuation_request(results, label, history)
     dofile(root .. "/tests/lua/mag-kernel/inspector_parity_fixture.lua")(
       send, replies, id .. ":run", conversation_id, calls_event, external, prepared, request.body.messages)
   end
-  return request.body.messages, facts, prepared, persisted, conversation_id, observation
+  return request.body.messages, facts, prepared, persisted, conversation_id, observation, send, replies
 end
 
 local function result(id, lines)
@@ -314,4 +314,8 @@ if not baseline then
     { role = "tool", tool_call_id = "past", name = "read", error = raw_error, content = body },
   })
   assert(authored[2].role == "tool" and authored[2].content == body and #body == 32781)
+end
+
+if not baseline then
+  dofile(root .. "/tests/lua/mag-kernel/tool_artifact_parity_fixture.lua")(continuation_request, cases[2].results)
 end

@@ -39,6 +39,10 @@ function M.prepare(r)
     role = "tool", tool_call_id = r.id, name = r.name,
     error = r.error, completion_delivery = r.completion_delivery,
   }
+  local path = r.full_tool_output_path
+  if not has_error(message) and type(path) == "string" and path ~= "" then
+    message.full_tool_output_path = path
+  end
   local output = r.output
   if output == nil then output = "" end
   if not has_error(message) and (model_context.is_image_media(output) or model_context.is_image_reference(output)) then

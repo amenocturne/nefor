@@ -74,28 +74,32 @@ return function(send, replies, run_id, conversation_id, calls_event, external, p
   assert(text_present("Loading model-facing tool result"))
   assert(not text_present(external[1].output) and not text_present("raw-stream-sentinel"))
   dispatch("conversation.tool_result.reply", {
-    request_id = previous.request_id, conversation_id = conversation_id, tool_call_id = first, text = "stale" })
+    request_id = previous.request_id, conversation_id = conversation_id, tool_call_id = first, text = "stale",
+    full_tool_output_unavailable = true })
   dispatch("conversation.tool_result.reply", {
     request_id = lookups[first].request_id, conversation_id = "other-conversation", tool_call_id = first, text = "wrong run" })
   assert(text_present("Loading model-facing tool result") and not text_present("stale") and not text_present("wrong run"))
+  assert(not text_present("Full tool output unavailable"))
   local provider_text = {}
   for _, message in ipairs(requests) do
     if message.role == "tool" then provider_text[message.tool_call_id] = message.content end
   end
-  local function settle(visible)
+  local function settle(visible, unavailable)
     local count = 0
     for id, body in pairs(visible) do
       assert(body.conversation_id == conversation_id and provider_text[id])
       send(body)
       local reply = assert(table.remove(replies, 1))
       assert(reply.text == provider_text[id], "inspector lookup differed from serialized provider input")
+      if unavailable and id == first then reply.full_tool_output_unavailable = true end
       assert(next((lookup_effects(dispatch(reply.kind, reply)))) == nil)
       assert(text_present(provider_text[id], true), "renderer did not receive exact provider text")
       count = count + 1
     end
     assert(count == #external, "one lookup per referenced slot, regardless of duplicate views")
   end
-  settle(lookups)
+  settle(lookups, true)
+  assert(text_present("Full tool output unavailable"))
   dispatch("key.q")
   local visible = open(run_id, "worker.tool-result")
   assert(not text_present(external[1].output) and not text_present(prepared.value.content[1].content, true))

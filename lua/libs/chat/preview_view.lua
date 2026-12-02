@@ -148,9 +148,7 @@ end
 
 M.fact = fact_widget
 
-local function result_text(state, ref)
-  local results = state.popup and state.popup.tool_results
-  local reply = results and results[preview_state.result_key(ref)]
+local function result_text(reply, ref)
   if reply and reply.status == "ready" then return reply.text end
   if ref.disposition == "never_model_facing" then
     return "Full tool output unavailable: " .. (reply and reply.code or "not loaded")
@@ -207,10 +205,16 @@ local function render_profile(node)
 end
 
 local function result_widget(state, ref, name)
-  return tui.column { gap = 0, children = {
+  local results = state.popup and state.popup.tool_results
+  local reply = results and results[preview_state.result_key(ref)]
+  local children = {
     tui.text { content = tostring(name or "tool") .. " · " .. ref.tool_call_id, style = STYLE.system },
-    tui.text { content = result_text(state, ref), style = STYLE.status, wrap = "word" },
-  } }
+    tui.text { content = result_text(reply, ref), style = STYLE.status, wrap = "word" },
+  }
+  if reply and reply.full_tool_output_unavailable then
+    children[#children + 1] = tui.text { content = "Full tool output unavailable", style = STYLE.status }
+  end
+  return tui.column { gap = 0, children = children }
 end
 
 local function arrival_renderer(state, run_id, arrival_id, visit)

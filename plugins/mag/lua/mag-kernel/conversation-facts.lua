@@ -123,6 +123,10 @@ function M.new(options)
       context_preview = allocation and message.context_preview or nil,
     }
     if not tool_protocol.has_error(message) then
+      local path = message.full_tool_output_path
+      if allocation and type(path) == "string" and path ~= "" then
+        fields.full_tool_output_path = path
+      end
       fields.result = message.content
       if allocation and type(fields.result) == "string" then
         fields.original_size = fields.original_size or #fields.result

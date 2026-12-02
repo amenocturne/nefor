@@ -142,7 +142,8 @@ function M.reply(msg, state)
   if type(msg.error) == "table" and type(msg.error.code) == "string" then
     outcome = { status = "error", code = msg.error.code }
   elseif type(msg.text) == "string" then
-    outcome = { status = "ready", text = msg.text }
+    outcome = { status = "ready", text = msg.text,
+      full_tool_output_unavailable = msg.full_tool_output_unavailable == true or nil }
   else
     outcome = { status = "error", code = "invalid_tool_result_reply" }
   end

@@ -278,6 +278,11 @@ local function finish_exchange(c, event, status, field)
   if event.context_preview ~= nil and (event.allocation ~= "continuation" or type(event.context_preview) ~= "string") then
     return err("invalid_tool_context_preview", { exchange_id = exchange.id })
   end
+  local full_path = event.full_tool_output_path
+  if full_path ~= nil and (status ~= "result" or type(full_path) ~= "string" or full_path == "") then
+    return err("invalid_full_tool_output_path", { exchange_id = exchange.id })
+  end
+  exchange.full_tool_output_path = full_path
   exchange.context_preview = event.context_preview
   exchange.allocation = event.allocation
   exchange.original_size = event.original_size

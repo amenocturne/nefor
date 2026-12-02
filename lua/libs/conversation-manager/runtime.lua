@@ -300,13 +300,22 @@ function M.build(options)
     if not nonempty(body.request_id) or not nonempty(body.conversation_id) or not nonempty(body.tool_call_id) then
       reply.error = { code = "invalid_tool_result_request" }
     else
-      local text, code = reader:tool_result_text(body.conversation_id, body.tool_call_id)
-      if code then reply.error = { code = code } else reply.text = text end
+      local text, code, artifact_path = reader:tool_result_text(body.conversation_id, body.tool_call_id)
+      if code then
+        reply.error = { code = code }
+      else
+        reply.text = text
+        -- The native existence check cannot distinguish missing from inaccessible.
+        if artifact_path and not nefor.fs.exists(artifact_path) then
+          reply.full_tool_output_unavailable = true
+        end
+      end
     end
     local sent, err = try_emit(encode(reply))
     if sent then return end
     if err.code ~= "frame_too_large" or reply.text == nil then error(err.message, 0) end
-    reply.text, reply.error = nil, { code = "tool_result_reply_too_large" }
+    reply.text, reply.full_tool_output_unavailable = nil, nil
+    reply.error = { code = "tool_result_reply_too_large" }
     send(reply)
   end
 
