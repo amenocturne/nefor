@@ -16,7 +16,7 @@ local reader = service:reader()
 
 local function envelope(body, origin, target)
   return {
-    origin = origin or "test",
+    origin = origin == "sessions" and "step" or origin or "test",
     target = target,
     payload = json.encode({ type = "event", from = origin or "test", ts = "t", body = body }),
   }
@@ -40,7 +40,7 @@ local function eq(actual, expected, message)
     .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual))
 end
 
-receive({ kind = "sessions.session_start", session_id = "session-1" })
+receive({ kind = "sessions.session_start", session_id = "session-1", producer_id = "fixture-producer" }, "sessions")
 receive({
   kind = "conversation.fact.append",
   fact = {
@@ -125,10 +125,10 @@ eq(last_body().kind, "conversation.list")
 eq(last_body().request_id, "targeted-list")
 
 -- Session transition clears the projection before incoming replay rebuilds it.
-receive({ kind = "sessions.session_end", session_id = "session-1" })
+receive({ kind = "sessions.session_end", session_id = "session-1", producer_id = "fixture-producer" }, "sessions")
 eq(#actor._internals.list(), 0)
 eq(reader:watermark("conversation-1"), nil, "session reset updates the existing reader")
-receive({ kind = "sessions.session_start", session_id = "session-2" })
+receive({ kind = "sessions.session_start", session_id = "session-2", producer_id = "fixture-producer" }, "sessions")
 eq(actor._internals.session_id(), "session-2")
 
 replaying = true
@@ -602,7 +602,7 @@ receive({
   conversation_id = "replayed",
   provider = "chatgpt",
 })
-receive({ kind = "sessions.session_end", session_id = "session-2" })
+receive({ kind = "sessions.session_end", session_id = "session-2", producer_id = "fixture-producer" }, "sessions")
 eq(actor._internals.active_invocations()["provider-3"], nil,
   "session end releases every active provider correlation")
 
@@ -680,7 +680,7 @@ receive({ kind = "conversation.usage.subscribe", subscription_id = "usage-status
   usage_ids = { "chatgpt/subscription" } }, "chat-surface")
 eq(last_body().kind, "conversation.usage.subscribe.forwarded")
 local before_session_usage_reroute = #emitted
-receive({ kind = "sessions.session_start", session_id = "session-3" })
+receive({ kind = "sessions.session_start", session_id = "session-3", producer_id = "fixture-producer" }, "sessions")
 eq(last_body().kind, "conversation.usage.subscribe.forwarded")
 eq(last_body().subscription_id, "usage-status")
 assert(#emitted > before_session_usage_reroute,
@@ -716,20 +716,20 @@ for _, cold in ipairs({ true, false }) do
     assert(manager._internals.get(id))
   end
   if not cold then
-    send({ kind = "sessions.session_start", session_id = "previous" }, "sessions")
+    send({ kind = "sessions.session_start", session_id = "previous", producer_id = "fixture-producer" }, "sessions")
     create("previous-conversation")
   end
   expose("mock/subscription")
   subscribe("mock/subscription")
   eq(#forwarded, cold and 0 or 1, "only the live subscription forwards immediately")
   forwarded = {}
-  send({ kind = "sessions.session_start", session_id = "resumed", from_resume = true, resume_id = opening }, "sessions")
+  send({ kind = "sessions.session_start", session_id = "resumed", producer_id = "fixture-producer", from_resume = true, resume_id = opening }, "sessions")
   eq(manager._internals.session_id(), "resumed", "session reset happens on start")
   eq(manager._internals.get("previous-conversation"), nil)
   subscribe("mock/late")
   expose("mock/late")
   local function marker(id)
-    send({ kind = "sessions.resume_done", session_id = "resumed", resume_id = id }, "sessions")
+    send({ kind = "sessions.resume_done", session_id = "resumed", producer_id = "fixture-producer", resume_id = id }, "sessions")
   end
   replay = true
   marker(opening)
@@ -738,6 +738,24 @@ for _, cold in ipairs({ true, false }) do
   marker("previous-opening")
   eq(#forwarded, 0, "no provider refresh on replay, chunk boundary, stale marker, or new exposure")
   create("current-conversation")
+  send({ kind = "sessions.session_start", session_id = "malformed", producer_id = "different-producer",
+    from_resume = true, resume_id = "not-this-opening", request_id = false }, "sessions")
+  eq(manager._internals.session_id(), "resumed", "malformed start cannot replace active session")
+  assert(manager._internals.get("current-conversation"), "malformed start cannot clear conversation")
+  eq(#forwarded, 0, "malformed start cannot release usage deferral")
+  for _, mismatch in ipairs({ {request_id = "other"}, {session_id = "other"}, {producer_id = "other"},
+      {before_activation = true} }) do
+    for _, kind in ipairs({ "sessions.resume_done", "sessions.transition_failed" }) do
+      local body = { kind = kind, session_id = "resumed", producer_id = "fixture-producer",
+        resume_id = opening, operation = "resume" }
+      for key, value in pairs(mismatch) do body[key] = value end
+      send(body, "sessions")
+    end
+  end
+  send({ kind = "sessions.session_end", session_id = "other", producer_id = "fixture-producer" }, "sessions")
+  send({ kind = "sessions.session_end", session_id = "resumed", producer_id = "other" }, "sessions")
+  assert(manager._internals.get("current-conversation"), "unrelated ends preserve the active conversation")
+  eq(#forwarded, 0, "unrelated retirements cannot release usage deferral")
   marker(opening)
   marker(opening)
   eq(#forwarded, 1, "one automatic refresh for the subscription and provider")
@@ -745,6 +763,8 @@ for _, cold in ipairs({ true, false }) do
   eq(forwarded[1].subscription_id, "status")
   eq(table.concat(forwarded[1].usage_ids, ","), "mock/late,mock/subscription")
   assert(manager._internals.get("current-conversation"), "matching completion does not reset again")
+  send({ kind = "sessions.session_end", session_id = "resumed", producer_id = "fixture-producer" }, "sessions")
+  eq(manager._internals.get("current-conversation"), nil, "matching end clears the conversation")
 end
 
 -- A correlated failure keeps automatic usage blocked, even as providers
@@ -772,19 +792,19 @@ for _, cold in ipairs({ true, false }) do
     send({ kind = "conversation.usage.expose", usage_ids = { id } }, "mock")
   end
   if not cold then
-    send({ kind = "sessions.session_start", session_id = "resumed", resume_id = "opening" }, "sessions")
+    send({ kind = "sessions.session_start", session_id = "resumed", producer_id = "fixture-producer", from_resume = true, resume_id = "opening" }, "sessions")
   end
   send({ kind = "sessions.transition_failed", operation = "resume", session_id = "unavailable" }, "sessions")
   expose("mock/ready")
   subscribe("mock/ready")
   eq(#forwarded, 0, "a rejected replacement does not clear active deferral")
   subscribe("mock/late")
-  send({ kind = "sessions.transition_failed", operation = "resume", session_id = "resumed",
+  send({ kind = "sessions.transition_failed", producer_id = "fixture-producer", operation = "resume", session_id = "resumed",
     resume_id = "opening" }, "sessions")
   eq(#forwarded, 0, "failure does not refresh")
   expose("mock/late")
   eq(#forwarded, 0, "late exposure after a failed opening does not refresh")
-  send({ kind = "sessions.resume_done", session_id = "resumed", resume_id = "opening" }, "sessions")
+  send({ kind = "sessions.resume_done", session_id = "resumed", producer_id = "fixture-producer", resume_id = "opening" }, "sessions")
   eq(#forwarded, 0, "a stale completion cannot release automatic usage")
   subscribe("mock/ready")
   eq(#forwarded, 0, "a new subscription request after failure does not refresh")
@@ -792,17 +812,17 @@ for _, cold in ipairs({ true, false }) do
   eq(queried, 1, "an explicit usage query still forwards")
 
   if cold then
-    send({ kind = "sessions.session_start", session_id = "fresh" }, "sessions")
+    send({ kind = "sessions.session_start", session_id = "fresh", producer_id = "fixture-producer" }, "sessions")
   else
-    send({ kind = "sessions.session_end", session_id = "resumed" }, "sessions")
+    send({ kind = "sessions.session_end", session_id = "resumed", producer_id = "fixture-producer" }, "sessions")
     subscribe("mock/late")
     eq(#forwarded, 0, "ending the failed session alone does not release automatic usage")
-    send({ kind = "sessions.session_start", session_id = "replacement", resume_id = "next" }, "sessions")
+    send({ kind = "sessions.session_start", session_id = "replacement", producer_id = "fixture-producer", from_resume = true, resume_id = "next" }, "sessions")
     send({ kind = "sessions.transition_failed", operation = "resume", resume_id = "opening" }, "sessions")
-    send({ kind = "sessions.resume_done", session_id = "resumed", resume_id = "opening" }, "sessions")
+    send({ kind = "sessions.resume_done", session_id = "resumed", producer_id = "fixture-producer", resume_id = "opening" }, "sessions")
     eq(#forwarded, 0, "replacement remains deferred until its own completion")
-    send({ kind = "sessions.resume_done", session_id = "replacement", resume_id = "next" }, "sessions")
-    send({ kind = "sessions.resume_done", session_id = "replacement", resume_id = "next" }, "sessions")
+    send({ kind = "sessions.resume_done", session_id = "replacement", producer_id = "fixture-producer", resume_id = "next" }, "sessions")
+    send({ kind = "sessions.resume_done", session_id = "replacement", producer_id = "fixture-producer", resume_id = "next" }, "sessions")
   end
   eq(#forwarded, 1, "takeover refreshes the retained subscription exactly once")
   eq(forwarded[1].owner, "mock")
@@ -828,8 +848,8 @@ do
     replay_active = function() return false end,
     service = require("libs.conversation-manager.service").new(),
   })
-  local function deliver(body) limited.receive_msg(envelope(body)) end
-  deliver({ kind = "sessions.session_start", session_id = "session-limited" })
+  local function deliver(body) limited.receive_msg(envelope(body, body.kind == "sessions.session_start" and "sessions" or nil)) end
+  deliver({ kind = "sessions.session_start", session_id = "session-limited", producer_id = "fixture-producer" })
   deliver({ kind = "conversation.fact.append", fact = { event_id = "limited-create",
     conversation_id = "limited", kind = "created", provenance = { session = "session-limited", purpose = "lead" } } })
   local function rejected(view)

@@ -355,8 +355,9 @@ end
 -- `entry_targets` is a parallel list of the source log entry's `target`
 -- field (nil for broadcast, plugin name for targeted) — the default
 -- delivery path consults it to filter peers other than the addressee.
--- Wrapper overrides don't see entry_target directly; if a wrapper needs
--- targeting, it inspects env.body.kind / env.from and delivers itself.
+-- Overrides still own ordinary routing. `session_control` is Lua-only
+-- metadata classified from the original row, not the delivered envelope.
+-- The broadcast-step bit is independent of cursor eligibility.
 local function call_to_plugin_for_batch(target, envs, entry_targets, encoded_cache)
   local routed, targets = {}, {}
   for i, env in ipairs(envs) do
@@ -410,6 +411,7 @@ replay_prior_events = function(target, current_log)
         if type(decoded) == "table" and decoded.type == "event"
             and type(decoded.body) == "table" then
           local current_replay, frame = history(entry, decoded)
+          local session_control = replay.bus_control(entry, decoded)
           if dispatch_route and not dispatch_route(decoded, target, "attach") then goto next_entry end
           local from = (type(decoded.from) == "string") and decoded.from or "engine"
           local transform = plugin_transforms[target]
@@ -422,6 +424,8 @@ replay_prior_events = function(target, current_log)
             body   = pure and decoded.body or deep_copy(decoded.body, true),
             replay = current_replay,
             replay_frame = frame,
+            session_control = session_control,
+            original_broadcast_step = replay.original_broadcast_step(entry),
           }
           entry_targets[#entry_targets + 1] = entry.target
         end
@@ -530,8 +534,8 @@ local function classify_inbound_payload(source, raw_payload)
     end
 
     local from = (type(decoded.from) == "string") and decoded.from or source
-    if replay.frame_control(from, decoded.body) then
-      deliver_error(source, "reserved_session_control", "session framing is published by the Lua session actor")
+    if replay.frame_control(from, decoded.body) or replay.supplementary_control(from, decoded.body) then
+      deliver_error(source, "reserved_session_control", "session lifecycle controls are published by the Lua session actor")
       return { kind = "drop" }
     end
     return {
@@ -669,7 +673,11 @@ function M.dispatch(current_log, route)
           for _, name in ipairs(plugins_snapshot) do
             local envs = per_peer_envs[name]
             if envs and route(decoded, name, "engine") then
-              envs[#envs + 1] = deep_copy(decoded, true)
+              local env = deep_copy(decoded, true)
+              env.session_control = nil
+              env.replay_frame = nil
+              env.original_broadcast_step = nil
+              envs[#envs + 1] = env
               per_peer_targets[name][#envs] = name
             end
           end
@@ -680,6 +688,8 @@ function M.dispatch(current_log, route)
       if type(decoded) == "table" and decoded.type == "event"
           and type(decoded.body) == "table" then
         local from = (type(decoded.from) == "string") and decoded.from or "engine"
+        local session_control = replay.bus_control(entry, decoded)
+        local original_broadcast_step = replay.original_broadcast_step(entry)
         local shared = {}
         for _, name in ipairs(plugins_snapshot) do
           local history = ready_plugins[name]
@@ -690,7 +700,8 @@ function M.dispatch(current_log, route)
             local shared_env = shared[key]
             if not shared_env then
               shared_env = { type = decoded.type, from = from, ts = decoded.ts,
-                body = decoded.body, replay = current_replay, replay_frame = frame }
+                body = decoded.body, replay = current_replay, replay_frame = frame,
+                session_control = session_control, original_broadcast_step = original_broadcast_step }
               shared[key] = shared_env
             end
             local transform = plugin_transforms[name]
@@ -707,6 +718,8 @@ function M.dispatch(current_log, route)
                 body   = deep_copy(decoded.body, true),
                 replay = current_replay,
                 replay_frame = frame,
+                session_control = session_control,
+                original_broadcast_step = original_broadcast_step,
               }
             end
             local tgts = per_peer_targets[name]

@@ -2209,6 +2209,7 @@ local function new(opts, test_hooks)
   end
 
   local history = replay.reader()
+  local active_session
   local function receive_msg(entry, before_attachment)
     if entry.origin == "step" and entry.target ~= nil then return end
 
@@ -2219,8 +2220,15 @@ local function new(opts, test_hooks)
     if history(entry, decoded) then return end
     -- Catch-up can supply readiness but must not reissue tool commands.
     if before_attachment and (kind == prepare_kind or kind == invoke_kind or kind == cancel_kind) then return end
-    if kind == session_protocol.session_end.kind then
-      terminate_active_graph(body.session_id)
+    local control = replay.bus_control(entry, decoded)
+    if control == session_protocol.session_start.kind then
+      active_session = body
+      return
+    elseif control == session_protocol.session_end.kind then
+      if replay.same_session(active_session, body) then
+        active_session = nil
+        terminate_active_graph(body.session_id)
+      end
       return
     end
 

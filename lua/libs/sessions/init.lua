@@ -498,7 +498,7 @@ local function new(options, test_hooks)
     if not valid_opening_ids("resume", target_session_id, request_id, resume_id) then return nil end
     if show_loading == nil then show_loading = true end
     local function reject(message)
-      transition_failed("resume", request_id, target_session_id, message, resume_id, validate_import and true or nil)
+      transition_failed("resume", request_id, target_session_id, message, resume_id, true)
     end
 
     local acquired
@@ -730,6 +730,7 @@ local function new(options, test_hooks)
     resume           = do_resume,
     new              = do_new,
     ready            = function() return state.initialised and state.current_session_id ~= nil and state.replay_session_id == nil end,
+    producer_id      = function() return producer_id end,
     current_id       = function() return state.current_session_id end,
     current_path     = function() return state.current_session_path end,
     handle_shutdown = do_shutdown,

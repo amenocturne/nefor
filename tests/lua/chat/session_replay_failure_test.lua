@@ -1,3 +1,4 @@
+tui = {}
 package.preload["nefor-tui"] = function()
   local sentinel = {}
   return { widget = {}, util = { NIL = sentinel,
@@ -13,61 +14,89 @@ package.preload["nefor-tui"] = function()
   } }
 end
 local handlers = require("libs.chat.controller").default_handlers()
-local fail = handlers["sessions.transition_failed"]
-local message = { operation = "resume", session_id = "selected", request_id = "resume-1",
-  message = "Session reconstruction is incomplete: reader failed: EIO" }
-local loading = { session_id = "selected", request_id = "resume-1", replayed = 64 }
-local state = { session_id = "selected", entries = {}, pending = true,
-  replay_mode = true, resume_loading = loading }
-local stale = fail({ session_id = "selected", request_id = "stale" }, state)
-assert(stale == state)
-local next_state, effects = fail(message, state)
-assert(next_state.session_id == "selected", "no fictitious rollback")
-assert(next_state.resume_loading == nil and next_state.replay_mode == nil)
-assert(next_state.pending == false and #effects == 0)
-assert(next_state.entries[1].message == message.message)
-assert(fail(message, next_state) == next_state, "duplicate failure inert")
-local before = { session_id = "old", entries = {}, pending = true,
-  pending_session_transition = { request_id = "resume-1" } }
-local rejected = fail(message, before)
+local function apply(kind, body, state) return handlers["sessions." .. kind](body, state) end
+local initial = { entries = {}, runs = {}, usage = {}, gate_mode = "safe" }
+local fresh = apply("session_start", { session_id = "old", producer_id = "sessions-1" }, initial)
+local opening = { session_id = "selected", producer_id = "sessions-1", request_id = "request-1",
+  resume_id = "opening-1", from_resume = true, count = 100 }
+local function with(patch)
+  local result = {}
+  for k, v in pairs(opening) do result[k] = v end
+  for k, v in pairs(patch) do result[k] = v or nil end
+  return result
+end
+local pending = require("libs.chat.controller").lifecycle_context.begin_session_transition(fresh, "resume", {
+  resume_loading = { session_id = "selected" },
+})
+opening.request_id = pending.pending_session_transition.request_id
+local failure = { session_id = "selected", producer_id = "sessions-1", request_id = opening.request_id,
+  operation = "resume", before_activation = true, message = "disk unavailable" }
+assert(apply("session_start", with { session_id = "other" }, pending) == pending)
+assert(apply("session_start", with { from_resume = false, resume_id = false }, pending) == pending)
+assert(apply("session_start", with { resume_id = false }, pending) == pending)
+assert(apply("transition_failed", with { operation = "new", message = "wrong operation" }, pending) == pending)
+local rejected = apply("transition_failed", failure, pending)
 assert(rejected.session_id == "old" and rejected.pending_session_transition == nil)
-assert(rejected.entries[1].message == message.message)
+assert(rejected.entries[1].message == failure.message)
+assert(apply("session_start", opening, rejected) == rejected, "rejected request cannot open later")
 
-local cold = handlers["sessions.session_start"]({ session_id = "cold", from_resume = true, request_id = "startup", resume_id = "cold-opening" },
-  { entries = {}, runs = {}, usage = {} })
-assert(cold.resume_loading.session_id == "cold" and cold.replay_mode == true)
-local cold_failed = fail({ operation = "resume", session_id = "cold", request_id = "startup", resume_id = "cold-opening", message = "incomplete: EIO" }, cold)
-assert(cold_failed.resume_loading == nil and cold_failed.replay_mode == nil)
-assert(cold_failed.entries[#cold_failed.entries].message == "incomplete: EIO")
+local old_end = { session_id = "old", producer_id = "sessions-1" }
+assert(apply("session_end", { session_id = "old", producer_id = "other" }, pending) == pending)
+local ended = apply("session_end", old_end, pending)
+assert(ended.session_producer_id == nil and ended.pending_session_transition == pending.pending_session_transition)
+assert(apply("session_end", old_end, ended) == ended)
+local accepted = apply("session_start", opening, ended)
+assert(accepted.session_id == "selected" and accepted.resume_loading.replayed == 0)
+assert(accepted.pending_session_transition == nil)
+assert(apply("session_start", opening, accepted) == accepted)
+assert(apply("session_end", old_end, accepted) == accepted)
+assert(apply("transition_failed", failure, accepted) == accepted, "preactivation failure cannot abort an opening")
 
--- The status line follows the running gate, not session lifecycle or history.
-local start = handlers["sessions.session_start"]
-local changed = handlers["tool-gate.mode_changed"]
-local yolo = changed({ mode = "yolo" }, { entries = {}, runs = {}, gate_mode = "safe" })
-local fresh = start({ session_id = "new-yolo" }, yolo)
-assert(fresh.gate_mode == "yolo")
-local safe = changed({ mode = "safe" }, fresh)
-local next_new = start({ session_id = "new-safe" }, safe)
-assert(next_new.gate_mode == "safe")
+for _, mismatch in ipairs {
+  { session_id = false }, { session_id = "other" }, { producer_id = false }, { producer_id = "other" },
+  { request_id = false }, { request_id = "other" }, { resume_id = false }, { resume_id = "other" },
+} do
+  for _, kind in ipairs { "resume_loading", "replay.start", "replay.progress", "resume_done", "transition_failed" } do
+    local msg = with(mismatch)
+    msg.replayed, msg.operation, msg.message = 99, "resume", "stale"
+    assert(apply(kind, msg, accepted) == accepted, kind)
+  end
+end
+local chunk = apply("replay.start", opening, accepted)
+assert(chunk.replay_chunk_active and chunk.resume_loading.total == 100)
+assert(apply("replay.start", opening, chunk) == chunk)
+assert(apply("replay.end", with { request_id = false }, chunk) == chunk)
+assert(apply("replay.end", with { producer_id = "other" }, chunk) == chunk)
+assert(apply("resume_done", opening, chunk) == chunk)
+local mode = handlers["tool-gate.mode_changed"]
+assert(mode({ mode = "auto" }, chunk) == chunk)
+local gap = apply("replay.end", opening, chunk)
+assert(gap.replay_mode and not gap.replay_chunk_active)
+assert(mode({ mode = "auto" }, gap).gate_mode == "auto", "live gate traffic between chunks still works")
+local progress = apply("replay.progress", with { replayed = 50, total = 100 }, gap)
+assert(progress.resume_loading.replayed == 50 and progress.resume_loading.total == 100)
+assert(apply("replay.progress", with { replayed = 2 }, progress).resume_loading.replayed == 50)
+assert(apply("resume_loading", opening, progress).resume_loading.replayed == 50)
+local second = apply("replay.start", opening, progress)
+assert(second.replay_chunk_active and second.resume_loading.replayed == 50)
+local done = apply("resume_done", opening, apply("replay.end", opening, second))
+assert(not done.resume_loading and not done.replay_mode and not done.resume_opening)
+assert(apply("resume_done", opening, done) == done)
+assert(apply("replay.start", opening, done) == done)
+local final = apply("session_end", opening, done)
+assert(final.session_producer_id == nil, "active end is independent of the completed opening")
 
-local resume = { session_id = "legacy", from_resume = true, resume_id = "current-opening" }
-local loading_mode = start(resume, next_new)
-local replaying = handlers["sessions.replay.start"](resume, loading_mode)
-assert(changed({ mode = "yolo" }, replaying) == replaying)
-local between = handlers["sessions.replay.end"](resume, replaying)
-assert(between.gate_mode == "safe" and between.replay_mode == true)
-local switched = changed({ mode = "auto" }, between)
-assert(switched.gate_mode == "auto", "accept live switches between replay chunks")
-local next_chunk = handlers["sessions.replay.start"](resume, switched)
-assert(changed({ mode = "safe" }, next_chunk) == next_chunk)
-local complete = handlers["sessions.resume_done"]
-assert(complete(resume, next_chunk) == next_chunk, "even a matching marker is inert inside a replay chunk")
-local drained = handlers["sessions.replay.end"](resume, next_chunk)
-assert(complete({ session_id = "legacy", resume_id = "older-opening" }, drained) == drained)
-assert(complete({ session_id = "legacy" }, drained) == drained)
-local done = complete(resume, drained)
-assert(done.resume_loading == nil and done.replay_mode == nil and complete(resume, done) == done)
-assert(done.gate_mode == "auto" and changed({ mode = "safe" }, done).gate_mode == "safe")
+-- Cold startup can offer a correlated opening before the UI requested anything.
+local cold = apply("session_start", opening, initial)
+assert(cold.resume_loading and cold.replay_mode)
+assert(apply("resume_done", opening, cold).resume_loading == nil, "seeded import need not have chunks")
+local failed = apply("transition_failed", with { operation = "resume", message = "reader failed" }, cold)
+assert(failed.session_id == "selected" and not failed.resume_loading and not failed.replay_mode)
+assert(failed.entries[1].message == "reader failed")
+local unrequested = with { request_id = false }
+local requestless = apply("session_start", unrequested, initial)
+assert(apply("resume_done", opening, requestless) == requestless, "unexpected request ID is not a wildcard")
+assert(apply("resume_done", unrequested, requestless).resume_loading == nil)
 
 -- A host that ended cannot produce a canonical echo for a subsequent submit.
 local pending = handlers["chat.input.submit"]({ _event_source = "startup", text = "try again", submission_id = "after" }, { entries = {} })

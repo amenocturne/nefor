@@ -200,13 +200,17 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         body.set("kind", lua.create_string(&kind)?)?;
         let envelope = lua.create_table()?;
         envelope.set("type", lua.create_string("event")?)?;
+        let is_session = kind.starts_with("sessions.");
+        if is_session {
+            envelope.set("from", "sessions")?;
+        }
         envelope.set("body", body)?;
         let json: Table = lua.globals().get::<Table>("nefor")?.get::<Table>("json")?;
         let encode: Function = json.get("encode")?;
         let payload: String = encode.call(envelope)?;
         let entry = lua.create_table()?;
         entry.set("ts", lua.create_string("2026-05-04T00:00:00.000Z")?)?;
-        entry.set("origin", lua.create_string("engine")?)?;
+        entry.set("origin", if is_session { "step" } else { "engine" })?;
         entry.set("payload", lua.create_string(&payload)?)?;
         let registry: Table = lua.globals().get("_bus_handlers")?;
         for pattern in [kind.as_str(), "*"] {

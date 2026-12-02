@@ -1,6 +1,7 @@
 -- A routed image's occurrence token names one action.result, not a file.
 local event = require("core.event")
 local action = require("nefor.action_protocol")
+local session = require("nefor.session_protocol")
 local replay = require("libs.sessions.replay")
 local model_context = require("nefor.image_media")
 local json = require("nefor.json_copy")
@@ -37,7 +38,7 @@ function M.events(rows, limit)
     if type(row) == "table" and row.origin == "step" and row.target == nil then
       local ev = event.decode(row)
       if ev and ev.decoded.type == "event" and text(ev.decoded.from) then
-        local start = replay.session_start(row, ev.decoded)
+        local start = replay.bus_control(row, ev.decoded) == session.session_start.kind and ev.body
         -- The cooperative projection never sends session_start. A new
         -- producer also ends any incomplete frame left by a dead process.
         if start and start.producer_id ~= producer_id then

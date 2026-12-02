@@ -58,6 +58,7 @@ local function new(opts, test_hooks)
   local workspace_store
   local read_imported = opts.read_imported == true
 
+  local active_session, startup_opening, pending_opening
   local state = {
     resume_id = opts.resume_id,
     -- The active model can change in response to chat.model.set.
@@ -722,6 +723,7 @@ local function new(opts, test_hooks)
   end
 
   local function interrupt_opening_inputs()
+    pending_opening, startup_opening = nil, nil
     state.resume_id = nil
     state.pending_context_request = nil
     discard_pending_inputs({ code = "interrupted", message = "Session reconstruction did not complete" })
@@ -1897,6 +1899,11 @@ local function new(opts, test_hooks)
 
   function M.set_reasoning_effort(provider, effort) set_reasoning_effort(provider, effort) end
 
+  function M.expect_startup_resume(opening)
+    startup_opening = opening
+    state.resume_id = opening.resume_id
+  end
+
   function M._teardown_for_session_end() return teardown_for_session_end() end
 
 
@@ -1974,19 +1981,27 @@ local function new(opts, test_hooks)
       return
     end
 
-    if kind == session_protocol.session_end.kind then
+    local control = replay.bus_control(entry, decoded)
+    if control == session_protocol.session_end.kind then
+      if not replay.same_session(active_session, body) then return end
+      active_session = nil
       state.prepare_requested = false
       state.ready_announced = false
       teardown_for_session_end()
       return
-    elseif kind == session_protocol.session_start.kind then
+    elseif control == session_protocol.session_start.kind then
+      active_session, startup_opening = body, nil
+      pending_opening = body.resume_id and body
       state.opening_failed = nil
       state.context_error = nil
       state.resume_id = body.resume_id
       return
-    elseif kind == session_protocol.transition_failed.kind or kind == session_protocol.resume_ended.kind then
-      if state.resume_id == nil or body.resume_id ~= state.resume_id then return end
-      if kind == session_protocol.transition_failed.kind then
+    elseif control == session_protocol.transition_failed.kind or control == session_protocol.resume_ended.kind then
+      local acquisition_failed = control == session_protocol.transition_failed.kind
+        and replay.failed_acquisition(startup_opening, body)
+      if not acquisition_failed and not replay.retires_opening(pending_opening, body) then return end
+      pending_opening, startup_opening = nil, nil
+      if control == session_protocol.transition_failed.kind then
         state.opening_failed = true
         interrupt_opening_inputs()
       else
@@ -2157,6 +2172,7 @@ local function new(opts, test_hooks)
         state.prepare_requested = false
         state.ready_announced = false
         state.context_error = nil
+        active_session, startup_opening, pending_opening = nil, nil, nil
         state.opening_failed = nil
         state.resume_id = nil
         state.current_run_id = nil

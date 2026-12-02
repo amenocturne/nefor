@@ -674,7 +674,7 @@ fn context_bar_first_display_preserves_slots_through_data_order_and_resize() {
                     );
                     dispatch_event(
                         &mut engine,
-                        json!({ "kind": "sessions.session_start", "session_id": "meter-new",
+                        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "meter-new",
                         "request_id": "chat-transition-1" }),
                     );
                 }
@@ -976,7 +976,7 @@ fn slash_new_during_cooperative_resume_waits_for_takeover() {
     load_chat_scenario(&mut engine);
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "resume-1",
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-1",
             "from_resume": true, "resume_id": "opening-1" }),
     );
     assert!(render_snapshot(&mut engine).contains("loading session"));
@@ -987,7 +987,7 @@ fn slash_new_during_cooperative_resume_waits_for_takeover() {
     assert!(render_snapshot(&mut engine).contains("loading session"));
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "replacement",
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "replacement",
             "request_id": "chat-transition-1" }),
     );
     let out = render_snapshot(&mut engine);
@@ -1089,7 +1089,7 @@ fn resume_loading_is_immediate_monotonic_and_clears_only_when_done() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "resume-1",
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-1",
             "from_resume": true, "resume_id": "opening-1" }),
     );
     let initial = render_str(&mut engine);
@@ -1104,16 +1104,20 @@ fn resume_loading_is_immediate_monotonic_and_clears_only_when_done() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.start", "session_id": "resume-1", "resume_id": "opening-1", "count": 200 }),
+        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1", "count": 200 }),
     );
     fixture_message(&mut engine, "user", "concealed replay fixture");
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.progress", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 64, "total": 200 }),
+        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.progress", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 32, "total": 200 }),
+        json!({ "kind": "sessions.replay.progress", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 64, "total": 200 }),
+    );
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.replay.progress", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 32, "total": 200 }),
     );
     let progress = render_str(&mut engine);
     assert!(
@@ -1127,11 +1131,7 @@ fn resume_loading_is_immediate_monotonic_and_clears_only_when_done() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.end", "session_id": "resume-1", "resume_id": "opening-1" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.replay.progress", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 96, "total": 200 }),
+        json!({ "kind": "sessions.replay.progress", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 96, "total": 200 }),
     );
     let draining = render_str(&mut engine);
     assert!(
@@ -1141,7 +1141,7 @@ fn resume_loading_is_immediate_monotonic_and_clears_only_when_done() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 200 }),
+        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 200 }),
     );
     let done = render_str(&mut engine);
     assert!(
@@ -1190,13 +1190,14 @@ fn resume_loading_formats_byte_boundaries_and_clamps_progress() {
         let _ = render_str(&mut engine);
         dispatch_event(
             &mut engine,
-            json!({ "kind": "sessions.resume_loading", "session_id": "resume-1" }),
+            json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-1", "from_resume": true, "resume_id": "opening-1" }),
         );
         dispatch_event(
             &mut engine,
             json!({
-                "kind": "sessions.replay.progress",
+                "kind": "sessions.replay.progress", "producer_id": "fixture-sessions",
                 "session_id": "resume-1",
+                "resume_id": "opening-1",
                 "replayed": replayed,
                 "total": total,
             }),
@@ -1503,6 +1504,10 @@ fn session_end_closes_the_lead_unit_and_preserves_buffered_graph_results() {
     load_chat_scenario(&mut engine);
     let _ = render_str(&mut engine);
 
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "old" }),
+    );
     fixture_assistant_delta(&mut engine, "unfinished");
     dispatch_event(
         &mut engine,
@@ -1513,12 +1518,41 @@ fn session_end_closes_the_lead_unit_and_preserves_buffered_graph_results() {
             "status": "failed",
         }),
     );
-    dispatch_event(&mut engine, json!({ "kind": "sessions.session_end" }));
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old" }),
+    );
 
     let out = render_str(&mut engine);
     assert!(
         out.contains("preserved-result"),
         "session end closes the interrupted lead unit without losing its graph result:\n{out}"
+    );
+}
+
+fn begin_fixture_replay(engine: &mut Engine, session: &str) {
+    dispatch_event(
+        engine,
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": session,
+        "from_resume": true, "resume_id": "fixture-opening" }),
+    );
+    dispatch_event(
+        engine,
+        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": session,
+        "resume_id": "fixture-opening" }),
+    );
+}
+
+fn end_fixture_replay(engine: &mut Engine, session: &str) {
+    dispatch_event(
+        engine,
+        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": session,
+        "resume_id": "fixture-opening" }),
+    );
+    dispatch_event(
+        engine,
+        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": session,
+        "resume_id": "fixture-opening" }),
     );
 }
 
@@ -1528,7 +1562,7 @@ fn replay_preserves_results_but_new_session_selects_a_fresh_conversation() {
     load_chat_scenario(&mut engine);
     let _ = render_str(&mut engine);
 
-    dispatch_event(&mut engine, json!({ "kind": "sessions.replay.start" }));
+    begin_fixture_replay(&mut engine, "fixture-replay");
     fixture_assistant_completed(
         &mut engine,
         None,
@@ -1544,7 +1578,7 @@ fn replay_preserves_results_but_new_session_selects_a_fresh_conversation() {
             "duration_ms": 432_000,
         }),
     );
-    dispatch_event(&mut engine, json!({ "kind": "sessions.replay.end" }));
+    end_fixture_replay(&mut engine, "fixture-replay");
 
     let replayed = render_str(&mut engine);
     assert!(
@@ -1564,11 +1598,11 @@ fn replay_preserves_results_but_new_session_selects_a_fresh_conversation() {
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_end", "session_id": "old" }),
+        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "fixture-replay" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "new" }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new" }),
     );
     fixture_assistant_completed(
         &mut engine,
@@ -2394,7 +2428,7 @@ fn failed_new_retains_transcript_and_ignores_late_acknowledgements() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.transition_failed", "operation": "new",
+        json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "new",
             "request_id": "stale-request", "message": "stale failure" }),
     );
     let _ = render_str(&mut engine);
@@ -2402,7 +2436,7 @@ fn failed_new_retains_transcript_and_ignores_late_acknowledgements() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.transition_failed", "operation": "new",
+        json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "new",
             "request_id": "chat-transition-1", "message": "disk unavailable" }),
     );
     let _ = render_str(&mut engine);
@@ -2415,7 +2449,7 @@ fn failed_new_retains_transcript_and_ignores_late_acknowledgements() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "late-session",
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "late-session",
             "request_id": "chat-transition-1" }),
     );
     let _ = render_str(&mut engine);
@@ -2438,8 +2472,8 @@ fn rejected_replacement_preserves_active_resume_guard() {
     let _ = render_str(&mut engine);
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "saved",
-            "from_resume": true, "request_id": "cold-request", "resume_id": "opening" }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "saved",
+            "from_resume": true, "resume_id": "fixture-opening", "request_id": "cold-request", "resume_id": "opening" }),
     );
     let _ = engine.take_emit_queue();
     dispatch_event(
@@ -2455,9 +2489,9 @@ fn rejected_replacement_preserves_active_resume_guard() {
     assert_eq!(effects[0].1["kind"], "sessions.new_request");
     let request_id = &effects[0].1["request_id"];
     for failure in [
-        json!({ "kind": "sessions.transition_failed", "operation": "new",
+        json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "new",
             "request_id": request_id, "message": "disk unavailable" }),
-        json!({ "kind": "sessions.transition_failed", "operation": "resume",
+        json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "resume",
             "session_id": "saved", "request_id": "cold-request", "resume_id": "stale",
             "message": "stale failure" }),
     ] {
@@ -2465,7 +2499,14 @@ fn rejected_replacement_preserves_active_resume_guard() {
         assert!(render_snapshot(&mut engine).contains("loading session"));
     }
     let state = engine.state_table().expect("state");
-    assert_eq!(state.get::<String>("resume_id").unwrap(), "opening");
+    assert_eq!(
+        state
+            .get::<mlua::Table>("resume_opening")
+            .unwrap()
+            .get::<String>("resume_id")
+            .unwrap(),
+        "opening"
+    );
     assert!(state.get::<bool>("replay_mode").unwrap());
     assert!(state
         .get::<mlua::Value>("pending_session_transition")
@@ -2503,7 +2544,7 @@ fn rejected_replacement_preserves_active_resume_guard() {
     assert!(render_snapshot(&mut engine).contains("loading session"));
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.transition_failed", "operation": "resume",
+        json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "resume",
             "session_id": "saved", "request_id": "cold-request", "resume_id": "opening",
             "message": "reader failed" }),
     );
@@ -2520,7 +2561,7 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
     let _ = render_str(&mut engine);
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "session-old" }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "session-old" }),
     );
 
     dispatch_event(
@@ -2529,12 +2570,12 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "resume-a",
-            "from_resume": true, "request_id": "chat-transition-1" }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-a",
+            "from_resume": true, "resume_id": "fixture-opening", "request_id": "chat-transition-1" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_loading", "session_id": "resume-a",
+        json!({ "kind": "sessions.resume_loading", "producer_id": "fixture-sessions", "session_id": "resume-a",
             "request_id": "chat-transition-1" }),
     );
 
@@ -2544,7 +2585,7 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "session-b",
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "session-b",
             "request_id": "chat-transition-2" }),
     );
     activate_conversation(&mut engine, "conversation-b");
@@ -2565,9 +2606,9 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
     let _ = render_str(&mut engine);
 
     for body in [
-        json!({ "kind": "sessions.replay.start", "session_id": "resume-a",
+        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": "resume-a",
             "request_id": "chat-transition-1", "count": 100 }),
-        json!({ "kind": "sessions.replay.progress", "session_id": "resume-a",
+        json!({ "kind": "sessions.replay.progress", "producer_id": "fixture-sessions", "session_id": "resume-a",
             "request_id": "chat-transition-1", "replayed": 50, "total": 100 }),
         json!({ "kind": "conversation.active.changed", "session_id": "resume-a",
             "conversation_id": "conversation-a", "replay": true }),
@@ -2575,11 +2616,11 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
             "conversation_id": "conversation-a", "replay": true,
             "change": { "kind": "message_completed",
                 "message": { "id": "late-a", "role": "user", "text": "STALE REPLAY A" } } }),
-        json!({ "kind": "sessions.replay.end", "session_id": "resume-a",
+        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-a",
             "request_id": "chat-transition-1" }),
-        json!({ "kind": "sessions.resume_done", "session_id": "resume-a",
+        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-a",
             "request_id": "chat-transition-1", "replayed": 100 }),
-        json!({ "kind": "sessions.transition_failed", "operation": "resume",
+        json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "resume",
             "session_id": "resume-a", "request_id": "chat-transition-1",
             "message": "stale failure" }),
     ] {
@@ -2622,7 +2663,7 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
     let _ = render_str(&mut engine);
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "session-old" }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "session-old" }),
     );
     dispatch_event(
         &mut engine,
@@ -2634,30 +2675,30 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "resume-c",
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-c",
             "from_resume": true, "resume_id": "opening-c", "request_id": "chat-transition-2" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_loading", "session_id": "resume-c", "resume_id": "opening-c",
+        json!({ "kind": "sessions.resume_loading", "producer_id": "fixture-sessions", "session_id": "resume-c", "resume_id": "opening-c",
             "request_id": "chat-transition-2" }),
     );
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.start", "session_id": "resume-c",
+        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": "resume-c",
             "resume_id": "opening-c", "request_id": "chat-transition-2", "count": 100 }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "resume-a",
+        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-a",
         "request_id": "chat-transition-1", "replayed": 1 }),
     );
     let _ = render_str(&mut engine);
     assert!(engine.snapshot().contains("loading session"));
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.end", "session_id": "resume-c",
+        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-c",
         "resume_id": "previous-opening", "request_id": "chat-transition-2" }),
     );
     dispatch_event(
@@ -2681,17 +2722,17 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
     assert!(engine.snapshot().contains("loading session"));
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.end", "session_id": "resume-c",
+        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-c",
         "resume_id": "opening-c", "request_id": "chat-transition-2" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "resume-c",
+        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-c",
         "resume_id": "opening-c", "request_id": "chat-transition-2", "replayed": 1 }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "resume-c",
+        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-c",
         "resume_id": "opening-c", "request_id": "chat-transition-2", "replayed": 1 }),
     );
     let snapshot = render_str(&mut engine);
@@ -3803,7 +3844,7 @@ fn replayed_chat_model_set_ack_does_not_clobber_live_model() {
 
     // /resume picker fires: replay window opens, replayed envelopes
     // include the OLD session's mock-provider set_ack.
-    dispatch_event(&mut engine, json!({ "kind": "sessions.replay.start" }));
+    begin_fixture_replay(&mut engine, "fixture-replay");
     dispatch_event(
         &mut engine,
         json!({
@@ -3812,7 +3853,7 @@ fn replayed_chat_model_set_ack_does_not_clobber_live_model() {
             "model": "mock-model",
         }),
     );
-    dispatch_event(&mut engine, json!({ "kind": "sessions.replay.end" }));
+    end_fixture_replay(&mut engine, "fixture-replay");
 
     let out = render_snapshot(&mut engine);
     assert!(
@@ -3831,7 +3872,7 @@ fn replayed_notifications_do_not_surface_as_popups_or_toasts() {
     load_chat_scenario(&mut engine);
     let _ = render_str(&mut engine);
 
-    dispatch_event(&mut engine, json!({ "kind": "sessions.replay.start" }));
+    begin_fixture_replay(&mut engine, "fixture-replay");
     dispatch_event(
         &mut engine,
         json!({
@@ -3849,7 +3890,7 @@ fn replayed_notifications_do_not_surface_as_popups_or_toasts() {
             "ttl_ms": 60_000,
         }),
     );
-    dispatch_event(&mut engine, json!({ "kind": "sessions.replay.end" }));
+    end_fixture_replay(&mut engine, "fixture-replay");
 
     let out = render_snapshot(&mut engine);
     assert!(
@@ -7189,11 +7230,11 @@ fn session_transition_clears_session_usage_but_keeps_account_usage() {
 
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_end", "session_id": "old" }),
+        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "new" }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new" }),
     );
     let after = render_snapshot(&mut engine);
     assert!(
@@ -8072,15 +8113,11 @@ fn slash_new_then_submit_shows_user_message_after_lifecycle_round_trip() {
     // The session lifecycle events and the echo for the first new input arrive.
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_end", "session_id": "old-id" }),
+        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old-id" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "new-id" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "new-id", "replayed": 0 }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new-id" }),
     );
     fixture_message(&mut engine, "user", "hello");
 
@@ -8138,11 +8175,11 @@ fn replay_paints_transcript_between_session_start_and_resume_done() {
     // Open the resume cycle.
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_end", "session_id": "old" }),
+        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "new" }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new", "from_resume": true, "resume_id": "fixture-opening" }),
     );
 
     // Replay envelopes — what the engine's replay loop sends to nefor-tui.
@@ -8153,7 +8190,7 @@ fn replay_paints_transcript_between_session_start_and_resume_done() {
     // Close the cycle.
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "new", "replayed": 3 }),
+        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "new", "resume_id": "fixture-opening", "replayed": 3 }),
     );
 
     let _ = render_str(&mut engine);
@@ -8208,7 +8245,7 @@ fn session_end_does_not_wipe_entries() {
     let _ = render_str(&mut engine);
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_end", "session_id": "old" }),
+        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old" }),
     );
     let _ = render_str(&mut engine);
     let out = engine.snapshot();
@@ -8250,8 +8287,8 @@ fn picker_enter_locally_clears_transcript_before_resume() {
     engine.handle_key(key("enter")).expect("enter pick");
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": target,
-            "from_resume": true, "request_id": "chat-transition-1" }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": target,
+            "from_resume": true, "resume_id": "fixture-opening", "request_id": "chat-transition-1" }),
     );
     let _ = render_str(&mut engine);
 
@@ -8303,15 +8340,11 @@ fn slash_new_clears_pending_user_echo_so_repeated_text_is_not_swallowed() {
     // Lifecycle catches up + echo arrives for the post-/new submit.
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_end", "session_id": "old" }),
+        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "new" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "new", "replayed": 0 }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new" }),
     );
     fixture_message(&mut engine, "user", "abc");
 
@@ -8384,16 +8417,12 @@ fn realistic_new_flow_with_prior_content_displays_first_message() {
     // the user finishes typing the next prompt).
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_end", "session_id": "old" }),
+        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "new",
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new",
             "request_id": "chat-transition-1" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "new", "replayed": 0 }),
     );
     let _ = render_str(&mut engine);
 
@@ -8449,7 +8478,7 @@ fn boot_session_start_after_local_submit_keeps_user_message_visible() {
     // Now the boot session_start arrives (replay-on-attach).
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "boot" }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "boot" }),
     );
 
     // Then the orchestrator's echo arrives — it's deduped against the
@@ -8512,7 +8541,7 @@ fn echo_repaints_user_message_when_local_push_was_wiped_before_echo() {
     // that clears entries while the marker is still set).
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_end", "session_id": "old" }),
+        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "old" }),
     );
     let _ = render_str(&mut engine);
 
@@ -8580,16 +8609,12 @@ fn first_submit_after_slash_new_renders_user_message_when_tool_call_follows() {
     let _ = engine.take_emit_queue();
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_end", "session_id": "boot" }),
+        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "boot" }),
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "new",
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new",
             "request_id": "chat-transition-1" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.resume_done", "session_id": "new", "replayed": 0 }),
     );
     let _ = render_str(&mut engine);
     let mid = engine.snapshot();
@@ -10776,7 +10801,7 @@ fn slash_new_collapses_stale_scroll_region() {
     engine.handle_key(key("enter")).expect("enter");
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "new",
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new",
             "request_id": "chat-transition-1" }),
     );
     let _ = render_str(&mut engine);
@@ -10806,7 +10831,7 @@ fn malformed_and_replayed_instruction_notices_never_enter_main_transcript() {
     let _ = render_str(&mut engine);
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "session_id": "s" }),
+        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "s", "from_resume": true, "resume_id": "fixture-opening" }),
     );
 
     dispatch_event(
@@ -10819,7 +10844,7 @@ fn malformed_and_replayed_instruction_notices_never_enter_main_transcript() {
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.start", "session_id": "s" }),
+        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": "s", "resume_id": "fixture-opening" }),
     );
     dispatch_event(
         &mut engine,
@@ -10834,7 +10859,7 @@ fn malformed_and_replayed_instruction_notices_never_enter_main_transcript() {
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.end", "session_id": "s" }),
+        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "s", "resume_id": "fixture-opening" }),
     );
     let state = engine.state_table().expect("state");
     let entries: mlua::Table = state.get("entries").expect("entries");
@@ -11396,14 +11421,14 @@ fn starter_tool_catalog_replay_freshness_and_atomic_replacement() {
         Some("Current catalog")
     );
 
-    dispatch_event(&mut engine, json!({ "kind": "sessions.replay.start" }));
+    begin_fixture_replay(&mut engine, "fixture-replay");
     dispatch_event(
         &mut engine,
         json!({ "kind": "tool.register", "tools": [
         { "name": "current", "display": {"compact":{"label":"Stale catalog"},"expanded":{"label":"Stale catalog","fields":[]},"result":{"kind":"content","fields":[]}} }
     ] }),
     );
-    dispatch_event(&mut engine, json!({ "kind": "sessions.replay.end" }));
+    end_fixture_replay(&mut engine, "fixture-replay");
     assert_eq!(
         label(&engine, "current").as_deref(),
         Some("Current catalog")
@@ -11441,14 +11466,14 @@ fn starter_tool_catalog_replay_freshness_and_atomic_replacement() {
     // A cold TUI has no live authority yet, so replay can hydrate the catalog.
     let mut cold = Engine::new(100, 24).expect("cold engine");
     cold.load_scenario(&chat_lua_source()).expect("cold load");
-    dispatch_event(&mut cold, json!({ "kind": "sessions.replay.start" }));
+    begin_fixture_replay(&mut cold, "fixture-replay");
     dispatch_event(
         &mut cold,
         json!({ "kind": "tool.register", "tools": [
         { "name": "late", "display": {"compact":{"label":"Late attach catalog"},"expanded":{"label":"Late attach catalog","fields":[]},"result":{"kind":"content","fields":[]}} }
     ] }),
     );
-    dispatch_event(&mut cold, json!({ "kind": "sessions.replay.end" }));
+    end_fixture_replay(&mut cold, "fixture-replay");
     assert_eq!(label(&cold, "late").as_deref(), Some("Late attach catalog"));
 }
 

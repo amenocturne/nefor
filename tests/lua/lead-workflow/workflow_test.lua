@@ -2071,6 +2071,12 @@ end
 
 do
   fresh()
+  local session_id, producer_id = sessions.current_id(), "fixture-producer"
+  local function control(kind, id, producer)
+    lw.receive_msg({ origin = "step", payload = json.encode({ type = "event", from = "sessions",
+      body = { kind = "sessions." .. kind, session_id = id, producer_id = producer } }) })
+  end
+  control("session_start", session_id, producer_id)
   write_mag_file("firing-mag-write-end", "session-end.mag", READ_ONLY_MAG)
   _test.calls_clear()
   execute_mag("firing-mag-execute-end", "session-end.mag")
@@ -2084,7 +2090,15 @@ do
     "mag-status cooldown exists before session_end")
   _test.calls_clear()
 
-  lw.receive_msg({ payload = json.encode({ body = { kind = "sessions.session_end" } }) })
+  control("session_end", "unrelated", producer_id)
+  control("session_end", session_id, "unrelated")
+  assert_eq(#decode_calls(), 0, "unrelated ends do not publish teardown")
+  assert_true(lw._internals.state.active_runs[run_id] ~= nil, "unrelated ends preserve the run")
+  assert_true(next(lw._internals.state.graph_status_cooldowns) ~= nil, "unrelated ends preserve cooldowns")
+  control("session_end", session_id, producer_id)
+  local after_end = #decode_calls()
+  control("session_end", session_id, producer_id)
+  assert_eq(#decode_calls(), after_end, "matching end tears down once")
   local calls = decode_calls()
   local kill = find_call(calls, function(c)
     return c.body.kind == "mag.kill_run" and c.body.run_id == run_id
@@ -2946,7 +2960,11 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
     "the detached notice does not settle the active turn")
   check_queued_input()
 
-  local replaying = chat["sessions.replay.start"]({}, state)
+  local control = { session_id = "saved", producer_id = "sessions-producer", resume_id = "opening" }
+  local loading = chat["sessions.session_start"]({ session_id = control.session_id,
+    producer_id = control.producer_id, resume_id = control.resume_id, from_resume = true }, state)
+  local replaying = chat["sessions.replay.start"](control, loading)
+  assert_true(replaying.replay_chunk_active, "the fixture opens a real replay chunk")
   assert_eq(chat[notice.kind](notice, replaying), replaying, "live notice is not duplicated on replay")
 
   delta { kind = "message_started", turn_id = "lead-turn",

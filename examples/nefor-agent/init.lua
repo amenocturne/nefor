@@ -632,7 +632,7 @@ if startup.frontend == "cli" then
   }
   local cli_err
   startup_request_id, cli_err = require("libs.cli").start {
-    resume_id = resume_id,
+    resume_id = resume_id, initial_session_id = startup.session_id, producer_id = sessions.producer_id(),
     is_ready = agentic_loop.is_ready,
     fail_request = agentic_loop.fail_request,
     interrupt_request = agentic_loop.interrupt_request,
@@ -647,12 +647,16 @@ local boot_prompt = startup.frontend == "tui" and startup.prompt or nil
 if startup.frontend == "tui" and startup.session_id ~= nil then
   local envelope = require("core.envelope")
   startup_request_id = "startup-resume-" .. envelope.uuid_lite()
+  local replay = require("libs.sessions.replay")
   -- Pre-activation failures have no session_start to correlate in the TUI.
   nefor.bus.on_event(session_protocol.transition_failed.kind, function(entry)
     local env = require("core.json_decode").owned(entry.payload)
     local body = env.body
-    if env.from ~= "sessions" or body.request_id ~= startup_request_id
-        or body.session_id ~= startup.session_id or sessions.current_id() ~= nil then return end
+    if not replay.original_broadcast_step(entry) or env.type ~= "event"
+        or not replay.acquisition_failure(env.from, body)
+        or not replay.failed_acquisition({ session_id = startup.session_id, producer_id = sessions.producer_id(),
+          request_id = startup_request_id, resume_id = resume_id }, body)
+        or sessions.current_id() ~= nil then return end
     envelope.emit_as("startup", "nefor-tui", chat_protocol.popup {
       level = "error", title = "Startup resume failed", message = body.message,
     })
@@ -662,6 +666,12 @@ if startup.frontend == "tui" and startup.session_id ~= nil then
   if boot_prompt ~= nil then
     agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
   end
+end
+if resume_id then
+  agentic_loop.expect_startup_resume {
+    session_id = startup.session_id, producer_id = sessions.producer_id(),
+    resume_id = resume_id, request_id = startup_request_id,
+  }
 end
 local active_session = sessions.init(startup.session_id, startup_request_id, resume_id)
 startup_args.apply_mode(startup, agentic_loop)

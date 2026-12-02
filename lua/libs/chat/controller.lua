@@ -545,13 +545,31 @@ end
 
 -- ── session lifecycle ─────────────────────────────────────────────────
 
+local function lifecycle_id(value)
+  return type(value) == "string" and value ~= ""
+end
+
+local function matches_active_session(msg, state)
+  return state.session_producer_id ~= nil and msg.session_id == state.session_id
+    and msg.producer_id == state.session_producer_id
+end
+
+local function clear_opening()
+  return {
+    resume_opening = NIL_SENTINEL,
+    resume_loading = NIL_SENTINEL,
+    replay_mode = NIL_SENTINEL,
+    replay_chunk_active = NIL_SENTINEL,
+  }
+end
+
 local function handle_session_end(msg, state, account_ids)
-  if state.pending_session_transition ~= nil then return state, {} end
-  if msg.session_id ~= nil and state.session_id ~= nil
-      and msg.session_id ~= state.session_id then return state, {} end
+  if state.replay_chunk_active or not matches_active_session(msg, state) then return state, {} end
+  state = shallow_merge(state, clear_opening())
   run_bindings = mag_run_bindings.new()
   state = close_and_flush_lead_unit(state)
   return shallow_merge(state, {
+    session_producer_id = NIL_SENTINEL,
     in_flight = NIL_SENTINEL,
     pending = false,
     turn_started_at = NIL_SENTINEL,
@@ -583,17 +601,24 @@ local function handle_session_end(msg, state, account_ids)
 end
 
 local function handle_session_start(msg, state, account_ids)
-  if state.replay_chunk_active then return state, {} end
+  if state.replay_chunk_active or not lifecycle_id(msg.session_id) or not lifecycle_id(msg.producer_id)
+      or (msg.request_id ~= nil and not lifecycle_id(msg.request_id)) then return state, {} end
+  local resuming = msg.from_resume == true and lifecycle_id(msg.resume_id)
+  local fresh = (msg.from_resume == nil or msg.from_resume == false) and msg.resume_id == nil
+  if not resuming and not fresh then return state, {} end
   local pending_transition = state.pending_session_transition
   local effects = {}
-  -- The starter can correlate a cold resume before chat has a session or request.
-  if pending_transition == nil and msg.request_id ~= nil
-      and not (state.session_id == nil and msg.from_resume and msg.resume_id ~= nil) then return state, {} end
-  if type(pending_transition) == "table" then
+  if pending_transition ~= nil then
     if msg.request_id ~= pending_transition.request_id then return state, {} end
-    state = reset_session_state(state, shallow_merge(
-      pending_transition.patch or {}, { pending_session_transition = NIL_SENTINEL }))
+    if pending_transition.operation == "resume" then
+      if not resuming or msg.session_id ~= pending_transition.patch.resume_loading.session_id then return state, {} end
+    elseif pending_transition.operation ~= "new" or not fresh then return state, {} end
+    state = reset_session_state(shallow_merge(state, { pending_session_transition = NIL_SENTINEL }),
+      pending_transition.patch)
     effects = pending_transition.effects or {}
+  elseif state.session_producer_id ~= nil
+      or (msg.request_id ~= nil and not (state.session_id == nil and resuming)) then
+    return state, {}
   end
   run_bindings = mag_run_bindings.new()
   local runs = state.runs
@@ -622,7 +647,8 @@ local function handle_session_start(msg, state, account_ids)
     resume_loading = msg.from_resume and {
       session_id = msg.session_id, request_id = msg.request_id, replayed = 0,
     } or NIL_SENTINEL,
-    resume_id = msg.from_resume and msg.resume_id or NIL_SENTINEL,
+    session_producer_id = msg.producer_id,
+    resume_opening = resuming and { request_id = msg.request_id, resume_id = msg.resume_id } or NIL_SENTINEL,
     replay_mode = msg.from_resume and true or NIL_SENTINEL,
     replay_chunk_active = NIL_SENTINEL,
     runs = runs,
@@ -634,112 +660,70 @@ local function handle_session_start(msg, state, account_ids)
   }), effects
 end
 
+-- The adapter admits only authoritative lifecycle rows, including real chunk
+-- delimiters. These checks correlate them to the UI's accepted transition.
+local function matches_opening(msg, state)
+  local opening = state.resume_opening
+  return opening ~= nil and matches_active_session(msg, state)
+    and msg.request_id == opening.request_id and msg.resume_id == opening.resume_id
+end
+
 local function handle_transition_failed(msg, state)
+  if not lifecycle_id(msg.producer_id) or not lifecycle_id(msg.message) then return state, {} end
   local pending = state.pending_session_transition
-  local loading = state.resume_loading
-  local pending_matches = type(pending) == "table" and msg.request_id == pending.request_id
-  local loading_matches = type(loading) == "table"
-    and msg.session_id == loading.session_id and msg.request_id == loading.request_id
-  if state.resume_id ~= nil then
-    loading_matches = loading_matches and msg.resume_id == state.resume_id
-  elseif msg.resume_id ~= nil then
-    loading_matches = false
-  end
-  if not pending_matches and not loading_matches then return state, {} end
+  local pending_matches = pending ~= nil and msg.request_id == pending.request_id
+    and msg.operation == pending.operation and msg.resume_id == nil
+    and (msg.before_activation == nil or msg.before_activation == true)
+    and (state.session_producer_id == nil or msg.producer_id == state.session_producer_id)
+    and ((msg.operation == "new" and msg.session_id == nil)
+      or (msg.operation == "resume" and msg.session_id == pending.patch.resume_loading.session_id))
+  local opening_matches = msg.operation == "resume" and msg.before_activation == nil
+    and not state.replay_chunk_active and matches_opening(msg, state)
+  if not pending_matches and not opening_matches then return state, {} end
   local patch = {}
   if pending_matches then patch.pending_session_transition = NIL_SENTINEL end
-  -- A rejected replacement must not unlock an opening still being replayed.
-  if loading_matches then
-    patch.resume_loading = NIL_SENTINEL
-    patch.replay_mode = NIL_SENTINEL
-    patch.replay_chunk_active = NIL_SENTINEL
-    patch.resume_id = NIL_SENTINEL
+  if opening_matches then
+    patch = clear_opening()
     patch.pending = false
     patch.turn_started_at = NIL_SENTINEL
   end
   local next_state = shallow_merge(state, patch)
-  next_state = transcript.push_entry(next_state, Entry.error(
-    "Session switch failed",
-    msg.message or "Failed to acquire the requested session.",
-    true))
-  return next_state, {}
-end
-
-local function replay_event_is_current(msg, state)
-  if msg.session_id ~= nil and state.session_id ~= nil
-      and msg.session_id ~= state.session_id then return false end
-  local loading = state.resume_loading
-  if type(loading) == "table" and loading.request_id ~= nil
-      and msg.request_id ~= nil and msg.request_id ~= loading.request_id then
-    return false
-  end
-  return true
+  return transcript.push_entry(next_state, Entry.error("Session switch failed", msg.message, true)), {}
 end
 
 local function handle_resume_loading(msg, state)
-  if msg.resume_id ~= state.resume_id or not replay_event_is_current(msg, state) then return state, {} end
-  return shallow_merge(state, {
-    resume_loading = {
-      session_id = msg.session_id,
-      request_id = msg.request_id,
-      replayed = 0,
-    },
-    replay_mode = true,
-  }), {}
+  -- The opening already creates the loading indicator, even on cold resume.
+  -- A delayed duplicate must not reset progress or change its identity.
+  return state, {}
 end
 
 local function handle_replay_start(msg, state)
-  if state.replay_chunk_active or msg.resume_id ~= state.resume_id
-      or not replay_event_is_current(msg, state) then return state, {} end
-  if state.resume_loading == nil then
-    return shallow_merge(state, { replay_mode = true, replay_chunk_active = true }), {}
-  end
-  local loading = state.resume_loading
+  if state.replay_chunk_active or not matches_opening(msg, state) then return state, {} end
   return shallow_merge(state, {
-    replay_mode = true,
     replay_chunk_active = true,
-    resume_loading = {
-      session_id = loading.session_id or msg.session_id,
-      request_id = loading.request_id or msg.request_id,
-      replayed = loading.replayed or 0,
-      total = msg.count or 0,
-    },
+    resume_loading = shallow_merge(state.resume_loading, { total = msg.count }),
   }), {}
 end
 
 local function handle_replay_progress(msg, state)
-  if msg.resume_id ~= state.resume_id or not replay_event_is_current(msg, state) or state.resume_loading == nil then
-    return state, {}
-  end
-  local previous = state.resume_loading.replayed or 0
-  local replayed = math.max(previous, msg.replayed or 0)
+  if state.replay_chunk_active or not matches_opening(msg, state)
+      or type(msg.replayed) ~= "number" then return state, {} end
   return shallow_merge(state, {
-    resume_loading = {
-      session_id = state.resume_loading.session_id or msg.session_id,
-      request_id = state.resume_loading.request_id or msg.request_id,
-      replayed = replayed,
-      total = msg.total or state.resume_loading.total,
-    },
+    resume_loading = shallow_merge(state.resume_loading, {
+      replayed = math.max(state.resume_loading.replayed, msg.replayed),
+      total = msg.total,
+    }),
   }), {}
 end
 
 local function handle_replay_end(msg, state)
-  if not state.replay_chunk_active or msg.resume_id ~= state.resume_id
-      or not replay_event_is_current(msg, state) then return state, {} end
-  local patch = { replay_chunk_active = NIL_SENTINEL }
-  if state.resume_loading == nil and state.resume_id == nil then patch.replay_mode = NIL_SENTINEL end
-  return shallow_merge(state, patch), {}
+  if not state.replay_chunk_active or not matches_opening(msg, state) then return state, {} end
+  return shallow_merge(state, { replay_chunk_active = NIL_SENTINEL }), {}
 end
 
 local function handle_resume_done(msg, state)
-  if state.replay_chunk_active or state.resume_id == nil or msg.resume_id ~= state.resume_id
-      or not replay_event_is_current(msg, state) then return state, {} end
-  return shallow_merge(state, {
-    resume_id = NIL_SENTINEL,
-    replay_mode = NIL_SENTINEL,
-    replay_chunk_active = NIL_SENTINEL,
-    resume_loading = NIL_SENTINEL,
-  }), {}
+  if state.replay_chunk_active or not matches_opening(msg, state) then return state, {} end
+  return shallow_merge(state, clear_opening()), {}
 end
 
 -- ── inbound chat-contract events ──────────────────────────────────────

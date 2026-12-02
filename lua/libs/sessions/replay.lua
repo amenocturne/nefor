@@ -32,15 +32,55 @@ function M.frame_control(from, body)
   end
 end
 
-local function broadcast_session_body(entry, envelope)
-  if entry.origin == "step" and entry.target == nil and envelope and envelope.type == "event" then
-    return session_body(envelope.from, envelope.body)
+function M.event_control(envelope)
+  if envelope and envelope.type == "event" then
+    return M.frame_control(envelope.from, envelope.body)
   end
 end
 
-function M.session_start(entry, envelope)
-  local body = broadcast_session_body(entry, envelope)
-  if body and body.kind == protocol.session_start.kind then return body end
+-- Supplementary lifecycle messages do not participate in the replay cursor.
+function M.acquisition_failure(from, body)
+  if from ~= "sessions" or type(body) ~= "table" or body.kind ~= protocol.transition_failed.kind
+      or not text(body.producer_id) or not text(body.message) or not M.optional_id(body.request_id) then return end
+  if body.operation == "new" and body.session_id == nil and body.resume_id == nil
+      and (body.before_activation == nil or body.before_activation == true) then return true end
+  if body.operation == "resume" and body.before_activation == true
+      and text(body.session_id) and M.optional_id(body.resume_id) then return true end
+end
+
+function M.supplementary_control(from, body)
+  if M.acquisition_failure(from, body) then return body.kind end
+  if not session_body(from, body) or not text(body.resume_id) or not M.optional_id(body.request_id) then return end
+  if body.kind == protocol.resume_loading.kind or body.kind == protocol.replay_progress.kind then return body.kind end
+end
+
+function M.original_broadcast_step(entry)
+  return not entry.historical and entry.origin == "step" and entry.target == nil
+end
+
+function M.bus_control(entry, envelope)
+  if M.original_broadcast_step(entry) then
+    return M.event_control(envelope)
+  end
+end
+
+function M.same_session(expected, body)
+  return expected ~= nil and body.session_id == expected.session_id and body.producer_id == expected.producer_id
+end
+
+function M.same_opening(expected, body)
+  return M.same_session(expected, body) and body.resume_id == expected.resume_id
+    and body.request_id == expected.request_id
+end
+
+-- A failed acquisition never opened a frame, even if its IDs happen to
+-- coincide with an already active opening.
+function M.retires_opening(expected, body)
+  return body.before_activation ~= true and M.same_opening(expected, body)
+end
+
+function M.failed_acquisition(expected, body)
+  return body.before_activation == true and body.operation == "resume" and M.same_opening(expected, body)
 end
 
 -- The second return value names only a validated chunk delimiter. An
@@ -51,13 +91,10 @@ function M.reader()
   return function(entry, envelope)
     -- Seeded rows are exact originals, never cooperative frame emissions.
     if entry.historical then return true end
-    local body = broadcast_session_body(entry, envelope)
-    local kind = body and M.frame_control(envelope.from, body)
+    local kind = M.bus_control(entry, envelope)
     if kind then
-      local same_session = opening and body.session_id == opening.session_id
-        and body.producer_id == opening.producer_id
-      local same_opening = same_session and body.resume_id == opening.resume_id
-        and body.request_id == opening.request_id
+      local body = envelope.body
+      local same_opening = M.same_opening(opening, body)
       if kind == protocol.replay_start.kind and not in_chunk and same_opening then
         in_chunk = true
         return true, "start"
@@ -66,14 +103,14 @@ function M.reader()
         return false, "end"
       elseif not in_chunk then
         if kind == protocol.session_start.kind then
-          if start_shape(body) == "resume" then
+          if body.from_resume then
             opening = { session_id = body.session_id, producer_id = body.producer_id,
               resume_id = body.resume_id, request_id = body.request_id }
           else
             opening = nil
           end
-        elseif (kind == protocol.session_end.kind and same_session)
-            or ((kind == protocol.resume_ended.kind or kind == protocol.transition_failed.kind) and same_opening) then
+        elseif (kind == protocol.session_end.kind and M.same_session(opening, body))
+            or ((kind == protocol.resume_ended.kind or kind == protocol.transition_failed.kind) and M.retires_opening(opening, body)) then
           opening = nil
         end
       end

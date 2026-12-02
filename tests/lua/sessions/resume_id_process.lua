@@ -62,8 +62,8 @@ nefor.engine.send = function(payload, target)
       resume_id = body.resume_id, request_id = body.request_id, fixture_interchunk = true,
     })
     emit("sessions", nil, protocol.session_start {
-      session_id = body.session_id, producer_id = body.producer_id, from_resume = true,
-      resume_id = body.resume_id, request_id = false, fixture_malformed_opening = true,
+      session_id = body.session_id, producer_id = "different-producer", from_resume = true,
+      resume_id = "malformed-opening", request_id = false, fixture_malformed_opening = true,
     })
     emit("fixture", nil, protocol.resume_requested { session_id = body.session_id, request_id = false })
     emit("fixture", nil, protocol.new_requested { request_id = "" })

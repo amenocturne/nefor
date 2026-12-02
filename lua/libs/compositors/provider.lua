@@ -47,6 +47,7 @@ local engine_protocol = require("nefor.engine_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local provider_protocol = require("nefor.provider_protocol")
+local replay = require("libs.sessions.replay")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
 local M = {}
@@ -1168,7 +1169,7 @@ function M.spawn_spec(name, command, opts)
             and env.body.kind == tool_gate .. ".hello" then
           provider_tools.advertise(tool_gate)
         end
-        if type(env.body) == "table" and env.body.kind == session_protocol.session_start.kind then
+        if env.session_control == session_protocol.session_start.kind then
           fail_preparation({ code = "compaction_session_changed", message = "Session changed during preparation" })
           local chats = {}
           for chat_id in pairs(pending_compactions) do chats[#chats + 1] = chat_id end
@@ -1338,7 +1339,7 @@ function M.spawn_spec(name, command, opts)
   end
   if #exposed_ids > 0 then pending_usage_exposure = exposed_ids end
 
-  local history = require("libs.sessions.replay").reader()
+  local history = replay.reader()
   return {
     name        = name,
     command     = command,

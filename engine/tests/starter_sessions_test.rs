@@ -1676,6 +1676,18 @@ fn owned_decode_preserves_complete_replay_and_canonical_reconstruction() {
 }
 
 #[test]
+fn malformed_interchunk_start_does_not_partition_image_evidence() {
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("stub");
+    set_package_path(&lua).expect("paths");
+    lua.load(include_str!(
+        "../../tests/lua/sessions/image_partition_test.lua"
+    ))
+    .exec()
+    .expect("public image readback across ordinary inter-chunk traffic");
+}
+
+#[test]
 fn adjacent_replay_consumers_keep_decode_equivalence_and_mutation_isolation() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("stub");
@@ -1902,4 +1914,46 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
                 .unwrap()
                 .contains("engine.plugin_process_terminated")
     }));
+}
+
+#[tokio::test]
+async fn provider_session_start_is_classified_on_live_dispatch_and_attachment() {
+    use std::{process::Stdio, time::Duration};
+
+    for attaching in ["0", "1"] {
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::write(
+            scratch.path().join("init.lua"),
+            include_str!("../../tests/lua/sessions/provider_lifecycle_process.lua"),
+        )
+        .unwrap();
+        let output = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .env_clear()
+                .env("HOME", scratch.path())
+                .env("FIXTURE_LUA_ROOT", lua_dir())
+                .env("FIXTURE_ATTACH", attaching)
+                .env("NEFOR_LOG_STDERR", "1")
+                .current_dir(scratch.path())
+                .arg("--config")
+                .arg(scratch.path())
+                .arg("--data-dir")
+                .arg(scratch.path().join("data"))
+                .arg("run")
+                .output(),
+        )
+        .await
+        .expect("the provider fixture must terminate")
+        .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success()
+                && stdout.contains("fixture: matched start settled preparation"),
+            "attaching={attaching}: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

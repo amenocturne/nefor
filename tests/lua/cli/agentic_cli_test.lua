@@ -22,44 +22,147 @@ local old_out, old_err = io.stdout, io.stderr
 io.stdout = { write = function(_, s) out[#out + 1] = s end, flush = function() end }
 io.stderr = { write = function(_, s) err[#err + 1] = s end, flush = function() end }
 local cli = require("libs.cli")
-local function emit(body)
-  local entry = { payload = nefor.json.encode({ from = "tool-gate", body = body }) }
+local function emit(body, tags)
+  tags = tags or {}
+  local entry = { origin = tags.origin or "step", target = tags.target, historical = tags.historical,
+    payload = nefor.json.encode({ type = tags.type or "event", from = tags.from or "tool-gate", body = body }) }
   for _, sub in ipairs(subscriptions) do if sub[1] == "*" or sub[1] == body.kind then sub[2](entry) end end
+end
+local session_bus = { from = "sessions" }
+local function lifecycle(kind, fields, tags)
+  fields.kind = "sessions." .. kind
+  emit(fields, tags or session_bus)
 end
 local function reset()
   subscriptions, sent, exits, timers, out, err, failures, interruptions = {}, {}, {}, {}, {}, {}, {}, {}
   ready = false
 end
-local function start(format, initial_session_id)
+local function start(format, initial_session_id, resume_id)
   return cli.start { is_ready = loop.is_ready, fail_request = loop.fail_request,
-    interrupt_request = loop.interrupt_request, initial_session_id = initial_session_id,
+    interrupt_request = loop.interrupt_request, initial_session_id = initial_session_id, resume_id = resume_id,
     prompt = "question", format = format, readiness = {
     required_plugins = { "tool-gate" },
     required_provider = function() return "provider" end,
     required_tools = { "read_file" },
   } }
 end
-local function activate()
-  emit { kind = "sessions.session_start", session_id = "s1", from_resume = true, resume_id = "opening" }
+local function prerequisites()
   emit { kind = "provider.hello" }
   emit { kind = "tool-gate.hello" }
   emit { kind = "tool.register", tools = { { name = "read_file" } } }
-  assert(#sent == 0, "no submit during replay or before context ready")
-  emit { kind = "sessions.replay.end" }
-  assert(#sent == 0, "chunk end is not resume completion")
-  emit { kind = "sessions.resume_done", session_id = "s1", resume_id = "earlier" }
-  emit { kind = "sessions.resume_done", session_id = "s1" }
-  assert(#err == 0 and #sent == 0, "stale and unmarked completions must not activate the session")
-  emit { kind = "sessions.resume_done", session_id = "s1", resume_id = "opening" }
-  assert(table.concat(err) == "session_id: s1\n" and #sent == 0, "resume does not bypass context commit")
-  emit { kind = "sessions.resume_done", session_id = "earlier-session", resume_id = "opening" }
-  assert(#err == 1, "duplicate completion is inert")
+end
+local function activate()
+  lifecycle("session_start", { session_id = "s1", producer_id = "sessions-producer" })
+  prerequisites()
+  assert(#sent == 0, "session activation cannot bypass context readiness")
   ready = true
   emit { kind = "agentic_loop.ready" }
   assert(#sent == 1 and sent[1].body.kind == "chat.input.submit")
   assert(sent[1].body.text == "question" and sent[1].body.submission_id)
 end
 
+local suspect_provenance = {
+  { from = "foreign" }, { from = "sessions", target = "cli" }, { from = "sessions", origin = "engine" },
+  { from = "sessions", type = "system" }, { from = "sessions", historical = true },
+}
+local function no_activation()
+  assert(#err == 0 and #sent == 0 and #out == 0 and #exits == 0 and #failures == 0,
+    "rejected lifecycle input must not activate, submit, print, or fail")
+end
+
+do
+  local id = start("json", nil, "opening")
+  ready = true
+  prerequisites()
+  local function event(kind, fields, tags)
+    local body = { session_id = "s1", producer_id = "sessions-producer", resume_id = "opening", request_id = id }
+    for key, value in pairs(fields or {}) do body[key] = value end
+    lifecycle(kind, body, tags)
+  end
+  event("resume_done")
+  lifecycle("session_start", { session_id = "stale-fresh", producer_id = "sessions-producer" })
+  for _, tags in ipairs(suspect_provenance) do
+    event("session_start", { from_resume = true }, tags)
+    event("resume_done")
+    no_activation()
+  end
+  for _, fields in ipairs({ { from_resume = "true" }, { from_resume = true, resume_id = "other" },
+      { from_resume = true, request_id = "other" }, { from_resume = true, producer_id = "" } }) do
+    event("session_start", fields)
+    event("resume_done")
+    no_activation()
+  end
+  event("session_start", { from_resume = true })
+  event("session_start", { from_resume = true, session_id = "stale-session" })
+  event("resume_done", { session_id = "stale-session" })
+  no_activation()
+  event("replay.start", { count = 10 })
+  event("resume_done") -- Old saved completion inside a cooperative replay chunk.
+  no_activation()
+  event("replay.end")
+  no_activation()
+  for _, tags in ipairs(suspect_provenance) do
+    event("resume_done", nil, tags)
+    event("transition_failed", { operation = "resume", message = "bad provenance" }, tags)
+    no_activation()
+  end
+  for _, fields in ipairs({ { session_id = "other" }, { request_id = "other" }, { request_id = false },
+      { producer_id = "other" }, { resume_id = "earlier" }, { resume_id = "" } }) do
+    event("resume_done", fields)
+    event("transition_failed", { operation = "resume", message = "wrong identity",
+      session_id = fields.session_id, request_id = fields.request_id, producer_id = fields.producer_id,
+      resume_id = fields.resume_id })
+    no_activation()
+  end
+  event("transition_failed", { operation = "resume", message = {}, before_activation = "true" })
+  event("transition_failed", { operation = "resume", message = "not pre-activation", before_activation = true })
+  no_activation()
+  ready = false
+  event("resume_done")
+  assert(table.concat(err) == "session_id: s1\n" and #sent == 0, "resume does not bypass context commit")
+  event("resume_done", { session_id = "stale-session" })
+  lifecycle("session_start", { session_id = "stale-session", producer_id = "sessions-producer" })
+  assert(#err == 1, "late starts and duplicate completion cannot switch the session")
+  ready = true
+  emit { kind = "agentic_loop.ready" }
+  assert(#sent == 1 and sent[1].body.kind == "chat.input.submit" and sent[1].body.submission_id == id)
+end
+
+for _, stage in ipairs({ "before activation", "reconstruction" }) do
+  reset()
+  local id = start("json", nil, "opening")
+  local function failure(fields, tags)
+    local body = { operation = "resume", message = stage, session_id = "s1", producer_id = "sessions-producer",
+      resume_id = "opening", request_id = id }
+    for key, value in pairs(fields or {}) do body[key] = value end
+    lifecycle("transition_failed", body, tags)
+  end
+  if stage == "reconstruction" then
+    lifecycle("session_start", { session_id = "s1", producer_id = "sessions-producer",
+      from_resume = true, resume_id = "opening", request_id = id })
+  end
+  for _, tags in ipairs(suspect_provenance) do
+    failure({ before_activation = true }, tags)
+    no_activation()
+  end
+  failure({ resume_id = "other", before_activation = true })
+  failure({ request_id = "other", before_activation = true })
+  no_activation()
+  if stage == "before activation" then
+    failure() -- Only an explicitly marked rejection can fail before the opening.
+    no_activation()
+    failure({ before_activation = true })
+    assert(#sent == 0, "pre-activation rejection has nothing to flush")
+  else
+    failure()
+    assert(#exits == 0 and #sent == 1 and sent[1].body.kind == "sessions.flush_request")
+    emit { kind = "sessions.flush_done", request_id = id }
+  end
+  local outcome = nefor.json.decode(table.concat(out))
+  assert(exits[1].code == 1 and outcome.error.code == "session_failure" and outcome.error.message == stage)
+end
+
+reset()
 do
   local id = start("json")
   activate()

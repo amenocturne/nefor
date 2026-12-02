@@ -210,7 +210,7 @@ do
   _test.set_plugins({ "ollama", "mag", "nefor-tui" })
   agentic_loop.set_mode("yolo")
   _test.calls_clear()
-  _test.fire_bus("sessions.session_end", {})
+  _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
   for _, c in ipairs(_test.calls()) do
     local ok, decoded = pcall(json.decode, c.payload)
     if ok and type(decoded) == "table" and type(decoded.body) == "table" then
@@ -349,6 +349,7 @@ local function fresh_loop()
   manager_sequence = 0
   manager_conversation_id = nil
   agentic_loop._internals.reset()
+  _test.fire_bus("sessions.session_start", { session_id = session_id, producer_id = "fixture-producer" })
   selected_run_model_snapshot = {
     compaction_policy = { kind = "Disabled" },
     provider = "mock",
@@ -472,8 +473,8 @@ end
 -- An empty resumed session binds a canonical lead before announcing readiness.
 do
   fresh_loop()
-  _test.fire_bus("sessions.session_start", { session_id = session_id, from_resume = true, resume_id = "empty-opening" })
-  _test.fire_bus("sessions.resume_done", { session_id = session_id, resume_id = "empty-opening" })
+  _test.fire_bus("sessions.session_start", { session_id = session_id, producer_id = "fixture-producer", from_resume = true, resume_id = "empty-opening" })
+  _test.fire_bus("sessions.resume_done", { session_id = session_id, producer_id = "fixture-producer", resume_id = "empty-opening" })
   local query = assert(find_kind(decode_calls(), "conversation.context.request"))
   assert_eq(agentic_loop.is_ready(), false, "resume waits for canonical context")
   send_to_loop("conversation-manager", {
@@ -665,6 +666,19 @@ do
   _test.fire_bus("sessions.transition_failed", { operation = "resume", session_id = session_id,
     request_id = "rejected-replacement", message = "reader unavailable" })
   assert_eq(#decode_calls(), 0, "a rejected replacement leaves the FIFO deferred")
+  raw_send_to_loop("sessions", { kind = "sessions.session_start", session_id = session_id,
+    producer_id = "different-producer", from_resume = true, resume_id = "foreign-opening", request_id = false })
+  marker("foreign-opening")
+  for _, mismatch in ipairs({ {request_id = "other"}, {session_id = "other"}, {producer_id = "other"},
+      {before_activation = true} }) do
+    for _, kind in ipairs({ "sessions.resume_done", "sessions.transition_failed" }) do
+      local body = { kind = kind, session_id = session_id, producer_id = "fixture-producer",
+        resume_id = "fifo-opening", operation = "resume" }
+      for key, value in pairs(mismatch) do body[key] = value end
+      raw_send_to_loop("sessions", body)
+    end
+  end
+  assert_eq(#decode_calls(), 0, "malformed start must not replace the live opening identity")
   marker("fifo-opening")
   marker("fifo-opening")
   local calls = decode_calls()
@@ -711,6 +725,7 @@ for _, outcome in ipairs({ "read-failure", "context-failure", "takeover", "takeo
   fresh_loop()
   local function bus(kind, body)
     body.session_id = session_id
+    body.producer_id = "fixture-producer"
     _test.fire_bus("sessions." .. kind, body)
   end
   local function complete_opening()
@@ -809,10 +824,16 @@ do
   }))
   nefor.bus.on_event("*", function(entry) cold.receive_msg(entry) end)
   _test.calls_clear()
+  cold.expect_startup_resume { session_id = "missing", producer_id = "fixture-producer",
+    request_id = "cold-request", resume_id = "cold-opening" }
   cold.submit("cold queued", { submission_id = "cold-input" })
   assert_eq(#decode_calls(), 0)
   local failure = { operation = "resume", session_id = "missing", request_id = "cold-request",
-    resume_id = "cold-opening" }
+  producer_id = "fixture-producer", resume_id = "cold-opening", before_activation = true }
+failure.request_id = "other-request"
+_test.fire_bus("sessions.transition_failed", failure)
+assert_eq(#decode_calls(), 0, "cold failure must match the startup request")
+failure.request_id = "cold-request"
   _test.fire_bus("sessions.transition_failed", failure)
   _test.fire_bus("sessions.transition_failed", failure)
   local calls = decode_calls()
@@ -2255,7 +2276,7 @@ do
   end
   assert_eq(find_kind(decode_calls(), "mag.load"), nil, "replayed input does not load a program")
   assert_eq(find_kind(decode_calls(), "conversation.context.request"), nil, "chunks do not query context")
-  _test.fire_bus("sessions.resume_done", { session_id = "rewind-replay", resume_id = "rewind-opening" })
+  _test.fire_bus("sessions.resume_done", { session_id = "rewind-replay", producer_id = "fixture-producer", resume_id = "rewind-opening" })
   local query = assert(find_kind(decode_calls(), "conversation.context.request"))
   assert_eq(query.body.scope, "active_lead")
   assert_eq(query.body.view, "model", "resume asks for metadata, not messages")
@@ -2285,11 +2306,19 @@ end
 do
   fresh_loop()
   local exec = begin_bound_turn("hi", "r11")
+  _test.calls_clear()
+  _test.fire_bus("sessions.session_end", { session_id = "other", producer_id = "fixture-producer" })
+  _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "other" })
+  assert_eq(find_kind(decode_calls(), "mag.kill_run"), nil)
+  assert_eq(agentic_loop._internals.state.current_run_id, exec.body.run_id)
   answer(exec.body, "yo")
   assert_eq(#agentic_loop.history(), 2, "turn recorded before reset")
   _test.calls_clear()
-  _test.fire_bus("sessions.session_end", {})
+  _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
   assert_eq(#agentic_loop.history(), 0, "session end clears the local projection")
+  local after_end = #decode_calls()
+  _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
+  assert_eq(#decode_calls(), after_end, "duplicate end cannot tear down twice")
   project_pending_conversation(decode_calls())
   local exec2 = begin_bound_turn("fresh start")
   assert_eq(exec2.body.packet.value.value.history, nil,
@@ -2499,7 +2528,7 @@ for _, outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   if outcome == "cancel" then
     send_to_loop("nefor-tui", { kind = "chat.interrupt", drop_queued = true })
   elseif outcome == "reset" then
-    _test.fire_bus("sessions.session_end", {})
+    _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
     project_pending_conversation(decode_calls())
   end
   _test.calls_clear()
@@ -2536,7 +2565,7 @@ for _, outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   if outcome == "cancel" then
     send_to_loop("nefor-tui", { kind = "chat.interrupt" })
   elseif outcome == "reset" then
-    _test.fire_bus("sessions.session_end", {})
+    _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
     project_pending_conversation(decode_calls())
   end
   _test.calls_clear()
@@ -2883,7 +2912,7 @@ do
   raw_send_to_loop("nefor-tui", { kind = "chat.steer" })
   local steer = assert(find_kind(decode_calls(), "mag.host.input")).body
   raw_send_to_loop("nefor-tui", { kind = "chat.interrupt_all" })
-  _test.fire_bus("sessions.session_end", {})
+  _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
   raw_send_to_loop("mag", { kind = "mag.host.admitted", in_reply_to = steer.id, run_id = exec.body.run_id, ok = true })
   outcome(exec.body, { constructor = "Cancelled", value = { reason = "interrupted by user" } })
   assert_eq(agentic_loop._internals.state.pending_steer, nil)

@@ -522,8 +522,8 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         }
         readiness.observe(hello[1].body, false)
         assert(readiness.snapshot().ready)
-        spec.to_plugin({{ type = "event", from = "sessions", body = {
-          kind = "sessions.session_start", session_id = "fixture" } }})
+        spec.to_plugin({{ type = "event", from = "sessions", session_control = "sessions.session_start", body = {
+          kind = "sessions.session_start", session_id = "fixture", producer_id = "fixture-producer" } }})
 
         -- Exercise the actual generic completion-event shape emitted by the Rust
         -- provider: token facts and opaque extensions live under `usage`.
@@ -618,8 +618,8 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
           kind = "conversation.usage.query.forwarded", owner = "meter", request_id = "stale",
           usage_ids = { "meter/native" } } }})
         assert(#_test.sent() == 0)
-        spec.to_plugin({{ type = "event", from = "sessions", body = {
-          kind = "sessions.session_start", session_id = "next" } }})
+        spec.to_plugin({{ type = "event", from = "sessions", session_control = "sessions.session_start", body = {
+          kind = "sessions.session_start", session_id = "next", producer_id = "fixture-producer" } }})
         _test.sent()
         spec.from_plugin({{ type = "event", from = "meter", body = {
           kind = "meter.native.updated", remaining = 10 } }})
@@ -1357,7 +1357,7 @@ fn canonical_retry_preserves_progress_and_toasts_only_pending_current_requests()
       progress("live", "round")
       assert(#_test.sent() == 0)
       invoke("old-session")
-      spec.to_plugin({{type="event",from="sessions",body={kind="sessions.session_start"}}})
+      spec.to_plugin({{type="event",from="sessions", session_control = "sessions.session_start",body={kind="sessions.session_start",session_id="new",producer_id="fixture-producer"}}})
       _test.sent()
       progress("old-session", "round")
       assert(#_test.sent() == 0)

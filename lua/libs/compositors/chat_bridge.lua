@@ -1,19 +1,48 @@
 -- lua/libs/compositors/chat_bridge.lua — engine-side actor that bridges
--- the bus to the nefor-tui plugin binary's stdio. Identity passthrough
--- on both directions: the binary's outbound envelopes go on the bus
--- verbatim; inbound envelopes are re-encoded without the framework-only
--- `replay` flag (the protocol parser at the binary rejects unknown
--- fields) but with replay envelopes and resume controls protected from
--- drop-oldest delivery so chat/init.lua can rebuild its transcript.
+-- the bus to the nefor-tui plugin binary's stdio. Validate session lifecycle
+-- messages before stripping Lua-only provenance. Replay and admitted lifecycle
+-- messages use protected FIFO delivery so chat/init.lua can rebuild its transcript.
 --
 -- The companion UI script lives at `examples/nefor-agent/chat/init.lua` and is
 -- loaded by the nefor-tui binary itself; the two run in different
 -- processes and share no Lua state.
 
+local replay = require("libs.sessions.replay")
 local session_protocol = require("nefor.session_protocol")
 local json = nefor.json
 
 local M = {}
+
+local chunk_delimiters = {
+  [session_protocol.replay_start.kind] = "start",
+  [session_protocol.replay_end.kind] = "end",
+}
+local lifecycle = {
+  [session_protocol.session_start.kind] = true,
+  [session_protocol.session_end.kind] = true,
+  [session_protocol.resume_loading.kind] = true,
+  [session_protocol.replay_progress.kind] = true,
+  [session_protocol.replay_start.kind] = true,
+  [session_protocol.replay_end.kind] = true,
+  [session_protocol.resume_ended.kind] = true,
+  [session_protocol.transition_failed.kind] = true,
+}
+
+local function admits_lifecycle(env, kind)
+  local delimiter = chunk_delimiters[kind]
+  -- The start delimiter itself is replay-marked; shape alone is not order.
+  if delimiter then return env.replay_frame == delimiter end
+  if env.replay then return false end
+  if kind == session_protocol.transition_failed.kind then
+    local body = env.body
+    if body.before_activation ~= nil or body.resume_id == nil then
+      return env.original_broadcast_step and replay.acquisition_failure(env.from, body)
+    end
+    if body.operation ~= "resume" or type(body.message) ~= "string" or body.message == "" then return false end
+  end
+  return env.session_control == kind
+    or (env.original_broadcast_step and replay.supplementary_control(env.from, env.body) == kind)
+end
 
 function M.spawn_spec(command)
   if type(command) ~= "table" then
@@ -38,19 +67,15 @@ function M.spawn_spec(command)
     local payloads = {}
     local needs_protected_delivery = false
     for _, env in ipairs(envs) do
-      if env.from ~= name then
+      local kind = type(env.body) == "table" and env.body.kind
+      if env.from ~= name and (not lifecycle[kind] or admits_lifecycle(env, kind)) then
         payloads[#payloads + 1] = json.encode({
           type = env.type,
           from = env.from,
           ts   = env.ts,
           body = env.body,
         })
-        local body = env.body
-        if env.replay == true or (type(body) == "table"
-            and type(body.resume_id) == "string" and body.resume_id ~= ""
-            and (body.kind == session_protocol.session_start.kind
-              or body.kind == session_protocol.resume_ended.kind
-              or body.kind == session_protocol.transition_failed.kind)) then
+        if env.replay == true or lifecycle[kind] then
           needs_protected_delivery = true
         end
       end

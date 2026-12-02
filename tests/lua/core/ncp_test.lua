@@ -1271,7 +1271,106 @@ local function test_typed_admission_failures_are_not_enqueue_failures()
   end
 end
 
+local function test_chat_bridge_lifecycle_provenance()
+  for _, attaching in ipairs({ false, true }) do
+    reset()
+    local peer = "nefor-tui"
+    local bridge = require("libs.compositors.chat_bridge").spawn_spec({ "mock-tui" })
+    ncp._test_set_transforms(peer, bridge)
+    _test.set_plugins({ peer, "native" })
+    ready("native")
+    if not attaching then ready(peer) end
+    _test.calls_clear()
+    local log = _test.bus_log()
+    local function row(kind, label, opts)
+      opts = opts or {}
+      local body = { kind = kind, label = label }
+      if not opts.plain then
+        body.session_id, body.producer_id, body.request_id, body.resume_id = "s", "p", "q", "r"
+      end
+      if opts.fields then opts.fields(body) end
+      local payload = json.encode { type = "event", from = opts.from or "sessions", body = body,
+        replay_frame = "end", session_control = kind, original_broadcast_step = true }
+      if opts.native then
+        ncp.invoke_from_plugin("native", payload)
+      else
+        log[#log + 1] = { origin = opts.origin or "step", target = opts.target,
+          historical = opts.historical, payload = payload }
+      end
+    end
+    local function progress(body) body.replayed, body.total = 3, 10 end
+    local function acquisition(body)
+      body.operation, body.message, body.before_activation, body.resume_id = "resume", "unavailable", true, nil
+    end
+    row("sessions.session_start", "opening", { fields = function(b) b.from_resume = true end })
+    row("sessions.resume_loading", "loading")
+    row("sessions.replay.end", "unordered-end")
+    row("sessions.replay.start", "targeted-start", { target = peer })
+    row("sessions.replay.start", "foreign-start", { from = "foreign" })
+    row("sessions.replay.start", "wrong-request-start", { fields = function(b) b.request_id = "other" end })
+    row("sessions.replay.progress", "targeted-progress", { target = peer, fields = progress })
+    row("sessions.replay.progress", "engine-progress", { origin = "engine", fields = progress })
+    row("sessions.replay.progress", "imported-progress", { historical = true, fields = progress })
+    row("sessions.resume_done", "targeted-done", { target = peer })
+    row("sessions.replay.start", "chunk-start")
+    row("sessions.replay.start", "nested-lookalike")
+    row("sessions.replay.end", "wrong-producer-end", { fields = function(b) b.producer_id = "old" end })
+    row("sessions.replay.progress", "stored-progress", { fields = progress })
+    row("sessions.transition_failed", "stored-failure", { fields = acquisition })
+    row("sessions.resume_done", "stored-done")
+    row("conversation.fact.recorded", "history", { plain = true, from = "conversation-manager" })
+    row("sessions.replay.end", "chunk-end")
+    row("sessions.replay.progress", "progress", { fields = progress })
+    row("sessions.transition_failed", "failure", { fields = acquisition })
+    row("sessions.transition_failed", "wrong-authority-failure", { from = "foreign", fields = acquisition })
+    row("sessions.transition_failed", "targeted-failure", { target = peer, fields = acquisition })
+    row("sessions.resume_done", "done")
+    row("agentic_loop.ready", "ready", { plain = true, from = "agentic_loop", target = peer })
+    row("chat.popup", "popup", { plain = true, from = "startup", target = peer })
+
+    local wire = {}
+    nefor.engine.deliver_batch = function(name, payloads)
+      assert_eq(name, peer)
+      wire[#wire + 1] = payloads
+    end
+    ncp.dispatch(log, function() return true end)
+    if attaching then ncp.invoke_from_plugin(peer, make_ready("0.1")) end
+    assert_eq(#wire, 1, "one protected batch")
+    local labels = {}
+    for i, payload in ipairs(wire[1]) do
+      local env = json.decode(payload)
+      assert_eq(env.replay_frame, nil)
+      assert_eq(env.session_control, nil)
+      assert_eq(env.original_broadcast_step, nil)
+      assert_eq(env.replay, nil)
+      labels[i] = env.body.label
+    end
+    assert_eq(table.concat(labels, ","), "opening,loading,chunk-start,history,chunk-end,progress,failure,done,ready,popup",
+      attaching and "attachment order/admission" or "live order/admission")
+    local normal = 0
+    for _, call in ipairs(_test.calls()) do
+      if call.target == peer then normal = normal + 1 end
+    end
+    assert_eq(normal, attaching and 1 or 0, "nothing leaks through normal delivery")
+
+    _test.calls_clear()
+    for _, kind in ipairs({ "sessions.resume_loading", "sessions.replay.progress", "sessions.transition_failed" }) do
+      row(kind, "native-republish", { native = true,
+        fields = kind == "sessions.transition_failed" and acquisition or progress })
+    end
+    local calls = _test.calls()
+    assert_eq(#calls, 3, "native lookalikes rejected before republish")
+    for _, call in ipairs(calls) do
+      local err = json.decode(call.payload)
+      assert_eq(err.type, "system")
+      assert_eq(err.body.code, "reserved_session_control")
+    end
+    nefor.engine.deliver_batch = nil
+  end
+end
+
 local tests = {
+  { name = "chat_bridge_lifecycle_provenance", fn = test_chat_bridge_lifecycle_provenance },
   { name = "providerless_effort_follows_current_provider_without_mutating_broadcast", fn = test_providerless_effort_follows_current_provider_without_mutating_broadcast },
   { name = "typed_admission_failures_are_not_enqueue_failures", fn = test_typed_admission_failures_are_not_enqueue_failures },
   { name = "delivery_failures_are_bounded_local_and_not_replayed", fn = test_delivery_failures_are_bounded_local_and_not_replayed },

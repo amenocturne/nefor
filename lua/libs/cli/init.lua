@@ -6,6 +6,7 @@ local actor_protocol = require("nefor.actor_protocol")
 local approval_protocol = require("nefor.approval_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
+local replay = require("libs.sessions.replay")
 local json_decode = require("core.json_decode")
 local M = {}
 local function stderr(text) io.stderr:write(text); io.stderr:flush() end
@@ -29,11 +30,13 @@ function M.start(opts)
     return nil, { code = "invalid_startup_arguments", message = "CLI requires a nonempty --prompt and --format text|json" }
   end
   local envelope = require("core.envelope")
-  local history = require("libs.sessions.replay").reader()
+  local history = replay.reader()
   local request_id = "request-" .. envelope.uuid_lite()
   local phase = "starting"
   local session_id, result
-  local resume_id = opts.resume_id
+  local expected_resume_id = opts.resume_id
+  local expected_producer_id = opts.producer_id
+  local opening
   local settlement_requested = false
 
   local function required_plugin(name)
@@ -106,34 +109,60 @@ function M.start(opts)
     end
   end
 
+  local function matches_opening(body)
+    return opening ~= nil and body.session_id == opening.session_id
+      and body.producer_id == opening.producer_id and body.request_id == opening.request_id
+      and body.resume_id == opening.resume_id
+  end
+
+  local function activate(id)
+    opening = nil
+    session_id = id
+    stderr("session_id: " .. session_id .. "\n")
+  end
+
   nefor.bus.on_event("*", function(entry)
     if phase == "finished" or (entry.origin == "step" and entry.target ~= nil) then return end
     local ok, env = pcall(json_decode.owned, entry.payload or "")
     local body = ok and type(env) == "table" and env.body
-    if type(body) ~= "table" or history(entry, env) then return end
+    if type(body) ~= "table" then return end
     local kind = body.kind
+    -- A second start cannot replace either the accepted opening or its
+    -- replay cursor while we're still waiting for that opening to finish.
+    if opening ~= nil and kind == session_protocol.session_start.kind then return end
+    if history(entry, env) then return end
+    local control = replay.bus_control(entry, env)
     if kind == actor_protocol.handler_failed.kind then
       stderr("nefor: Lua actor failed: " .. body.actor .. ": " .. body.message .. "\n")
-    elseif kind == session_protocol.session_start.kind and body.from_resume then
-      resume_id = body.resume_id
-    elseif kind == session_protocol.session_start.kind or kind == session_protocol.resume_ended.kind then
-      if kind == session_protocol.resume_ended.kind
-          and (resume_id == nil or body.resume_id ~= resume_id) then return end
-      resume_id = nil
-      if session_id ~= body.session_id then
-        session_id = body.session_id
-        stderr("session_id: " .. tostring(session_id) .. "\n")
+    elseif control == session_protocol.session_start.kind then
+      if phase ~= "starting" or session_id ~= nil or opening ~= nil
+          or (expected_producer_id ~= nil and body.producer_id ~= expected_producer_id) then return end
+      if expected_resume_id ~= nil then
+        if body.from_resume == true and body.resume_id == expected_resume_id and body.request_id == request_id
+            and (initial_session_id == nil or body.session_id == initial_session_id) then
+          opening = body
+        end
+      elseif not body.from_resume and (body.request_id == nil or body.request_id == request_id) then
+        activate(body.session_id)
       end
+    elseif control == session_protocol.resume_ended.kind then
+      if phase == "starting" and matches_opening(body) then activate(opening.session_id) end
     elseif kind == engine_protocol.interrupt_requested.kind then
       interrupt()
     elseif kind == engine_protocol.plugin_process_terminated.kind and required_plugin(body.plugin) then
       fail("plugin_terminated", "Required runtime process terminated: " .. tostring(body.plugin))
-    elseif kind == session_protocol.transition_failed.kind and body.request_id == request_id then
-      if phase == "starting" and session_id == nil and body.before_activation == true then
-        -- An opening rejected before activation has no transcript to flush.
-        finish { status = "error", error = { code = "session_failure", message = body.message } }
-      else
+    elseif kind == session_protocol.transition_failed.kind then
+      if phase ~= "starting" or body.request_id ~= request_id or body.operation ~= "resume"
+          or type(body.message) ~= "string" or body.message == "" then return end
+      if control == kind and matches_opening(body) and body.before_activation == nil then
         fail("session_failure", body.message)
+      elseif opening == nil and session_id == nil and expected_resume_id ~= nil
+          and replay.original_broadcast_step(entry) and env.type == "event"
+          and replay.acquisition_failure(env.from, body) and body.resume_id == expected_resume_id
+          and (initial_session_id == nil or body.session_id == initial_session_id)
+          and (expected_producer_id == nil or body.producer_id == expected_producer_id) then
+        -- An acquisition that never opened has no session to flush.
+        finish { status = "error", error = { code = "session_failure", message = body.message } }
       end
     elseif kind == session_protocol.persistence_failed.kind
         and (phase ~= "flushing" or body.request_id == request_id) then
@@ -164,7 +193,7 @@ function M.start(opts)
   local readiness = {}
   for k, v in pairs(opts.readiness) do readiness[k] = v end
   readiness.is_ready = function()
-    return resume_id == nil and session_id ~= nil and is_ready()
+    return session_id ~= nil and is_ready()
   end
   readiness.on_ready = function()
     if phase ~= "starting" then return end
@@ -176,7 +205,7 @@ function M.start(opts)
   readiness.on_error = function(message) fail("startup_failure", message) end
   require("libs.startup-readiness").wait(readiness)
   -- Supports a frontend attached after synchronous session initialization.
-  if initial_session_id and not session_id then
+  if initial_session_id and expected_resume_id == nil and not session_id then
     session_id = initial_session_id
     stderr("session_id: " .. tostring(session_id) .. "\n")
   end

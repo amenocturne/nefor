@@ -105,8 +105,10 @@ if fixture == "resume-prompt" then
       local payload = emitted[cursor]
       cursor = cursor + 1
       local env = json.decode(payload)
+      -- spawn is stubbed above, so deliver the canonical Step to the loop here.
+      specs["agentic-loop"].receive_msg({ payload = payload, origin = "step" })
       for _, sub in ipairs(subscriptions) do
-        if sub[1] == env.body.kind then sub[2]({ payload = payload, origin = env.from }) end
+        if sub[1] == env.body.kind then sub[2]({ payload = payload, origin = "step" }) end
       end
     end
   end
@@ -125,7 +127,7 @@ if fixture == "resume-prompt" then
   assert(failure.session_id == "saved" and failure.resume_id and #deferred == 0)
   local cancelled = events("agentic_loop.request_completed")
   assert(#cancelled == 1 and cancelled[1].status == "interrupted")
-  assert(#events("conversation.context.request") == 0 and #events("mag.load") == 0)
+  assert(#events("conversation.context.request") == 0 and #events("mag.load") + #events("mag.build") == 0)
 
   -- Make the same ID resumable under a new opening and finish context restore.
   assert(io.open(nefor.fs.data_root() .. "/sessions/saved.jsonl", "w")):close()
@@ -143,9 +145,13 @@ if fixture == "resume-prompt" then
     },
   }) })
   drain()
-  assert(events("agentic_loop.ready")[1].session_id == "saved")
-  assert(#events("chat.input.submit") == 0 and #events("conversation.fact.append") == 0)
-  assert(#events("mag.load") == 0 and #events("mag.execute") == 0)
+  -- Empty context admits only ordinary conversation/lead program setup. The
+  -- stub does not acknowledge the create, so the loop is not ready yet.
+  assert(#events("agentic_loop.ready") == 0)
+  local appended = events("conversation.fact.append")
+  assert(#appended == 1 and appended[1].fact.kind == "created")
+  assert(#events("mag.load") + #events("mag.build") == 1 and #events("mag.execute") == 0)
+  assert(#events("chat.input.submit") == 0)
   assert(#events("agentic_loop.request_completed") == 1)
   print("fixture: startup prompt interrupted and not retried")
   os.exit(0)

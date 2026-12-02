@@ -88,7 +88,8 @@ function M.build(options)
   local media = images.new(function(id) return store:owned(id) end)
   local reader = service:reader()
   local session_id = nil
-  local usage_resume = options.resume_id and { kind = "pending", id = options.resume_id }
+  local active_session
+  local usage_resume = options.resume_id and { kind = "pending" }
   -- Only the fresh opening may adopt the already-folded prefix. Later
   -- in-process switches still reset the store and use chunk replay.
   local import_opening = options.read_imported and options.resume_id
@@ -1055,15 +1056,17 @@ function M.build(options)
     end
     historical = history(entry, decoded)
 
-    if body.kind == session_protocol.session_end.kind then
-      if not replay_active() then
+    local control = replay.bus_control(entry, decoded)
+    if control == session_protocol.session_end.kind then
+      if not replay_active() and replay.same_session(active_session, body) then
+        active_session = nil
         if usage_resume then usage_resume = { kind = "blocked" } end
         import_opening = nil
         reset(nil)
       end
       return
     end
-    if body.kind == session_protocol.session_start.kind then
+    if control == session_protocol.session_start.kind then
       if replay_active() then return end
       if import_opening and body.resume_id == import_opening then
         session_id = body.session_id
@@ -1071,15 +1074,16 @@ function M.build(options)
         reset(body.session_id)
       end
       import_opening = nil
-      usage_resume = body.resume_id and { kind = "pending", id = body.resume_id }
+      active_session = body
+      usage_resume = body.resume_id and { kind = "pending", opening = body }
       if not usage_resume then refresh_usage_subscriptions() end
       return
     end
-    if body.kind == session_protocol.transition_failed.kind or body.kind == session_protocol.resume_ended.kind then
-      if replay_active() or not usage_resume or usage_resume.kind ~= "pending" or usage_resume.id ~= body.resume_id then
+    if control == session_protocol.transition_failed.kind or control == session_protocol.resume_ended.kind then
+      if replay_active() or not usage_resume or usage_resume.kind ~= "pending" or not replay.retires_opening(usage_resume.opening, body) then
         return
       end
-      if body.kind == session_protocol.transition_failed.kind then
+      if control == session_protocol.transition_failed.kind then
         -- Retire the failed opening ID without allowing automatic requests again.
         usage_resume = { kind = "blocked" }
       else
