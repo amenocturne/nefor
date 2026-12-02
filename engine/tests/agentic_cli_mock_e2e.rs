@@ -2750,7 +2750,7 @@ fn starter_dispatch_preserves_file_order_across_authentic_process_exit() {
         let interface = "require(\"libs.cli\").start {";
         assert_eq!(original.matches(interface).count(), 1);
         let source = original.replace(interface, "(function() return 'fixture-frontend' end) {");
-        std::fs::write(&init, format!("{source}\nassert(loadfile(STARTER_ROOT .. '/file-loss-driver.lua'))()({case:?}, active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name)\n")).unwrap();
+        std::fs::write(&init, format!("{source}\nassert(loadfile(STARTER_ROOT .. '/file-loss-driver.lua'))()({case:?}, active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, agentic_loop)\n")).unwrap();
         let output = run(
             &dir,
             &[
@@ -2787,6 +2787,30 @@ fn starter_dispatch_preserves_file_order_across_authentic_process_exit() {
         };
         let result = one("mag.run_result");
         assert_eq!(rows[result]["status"], "completed", "{trace}");
+        assert!(
+            positions("actor.handler_failed").is_empty(),
+            "{case}: {trace}"
+        );
+        if case == "verdict-first" {
+            let failure = &rows[one("fixture.gate_delivery_failed")]["failure"];
+            assert!(
+                matches!(
+                    failure["error_kind"].as_str(),
+                    Some("unavailable" | "writer_closed")
+                ),
+                "{trace}"
+            );
+            assert!(positions("fixture.gate_fallback").is_empty(), "{trace}");
+        }
+        if case == "result-first" {
+            let failure = one("ncp.delivery_failed");
+            let fallback = one("fixture.unrelated_fallback");
+            assert!(failure < fallback, "{trace}");
+            assert_eq!(
+                rows[fallback]["error"],
+                "Invocation was not delivered; earlier effects are unknown"
+            );
+        }
         let exit = one("engine.plugin_process_terminated");
         let allowed = one("tool.file_allowed");
         let canonical = one("conversation.fact.recorded");

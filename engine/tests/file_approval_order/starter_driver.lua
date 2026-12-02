@@ -1,5 +1,7 @@
-return function(case, session, roots, gate, backend)
+return function(case, session, roots, gate, backend, agentic_loop)
   local emit = require("core.envelope").emit_as
+  local delivery_failed = require("nefor.ncp_protocol").delivery_failed
+  local unrelated_id = "fixture-unrelated-delivery"
   local lost = case == "verdict-first" and gate or backend
   local run = "starter-file-loss"
   local popup, seen, holding, released = nil, 0, false, false
@@ -24,6 +26,11 @@ return function(case, session, roots, gate, backend)
     local f = assert(io.open("file-loss-trace.jsonl", "a"))
     assert(f:write(nefor.json.encode(body), "\n")); assert(f:close())
   end
+  local capability_lost = agentic_loop.capability_lost
+  agentic_loop.capability_lost = function(peer, message)
+    if peer == gate then witness { kind = "fixture.gate_fallback" } end
+    return capability_lost(peer, message)
+  end
   dispatch = function(log)
     for i = seen + 1, #log do
       local env = event(log[i])
@@ -43,11 +50,20 @@ return function(case, session, roots, gate, backend)
       decision = "approve", args = { path = "edited.txt", old_string = "seed", new_string = "seed+edited" } })
   end
   local started, terminal, drained = false, false, false
+  local gate_failed, unrelated_failed, drain_requested = false, false, false
   nefor.bus.on_event("*", function(entry)
     local env = event(entry)
     if not env then return end
     local b = env.body
-    if b.kind == "tool.register" and not started then
+    if b.kind == "actor.handler_failed" then
+      witness(b)
+    elseif b.kind == "ncp.delivery_failed" and b.peer == gate then
+      witness { kind = "fixture.gate_delivery_failed", failure = b }; gate_failed = true
+    elseif b.kind == "ncp.delivery_failed" and b.peer == "lead-workflow" then
+      witness(b); unrelated_failed = true
+    elseif b.kind == "tool.result" and b.id == unrelated_id and env.from == "lead-workflow" then
+      witness { kind = "fixture.unrelated_fallback", error = b.error }
+    elseif b.kind == "tool.register" and not started then
       for _, tool in ipairs(b.tools) do
         if tool.name == "write_file" then
           started = true
@@ -66,7 +82,15 @@ return function(case, session, roots, gate, backend)
       if case == "loss-first" then stop() else approve() end
     elseif exit(entry, b) then
       witness(b)
-      if case == "loss-first" then
+      if case == "verdict-first" then
+        -- A clean exit need not produce a transport fault. Attempt delivery
+        -- to the exited gate and publish the same diagnostic as NCP egress.
+        local ok, err = pcall(nefor.engine.deliver, gate, entry.payload)
+        assert(not ok, "delivery to the exited gate unexpectedly succeeded")
+        emit("engine", nil, delivery_failed { peer = gate, phase = "enqueue",
+          extent = "none", error_kind = nefor.engine.error_kind(err), message = tostring(err),
+          count = 1, correlations = {} })
+      elseif case == "loss-first" then
         emit(gate, nil, { kind = "tool.file_allowed", id = popup.id,
           args = { path = "edited.txt", new_string = "stale verdict" } })
         approve()
@@ -80,13 +104,24 @@ return function(case, session, roots, gate, backend)
       if trigger(env) then stop() end
     elseif b.kind == "mag.run_result" and b.run_id == run then
       witness(b); terminal = true
+      if case == "result-first" then
+        -- Drive the ordinary correlated-delivery fallback through the real bus actor.
+        emit("engine", nil, delivery_failed { peer = "lead-workflow", phase = "enqueue",
+          extent = "none", error_kind = "unavailable", message = "fixture delivery failed", count = 1,
+          correlations = { { kind = "lead-workflow.tool.invoke", id = unrelated_id } } })
+      end
     elseif b.kind == gate .. ".mode_changed" and b.mode == "auto" then
       witness(b); drained = true
     elseif b.kind == "conversation.fact.recorded" and (b.event.kind == "tool_result_recorded" or b.event.kind == "tool_error_recorded") then
       witness(b)
     end
-    if terminal and (case ~= "loss-first" or drained) then
+    if b.kind == "fixture.loss_drained" then
       nefor.engine.shutdown { code = 0, reason = "starter loss fixture complete", grace_ms = 200 }
+    elseif not drain_requested and terminal and (case ~= "loss-first" or drained)
+        and (case ~= "verdict-first" or gate_failed) and (case ~= "result-first" or unrelated_failed) then
+      -- Let the actor's settlement or failure report reach the observer before shutdown.
+      drain_requested = true
+      emit("file-loss-fixture", nil, { kind = "fixture.loss_drained" })
     end
   end)
 end

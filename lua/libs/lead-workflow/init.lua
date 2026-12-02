@@ -82,6 +82,7 @@ local function new(opts, test_hooks)
     return invalid("current_session_id must be a function")
   end
   local tool_gate = opts.tool_gate
+  local ordered_gate_loss = opts.ordered_gate_loss
   if type(tool_gate) ~= "string" or tool_gate == "" then
     return invalid("tool_gate must be a non-empty string")
   end
@@ -2291,7 +2292,7 @@ local function new(opts, test_hooks)
       if kind == ncp_protocol.delivery_failed.kind then peer = body.peer end
       -- Select the failed destination, not the actor reporting failure.
       -- The starter's surviving MAG loop correlates gate loss in bus order.
-      if opts.ordered_gate_loss and peer == tool_gate then
+      if ordered_gate_loss and peer == tool_gate then
         -- A closed writer is followed by the broker's ordered loss fact.
         -- The egress diagnostic may describe an already-admitted prefix.
         if entry.origin == "engine" or body.error_kind == "unavailable"
