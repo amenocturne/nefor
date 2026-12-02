@@ -1012,7 +1012,8 @@ fn install_fs(
         "write_arrival_file_new",
         lua.create_function(|lua, (path, content): (String, mlua::String)| {
             use std::io::Write as _;
-            let result = publish_arrival_file(Path::new(&path), |file| file.write_all(&content.as_bytes()));
+            let result =
+                publish_arrival_file(Path::new(&path), |file| file.write_all(&content.as_bytes()));
             let code = result.as_ref().err().map(|error| match error.kind() {
                 std::io::ErrorKind::AlreadyExists => "already_exists",
                 _ => "write_failed",
@@ -1062,7 +1063,10 @@ fn publish_arrival_file(
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let directory = destination.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "arrival path has no parent")
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "arrival path has no parent",
+        )
     })?;
     let temporary = directory.join(format!(".mag-arrival-{}.tmp", uuid::Uuid::new_v4()));
     let mut file = std::fs::File::create_new(&temporary)?;
@@ -1092,8 +1096,8 @@ mod arrival_file_tests {
         assert_eq!(root.path().read_dir().unwrap().count(), 0);
         let expected = b"complete\0\xffbytes";
         publish_arrival_file(&destination, |file| file.write_all(expected)).unwrap();
-        let collision = publish_arrival_file(&destination, |file| file.write_all(b"replace"))
-            .unwrap_err();
+        let collision =
+            publish_arrival_file(&destination, |file| file.write_all(b"replace")).unwrap_err();
         assert_eq!(collision.kind(), ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(destination).unwrap(), expected);
         assert_eq!(root.path().read_dir().unwrap().count(), 1);

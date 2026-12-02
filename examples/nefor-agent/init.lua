@@ -170,7 +170,10 @@ if sessions_root == nil or sessions_root == "" then
 end
 local sessions_factory = require("libs.sessions")
 local observe_mag_writer_row
-local mag_writer_deferral = os.getenv("NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS") == "1"
+-- Stock writer evidence is enabled unless explicitly disabled. Only an
+-- authenticated current writer opening lets MAG defer eligible feedback.
+local sidecar_setting = os.getenv("NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS")
+local mag_writer_deferral = sidecar_setting == nil or sidecar_setting == "1"
 local sessions, sessions_err = sessions_factory.new {
   root = sessions_root,
   observe_flushed_tool_row = mag_writer_deferral and function(receipt)

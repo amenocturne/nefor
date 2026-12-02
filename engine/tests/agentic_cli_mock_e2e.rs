@@ -1063,14 +1063,9 @@ end
         "GIT_CEILING_DIRECTORIES",
         dir.parent().unwrap().to_str().unwrap(),
     )];
-    env.push((
-        "NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS",
-        if feedback == StockFeedbackWitness::Eager {
-            "0"
-        } else {
-            "1"
-        },
-    ));
+    if feedback == StockFeedbackWitness::Eager {
+        env.push(("NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS", "0"));
+    } // Confirmed exercises the actual unmodified stock default.
     if feedback == StockFeedbackWitness::OversizeHint {
         env.push(("NEFOR_TEST_REFUSE_WRITER_HINT", "1"));
     }
