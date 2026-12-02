@@ -1,8 +1,8 @@
 local protocol = require("nefor.conversation_protocol")
 local runtime = require("libs.conversation-manager.runtime")
 local json = nefor.json
-local tmp = assert(os.getenv("TMPDIR"))
-local path = tmp .. "/inspection-advertised-output.txt"
+-- The Rust host owns a unique data directory per test invocation.
+local path = assert(nefor.fs.data_root()) .. "/inspection-advertised-output.txt"
 assert(not nefor.fs.exists(path))
 local data = "body-not-in-preview • " .. string.rep("large", 8192)
 local file = assert(io.open(path, "wb"))
