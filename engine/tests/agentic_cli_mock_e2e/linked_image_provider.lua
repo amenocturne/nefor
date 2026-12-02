@@ -11,7 +11,11 @@ mock.serve { respond = function(request)
   assert(f:close())
   if fresh then return mock.text('fresh import turn finished') end
   if last.role == 'tool' then return mock.text('linked image finished') end
-  return mock.tool_calls {{ id = 'launch_linked_image', name = 'mag-apply', arguments = {
+  -- B continues A's conversation, so its provider call ID must be fresh.
+  -- The graph's read_image call stays identical to exercise local ID reuse.
+  local call_id = last.content == 'run linked image again'
+    and 'launch_linked_image_again' or 'launch_linked_image'
+  return mock.tool_calls {{ id = call_id, name = 'mag-apply', arguments = {
     file = 'linked.mag', content = [=[
 import nefor.{>>>, ToolApprovalPolicy, ToolCalls, Toolset, compile_graph, source, tool_call, tools}
 let readers = Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["read_image"]}
