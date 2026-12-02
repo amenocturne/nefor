@@ -5,8 +5,10 @@ local emit = require("core.envelope").emit_as
 local protocol = require("nefor.session_protocol")
 local data = nefor.fs.data_root()
 local sessions = assert(require("libs.sessions").new { root = data .. "/sessions" })
+local ncp = require("core.ncp")
 local cursor = 0
 function dispatch(log)
+  ncp.dispatch(log)
   local witness = assert(io.open(data .. "/bus.jsonl", "a"))
   for i = cursor + 1, #log do
     assert(witness:write(nefor.json.encode(log[i]) .. "\n"))
@@ -18,8 +20,9 @@ end
 -- The peer's stdin/stdout is not itself the canonical bus. Publish just
 -- the second line, unchanged, through the same admission used by wrappers.
 local received = 0
+local submitted, publisher_checked = false, false
 function invoke_from_plugin_batch(source, lines)
-  assert(source == "fixture-wire")
+  if source ~= "fixture-wire" then return ncp.invoke_from_plugin_batch(source, lines) end
   for _, line in ipairs(lines) do
     received = received + 1
     if received == 1 then
@@ -32,7 +35,6 @@ function invoke_from_plugin_batch(source, lines)
       emit("sessions", "fixture", protocol.replay_start { session_id = sessions.current_id() })
       emit("fixture", nil, { kind = "action.request", id = "durable-action" })
       emit("fixture", nil, { kind = "chat.input.submit", submission_id = "first-input", text = "test" })
-      emit("fixture", nil, protocol.flush_requested { request_id = "first-input" })
     end
   end
 end
@@ -46,7 +48,13 @@ runtime.spawn {
   receive_msg = function(entry)
     local event = require("core.event").decode(entry)
     if not event then return end
-    if event.kind == protocol.flush_done.kind then
+    if event.body.id == "wire-reserved" then error("reserved frame reached canonical bus") end
+    if event.body.id == "wire-nonframe" then
+      assert(event.decoded.from == "sessions")
+      publisher_checked = true
+    elseif event.body.submission_id == "first-input" then
+      submitted = true
+    elseif event.kind == protocol.flush_done.kind then
       assert(event.body.request_id == "first-input" and not event.body.error)
       local file = assert(io.open(sessions.current_path(), "r"))
       local text = assert(file:read("*a"))
@@ -57,6 +65,10 @@ runtime.spawn {
       nefor.engine.shutdown { code = 0, reason = "fixture complete", grace_ms = 100 }
     elseif event.kind == "actor.handler_failed" then
       nefor.engine.shutdown { code = 1, reason = event.body.message, grace_ms = 100 }
+    end
+    if submitted and publisher_checked then
+      submitted = false
+      emit("fixture", nil, protocol.flush_requested { request_id = "first-input" })
     end
   end,
 }
@@ -70,3 +82,19 @@ nefor.engine.send([[ { "body" : { "kind": "chat.error.append", "non_terminal": t
 emit("fixture-provider", nil, { kind = "conversation.provider.request", request_id = "provider-1" })
 emit("fixture", "tool-gate", { kind = "tool-gate.set_mode", mode = "yolo", id = "mode-1" })
 nefor.engine.send("opaque before submit")
+-- A native publisher uses the default NCP publication path. It emits the
+-- non-frame row only after seeing the direct error for its reserved one.
+ncp.spawn {
+  name = "publisher",
+  command = { "/bin/sh", "-c", [=[
+printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}' \
+  '{"type":"event","from":"sessions","body":{"kind":"sessions.replay.start","session_id":"s","producer_id":"p","resume_id":"r","id":"wire-reserved"}}'
+while IFS= read -r line; do
+  case "$line" in
+    *reserved_session_control*)
+      printf '%s\n' '{"type":"event","from":"sessions","body":{"kind":"sessions.replay.start","session_id":"s","producer_id":"p","id":"wire-nonframe"}}'
+      exec /bin/cat >/dev/null ;;
+  esac
+done
+]=] },
+}

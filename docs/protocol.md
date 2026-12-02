@@ -91,12 +91,21 @@ with the other bus rows; saved controls do not drive a new opening.
 
 The session actor also records its engine-lifetime `producer_id` on
 `session_start` so log readers can scope process-local invocation IDs. It
-is not a resume ID and does not change on an in-process reopen. A replay
-chunk is framed only by broadcast `event` envelopes published by `sessions`
-with the session, producer, and opening IDs of the active resume (and the
-same request ID, when present). Lookalikes outside a chunk are ordinary bus
-rows. Cooperative replay emissions inside the chunk are not appended again;
-seeded originals retain their exact payloads and do not enter live dispatch.
+is not a resume ID and does not change on an in-process reopen. A fresh
+`session_start` has no `resume_id` and omits `from_resume` or sets it to
+`false`. A resumed start has `from_resume: true` and a non-empty string
+`resume_id`. For new/resume requests and replay correlation, `request_id`
+is optional; when present it must be a non-empty string.
+
+A replay chunk is framed by broadcast `event` envelopes from the Lua
+session actor with matching session, producer, opening, and optional request
+IDs. NCP reserves the `from: "sessions"` cursor-changing control shapes at
+plugin ingress: it returns a direct `reserved_session_control` error instead
+of republishing such a line. Ordinary `from` handling is unchanged; Lua
+compositions still own what their callbacks publish. Non-frame rows already
+published outside a chunk are recorded unchanged. Cooperative replay rows
+inside a chunk are not appended again; seeded originals retain their exact
+payloads and do not enter live dispatch.
 
 ## Errors and shutdown
 

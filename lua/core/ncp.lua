@@ -530,6 +530,10 @@ local function classify_inbound_payload(source, raw_payload)
     end
 
     local from = (type(decoded.from) == "string") and decoded.from or source
+    if replay.frame_control(from, decoded.body) then
+      deliver_error(source, "reserved_session_control", "session framing is published by the Lua session actor")
+      return { kind = "drop" }
+    end
     return {
       kind = "event",
       env = {

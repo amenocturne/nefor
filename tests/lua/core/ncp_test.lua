@@ -292,6 +292,29 @@ local function test_late_attacher_preserves_replay_flags_from_prior_log()
   call("saved")
   control("replay.end")
   control("replay.start", nil, "sessions", "late")
+  -- Malformed starts in the gap must not evict the current opening.
+  for index, fields in ipairs({
+    { from_resume = true },
+    { from_resume = true, resume_id = "" },
+    { from_resume = true, resume_id = false },
+    { from_resume = true, resume_id = {}, request_id = "r" },
+    { from_resume = true, resume_id = "wrong", request_id = 42 },
+    { from_resume = false, resume_id = "r" },
+    { request_id = "" },
+  }) do
+    fields.kind, fields.session_id, fields.producer_id = "sessions.session_start", "s", "p"
+    send_step("sessions", fields)
+    control("replay.start")
+    call("saved-after-malformed-" .. index)
+    control("replay.end")
+  end
+
+  ready("publisher")
+  local function inbound(body)
+    ncp.invoke_from_plugin("publisher", json.encode({ type = "event", from = "sessions", body = body }))
+  end
+  inbound { kind = "sessions.replay.start", session_id = "s", producer_id = "p", resume_id = "r" }
+  inbound { kind = "sessions.replay.start", session_id = "s", producer_id = "p", chat_id = "inbound-nonframe" }
   call("between")
   control("replay.start")
   call("second-saved")
@@ -305,15 +328,18 @@ local function test_late_attacher_preserves_replay_flags_from_prior_log()
   _test.set_plugins({ "attached", "late" })
   ready("late")
   for _, seen in ipairs({ live, late }) do
-    for _, id in ipairs({ "before", "unframed", "between", "after" }) do
+    for _, id in ipairs({ "before", "unframed", "between", "after", "inbound-nonframe" }) do
       assert_eq(seen[id], false, id .. " is live")
     end
     for _, id in ipairs({ "saved", "second-saved" }) do
       assert_eq(seen[id], true, id .. " must not produce effects")
     end
+    for index = 1, 7 do
+      assert_eq(seen["saved-after-malformed-" .. index], true, "malformed start invalidated current replay")
+    end
   end
   for _, frames in ipairs({ live_frames, late_frames }) do
-    assert_eq(table.concat(frames, ","), "start,end,start,end", "only real chunks delimit replay")
+    assert_eq(table.concat(frames, ","), string.rep("start,end,", 8) .. "start,end", "only real chunks delimit replay")
   end
 end
 

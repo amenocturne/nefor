@@ -1785,6 +1785,7 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
             assert!(!tail.is_empty(), "resume did not record its live traffic");
             for required in [
                 "fixture_interchunk",
+                "fixture_malformed_opening",
                 "interchunk-action",
                 "interchunk-flush",
             ] {
@@ -1884,6 +1885,7 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
     for required in [
         "opaque before submit",
         "opaque tail",
+        "wire-nonframe",
         "sessions.session_end",
         "sessions.flush_done",
     ] {

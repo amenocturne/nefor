@@ -481,11 +481,21 @@ local function new(options, test_hooks)
     })
   end
 
+  local function valid_opening_ids(operation, session_id, request_id, resume_id)
+    local valid_request = replay.optional_id(request_id)
+    if valid_request and replay.optional_id(resume_id) then return true end
+    local field = valid_request and "resume_id" or "request_id"
+    transition_failed(operation, valid_request and request_id or nil, session_id,
+      field .. " must be absent or a non-empty string", nil, true)
+    return false
+  end
+
   ---@param target_session_id string
   ---@param show_loading boolean|nil
   ---@param request_id string|nil
   ---@param resume_id string|nil Opening identity supplied by the startup composition, if already allocated.
   local function do_resume(target_session_id, show_loading, request_id, resume_id, validate_import)
+    if not valid_opening_ids("resume", target_session_id, request_id, resume_id) then return nil end
     if show_loading == nil then show_loading = true end
     local function reject(message)
       transition_failed("resume", request_id, target_session_id, message, resume_id, validate_import and true or nil)
@@ -594,6 +604,7 @@ local function new(options, test_hooks)
   end
 
   local function do_new(request_id)
+    if not valid_opening_ids("new", nil, request_id) then return nil end
     local id = uuid_v4()
     local acquired, error_message = acquire_session("create", id)
     if not acquired then
@@ -632,9 +643,11 @@ local function new(options, test_hooks)
       return state.current_session_id
     end
 
+    local resuming = target_session_id and target_session_id ~= ""
+    if not resuming and not valid_opening_ids("new", nil, request_id, resume_id) then return nil end
     state.initialised = true
 
-    if target_session_id and target_session_id ~= "" then
+    if resuming then
       local resumed = do_resume(target_session_id, false, request_id, resume_id, validate_import)
       if not resumed then state.initialised = false end
       return resumed
