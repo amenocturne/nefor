@@ -249,9 +249,31 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   }
   // The registration also owns detached HEAD recovery history. Never remove
   // the last local recovery name merely because the current HEAD is landed.
-  const logs = text(git(path, ["reflog", "show", "--format=%H", "HEAD"]).stdout);
-  const recovery = new Set(logs.split("\n"));
-  if (!recovery.delete("")) return keep("could not establish worktree-local recovery history");
+  // The porcelain reflog shows only the new ID. The old ID of the oldest
+  // retained row may have no other name. Inspect the files backend directly;
+  // unknown backends, unexpected paths, or incomplete rows are inconclusive.
+  const unknownRecovery = () => keep("could not establish worktree-local recovery history");
+  if (gitLine(path, "rev-parse", "--show-ref-format") !== "files") return unknownRecovery();
+  const recovery = new Set<string>();
+  const logDir = join(admin, "logs");
+  const dirInfo = onDisk(logDir);
+  if (dirInfo && (!dirInfo.isDirectory() || realpathSync(logDir) !== logDir)) return unknownRecovery();
+  const logPath = join(logDir, "HEAD");
+  const logInfo = dirInfo && onDisk(logPath);
+  if (logInfo) {
+    if (!logInfo.isFile() || logInfo.size > 4n * 1024n * 1024n) return unknownRecovery();
+    const rows = text(readFileSync(logPath)).split("\n");
+    if (rows.pop() !== "") return unknownRecovery();
+    for (const row of rows) {
+      const [old, next, rest] = row.split(" ", 3);
+      if (!rest) return unknownRecovery();
+      for (const id of [old, next]) {
+        if (id.length !== head.length || !/^[0-9a-f]+$/.test(id)) return unknownRecovery();
+        if (!/^0+$/.test(id)) recovery.add(id);
+      }
+      if (recovery.size > 256) return unknownRecovery();
+    }
+  }
   if (onDisk(join(admin, "ORIG_HEAD"))) recovery.add(gitLine(path, "rev-parse", "--verify", "ORIG_HEAD^{commit}"));
   recovery.delete(head);
   for (const commit of recovery) {
