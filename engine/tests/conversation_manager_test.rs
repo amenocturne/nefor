@@ -257,6 +257,36 @@ fn image_producer_cooperative_chunks() {
 }
 
 #[test]
+fn image_producer_cold_fresh_append_can_reuse_pending_event_id() {
+    image_producer_scenario("cold-fresh");
+}
+
+#[test]
+fn image_producer_cold_late_outcome_cannot_settle_old_append() {
+    image_producer_scenario("cold-late-outcome");
+}
+
+#[test]
+fn image_producer_cold_unused_action_cannot_authorize_append() {
+    image_producer_scenario("cold-unused-action");
+}
+
+#[test]
+fn image_producer_cold_partial_action_does_not_contaminate_fresh_receipt() {
+    image_producer_scenario("cold-partial-action");
+}
+
+#[test]
+fn image_producer_cold_duplicate_append_identity_is_still_global() {
+    image_producer_scenario("cold-duplicate-append");
+}
+
+#[test]
+fn image_producer_cold_duplicate_unused_token_is_still_global() {
+    image_producer_scenario("cold-duplicate-token");
+}
+
+#[test]
 fn full_queries_reject_oversized_replies_without_blocking_small_queries() {
     use std::sync::{Arc, Mutex};
 

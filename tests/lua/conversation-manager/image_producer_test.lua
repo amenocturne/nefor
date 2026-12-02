@@ -57,12 +57,17 @@ local function engine(prefix, resume_id, lead)
     assert(body.kind == "conversation.fact.recorded", id .. ": " .. tostring(body.code or body.kind))
     return body
   end
-  local function image(call)
+  local function result(call)
     local conversation = assert(service:writer():owned("conversation"))
-    local result = conversation.exchange_by_id[call].result
-    return result and result.data
+    return conversation.exchange_by_id[call].result
   end
-  return { send = send, receive = receive, append = append, recorded = recorded, image = image, rows = rows, emitted = emitted }
+  local function image(call)
+    local value = result(call)
+    return value and value.data
+  end
+  local function watermark() return service:reader():watermark("conversation") end
+  return { send = send, receive = receive, append = append, recorded = recorded, image = image,
+    result = result, watermark = watermark, rows = rows, emitted = emitted }
 end
 
 local function dispatch(e, call, local_id)
@@ -124,7 +129,138 @@ local function b_finishes(prefix, producer)
   return b
 end
 
-if scenario == "live" then
+local function cold_open(prefix, producer, opening)
+  local e = engine(prefix, opening)
+  e.send(control("session_start", producer, opening), "sessions")
+  e.send(control("resume_done", producer, opening), "sessions")
+  return e
+end
+
+local function assert_import_rejects(rows, code)
+  local ok, err = pcall(runtime.validate_import, rows)
+  assert(not ok and err == string.format("conversation fact rejected at line %d: %s", #rows + 1, code),
+    "expected " .. code .. " on the final row, got " .. (ok and "accepted" or tostring(err)))
+end
+
+local function cold_acceptance(scenario)
+  local domain = require("libs.conversation-manager.domain")
+  local event_id, local_id, old_token = "image:next", "next-local", "unused-A"
+  local old_result = domain.copy(a.result("prior"))
+  a.recorded("message_started", "result:next", { message_id = "result:next", role = "tool", tool_call_id = "next" })
+  local base = { table.unpack(a.rows) }
+  local before = a.watermark()
+  local function assert_state(e, data, sequence)
+    assert(domain.equal(e.result("prior"), old_result), "A's accepted result changed")
+    assert(e.image("next") == data and (data ~= nil or e.result("next") == nil), "wrong next result")
+    assert(e.watermark() == sequence, "wrong conversation watermark")
+  end
+  local function append(e, reference)
+    return e.append("tool_result_recorded", event_id, { exchange_id = "next", result = reference })
+  end
+  local function append_fresh(b)
+    dispatch(b, "next", local_id)
+    local reply = append(b, settle(b, local_id, "fresh-B", png_b))
+    assert(reply.kind == "conversation.fact.recorded" and not reply.duplicate, tostring(reply.code or reply.kind))
+    assert(reply.event.event_id == event_id and reply.event.sequence == before + 1)
+    assert(reply.event.result.occurrence == "fresh-B" and reply.event.result.data == nil)
+    assert(reply.image_acceptance.append.id == "fresh-B" and reply.image_acceptance.source.token == "fresh-B")
+    assert_state(b, png_b, before + 1)
+  end
+  local function rows_with_b(prefix, b)
+    local rows = { table.unpack(prefix) }
+    for _, row in ipairs(b.rows) do rows[#rows + 1] = row end
+    return rows
+  end
+
+  if scenario == "cold-fresh" or scenario == "cold-late-outcome" or scenario == "cold-duplicate-append" then
+    -- Derive the exact writer outcome in an uninterrupted A, but save only
+    -- through the valid PNG append. No recorded or rejected outcome is saved.
+    local append_index = #a.rows + 1
+    local inline = output(local_id, old_token, png_a).output
+    local reply = a.send({ kind = "conversation.fact.append", image_append_id = "pending-A",
+      fact = { kind = "tool_result_recorded", event_id = event_id, conversation_id = "conversation",
+        turn_id = "turn", run_id = "run", exchange_id = "next", result = inline } })
+    assert(reply.kind == "conversation.fact.recorded" and not reply.duplicate)
+    assert(reply.event.result.data == nil and reply.image_acceptance.append.id == "pending-A")
+    assert_state(a, png_a, before + 1)
+    local pending = { table.unpack(a.rows, 1, append_index) }
+    local outcome = a.rows[append_index + 1]
+    runtime.validate_import(pending)
+    runtime.validate_import({ table.unpack(a.rows, 1, append_index + 1) })
+    if scenario == "cold-fresh" then
+      -- Derive B's append and acceptance without A's unfinished append, so
+      -- a failure in one reader cannot prevent testing the other reader.
+      local independent_b = cold_open(base, "producer-B", "opening-B")
+      append_fresh(independent_b)
+      local saved = rows_with_b(pending, independent_b)
+      local c = cold_open(saved, "producer-C", "opening-C")
+      local ok, err = pcall(runtime.validate_import, saved)
+      assert(ok and c.image("next") == png_b,
+        "fresh B acceptance: " .. (ok and "private admission OK" or tostring(err))
+        .. "; seeded B image restored: " .. tostring(c.image("next") == png_b))
+      assert_state(c, png_b, before + 1)
+    else
+      local b = cold_open(pending, "producer-B", "opening-B")
+      assert_state(b, nil, before)
+      if scenario == "cold-late-outcome" then
+        local saved = rows_with_b(pending, b)
+        saved[#saved + 1] = outcome
+        b.receive(outcome)
+        local diagnostic = b.emitted[#b.emitted]
+        local ok, err = pcall(assert_import_rejects, saved, "missing_image_occurrence")
+        assert(ok and diagnostic and diagnostic.kind == "conversation-manager.diagnostic"
+            and diagnostic.event_id == event_id and diagnostic.code == "missing_image_occurrence",
+          (ok and "private admission rejected correctly" or tostring(err))
+          .. "; live code: " .. tostring(diagnostic and diagnostic.code)
+          .. "; live watermark: " .. tostring(b.watermark()))
+        assert_state(b, nil, before)
+      else
+        local saved = rows_with_b(pending, b)
+        saved[#saved + 1] = pending[append_index]
+        assert_import_rejects(saved, "ambiguous_image_occurrence")
+      end
+    end
+    return
+  end
+
+  dispatch(a, "next", local_id)
+  local reference = { type = "media", media_type = "image/png", filename = "same.png", occurrence = old_token }
+  if scenario == "cold-partial-action" then
+    -- A saw the source receipt, but not the gate receipt. Even a matching
+    -- gate result on B must not finish the old correlation.
+    a.send(output(local_id, old_token, png_a), "actions")
+    a.send({ kind = "tool.result", name = "read_image", id = local_id, output = reference }, "basic-tools")
+  else
+    reference = settle(a, local_id, old_token, png_a)
+  end
+  local b = cold_open(a.rows, "producer-B", "opening-B")
+  assert_state(b, nil, before)
+  if scenario == "cold-partial-action" then
+    b.send({ kind = "tool.result", name = "read_image", id = "outer:" .. local_id, output = reference }, "tool-gate")
+  elseif scenario == "cold-duplicate-token" then
+    dispatch(b, "next", local_id)
+    b.send(output(local_id, old_token, png_b), "actions")
+  else
+    assert(scenario == "cold-unused-action")
+    -- Prove these exact A rows authorize the append before the cut.
+    local control_reply = append(a, reference)
+    assert(control_reply.kind == "conversation.fact.recorded" and control_reply.image_acceptance.source.token == old_token)
+    assert_state(a, png_a, before + 1)
+  end
+  local code = scenario == "cold-duplicate-token" and "ambiguous_image_occurrence" or "missing_image_occurrence"
+  local reply = append(b, reference)
+  assert(reply.kind == "conversation.fact.rejected" and reply.event_id == event_id and reply.code == code,
+    "expected " .. code .. ", got " .. tostring(reply.code or reply.kind) .. "; watermark: " .. tostring(b.watermark()))
+  assert_state(b, nil, before)
+  if scenario == "cold-partial-action" then
+    append_fresh(b)
+    runtime.validate_import(rows_with_b(a.rows, b))
+  end
+end
+
+if scenario:sub(1, 5) == "cold-" then
+  cold_acceptance(scenario)
+elseif scenario == "live" then
   local b = b_finishes(a.rows)
   -- An already accepted occurrence token is global even if its producer has gone.
   b.send(output("reused-local", "occurrence-A", png_b), "actions")
