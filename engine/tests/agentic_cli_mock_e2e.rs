@@ -882,17 +882,34 @@ fn verify_advertised_artifact_log(path: &Path) {
 
 #[test]
 fn fresh_resume_reconstructs_exact_tool_result_bytes() {
-    run_canonical_tool_result_resume(true, true);
+    run_canonical_tool_result_resume(true, true, StockFeedbackWitness::Eager);
 }
 
 #[test]
 fn starter_live_settlement_appends_are_body_free_and_cold_resume_exact() {
-    run_canonical_tool_result_resume(false, false);
+    run_canonical_tool_result_resume(false, false, StockFeedbackWitness::Eager);
 }
 
 #[test]
 fn starter_private_inspector_native_peer_keeps_order_and_text_off_log() {
-    run_canonical_tool_result_resume(true, false);
+    run_canonical_tool_result_resume(true, false, StockFeedbackWitness::Eager);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StockFeedbackWitness {
+    Eager,
+    Confirmed,
+    OversizeHint,
+}
+
+#[test]
+fn starter_stock_writer_confirmation_removes_only_the_generic_arrival_copy() {
+    run_canonical_tool_result_resume(true, true, StockFeedbackWitness::Confirmed);
+}
+
+#[test]
+fn starter_stock_unenrichable_context_snapshot_delivers_and_retains_feedback() {
+    run_canonical_tool_result_resume(true, true, StockFeedbackWitness::OversizeHint);
 }
 
 fn stage_private_inspector_bridge(mut code: String) -> String {
@@ -957,7 +974,11 @@ end)
     std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
 }
 
-fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
+fn run_canonical_tool_result_resume(
+    native_inspector: bool,
+    strict: bool,
+    feedback: StockFeedbackWitness,
+) {
     let dir = isolated_starter("canonical-tool-resume-");
     let config = dir.join("fixture-config");
     std::fs::write(
@@ -991,6 +1012,32 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
         std::fs::write(provider, before.replace(needle, &format!("{wait}{needle}"))).unwrap();
         code = stage_private_inspector_bridge(code);
     }
+    if feedback != StockFeedbackWitness::Eager {
+        let spawn = "actor.spawn(mag)";
+        let probe = r#"
+local original_mag_wire = nefor.engine.deliver
+local original_frame_check = nefor.engine.check_frame
+nefor.engine.check_frame = function(wire)
+  local decoded = nefor.json.decode(wire)
+  if decoded.body and decoded.body.writer_flush_receipts then
+    local f = assert(io.open("writer-carrier.preflight", "ab")); f:write("attempt\n"); assert(f:close())
+    if os.getenv("NEFOR_TEST_REFUSE_WRITER_HINT") == "1" then return nil, { code = "frame_too_large" } end
+  end
+  return original_frame_check(wire)
+end
+nefor.engine.deliver = function(peer, wire)
+  if peer == "mag" then
+    local body = nefor.json.decode(wire).body
+    local f = assert(io.open("writer-carrier.egress", "ab"))
+    f:write(nefor.json.encode({ kind = body.kind, evidence = body.writer_flush_receipts and #body.writer_flush_receipts or 0 }), "\n")
+    assert(f:close())
+  end
+  return original_mag_wire(peer, wire)
+end
+"#;
+        assert_eq!(code.matches(spawn).count(), 1);
+        code = code.replace(spawn, &format!("{probe}\n{spawn}"));
+    }
     write_raw_fixture_tap(&init, code);
     let fixtures: Vec<_> = (1..=4)
         .map(|i| {
@@ -1012,10 +1059,21 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
         })
         .collect();
     // Do not let workspace discovery treat the enclosing checkout as the fixture.
-    let env = [(
+    let mut env = vec![(
         "GIT_CEILING_DIRECTORIES",
         dir.parent().unwrap().to_str().unwrap(),
     )];
+    env.push((
+        "NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS",
+        if feedback == StockFeedbackWitness::Eager {
+            "0"
+        } else {
+            "1"
+        },
+    ));
+    if feedback == StockFeedbackWitness::OversizeHint {
+        env.push(("NEFOR_TEST_REFUSE_WRITER_HINT", "1"));
+    }
     let live = run_with_env(
         &dir,
         &["--frontend", "cli", "--prompt", "call fixture tool"],
@@ -1036,7 +1094,39 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
     if strict {
         verify_exact_one_copy(&raw_live, &fixtures);
         verify_exact_one_copy(&original_session, &fixtures);
-        verify_eager_stock_artifact_inventory(&raw_live, &original_session, session, &fixtures);
+        verify_stock_artifact_inventory(
+            &raw_live,
+            &original_session,
+            session,
+            &fixtures,
+            feedback != StockFeedbackWitness::Confirmed,
+        );
+        if feedback != StockFeedbackWitness::Eager {
+            assert!(!std::fs::read(dir.join("writer-carrier.preflight"))
+                .unwrap()
+                .is_empty());
+            let native = std::fs::read_to_string(dir.join("writer-carrier.egress")).unwrap();
+            let native: Vec<serde_json::Value> = native
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let snapshots: Vec<_> = native
+                .iter()
+                .filter(|e| e["kind"] == "conversation.context.snapshot")
+                .collect();
+            assert!(!snapshots.is_empty());
+            assert!(native.iter().all(|e| !e["kind"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("conversation.feedback_writer.")));
+            if feedback == StockFeedbackWitness::Confirmed {
+                assert!(snapshots
+                    .iter()
+                    .any(|e| e["evidence"].as_u64().unwrap() >= 8));
+            } else {
+                assert!(snapshots.iter().all(|e| e["evidence"] == 0));
+            }
+        }
     }
     if native_inspector {
         verify_native_inspector_transport(&dir, &original_session, true, 4);
@@ -1090,11 +1180,12 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
 // The current default deliberately stays eager pending writer-opening proof.
 // This exact counterexample must flip from one to zero under the eventual
 // eligible-stock opt-in, while file-only controls keep their own artifacts.
-fn verify_eager_stock_artifact_inventory(
+fn verify_stock_artifact_inventory(
     tape: &Path,
     session_log: &Path,
     session: &str,
     fixtures: &[(String, String, String)],
+    expect_eager: bool,
 ) {
     use serde_json::Value;
     let mut matching = Vec::new();
@@ -1155,6 +1246,17 @@ fn verify_eager_stock_artifact_inventory(
                 }
             }
         }
+    }
+    if !expect_eager {
+        assert!(
+            !eager.exists(),
+            "eligible arrival must not retain generic file"
+        );
+        assert!(
+            matches.iter().all(Vec::is_empty),
+            "unexpected second disk copy: {matches:?}"
+        );
+        return;
     }
     for (index, paths) in matches.iter().enumerate() {
         assert_eq!(
