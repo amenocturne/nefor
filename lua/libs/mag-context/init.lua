@@ -13,7 +13,7 @@
 --   public_modules    { path | { path, embed = false }, ... } the MAG sources
 --                     authors write against, in order: embedded verbatim by
 --                     default, or listed with their path only
---   toolsets          { manifest = path, names = { { key, name }, ... } }  (each toolset is rendered with its approval policy)
+--   toolsets          { manifest = path, names = { { key, name, ambient? }, ... } }  (ambient=false skips rendering, not validation)
 --   trailing_sections { string, ... } appended last
 --
 -- `compose(base, opts)` names the composing caller's own writable source
@@ -239,7 +239,7 @@ local function toolsets(opts)
       end
     end
     if not valid then error(where .. " field `tools` must be an array of tool names", 3) end
-    out[index] = { name = name, policy = set.policy, tools = tools }
+    out[index] = { name = name, policy = set.policy, tools = tools, ambient = entry.ambient }
   end
   if #out == 0 then error(label .. ".names must name at least one toolset", 3) end
   return out
@@ -341,12 +341,18 @@ function M.new(opts)
   end
 
   local roots = validated_roots(opts.module_roots, "mag-context module_roots")
+  local selected = toolsets(opts.toolsets)
+  local ambient = {}
+  for _, set in ipairs(selected) do
+    if set.ambient ~= false then ambient[#ambient + 1] = set end
+  end
   return setmetatable({
+    selected_toolsets = selected,
     reasoner_intro = reasoner_intro,
     guides = guides,
     book_path = nonempty(opts.book_path, "mag-context book_path"),
     public_modules = render_public_modules(public_modules(opts.public_modules, roots)),
-    toolsets = render_toolsets(toolsets(opts.toolsets)),
+    toolsets = render_toolsets(ambient),
     trailing_sections = trailing,
   }, Context)
 end

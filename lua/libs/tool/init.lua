@@ -13,6 +13,7 @@
 --     display = { compact = ..., expanded = ..., result = ... },
 --     context = { folders = { ... } },  -- optional internal advertisement metadata
 --     execution = { kind = "routed" },  -- optional gate execution metadata
+--     permission = "ReadOnly",       -- minimum policy for toolset membership
 --     approval = {                      -- one entry per approval policy; see below
 --       ReadOnly = {
 --         decide = { "denied", "it writes a note" },
@@ -136,7 +137,7 @@ M.deferred = setmetatable({}, { __tostring = function() return "tool.deferred" e
 
 local DEFINITION_FIELDS = {
   name = true, description = true, parameters = true, display = true,
-  context = true, execution = true, approval = true, validate = true,
+  context = true, execution = true, permission = true, approval = true, validate = true,
   prepare = true, execute = true, cancel = true, workflow_only = true,
 }
 
@@ -171,6 +172,11 @@ function M.define(spec)
   for key in pairs(spec) do
     if not DEFINITION_FIELDS[key] then fail(name, "unknown field `" .. tostring(key) .. "`") end
   end
+  local permission = spec.permission
+  if not approval.is_policy(permission) then
+    fail(name, "permission must declare one of " .. table.concat(approval.POLICIES, ", "))
+  end
+  local workflow_only = spec.workflow_only
   if spec.workflow_only ~= nil and spec.workflow_only ~= true then
     fail(name, "workflow_only must be true when present")
   end
@@ -258,6 +264,8 @@ function M.define(spec)
     execute = spec.execute,
     cancel = spec.cancel,
     policy_descriptions = describe,
+    permission = permission,
+    workflow_only = workflow_only,
   }
 
   -- What one call means for a caller with `policy`: `safe`, `unsure` or
@@ -287,7 +295,7 @@ function M.define(spec)
     end
     return {
       name = name,
-      workflow_only = spec.workflow_only,
+      workflow_only = workflow_only,
       description = text,
       parameters = json_data.copy(parameters),
       display = json_data.copy(definition.display),
@@ -347,16 +355,15 @@ function M.define_action(spec, invoke)
     if type(reason) ~= "string" or reason == "" then fail(name, "a write-capable tool needs a rejection reason") end
     read_only = { decide = { approval.denied, reason }, describe = approval.read_only_rejection(reason) }
   end
-  local defined = M.define {
+  return M.define {
     name = name, description = spec.description, parameters = spec.parameters,
     display = spec.display, context = spec.context,
+    permission = permission, workflow_only = spec.workflow_only,
     approval = { ReadOnly = read_only, Default = { decide = decide, describe = M.nothing } },
     prepare = M.nothing,
     execute = function(args, call) invoke(call, request(args)) end,
     cancel = spec.cancel,
   }
-  defined.permission = permission
-  return defined
 end
 
 function M.unknown_tool_message(name, available)
@@ -647,6 +654,54 @@ function M.request_tool_specs(names, registered, tool_specs, policy)
     end
   end
   return specs
+end
+
+-- Check the composition's named scopes against the same source definitions
+-- that will advertise to the gate. This is not a readiness signal or a verdict.
+-- On success return the expected live members, grouped by source for diagnostics.
+function M.validate_toolsets(sets, sources)
+  local registered = {}
+  local function invalid(message)
+    return nil, { code = "invalid_toolset", message = message }
+  end
+  for _, source in ipairs(sources) do
+    for _, definition in ipairs(source.tools) do
+      local name = definition.name
+      if registered[name] then
+        return invalid(("tool `%s` is declared by both `%s` and `%s`"):format(
+          name, registered[name].source, source.name))
+      end
+      registered[name] = { definition = definition, source = source.name }
+    end
+  end
+  local names, by_source, expected = {}, {}, {}
+  for _, set in ipairs(sets) do
+    local label = "toolset `" .. set.name .. "`"
+    if not approval.is_policy(set.policy) then return invalid(label .. " needs a declared policy") end
+    local seen = {}
+    for _, name in ipairs(set.tools) do
+      if seen[name] then return invalid(label .. " repeats tool `" .. name .. "`") end
+      seen[name] = true
+      local member = registered[name]
+      if not member then return invalid(label .. " names unregistered tool `" .. name .. "`") end
+      local definition = member.definition
+      if definition.workflow_only then return invalid(label .. " names workflow-only tool `" .. name .. "`") end
+      if not approval.is_policy(definition.permission) or type(definition.decide) ~= "function" then
+        return invalid(label .. " names tool `" .. name .. "` without a permission or decision declaration")
+      end
+      if approval.wider(definition.permission, set.policy) then
+        return invalid(("%s (%s) cannot include tool `%s` from `%s`: requires %s"):format(
+          label, set.policy, name, member.source, definition.permission))
+      end
+      if not expected[name] then
+        expected[name] = true
+        names[#names + 1] = name
+        by_source[member.source] = by_source[member.source] or {}
+        table.insert(by_source[member.source], name)
+      end
+    end
+  end
+  return { required_tools = names, tool_sources = by_source }
 end
 
 -- What a call of a named tool means under an approval policy, read from the

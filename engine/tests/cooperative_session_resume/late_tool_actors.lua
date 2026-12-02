@@ -32,6 +32,7 @@ local function spawn_workers(register)
       parameters = { type = "object", properties = { label = { type = "string" } }, required = { "label" } },
       display = { compact = { label = "count" }, expanded = { label = "count", fields = {} },
         result = { kind = "content", fields = {} } },
+      permission = "ReadOnly",
       approval = { ReadOnly = safe, Default = safe },
       prepare = tool.nothing,
       execute = function(args, call)

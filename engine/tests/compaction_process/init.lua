@@ -42,7 +42,7 @@ local function echo(_, call)
   first_call.ok("first reply")
   first_call = nil
 end
-actor.spawn(tool.actor{gate="tool-gate",source=tool.source{name="test-tools",tools={tool.define{approval={ReadOnly={decide="safe",describe=tool.nothing},Default={decide="safe",describe=tool.nothing}},prepare=tool.nothing,name="echo",description="Deterministic sibling",parameters={type="object",properties={},additionalProperties=false},display={compact={label="echo"},expanded={label="echo",fields=nefor.json.mark_array({})},result={kind="content",fields=nefor.json.mark_array({})}},execute=echo}}}})
+actor.spawn(tool.actor{gate="tool-gate",source=tool.source{name="test-tools",tools={tool.define{permission="ReadOnly",approval={ReadOnly={decide="safe",describe=tool.nothing},Default={decide="safe",describe=tool.nothing}},prepare=tool.nothing,name="echo",description="Deterministic sibling",parameters={type="object",properties={},additionalProperties=false},display={compact={label="echo"},expanded={label="echo",fields=nefor.json.mark_array({})},result={kind="content",fields=nefor.json.mark_array({})}},execute=echo}}}})
 actor.spawn(actor.identity_spec("tool-gate",{BIN.."/tool-gate"}))
 actor.spawn(actor.identity_spec("mag",{BIN.."/mag-plugin","--lua-root",ROOT.."/lua","--tool-gate","tool-gate"}))
 if compile_pressure then return dofile(ROOT .. "/engine/tests/compaction_process/compile-pressure.lua") end

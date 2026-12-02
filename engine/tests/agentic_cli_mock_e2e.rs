@@ -503,6 +503,161 @@ fn starter_rejects_wrong_classifier_version_before_starting_actors() {
     assert!(output.stdout.is_empty());
 }
 
+fn change_startup_toolsets(dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
+    let path = dir.join("fixture-config/mag/lib/nefor/toolsets.json");
+    let mut sets = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    change(&mut sets);
+    std::fs::write(path, serde_json::to_vec_pretty(&sets).unwrap()).unwrap();
+}
+
+#[test]
+fn starter_rejects_bad_toolset_membership_before_session_activation() {
+    let cases = [
+        (
+            "general",
+            "missing-policy",
+            "does not state its approval policy",
+        ),
+        ("read_only", "write_file", "requires Default"),
+        (
+            "lead",
+            "not_registered",
+            "names unregistered tool \x60not_registered\x60",
+        ),
+        (
+            "lead",
+            "shell.script",
+            "names unregistered tool \x60shell.script\x60",
+        ),
+        (
+            "lead",
+            "web_search",
+            "names unregistered tool \x60web_search\x60",
+        ),
+        ("lead", "read_file", "repeats tool \x60read_file\x60"),
+    ];
+    for (set, member, expected) in cases {
+        let dir = isolated_starter("bad-toolset-");
+        change_startup_toolsets(&dir, |sets| {
+            if member == "missing-policy" {
+                sets[set].as_object_mut().unwrap().remove("policy");
+            } else {
+                sets[set]["tools"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(member.into());
+            }
+        });
+        let output = run(
+            &dir,
+            &[
+                "--frontend",
+                "cli",
+                "--mode",
+                "yolo",
+                "--prompt",
+                "must not run",
+            ],
+        );
+        assert!(
+            !output.status.success(),
+            "{set}: unexpectedly started with {member}"
+        );
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(expected), "{set}/{member}: {error}");
+        assert!(
+            !dir.join("data/nefor/sessions").exists(),
+            "{set}/{member}: activated a session"
+        );
+    }
+}
+
+#[test]
+fn starter_validates_and_waits_for_an_aliased_provider_tool_source() {
+    let dir = isolated_starter("alias-toolset-");
+    let path = dir.join("fixture-config/config/init.lua");
+    let config = std::fs::read_to_string(&path).unwrap();
+    let marker = "M.active = {";
+    assert_eq!(config.matches(marker).count(), 1);
+    let alias = r#"
+table.insert(providers, { kind = "chatgpt", name = "web-alias" })
+if os.getenv("NEFOR_TEST_WITHHOLD_ALIAS_ADVERTISEMENT") then
+  local compositor = require("libs.compositors.provider")
+  local spawn_spec = compositor.spawn_spec
+  compositor.spawn_spec = function(name, ...)
+    local spec, err = spawn_spec(name, ...)
+    if name == "web-alias" and spec then spec.source.advertise = function() end end
+    return spec, err
+  end
+  local readiness = require("libs.startup-readiness")
+  local wait = readiness.wait
+  readiness.wait = function(opts)
+    local on_error = opts.on_error
+    opts.on_error = function(message, state)
+      local file = assert(io.open("readiness-error.txt", "w"))
+      file:write(message)
+      file:close()
+      on_error(message, state)
+    end
+    return wait(opts)
+  end
+end
+"#;
+    std::fs::write(path, config.replace(marker, &format!("{alias}\n{marker}"))).unwrap();
+    std::fs::write(
+        dir.join("fixture-config/mock-provider/acceptance.lua"),
+        r#"local mock = require("libs.mock-provider")
+mock.serve { respond = function() return mock.text("alias startup ok") end }"#,
+    )
+    .unwrap();
+    change_startup_toolsets(&dir, |sets| {
+        sets["read_only"]["tools"]
+            .as_array_mut()
+            .unwrap()
+            .push("web_search".into());
+    });
+    let prompt = "alias startup readiness probe";
+    let unavailable = run_with_env(
+        &dir,
+        &["--frontend", "cli", "--prompt", prompt],
+        &[
+            ("NEFOR_TEST_WITHHOLD_ALIAS_ADVERTISEMENT", "1"),
+            ("NEFOR_STARTUP_TIMEOUT_MS", "2500"),
+        ],
+    );
+    assert!(!unavailable.status.success());
+    assert!(unavailable.stdout.is_empty());
+    let error = std::fs::read_to_string(dir.join("readiness-error.txt")).unwrap();
+    assert!(
+        error.contains("missing required tool(s): web_search"),
+        "{error}"
+    );
+    assert!(error.contains("web-alias"), "{error}");
+    assert!(accepted_session_text(&dir, prompt).is_empty());
+    let answer = run(&dir, &["--frontend", "cli", "--prompt", prompt]);
+    assert!(success(&answer).contains("alias startup ok"));
+    let session = accepted_session_text(&dir, prompt);
+    let setup = session
+        .split_once("chat.input.submit")
+        .expect("submitted prompt")
+        .0;
+    assert!(
+        setup.lines().any(|line| {
+            line.contains("tools.advertise")
+                && line.contains("web-alias")
+                && line.contains("web_search")
+        }),
+        "the configured source did not advertise before the prompt"
+    );
+    assert!(
+        setup
+            .lines()
+            .any(|line| { line.contains("tool.register") && line.contains("web_search") }),
+        "the gate did not register the provider's tool before the prompt"
+    );
+}
+
 #[test]
 fn fresh_resume_reconstructs_exact_tool_result_bytes() {
     let dir = isolated_starter("canonical-tool-resume-");

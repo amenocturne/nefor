@@ -89,6 +89,7 @@ local function definitions(handle)
     spec.execution = { kind = "routed" }
     local name = spec.name
     -- Web reads change nothing: safe for every caller.
+    spec.permission = "ReadOnly"
     spec.approval = {
       ReadOnly = { decide = "safe", describe = tool.nothing },
       Default = { decide = "safe", describe = tool.nothing },

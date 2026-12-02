@@ -66,6 +66,7 @@ function M.build(folders, gate, instruction_cwd)
       parameters = { type = "object", properties = {
         name = { type = "string" }, path = { type = "string" },
       }, required = { "name" } },
+      permission = "ReadOnly",
       approval = {
         ReadOnly = { decide = "safe", describe = tool.nothing },
         Default = { decide = "safe", describe = tool.nothing },

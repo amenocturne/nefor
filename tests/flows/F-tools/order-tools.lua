@@ -33,6 +33,7 @@ return {
           expanded = {label = 'order probe', fields = display.fields({})},
           result = {kind = 'content', fields = display.fields({})},
         },
+        permission = "ReadOnly",
         approval = {
           ReadOnly = {decide = {'denied', 'writes a fixture receipt'}, describe = 'The probe writes a fixture receipt.'},
           Default = {decide = 'safe', describe = tool.nothing},

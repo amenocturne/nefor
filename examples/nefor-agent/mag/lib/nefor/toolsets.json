@@ -29,5 +29,19 @@
       "mag-await",
       "mag-terminate"
     ]
+  },
+  "lead": {
+    "policy": "Default",
+    "tools": [
+      "read_file",
+      "read_image",
+      "discover_instruction_files",
+      "skill",
+      "mag-status",
+      "mag-terminate",
+      "mag-write-file",
+      "mag-preview",
+      "mag-apply"
+    ]
   }
 }

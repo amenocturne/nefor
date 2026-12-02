@@ -47,6 +47,7 @@ local function spec(overrides)
       required = { "text" },
     },
     display = display("echo"),
+    permission = "ReadOnly",
     approval = {
       ReadOnly = { decide = "safe", describe = tool.nothing },
       Default = { decide = "safe", describe = tool.nothing },
@@ -75,6 +76,8 @@ local function define_fails(overrides, fragment)
 end
 
 -- Definition-time checks.
+define_fails({ permission = REMOVE }, "`echo`: permission must declare one of ReadOnly, Default")
+define_fails({ permission = "missing" }, "`echo`: permission must declare one of ReadOnly, Default")
 define_fails({ name = "" }, "name must be a non-empty string")
 define_fails({ access = "read" }, "unknown field `access`")
 define_fails({ description = 3 }, "description must be a string")
@@ -118,6 +121,29 @@ define_fails({ approval = both("safe", 3) }, "approval.ReadOnly.describe must be
 define_fails({ cancel = 1 }, "cancel must be a function")
 
 -- Advertisement.
+-- Membership is based on the definition served by the source, not a name
+-- heuristic (both the file tool and the aliased tool below can write).
+do
+  local source = tool.source { name = "provider-alias", tools = {
+    tool.define(spec { name = "custom_update", permission = "Default",
+      approval = both(function() error("membership must not decide a call") end) }),
+    tool.define(spec { name = "node", workflow_only = true, execution = { kind = "routed" } }),
+    tool.define(spec { name = "mag-write-probe", permission = "ReadOnly" }),
+  } }
+  local function check(policy, members)
+    return tool.validate_toolsets({ { name = "test", policy = policy, tools = members } }, { source })
+  end
+  local ok, err = check("ReadOnly", { "custom_update" })
+  assert(not ok and err.message:find("from \x60provider-alias\x60: requires Default", 1, true))
+  ok, err = check("Default", { "node" })
+  assert(not ok and err.message:find("workflow-only tool \x60node\x60", 1, true))
+  ok, err = check(nil, { "mag-write-probe" })
+  assert(not ok and err.message:find("needs a declared policy", 1, true))
+  local readiness = assert(check("Default", { "mag-write-probe" }))
+  eq(table.concat(readiness.required_tools, ","), "mag-write-probe", "wide scope with only a narrow tool")
+  eq(readiness.tool_sources["provider-alias"][1], "mag-write-probe", "membership uses actual source")
+end
+
 local echo = tool.define(spec({ context = { folders = {} }, execution = { kind = "routed" } }))
 local source = tool.source { name = "echo-source", tools = { echo } }
 source.advertise("gate")

@@ -117,6 +117,7 @@ local function base_tools(skills_dir, cwd, instructions)
           },
         },
       },
+      permission = "ReadOnly",
       approval = {
         ReadOnly = { decide = "safe", describe = tool.nothing },
         Default = { decide = "safe", describe = tool.nothing },
@@ -145,6 +146,7 @@ local function base_tools(skills_dir, cwd, instructions)
         },
         required = { "name" },
       },
+      permission = "ReadOnly",
       approval = {
         ReadOnly = { decide = "safe", describe = tool.nothing },
         Default = { decide = "safe", describe = tool.nothing },

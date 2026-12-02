@@ -1343,6 +1343,7 @@ function M.spawn_spec(name, command, opts)
   return {
     name        = name,
     command     = command,
+    source      = provider_tools,
     from_plugin = from_plugin,
     to_plugin   = to_plugin,
     to_plugin_readonly = true,

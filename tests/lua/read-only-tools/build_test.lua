@@ -96,6 +96,7 @@ local function custom_display(label)
   }
 end
 local custom = tool.define {
+    permission = "ReadOnly",
     approval = { ReadOnly = { decide = "safe", describe = tool.nothing }, Default = { decide = "safe", describe = tool.nothing } }, prepare = tool.nothing,
   name = "custom", description = "Custom lookup",
   parameters = { type = "object", properties = { value = { type = "string" } }, required = { "value" } },
@@ -117,6 +118,7 @@ assert_true(invoke(extras, "skill", { name = {} }).error == "skill: name must li
   "an empty skill list is a semantic error")
 assert_true(not pcall(rot.build, { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills",
   include = { "skill" }, extra_tools = { tool.define {
+    permission = "ReadOnly",
     approval = { ReadOnly = { decide = "safe", describe = tool.nothing }, Default = { decide = "safe", describe = tool.nothing } }, prepare = tool.nothing,
     name = "skill", description = "x", parameters = { type = "object" },
     display = custom_display("skill"), execute = function(_, call) call.ok("unexpected") end,
@@ -153,6 +155,7 @@ for _, already_settled in ipairs({ false, true }) do
     return send(payload)
   end
   local throwing = rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", extra_tools = { tool.define {
+    permission = "ReadOnly",
     approval = { ReadOnly = { decide = "safe", describe = tool.nothing }, Default = { decide = "safe", describe = tool.nothing } }, prepare = tool.nothing,
     name = "custom", description = "Throwing custom tool",
     parameters = { type = "object" }, display = custom_display("custom"),
@@ -177,6 +180,7 @@ do
     return send(payload)
   end
   local guarded = rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", extra_tools = { tool.define {
+    permission = "ReadOnly",
     approval = { ReadOnly = { decide = "safe", describe = tool.nothing }, Default = { decide = "safe", describe = tool.nothing } }, prepare = tool.nothing,
     name = "custom", description = "Callback settlement guard",
     parameters = { type = "object" }, display = custom_display("custom"),
@@ -190,6 +194,7 @@ do
   assert_true(invoke(guarded, "custom", {}).output == "first", "first callback owns the result")
   assert_true(terminals == 1 and retained.settled(), "callbacks publish once")
   local delayed = rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", extra_tools = { tool.define {
+    permission = "ReadOnly",
     approval = { ReadOnly = { decide = "safe", describe = tool.nothing }, Default = { decide = "safe", describe = tool.nothing } }, prepare = tool.nothing,
     name = "custom", description = "Deferred callback",
     parameters = { type = "object" }, display = custom_display("custom"),

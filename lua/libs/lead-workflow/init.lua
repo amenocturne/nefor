@@ -1525,6 +1525,7 @@ local function new(opts, test_hooks)
     return {
       {
         name        = "mag-status",
+        permission = "ReadOnly",
         approval = {
           ReadOnly = { decide = "safe", describe = tool.nothing },
           Default = { decide = "safe", describe = tool.nothing },
@@ -1547,6 +1548,7 @@ local function new(opts, test_hooks)
       },
       {
         name        = "mag-await",
+        permission = "ReadOnly",
         approval = {
           ReadOnly = { decide = "safe", describe = tool.nothing },
           Default = { decide = "safe", describe = tool.nothing },
@@ -1571,6 +1573,7 @@ local function new(opts, test_hooks)
       {
         name        = "mag-terminate",
         -- Stopping a run the caller itself started undoes nothing outside it.
+        permission = "ReadOnly",
         approval = {
           ReadOnly = { decide = "safe", describe = tool.nothing },
           Default = { decide = "safe", describe = tool.nothing },
@@ -1596,6 +1599,7 @@ local function new(opts, test_hooks)
         name = "mag-write-file",
         validate = mag_file_problem,
         -- Writes only the caller's own MAG workspace: nothing runs.
+        permission = "ReadOnly",
         approval = {
           ReadOnly = { decide = "safe", describe = tool.nothing },
           Default = { decide = "safe", describe = tool.nothing },
@@ -1618,6 +1622,7 @@ local function new(opts, test_hooks)
       {
         name = "mag-preview",
         validate = mag_file_problem,
+        permission = "ReadOnly",
         approval = {
           ReadOnly = { decide = "safe", describe = tool.nothing },
           Default = { decide = "safe", describe = tool.nothing },
@@ -1638,6 +1643,7 @@ local function new(opts, test_hooks)
         validate = mag_file_problem,
         -- Decided by folding over the compiled workflow (assess_workflow); the
         -- decision function is attached in tool_definitions.
+        permission = "ReadOnly",
         approval = {
           ReadOnly = {
             decide = MAG_APPLY_DECIDE,
@@ -2494,6 +2500,7 @@ local function new(opts, test_hooks)
     reconcile_mag_authority_loss = reconcile_mag_authority_loss,
 
     assess_workflow = assess_workflow,
+    source = tool_source,
 
   }
 

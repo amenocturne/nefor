@@ -313,6 +313,7 @@ by libraries and knows neither concept.]],
     names = {
       { key = "read_only", name = "nefor.read_only_tools" },
       { key = "general", name = "nefor.general_tools" },
+      { key = "lead", name = "lead", ambient = false },
     },
   },
   trailing_sections = { build_runtime_context() },
@@ -453,24 +454,9 @@ local gate_spec, gate_err = tools.gate_spec(tool_settings.gate, tool_gate_argv, 
 if gate_err then return stop_startup(gate_err) end
 observe_action_scope = gate_spec.observe_action_scope
 
-actor.install()
-actor.spawn(sessions)
 local conversation_service = require("libs.conversation-manager.service").new()
 local conversation_reader = conversation_service:reader()
-actor.spawn(require("libs.conversation-manager.runtime").build({
-  service = conversation_service,
-  resume_id = resume_id,
-}))
-
-require("libs.generic-provider").declare()
-require("libs.generic-tool").declare()
-
--- The broker reads canonical log entries for each subscription, so spawning
--- the orchestrator before the plugins it coordinates is safe even if a
--- plugin's `ready` arrives early.
-agentic_loop.install()
-actor.spawn(agentic_loop)
-
+local provider_specs = {}
 local provider = require("libs.compositors.provider")
 local function selected_provider()
   return agentic_loop.model_snapshot().provider
@@ -498,7 +484,7 @@ for _, p in ipairs(cfg.providers or {}) do
       }
     )
     if err then return stop_startup(err) end
-    actor.spawn(spec)
+    provider_specs[#provider_specs + 1] = spec
   elseif p.kind == "openai" then
     local provider_command = require("config.provider_command").openai(
       executables["openai-provider"], p)
@@ -516,7 +502,7 @@ for _, p in ipairs(cfg.providers or {}) do
       }
     )
     if err then return stop_startup(err) end
-    actor.spawn(spec)
+    provider_specs[#provider_specs + 1] = spec
   elseif p.kind == "chatgpt" then
     -- No `--model` flag: chatgpt-provider fetches its model list from
     -- the backend at runtime; the user picks via `/model` in chat.
@@ -535,7 +521,7 @@ for _, p in ipairs(cfg.providers or {}) do
       }
     )
     if err then return stop_startup(err) end
-    actor.spawn(spec)
+    provider_specs[#provider_specs + 1] = spec
   end
 end
 
@@ -589,6 +575,33 @@ mag.to_plugin = function(envs)
   end
   deliver_to_mag(inputs)
 end
+
+-- Validate the actual gate sources before installing actors or activating a
+-- session. In particular provider aliases use their translator's own source.
+local sources = { basic_tools.source, read_tools.source, lead_workflow.source }
+for _, spec in ipairs(provider_specs) do
+  if spec.source then sources[#sources + 1] = spec.source end
+end
+local tool_readiness, membership_err = require("libs.tool").validate_toolsets(mag_docs.selected_toolsets, sources)
+if membership_err then return stop_startup(membership_err) end
+
+actor.install()
+actor.spawn(sessions)
+actor.spawn(require("libs.conversation-manager.runtime").build({
+  service = conversation_service,
+  resume_id = resume_id,
+}))
+
+require("libs.generic-provider").declare()
+require("libs.generic-tool").declare()
+
+-- The broker reads canonical log entries for each subscription, so spawning
+-- the orchestrator before the plugins it coordinates is safe even if a
+-- plugin's `ready` arrives early.
+agentic_loop.install()
+actor.spawn(agentic_loop)
+
+for _, spec in ipairs(provider_specs) do actor.spawn(spec) end
 actor.spawn(mag)
 
 lead_workflow.install()
@@ -618,16 +631,8 @@ if startup.frontend == "cli" then
       "mag", tool_settings.gate, tool_settings.git_worktree, tool_settings.basic_tools,
     },
     required_provider = function() return agentic_loop.model_snapshot().provider end,
-    required_tools = {
-      "read_file", "read_image", "write_file",
-      "discover_instruction_files", "skill", "mag-status", "mag-await",
-      "mag-terminate", "mag-write-file", "mag-preview", "mag-apply",
-    },
-    tool_sources = {
-      [tool_settings.basic_tools] = { "read_file", "read_image", "write_file" },
-      ["read-only-tools"] = { "discover_instruction_files", "skill" },
-      ["lead-workflow"] = { "mag-status", "mag-await", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply" },
-    },
+    required_tools = tool_readiness.required_tools,
+    tool_sources = tool_readiness.tool_sources,
     timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
   }
   local cli_err
