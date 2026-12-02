@@ -84,9 +84,27 @@ fn replay_bearing_tui_batch_protects_complete_frame() {
     lua.load(
         r#"
         local spec = require("libs.compositors.chat_bridge").spawn_spec({ "nefor-tui" })
+        -- Calling the bridge directly bypasses NCP's per-row provenance.
+        local function control(kind, frame, is_replay)
+          return {
+            type = "event",
+            from = "sessions",
+            body = {
+              kind = kind,
+              session_id = "fixture-session",
+              producer_id = "fixture-producer",
+              resume_id = "fixture-resume",
+              from_resume = kind == "sessions.session_start" or nil,
+            },
+            replay = is_replay,
+            replay_frame = frame,
+            session_control = kind,
+            original_broadcast_step = true,
+          }
+        end
         local envs = {
-          { type = "event", from = "sessions", body = { kind = "sessions.session_start" }, replay = false },
-          { type = "event", from = "sessions", body = { kind = "sessions.replay.start" }, replay = true },
+          control("sessions.session_start", nil, false),
+          control("sessions.replay.start", "start", true),
         }
         for i = 1, 1300 do
           envs[#envs + 1] = {
@@ -96,8 +114,8 @@ fn replay_bearing_tui_batch_protects_complete_frame() {
             replay = true,
           }
         end
-        envs[#envs + 1] = { type = "event", from = "sessions", body = { kind = "sessions.replay.end" }, replay = false }
-        envs[#envs + 1] = { type = "event", from = "sessions", body = { kind = "sessions.resume_done" }, replay = false }
+        envs[#envs + 1] = control("sessions.replay.end", "end", false)
+        envs[#envs + 1] = control("sessions.resume_done", nil, false)
         spec.to_plugin(envs)
         "#,
     )
