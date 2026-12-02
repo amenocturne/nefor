@@ -1036,6 +1036,7 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
     if strict {
         verify_exact_one_copy(&raw_live, &fixtures);
         verify_exact_one_copy(&original_session, &fixtures);
+        verify_eager_stock_artifact_inventory(&raw_live, &original_session, session, &fixtures);
     }
     if native_inspector {
         verify_native_inspector_transport(&dir, &original_session, true, 4);
@@ -1083,6 +1084,92 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
     if strict {
         verify_exact_one_copy(&original_session, &fixtures);
         verify_no_cold_tool_admission(&std::fs::read(&raw_live).unwrap(), settled_len, &fixtures);
+    }
+}
+
+// The current default deliberately stays eager pending writer-opening proof.
+// This exact counterexample must flip from one to zero under the eventual
+// eligible-stock opt-in, while file-only controls keep their own artifacts.
+fn verify_eager_stock_artifact_inventory(
+    tape: &Path,
+    session_log: &Path,
+    session: &str,
+    fixtures: &[(String, String, String)],
+) {
+    use serde_json::Value;
+    let mut matching = Vec::new();
+    let raw = std::fs::read_to_string(tape).unwrap();
+    for line in raw.lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let env: Value = serde_json::from_str(row["payload"].as_str().unwrap()).unwrap();
+        let body = &env["body"];
+        if env["from"] == "mag"
+            && body["kind"] == "mag.arrival"
+            && body["wire"] == "generic-tool.ToolHandle"
+        {
+            let run = body["run_id"].as_str().unwrap();
+            let ordinal: u64 = body["arrival_id"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("arrival:")
+                .unwrap()
+                .parse()
+                .unwrap();
+            matching.push((run.to_owned(), ordinal));
+        }
+    }
+    assert_eq!(
+        matching.len(),
+        1,
+        "observe the actual original tool batch arrival"
+    );
+    let (run, ordinal) = &matching[0];
+    let root = session_log.parent().unwrap().join(session);
+    let eager = root
+        .join("mag/runs")
+        .join(run)
+        .join(format!("@arrival-{ordinal}.output"));
+    let mut matches: Vec<Vec<PathBuf>> = vec![vec![]; fixtures.len()];
+    let mut dirs = vec![root];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                dirs.push(entry.path());
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let data = std::fs::read(entry.path()).unwrap();
+            let text = String::from_utf8_lossy(&data);
+            for (index, (_, signature, _)) in fixtures.iter().enumerate() {
+                let count = text.matches(signature).count();
+                assert!(
+                    count <= 1,
+                    "unexpected repetitions in {}",
+                    entry.path().display()
+                );
+                if count == 1 {
+                    matches[index].push(entry.path());
+                }
+            }
+        }
+    }
+    for (index, paths) in matches.iter().enumerate() {
+        assert_eq!(
+            paths,
+            std::slice::from_ref(&eager),
+            "exact disk inventory for stock call {}",
+            index + 1
+        );
+    }
+    let artifact: Value = serde_json::from_slice(&std::fs::read(&eager).unwrap()).unwrap();
+    assert_eq!(artifact["arrival_id"], format!("arrival:{ordinal}"));
+    let slots = artifact["value"]["results"].as_array().unwrap();
+    assert_eq!(slots.len(), fixtures.len());
+    for (slot, (_, _, exact)) in slots.iter().zip(fixtures) {
+        assert_eq!(slot["output"], *exact);
     }
 }
 
