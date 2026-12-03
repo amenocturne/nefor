@@ -126,6 +126,7 @@ local function new(options, test_hooks)
 
   local observe_flushed_tool_row = options.observe_flushed_tool_row
   if type(observe_flushed_tool_row) ~= "function" then observe_flushed_tool_row = nil end
+  local allow_empty_handoff = options.allow_empty_handoff == true
 
   local state = {
     ---@type string|nil
@@ -141,6 +142,7 @@ local function new(options, test_hooks)
     should_prune_session = true,
 
     initialised = false,
+    shutting_down = false,
 
     -- Only imports of already-written rows occupy these synchronous chunks.
 
@@ -534,6 +536,47 @@ local function new(options, test_hooks)
     return false
   end
 
+  local function read_import(reader, total, target_session_id, validate_import)
+  local ok, rows = pcall(function()
+    -- The append-only writer assumes a complete, newline-terminated prefix.
+    local function read_row()
+      local line = assert(reader:read("*L"))
+      assert(line:sub(-1) == "\n", "unterminated session JSONL row")
+      return json.decode(line)
+    end
+    local header = read_row()
+    assert(header._session == true and header.session_id == target_session_id, "invalid session header")
+    local entries = {}
+    while assert(reader:seek()) < total do
+      local row = read_row()
+      assert(type(row) == "table", "expected a session row")
+      entries[#entries + 1] = row
+    end
+    assert(reader:seek() == total, "session file changed during import")
+    validate_import(entries)
+    return entries
+  end)
+    if not ok then return nil, "Session import failed: " .. tostring(rows) end
+    return rows
+  end
+
+  -- Check a selection without changing the open writer or publishing anything.
+  -- The replacement engine imports it afresh before publishing live events.
+  local function check_import(target_session_id, validate_import)
+    local acquired, err = acquire_session("resume", target_session_id)
+    if not acquired then return err end
+    local reader, read_error = io.open(acquired.path, "r")
+    if not reader then return "Failed to acquire session reader: " .. tostring(read_error) end
+    local total, size_error = file_size(reader)
+    if not total then
+      reader:close()
+      return "Failed to acquire session reader: " .. tostring(size_error)
+    end
+    local _, import_error = read_import(reader, total, target_session_id, validate_import)
+    reader:close()
+    return import_error
+  end
+
   ---@param target_session_id string
   ---@param show_loading boolean|nil
   ---@param request_id string|nil
@@ -568,28 +611,10 @@ local function new(options, test_hooks)
     end
     local originals
     if validate_import then
-      local ok, rows = pcall(function()
-        -- The append-only writer assumes a complete, newline-terminated prefix.
-        local function read_row()
-          local line = assert(reader:read("*L"))
-          assert(line:sub(-1) == "\n", "unterminated session JSONL row")
-          return json.decode(line)
-        end
-        local header = read_row()
-        assert(header._session == true and header.session_id == target_session_id, "invalid session header")
-        local entries = {}
-        while assert(reader:seek()) < total do
-          local row = read_row()
-          assert(type(row) == "table", "expected a session row")
-          entries[#entries + 1] = row
-        end
-        assert(reader:seek() == total, "session file changed during import")
-        validate_import(entries)
-        return entries
-      end)
+      local rows, import_error = read_import(reader, total, target_session_id, validate_import)
       reader:close()
-      if not ok then
-        reject("Session import failed: " .. tostring(rows))
+      if not rows then
+        reject(import_error)
         return nil
       end
       originals = rows
@@ -669,6 +694,7 @@ local function new(options, test_hooks)
   end
 
   local function do_shutdown()
+    state.shutting_down = true
     cancel_replay()
     send_control(session_protocol.session_end { session_id = state.current_session_id })
     -- The broker still drains the canonical tail, including session_end,
@@ -710,7 +736,7 @@ local function new(options, test_hooks)
     state.writer_opening_id = observe_flushed_tool_row and uuid_v4() or nil
     state.current_session_file = nil
     state.should_prune_session = true
-    send_control(session_protocol.session_start { session_id = id })
+    send_control(session_protocol.session_start { session_id = id, request_id = request_id })
     if nefor.log then nefor.log.info("sessions.init: session opened", { session_id = id, path = acquired.path }) end
     return id
   end
@@ -747,10 +773,20 @@ local function new(options, test_hooks)
 
     if kind == session_protocol.flush_requested.kind then
       if before_attachment then return end
+      -- NCP ingress republishes a broadcast, even if a plugin claims to be starter.
+      -- Only the composition can target the recorder on the ordered bus.
+      local body = decoded.body
+      local empty_handoff = allow_empty_handoff and body.allow_empty_handoff == true
+        and entry.origin == "step" and entry.target == "sessions" and not entry.historical
+        and decoded.type == "event" and decoded.from == "starter"
+        and body.request_id ~= nil and replay.optional_id(body.request_id)
+        and body.session_id == state.current_session_id and body.producer_id == producer_id
+        and not state.shutting_down and state.current_session_id ~= nil
+        and state.current_session_path ~= nil and state.should_prune_session
       if state.current_session_file then
         local ok, err = state.current_session_file:flush()
         if not ok then persistence_failed(err) end
-      elseif not persistence_error then
+      elseif not persistence_error and not empty_handoff then
         persistence_failed("No session transcript was opened for the request")
       end
       send_control(session_protocol.flush_done {
@@ -770,6 +806,7 @@ local function new(options, test_hooks)
 
     -- public Lua API
     init             = do_init,
+    check_import     = check_import,
     init_import      = function(id, request_id, resume_id, validate_import)
       assert(type(validate_import) == "function", "init_import requires a session import validator")
       return do_init(id, request_id, resume_id, validate_import)
@@ -808,6 +845,7 @@ local function new(options, test_hooks)
         state.writer_opening_id     = nil
         state.should_prune_session  = true
         state.initialised           = false
+        state.shutting_down         = false
         cancel_replay()
       end,
     }

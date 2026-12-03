@@ -79,9 +79,28 @@ if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
 local exposed, expose_err = host.expose(STARTER_ROOT, runtime)
 if not exposed then return stop_startup(expose_err) end
 local startup_args = require("libs.startup")
+-- The wrapper prepends its private socket argument to the ordinary run argv.
+local private_channel
+if argv[1] == "--channel" then
+  private_channel = argv[2]
+  if not private_channel or private_channel == "" or private_channel:sub(1, 2) == "--" then
+    return stop_startup { code = "private_frontend", message = "Missing wrapper channel path" }
+  end
+  argv = { table.unpack(argv, 3) }
+end
 local options, parse_err = startup_args.parse(argv)
 if parse_err then return stop_startup(parse_err) end
 startup = options
+local replacement_request_id
+if private_channel then
+  if startup.frontend ~= "tui" then
+    return stop_startup { code = "private_frontend", message = "Wrapper channel requires the TUI frontend" }
+  end
+  replacement_request_id = os.getenv("NEFOR_PRIVATE_SESSION_REQUEST_ID")
+  if not require("libs.sessions.replay").optional_id(replacement_request_id) then
+    return stop_startup { code = "private_frontend", message = "Invalid wrapper session request ID" }
+  end
+end
 local config = require("config")
 if config.startup_error then return stop_startup(config.startup_error, 1) end
 local cfg = config.active
@@ -120,7 +139,9 @@ end
 -- is registered or spawned. In particular, a missing provider is a startup error.
 local provider_bins = { mock = "mock-plugin", openai = "openai-provider", chatgpt = "chatgpt-provider" }
 local required = { "tool-gate", "basic-tools", "git-worktree", "mag-plugin" }
-if startup.frontend == "tui" then required[#required + 1] = "nefor-tui" end
+if startup.frontend == "tui" then
+  required[#required + 1] = private_channel and "nefor-connector" or "nefor-tui"
+end
 for _, p in ipairs(cfg.providers or {}) do
   local name = provider_bins[p.kind]
   if not name then
@@ -176,6 +197,7 @@ local sidecar_setting = os.getenv("NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS")
 local mag_writer_deferral = sidecar_setting == nil or sidecar_setting == "1"
 local sessions, sessions_err = sessions_factory.new {
   root = sessions_root,
+  allow_empty_handoff = private_channel ~= nil,
   observe_flushed_tool_row = mag_writer_deferral and function(receipt)
     if observe_mag_writer_row then observe_mag_writer_row(receipt) end
   end or nil,
@@ -361,6 +383,7 @@ local function resolve_model_snapshot(selection)
 end
 
 local agentic_loop, loop_err = require("libs.agentic-loop").new {
+  read_imported = private_channel ~= nil,
   resume_id = resume_id,
   cancel_workflow_request = function(id, err) return lead_workflow.cancel_request(id, err) end,
   sessions_root = sessions_root,
@@ -737,16 +760,23 @@ if membership_err then return stop_startup(membership_err) end
 
 actor.install()
 actor.spawn(sessions)
-actor.spawn(require("libs.conversation-manager.runtime").build({
+local conversation_manager = require("libs.conversation-manager.runtime")
+actor.spawn(conversation_manager.build({
   service = conversation_service,
+  read_imported = private_channel ~= nil,
   resume_id = resume_id,
   settlement_ingress = settlement_ingress,
   inspector_transport = inspector_transport,
   private_tool_result_lookup_only = true,
 }))
 
-require("libs.generic-provider").declare()
-require("libs.generic-tool").declare()
+local function declare_types()
+  require("libs.generic-provider").declare()
+  require("libs.generic-tool").declare()
+end
+-- Private resume must seed the empty bus before these live registrations.
+local import_before_declarations = private_channel and startup.session_id ~= nil
+if not import_before_declarations then declare_types() end
 
 -- The broker reads canonical log entries for each subscription, so spawning
 -- the orchestrator before the plugins it coordinates is safe even if a
@@ -765,7 +795,7 @@ actor.spawn(gate_spec)
 actor.spawn(actions)
 actor.spawn(git_worktree_tools)
 actor.spawn(basic_tools)
-if startup.frontend == "tui" then
+if startup.frontend == "tui" and not private_channel then
 actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({
   executables["nefor-tui"],
   "--script", STARTER_ROOT .. "/chat/init.lua",
@@ -777,7 +807,7 @@ actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({
 
 end
 
-local startup_request_id
+local startup_request_id = replacement_request_id
 if startup.frontend == "cli" then
   local readiness = {
     required_plugins = {
@@ -805,21 +835,23 @@ end
 local boot_prompt = startup.frontend == "tui" and startup.prompt or nil
 if startup.frontend == "tui" and startup.session_id ~= nil then
   local envelope = require("core.envelope")
-  startup_request_id = "startup-resume-" .. envelope.uuid_lite()
+  startup_request_id = startup_request_id or ("startup-resume-" .. envelope.uuid_lite())
   local replay = require("libs.sessions.replay")
   -- Pre-activation failures have no session_start to correlate in the TUI.
-  nefor.bus.on_event(session_protocol.transition_failed.kind, function(entry)
-    local env = require("core.json_decode").owned(entry.payload)
-    local body = env.body
-    if not replay.original_broadcast_step(entry) or env.type ~= "event"
-        or not replay.acquisition_failure(env.from, body)
-        or not replay.failed_acquisition({ session_id = startup.session_id, producer_id = sessions.producer_id(),
-          request_id = startup_request_id, resume_id = resume_id }, body)
-        or sessions.current_id() ~= nil then return end
-    envelope.emit_as("startup", "nefor-tui", chat_protocol.popup {
-      level = "error", title = "Startup resume failed", message = body.message,
-    })
-  end)
+  if not private_channel then
+    nefor.bus.on_event(session_protocol.transition_failed.kind, function(entry)
+      local env = require("core.json_decode").owned(entry.payload)
+      local body = env.body
+      if not replay.original_broadcast_step(entry) or env.type ~= "event"
+          or not replay.acquisition_failure(env.from, body)
+          or not replay.failed_acquisition({ session_id = startup.session_id, producer_id = sessions.producer_id(),
+            request_id = startup_request_id, resume_id = resume_id }, body)
+          or sessions.current_id() ~= nil then return end
+      envelope.emit_as("startup", "nefor-tui", chat_protocol.popup {
+        level = "error", title = "Startup resume failed", message = body.message,
+      })
+    end)
+  end
   -- The loop already holds this opening's resume_id. Accept before init so
   -- even acquisition failure settles the prompt through the same FIFO.
   if boot_prompt ~= nil then
@@ -832,7 +864,30 @@ if resume_id then
     resume_id = resume_id, request_id = startup_request_id,
   }
 end
-local active_session = sessions.init(startup.session_id, startup_request_id, resume_id)
+local active_session
+if private_channel then
+  require("frontend.starter").install {
+    command = executables["nefor-connector"], channel = private_channel, sessions = sessions,
+    provider_peers = provider_peers, tool_gate = tool_settings.gate,
+    validate_import = conversation_manager.validate_import,
+    replacement = replacement_request_id ~= nil,
+    expected_opening = { session_id = startup.session_id, producer_id = sessions.producer_id(),
+      resume_id = resume_id, request_id = startup_request_id },
+    shutdown = nefor.engine.shutdown,
+  }
+  active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id,
+    conversation_manager.validate_import)
+  -- Resume replacement rejection is emitted by the recorder. Return to the
+  -- broker so the private frontend can forward it and close the TUI honestly.
+  -- Fresh acquisition failure in init does not emit a transition failure.
+  if not active_session and not (replacement_request_id and resume_id) then
+    return stop_startup({ code = "private_session_open_failed",
+      message = startup.session_id and ("Could not resume session " .. startup.session_id) or "Could not open a new session" }, 1)
+  end
+else
+  active_session = sessions.init(startup.session_id, startup_request_id, resume_id)
+end
+if import_before_declarations then declare_types() end
 startup_args.apply_mode(startup, agentic_loop)
 if active_session ~= nil and startup.session_id == nil and boot_prompt ~= nil then
   local envelope = require("core.envelope")

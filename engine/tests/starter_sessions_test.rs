@@ -188,6 +188,68 @@ fn session_writer_tool_confirmation_follows_real_flush_and_never_crosses_opening
 }
 
 #[test]
+fn empty_handoff_flush_requires_an_active_session_and_preserves_errors() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("stub");
+    set_package_path(&lua).expect("paths");
+    lua.load(r#"
+      local sessions = require("libs.sessions")
+      local protocol = require("nefor.session_protocol")
+      local settings = { root = os.getenv("NEFOR_DATA_DIR") .. "/sessions", allow_empty_handoff = true }
+      local recorder = assert(sessions.new(settings))
+      local sent = {}
+      nefor.engine.send = function(payload) sent[#sent + 1] = nefor.json.decode(payload).body end
+      local function flush(id, allow_empty_handoff, change)
+        local entry = {
+          origin = "step", target = "sessions",
+          payload = nefor.json.encode { type = "event", from = "starter", body =
+            protocol.flush_requested { request_id = id, allow_empty_handoff = allow_empty_handoff,
+              session_id = change == "wrong-session" and "old" or recorder.current_id(),
+              producer_id = change == "wrong-producer" and "old" or recorder.producer_id() } },
+        }
+        if change == "broadcast" then entry.target = nil end
+        if change == "wrong-target" then entry.target = "other" end
+        if change == "wire" then entry.origin = "plugin" end
+        recorder.receive_msg(entry)
+        local reply = sent[#sent]
+        assert(reply.kind == protocol.flush_done.kind and reply.request_id == id)
+        assert(reply.session_id == recorder.current_id())
+        return reply.error
+      end
+      local function assert_missing(error)
+        assert(error.code == "persistence_failed")
+        assert(error.message == "No session transcript was opened for the request")
+      end
+
+      assert_missing(flush("no-active-session", true))
+      for _, change in ipairs { "broadcast", "wrong-target", "wire", "wrong-session", "wrong-producer" } do
+        recorder = assert(sessions.new(settings))
+        assert(recorder.init())
+        assert_missing(flush(change, true, change))
+        assert(not nefor.fs.exists(recorder.current_path()))
+      end
+      recorder = assert(sessions.new(settings))
+      assert(recorder.init())
+      local path = recorder.current_path()
+      assert(not nefor.fs.exists(path))
+      local before = #sent
+      assert(flush("handoff", true) == nil)
+      assert(#sent == before + 1 and not nefor.fs.exists(path))
+      assert_missing(flush("ordinary"))
+      before = #sent
+      assert_missing(flush("handoff-after-error", true))
+      assert(#sent == before + 1 and not nefor.fs.exists(path))
+
+      recorder = assert(sessions.new(settings))
+      assert(recorder.init())
+      recorder.handle_shutdown()
+      assert_missing(flush("inactive-after-shutdown", true))
+    "#).exec().expect("empty handoff flush");
+}
+
+#[test]
 fn jsonl_keeps_control_and_provider_traffic() {
     // Control and provider traffic are durable whether or not a consumer folds it.
     let tempdir = tempfile::tempdir().expect("tempdir");
@@ -1988,6 +2050,61 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
             );
             previous = opening.to_owned();
         }
+    }
+}
+
+#[tokio::test]
+async fn empty_handoff_requires_a_private_recorder_and_a_targeted_starter_step() {
+    for mode in [
+        "stock-wire",
+        "stock-starter",
+        "private-wire",
+        "private-starter",
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let data = scratch.path().join("data");
+        std::fs::write(
+            scratch.path().join("init.lua"),
+            include_str!("../../tests/lua/sessions/handoff_flush_process.lua"),
+        )
+        .unwrap();
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
+                .kill_on_drop(true)
+                .stdin(std::process::Stdio::null())
+                .env_clear()
+                .env("HOME", scratch.path())
+                .env("FIXTURE_LUA_ROOT", lua_dir())
+                .env("FIXTURE_FLUSH_MODE", mode)
+                .env("NEFOR_LOG_STDERR", "1")
+                .current_dir(scratch.path())
+                .arg("--config")
+                .arg(scratch.path())
+                .arg("--data-dir")
+                .arg(&data)
+                .arg("run")
+                .output(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{mode} flush fixture did not terminate"))
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(data.join("flush-proof")).unwrap_or_else(|err| panic!(
+                "{mode}: {err}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )),
+            mode
+        );
+        assert!(std::fs::read_dir(data.join("sessions"))
+            .unwrap()
+            .next()
+            .is_none());
     }
 }
 

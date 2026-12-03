@@ -1,6 +1,8 @@
 local conversation_protocol = require("nefor.conversation_protocol")
 local completed_text = require("nefor.completed_text_projection")
 local chat_text = require("nefor.chat_text")
+local image = require("nefor.image_media")
+local images = require("libs.conversation-manager.image-occurrences")
 local domain = require("libs.conversation-manager.domain")
 local canonical_projection = require("libs.conversation-manager.projection")
 
@@ -179,6 +181,7 @@ local function snapshot_actions(state, projection, actions)
     local is_error = exchange.status == "error"
     local output = exchange.result
     if is_error then output = exchange.error end
+    if image.is_image_reference(output) or images.is_image_metadata(output) then output = nil end
     action(actions, "tool_completed", {
       exchange_id = exchange.id,
       output = output,
@@ -261,10 +264,17 @@ local function snapshot_actions(state, projection, actions)
   end
 end
 
-local function fold_recorded(facts, body)
+local function fold_recorded(facts, body, cold)
   if body.duplicate then return end
   local event = body.event
   local id = event.conversation_id
+  -- The transcript projector excludes image references from continuation
+  -- text allocation. Mark recorded metadata locally, never resolve the image.
+  if cold and event.kind == "tool_result_recorded" and images.is_image_metadata(event.result) then
+    event = copy_map(event)
+    event.result = copy_map(event.result)
+    event.result.occurrence = event.event_id
+  end
   local folded, failure = domain.fold(facts.conversations[id], event)
   if not folded then
     error(("chat cannot fold %s at %s:%s: %s"):format(
@@ -277,13 +287,31 @@ local function fold_recorded(facts, body)
     by_sequence[event.sequence] = tool_text
     facts.tool_text[id] = by_sequence
   end
-  if event.kind == "rewind_committed" then
+  if not cold and event.kind == "rewind_committed" then
     -- Replay can deliver later facts before this rewind's projection marker.
     -- Capture the branch at the fact, not at marker delivery.
     local rewinds = facts.rewinds[id] or {}
     rewinds[event.sequence] = canonical_projection.transcript(folded)
     facts.rewinds[id] = rewinds
   end
+end
+
+function M.fold_cold(state, body)
+  if body.duplicate then return end
+  fold_recorded(state.facts, body, true)
+  if body.event.kind == "active_selected" then state.active_conversation_id = body.event.conversation_id end
+end
+
+function M.present_cold(state)
+  local id = state.active_conversation_id
+  local actions = {}
+  if id then
+    local projection = canonical_projection.transcript(state.facts.conversations[id])
+    projection.pending_edit = nil
+    action(actions, "active_changed", { conversation_id = id })
+    snapshot_actions(state, projection, actions)
+  end
+  return actions
 end
 
 function M.reduce(previous, body)
