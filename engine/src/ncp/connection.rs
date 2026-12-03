@@ -142,6 +142,23 @@ pub async fn run_reader(
     reader: Pin<Box<dyn AsyncRead + Send + Unpin>>,
     tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
 ) {
+    run_reader_with_framing(id, reader, tx, false).await;
+}
+
+pub(super) async fn run_framed_reader(
+    id: ConnectionId,
+    reader: super::transport::BoxedReader,
+    tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
+) {
+    run_reader_with_framing(id, reader, tx, true).await;
+}
+
+async fn run_reader_with_framing(
+    id: ConnectionId,
+    reader: super::transport::BoxedReader,
+    tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
+    require_lf: bool,
+) {
     let mut buf = BufReader::with_capacity(64 * 1024, reader);
     let mut line = String::new();
     loop {
@@ -150,7 +167,7 @@ pub async fn run_reader(
         // line doesn't balloon memory. read_line() has no built-in cap.
         let end = match read_line_capped(&mut buf, &mut line, MAX_LINE_BYTES).await {
             Ok(ReadLine::Ok(n)) => {
-                if n == 0 {
+                if n == 0 || (require_lf && !line.ends_with('\n')) {
                     ReaderEnd::Eof
                 } else {
                     // Strip trailing newline(s).

@@ -28,6 +28,7 @@ pub mod broker;
 pub mod connection;
 pub mod error;
 pub mod executor_append;
+pub mod executor_stdio;
 pub mod runner;
 pub mod spawn;
 pub mod transport;

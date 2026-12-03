@@ -1,0 +1,201 @@
+use std::num::NonZeroU64;
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::json;
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+use tokio::time::timeout;
+
+use super::*;
+
+const FIRST: &str = r#"{"type":"event","from":"worker","ts":"2026-12-02T00:00:00Z","body":{"kind":"fixture.effect"}}"#;
+const SECOND: &str = r#"{"type":"event","from":"worker","ts":"2026-12-02T00:00:00Z","body":{"kind":"fixture.other"}}"#;
+const THIRD: &str = r#"{"type":"event","from":"worker","ts":"2026-12-02T00:00:00Z","body":{"kind":"fixture.later"}}"#;
+
+fn effect() -> Map<String, Value> {
+    Map::from_iter([("kind".into(), "fixture.effect".into())])
+}
+
+fn receipt(from: &str, id: u64) -> String {
+    json!({"type":"event", "ts":"2026-12-02T00:00:00Z", "from":from,
+        "body":{"kind":"engine.executor.append_outcome", "request_id":id,
+            "outcome":{"kind":"appended","position":4}}})
+    .to_string()
+}
+// A controlled stdio endpoint: first read exactly one request, emit the
+// supplied delivery/receipt frames, optionally close stdout, then fail if
+// the client sends another request. All I/O and OS wait are real; the log
+// position itself is checked against the real broker in broker.rs tests.
+const ENDPOINT: &str = r#"
+    mode=$1; shift
+    trailing=""
+    if [ "$mode" = normal ]; then trailing="$1"; shift; fi
+    IFS= read -r line || exit 91
+    case "$line" in
+        *'"kind":"engine.executor.append"'*'"request_id":1'*) ;;
+        *) exit 92 ;;
+    esac
+    if [ "$mode" = truncated ]; then printf %s "$1";
+    elif [ "$#" -gt 0 ]; then printf '%s\n' "$@"; fi
+    if [ "$mode" = eof ] || [ "$mode" = truncated ]; then exec 1>&-; fi
+    if IFS= read -r line || [ -n "$line" ]; then exit 93; fi
+    if [ -n "$trailing" ]; then printf '%s\n' "$trailing"; fi
+    exit 23
+"#;
+
+async fn paired(
+    mode: &str,
+    replies: &[&str],
+    budget: Duration,
+    check_busy: bool,
+) -> (AppendOutcome, Vec<String>, StdioEnd) {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", ENDPOINT, "append-fixture", mode])
+        .args(replies)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let (driver, client, mut deliveries) = ExecutorStdio::new(
+        Box::pin(child.stdout.take().unwrap()),
+        Box::pin(child.stdin.take().unwrap()),
+        NonZeroUsize::new(8).unwrap(),
+    );
+    let run_client = async move {
+        let mut lines = Vec::new();
+        let deadline = Instant::now() + budget;
+        let outcome = {
+            let append = client.append(effect(), deadline);
+            tokio::pin!(append);
+            if check_busy {
+                // The peer emits FIRST only after reading the submission and
+                // then keeps stdout open without issuing a valid receipt.
+                let line = tokio::select! {
+                    biased;
+                    result = &mut append => panic!("settled before delivery: {result:?}"),
+                    line = deliveries.recv() => line,
+                };
+                assert_eq!(line.as_deref(), Some(FIRST));
+                lines.extend(line);
+                assert!(matches!(
+                    client.append(effect(), deadline).await,
+                    Err(BeginError::Pending)
+                ));
+            }
+            append.await.unwrap()
+        };
+        drop(client);
+        while let Some(line) = deliveries.recv().await {
+            lines.push(line);
+        }
+        (outcome, lines)
+    };
+    timeout(Duration::from_secs(8), async {
+        let (end, (outcome, lines)) = tokio::join!(driver.run(), run_client);
+        // Exit 23 means the peer saw one complete submission and no second
+        // frame, not even a partial write. Its actual wait is separate.
+        assert_eq!(child.wait().await.unwrap().code(), Some(23));
+        (outcome, lines, end)
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn owned_stdio_settles_receipt_apart_from_ordered_delivery() {
+    let good = receipt("engine", 1);
+    let wrong_sender = receipt("worker", 1);
+    let wrong_id = receipt("engine", 2);
+    let (outcome, deliveries, end) = paired(
+        "normal",
+        &[THIRD, FIRST, &wrong_sender, &wrong_id, SECOND, &good, &good],
+        Duration::from_secs(5),
+        false,
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        AppendOutcome::Appended(NonZeroU64::new(4).unwrap())
+    );
+    assert_eq!(deliveries, [FIRST, SECOND, THIRD]);
+    assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)));
+}
+
+#[tokio::test]
+async fn owned_stdio_quiet_peer_hits_deadline_without_retry() {
+    let (outcome, deliveries, end) = paired("quiet", &[], Duration::from_secs(1), false).await;
+    assert_eq!(outcome, AppendOutcome::Unknown(UnknownReason::Deadline));
+    assert!(deliveries.is_empty());
+    assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)));
+}
+
+#[tokio::test]
+async fn owned_stdio_delivers_while_receipt_missing_and_gates_second_request() {
+    let wrong = receipt("engine", 2);
+    let (outcome, deliveries, end) = paired(
+        "missing",
+        &[FIRST, &wrong, SECOND],
+        Duration::from_secs(1),
+        true,
+    )
+    .await;
+    assert_eq!(outcome, AppendOutcome::Unknown(UnknownReason::Deadline));
+    assert_eq!(deliveries, [FIRST, SECOND]);
+    assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)));
+}
+
+#[tokio::test]
+async fn owned_stdio_eof_without_receipt_is_unknown_without_retry() {
+    let (outcome, deliveries, end) =
+        paired("eof", &[FIRST, SECOND], Duration::from_secs(5), false).await;
+    assert_eq!(outcome, AppendOutcome::Unknown(UnknownReason::Disconnected));
+    assert_eq!(deliveries, [FIRST, SECOND]);
+    assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)));
+}
+
+#[tokio::test]
+async fn owned_stdio_eof_does_not_confirm_unterminated_receipt() {
+    let (outcome, deliveries, end) = paired(
+        "truncated",
+        &[&receipt("engine", 1)],
+        Duration::from_secs(5),
+        false,
+    )
+    .await;
+    assert_eq!(outcome, AppendOutcome::Unknown(UnknownReason::Disconnected));
+    assert!(deliveries.is_empty());
+    assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)));
+}
+
+#[tokio::test]
+async fn deadline_during_partial_write_retires_both_halves() {
+    let (reader, _keep_open) = tokio::io::duplex(16);
+    let (writer, mut peer) = tokio::io::duplex(16);
+    let (driver, client, _deliveries) =
+        ExecutorStdio::new(Box::pin(reader), Box::pin(writer), NonZeroUsize::MIN);
+    let run_client = async {
+        let outcome = client
+            .append(effect(), Instant::now() + Duration::from_millis(100))
+            .await
+            .unwrap();
+        assert_eq!(outcome, AppendOutcome::Unknown(UnknownReason::Deadline));
+        assert!(matches!(
+            client
+                .append(effect(), Instant::now() + Duration::from_secs(5))
+                .await,
+            Err(BeginError::Closed)
+        ));
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(driver.run(), run_client)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(end, StdioEnd::WriteDeadline));
+    let mut prefix = Vec::new();
+    peer.read_to_end(&mut prefix).await.unwrap();
+    assert_eq!(prefix.len(), 16);
+    assert!(!prefix.contains(&10));
+}
