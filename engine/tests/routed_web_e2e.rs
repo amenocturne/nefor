@@ -468,6 +468,9 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    if local_history {
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+    }
     let captured = server_thread.join().expect("loopback fixture thread");
     assert_eq!(captured.len(), if local_history { 4 } else { 2 });
     let (baseline, reconstructed) = (&captured[0], &captured[1]);
@@ -493,13 +496,17 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
             checkpoint_turn["input"][0],
             json!({"type":"compaction", "encrypted_content":"sealed"})
         );
-        assert!(
-            captured[2].contains("new tail"),
-            "late tail must be preserved: {checkpoint_turn}"
-        );
-        assert!(
-            !captured[2].contains("accepted"),
-            "the accepted prefix is represented only by the checkpoint: {checkpoint_turn}"
+        // A message opened before acceptance closes later; the stock
+        // context still includes the accepted user tail exactly once along
+        // with the newer turn, not the pre-checkpoint prefix.
+        assert_eq!(
+            checkpoint_turn["input"],
+            json!([
+                {"type":"compaction", "encrypted_content":"sealed"},
+                user("accepted \"tail\"\\\r\n\t雪 "),
+                {"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":"new tail"}]},
+            ]),
+            "{checkpoint_turn}"
         );
         let rewound_turn: Value = serde_json::from_str(&captured[3]).expect("rewound follow-up");
         let first = if compatible {

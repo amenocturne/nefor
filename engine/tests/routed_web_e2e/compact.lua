@@ -30,11 +30,28 @@ local case = parity.new(COMPATIBLE, { service_tier = "fast" }, record)
 local provider = parity.provider
 local adapter = require("chatgpt-provider")
 local comparator = adapter.translator(provider, {})
+local function checked_translator(...)
+  local translated = adapter.translator(...)
+  if LOCAL_HISTORY then
+    local copy = require("nefor.json_copy").copy
+    local equal = require("libs.conversation-manager").domain.equal
+    local complete = translated.complete
+    translated.complete = function(request, context)
+      local oracle_request = copy(request)
+      local native = complete(request, context)
+      local stock_context = assert(case.reader:context(oracle_request.conversation_id))
+      local stock = complete(oracle_request, stock_context)
+      assert(equal(stock, native), "private provider follow-up lowering differs from stock: " .. request.request_id)
+      return native
+    end
+  end
+  return translated
+end
 local spec = require("libs.compositors.provider").spawn_spec(provider, {
   PROVIDER_BINARY, "--name", provider, "--base-url", ENDPOINT,
 }, {
   selected_provider = function() return provider end,
-  translator = adapter.translator,
+  translator = checked_translator,
   tool_gate = "unused-gate",
   static_token = "synthetic-test-token",
   conversations = local_history or case.reader,
