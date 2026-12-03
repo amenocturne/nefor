@@ -376,12 +376,13 @@ end
 -- Overrides still own ordinary routing. `session_control` is Lua-only
 -- metadata classified from the original row, not the delivered envelope.
 -- The broadcast-step bit is independent of cursor eligibility.
-local function call_to_plugin_for_batch(target, envs, entry_targets, encoded_cache)
-  local routed, targets = {}, {}
+local function call_to_plugin_for_batch(target, envs, entry_targets, encoded_cache, current_log, entry_positions)
+  local routed, targets, positions = {}, {}, {}
   for i, env in ipairs(envs) do
     if not (env.body and env.body.kind == ncp_protocol.delivery_failed.kind) then
       routed[#routed + 1] = env
       targets[#routed] = entry_targets[i]
+      positions[#routed] = entry_positions[i]
     end
   end
   envs, entry_targets = routed, targets
@@ -389,7 +390,24 @@ local function call_to_plugin_for_batch(target, envs, entry_targets, encoded_cac
   local t = plugin_transforms[target]
   local cb = t and t.to_plugin
   if cb then
-    local ok, err = pcall(cb, envs)
+    local ok, err = pcall(function()
+      if not t.fold_before_egress then return cb(envs) end
+      -- An opted-in wrapper owns its ordered view at the original position
+      -- of each routed envelope, not at the end of the broker's batch.
+      -- Read prior/seeded broadcast facts as state, never as peer egress.
+      for i, env in ipairs(envs) do
+        local through = assert(positions[i], "missing egress source position")
+        for index = t.fold_hwm + 1, through do
+          local entry = current_log[index]
+          if replay.broadcast_step(entry) then
+            t.fold_before_egress({ origin = entry.origin, payload = entry.payload,
+              historical = entry.historical, ts = entry.ts })
+          end
+          t.fold_hwm = index
+        end
+        cb({ env })
+      end
+    end)
     if not ok then
       -- Classify the failing operation, not the effects of earlier callback work.
       local error_kind = nefor.engine.error_kind(err)
@@ -418,8 +436,8 @@ end
 replay_prior_events = function(target, current_log)
   local history = ready_plugins[target]
   local envs = {}
-  local entry_targets = {}
-  for i, entry in ipairs(current_log) do
+  local entry_targets, entry_positions = {}, {}
+  for index, entry in ipairs(current_log) do
     if not entry.historical and entry.origin == "step" then
       -- Only re-deliver to this peer if the original emission was a
       -- broadcast (target nil) or addressed at this peer. Targeted
@@ -431,7 +449,7 @@ replay_prior_events = function(target, current_log)
             and decoded.body.kind ~= private_tool_marker then
           local current_replay, frame = history(entry, decoded)
           local session_control = replay.bus_control(entry, decoded)
-          if dispatch_route and not call_route(dispatch_route, dispatch_route_with_index, decoded, target, "attach", i) then goto next_entry end
+          if dispatch_route and not call_route(dispatch_route, dispatch_route_with_index, decoded, target, "attach", index) then goto next_entry end
           local from = (type(decoded.from) == "string") and decoded.from or "engine"
           local transform = plugin_transforms[target]
           local pure = transform == nil or transform.to_plugin == nil
@@ -447,12 +465,13 @@ replay_prior_events = function(target, current_log)
             original_broadcast_step = replay.original_broadcast_step(entry),
           }
           entry_targets[#entry_targets + 1] = entry.target
+          entry_positions[#envs] = index
         end
       end
     end
     ::next_entry::
   end
-  call_to_plugin_for_batch(target, envs, entry_targets)
+  call_to_plugin_for_batch(target, envs, entry_targets, nil, current_log, entry_positions)
 end
 
 -- ------------------------------------------------------------------
@@ -700,11 +719,11 @@ function M.dispatch(current_log, route, with_index)
   --   per_peer_targets[name] = { entry.target1, ... }  (parallel array)
   local plugins_snapshot = nefor.engine.plugins()
   local per_peer_envs = {}
-  local per_peer_targets = {}
+  local per_peer_targets, per_peer_positions = {}, {}
   for _, name in ipairs(plugins_snapshot) do
     if ready_plugins[name] then
       per_peer_envs[name] = {}
-      per_peer_targets[name] = {}
+      per_peer_targets[name], per_peer_positions[name] = {}, {}
     end
   end
 
@@ -726,7 +745,7 @@ function M.dispatch(current_log, route, with_index)
               env.replay_frame = nil
               env.original_broadcast_step = nil
               envs[#envs + 1] = env
-              per_peer_targets[name][#envs] = name
+              per_peer_targets[name][#envs], per_peer_positions[name][#envs] = name, i
             end
           end
         end
@@ -780,6 +799,7 @@ function M.dispatch(current_log, route, with_index)
             end
             local tgts = per_peer_targets[name]
             tgts[#tgts + 1] = entry.target
+            per_peer_positions[name][#envs] = i
           end
           ::next_peer::
         end
@@ -795,7 +815,8 @@ function M.dispatch(current_log, route, with_index)
   local encoded_cache = {}
   for _, name in ipairs(plugins_snapshot) do
     if ready_plugins[name] then
-      call_to_plugin_for_batch(name, per_peer_envs[name], per_peer_targets[name], encoded_cache)
+      call_to_plugin_for_batch(name, per_peer_envs[name], per_peer_targets[name], encoded_cache,
+        current_log, per_peer_positions[name])
     end
   end
 
@@ -813,6 +834,7 @@ local SPAWN_VALID_KEYS = {
   from_plugin = true,
   to_plugin   = true,
   to_plugin_readonly = true,
+  fold_before_egress = true,
 }
 
 function M.spawn(cfg)
@@ -826,6 +848,10 @@ function M.spawn(cfg)
   local from_plugin = cfg.from_plugin
   local to_plugin   = cfg.to_plugin
   local to_plugin_readonly = cfg.to_plugin_readonly
+  local fold_before_egress = cfg.fold_before_egress
+  if fold_before_egress ~= nil and (type(fold_before_egress) ~= "function" or type(to_plugin) ~= "function") then
+    error("ncp.spawn: 'fold_before_egress' requires a function and a 'to_plugin' callback", 2)
+  end
   if to_plugin_readonly ~= nil and type(to_plugin_readonly) ~= "boolean" then
     error("ncp.spawn: 'to_plugin_readonly' must be a boolean or nil", 2)
   end
@@ -859,6 +885,7 @@ function M.spawn(cfg)
     from_plugin    = from_plugin,
     to_plugin      = to_plugin,
     to_plugin_readonly = to_plugin_readonly == true,
+    fold_before_egress = fold_before_egress, fold_hwm = 0,
   }
 
   nefor.plugins.spawn({

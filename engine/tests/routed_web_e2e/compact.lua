@@ -12,13 +12,9 @@ actor.install()
 
 local parity = dofile(ROOT .. "/tests/lua/conversation-manager/compaction_parity_fixture.lua")
 local emit = require("core.envelope").emit_as
-local local_history, record, observe_pending
+local local_history, record
 if LOCAL_HISTORY then
   local_history = dofile(ROOT .. "/engine/tests/provider_history_witness/ordered-history.lua").new()
-  nefor.bus.on_fold(function(entry)
-    local_history.observe(entry)
-    if observe_pending then observe_pending() end
-  end)
   local session_id = "compaction-parity"
   emit("sessions", nil, { kind = "sessions.session_start", session_id = session_id, producer_id = "native-loopback" })
   record = function(event)
@@ -57,6 +53,8 @@ local spec = require("libs.compositors.provider").spawn_spec(provider, {
   conversations = local_history or case.reader,
 })
 
+if LOCAL_HISTORY then spec.fold_before_egress = local_history.observe end
+
 local function finish(code, reason)
   io.stderr:write(reason, "\n")
   nefor.engine.shutdown { code = code, reason = reason, grace_ms = 1000 }
@@ -86,31 +84,15 @@ end
 actor.spawn(spec)
 
 local started = false
-local pending
 local function generate(id)
-  -- This fixture's source actor can append facts and request generation in
-  -- the same pass. NCP egress can run before independent on_fold callbacks.
-  -- Observe the expected accepted position first; this is a test barrier,
-  -- not an implementation of readiness in production.
-  assert(not pending)
-  pending = { id = id, sequence = case.live().watermark }
-  local context, err = local_history:context(case.id)
-  assert(context, err and err.code)
-  io.stderr:write(id .. " scheduled, local=" .. context.watermark .. " target=" .. pending.sequence .. "\n")
-end
-observe_pending = function()
-  if not pending then return end
-  local context, err = local_history:context(case.id)
-  assert(context, err and err.code)
-  if context.watermark < pending.sequence then return end
-  local id, watermark = pending.id, pending.sequence
-  assert(context.watermark == watermark, "history advanced beyond the requested accepted position")
-  pending = nil
-  io.stderr:write(id .. " folded at " .. watermark .. "\n")
+  -- Deliberately append the invocation in the same pass as its source facts.
+  -- The provider must fold that prefix itself, before facing a later row.
+  local current = case.live()
   emit("conversation-manager", nil, { kind = "conversation.provider.invoke", request_id = id,
-    provider = provider, model = parity.model, conversation_id = case.id, watermark = watermark,
+    provider = provider, model = parity.model, conversation_id = case.id, watermark = current.watermark,
     approval_policy = "Default", provider_options = { service_tier = "fast" } })
 end
+
 actor.spawn {
   name = "compaction-parity-driver",
   receive_msg = function(entry)

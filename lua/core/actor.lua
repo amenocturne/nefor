@@ -126,6 +126,7 @@ function M.spawn(spec)
         from_plugin    = spec.from_plugin,
         to_plugin      = spec.to_plugin,
         to_plugin_readonly = spec.to_plugin_readonly,
+        fold_before_egress = spec.fold_before_egress,
       }
     else
       nefor.plugins.spawn {
