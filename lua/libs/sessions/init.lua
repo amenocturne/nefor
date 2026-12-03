@@ -427,8 +427,10 @@ local function new(options, test_hooks)
               or "unexpected EOF before sampled session size")
             return
           end
-          local ok, row = pcall(json.decode, line)
-          if ok then decoded = row end
+          if line:sub(1, 12) ~= [[{"_session":]] then
+            local ok, row = pcall(json.decode, line)
+            if ok then decoded = row end
+          end
         end
         local after = cursor()
         if after == nil then return end
@@ -438,6 +440,7 @@ local function new(options, test_hooks)
         end
 
         if type(decoded) == "table" and decoded.origin == "step" and type(decoded.payload) == "string" then
+          if snapshot and decoded.target == snapshot.null then decoded.target = nil end
           local saved = event.decode(decoded)
           if saved and replay.bus_control(decoded, saved.decoded) == session_protocol.session_start.kind
               and saved.body.session_id == session_id then
@@ -560,12 +563,13 @@ local function new(options, test_hooks)
       while offsets[#rows] < total do
         local index = #rows + 1
         local row = read_row(index + 1)
-        nefor.engine.check_log_entry(row)
+        local valid, err = pcall(nefor.engine.check_log_entry, row)
+        if not valid then error(("invalid session row at line %d: %s"):format(index + 1, err), 0) end
         rows[index], offsets[index] = row, assert(reader:seek())
       end
       assert(offsets[#rows] == total, "session file changed during import")
       validate_import(rows)
-      return { rows = rows, offsets = offsets }
+      return { rows = rows, offsets = offsets, null = json.decode("null") }
     end)
     if not ok then return nil, "Session import failed: " .. tostring(snapshot) end
     return snapshot

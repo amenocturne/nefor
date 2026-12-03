@@ -46,7 +46,7 @@ local function install(expected, replacement, current_id)
   outputs, bus, shutdowns, errors, preflights = {}, {}, {}, {}, {}
   example.install {
     command = 'connector', channel = 'channel', tool_gate = 'custom-gate', provider_peers = { ['mock-plugin'] = true },
-    expected_opening = expected, replacement = replacement, validate_import = validate,
+    expected_opening = expected, replacement = replacement, validate_import = validate, startup_mode = 'auto',
     sessions = {
       producer_id = function() return 'recorder' end,
       current_id = function() if current_id ~= false then return 'current' end end,
@@ -192,6 +192,41 @@ local function activation_failure(fields, from, flags)
   event(body, from or 'sessions', flags)
 end
 
+-- An initial resume can have the same kind of request ID as a replacement.
+-- Only an original correlated recorder rejection plus private pipe input permits recovery.
+install(expected, false, false)
+local recovery = { resume = 'saved', request_id = 'retry', permission_mode = 'yolo', recover = expected }
+input { next_session = recovery }
+activation_failure({request_id = 'different'})
+activation_failure({producer_id = 'different'})
+activation_failure({resume_id = 'different'})
+activation_failure({session_id = 'different'})
+activation_failure({}, 'impostor')
+activation_failure({}, nil, { historical = true })
+activation_failure({}, nil, { target = 'nefor-tui' })
+activation_failure({}, nil, { origin = 'plugin' })
+input { next_session = recovery }
+assert(#outputs == 0 and #preflights == 0 and #shutdowns == 0)
+activation_failure()
+activation_failure()
+assert(#outputs == 1 and outputs[1].body.kind == outcomes.startup_rejected and not on_timeout)
+input { input = chat.submitted { text = 'blocked after failure' } }
+event(recovery, 'nefor-tui')
+input { next_session = { resume = 'saved', request_id = 'retry', permission_mode = 'auto' } }
+input { next_session = { resume = 'saved', request_id = expected.request_id, recover = expected } }
+input { next_session = { resume = 'saved', request_id = 'retry', recover = { request_id = expected.request_id } } }
+assert(#outputs == 1 and #bus == 0 and #preflights == 0 and #shutdowns == 0)
+input { next_session = { resume = 'bad', request_id = 'bad-retry', recover = expected } }
+assert(outputs[2].body.kind == outcomes.preflight_rejected and #preflights == 1 and #shutdowns == 0)
+input { next_session = recovery }
+input { next_session = recovery }
+assert(#outputs == 3 and #preflights == 2 and #shutdowns == 0 and #bus == 0)
+assert(outputs[3].next_session.permission_mode == 'auto' and outputs[3].next_session.request_id == 'retry'
+  and outputs[3].next_session.recover == nil)
+input { accepted = true }
+input { accepted = true }
+assert(#shutdowns == 1 and shutdowns[1].code == 0 and #bus == 0, 'unopened recovery must not request flush')
+
 install(expected, true, false)
 for _, wrong in ipairs {
   {producer_id = 'old'}, {session_id = 'wrong'}, {request_id = 'stale'}, {resume_id = 'stale'},
@@ -253,11 +288,6 @@ event(sessions.session_start { session_id = 'current', producer_id = 'recorder',
 event(fresh, 'sessions')
 input { input = chat.submitted { text = 'opened' } }
 assert(#outputs == 1 and #shutdowns == 0 and #bus == 1)
-
--- A request ID can also belong to a nonreplacement initial resume.
-install(expected, false, false)
-activation_failure()
-assert(#outputs == 0 and #shutdowns == 0 and not on_timeout)
 
 -- A resume can fail before the recorder allocates a resume ID. Only exact absence matches.
 local original_expected = expected
