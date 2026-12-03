@@ -25,7 +25,7 @@
 //! / replay are owned by `lua/libs/sessions`.
 
 use std::collections::HashMap;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use super::executor_append::{EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME};
+use super::executor_replay::{LogFrame, EXECUTOR_LOG};
 use crate::event_log::{LogEntry, Origin};
 use crate::events::{EventBus, EventName, EventPayload, SHUTDOWN};
 use crate::lua::bindings::{EngineOps, SendTarget};
@@ -54,6 +55,7 @@ pub struct BrokerShared {
     /// (`Origin::Plugin`) and outbound (`Origin::Step`), in routing order.
     /// Passed to the Lua dispatch hook as `current_log`.
     pub event_log: Vec<LogEntry>,
+    replay_declared: bool,
     /// Unbounded sender onto each connected plugin's writer queue, keyed by
     /// plugin name. Populated by [`Broker::attach_transport`] and cleared
     /// when the connection tears down.
@@ -122,6 +124,7 @@ impl BrokerShared {
     pub fn new() -> Self {
         Self {
             event_log: Vec::new(),
+            replay_declared: false,
             conns: HashMap::new(),
             shutdown_request: None,
         }
@@ -151,7 +154,7 @@ impl BrokerOps {
 impl EngineOps for BrokerOps {
     fn seed_log(&self, entries: Vec<LogEntry>) -> mlua::Result<()> {
         let mut guard = lock_shared(&self.shared);
-        if !guard.event_log.is_empty() {
+        if guard.replay_declared || !guard.event_log.is_empty() {
             return Err(mlua::Error::runtime("cannot seed a nonempty log"));
         }
         guard.event_log = entries;
@@ -374,7 +377,7 @@ fn decode_executor_event(line: &str) -> Option<serde_json::Map<String, Value>> {
         return None;
     };
     match event.get("kind").and_then(Value::as_str) {
-        Some(EXECUTOR_APPEND | EXECUTOR_APPEND_OUTCOME) => None,
+        Some(EXECUTOR_APPEND | EXECUTOR_APPEND_OUTCOME | EXECUTOR_LOG) => None,
         _ => Some(event),
     }
 }
@@ -386,6 +389,19 @@ struct OwnedExecutor {
     // and no re-execution for a repeated ID, including after a lost reply.
     last_append_id: Option<NonZeroU64>,
     writer: mpsc::UnboundedSender<ConnectionOutbound>,
+    replay: Option<ExecutorReplay>,
+}
+
+struct ExecutorReplay {
+    through: usize,
+    sent: usize,
+    marker_sent: bool,
+    in_flight: Option<ReplayWrite>,
+}
+
+struct ReplayWrite {
+    deadline: Instant,
+    flushed: oneshot::Receiver<()>,
 }
 
 /// The executor wait observation and the independent result of draining peers.
@@ -711,6 +727,26 @@ impl Broker {
         name: PluginName,
         argv: Vec<String>,
     ) -> Result<ConnectionId, BrokerError> {
+        self.declare_executor(name, argv, false)
+    }
+
+    /// Declare an executor that receives only the private ordered log and
+    /// append outcomes. Seed the log before this call; its current length is
+    /// the fixed historical watermark, including any pre-launch rows.
+    pub fn declare_lua_executor_with_replay(
+        &mut self,
+        name: PluginName,
+        argv: Vec<String>,
+    ) -> Result<ConnectionId, BrokerError> {
+        self.declare_executor(name, argv, true)
+    }
+
+    fn declare_executor(
+        &mut self,
+        name: PluginName,
+        argv: Vec<String>,
+        with_replay: bool,
+    ) -> Result<ConnectionId, BrokerError> {
         if self.executor.is_some() || self.conns_by_id.values().any(|record| record.name == name) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
@@ -724,14 +760,115 @@ impl Broker {
             kind: PluginKind::Command(argv),
         };
         let transport = spawn_plugin(&spec)?;
-        let (connection, writer) = self.attach_managed_transport(transport, spec.name);
+        let (connection, writer) = self.attach_managed_transport(transport, spec.name.clone());
+        let replay = with_replay.then(|| {
+            let mut guard = lock_shared(&self.shared);
+            guard.replay_declared = true;
+            // Legacy name-addressed deliveries cannot impersonate log control
+            // frames or duplicate the canonical stream on this connection.
+            guard.conns.remove(&spec.name);
+            ExecutorReplay {
+                through: guard.event_log.len(),
+                sent: 0,
+                marker_sent: false,
+                in_flight: None,
+            }
+        });
         self.executor = Some(OwnedExecutor {
             connection,
             outcome: None,
             last_append_id: None,
             writer,
+            replay,
         });
         Ok(connection)
+    }
+
+    fn stop_replay(&mut self, kind: &str) {
+        if let Some(executor) = &mut self.executor {
+            if let Some(replay) = &mut executor.replay {
+                replay.in_flight = None;
+            }
+            let id = executor.connection;
+            if let Some(record) = self.conns_by_id.get(&id) {
+                record.writer.abort();
+            }
+            self.transport_failed(id, "executor_log", kind);
+        }
+    }
+
+    fn pump_replay(&mut self) {
+        if self.accepted_ingress_remaining.is_some() {
+            return;
+        }
+        let Some(executor) = &mut self.executor else {
+            return;
+        };
+        let Some(replay) = &mut executor.replay else {
+            return;
+        };
+        if !self
+            .conns_by_id
+            .get(&executor.connection)
+            .is_some_and(|record| !record.closing)
+        {
+            return;
+        }
+        if let Some(write) = &replay.in_flight {
+            if Instant::now() >= write.deadline {
+                self.stop_replay("write_deadline");
+            }
+            return;
+        }
+        let frame = if replay.sent == replay.through && !replay.marker_sent {
+            LogFrame::SnapshotEnd {
+                through: replay.through,
+            }
+        } else {
+            let Some(row) = lock_shared(&self.shared)
+                .event_log
+                .get(replay.sent)
+                .cloned()
+            else {
+                return;
+            };
+            let Some(position) = replay.sent.checked_add(1).and_then(NonZeroUsize::new) else {
+                return;
+            };
+            if replay.marker_sent {
+                LogFrame::Live { position, row }
+            } else {
+                LogFrame::Historical { position, row }
+            }
+        };
+        let line = match frame.encode() {
+            Ok(line) => line,
+            Err(error) => {
+                self.stop_replay(error.kind());
+                return;
+            }
+        };
+        let (credit, flushed) = oneshot::channel();
+        if executor
+            .writer
+            .send(ConnectionOutbound::SendTracked(line, credit))
+            .is_err()
+        {
+            self.stop_replay("writer_closed");
+            return;
+        }
+        // Bound broker-side replay to one encoded row, even when the child
+        // stops reading and other peers keep appending to the canonical log.
+        replay.in_flight = Some(ReplayWrite {
+            deadline: Instant::now() + Duration::from_secs(2),
+            flushed,
+        });
+        match frame {
+            LogFrame::SnapshotEnd { .. } => replay.marker_sent = true,
+            LogFrame::Historical { position, .. } | LogFrame::Live { position, .. } => {
+                replay.sent = position.get()
+            }
+        }
     }
 
     fn observe_executor_loss(&mut self, id: ConnectionId) -> Option<&mut OwnedExecutor> {
@@ -829,6 +966,9 @@ impl Broker {
                 self.drain_pending_dispatch();
             }
 
+            if shutdown_grace.is_none() {
+                self.pump_replay();
+            }
             let dispatch_pending = self.has_pending_dispatch();
             // Close and process accounting keep their existing deadlines;
             // only pending log delivery can defer this early return.
@@ -872,37 +1012,59 @@ impl Broker {
                 }
             }
 
-            tokio::select! {
-                Some(callback) = self.runtime_callbacks.recv(), if shutdown_grace.is_none() => {
-                    self.handle_runtime_callbacks(callback);
-                }
-                Some((conn_id, msg)) = self.inbound_rx.recv() => {
-                    self.handle_inbound_tick(conn_id, msg).await;
-                }
-                Some(conn_id) = self.writer_rx.recv() => {
-                    self.settle_writer_failure(conn_id).await;
-                }
-                Some((conn_id, outcome)) = self.exit_rx.recv() => {
-                    self.handle_exit(conn_id, outcome).await;
-                }
-                Some(()) = self.interrupt_rx.recv(), if shutdown_grace.is_none() => {
-                    tracing::info!("external interrupt received; reporting to composition");
-                    self.queue_engine_envelope(serde_json::json!({
-                        "kind": "engine.interrupt_requested",
-                        "signal": "SIGINT",
-                    }));
-                    self.drain_engine_envelopes();
-                }
-                Some(request) = self.shutdown_rx.recv(), if shutdown_grace.is_none() => {
-                    tracing::info!(code = request.code, reason = %request.reason, grace_ms = request.grace_ms, "engine shutdown requested");
-                    shutdown_grace = Some(request.grace_ms);
-                    shutdown_deadline = Some(Instant::now() + Duration::from_millis(request.grace_ms));
-                    self.begin_shutdown();
-                }
-                _ = tokio::time::sleep(sleep_dur) => {
-                    // Loop iteration to re-check shutdown or advance a deferred task.
+            // Replay writer progress wakes the broker without keeping the
+            // actor scheduler or lifecycle branches waiting on a pipe.
+            let replay_write = self
+                .executor
+                .as_mut()
+                .and_then(|executor| executor.replay.as_mut())
+                .and_then(|replay| replay.in_flight.as_mut());
+            let replay_active =
+                shutdown_grace.is_none() && self.accepted_ingress_remaining.is_none();
+            if let Some(write) = &replay_write {
+                if replay_active {
+                    sleep_dur =
+                        sleep_dur.min(write.deadline.saturating_duration_since(Instant::now()));
                 }
             }
+            tokio::select! {
+            result = async { match replay_write {
+                Some(write) if replay_active => (&mut write.flushed).await,
+                _ => std::future::pending().await,
+            } } => {
+                if result.is_err() { self.stop_replay("writer_closed"); }
+                else if let Some(replay) = self.executor.as_mut().and_then(|executor| executor.replay.as_mut()) { replay.in_flight = None; }
+            }
+            Some(callback) = self.runtime_callbacks.recv(), if shutdown_grace.is_none() => {
+                            self.handle_runtime_callbacks(callback);
+                        }
+                        Some((conn_id, msg)) = self.inbound_rx.recv() => {
+                            self.handle_inbound_tick(conn_id, msg).await;
+                        }
+                        Some(conn_id) = self.writer_rx.recv() => {
+                            self.settle_writer_failure(conn_id).await;
+                        }
+                        Some((conn_id, outcome)) = self.exit_rx.recv() => {
+                            self.handle_exit(conn_id, outcome).await;
+                        }
+                        Some(()) = self.interrupt_rx.recv(), if shutdown_grace.is_none() => {
+                            tracing::info!("external interrupt received; reporting to composition");
+                            self.queue_engine_envelope(serde_json::json!({
+                                "kind": "engine.interrupt_requested",
+                                "signal": "SIGINT",
+                            }));
+                            self.drain_engine_envelopes();
+                        }
+                        Some(request) = self.shutdown_rx.recv(), if shutdown_grace.is_none() => {
+                            tracing::info!(code = request.code, reason = %request.reason, grace_ms = request.grace_ms, "engine shutdown requested");
+                            shutdown_grace = Some(request.grace_ms);
+                            shutdown_deadline = Some(Instant::now() + Duration::from_millis(request.grace_ms));
+                            self.begin_shutdown();
+                        }
+                        _ = tokio::time::sleep(sleep_dur) => {
+                            // Loop iteration to re-check shutdown or advance a deferred task.
+                        }
+                    }
         }
     }
 
@@ -1057,7 +1219,11 @@ impl Broker {
                         }
                     }
                     // A child never supplies its own append outcome.
-                    Some(EXECUTOR_APPEND_OUTCOME) => {}
+                    Some(EXECUTOR_APPEND_OUTCOME | EXECUTOR_LOG) => {}
+                    _ if self
+                        .executor
+                        .as_ref()
+                        .is_some_and(|exec| exec.replay.is_some()) => {}
                     _ => raw.push(line),
                 }
             }
@@ -1105,6 +1271,13 @@ impl Broker {
         executor.last_append_id = Some(request_id);
         let ts = Timestamp::now();
         let outcome = match decode_executor_event(line) {
+            _ if executor
+                .replay
+                .as_ref()
+                .is_some_and(|replay| !replay.marker_sent) =>
+            {
+                json!({"kind": "rejected", "reason": "replay_incomplete"})
+            }
             Some(event) => {
                 let payload = Envelope::event(record.name.clone(), ts.clone(), event).to_line();
                 match append_step(&self.shared, None, payload, &ts) {
@@ -1473,7 +1646,12 @@ impl Broker {
         record.close_deadline = Some(Instant::now() + Duration::from_millis(2000));
         let name = record.name.clone();
         let mut guard = lock_shared(&self.shared);
-        if let Some(sender) = guard.conns.remove(&name) {
+        if let Some(sender) = guard.conns.remove(&name).or_else(|| {
+            self.executor
+                .as_ref()
+                .filter(|exec| exec.connection == id && exec.replay.is_some())
+                .map(|exec| exec.writer.clone())
+        }) {
             let _ = sender.send(ConnectionOutbound::Close);
         }
     }

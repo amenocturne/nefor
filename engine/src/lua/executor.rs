@@ -2,7 +2,14 @@
 //! owned stdio halves and the Lua chunk; this module neither spawns nor looks
 //! up a process, owns no log, and is not on any installed launch route.
 
-use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{
+    num::NonZeroUsize,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use mlua::{Lua, LuaSerdeExt, Table};
 use serde_json::{Map, Value};
@@ -10,6 +17,7 @@ use tokio::{sync::Mutex, time::Instant};
 
 use crate::ncp::{
     executor_append::{AppendOutcome, UnknownReason},
+    executor_replay::{LogFrame, ReplayCursor},
     executor_stdio::{ExecutorStdio, StdioEnd},
     transport::{BoxedReader, BoxedWriter},
 };
@@ -20,9 +28,10 @@ pub enum LuaExecutorEnd {
     Transport(StdioEnd),
 }
 
-/// Run one Lua chunk and its append/delivery bindings. The chunk pulls raw
-/// deliveries in wire order and decides how to fold history; receipts never
-/// enter that stream. No Lua callback can run implicitly while an append waits.
+/// Run a Lua chunk against an explicitly declared log-stream connection.
+/// Historical rows can be folded but cannot append. The snapshot marker
+/// enables appends only once the chunk has consumed the complete prefix.
+/// No Lua callback can run implicitly while an append waits.
 /// The result describes only local execution, not child wait or broker drain.
 pub async fn run(
     reader: BoxedReader,
@@ -38,13 +47,26 @@ pub async fn run(
     super::bindings::install_json(&lua, &nefor)?;
     let executor = lua.create_table()?;
     let append = Arc::new(append);
+    let cursor = Arc::new(std::sync::Mutex::new(ReplayCursor::default()));
+    let ended = Arc::new(AtomicBool::new(false));
+    let append_cursor = Arc::clone(&cursor);
+    let append_ended = Arc::clone(&ended);
 
     executor.set(
         "append",
         lua.create_async_function(move |lua, event: Table| {
             let append = Arc::clone(&append);
+            let live = append_cursor.lock().is_ok_and(|cursor| cursor.is_live());
+            let ended = Arc::clone(&append_ended);
             let event = lua.from_value::<Map<String, Value>>(mlua::Value::Table(event));
             async move {
+                if !live || ended.load(Ordering::Relaxed) {
+                    return Ok((
+                        None,
+                        Some("not_submitted"),
+                        Some("ordered log is not live".into()),
+                    ));
+                }
                 let deadline = Instant::now() + append_budget;
                 match append.append(event?, deadline).await {
                     Ok(AppendOutcome::Appended(position)) => Ok((Some(position.get()), None, None)),
@@ -68,15 +90,32 @@ pub async fn run(
         })?,
     )?;
     let deliveries = Arc::new(Mutex::new(deliveries));
+    let log_ended = Arc::clone(&ended);
     executor.set(
-        "next_delivery",
-        lua.create_async_function(move |_, ()| {
+        "next_log",
+        lua.create_async_function(move |lua, ()| {
             let deliveries = Arc::clone(&deliveries);
+            let cursor = Arc::clone(&cursor);
+            let ended = Arc::clone(&log_ended);
             async move {
                 let mut queue = deliveries
                     .try_lock()
                     .map_err(|_| mlua::Error::runtime("another Lua delivery read is pending"))?;
-                Ok(queue.recv().await)
+                let wire = queue.recv().await;
+                let frame = if ended.load(Ordering::Relaxed) {
+                    None
+                } else {
+                    wire.as_deref().and_then(LogFrame::decode)
+                };
+                let mut cursor = cursor
+                    .lock()
+                    .map_err(|_| mlua::Error::runtime("ordered log cursor poisoned"))?;
+                if !cursor.observe(frame.as_ref()) {
+                    return Err(mlua::Error::runtime(
+                        "ordered executor log interrupted or invalid",
+                    ));
+                }
+                lua.to_value(&frame)
             }
         })?,
     )?;
@@ -88,8 +127,9 @@ pub async fn run(
     tokio::select! {
         biased;
         end = driver.run() => {
-            // EOF can be what resolves the current Lua call. Let Lua observe
-            // unknown and drain deliveries already accepted by the FIFO.
+            // EOF can resolve a pending append as unknown. Do not expose a
+            // queued replay prefix as usable after detecting transport loss.
+            ended.store(true, Ordering::Relaxed);
             chunk.await?;
             Ok(LuaExecutorEnd::Transport(end))
         }

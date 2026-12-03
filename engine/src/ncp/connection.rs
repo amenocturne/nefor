@@ -50,6 +50,8 @@ pub enum ConnectionOutbound {
     /// trailing `\n` (or whatever framing the wire expects) — the writer
     /// does not add one.
     Send(String),
+    /// A private delivery that grants the producer credit only after flush.
+    SendTracked(String, tokio::sync::oneshot::Sender<()>),
     /// Send a pre-ordered batch without applying the live-traffic overflow
     /// policy to any of its lines. The writer still drains earlier sends
     /// first and later sends (including `Close`) only after the full batch.
@@ -321,12 +323,15 @@ async fn run_writer(
             }
         }
 
-        if let Some(line) = pop_next_line(&mut q, &mut queued_live) {
+        if let Some((line, flushed)) = pop_next_line(&mut q, &mut queued_live) {
             writer
                 .write_all(line.as_bytes())
                 .await
                 .map_err(|_| WriterEnd::WriteIo)?;
             writer.flush().await.map_err(|_| WriterEnd::FlushIo)?;
+            if let Some(flushed) = flushed {
+                let _ = flushed.send(());
+            }
             continue;
         }
 
@@ -350,11 +355,16 @@ fn enqueue(
     message: ConnectionOutbound,
 ) -> Result<bool, WriterEnd> {
     match message {
-        ConnectionOutbound::Send(payload) => {
+        message @ (ConnectionOutbound::Send(_) | ConnectionOutbound::SendTracked(..)) => {
+            let (payload, flushed) = match message {
+                ConnectionOutbound::Send(payload) => (payload, None),
+                ConnectionOutbound::SendTracked(payload, flushed) => (payload, Some(flushed)),
+                _ => unreachable!(),
+            };
             if *queued_live >= cap {
                 return Err(WriterEnd::QueueOverflow);
             }
-            q.push_back(QueuedOutbound::Live(payload));
+            q.push_back(QueuedOutbound::Live(payload, flushed));
             *queued_live += 1;
         }
         ConnectionOutbound::SendLosslessBatch(payloads) => {
@@ -368,25 +378,28 @@ fn enqueue(
 }
 
 enum QueuedOutbound {
-    Live(String),
+    Live(String, Option<tokio::sync::oneshot::Sender<()>>),
     Batch(VecDeque<String>),
 }
 
-fn pop_next_line(queue: &mut VecDeque<QueuedOutbound>, queued_live: &mut usize) -> Option<String> {
+fn pop_next_line(
+    queue: &mut VecDeque<QueuedOutbound>,
+    queued_live: &mut usize,
+) -> Option<(String, Option<tokio::sync::oneshot::Sender<()>>)> {
     match queue.front_mut()? {
-        QueuedOutbound::Live(_) => {
-            let QueuedOutbound::Live(line) = queue.pop_front()? else {
+        QueuedOutbound::Live(..) => {
+            let QueuedOutbound::Live(line, flushed) = queue.pop_front()? else {
                 unreachable!();
             };
             *queued_live = queued_live.saturating_sub(1);
-            Some(line)
+            Some((line, flushed))
         }
         QueuedOutbound::Batch(lines) => {
             let line = lines.pop_front();
             if lines.is_empty() {
                 queue.pop_front();
             }
-            line
+            line.map(|line| (line, None))
         }
     }
 }

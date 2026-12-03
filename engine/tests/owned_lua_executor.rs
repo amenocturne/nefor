@@ -22,7 +22,7 @@ mod unix {
         event_log::{LogEntry, Origin},
         events::EventBus,
         lua::{
-            bindings::{EngineOps, SendTarget},
+            bindings::EngineOps,
             executor::{self, LuaExecutorEnd},
             LuaHost,
         },
@@ -39,7 +39,7 @@ mod unix {
     use nefor_protocol::{Envelope, PluginName, Timestamp};
     use serde_json::{json, Value};
     use tokio::{
-        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        io::{duplex, split, AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::unix::pipe,
         time::timeout,
     };
@@ -54,7 +54,11 @@ mod unix {
                     // Fixture status only; exercise a real nonzero OS wait fact.
                     std::process::exit(23);
                 }
-                Some("owned-child-deadline") => {
+Some("owned-child-stalled") => std::future::pending::<()>().await,
+Some("owned-child-overflow") => {
+    assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua"), Duration::from_secs(4)).await, LuaExecutorEnd::Transport(StdioEnd::DeliveryOverflow)));
+}
+Some("owned-child-deadline") => {
                     assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua"), Duration::from_millis(500)).await, LuaExecutorEnd::ChunkReturned));
                 }
                 Some("owned-child-eof") => {
@@ -63,7 +67,9 @@ mod unix {
                 _ => {
                     timeout(TEST_LIMIT, real_broker()).await.expect("broker and Lua child did not finish");
                     println!("ok: owned Lua child, authoritative row, ordered history/live, OS status and drain");
-                    for (mode, reason) in [("owned-child-deadline", "deadline"), ("owned-child-eof", "disconnected")] {
+                    timeout(TEST_LIMIT, stalled_pipe()).await.expect("stalled child was not reaped");
+                    println!("ok: blocked replay pipe fails closed and actual wait reports signal");
+                    for (mode, reason) in [("owned-child-deadline", "deadline"), ("owned-child-eof", "disconnected"), ("owned-child-overflow", "overflow")] {
                         timeout(TEST_LIMIT, controlled_endpoint(mode, reason)).await.expect("endpoint and Lua child did not finish");
                         println!("ok: {reason} is unknown with one submission");
                     }
@@ -112,7 +118,7 @@ mod unix {
         Envelope::event(from, Timestamp::now(), event.as_object().unwrap().clone()).to_line()
     }
 
-    async fn real_broker() {
+    async fn fixture_broker(source: &str) -> (Arc<Mutex<BrokerShared>>, Arc<BrokerOps>, Broker) {
         let shared = Arc::new(Mutex::new(BrokerShared::new()));
         let ops = Arc::new(BrokerOps::new(Arc::clone(&shared)));
         let dir = tempfile::tempdir().unwrap();
@@ -123,42 +129,67 @@ mod unix {
             DataDir::new(dir.path().into()),
         )
         .unwrap();
-        host.exec_str("broker-fixture.lua", "function dispatch(log) end")
-            .unwrap();
+        host.exec_str("broker-fixture.lua", source).unwrap();
         host.cache_dispatch().unwrap();
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let broker = Broker::new(Arc::clone(&shared), host);
+        (shared, ops, broker)
+    }
+
+    async fn real_broker() {
+        let (shared, ops, mut broker) = fixture_broker(
+            r#"
+        function dispatch(log) end
+        function invoke_from_plugin(source, line)
+            assert(source == 'mock-input')
+            nefor.engine.send(line)
+        end
+    "#,
+        )
+        .await;
         let executor = name("lua-worker");
-        let connection = broker
-            .declare_lua_executor(executor.clone(), argv("owned-child-committed"))
-            .unwrap();
-        // History marking and fan-out are fixture composition, not a new
-        // replay protocol. Seed once and deliver that very row as a prefix.
         let prior = LogEntry {
             ts: Timestamp::now().to_iso8601(),
             historical: true,
-            origin: Origin::Step,
-            target: None,
+            origin: Origin::Plugin(name("mock-input")),
+            target: Some(name("saved-target")),
             payload: envelope(
                 PluginName::engine(),
-                json!({"kind": "fixture.input", "delta": 5, "historical": true}),
+                json!({"kind": "fixture.input", "delta": 5}),
             ),
         };
-        let history = prior.payload.clone();
         ops.seed_log(vec![prior]).unwrap();
-        ops.deliver_batch(executor.clone(), vec![history]).unwrap();
-        let live = envelope(
-            PluginName::engine(),
-            json!({"kind": "fixture.input", "delta": 7}),
+        let (peer, engine) = duplex(4096);
+        let (reader, writer) = split(engine);
+        broker.attach_transport(
+            nefor::ncp::transport::Transport {
+                reader: Box::pin(reader),
+                writer: Box::pin(writer),
+                stderr: None,
+                exit: None,
+                terminate: None,
+            },
+            name("mock-input"),
         );
-        assert_eq!(
-            ops.send(SendTarget::Targeted(executor.clone()), live.clone())
-                .unwrap(),
-            2
-        );
+        let connection = broker
+            .declare_lua_executor_with_replay(executor.clone(), argv("owned-child-committed"))
+            .unwrap();
+        assert!(ops.deliver(executor.clone(), "legacy data".into()).is_err());
+        let (peer_reader, mut peer_writer) = split(peer);
+        let mock = async {
+            let live = envelope(
+                PluginName::engine(),
+                json!({"kind": "fixture.input", "delta": 7}),
+            );
+            peer_writer
+                .write_all(format!("{live}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut reader = BufReader::new(peer_reader).lines();
+            assert_eq!(reader.next_line().await.unwrap(), None);
+            peer_writer.shutdown().await.unwrap();
+        };
+        let (end, ()) = tokio::join!(broker.run(), mock);
 
-        ops.deliver(executor.clone(), live).unwrap();
-
-        let end = broker.run().await;
         assert_eq!(
             end,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
@@ -172,7 +203,7 @@ mod unix {
             state
                 .event_log
                 .iter()
-                .filter(|row| row.origin == Origin::Step)
+                .take_while(|row| !row.payload.contains("engine.plugin_process_terminated"))
                 .count(),
             3,
             "append or replay recorded more than once"
@@ -187,6 +218,86 @@ mod unix {
         );
     }
 
+    async fn stalled_pipe() {
+        let (shared, ops, mut broker) = fixture_broker(
+            r#"
+        function dispatch(log)
+            for _, row in ipairs(log) do
+                if row.payload:find('"write_deadline"', 1, true) then
+                    nefor.engine.deliver('survivor', 'cutoff')
+                end
+            end
+        end
+        function invoke_from_plugin(source, line) nefor.engine.send(line) end
+    "#,
+        )
+        .await;
+        ops.seed_log(vec![LogEntry {
+            ts: Timestamp::now().to_iso8601(),
+            historical: true,
+            origin: Origin::Step,
+            target: None,
+            payload: "x".repeat(1024 * 1024),
+        }])
+        .unwrap();
+        let (peer, engine) = duplex(4096);
+        let (reader, writer) = split(engine);
+        broker.attach_transport(
+            nefor::ncp::transport::Transport {
+                reader: Box::pin(reader),
+                writer: Box::pin(writer),
+                stderr: None,
+                exit: None,
+                terminate: None,
+            },
+            name("survivor"),
+        );
+        let connection = broker
+            .declare_lua_executor_with_replay(name("stalling-lua"), argv("owned-child-stalled"))
+            .unwrap();
+        let (reader, mut writer) = split(peer);
+        let mock = async {
+            let mut lines = BufReader::new(reader).lines();
+            // Live publication can make progress while a snapshot frame is
+            // blocked in the child's pipe. It shares the canonical log.
+            writer.write_all(b"fixture.admitted\n").await.unwrap();
+            assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("cutoff"));
+            writer.write_all(b"fixture.late\n").await.unwrap();
+            assert_eq!(lines.next_line().await.unwrap(), None);
+            writer.shutdown().await.unwrap();
+        };
+        let (end, ()) = tokio::join!(broker.run(), mock);
+        assert_eq!(
+            end,
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                connection,
+                outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
+                forced: true,
+            })
+        );
+        let state = shared.lock().unwrap();
+        assert_eq!(state.event_log[1].payload, "fixture.admitted");
+        assert!(!state
+            .event_log
+            .iter()
+            .any(|row| row.payload == "fixture.late"));
+        assert_eq!(
+            state
+                .event_log
+                .iter()
+                .filter(|row| row.payload.contains("write_deadline"))
+                .count(),
+            1
+        );
+    }
+
+    fn log_delivery(delivery: Value) -> String {
+        envelope(
+            PluginName::engine(),
+            json!({"kind": "engine.executor.log", "delivery": delivery}),
+        )
+    }
+
     async fn controlled_endpoint(mode: &str, reason: &str) {
         let spec = PluginSpec {
             name: name("controlled-lua"),
@@ -197,6 +308,22 @@ mod unix {
         let _terminate = transport.terminate;
         let mut reads = BufReader::new(transport.reader).lines();
         let mut writes = transport.writer;
+        let through = usize::from(reason != "deadline");
+        if through == 1 {
+            // Make the last valid snapshot position depend on what was read,
+            // not on the marker itself.
+            let history = log_delivery(json!({"phase": "historical", "position": 1,
+        "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": "seed"}}));
+            writes
+                .write_all(format!("{history}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        let marker = log_delivery(json!({"phase": "snapshot_end", "through": through}));
+        writes
+            .write_all(format!("{marker}\n").as_bytes())
+            .await
+            .unwrap();
         let request: Value =
             serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(
@@ -204,14 +331,17 @@ mod unix {
             json!({"kind": "engine.executor.append", "request_id": 1,
             "event": {"kind": "fixture.unconfirmed", "value": 12}})
         );
-        let expected = envelope(
-            PluginName::engine(),
-            json!({"kind": "fixture.delivery", "deadline_or_eof": reason}),
-        );
-        writes
-            .write_all(format!("{expected}\n").as_bytes())
-            .await
-            .unwrap();
+        let delivery = |position| {
+            log_delivery(json!({"phase": "live", "position": position,
+    "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": reason}}))
+        };
+        let rows = if reason == "overflow" { 10 } else { 1 };
+        for position in (through + 1)..=(through + rows) {
+            writes
+                .write_all(format!("{}\n", delivery(position)).as_bytes())
+                .await
+                .unwrap();
+        }
         if reason == "disconnected" {
             let receipt = |from, request_id| {
                 envelope(

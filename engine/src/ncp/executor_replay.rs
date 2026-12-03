@@ -1,0 +1,153 @@
+//! Private ordered log stream on the explicitly declared executor's NCP stdio.
+//! Positions refer to the broker's existing log; frames are not log entries.
+
+use std::num::NonZeroUsize;
+
+use nefor_protocol::{Body, Envelope, PluginName, Timestamp};
+use serde::{Deserialize, Serialize};
+use serde_json::Map;
+
+use crate::event_log::LogEntry;
+
+use super::connection::{admit_frame, AdmissionError};
+
+pub(crate) const EXECUTOR_LOG: &str = "engine.executor.log";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum LogFrame {
+    Historical {
+        position: NonZeroUsize,
+        row: LogEntry,
+    },
+    SnapshotEnd {
+        through: usize,
+    },
+    Live {
+        position: NonZeroUsize,
+        row: LogEntry,
+    },
+}
+
+impl LogFrame {
+    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+        let mut line = admit_frame(
+            Envelope::event(
+                PluginName::engine(),
+                Timestamp::now(),
+                Map::from_iter([
+                    ("kind".into(), EXECUTOR_LOG.into()),
+                    // LogFrame only contains JSON primitives, structs and strings.
+                    ("delivery".into(), serde_json::json!(self)),
+                ]),
+            )
+            .to_line(),
+        )?;
+        line.push('\n');
+        Ok(line)
+    }
+
+    pub(crate) fn decode(line: &str) -> Option<Self> {
+        let env = Envelope::parse_line(line).ok()?;
+        let Body::Event(mut body) = env.body else {
+            return None;
+        };
+        if env.from != PluginName::engine()
+            || body.len() != 2
+            || body.get("kind")?.as_str()? != EXECUTOR_LOG
+        {
+            return None;
+        }
+        serde_json::from_value(body.remove("delivery")?).ok()
+    }
+}
+
+/// The executor retains only validation state, never another log. Poison the
+/// cursor on a discontinuity so catching a Lua error cannot reopen admission.
+#[derive(Default)]
+pub(crate) enum ReplayCursor {
+    #[default]
+    Start,
+    Historical(usize),
+    Live(usize),
+    Failed,
+}
+
+impl ReplayCursor {
+    pub(crate) fn observe(&mut self, frame: Option<&LogFrame>) -> bool {
+        let next = match (&*self, frame) {
+            (Self::Start, Some(LogFrame::SnapshotEnd { through: 0 })) => Self::Live(0),
+            (Self::Historical(last), Some(LogFrame::SnapshotEnd { through }))
+                if last == through =>
+            {
+                Self::Live(*through)
+            }
+            (Self::Start, Some(LogFrame::Historical { position, .. })) if position.get() == 1 => {
+                Self::Historical(1)
+            }
+            (Self::Historical(last), Some(LogFrame::Historical { position, .. }))
+                if last.checked_add(1) == Some(position.get()) =>
+            {
+                Self::Historical(position.get())
+            }
+            (Self::Live(last), Some(LogFrame::Live { position, .. }))
+                if last.checked_add(1) == Some(position.get()) =>
+            {
+                Self::Live(position.get())
+            }
+            _ => Self::Failed,
+        };
+        *self = next;
+        !matches!(self, Self::Failed)
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        matches!(self, Self::Live(_))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event_log::Origin;
+
+    fn row() -> LogEntry {
+        LogEntry {
+            ts: Timestamp::now().to_iso8601(),
+            origin: Origin::Step,
+            historical: false,
+            target: None,
+            payload: "test".into(),
+        }
+    }
+
+    #[test]
+    fn skipped_history_or_a_false_marker_poison_the_cursor() {
+        let history = LogFrame::Historical {
+            position: NonZeroUsize::MIN,
+            row: row(),
+        };
+        let marker = LogFrame::SnapshotEnd { through: 1 };
+        let mut missing = ReplayCursor::default();
+        assert!(!missing.observe(Some(&marker)));
+        assert!(!missing.observe(Some(&history)));
+        assert!(!missing.is_live());
+
+        let mut truncated = ReplayCursor::default();
+        assert!(truncated.observe(Some(&history)));
+        assert!(!truncated.observe(Some(&LogFrame::SnapshotEnd { through: 2 })));
+        assert!(!truncated.observe(Some(&marker)));
+    }
+
+    #[test]
+    fn live_gap_closes_admission_instead_of_skipping_a_position() {
+        let mut cursor = ReplayCursor::default();
+        assert!(cursor.observe(Some(&LogFrame::SnapshotEnd { through: 0 })));
+        assert!(cursor.is_live());
+        assert!(!cursor.observe(Some(&LogFrame::Live {
+            position: NonZeroUsize::new(2).unwrap(),
+            row: row()
+        })));
+        assert!(!cursor.is_live());
+    }
+}
