@@ -372,6 +372,46 @@ test.skipIf(!qualifiedHost)("preview and remove only landed, disposable, inactiv
   }
 });
 
+test.skipIf(!qualifiedHost)("only ignored files under root tmp are disposable", () => {
+  const { scratch, repo, git, cmd, worktree } = fixture();
+  try {
+    const disposable = worktree("root-tmp-ignored", ["-b", "root-tmp-disposable"]);
+    put(join(disposable, "tmp/nested/scratch.log"));
+    const untracked = worktree("root-tmp-untracked");
+    put(join(untracked, "tmp/scratch.log"));
+    put(join(untracked, "tmp/untracked.txt"));
+    const nested = worktree("nested-tmp-ignored");
+    put(join(nested, "project/tmp/scratch.log"));
+    const lookalike = worktree("tmp-lookalike-ignored");
+    put(join(lookalike, "tmp-old/scratch.log"));
+    put(join(repo, "tmp/committed.log"), "forced tracked file\n");
+    git("add", "-f", "tmp/committed.log");
+    git("commit", "-m", "A tracked path in root tmp");
+    const tracked = worktree("root-tmp-tracked-clean");
+    put(join(tracked, "tmp/scratch.log"));
+    expect(git("-C", tracked, "status", "--porcelain", "--untracked-files=all")).toBe("");
+    expect(git("-C", disposable, "check-ignore", "tmp/nested/scratch.log")).toBe("tmp/nested/scratch.log\n");
+    expect(git("-C", untracked, "status", "--porcelain", "--untracked-files=all")).toBe("?? tmp/untracked.txt\n");
+    fixturePids(repo);
+    const before = snapshot(scratch);
+    const preview = cmd(repo, "just", "prune-worktrees", "--dry-run");
+    expect(snapshot(scratch)).toEqual(before);
+    expect(preview).toContain(`would remove ${JSON.stringify(disposable)}: `);
+    expect(preview).toContain(`keep ${JSON.stringify(untracked)}: has other untracked files`);
+    expect(preview).toContain(`keep ${JSON.stringify(tracked)}: has tracked files under root tmp/`);
+    for (const path of [nested, lookalike]) {
+      expect(preview).toContain(`keep ${JSON.stringify(path)}: has other ignored data`);
+    }
+    const live = cmd(repo, "just", "prune-worktrees");
+    expect(live).toContain("removed=1 would-remove=0");
+    expect(existsSync(disposable)).toBe(false);
+    expect(git("show-ref", "--verify", "refs/heads/root-tmp-disposable")).toContain("refs/heads/root-tmp-disposable");
+    for (const path of [untracked, tracked, nested, lookalike]) expect(existsSync(path)).toBe(true);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(!qualifiedHost)("only candidates with untracked disposable drafts need force", () => {
   const { scratch, repo, cmd, git, worktree } = fixture();
   try {

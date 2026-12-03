@@ -118,6 +118,7 @@ function checkStatus(cwd: string): Keep | { removal: Removal } {
   for (const entry of index) {
     const match = /^H (100644|100755|120000) [0-9a-f]+ 0\t([\s\S]+)$/.exec(entry);
     if (!match) return keep("index contains conflicts, submodules, or flags that can hide changes");
+    if (match[2].startsWith("tmp/")) return keep("has tracked files under root tmp/");
     paths.push(match[2]);
   }
   // Refreshing tracked status may invoke a clean filter. Don't run external
@@ -153,7 +154,7 @@ function checkStatus(cwd: string): Keep | { removal: Removal } {
         removal = "force";
         continue;
       }
-      if (entry.startsWith("!! ") && path.startsWith("target/")) continue;
+      if (entry.startsWith("!! ") && (path.startsWith("target/") || path.startsWith("tmp/"))) continue;
       return keep(entry.startsWith("?? ") ? "has other untracked files" : "has other ignored data");
     }
     return keep("has staged or unstaged tracked changes");
