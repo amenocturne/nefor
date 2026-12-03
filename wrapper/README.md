@@ -3,12 +3,15 @@
 ## Installed launcher (fresh source opt-in)
 
 `nefor-launcher` adds a native entry point that reuses the staged supervisor and
-connector. An explicit argument tail, even `run` alone, goes directly to the
-sibling `nefor-engine` via `exec`. Only a bare invocation on the controlling
-foreground terminal can use supervision. That path requires a matching stock
-marker, read-only install descriptor, example agent tree, prepared runtime and
-binaries; no environment variable can opt into it. If those checks fail, the
-launcher executes the engine directly.
+connector. A bare launch, `run`, `run --frontend tui`, or `run --prompt TEXT`
+(with optional `--frontend tui` in either order) can use supervision on the
+controlling foreground terminal. The startup arguments are passed unchanged to
+the first engine only. All other argument shapes, including startup resume,
+headless, help, redirects and subcommands, go directly to the sibling
+`nefor-engine` via `exec`; the engine and example agent still own their diagnostics.
+Supervision requires a matching stock marker, read-only install descriptor,
+example agent tree, prepared runtime and binaries; no environment variable can opt
+into it. If those checks fail, the launcher executes the engine directly.
 
 Only a fresh stock source install can publish the launcher and its descriptor
 and marker: set `NEFOR_PRIVATE_SOURCE_REVISION` to the exact checkout commit

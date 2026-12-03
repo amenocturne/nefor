@@ -46,7 +46,7 @@ def fixture(role):
         assert sys.stdin.read() == ''
         return 0
     args = sys.argv[2:]
-    if args[:2] != ['run', '--channel']:
+    if args[:2] != ['run', '--channel'] or args[2:] == ['ambient']:
         assert 'EXPECT_PRIVATE' not in os.environ, (args, os.environ.get(OBSOLETE_CHANNEL))
         print(json.dumps([os.getpid(), os.getcwd(), list(map(os.fsencode, args)),
                           os.environ.get(OBSOLETE_CHANNEL)],
@@ -60,13 +60,13 @@ def fixture(role):
     assert 'EXPECT_PRIVATE' in os.environ, args
     assert OBSOLETE_CHANNEL not in os.environ
     path = args[2]
-    replacing = bool(args[3:])
+    replacing = REQUEST in os.environ
     if replacing:
         assert args[3:] == ['--resume', 'saved', '--mode', 'auto'], args
         assert os.environ[REQUEST] == 'resume-4'
         assert path != Path('initial-channel').read_text()
     else:
-        assert REQUEST not in os.environ
+        assert args[3:] == json.loads(os.environ.get("INITIAL", "[]")), args
         assert not Path('frontend-started').exists()
     assert os.environ['NEFOR_DATA_DIR'] == 'redirected data'
     if 'REJECT' in os.environ:
@@ -267,6 +267,15 @@ os.exit(37)
     assert (code, transcript) == (0, b''), (code, transcript)
     (root / 'frontend-started').unlink()
 
+    for args in (['run'], ['run', '--frontend', 'tui'],
+                 ['run', '--prompt', 'one opaque prompt: $; café\nnext line'],
+                 ['run', '--frontend', 'tui', '--prompt', 'exact text'],
+                 ['run', '--prompt', 'exact text', '--frontend', 'tui']):
+        code, transcript = pty_run([public, *args], root,
+                                   {**private_env, 'INITIAL': json.dumps(args[1:])})
+        assert (code, transcript) == (0, b''), (args, code, transcript)
+        (root / 'frontend-started').unlink()
+
     removed = descriptor.with_suffix('.disabled')
     descriptor.rename(removed)
     assert pty_run([public], root, env)[0] == 37
@@ -298,8 +307,20 @@ os.exit(37)
         code, transcript = pty_run([public, *args], root, raw_env)
         assert code == 37, (args, code, transcript)
         assert json.loads(transcript)[2:] == [[a.encode().hex() for a in args], raw_env[OBSOLETE_CHANNEL]]
-    for args in [[''], ['run'], ['--data-dir', 'other'], ['run', '--frontend', 'cli'], ['run', '--']]:
-        assert pty_run([public, *args], root, env)[0] == 37
+    for args in ([''], ['--data-dir', 'other'], ['plugin'], ['run', '--help'], ['run', '--'],
+                 ['run', '--config', 'lua cfg'], ['run', '--data-dir=other', '--prompt', 'x'],
+                 ['run', '--frontend', 'cli', '--prompt', 'headless'],
+                 ['run', '--frontend', 'tui', '--frontend', 'cli'],
+                 ['run', '--frontend', 'tui', '--format', 'json'],
+                 ['run', '--prompt'], ['run', '--prompt', ' \t'], ['run', '--prompt', '--help'],
+                 ['run', '--prompt', b'\xff'], ['run', '--channel', 'ambient'],
+                 ['run', '--resume', 'saved'], ['run', '--session', 'saved']):
+        code, transcript = pty_run([public, *args], root, env)
+        assert code == 37, (args, code, transcript)
+        assert json.loads(transcript)[2] == [os.fsencode(arg).hex() for arg in args]
+    for args in (['run'], ['run', '--frontend', 'tui', '--prompt', 'x']):
+        assert pty_run([public, *args], root, env, redirected=True)[0] == 37
+        assert pty_run([public, *args], root, {**env, 'NEFOR_CONFIG_DIR': 'lua cfg'})[0] == 37
     assert pty_run([public], root, env, redirected=True)[0] == 37
     assert pty_run([public], root, {**env, 'NEFOR_CONFIG_DIR': 'lua cfg'})[0] == 37
     marker = config / MARKER

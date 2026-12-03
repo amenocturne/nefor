@@ -113,7 +113,7 @@ pub fn launch_staging() -> Result<ExitCode> {
 
 pub(crate) enum ChannelArgument<'a> {
     Staging(&'a [OsString]),
-    Installed,
+    Installed(&'a [OsString]),
 }
 
 pub(crate) fn supervise(
@@ -152,7 +152,7 @@ async fn run(
         terminate: signal(SignalKind::terminate())?,
         interrupt: signal(SignalKind::interrupt())?,
     };
-    let socket_root = if matches!(channel, ChannelArgument::Installed) {
+    let socket_root = if matches!(channel, ChannelArgument::Installed(_)) {
         env::temp_dir()
     } else {
         env::var_os("TMPDIR").map_or_else(|| "/tmp".into(), Into::into)
@@ -252,7 +252,9 @@ async fn run_engines(
                 command.arg("--resume").arg(id);
             }
             command.arg("--mode").arg(session.permission_mode);
-        } else if let ChannelArgument::Staging(initial_args) = channel {
+        } else {
+            let (ChannelArgument::Staging(initial_args) | ChannelArgument::Installed(initial_args)) =
+                channel;
             command.args(*initial_args);
         }
         if replacement_deadline.is_some() {

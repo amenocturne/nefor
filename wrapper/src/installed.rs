@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     env,
-    ffi::c_int,
+    ffi::{c_int, OsString},
     fs::{self, File},
     io::{self, IsTerminal},
     os::{
@@ -44,14 +44,12 @@ pub fn launch_installed() -> Result<ExitCode> {
     let argv0 = argv.next();
     let tail: Vec<_> = argv.collect();
 
-    // No outer option recognition at all: Clap in the engine owns every
-    // invocation with arguments, including an explicit empty `run`.
-    if tail.is_empty() {
+    if let Some(initial) = stock_tui_tail(&tail) {
         if let Some(frontend) = private_frontend(bin) {
             return supervise(
                 Command::new(engine),
                 Some(frontend),
-                ChannelArgument::Installed,
+                ChannelArgument::Installed(initial),
             );
         }
     }
@@ -60,6 +58,31 @@ pub fn launch_installed() -> Result<ExitCode> {
         raw.arg0(argv0);
     }
     Err(raw.args(tail).exec()).with_context(|| format!("exec {}", engine.display()))
+}
+
+// Allow only known equivalents of a fresh stock TUI boot. Clap owns the
+// command/redirect syntax and libs.startup owns option parsing and diagnostics;
+// unfamiliar shapes must reach them unchanged, not be normalized here.
+fn stock_tui_tail(argv: &[OsString]) -> Option<&[OsString]> {
+    let Some((command, tail)) = argv.split_first() else {
+        return Some(argv);
+    };
+    if command != "run" {
+        return None;
+    }
+    let prompt = match tail {
+        [] => return Some(tail),
+        [frontend, tui] if frontend == "--frontend" && tui == "tui" => return Some(tail),
+        [flag, prompt] if flag == "--prompt" => prompt,
+        [frontend, tui, flag, prompt] | [flag, prompt, frontend, tui]
+            if frontend == "--frontend" && tui == "tui" && flag == "--prompt" =>
+        {
+            prompt
+        }
+        _ => return None,
+    };
+    let prompt = prompt.to_str()?;
+    (!prompt.starts_with("--") && prompt.chars().any(|ch| !ch.is_whitespace())).then_some(tail)
 }
 
 fn private_frontend(bin: &Path) -> Option<Command> {
