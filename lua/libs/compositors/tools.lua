@@ -328,7 +328,12 @@ function M.capability_tools_spec(opts)
     local ev = event.decode(entry)
     if not ev or ev.decoded.type ~= "event" then return end
     local body, from = ev.body, ev.decoded.from
-    if result_transport and not before_attachment and not entry.historical and entry.target == nil and from == "engine" then
+    local in_history = history(entry, ev.decoded)
+    -- Saved step diagnostics are replayed in frames, not necessarily marked
+    -- historical. Current Engine lifecycle facts still settle in bus order
+    -- even if they arrive while the session reader has a replay frame open.
+    if before_attachment or entry.historical or (entry.origin == "step" and in_history) then return end
+    if result_transport and entry.target == nil and from == "engine" then
       if (entry.origin == "engine" and body.plugin == "mag"
           and (body.kind == engine_protocol.plugin_transport_failed.kind
             or body.kind == engine_protocol.plugin_process_terminated.kind
@@ -340,7 +345,6 @@ function M.capability_tools_spec(opts)
         return
       end
     end
-    if history(entry, ev.decoded) or before_attachment then return end
     if writes and entry.origin == 'engine' then
       if from == 'engine' and (body.kind == 'engine.plugin_process_terminated'
           or body.kind == 'engine.plugin_transport_failed' or body.kind == 'engine.plugin_delivery_lost') then

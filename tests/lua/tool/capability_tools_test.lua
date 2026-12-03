@@ -864,10 +864,25 @@ do
   eq(#invokes, 2, "private read and pending native write preparation")
   eq(invokes[2].kind, "basic-tools.write.prepare", "write was retained before loss")
   local before = #frames
+  local protocol = require("nefor.session_protocol")
+  local function session(kind)
+    source.receive_msg(raw("sessions", { kind = kind, session_id = "s", from_resume = true,
+      producer_id = "new-opening", resume_id = "r" }))
+  end
+  session(protocol.session_start.kind)
+  session(protocol.replay_start.kind)
+  local delivery_failed = raw("engine", { kind = require("nefor.ncp_protocol").delivery_failed.kind,
+    peer = "mag", error_kind = "unavailable" })
+  source.receive_msg(delivery_failed)
+  eq(#invokes, 2, "replayed diagnostic cannot discard the current write")
+  local probe = stage.reserve("live-read-after-replay", "read_file")
+  eq(type(probe), "string", "replayed diagnostic cannot disconnect current private reads")
+  stage.cancel(probe)
   stage.close_wire()
   local engine_loss = raw("engine", { kind = "engine.plugin_process_terminated", plugin = "mag" })
   engine_loss.origin = "engine"
-  source.receive_msg(engine_loss)
+  source.receive_msg(engine_loss) -- current engine loss still applies inside a replay chunk
+  session(protocol.replay_end.kind)
   source.receive_msg(engine_loss)
   source.from_plugin { { body = { kind = "capability.result", id = invokes[1].id, output = "late-result" } } }
   source.from_plugin { { body = { kind = "basic-tools.write.prepared", id = "write-assess",
