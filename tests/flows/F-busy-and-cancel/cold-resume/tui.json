@@ -9,7 +9,7 @@
     {"kind":"wait_regex","regex":"(?s)Detached first-target is pending.*tok/s","timeout_ms":10000},
     {"kind":"paste","text":"Interrupt just before cold reopen"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_text","text":"[thinking","timeout_ms":10000},
+    {"kind":"wait_text","text":"Accepted prefix before cold reopen","timeout_ms":10000},
     {"kind":"type","text":"\u001b[27u"},
     {"kind":"type","text":"\u001b[27u"},
     {"kind":"wait_text","text":"[interrupted by user]","timeout_ms":10000},
