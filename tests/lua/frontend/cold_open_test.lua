@@ -120,7 +120,6 @@ save('conversation-manager', protocol.fact_recorded { event = selected.event, du
 local impostor = protocol.fact_recorded { event = { kind = 'created', conversation_id = 'impostor' } }
 save('engine', impostor)
 save('conversation-manager', impostor, 'directed')
-save('conversation-manager', impostor, nil, false)
 done.body.replayed = #rows
 local function no_artifact_read()
   error('restoration attempted artifact I/O')
@@ -131,7 +130,10 @@ nefor.fs = setmetatable({}, { __index = function() return no_artifact_read end }
 
 local function collect(rows, opening, done)
   local frames = {}
-  local ok, err = cold_open.send(rows, opening, done, function(frame)
+  local send, err = cold_open.prepare(rows, opening, done, nil, function(frame) return frame end)
+  if not send then return frames, nil, err end
+  local ok
+  ok, err = send(function(frame)
     frames[#frames + 1] = frame
     return true
   end)
@@ -223,36 +225,63 @@ apply(body, 'conversation-manager')
 apply(protocol.projection_delta { conversation_id = 'lead', sequence = body.event.sequence,
   change = { kind = 'rewind_committed' } }, 'conversation-manager')
 assert(#state.entries == 0 and state.input_value == 'real prompt')
--- Inject a tiny cap at the actual connector, after accepting some data.
-local delivered = {}
-local encoded_frame
-nefor.json.encode = function(frame)
-  encoded_frame = frame
-  -- Model an already encoded oversized JSON line; the connector counts bytes,
-  -- not payload characters or fact fields, and includes the terminating LF.
-  return frame.body.kind == protocol.fact_recorded.kind and frame.body.event.event_id == 'fact-3'
-    and string.rep('x', 64) or '{}'
-end
-nefor.process = { spawn = function()
-  return { write_stdin = function(_, line)
-    assert(line == '{}\n')
-    delivered[#delivered + 1] = encoded_frame
-    return true
-  end }
-end }
-local connector = require('frontend.connector').open('mock-connector', '', error, error, 64)
+-- Reject ordinary restore facts and notices at preparation, before a send
+-- closure exists. The connector checks the exact encoded LF-terminated line.
+local connector = require('frontend.connector')
 done.body.replayed = #rows
-local sent, failure, reported = cold_open.send(rows, opening, done, connector.send)
-assert(not sent and reported and failure:find('65 bytes, limit 64', 1, true), tostring(failure))
-assert(#delivered == 4 and delivered[4].body.kind == restore.failed)
-state = initial
-for _, frame in ipairs(delivered) do apply(frame.body, frame.from) end
-assert(not state.resume_opening and #state.entries == 1 and state.entries[1].kind == 'error')
-assert(next(state.conversation_projection.facts.conversations) == nil)
-apply(completion.body, completion.from)
-apply({kind = 'input.submit'})
-assert(input_count == 1 and #state.entries == 1, 'failed partial restore cannot reopen input or publish on late done')
-print('cold_open: correlated atomic restore, notices, input gating, live rewind and bounded partial failure passed')
+local function prepare_with(kind, failure)
+  local encoded, next_id = {}, 0
+  local function encode(frame)
+    if frame.body.kind == kind and failure == 'encoding' then error('fixture encoder rejection', 0) end
+    next_id = next_id + 1
+    local payload = tostring(next_id)
+    encoded[payload .. '\n'] = frame.body.kind
+    return payload
+  end
+  local function admit(line)
+    local actual = assert(encoded[line])
+    if actual == kind then return nil, {message = 'fixture admission rejection'} end
+    return true
+  end
+  return cold_open.prepare(rows, opening, done, nil, function(frame)
+    return connector.prepare(frame, encode, admit)
+  end)
+end
+local fact_line = 5 -- header, saved start, run, saved completion, first fact
+local notice_line
+for i, row in ipairs(rows) do
+  local body = payloads[row.payload].body
+  if body.notice_id == 'saved-first' then notice_line = i + 1; break end
+end
+local no_send, failure = prepare_with(protocol.fact_recorded.kind, 'encoding')
+assert(not no_send and failure:find('session line ' .. fact_line .. ': Cannot encode TUI frame: fixture encoder rejection', 1, true))
+no_send, failure = prepare_with(restore.notice, 'admission')
+assert(not no_send and failure:find('session line ' .. notice_line .. ': fixture admission rejection', 1, true))
+
+-- Prepare real immutable strings and mutate the source tables before delivery.
+local lines = {}
+local send_prepared = assert(cold_open.prepare(rows, opening, done, nil, function(frame)
+  return connector.prepare(frame, function(env)
+    return env.body.kind .. ':' .. (env.body._restore or env.body).request_id
+  end, function() return true end)
+end))
+opening.body.request_id, done.body.request_id = 'modified', 'modified'
+assert(send_prepared(function(line) lines[#lines + 1] = line; return true end, error))
+assert(lines[1] == sessions.session_start.kind .. ':request-fresh\n')
+assert(lines[2] == protocol.fact_recorded.kind .. ':request-fresh\n')
+assert(lines[#lines] == sessions.resume_ended.kind .. ':request-fresh\n')
+opening.body.request_id, done.body.request_id = 'request-fresh', 'request-fresh'
+local delivered = {}
+local sent, failure, reported = send_prepared(function(line)
+  if #delivered == 2 then return nil, 'closed pipe' end
+  delivered[#delivered + 1] = line
+  return true
+end, function(frame)
+  assert(frame.body.kind == restore.failed and frame.body._restore.request_id == 'request-fresh')
+  return true
+end)
+assert(not sent and reported and failure == 'closed pipe')
+print('cold_open: correlated atomic restore, notices, input gating, live rewind and pre-activation admission passed')
 
 -- Compare display actions from resolved canonical images with the metadata
 -- stream. A large image must not take any of its sibling's text allocation.
@@ -287,7 +316,7 @@ for i = begin_image, #rows do image_rows[#image_rows + 1] = rows[i] end
 local image_done = lifecycle(sessions.resume_ended, 'fresh')
 image_done.body.replayed = #image_rows
 local cold = display.new()
-assert(cold_open.send(image_rows, opening, image_done, function(frame)
+assert(assert(cold_open.prepare(image_rows, opening, image_done, nil, function(frame) return frame end))(function(frame)
   if frame.body.kind == protocol.fact_recorded.kind then
     local event = frame.body.event
     if event.event_id == image_fact then assert(event.result.data == nil and event.result.occurrence == nil) end

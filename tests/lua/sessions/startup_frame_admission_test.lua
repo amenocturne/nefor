@@ -85,3 +85,57 @@ assert(legacy.init("saved", "req", "cli") == "saved" and legacy.ready())
 assert(#checks == 0 and writers == 3 and seeds == 1 and defers == 2)
 assert(emitted[3].frame == payload and emitted[3].target == "fixture")
 legacy.handle_shutdown()
+
+-- The real connector preparer rejects only the freshly correlated frame;
+-- the saved fact is ordinary, and passes both wire and conversation checks.
+local conversation = require("nefor.conversation_protocol")
+local cold_open = require("frontend.cold_open")
+local fact = wire("conversation-manager", conversation.fact_recorded {
+  session_id = "saved", event = { kind = "created", conversation_id = "lead", event_id = "fact-1", sequence = 1 },
+})
+local private_bytes = table.concat({ json.encode { _session = true, session_id = "saved" },
+  row("step", saved), row("step", fact), "" }, "\n")
+file = assert(real_open(path, "w"))
+assert(file:write(private_bytes)); assert(file:close())
+local reject_restore, prepared = true, nil
+local strict = assert(factory.new { root = root })
+local restore_line
+engine.check_frame = function(line)
+  assert(writers == 3 and seeds == 1)
+  local body = json.decode(line).body
+  if body._restore then
+    assert(line:sub(-1) == "\n")
+    if reject_restore then return nil, { message = "injected private admission rejection" } end
+    assert(body._restore.producer_id == strict.producer_id() and body._restore.resume_id == "retry")
+    restore_line = line
+  end
+  return true
+end
+local function prepare(rows, opening, done, null)
+  local send, err = cold_open.prepare(rows, opening, done, null)
+  if not send then error(err, 0) end
+  prepared = send
+end
+emitted = {}
+assert(not strict.init_import("saved", "req-private", "rejected", validate, prepare))
+assert(not strict.current_id() and not strict.ready() and not prepared and #emitted == 1)
+local failure = emitted[1].body
+assert(failure.kind == "sessions.transition_failed" and failure.before_activation == true)
+assert(failure.session_id == "saved" and failure.request_id == "req-private" and failure.resume_id == "rejected"
+  and failure.producer_id == strict.producer_id())
+assert(failure.message:find("session line 3: injected private admission rejection", 1, true))
+assert(writers == 3 and seeds == 1)
+local reader = assert(real_open(path, "r"))
+assert(reader:read("*a") == private_bytes); assert(reader:close())
+reject_restore, emitted = false, {}
+engine.seed_log = function(rows)
+  assert(writers == 4 and #emitted == 0 and restore_line and prepared and #rows == 2 and rows[2].payload == fact)
+  seeds = seeds + 1
+end
+assert(strict.init_import("saved", "req-retry", "retry", validate, prepare) == "saved" and strict.ready())
+assert(writers == 4 and seeds == 2 and #emitted == 2)
+local delivered = {}
+assert(prepared(function(line) delivered[#delivered + 1] = line; return true end, error))
+assert(#delivered == 3 and delivered[2] == restore_line)
+assert(json.decode(delivered[1]).body.request_id == "req-retry" and json.decode(delivered[3]).body.replayed == 2)
+strict.handle_shutdown()

@@ -11,7 +11,7 @@ local function decode(payload) return assert(payloads[tonumber(payload)], payloa
 nefor = {
   json = { encode = encode, decode = decode },
   log = { error = function(message) errors[#errors + 1] = message end },
-  engine = { now = function() return 'now' end, send = function(payload, target)
+  engine = { check_frame = function() return true end, now = function() return 'now' end, send = function(payload, target)
     bus[#bus + 1] = { envelope = decode(payload), target = target }
   end },
   bus = {
@@ -44,7 +44,7 @@ local validate = function() end
 local function install(expected, replacement, current_id)
   on_timeout, write_error = nil, nil
   outputs, bus, shutdowns, errors, preflights = {}, {}, {}, {}, {}
-  example.install {
+  return example.install {
     command = 'connector', channel = 'channel', tool_gate = 'custom-gate', provider_peers = { ['mock-plugin'] = true },
     expected_opening = expected, replacement = replacement, validate_import = validate, startup_mode = 'auto',
     sessions = {
@@ -74,7 +74,12 @@ local function resume_start()
   event(body, 'sessions')
 end
 
-install(expected)
+local prepare = install(expected)
+prepare({row(chat.error_appended { message = 'old raw event' }, 'engine'), row(chat.interrupt_all {}, 'nefor-tui')},
+  { type = 'event', from = 'sessions', ts = 'stamp', body = sessions.session_start {
+    session_id = 'current', producer_id = 'recorder', request_id = 'switch', resume_id = 'resume', from_resume = true } },
+  { type = 'event', from = 'sessions', ts = 'stamp', body = sessions.resume_ended {
+    session_id = 'current', producer_id = 'recorder', request_id = 'switch', resume_id = 'resume', replayed = 2 } })
 event(chat.error_appended { message = 'old raw event' }, 'engine', { historical = true })
 event(chat.interrupt_all {}, 'nefor-tui', { historical = true })
 event(chat.error_appended { message = 'deferred' }, 'engine')
@@ -357,7 +362,7 @@ local function delta(extra)
   return body
 end
 
-install(expected)
+local prepare_empty = install(expected)
 resume_start()
 drops(request, 'mag', { historical = true })
 event(sessions.replay_start(expected), 'sessions')
@@ -367,6 +372,10 @@ event(sessions.replay_end(expected), 'sessions')
 drops(request, 'mag') -- live but not active; not deferred
 local opened = sessions.resume_ended(expected)
 opened.replayed = 0
+local opening_body = sessions.session_start(expected)
+opening_body.from_resume = true
+prepare_empty({}, {type = 'event', from = 'sessions', ts = 'stamp', body = opening_body},
+  {type = 'event', from = 'sessions', ts = 'stamp', body = opened})
 event(opened, 'sessions')
 event(graph.actor_spawned { run_id = 'run', id = 'model' }, 'mag')
 drops(request, 'mag') -- no live run binding survived replay

@@ -287,19 +287,23 @@ local function new(options, test_hooks)
     }
   end
 
-  local function send_control(body)
-    local env = control_envelope(body)
-    if body.kind == session_protocol.session_start.kind and state.writer_opening_id then
-      body.writer_opening_id = state.writer_opening_id
+  local function encode_control(env, writer_opening_id)
+    local body = env.body
+    if body.kind == session_protocol.session_start.kind and writer_opening_id then
+      body.writer_opening_id = writer_opening_id
       local ok, enriched = pcall(function()
         local wire = json.encode(env)
         if nefor.engine.check_frame(wire) then return wire end
       end)
-      if ok and enriched then nefor.engine.send(enriched); return end
+      if ok and enriched then return enriched end
       -- Never increase the required start frame beyond the admission limit.
       body.writer_opening_id = nil
     end
-    nefor.engine.send(json.encode(env))
+    return json.encode(env)
+  end
+
+  local function send_control(body)
+    nefor.engine.send(encode_control(control_envelope(body), state.writer_opening_id))
   end
 
   persistence_failed = function(message)
@@ -605,7 +609,7 @@ local function new(options, test_hooks)
         rows[index], offsets[index] = row, assert(reader:seek())
       end
       assert(offsets[#rows] == total, "session file changed during import")
-      validate_import(rows)
+      validate_import(rows, null)
       return { rows = rows, offsets = offsets, null = null }
     end)
     if not ok then return nil, "Session import failed: " .. tostring(snapshot) end
@@ -633,7 +637,7 @@ local function new(options, test_hooks)
   ---@param show_loading boolean|nil
   ---@param request_id string|nil
   ---@param resume_id string|nil Opening identity supplied by the startup composition, if already allocated.
-  local function do_resume(target_session_id, show_loading, request_id, resume_id, validate_import)
+  local function do_resume(target_session_id, show_loading, request_id, resume_id, validate_import, prepare_import)
     if not valid_opening_ids("resume", target_session_id, request_id, resume_id) then return nil end
     if show_loading == nil then show_loading = true end
     local function reject(message)
@@ -661,17 +665,32 @@ local function new(options, test_hooks)
       reject("Failed to acquire session reader: " .. tostring(read_error))
       return nil
     end
-    local snapshot
+    local snapshot, import_start, import_done
+    local writer_opening_id = observe_flushed_tool_row and uuid_v4() or nil
     if validate_import or validate_resume then
       local import_error
       local encode_replay_start
-      if not validate_import then
-        resume_id = resume_id or uuid_v4()
+      resume_id = resume_id or uuid_v4()
+      local validate = validate_import or validate_resume
+      if validate_import then
+        validate = function(rows, null)
+          validate_import(rows)
+          local opening = control_envelope(session_protocol.session_start {
+            session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
+          })
+          local done = control_envelope(session_protocol.resume_ended {
+            session_id = target_session_id, request_id = request_id, replayed = #rows, resume_id = resume_id,
+          })
+          import_start = encode_control(opening, writer_opening_id)
+          import_done = encode_control(done)
+          if prepare_import then prepare_import(rows, opening, done, null) end
+        end
+      else
         encode_replay_start = function(source)
           return json.encode(control_envelope(replay_start(target_session_id, request_id, resume_id, total, source)))
         end
       end
-      snapshot, import_error = read_import(reader, total, target_session_id, validate_import or validate_resume,
+      snapshot, import_error = read_import(reader, total, target_session_id, validate,
         encode_replay_start)
       reader:close()
       reader = nil
@@ -704,21 +723,19 @@ local function new(options, test_hooks)
     close_and_prune_if_empty()
     state.current_session_id = target_session_id
     state.current_session_path = acquired.path
-    state.writer_opening_id = observe_flushed_tool_row and uuid_v4() or nil
+    state.writer_opening_id = writer_opening_id
     state.current_session_file = fh
     state.should_prune_session = not had_content
 
+    if validate_import then
+      nefor.engine.send(import_start)
+      nefor.engine.send(import_done)
+      return target_session_id
+    end
     resume_id = resume_id or uuid_v4()
     send_control(session_protocol.session_start {
       session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
     })
-    if validate_import then
-      send_control(session_protocol.resume_ended {
-        session_id = target_session_id, request_id = request_id,
-        replayed = #snapshot.rows, resume_id = resume_id,
-      })
-      return target_session_id
-    end
     if show_loading then
       send_control(session_protocol.resume_loading { session_id = target_session_id, request_id = request_id, resume_id = resume_id })
     end
@@ -768,7 +785,7 @@ local function new(options, test_hooks)
   ---@param target_session_id string|nil
   ---@param request_id string|nil
   ---@param resume_id string|nil
-  local function do_init(target_session_id, request_id, resume_id, validate_import)
+  local function do_init(target_session_id, request_id, resume_id, validate_import, prepare_import)
     if state.initialised then
       if nefor.log then
         nefor.log.warn("sessions.init: already initialised; ignoring", {
@@ -783,7 +800,7 @@ local function new(options, test_hooks)
     state.initialised = true
 
     if resuming then
-      local resumed = do_resume(target_session_id, false, request_id, resume_id, validate_import)
+      local resumed = do_resume(target_session_id, false, request_id, resume_id, validate_import, prepare_import)
       if not resumed then state.initialised = false end
       return resumed
     end
@@ -870,9 +887,9 @@ local function new(options, test_hooks)
     -- public Lua API
     init             = do_init,
     check_import     = check_import,
-    init_import      = function(id, request_id, resume_id, validate_import)
+    init_import      = function(id, request_id, resume_id, validate_import, prepare_import)
       assert(type(validate_import) == "function", "init_import requires a session import validator")
-      return do_init(id, request_id, resume_id, validate_import)
+      return do_init(id, request_id, resume_id, validate_import, prepare_import)
     end,
     resume           = do_resume,
     new              = do_new,

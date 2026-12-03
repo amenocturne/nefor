@@ -1,11 +1,19 @@
 -- The connector is an ordinary child with a JSON-line stream in each direction.
 local json = nefor.json
 local M = {}
-local MAX_FRAME_BYTES = 16 * 1024 * 1024 -- includes LF, like the wrapper relay
+-- The existing native frame API checks the same LF-inclusive budget as the relay.
+function M.prepare(frame, encode, admit)
+  local encoded, payload = pcall(encode or json.encode, frame)
+  if not encoded then return nil, "Cannot encode TUI frame: " .. tostring(payload) end
+  local line = payload .. "\n"
+  local called, ok, err = pcall(admit or nefor.engine.check_frame, line)
+  if not called then return nil, "Cannot check TUI frame: " .. tostring(ok) end
+  if not ok then return nil, err.message end
+  return line
+end
 
-function M.open(command, channel, receive, failed, max_frame_bytes)
+function M.open(command, channel, receive, failed)
   local accept_handoff
-  local limit = max_frame_bytes or MAX_FRAME_BYTES
   local child = nefor.process.spawn {
     cmd = command,
     args = { channel },
@@ -23,19 +31,18 @@ function M.open(command, channel, receive, failed, max_frame_bytes)
     on_stderr = function(line) nefor.log.error(line) end,
     on_exit = function(code) failed("TUI connector exited (" .. tostring(code) .. ")") end,
   }
-  local function send(frame)
-    local encoded, line = pcall(json.encode, frame)
-    if not encoded then return nil, "Cannot encode TUI frame: " .. tostring(line) end
-    local bytes = #line + 1
-    if bytes > limit then
-      return nil, ("TUI frame exceeds transport limit (%d bytes, limit %d including LF)"):format(bytes, limit)
-    end
-    local accepted, err = child:write_stdin(line .. "\n")
+  local function send_prepared(line)
+    local accepted, err = child:write_stdin(line)
     if not accepted then return nil, "Cannot send to the TUI connector: " .. tostring(err) end
     return true
   end
+  local function send(frame)
+    local line, err = M.prepare(frame)
+    if not line then return nil, err end
+    return send_prepared(line)
+  end
   return {
-    send = send,
+    send = send, send_prepared = send_prepared,
     handoff = function(request, accepted)
       accept_handoff = accepted
       local sent, err = send({ next_session = request })

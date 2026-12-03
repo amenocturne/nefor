@@ -35,7 +35,10 @@ function M.install(options)
       local sent, err = send_private({ type = "event", from = message.decoded.from, ts = message.decoded.ts, body = body })
       if not sent then options.failed(err) end
     end
-  end, send_private)
+  end, send_private, function(wire)
+    if quitting then return nil, "TUI has quit" end
+    return connection.send_prepared(wire)
+  end)
 end
 
 return M

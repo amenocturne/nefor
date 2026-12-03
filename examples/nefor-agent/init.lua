@@ -854,7 +854,7 @@ if startup.frontend == "tui" and startup.session_id ~= nil then
   end
   -- The loop already holds this opening's resume_id. Accept before init so
   -- even acquisition failure settles the prompt through the same FIFO.
-  if boot_prompt ~= nil then
+  if boot_prompt ~= nil and not private_channel then
     agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
   end
 end
@@ -866,7 +866,7 @@ if resume_id then
 end
 local active_session
 if private_channel then
-  require("frontend.example_agent").install {
+  local prepare_import = require("frontend.example_agent").install {
     command = executables["nefor-connector"], channel = private_channel, sessions = sessions,
     provider_peers = provider_peers, tool_gate = tool_settings.gate, inspector = inspector_transport,
     validate_import = conversation_manager.validate_import,
@@ -877,7 +877,11 @@ if private_channel then
     shutdown = nefor.engine.shutdown,
   }
   active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id,
-    conversation_manager.validate_import)
+    conversation_manager.validate_import, prepare_import)
+  if active_session and resume_id and boot_prompt ~= nil then
+    local envelope = require("core.envelope")
+    agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
+  end
   -- Resume rejection is emitted by the recorder. Return to the broker to
   -- deliver the actual outcome (local recovery on startup, terminal on replacement).
   -- Fresh acquisition failure in init does not emit a transition failure.

@@ -5,11 +5,13 @@
 `nefor-launcher` adds a native entry point that reuses the staged supervisor and
 connector. A bare launch or `run` can use supervision on the controlling
 foreground terminal. With `run`, you can pass `--frontend tui`, `--prompt TEXT`,
-and one of `--mode safe`, `--mode auto`, `--mode yolo`, or `--yolo`. The
-frontend, prompt and mode options can appear in any order, once each. The startup arguments are passed unchanged to
-the first engine only. All other argument shapes, including startup resume,
-headless, help, redirects and subcommands, go directly to the sibling
-`nefor-engine` via `exec`; the engine and example agent still own their diagnostics.
+one of `--mode safe`, `--mode auto`, `--mode yolo`, or `--yolo`, and an explicit
+session ID via `--resume ID` or `--session ID`. Recognized options may appear
+in any order; repeated selectors must name the same ID. The initial startup
+arguments are passed unchanged to the first engine only. Other argument
+shapes, including CLI/headless, help, redirects and subcommands, go directly
+to the sibling `nefor-engine` via `exec`; the engine and example agent still own
+their diagnostics.
 Supervision requires a matching stock marker, read-only install descriptor,
 example agent tree, prepared runtime and binaries; no environment variable can opt
 into it. If those checks fail, the launcher executes the engine directly.
@@ -34,11 +36,18 @@ uv run --offline --no-project wrapper/tests/test_stock_startup.py \
 ```
 
 The output directory must not already exist. The script runs only the stock
-mock provider. It checks private fresh/replacement behavior and uses the raw
-startup selectors and CLI as controls. An unavailable session shows the
-startup popup; the raw reader can instead skip malformed JSONL. The latter
-control documents why a readable damaged journal is not equivalent to a
-missing file. This witness doesn't run or qualify the installer.
+mock provider. It checks startup selector routing, fresh and replacement
+turns, durable completion, and rejection and recovery. The direct raw TUI is
+a strict rejection control; the raw CLI retains its legacy cooperative
+reader, which can skip malformed JSONL. The witness doesn't run or qualify
+the installer.
+
+Stock supervised startup validates the saved wire and conversation fold and
+prepares the exact correlated private restore frames before opening the
+writer or seeding history. An initial rejection keeps the frontend available
+for an unopened retry; that handoff does not flush a nonexistent writer. A
+replacement independently validates its opening rather than trusting the old
+engine's read-only journal check.
 
 ## Staging fixture
 
@@ -101,9 +110,9 @@ production fold before the log is seeded. Rejection emits only the current
 opening's failure, not a fold diagnostic or a successful opening marker.
 The fixture checks early and late fold
 readers against the unchanged disk prefix while effect handlers follow only the
-live tail. This currently reads the file into a batch; it is not the example agent's
-cooperative resume path. A real TUI session switch and public launcher cutover
-remain separate from this staged handoff.
+live tail. The fixture reads the file into a batch; raw startup uses cooperative replay.
+The installed stock launcher above uses the real private TUI, not this
+lifecycle-only fixture.
 
 The `large` case imports over 18 MiB, including a payload at the native line
 limit and more targeted events than the native writer queue can hold. A real

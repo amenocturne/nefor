@@ -19,12 +19,12 @@ local function lead_notice(envelope, bindings, session_id)
 end
 
 -- Called only for decoded historical broadcast events in record order.
-function M.reader(session_id)
+function M.reader(session_id, json_null)
   assert(nonempty(session_id), "recorded notices require a session ID")
   local seen, bindings, producer = {}, mag_run_bindings.new(), nil
   return function(row, envelope)
     local body = envelope.body
-    local source = replay.original_producer(row, envelope)
+    local source = replay.original_producer(row, envelope, json_null)
     if source and source ~= producer then
       -- MAG scopes are producer-local; notice IDs deduplicate session-wide.
       bindings, producer = mag_run_bindings.new(), source

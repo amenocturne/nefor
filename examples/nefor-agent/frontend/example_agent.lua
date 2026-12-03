@@ -31,7 +31,8 @@ function M.install(options)
   if replacement then
     assert(expected.request_id ~= nil and replay.optional_id(expected.request_id), "replacement request ID required")
   end
-  local imported, deferred = {}, {}
+  local imported_count, deferred = 0, {}
+  local prepared
   local read_replay = replay.reader()
   local opening, active, stopped, retiring, flush, closed, send_private, terminal_failure, rejected_startup
 
@@ -56,7 +57,7 @@ function M.install(options)
   end
 
   local function report_replacement_failure(body, send)
-    imported, opening, deferred, stopped = {}, nil, {}, true
+    imported_count, prepared, opening, deferred, stopped = 0, nil, nil, {}, true
     terminal_failure = "Session switch failed: " .. body.message
     failed(terminal_failure)
     local ok, err = send { type = "event", from = "frontend", ts = nefor.engine.now(), body = {
@@ -87,13 +88,13 @@ function M.install(options)
     deferred = {}
   end
 
-  local function fold(deliver, send)
+  local function fold(deliver, send, send_prepared)
     send_private = send
     nefor.bus.on_fold(function(entry)
       if closed or retiring or flush then return end
       if entry.historical then
         -- Only seed_log's prefix can participate in the first opening.
-        if not stopped and not active and not opening then imported[#imported + 1] = entry end
+        if not stopped and not active and not opening then imported_count = imported_count + 1 end
         return
       end
       local msg = event.decode(entry)
@@ -113,15 +114,20 @@ function M.install(options)
         if body.from_resume then
           if not replay.same_opening(expected, body) then return end
           opening = msg.decoded
-        elseif expected.session_id == nil and expected.resume_id == nil and #imported == 0 then
+        elseif expected.session_id == nil and expected.resume_id == nil and imported_count == 0 then
           deliver(entry)
           ready(body, deliver)
         end
       elseif kind == session.resume_ended.kind then
         if control ~= kind or not opening or not replay.same_opening(opening.body, body) then return end
-        local ok, err, reported = cold_open.send(imported, opening, msg.decoded, send)
+        local ok, err, reported
+        if prepared and body.replayed == imported_count and body.replayed == prepared.count then
+          ok, err, reported = prepared.send(send_prepared, send)
+        else
+          err = "resume_done does not cover the prepared and imported prefix"
+        end
         local identity = opening.body
-        imported, opening = {}, nil
+        imported_count, prepared, opening = 0, nil, nil
         if not ok then
           deferred, stopped = {}, true
           failed(err)
@@ -134,7 +140,7 @@ function M.install(options)
         if control ~= kind or not replay.same_session(current, body) then return end
         deliver(entry)
         if inspector then inspector.lifecycle(kind, body) end
-        stopped, active, opening, imported, deferred = true, nil, nil, {}, {}
+        stopped, active, opening, prepared, imported_count, deferred = true, nil, nil, nil, 0, {}
       elseif kind == session.transition_failed.kind then
         if active or not replay.original_broadcast_step(entry) or from ~= "sessions"
             or body.producer_id ~= producer or body.request_id ~= expected.request_id
@@ -150,7 +156,7 @@ function M.install(options)
         if replacement then
           report_replacement_failure(body, send)
         else
-          imported, opening, deferred, stopped = {}, nil, {}, true
+          imported_count, prepared, opening, deferred, stopped = 0, nil, nil, {}, true
           if acquiring then
             rejected_startup = { session_id = body.session_id, producer_id = producer,
               request_id = body.request_id, resume_id = body.resume_id }
@@ -278,6 +284,12 @@ function M.install(options)
       end
     end,
   }
+  return function(rows, opening_envelope, done_envelope, json_null)
+    assert(replay.same_opening(expected, opening_envelope.body), "unexpected private startup identity")
+    local send, err = cold_open.prepare(rows, opening_envelope, done_envelope, json_null)
+    if not send then error(err, 0) end
+    prepared = { count = #rows, send = send }
+  end
 end
 
 return M
