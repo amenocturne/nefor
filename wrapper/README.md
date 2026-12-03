@@ -1,6 +1,6 @@
 # Staged wrapper handoff (Unix)
 
-## Installed launcher checkpoint (inactive)
+## Installed launcher (fresh source opt-in)
 
 `nefor-launcher` adds a native entry point that reuses the staged supervisor and
 connector. An explicit argument tail, even `run` alone, goes directly to the
@@ -10,13 +10,12 @@ marker, read-only install descriptor, starter tree, prepared runtime and
 binaries; no environment variable can opt into it. If those checks fail, the
 launcher executes the engine directly.
 
-No installer or release route publishes the launcher, descriptor, or marker.
-They are staged only by `wrapper/tests/test_installed.py` (same build and runner
-as below). The test exercises the real engine and starter before plugin spawn,
-then uses controlled child processes for the private handoff. It does not
-activate or qualify the stock starter's `run --channel` path. That requires the
-coordinated starter change and a cold installed-stock rehearsal before any
-publication is enabled.
+Only a fresh stock source install can publish the launcher and its descriptor
+and marker: set `NEFOR_PRIVATE_SOURCE_REVISION` to the exact checkout commit
+and run `just install source safe` with no existing starter config or config
+override. This is an install-time opt-in, not a launch-time switch. Ordinary
+source installs, retained configs, release bundles, and Homebrew installs
+remain unmarked and use the engine directly.
 
 ## Staging fixture
 
@@ -37,8 +36,8 @@ portably observable without consuming those bytes. Before teardown, a pending
 write or flush with no progress for five seconds fails the channel explicitly;
 it does not drop a frame and carry on. Idle connections have no write timer.
 
-Once a handoff, channel EOF, frontend stdout EOF, or successful engine exit
-starts teardown, the wrapper allows up to five seconds to finish the generation.
+Once a handoff, channel EOF, frontend stdout EOF, successful engine exit,
+or a wrapper-directed SIGINT or SIGTERM starts teardown, the wrapper allows up to five seconds to finish the generation.
 A success observed at or after the cutoff cannot authorize replacement, even
 if the generation and timer become ready together. The wrapper also checks
 again immediately before calling spawn. On final exit the frontend gets a
@@ -48,6 +47,16 @@ the reap wait; a forcibly killed frontend cannot run its terminal guard. The
 original engine failure status takes precedence over cleanup errors. Run
 `uv run --offline --no-project wrapper/tests/test_teardown.py` after building the
 wrapper to exercise these paths with fake children.
+
+A wrapper signal cancels replacement and sends one SIGINT to the current
+engine (the engine's cooperative signal; it has no SIGTERM handler), while
+keeping the relay active. Further signals do not reset the cutoff. The wrapper
+still exits with status 1 and its original interrupt or termination diagnostic.
+If the signal arrives before the engine installs its handler, or the engine
+cannot finish shutdown by the cutoff, cooperative cleanup is not guaranteed.
+The wrapper only owns and can forcibly reap its direct children; the engine's
+separately scheduled plugin and subprocess groups may survive an engine hard
+kill. The wrapper does not signal those groups.
 
 The wrapper cannot tell that a live config failed to connect, or that an ACK it wrote to the socket failed to reach Lua over the connector's stdout. The config must turn those outcomes into engine exit; a config that stays silent and keeps the engine alive is indistinguishable from one still starting or draining. The offline fixture checks the successful transcript and separately checks spawn failure, connect failure, and ACK loss through a broken stdout pipe. The replacement uses `sessions.init_import` before publishing anything: it
 seeds the empty in-memory log from the drained session file and sends the new
@@ -78,8 +87,4 @@ The starter's cold-import CLI process test stages two composition choices:
 set `read_imported` on the conversation manager and the lead, and start the
 CLI and call `sessions.init_import` with its request ID and the conversation
 validator before the first boot publication. The existing context
-query and lead projection then supply the first fresh provider turn. The
-installed launcher and existing TUI still use the legacy startup/switch path.
-The wrapper cutover needs the light TUI actor to fold the prefix from the same
-bus, forward its display subset over the private channel, and report a failed
-import without starting a turn.
+query and lead projection then supply the first fresh provider turn. Unmarked installs still use the legacy startup/switch path.

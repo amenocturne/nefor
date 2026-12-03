@@ -7,7 +7,7 @@ use std::{
     env,
     ffi::OsString,
     fmt,
-    future::Future,
+    future::{ready, Future},
     path::Path,
     process::{ExitCode, ExitStatus, Stdio},
     time::Duration,
@@ -148,8 +148,10 @@ async fn run(
     frontend: Option<std::process::Command>,
     channel: &ChannelArgument<'_>,
 ) -> Result<()> {
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut signals = ShutdownSignals {
+        terminate: signal(SignalKind::terminate())?,
+        interrupt: signal(SignalKind::interrupt())?,
+    };
     let socket_root = if matches!(channel, ChannelArgument::Installed) {
         env::temp_dir()
     } else {
@@ -167,15 +169,7 @@ async fn run(
         Frontend::Headless
     };
 
-    let result = run_engines(
-        engine,
-        &socket_root,
-        channel,
-        &mut frontend,
-        &mut terminate,
-        &mut interrupt,
-    )
-    .await;
+    let result = run_engines(engine, &socket_root, channel, &mut frontend, &mut signals).await;
     if let Frontend::Running(mut tui, mut input, output, _) = frontend {
         // EOF lets the TUI unwind its terminal guard. Drain stdout while it
         // exits so a full pipe cannot prevent it from reaching that guard.
@@ -222,8 +216,7 @@ async fn run_engines(
     socket_root: &Path,
     channel: &ChannelArgument<'_>,
     frontend: &mut Frontend,
-    terminate: &mut Signal,
-    interrupt: &mut Signal,
+    signals: &mut ShutdownSignals,
 ) -> Result<()> {
     let mut next: Option<Replacement> = None;
     loop {
@@ -279,13 +272,13 @@ async fn run_engines(
         // Listener/argv preparation also consumes the old generation's grace.
         // This is the last check before committing to a synchronous spawn.
         check_teardown_deadline(replacement_deadline)?;
-        let mut child = command.spawn().context("launching private engine")?;
-        let result = tokio::select! {
+        tokio::select! {
             biased;
-            _ = terminate.recv() => Err(anyhow::anyhow!("terminated")),
-            _ = interrupt.recv() => Err(anyhow::anyhow!("interrupted")),
-            result = run_bounded_generation(&mut child, &listener, frontend) => result,
-        };
+            reason = signals.recv() => anyhow::bail!("{reason}"),
+            () = ready(()) => {},
+        }
+        let mut child = command.spawn().context("launching private engine")?;
+        let result = run_bounded_generation(&mut child, &listener, frontend, signals).await;
         // Keep the primary error if cleanup itself fails.
         if result.is_err() {
             if let Err(error) = kill_and_reap(&mut child).await {
@@ -295,6 +288,40 @@ async fn run_engines(
         next = result?;
         if next.is_none() {
             return Ok(());
+        }
+    }
+}
+
+struct ShutdownSignals {
+    terminate: Signal,
+    interrupt: Signal,
+}
+
+impl ShutdownSignals {
+    async fn recv(&mut self) -> &'static str {
+        tokio::select! {
+            biased;
+            _ = self.terminate.recv() => "terminated",
+            _ = self.interrupt.recv() => "interrupted",
+        }
+    }
+}
+
+fn request_engine_interrupt(pid: u32) -> std::io::Result<()> {
+    // The generation clears this PID synchronously on reap. While unreaped
+    // it cannot be reused, and a positive PID never targets a process group.
+    let pid = libc::pid_t::try_from(pid).map_err(std::io::Error::other)?;
+    if pid <= 0 {
+        return Err(std::io::Error::other("invalid owned child PID"));
+    }
+    if unsafe { libc::kill(pid, libc::SIGINT) } == 0 {
+        Ok(())
+    } else {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            Ok(())
+        } else {
+            Err(error)
         }
     }
 }
@@ -318,6 +345,7 @@ async fn run_bounded_generation(
     child: &mut Child,
     listener: &UnixListener,
     frontend: &mut Frontend,
+    signals: &mut ShutdownSignals,
 ) -> Result<Option<Replacement>> {
     // An idle interactive generation has no deadline. Once teardown begins,
     // a single non-extending deadline bounds both relay drain and child exit.
@@ -331,12 +359,41 @@ async fn run_bounded_generation(
             let _ = started.send(at);
         }
     };
-    await_generation(
-        run_generation(child, listener, frontend, start_teardown),
-        deadline,
-        &cutoff,
-    )
-    .await
+    let owned_pid = Cell::new(child.id());
+    let (result, shutdown) = {
+        let generation = await_generation(
+            run_generation(child, listener, frontend, &start_teardown, &owned_pid),
+            deadline,
+            &cutoff,
+        );
+        tokio::pin!(generation);
+        tokio::select! {
+            biased;
+            reason = signals.recv() => {
+                // The engine reports SIGINT to Lua; it does not handle SIGTERM.
+                // Both wrapper signals permanently veto this generation's handoff.
+                start_teardown();
+                if let Some(pid) = owned_pid.get() {
+                    if let Err(error) = request_engine_interrupt(pid) {
+                        eprintln!("requesting private engine interrupt: {error}");
+                    }
+                }
+                (generation.await, Some(reason))
+            },
+            result = &mut generation => (result, None),
+        }
+    };
+    if let Some(reason) = shutdown {
+        // If relay failed early, still allow the already-signaled child to
+        // exit up to the same cutoff before run_engines forces termination.
+        if result.is_err() {
+            if let Some(at) = cutoff.get() {
+                let _ = tokio::time::timeout_at(at, child.wait()).await;
+            }
+        }
+        anyhow::bail!("{reason}");
+    }
+    result
 }
 
 async fn await_generation(
@@ -368,6 +425,7 @@ async fn run_generation(
     listener: &UnixListener,
     frontend: &mut Frontend,
     start_teardown: impl Fn(),
+    owned_pid: &Cell<Option<u32>>,
 ) -> Result<Option<Session>> {
     let connected = std::cell::Cell::new(false);
     let request = async {
@@ -416,9 +474,15 @@ async fn run_generation(
         .await
     };
     tokio::pin!(request);
+    let exit = async {
+        let status = child.wait().await?;
+        owned_pid.set(None);
+        Ok::<_, std::io::Error>(status)
+    };
+    tokio::pin!(exit);
     let end = tokio::select! {
         biased;
-        status = child.wait() => {
+        status = &mut exit => {
             let status = status?;
             ensure!(status.success(), EngineExit(status));
             if connected.get() {
@@ -431,7 +495,7 @@ async fn run_generation(
         result = &mut request => {
             let end = result.context("relaying private channel")?;
             start_teardown();
-            let status = child.wait().await?;
+            let status = exit.await?;
             ensure!(status.success(), EngineExit(status));
             end
         }
