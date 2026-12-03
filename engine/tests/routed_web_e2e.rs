@@ -585,7 +585,7 @@ fn native_ordered_provider_aliases(owned: bool) -> (Vec<(String, String)>, Vec<V
     let (done, stop) = mpsc::channel::<()>();
     let server_thread = thread::spawn(move || {
         let mut captured = Vec::new();
-        while stop.try_recv().is_err() {
+        while matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
             let Some(mut req) = server
                 .recv_timeout(Duration::from_millis(100))
                 .expect("local request")

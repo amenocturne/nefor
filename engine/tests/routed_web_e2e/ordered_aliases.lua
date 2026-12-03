@@ -1,4 +1,5 @@
 package.path = table.concat({ ROOT .. '/lua/?.lua', ROOT .. '/lua/?/init.lua',
+  ROOT .. '/plugins/openai-provider/lua/?/init.lua',
   ROOT .. '/plugins/chatgpt-provider/lua/?/init.lua', package.path }, ';')
 local actor, ncp = require('core.actor'), require('core.ncp')
 local emit = require('core.envelope').emit_as
