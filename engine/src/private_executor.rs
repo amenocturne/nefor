@@ -1,4 +1,4 @@
-//! Internal composition for an explicit, owned noninteractive config child.
+//! Internal composition for an explicit, owned config child.
 
 use std::{
     fs::File,

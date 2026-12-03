@@ -370,7 +370,7 @@ fn run_owner(
                 })
             },
         )?;
-        install_boot_plugins(&lua, &nefor, move |name, command| {
+        install_boot_plugins(&lua, &nefor, move |name, command, terminal| {
             let (reply, result) = oneshot::channel();
             submit_boot(
                 &boot_requests,
@@ -383,6 +383,7 @@ fn run_owner(
                         request_id: id,
                         name: name.as_str().into(),
                         command,
+                        foreground: terminal == crate::ncp::TerminalMode::Foreground,
                     }
                     .encode()
                 },

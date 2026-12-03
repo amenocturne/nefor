@@ -1,9 +1,9 @@
 #!/bin/sh
 # macOS release-mode composition fixture, not an installer or public route.
-# Pass absolute paths to the release owned_lua_executor test executable,
-# matching Cargo target directory, and the locally pinned da 0.3.0 binary.
+# Pass the absolute release test executable, matching Cargo target directory,
+# and local da 0.3.0 binary. Optional fourth argument: tui (uses tui-driver).
 set -eu
-test "$#" -eq 3
+test "$#" -eq 3 || { test "$#" -eq 4 && test "$4" = tui; }
 fixture=$1
 build=$2
 classifier=$3
@@ -19,6 +19,9 @@ mkdir -p "$prefix/bin" "$prefix/share/nefor/plugins" "$prefix/share/nefor/exampl
 cp "$build/release/nefor" "$engine"
 for bin in mock-plugin mag-plugin basic-tools git-worktree tool-gate; do
     cp "$build/release/$bin" "$prefix/share/nefor/plugins/$bin"
+if [ "${4:-}" = tui ]; then
+    cp "$build/release/nefor-tui" "$prefix/share/nefor/plugins/"
+fi
 done
 git -C "$root" archive "$revision" examples/nefor-agent | tar -xf - -C "$prefix/share/nefor"
 "$root/tools/stamp-example-packages.sh" "$example/config/packages.lua" "$revision"
@@ -31,10 +34,8 @@ cat > "$stage/no-ip.sb" <<'SANDBOX'
 (allow network* (local unix-socket))
 (allow network* (remote unix-socket))
 SANDBOX
-run() (
-    side=$1 format=$2 prompt=$3 expected=$4
-    shift 4
-    dir="$stage/$side"
+prepare_data() {
+    dir="$stage/$1"
     mkdir -p "$dir/data/packages/da/tag-v0%2e3%2e0/bin" "$dir/home" "$dir/cwd" "$dir/config" "$dir/cache"
     cp "$classifier" "$dir/data/packages/da/tag-v0%2e3%2e0/bin/da"
     loader="$dir/data/package-loader/commit-$revision"
@@ -42,6 +43,11 @@ run() (
     mkdir -p "$loader" "$runtime"
     git -C "$root" archive "$revision" package-loader/load.lua | tar -xf - -C "$loader"
     git -C "$root" archive "$revision" lua mag plugins | tar -xf - -C "$runtime"
+}
+run() (
+    side=$1 format=$2 prompt=$3 expected=$4
+    shift 4
+    prepare_data "$side"
     cd "$dir/cwd"
     rc=0
     /usr/bin/sandbox-exec -f "$stage/no-ip.sb" env -i HOME="$dir/home" PATH=/usr/bin:/bin \
@@ -55,6 +61,10 @@ run() (
         exit 1
     }
 )
+if [ "${4:-}" = tui ]; then
+    . "$root/engine/tests/owned_lua_executor/example_agent_tui.sh"
+    exit
+fi
 for format in text json; do
     run "detached-$format" "$format" 'translate hello to japanese' 0 "$fixture" example-agent "$example/init.lua" "$engine"
     run "embedded-$format" "$format" 'translate hello to japanese' 0 \

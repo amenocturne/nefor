@@ -184,6 +184,7 @@ fn register_boot_peer(
     registry: &mut super::PluginRegistry,
     executor_name: &PluginName,
     request: RegisterRequest,
+    allow_foreground: bool,
 ) -> Result<(), String> {
     let name = PluginName::new(request.name).map_err(|error| error.to_string())?;
     if &name == executor_name {
@@ -192,10 +193,18 @@ fn register_boot_peer(
     if request.command.iter().any(String::is_empty) {
         return Err("nefor.plugins.spawn: 'command' entries must be non-empty strings".into());
     }
+    let terminal = if request.foreground {
+        if !allow_foreground {
+            return Err("config boot accepts only detached command peers on this transport".into());
+        }
+        TerminalMode::Foreground
+    } else {
+        TerminalMode::Detached
+    };
     registry
         .register(PluginSpec {
             name,
-            terminal: TerminalMode::Detached,
+            terminal,
             kind: PluginKind::Command(request.command),
         })
         .map_err(|error| {
@@ -900,7 +909,7 @@ impl Broker {
             .await
     }
 
-    /// Private noninteractive launch. The child takes NCP from the socket at
+    /// Private launch. The child takes NCP from the socket at
     /// fd 0 before giving Lua an empty stdin. Stdout and stderr are inherited;
     /// the broker does not read, forward, or drain application output.
     #[cfg(unix)]
@@ -938,10 +947,15 @@ impl Broker {
             }
         }
         let deadline = tokio::time::Instant::now() + budget;
+        let allow_foreground = match io {
+            ExecutorIo::ProtocolStdio => false,
+            #[cfg(unix)]
+            ExecutorIo::InheritOutput => true,
+        };
         let connection = self.declare_executor(name.clone(), argv, true, io)?;
         let ready = tokio::time::timeout_at(
             deadline,
-            self.config_boot_exchange(connection, deadline, &name, &mut registry),
+            self.config_boot_exchange(connection, deadline, &name, &mut registry, allow_foreground),
         )
         .await
         .unwrap_or(Err(ConfigBootFailure::Deadline));
@@ -998,6 +1012,7 @@ impl Broker {
         deadline: tokio::time::Instant,
         executor_name: &PluginName,
         registry: &mut super::PluginRegistry,
+        allow_foreground: bool,
     ) -> Result<(), ConfigBootFailure> {
         let mut last_request = None;
         loop {
@@ -1072,10 +1087,11 @@ impl Broker {
                 }
                 .encode()
             } else if let Some(request) = registration {
-                let outcome = match register_boot_peer(registry, executor_name, request) {
-                    Ok(()) => RegisterOutcome::Registered,
-                    Err(reason) => RegisterOutcome::Refused { reason },
-                };
+                let outcome =
+                    match register_boot_peer(registry, executor_name, request, allow_foreground) {
+                        Ok(()) => RegisterOutcome::Registered,
+                        Err(reason) => RegisterOutcome::Refused { reason },
+                    };
                 RegisterReceipt {
                     request_id: id,
                     outcome,
@@ -2499,7 +2515,9 @@ mod tests {
                     request_id: NonZeroU64::MIN,
                     name: name.into(),
                     command,
+                    foreground: false,
                 },
+                false,
             )
         };
         let command = || vec!["fixture".into()];

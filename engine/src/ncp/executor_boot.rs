@@ -86,6 +86,8 @@ pub(crate) struct RegisterRequest {
     pub request_id: NonZeroU64,
     pub name: String,
     pub command: Vec<String>,
+    #[serde(default)]
+    pub foreground: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -101,6 +103,9 @@ impl RegisterRequest {
         frame.insert("request_id".into(), self.request_id.get().into());
         frame.insert("name".into(), self.name.as_str().into());
         frame.insert("command".into(), serde_json::json!(&self.command));
+        if self.foreground {
+            frame.insert("foreground".into(), true.into());
+        }
         executor_line(PluginOutgoing::event(frame).to_line())
     }
 

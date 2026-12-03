@@ -230,19 +230,17 @@ fn parse_spawn(opts: Table) -> mlua::Result<(PluginSpec, Option<mlua::Function>)
 pub(crate) fn install_boot_plugins(
     lua: &Lua,
     nefor: &Table,
-    register: impl Fn(PluginName, Vec<String>) -> mlua::Result<()> + Send + 'static,
+    register: impl Fn(PluginName, Vec<String>, TerminalMode) -> mlua::Result<()> + Send + 'static,
 ) -> mlua::Result<()> {
     let plugins = lua.create_table()?;
     plugins.set(
         "spawn",
         lua.create_function(move |_, opts: Table| {
             let (spec, _) = parse_spawn(opts)?;
-            match (spec.terminal, spec.kind) {
-                (TerminalMode::Detached, PluginKind::Command(command)) => {
-                    register(spec.name, command)
-                }
+            match spec.kind {
+                PluginKind::Command(command) => register(spec.name, command, spec.terminal),
                 _ => Err(mlua::Error::runtime(
-                    "config boot accepts only detached command peers",
+                    "config boot accepts only command peers",
                 )),
             }
         })?,

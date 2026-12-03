@@ -6,9 +6,14 @@ pub(super) async fn example_agent_child() {
     let init = PathBuf::from(args.next().unwrap());
     let data_dir = DataDir::new(args.next().unwrap().into());
     let engine_executable = args.next().unwrap().into();
-    tracing_subscriber::fmt().with_writer(io::stderr).with_ansi(false).with_max_level(tracing::Level::WARN).init();
+    tracing_subscriber::fmt()
+        .with_writer(io::stderr)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .init();
     let result = nefor::private_executor::run_child(
-        init, args.collect(),
+        init,
+        args.collect(),
         ExecutorConfig {
             data_dir,
             engine_executable,
@@ -16,15 +21,23 @@ pub(super) async fn example_agent_child() {
             delivery_capacity: NonZeroUsize::new(1024).unwrap(),
             shutdown_grace: Duration::from_secs(1),
         },
-    ).await;
-    if !matches!(result, Ok(LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof)))) {
+    )
+    .await;
+    if !matches!(
+        result,
+        Ok(LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof)))
+    ) {
         eprintln!("example-agent executor: {result:?}");
         std::process::exit(25);
     }
 }
 
-pub(super) async fn example_agent() {
-    tracing_subscriber::fmt().with_writer(io::stderr).with_ansi(false).with_max_level(tracing::Level::WARN).init();
+pub(super) async fn example_agent(tui: bool) {
+    tracing_subscriber::fmt()
+        .with_writer(io::stderr)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .init();
     let mut args = std::env::args().skip(2);
     let init = args.next().unwrap();
     let engine = args.next().unwrap();
@@ -33,29 +46,59 @@ pub(super) async fn example_agent() {
     let mut command = argv("example-agent-child");
     command.extend([init, data, engine]);
     command.extend(args);
-    let report = nefor::private_executor::run(Arc::clone(&shared), name("config-lua"), command, TEST_LIMIT).await;
+    let report =
+        nefor::private_executor::run(Arc::clone(&shared), name("config-lua"), command, TEST_LIMIT)
+            .await;
+    if tui {
+        eprintln!("{report:?}");
+        assert_eq!(report.requested_status, Some(0));
+    }
     let requested = fixture_status(&report).unwrap_or_else(|| panic!("{report:?}"));
 
     let state = shared.lock().unwrap();
-    let bodies: Vec<_> = state.event_log.iter()
+    let bodies: Vec<_> = state
+        .event_log
+        .iter()
         .filter_map(|row| serde_json::from_str::<Value>(&row.payload).ok())
         .filter_map(|mut row| row.get_mut("body").map(Value::take))
         .collect();
     let once = |kind: &str| {
-        let mut rows = bodies.iter().enumerate().filter(|(_, body)| body["kind"] == kind);
+        let mut rows = bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| body["kind"] == kind);
         let row = rows.next().unwrap_or_else(|| panic!("missing {kind}"));
         assert!(rows.next().is_none(), "duplicate {kind}");
         row
     };
-    let (completed_at, completed) = once("agentic_loop.request_completed");
-    let (flushed_at, flushed) = once("sessions.flush_done");
-    assert!(completed_at < flushed_at);
-    assert!(completed["request_id"].is_string());
-    assert_eq!(completed["request_id"], flushed["request_id"]);
-    for plugin in ["config-lua", "basic-tools", "git-worktree", "mag", "mock-plugin", "tool-gate"] {
-        let waits: Vec<_> = bodies.iter().filter(|body| body["kind"] == "engine.plugin_process_terminated" && body["plugin"] == plugin).collect();
+    if !tui {
+        let (completed_at, completed) = once("agentic_loop.request_completed");
+        let (flushed_at, flushed) = once("sessions.flush_done");
+        assert!(completed_at < flushed_at);
+        assert!(completed["request_id"].is_string());
+        assert_eq!(completed["request_id"], flushed["request_id"]);
+    }
+    let plugins = [
+        "config-lua",
+        "basic-tools",
+        "git-worktree",
+        "mag",
+        "mock-plugin",
+        "tool-gate",
+    ];
+    for plugin in plugins.into_iter().chain(tui.then_some("nefor-tui")) {
+        let waits: Vec<_> = bodies
+            .iter()
+            .filter(|body| {
+                body["kind"] == "engine.plugin_process_terminated" && body["plugin"] == plugin
+            })
+            .collect();
         assert_eq!(waits.len(), 1, "wait for {plugin}");
-        assert_eq!(waits[0]["outcome"], json!({"kind":"clean_exit"}), "wait for {plugin}");
+        assert_eq!(
+            waits[0]["outcome"],
+            json!({"kind":"clean_exit"}),
+            "wait for {plugin}"
+        );
     }
     drop(state);
     std::process::exit(requested);

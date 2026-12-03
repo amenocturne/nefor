@@ -27,7 +27,7 @@ refused(peer('caller-peer', 'duplicate'), 'already registered')
 refused(peer('config-lua', 'duplicate'), 'owned executor identity')
 refused(peer('engine', 'duplicate'), 'reserved')
 refused({name = 'empty', command = {''}}, 'non-empty strings')
-refused({name = 'cli', cli = function() end}, 'only detached command peers')
+refused({name = 'cli', cli = function() end}, 'only command peers')
 local foreground = peer('foreground', 'forbidden')
 foreground.terminal = 'foreground'
 refused(foreground, 'only detached command peers')

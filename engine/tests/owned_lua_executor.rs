@@ -172,7 +172,8 @@ Some("owned-child-deadline") => {
                 }
                 Some("output-fixture") => example_agent::output_fixture().await,
                 Some("example-agent-child") => example_agent_child().await,
-                Some("example-agent") => example_agent().await,
+                Some("example-agent") => example_agent(false).await,
+                Some("example-agent-tui") => example_agent(true).await,
                 Some("owned-config-child") => config_child().await,
                 Some("owned-config-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
