@@ -326,23 +326,90 @@ elseif scenario == "seeded" then
     assert(not ok and err:find("missing_image_occurrence", 1, true), tostring(err))
   end
 elseif scenario == "cooperative" then
-  local replayed = engine()
-  replayed.send(control("session_start", "producer-A", "warm"), "sessions")
-  replayed.send(control("replay.start", "producer-A", "warm"), "sessions")
+  local rows = {
+    envelope(control("session_start", "producer-A", "warm"), "sessions"),
+    envelope(control("replay.start", "producer-A", "warm"), "sessions"),
+  }
+  local function add_control(kind)
+    rows[#rows + 1] = envelope(control(kind, "producer-A", "warm"), "sessions")
+  end
+  local function duplicate(row)
+    local body = json.decode(row.payload).body
+    return body.kind == "conversation.fact.recorded" and body.event.kind == "created" and body.event.conversation_id == "conversation"
+  end
   for i = 2, #clean_a do
     local row = clean_a[i]
-    local kind = json.decode(row.payload).body.kind
-    if kind == "action.request" then
-      replayed.send(control("session_start", "inside-chunk"), "sessions")
-      replayed.send(control("replay.end", "producer-A", "warm"), "sessions")
-      replayed.send(control("replay.start", "producer-A", "warm"), "sessions")
+    local body = json.decode(row.payload).body
+    if body.kind == "action.request" then
+      rows[#rows + 1] = envelope(control("session_start", "inside-chunk"), "sessions")
+      add_control("replay.end")
+      add_control("replay.start")
     end
-    if kind ~= "conversation.fact.append" or json.decode(row.payload).body.fact.kind == "tool_result_recorded" then
-      replayed.receive(row)
+    if body.kind ~= "conversation.fact.append" or body.fact.kind == "tool_result_recorded" then
+      rows[#rows + 1] = row
+      if duplicate(row) then rows[#rows + 1] = row end
     end
   end
-  replayed.send(control("replay.end", "producer-A", "warm"), "sessions")
-  assert(replayed.image("prior") == png_a, "chunk delimiters must not reset route correlation")
+  local service_lib = require("libs.conversation-manager.service")
+  local fixture = service_lib.new()
+  local function fact(kind, f)
+    f.kind, f.event_id, f.conversation_id = kind, "compaction:" .. kind, "compaction"
+    local state, err, _, event = fixture:writer():append(f)
+    assert(state, err and err.code)
+    rows[#rows + 1] = envelope({ kind = "conversation.fact.recorded", event = event }, "conversation-manager")
+  end
+  fact("created", { provenance = { provider = "fixture", model = "fixture" } })
+  fact("active_selected", {})
+  local ctx = fixture:reader():context("compaction", { provider = "fixture", model = "fixture" })
+  fact("context_notice_appended", { notice_id = "notice", message_id = "notice-message", text = "notice",
+    provider = "fixture", model = "fixture", epoch_id = ctx.policy_state.epoch_id, history_id = ctx.history_id,
+    expected_watermark = ctx.watermark, milestone_percent = 50, measured_percent = 60,
+    total_tokens = 60, regular_window = 100 })
+  ctx = fixture:reader():context("compaction", { provider = "fixture", model = "fixture" })
+  fact("context_compaction_requested", { request_id = "compact", provider = "fixture", model = "fixture",
+    history_id = ctx.history_id, epoch_id = ctx.policy_state.epoch_id, context_watermark = ctx.watermark,
+    trigger = "manual", history_cutoff = 0 })
+  add_control("replay.end")
+  add_control("resume_done")
+
+  local planned, actual, occurrence, image_delta = {}, {}
+  local now = function() return "t" end
+  local plan_step = runtime.prepare_cooperative_step(service_lib.new():writer(), now, function(input, payload)
+    assert(input == rows[occurrence])
+    planned[#planned + 1] = { occurrence, payload }
+    local body = json.decode(payload).body
+    if body.change and body.change.kind == "tool_result_recorded" then
+      assert(not payload:find(png_a, 1, true),
+        "the settlement delta does not resend image bytes")
+      image_delta = occurrence
+    end
+  end)
+  for i, row in ipairs(rows) do occurrence = i; plan_step(row) end
+  assert(image_delta and #planned > 1, "the prepared stream must include the image settlement delta")
+
+  local service = require("libs.conversation-manager.service").new()
+  local actor = runtime.build { service = service, now = now,
+    emit = function(payload) actual[#actual + 1] = { occurrence, payload } end }
+  for i, row in ipairs(rows) do occurrence = i; actor.receive_msg(row) end
+  assert(service:writer():owned("conversation").exchange_by_id.prior.result.data == png_a,
+    "chunk delimiters must not reset route correlation")
+  assert(actor._internals.active_conversation_id() == "compaction")
+  local function projected_kind(frame)
+    local body = json.decode(frame[2]).body
+    return body.change and body.change.kind or body.kind
+  end
+  assert(projected_kind(planned[#planned - 2]) == "active_selected")
+  assert(projected_kind(planned[#planned - 1]) == "conversation.active.changed")
+  assert(projected_kind(planned[#planned]) == "context_notice_appended", "do not project a pending compaction request")
+  assert(#actual == #planned)
+  for i, frame in ipairs(actual) do
+    assert(frame[1] == planned[i][1] and frame[2] == planned[i][2], "differing manager output " .. i)
+  end
+  local created_outputs = 0
+  for _, frame in ipairs(planned) do
+    if duplicate(rows[frame[1]]) then created_outputs = created_outputs + 1 end
+  end
+  assert(created_outputs == 1, "the second occurrence must not reproduce the created delta")
 elseif scenario == "composed" then
   local equal = require("libs.conversation-manager.domain").equal
   local root = os.getenv("NEFOR_DATA_DIR") .. "/sessions"

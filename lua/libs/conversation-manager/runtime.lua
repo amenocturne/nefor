@@ -29,6 +29,92 @@ local function nonempty(value)
   return type(value) == "string" and value ~= ""
 end
 
+local function projection_delta(event, change, replay, session_id)
+  return conversation_protocol.projection_delta {
+    session_id = replay and session_id or nil,
+    conversation_id = event.conversation_id,
+    sequence = event.sequence,
+    replay = replay,
+    change = change,
+  }
+end
+
+local function fold_recorded(store, media, body, lane)
+  local event, err, commit = media:resolve(lane, body)
+  if err then return nil, nil, err end
+  local conversation, apply_error, duplicate = store:apply_recorded(event)
+  if conversation and commit then commit() end
+  if not conversation or duplicate then return nil, nil, apply_error end
+  return event, conversation, apply_error
+end
+
+local function recorded_authority(body, from)
+  return from == "conversation-manager" or not images.has_acceptance(body)
+end
+
+local function project_recorded(event, conversation, is_replay, session_id, send)
+  if is_replay and event.kind ~= "context_compaction_requested" then
+    send(projection_delta(event, projection.wire_change(conversation, event), true, session_id))
+  end
+  if event.kind == "active_selected" then
+    send(conversation_protocol.active_changed {
+      session_id = session_id,
+      conversation_id = event.conversation_id,
+      sequence = event.sequence,
+      replay = is_replay or nil,
+    })
+  end
+end
+
+local function encode_event(json, ts, body)
+  return json.encode { type = "event", from = "conversation-manager", ts = ts, body = body }
+end
+
+local function decode_event(entry)
+  if type(entry.payload) ~= "string" or entry.payload == "" then return end
+  local ok, decoded = pcall(json_decode.owned, entry.payload)
+  if ok and type(decoded) == "table" and type(decoded.body) == "table" then return decoded end
+end
+
+-- A disposable fold of a fresh cooperative opening, not an actor. The caller
+-- supplies exact recorder Steps, an emission timestamp source and a pure
+-- admission sink. The sink sees the input occurrence that caused each output.
+function M.prepare_cooperative_step(store, now, admit)
+  local classify = evidence.reader()
+  local media = images.new(function(id) return store:owned(id) end)
+  local opening
+  return function(entry)
+    local decoded = decode_event(entry)
+    if not decoded or entry.historical then return end
+    local body = decoded.body
+    local historical, lane, control = classify(entry, decoded)
+    media:observe(lane, body, decoded.from)
+    if not historical then
+      if control == session_protocol.session_start.kind then
+        store:reset()
+        media:reset()
+        opening = body.from_resume and body or nil
+      elseif control == session_protocol.session_end.kind and replay.same_session(opening, body)
+          or (control == session_protocol.transition_failed.kind or control == session_protocol.resume_ended.kind)
+            and replay.retires_opening(opening, body) then
+        opening = nil
+      end
+      return
+    end
+    if not opening then return end
+    if body.kind == conversation_protocol.fact_recorded.kind and recorded_authority(body, decoded.from) then
+      local event, conversation = fold_recorded(store, media, body, lane)
+      if event then
+        project_recorded(event, conversation, true, opening.session_id, function(projected)
+          admit(entry, encode_event(nefor.json, now(), projected))
+        end)
+      end
+    elseif body.kind == conversation_protocol.fact_rejected.kind and decoded.from == "conversation-manager" then
+      media:reject(lane, body)
+    end
+  end
+end
+
 local function imported_fact(entry, body, json_null)
   return (entry.target == nil or entry.target == json_null)
     and type(body) == "table" and body.kind == conversation_protocol.fact_recorded.kind
@@ -103,12 +189,7 @@ function M.build(options)
   local usage_subscriptions = {}
 
   local function encode(body)
-    return json.encode({
-      type = "event",
-      from = "conversation-manager",
-      ts = now(),
-      body = body,
-    })
+    return encode_event(json, now(), body)
   end
 
   local function send(body) emit(encode(body)) end
@@ -166,15 +247,6 @@ function M.build(options)
     }
   end
 
-  local function projection_delta(event, change, replay)
-    return conversation_protocol.projection_delta {
-      session_id = replay and session_id or nil,
-      conversation_id = event.conversation_id,
-      sequence = event.sequence,
-      replay = replay,
-      change = change,
-    }
-  end
 
   local function publish_recorded(event, duplicate, conversation, previous_tool_call_id, attempt)
     send(recorded_fact(event, duplicate, attempt))
@@ -221,7 +293,7 @@ function M.build(options)
       if not duplicate then
         local change = projection.wire_change(candidate, event)
         frames[2] = encode(projection_delta(event, change))
-        replay_frame = encode(projection_delta(event, change, true))
+        replay_frame = encode(projection_delta(event, change, true, session_id))
       end
       local function admit(frame)
         local ok, err = check_frame(frame)
@@ -264,29 +336,11 @@ function M.build(options)
   end
 
   local function handle_recorded(body, lane, imported)
-    local event, resolution_error, commit = media:resolve(lane, body)
-    if resolution_error then
-      if not imported then diagnose(body.event, resolution_error) end
-      return
-    end
-    local conversation, e, duplicate = store:apply_recorded(event)
-    if e and not imported then diagnose(body.event, e) end
-    if conversation and commit then commit() end
-    if not conversation or duplicate then return end
-    local selected = event.kind == "active_selected"
-    if selected then active_conversation_id = event.conversation_id end
-    if imported then return end
-    if replay_active() and event.kind ~= "context_compaction_requested" then
-      send(projection_delta(event, projection.wire_change(conversation, event), true))
-    end
-    if selected then
-      send(conversation_protocol.active_changed {
-        session_id = session_id,
-        conversation_id = active_conversation_id,
-        sequence = event.sequence,
-        replay = replay_active() or nil,
-      })
-    end
+    local event, conversation, err = fold_recorded(store, media, body, lane)
+    if err and not imported then diagnose(body.event, err) end
+    if not event then return end
+    if event.kind == "active_selected" then active_conversation_id = event.conversation_id end
+    if not imported then project_recorded(event, conversation, replay_active(), session_id, send) end
   end
 
   local function handle_get(body)
@@ -442,7 +496,7 @@ function M.build(options)
       end
       -- Restart regenerates the marker with extra replay fields and
       -- a fresh, same-width engine timestamp. The replay frame must fit too.
-      local admitted, err = check_frame(encode(projection_delta(recorded, change, true)))
+      local admitted, err = check_frame(encode(projection_delta(recorded, change, true, session_id)))
       if not admitted then return nil, admission_failure(err, rewind_too_large) end
       return true
     end)
@@ -1039,7 +1093,7 @@ function M.build(options)
 
   local catch_up_handler = require("nefor.message_type").receiver {
     [conversation_protocol.fact_recorded] = function(body, from, lane)
-      if from == "conversation-manager" or not images.has_acceptance(body) then handle_recorded(body, lane) end
+      if recorded_authority(body, from) then handle_recorded(body, lane) end
     end,
     [conversation_protocol.fact_rejected] = function(body, from, lane)
       if from ~= "conversation-manager" then return end
@@ -1089,9 +1143,8 @@ function M.build(options)
   end
 
   local function receive_msg(entry, before_attachment)
-    if type(entry.payload) ~= "string" or entry.payload == "" then return end
-    local ok, decoded = pcall(json_decode.owned, entry.payload)
-    if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
+    local decoded = decode_event(entry)
+    if not decoded then return end
     local body = decoded.body
 
     local is_history, lane, control = classify(entry, decoded)
