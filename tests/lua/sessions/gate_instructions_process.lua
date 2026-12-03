@@ -1,6 +1,6 @@
 local lua_root = assert(os.getenv('FIXTURE_LUA_ROOT'))
 local gate_root = lua_root .. '/../plugins/tool-gate/lua'
-package.path = lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua;' .. gate_root .. '/?/init.lua;' .. package.path
+package.path = lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua;' .. gate_root .. '/?.lua;' .. gate_root .. '/?/init.lua;' .. package.path
 local phase = assert(os.getenv('FIXTURE_PHASE'))
 local restored = os.getenv('FIXTURE_SESSION_ID')
 local actor, ncp = require('core.actor'), require('core.ncp')
