@@ -11,7 +11,9 @@ const gitEnv = {
   GIT_NO_LAZY_FETCH: "1",
   GIT_ALLOW_PROTOCOL: "",
   GIT_NO_REPLACE_OBJECTS: "1",
-  GIT_GRAFT_FILE: "/dev/null",
+  // A nonexistent child disables grafts without Git's graft-file advice.
+  // In particular `git cherry` warns when pointed at the existing /dev/null.
+  GIT_GRAFT_FILE: "/dev/null/disabled-git-grafts",
 };
 
 function git(cwd: string, args: string[], options: { allowed?: number[]; stdin?: Uint8Array } = {}) {
@@ -201,6 +203,10 @@ function landed(root: string, main: string, head: string) {
     return true;
   }
   if (gitLine(root, "rev-parse", "--is-shallow-repository") !== "false") return false;
+  // Patch-equivalence is not identity. Without a local branch retaining this
+  // exact history, removing a detached checkout could delete its last name.
+  if (!git(root, ["for-each-ref", "--count=1", "--format=%(refname)",
+    "--contains", head, "refs/heads/"]).stdout.length) return false;
   // `git cherry` reports patch equivalence, but elides e.g. merge commits.
   // Require exact coverage of HEAD's missing commits, not just no '+' lines.
   const missing = new Set(gitLine(root, "rev-list", head, `^${main}`).split("\n"));

@@ -793,6 +793,12 @@ test.skipIf(!qualifiedHost)("prune a restacked patch-equivalent branch but keep 
     expect(git("cherry", "main", "unmatched")).toContain(`+ ${unmatched}`);
     expect(git("cherry", "main", "has-merge")).not.toContain(merge);
     expect(git("rev-list", "has-merge", "^main")).toContain(merge);
+    const detachedHead = git("commit-tree", git("rev-parse", `${second}^{tree}`).trim(), "-p", first,
+      "-m", "equivalent but with no branch retaining this exact commit").trim();
+    expect(git("cherry", "main", detachedHead)).toContain(`- ${detachedHead}`);
+    expect(git("branch", "--contains", detachedHead).trim()).toBe("");
+    const detached = join(root, "unnamed-equivalent");
+    git("worktree", "add", "--detach", detached, detachedHead);
     const good = join(root, "restacked");
     const bad = join(root, "unmatched");
     const omitted = join(root, "has-merge");
@@ -805,14 +811,16 @@ test.skipIf(!qualifiedHost)("prune a restacked patch-equivalent branch but keep 
     expect(preview).toContain(`would remove ${JSON.stringify(good)}:`);
     expect(preview).toContain(`keep ${JSON.stringify(bad)}: HEAD is not reachable from local main or fully patch-equivalent`);
     expect(preview).toContain(`keep ${JSON.stringify(omitted)}: HEAD is not reachable from local main or fully patch-equivalent`);
-    expect(preview).toContain("removed=0 would-remove=1 kept=2 failed=0");
+    expect(preview).toContain(`keep ${JSON.stringify(detached)}: HEAD is not reachable from local main or fully patch-equivalent`);
+    expect(preview).toContain("removed=0 would-remove=1 kept=3 failed=0");
     expect(snapshot(scratch)).toEqual(before);
     const live = cmd(repo, "just", "prune-worktrees");
     expect(live).toContain(`removed ${JSON.stringify(good)}:`);
-    expect(live).toContain("removed=1 would-remove=0 kept=2 failed=0");
+    expect(live).toContain("removed=1 would-remove=0 kept=3 failed=0");
     expect(existsSync(good)).toBe(false);
     expect(existsSync(bad)).toBe(true);
     expect(existsSync(omitted)).toBe(true);
+    expect(existsSync(detached)).toBe(true);
     expect(git("rev-parse", "original").trim()).toBe(second);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
