@@ -16,7 +16,7 @@ function M.new(opts)
   local media = images.new(function(id) return store:peek(id) end)
   local classify = evidence.reader()
   local imported_opening = opts and opts.import_opening
-  local active, fault
+  local active, pending_opening, fault
 
   local function reset()
     store = reducer.new()
@@ -37,17 +37,20 @@ function M.new(opts)
     if control == sessions.session_start.kind and not historical then
       if not imported_opening or body.resume_id ~= imported_opening then reset() end
       imported_opening = nil
-      active = body
+      active, pending_opening = body, body.from_resume and body or nil
       return
     end
     if control == sessions.session_end.kind and not historical and replay.same_session(active, body) then
-      imported_opening, active = nil, nil
+      imported_opening, active, pending_opening = nil, nil, nil
       reset()
       return
     end
-    if control == sessions.transition_failed.kind and not historical and replay.retires_opening(active, body) then
-      imported_opening, active = nil, nil
-      reset()
+    if not historical and (control == sessions.resume_ended.kind or control == sessions.transition_failed.kind)
+        and replay.retires_opening(pending_opening, body) then
+      pending_opening = nil
+      if control == sessions.transition_failed.kind then
+        rejected({ code = 'provider_history_opening_failed' })
+      end
       return
     end
     if not replay.broadcast_step(entry) or env.type ~= 'event' then return end
@@ -58,7 +61,10 @@ function M.new(opts)
     -- authenticated acceptance below, on the other hand, poisons this fold.
     if body.kind == conversation.fact_rejected.kind then
       if env.from == 'conversation-manager' then rejected(media:reject(lane, body)) end
-    elseif env.from == 'conversation-manager' and body.kind == conversation.fact_recorded.kind then
+    elseif body.kind == conversation.fact_recorded.kind then
+      -- Older admitted logs have receipt-free facts without a manager sender.
+      -- Neither live facts nor image receipts inherit that compatibility rule.
+      if env.from ~= 'conversation-manager' and (not historical or images.has_acceptance(body)) then return end
       local event, resolution_error, commit = media:resolve(lane, body)
       if not event then rejected(resolution_error or observation_error or { code = 'unresolved_recorded_fact' }); return end
       local value, apply_error = store:apply_recorded(event)

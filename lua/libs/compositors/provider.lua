@@ -236,9 +236,9 @@ function M.spawn_spec(name, command, opts)
   local clone_table = json_data.copy
 
   local function read_context(conversation_id)
-    local ok, context = pcall(conversations.context, conversations, conversation_id)
-    if not ok or type(context) ~= "table" then return nil end
-    return context
+    local ok, context, failure = pcall(conversations.context, conversations, conversation_id)
+    if ok and type(context) == "table" then return context end
+    return nil, ok and failure or nil
   end
 
   local function read_watermark(conversation_id, context)
@@ -310,9 +310,14 @@ function M.spawn_spec(name, command, opts)
       return true
     end
 
-    local context = read_context(body.conversation_id)
+    local context, read_error = read_context(body.conversation_id)
     if not context then
-      fail_request(body, "conversation_not_found", "conversation context is unavailable")
+      local fold_error = type(read_error) == "table" and read_error.code
+      if opts.own_history and fold_error and fold_error ~= "conversation_not_found" then
+        fail_request(body, "provider_history_unavailable", "Provider history is unavailable: " .. fold_error)
+      else
+        fail_request(body, "conversation_not_found", "conversation context is unavailable")
+      end
       return true
     end
     local watermark = read_watermark(body.conversation_id, context)
@@ -718,8 +723,8 @@ function M.spawn_spec(name, command, opts)
       if pending.request.request_id == request_id then return end
     end
 
-    -- Only the manager can reconstruct the context at acceptance; the live
-    -- head may already include sibling tool results or a newer checkpoint.
+    -- Read the preserved acceptance prefix, not the current head; the head
+    -- may already include sibling tool results or a newer checkpoint.
     local ok, input, lookup_error = pcall(conversations.accepted_compaction, conversations,
       delta.conversation_id, request_id, delta.sequence)
     if ok and input == nil and lookup_error == nil then return end -- Unmatched acceptance.
