@@ -43,8 +43,19 @@ use nefor::ncp::{
     spawn_plugin, Broker, BrokerOps, BrokerShared, PluginRegistry, PluginSpec, SharedPluginRegistry,
 };
 
+#[cfg(unix)]
+mod generation;
+
+fn main() -> anyhow::Result<()> {
+    #[cfg(unix)]
+    if let Some(entry) = generation::Entry::detect()? {
+        std::process::exit(entry.run()?);
+    }
+    direct()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn direct() -> anyhow::Result<()> {
     let args = cli::parse();
     let mode = engine_mode_from_cli(&args);
     let runtime_argv = runtime_argv_from_cli(&args);

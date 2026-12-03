@@ -74,9 +74,21 @@ pub async fn run(
 ) -> RunReport {
     let broker = Broker::new_detached(shared);
     let (code, selected) = broker.requested_exit_code_handle();
-    let stop = broker
-        .run_with_config_boot_inheriting_output(name, command, vec![], boot_budget)
-        .await;
+    let interrupt = broker.interrupt_handle();
+    let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+    let running = broker.run_with_config_boot_inheriting_output(name, command, vec![], boot_budget);
+    tokio::pin!(running);
+    let stop = if let Ok(mut signal) = signal {
+        tokio::select! {
+            stop = &mut running => stop,
+            _ = signal.recv() => {
+                interrupt.interrupt().await;
+                running.await
+            }
+        }
+    } else {
+        running.await
+    };
     RunReport {
         requested_status: selected
             .load(Ordering::SeqCst)

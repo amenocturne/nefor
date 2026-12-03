@@ -1,9 +1,11 @@
 #!/bin/sh
 # macOS release-mode composition fixture, not an installer or public route.
 # Pass the absolute release test executable, matching Cargo target directory,
-# and local da 0.3.0 binary. Optional fourth argument: tui (uses tui-driver).
+# and local da 0.3.0 binary. Optional fourth argument: tui (uses tui-driver)
+# or generation (use the release engine entry instead of the Rust fixture).
 set -eu
-test "$#" -eq 3 || { test "$#" -eq 4 && test "$4" = tui; }
+test "$#" -eq 3 || { test "$#" -eq 4 && { test "$4" = tui || test "$4" = generation; }; }
+mode=${4:-fixture}
 fixture=$1
 build=$2
 classifier=$3
@@ -53,8 +55,10 @@ run() (
     /usr/bin/sandbox-exec -f "$stage/no-ip.sb" env -i HOME="$dir/home" PATH=/usr/bin:/bin \
         XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data" XDG_CACHE_HOME="$dir/cache" \
         NEFOR_DATA_DIR="$dir/data" \
-        GIT_ALLOW_PROTOCOL=file "$@" --frontend cli --format "$format" --prompt "$prompt" \
+        GIT_ALLOW_PROTOCOL=file NEFOR_PRIVATE_EXECUTOR_REPORT="$dir/ambient-report" \
+        "$@" --frontend cli --format "$format" --prompt "$prompt" \
         >"$dir/stdout" 2>"$dir/stderr" || rc=$?
+    test ! -e "$dir/ambient-report"
     test "$rc" -eq "$expected" || {
         printf '%s: expected exit %s, got %s\n' "$side" "$expected" "$rc" >&2
         cat "$dir/stdout" "$dir/stderr" >&2
@@ -66,7 +70,15 @@ if [ "${4:-}" = tui ]; then
     exit
 fi
 for format in text json; do
-    run "detached-$format" "$format" 'translate hello to japanese' 0 "$fixture" example-agent "$example/init.lua" "$engine"
+    if [ "$mode" = generation ]; then
+        report="$stage/report-$format"
+        run "detached-$format" "$format" 'translate hello to japanese' 0 \
+            "$engine" --private-generation-v1 "$revision" "$example" "$stage/detached-$format/data" -- 0>"$report"
+        test "$(wc -l < "$report")" -eq 1
+        jq -e '. == {selected_status: 0, host_finished: true, wait: {exit: 0}, drain: "completed"}' "$report" >/dev/null
+    else
+        run "detached-$format" "$format" 'translate hello to japanese' 0 "$fixture" example-agent "$example/init.lua" "$engine"
+    fi
     run "embedded-$format" "$format" 'translate hello to japanese' 0 \
         "$engine" --config "$example" run
     for side in detached embedded; do
