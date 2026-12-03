@@ -431,6 +431,7 @@ elseif scenario == "cooperative" then
       if json.decode(frame).type == "event" then delivered[#delivered + 1] = frame end
     end
     nefor.engine = { now = now, try_send_indexed = append, deliver = deliver, plugins = function() return { peer } end,
+      check_ncp_envelope = function() return true end,
       deliver_batch = function(name, frames) for _, frame in ipairs(frames) do deliver(name, frame) end end }
     local spec = bridge.spawn_spec({ "offline" }, nil, receipts)
     ncp._test_set_transforms(peer, spec)
