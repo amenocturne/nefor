@@ -25,6 +25,7 @@ function M.new(opts)
     local active = callers[entry.caller]
     active[entry.id] = nil
     if not next(active) then callers[entry.caller] = nil end
+    if entry.registration then entry.backend.client.retire(entry.registration) end
   end
 
   local function reply(entry, fields)
@@ -146,8 +147,15 @@ function M.new(opts)
       if not active then active = {}; callers[caller] = active end
       active[id] = entry
       backend.pending[entry.native_id] = entry
-      local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args)
+      -- Private replies never produce a canonical action.result. Embedded
+      -- Lua has no detached drain and keeps the ordinary directed path.
+      local scope
+      if not entry.private and nefor.engine.deliver_action then
+        scope = { actor = name, caller = caller, action_id = id, native_id = entry.native_id }
+      end
+      local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args, scope)
       if ok then
+        entry.registration = scope
         if opts.on_dispatch then opts.on_dispatch(env) end
       else
         local message = "Capability invocation publication failed; prior effects are unknown"

@@ -43,7 +43,7 @@ use super::executor_boot::{
     REGISTER_PEER, SEED_LOG, SEED_OUTCOME, SEED_UNAVAILABLE,
 };
 use super::executor_delivery::{
-    DeliveryAdmission, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER,
+    ActionScope, DeliveryAdmission, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER,
     DELIVERY_OUTCOME,
 };
 use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
@@ -74,11 +74,29 @@ pub struct BrokerShared {
     /// Unbounded sender onto each connected plugin's writer queue, keyed by
     /// plugin name. Populated by [`Broker::attach_transport`] and cleared
     /// when the connection tears down.
-    pub conns: HashMap<PluginName, mpsc::UnboundedSender<ConnectionOutbound>>,
+    conns: HashMap<PluginName, ConnectedWriter>,
     /// `nefor.engine.shutdown` sink. Set by the broker once it knows its
     /// shutdown handle + exit-code slot. None before the broker starts (in
     /// which case the binding still records a value for the next caller).
     pub shutdown_request: Option<ShutdownRequestSink>,
+}
+
+struct ConnectedWriter {
+    connection: ConnectionId,
+    sender: mpsc::UnboundedSender<ConnectionOutbound>,
+}
+
+impl BrokerShared {
+    fn remove_writer(
+        &mut self,
+        peer: &PluginName,
+        connection: ConnectionId,
+    ) -> Option<ConnectedWriter> {
+        if self.conns.get(peer)?.connection != connection {
+            return None;
+        }
+        self.conns.remove(peer)
+    }
 }
 
 /// Routing sink for `nefor.engine.shutdown`. Holds a clone of the shutdown
@@ -315,7 +333,8 @@ impl EngineOps for BrokerOps {
             }
         };
         let line = with_trailing_newline(payload);
-        conn.send(ConnectionOutbound::Send(line))
+        conn.sender
+            .send(ConnectionOutbound::Send(line))
             .map_err(|_| AdmissionError::WriterClosed(target.to_string()))
     }
 
@@ -337,7 +356,8 @@ impl EngineOps for BrokerOps {
             .get(&target)
             .ok_or_else(|| AdmissionError::Unavailable(target.to_string()))?;
         let lines = payloads.into_iter().map(with_trailing_newline).collect();
-        conn.send(ConnectionOutbound::SendLosslessBatch(lines))
+        conn.sender
+            .send(ConnectionOutbound::SendLosslessBatch(lines))
             .map_err(|_| AdmissionError::WriterClosed(target.to_string()))
     }
 }
@@ -524,6 +544,88 @@ struct OwnedExecutor {
 #[derive(Default)]
 struct ConfigRuntime {
     last_id: Option<NonZeroU64>,
+    actions: ActionRegistrations,
+}
+
+#[derive(Default)]
+struct ActionRegistrations {
+    last_dispatched: Option<NonZeroU64>,
+    pending: HashMap<NonZeroU64, RegisteredAction>,
+}
+
+struct RegisteredAction {
+    scope: ActionScope,
+    peer: ConnectionId,
+}
+
+impl ActionRegistrations {
+    fn deliver(
+        &mut self,
+        shared: &Mutex<BrokerShared>,
+        target: PluginName,
+        scope: ActionScope,
+        payload: String,
+    ) -> DeliveryAdmission {
+        let payload = match admit_frame(payload) {
+            Ok(payload) => payload,
+            Err(error) => return DeliveryAdmission::NotAdmitted { error },
+        };
+        let Some(sequence) = scope.invocation_sequence(&target, &payload) else {
+            return DeliveryAdmission::InvalidRequest;
+        };
+        if Some(sequence) <= self.last_dispatched || self.pending.len() >= DEFAULT_QUEUE_CAPACITY {
+            return DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::ActionRegistrationRefused,
+            };
+        }
+        let guard = lock_shared(shared);
+        let Some(writer) = guard.conns.get(&target) else {
+            return DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::Unavailable(target.to_string()),
+            };
+        };
+        // Same route supplies the identity and the writer. Install the slot
+        // before publication, and roll it back if the writer refuses enqueue.
+        self.pending.insert(
+            sequence,
+            RegisteredAction {
+                scope,
+                peer: writer.connection,
+            },
+        );
+        if writer
+            .sender
+            .send(ConnectionOutbound::Send(with_trailing_newline(payload)))
+            .is_err()
+        {
+            self.pending.remove(&sequence);
+            return DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::WriterClosed(target.to_string()),
+            };
+        }
+        self.last_dispatched = Some(sequence);
+        DeliveryAdmission::Delivered
+    }
+
+    fn retire(&mut self, shared: &Mutex<BrokerShared>, target: &PluginName, scope: &ActionScope) {
+        let Some(sequence) = scope.native_id.sequence() else {
+            return;
+        };
+        let guard = lock_shared(shared);
+        if self.pending.get(&sequence).is_some_and(|entry| {
+            &entry.scope == scope
+                && guard
+                    .conns
+                    .get(target)
+                    .is_some_and(|writer| writer.connection == entry.peer)
+        }) {
+            self.pending.remove(&sequence);
+        }
+    }
+
+    fn forget_peer(&mut self, connection: ConnectionId) {
+        self.pending.retain(|_, entry| entry.peer != connection);
+    }
 }
 
 struct ExecutorReplay {
@@ -808,7 +910,13 @@ impl Broker {
 
         {
             let mut guard = lock_shared(&self.shared);
-            guard.conns.insert(name.clone(), send_tx.clone());
+            guard.conns.insert(
+                name.clone(),
+                ConnectedWriter {
+                    connection: id,
+                    sender: send_tx.clone(),
+                },
+            );
         }
         self.conns_by_id.insert(
             id,
@@ -1245,7 +1353,7 @@ impl Broker {
             guard.replay_declared = true;
             // Legacy name-addressed deliveries cannot impersonate log control
             // frames or duplicate the canonical stream on this connection.
-            guard.conns.remove(&spec.name);
+            guard.remove_writer(&spec.name, connection);
             ExecutorReplay {
                 through: guard.event_log.len(),
                 sent: 0,
@@ -1969,19 +2077,37 @@ impl Broker {
         } else if let Some((target, delivery)) = DeliveryRequest::decode(line)
             .and_then(|request| Some((PluginName::new(request.target).ok()?, request.delivery)))
         {
-            // Same target map, native frame limits and writer operations as embedded Lua.
-            let ops = BrokerOps::new(Arc::clone(&self.shared));
-            let result = match delivery {
-                DirectedDelivery::Single { payload } => ops.deliver(target, payload),
-                DirectedDelivery::Batch { payloads } => ops.deliver_batch(target, payloads),
-            };
-            match result {
+            let ordinary = BrokerOps::new(Arc::clone(&self.shared));
+            let admission = |result| match result {
                 Ok(()) => DeliveryAdmission::Delivered,
                 Err(error) => DeliveryAdmission::NotAdmitted { error },
+            };
+            match delivery {
+                DirectedDelivery::Single { payload } => {
+                    admission(ordinary.deliver(target, payload))
+                }
+                DirectedDelivery::Batch { payloads } => {
+                    admission(ordinary.deliver_batch(target, payloads))
+                }
+                DirectedDelivery::Action { scope, payload } => {
+                    state.actions.deliver(&self.shared, target, scope, payload)
+                }
+                DirectedDelivery::RetireAction { scope } => {
+                    state.actions.retire(&self.shared, &target, &scope);
+                    DeliveryAdmission::Delivered
+                }
             }
         } else {
             DeliveryAdmission::InvalidRequest
         };
+        Self::reply_executor_delivery(executor, request_id, admission);
+    }
+
+    fn reply_executor_delivery(
+        executor: &OwnedExecutor,
+        request_id: NonZeroU64,
+        admission: DeliveryAdmission,
+    ) {
         if let Ok(line) = (DeliveryResponse {
             request_id,
             admission,
@@ -2116,8 +2242,19 @@ impl Broker {
         }
     }
 
+    fn forget_action_peer(&mut self, id: ConnectionId) {
+        if let Some(state) = self
+            .executor
+            .as_mut()
+            .and_then(|executor| executor.config_runtime.as_mut())
+        {
+            state.actions.forget_peer(id);
+        }
+    }
+
     async fn handle_reader_closed(&mut self, id: ConnectionId, reason: ReaderEnd) {
         self.observe_executor_loss(id);
+        self.forget_action_peer(id);
         let kind = match reason {
             ReaderEnd::Eof => {
                 self.force_close(id);
@@ -2183,6 +2320,7 @@ impl Broker {
 
     fn transport_failed(&mut self, id: ConnectionId, phase: &str, kind: &str) {
         self.observe_executor_loss(id);
+        self.forget_action_peer(id);
         let Some(record) = self.conns_by_id.get_mut(&id) else {
             return;
         };
@@ -2199,7 +2337,7 @@ impl Broker {
         }
         let name = record.name.clone();
         let has_watcher = record.has_watcher;
-        lock_shared(&self.shared).conns.remove(&name);
+        lock_shared(&self.shared).remove_writer(&name, id);
         let mut reason = serde_json::json!({ "kind": kind });
         if kind == "frame_too_large" {
             reason["limit_bytes"] = crate::ncp::connection::MAX_LINE_BYTES.into();
@@ -2283,7 +2421,8 @@ impl Broker {
         if let Some(stderr) = record.stderr {
             stderr.abort();
         }
-        lock_shared(&self.shared).conns.remove(&record.name);
+        lock_shared(&self.shared).remove_writer(&record.name, id);
+        self.forget_action_peer(id);
         let Some(reported_outcome) = record.pending_exit else {
             return;
         };
@@ -2426,7 +2565,7 @@ impl Broker {
             if !record.has_watcher {
                 let name = record.name.clone();
                 self.conns_by_id.remove(&id);
-                lock_shared(&self.shared).conns.remove(&name);
+                lock_shared(&self.shared).remove_writer(&name, id);
             }
         }
     }
@@ -2447,7 +2586,7 @@ impl Broker {
                 continue;
             };
             let name = record.name.as_str().to_owned();
-            lock_shared(&self.shared).conns.remove(&record.name);
+            lock_shared(&self.shared).remove_writer(&record.name, id);
             if let Ok(mut exits) = self.abnormal_exits.lock() {
                 exits.push((name.clone(), "unknown"));
             }
@@ -2472,12 +2611,16 @@ impl Broker {
         record.close_deadline = Some(Instant::now() + Duration::from_millis(2000));
         let name = record.name.clone();
         let mut guard = lock_shared(&self.shared);
-        if let Some(sender) = guard.conns.remove(&name).or_else(|| {
-            self.executor
-                .as_ref()
-                .filter(|exec| exec.connection == id && exec.replay.is_some())
-                .map(|exec| exec.writer.clone())
-        }) {
+        if let Some(sender) = guard
+            .remove_writer(&name, id)
+            .map(|writer| writer.sender)
+            .or_else(|| {
+                self.executor
+                    .as_ref()
+                    .filter(|exec| exec.connection == id && exec.replay.is_some())
+                    .map(|exec| exec.writer.clone())
+            })
+        {
             let _ = sender.send(ConnectionOutbound::Close);
         }
     }
@@ -3385,13 +3528,199 @@ mod tests {
         lua.load("check_cascade()").exec().unwrap();
     }
 
+    #[tokio::test]
+    async fn registered_action_dispatch_binds_the_writer_connection() {
+        let shared = shared_state();
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
+        let (mut owner, transport) = make_transport();
+        let (connection, writer) = broker.attach_managed_transport(transport, pn("config"), true);
+        lock_shared(&shared).remove_writer(&pn("config"), connection);
+        broker.executor = Some(OwnedExecutor {
+            connection,
+            writer,
+            outcome: None,
+            shutdown: VoluntaryShutdown::Unrequested,
+            last_append_id: None,
+            config_runtime: Some(ConfigRuntime::default()),
+            replay: Some(ExecutorReplay {
+                through: 0,
+                sent: 0,
+                marker_sent: true,
+                in_flight: None,
+                input: VecDeque::new(),
+                input_bytes: 0,
+            }),
+        });
+        fn slots(broker: &Broker) -> &HashMap<NonZeroU64, RegisteredAction> {
+            &broker
+                .executor
+                .as_ref()
+                .unwrap()
+                .config_runtime
+                .as_ref()
+                .unwrap()
+                .actions
+                .pending
+        }
+        let scope = |n| {
+            serde_json::from_value(serde_json::json!({
+                "actor": "actions", "caller": "caller", "action_id": "same-logical-id",
+                "native_id": format!("native-action-{n}"),
+            }))
+            .unwrap()
+        };
+        let request = |wire_id, native, body_id| DeliveryRequest {
+            request_id: NonZeroU64::new(wire_id).unwrap(),
+            target: "peer".into(),
+            delivery: DirectedDelivery::Action {
+                scope: scope(native),
+                payload: Envelope::event(
+                    pn("untrusted-payload-name"),
+                    Timestamp::now(),
+                    serde_json::Map::from_iter([
+                        ("kind".into(), "peer.capability.invoke".into()),
+                        ("id".into(), format!("native-action-{body_id}").into()),
+                    ]),
+                )
+                .to_line(),
+            },
+        };
+        let submit = |broker: &mut Broker, request: DeliveryRequest| {
+            broker.handle_executor_runtime(
+                connection,
+                request.request_id,
+                &request.encode().unwrap(),
+                DELIVER,
+            );
+        };
+        async fn receipt(peer: &mut MockPlugin) -> DeliveryAdmission {
+            let line = tokio::time::timeout(Duration::from_secs(2), recv_line(peer))
+                .await
+                .unwrap()
+                .unwrap();
+            DeliveryResponse::decode(&line).unwrap().admission
+        }
+        submit(&mut broker, request(1, 1, 1));
+        assert!(matches!(
+            receipt(&mut owner).await,
+            DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::Unavailable(_)
+            }
+        ));
+        assert!(slots(&broker).is_empty());
+
+        let (mut old, transport) = make_transport();
+        let (original, _) = broker.attach_managed_transport(transport, pn("peer"), false);
+        submit(&mut broker, request(2, 1, 2));
+        assert!(matches!(
+            receipt(&mut owner).await,
+            DeliveryAdmission::InvalidRequest
+        ));
+        assert!(slots(&broker).is_empty());
+        submit(&mut broker, request(3, 1, 1));
+        assert!(matches!(
+            receipt(&mut owner).await,
+            DeliveryAdmission::Delivered
+        ));
+        let one = NonZeroU64::new(1).unwrap();
+        assert_eq!(slots(&broker)[&one].peer, original);
+        assert!(slots(&broker)[&one].scope == scope(1));
+        let line = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut old))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(line.contains("native-action-1"));
+        submit(&mut broker, request(4, 1, 1));
+        assert!(matches!(
+            receipt(&mut owner).await,
+            DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::ActionRegistrationRefused
+            }
+        ));
+        broker.handle_reader_closed(original, ReaderEnd::Eof).await;
+        assert!(slots(&broker).is_empty());
+        assert_eq!(
+            recv_line(&mut old).await,
+            None,
+            "no duplicate native invocation"
+        );
+
+        // The same name cannot rebind the old slot, or make its id fresh.
+        let (_new, transport) = make_transport();
+        let (replacement, _) = broker.attach_managed_transport(transport, pn("peer"), false);
+        submit(&mut broker, request(5, 1, 1));
+        assert!(matches!(
+            receipt(&mut owner).await,
+            DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::ActionRegistrationRefused
+            }
+        ));
+        submit(&mut broker, request(6, 2, 2));
+        assert!(matches!(
+            receipt(&mut owner).await,
+            DeliveryAdmission::Delivered
+        ));
+        let two = NonZeroU64::new(2).unwrap();
+        assert_eq!(slots(&broker)[&two].peer, replacement);
+        submit(
+            &mut broker,
+            DeliveryRequest {
+                request_id: NonZeroU64::new(7).unwrap(),
+                target: "peer".into(),
+                delivery: DirectedDelivery::RetireAction { scope: scope(2) },
+            },
+        );
+        assert!(matches!(
+            receipt(&mut owner).await,
+            DeliveryAdmission::Delivered
+        ));
+        assert!(slots(&broker).is_empty());
+
+        let (sender, receiver) = mpsc::unbounded_channel();
+        drop(receiver);
+        lock_shared(&shared).conns.insert(
+            pn("peer"),
+            ConnectedWriter {
+                connection: replacement,
+                sender,
+            },
+        );
+        submit(&mut broker, request(8, 3, 3));
+        assert!(matches!(
+            receipt(&mut owner).await,
+            DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::WriterClosed(_)
+            }
+        ));
+        assert!(
+            slots(&broker).is_empty(),
+            "enqueue refusal must roll back registration"
+        );
+
+        let (_live, transport) = make_transport();
+        broker.attach_managed_transport(transport, pn("peer"), false);
+        broker.accepted_ingress_remaining = Some(0);
+        submit(&mut broker, request(9, 4, 4));
+        assert!(
+            slots(&broker).is_empty(),
+            "cutoff must refuse even a connected writer"
+        );
+        assert!(lock_shared(&shared).event_log.is_empty());
+    }
+
     #[test]
     fn admission_precedes_publication_and_batch_enqueue() {
         use crate::ncp::connection::MAX_LINE_BYTES;
         let shared = shared_state();
         let ops = BrokerOps::new(Arc::clone(&shared));
         let (tx, mut rx) = mpsc::unbounded_channel();
-        lock_shared(&shared).conns.insert(pn("peer"), tx);
+        lock_shared(&shared).conns.insert(
+            pn("peer"),
+            ConnectedWriter {
+                connection: ConnectionId::next(),
+                sender: tx,
+            },
+        );
         assert!(ops
             .send(SendTarget::Broadcast, "first\nsecond".into())
             .is_err());

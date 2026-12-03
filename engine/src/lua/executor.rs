@@ -49,7 +49,7 @@ use crate::ncp::{
         LogTailAdmission, LogTailRequest, RegisterOutcome, RegisterRequest, SeedOutcome,
         SeedRequest, SEED_UNAVAILABLE,
     },
-    executor_delivery::{DeliveryAdmission, DeliveryOutcome, DirectedDelivery},
+    executor_delivery::{ActionScope, DeliveryAdmission, DeliveryOutcome, DirectedDelivery},
     executor_replay::{LogFrame, PeerInput, ReplayCursor},
     executor_shutdown::ShutdownAdmission,
     executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd},
@@ -572,6 +572,33 @@ fn run_owner(
                     ))),
                 }
             };
+        let action = submit.clone();
+        engine.set(
+            "deliver_action",
+            lua.create_function(
+                move |lua, (target, scope, payload): (String, mlua::Value, String)| {
+                    let target =
+                        nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
+                    let scope: ActionScope = lua.from_value(scope)?;
+                    action(lua, target, DirectedDelivery::Action { scope, payload })
+                },
+            )?,
+        )?;
+        let retire = submit.clone();
+        engine.set(
+            "retire_action",
+            lua.create_function(move |lua, (target, scope): (String, mlua::Value)| {
+                let target =
+                    nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
+                retire(
+                    lua,
+                    target,
+                    DirectedDelivery::RetireAction {
+                        scope: lua.from_value(scope)?,
+                    },
+                )
+            })?,
+        )?;
         let single = submit.clone();
         install_delivery(
             &lua,

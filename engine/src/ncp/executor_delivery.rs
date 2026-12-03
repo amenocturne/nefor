@@ -18,18 +18,74 @@ pub(super) const DELIVERY_OUTCOME: &str = "engine.executor.delivery_outcome";
 pub(crate) enum DirectedDelivery {
     Single { payload: String },
     Batch { payloads: Vec<String> },
+    Action { scope: ActionScope, payload: String },
+    RetireAction { scope: ActionScope },
 }
 
 impl DirectedDelivery {
     pub(crate) fn normalize(&mut self) -> Result<(), AdmissionError> {
         let payloads = match self {
-            Self::Single { payload } => std::slice::from_mut(payload),
+            Self::Single { payload } | Self::Action { payload, .. } => {
+                std::slice::from_mut(payload)
+            }
+            Self::RetireAction { .. } => return Ok(()),
             Self::Batch { payloads } => payloads.as_mut_slice(),
         };
         for payload in payloads {
             *payload = admit_frame(std::mem::take(payload))?;
         }
         Ok(())
+    }
+}
+
+/// The accepting actor's scope. Neither this control nor the native payload
+/// supplies a connection identity; the broker binds it at enqueue.
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActionScope {
+    pub actor: PluginName,
+    pub caller: PluginName,
+    pub action_id: ActionId,
+    pub native_id: NativeActionId,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct ActionId(String);
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct NativeActionId(String);
+
+impl ActionScope {
+    pub(super) fn invocation_sequence(
+        &self,
+        target: &PluginName,
+        payload: &str,
+    ) -> Option<NonZeroU64> {
+        let Envelope {
+            body: Body::Event(body),
+            ..
+        } = Envelope::parse_line(payload).ok()?
+        else {
+            return None;
+        };
+        if self.action_id.0.is_empty()
+            || self.action_id.0.len() > 16 * 1024
+            || body.get("kind")?.as_str()? != format!("{target}.capability.invoke")
+            || body.get("id")?.as_str()? != self.native_id.0
+        {
+            return None;
+        }
+        self.native_id.sequence()
+    }
+}
+
+impl NativeActionId {
+    pub(super) fn sequence(&self) -> Option<NonZeroU64> {
+        let suffix = self.0.strip_prefix("native-action-")?;
+        let sequence: NonZeroU64 = suffix.parse().ok()?;
+        (sequence.to_string() == suffix).then_some(sequence)
     }
 }
 

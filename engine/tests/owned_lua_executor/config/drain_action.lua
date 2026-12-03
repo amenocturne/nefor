@@ -6,7 +6,17 @@ local envelope = require('core.envelope')
 local actions = require('libs.actions.actor').new {
     name = 'actions', on_loss = function() end,
 }
+local registered
+local deliver_action = assert(nefor.engine.deliver_action)
+nefor.engine.deliver_action = function(peer, scope, payload)
+    assert(not registered and peer == 'basic-tools')
+    assert(scope.actor == 'actions' and scope.caller == 'fixture-caller' and scope.action_id == 'write-once')
+    assert(nefor.json.decode(payload).body.id == scope.native_id)
+    deliver_action(peer, scope, payload)
+    registered = scope.native_id
+end
 local function shutdown()
+    assert(registered, 'the real Actions actor must use registered dispatch')
     nefor.engine.shutdown {code = 0, reason = 'action drain fixture', grace_ms = 1800}
 end
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch

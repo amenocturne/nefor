@@ -103,6 +103,8 @@ pub enum AdmissionError {
     Unavailable(String),
     #[error("writer_closed: target plugin '{0}' disconnected during delivery")]
     WriterClosed(String),
+    #[error("action_registration_refused: stale native id or too many outstanding actions")]
+    ActionRegistrationRefused,
 }
 
 impl AdmissionError {
@@ -112,6 +114,7 @@ impl AdmissionError {
             Self::InvalidFraming => "invalid_framing",
             Self::Unavailable(_) => "unavailable",
             Self::WriterClosed(_) => "writer_closed",
+            Self::ActionRegistrationRefused => "action_registration_refused",
         }
     }
 }
