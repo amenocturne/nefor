@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export NEFOR_BUSY_TTY=$(tty)
+export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/provider.lua"
+export NEFOR_COLD_FLOW_STAGE=old
+"$NEFOR_FLOW_BIN" run --mode yolo
+shopt -s nullglob
+sessions=("$NEFOR_SESSIONS_DIR"/*.jsonl)
+[[ ${#sessions[@]} == 1 ]]
+session=${sessions[0]##*/}
+cp "${sessions[0]}" old-session.jsonl
+export NEFOR_COLD_FLOW_STAGE=reopened
+"$NEFOR_FLOW_BIN" run --mode yolo --resume "${session%.jsonl}"
+# Capture every native mock request in the reopened process, not merely the
+# response that happened to paint. Only one request, from the new human turn.
+[[ $(cat cold-provider-prompts.txt) == 'Human input after cold reopen' ]]
+jq -es --slurpfile old old-session.jsonl '
+  def wire: [.[] | select(.payload) | .payload | fromjson];
+  ($old | wire) as $before | (wire) as $all |
+  ($all[:($before|length)] == $before) and
+  ([ $before[] | select(.from == "mag") | .body |
+    select(.kind == "mag.run_started") ] as $oldruns |
+    [ $oldruns[] | select(.principal == "lead") | .run_id ] as $oldlead |
+    ($oldlead|length) == 1 and ($oldruns|length) == 2 and
+    any($before[]; .from == "conversation-manager" and
+      .body.event.kind == "turn_interrupted" and .body.event.run_id == $oldlead[0]) and
+    ($all[($before|length):] | map(.body)) as $fresh |
+    [ $fresh[] | select(.kind == "mag.run_started") ] as $newruns |
+    ($newruns|length) == 1 and $newruns[0].principal == "lead" and
+    $newruns[0].run_id != $oldlead[0] and
+    [ $fresh[] | select(.kind == "mag.host.input" and .packet.value.constructor == "Begin") |
+      [.run_id, .packet.value.value.messages[0].content] ] ==
+      [[$newruns[0].run_id, "Human input after cold reopen"]])
+' "${sessions[0]}"

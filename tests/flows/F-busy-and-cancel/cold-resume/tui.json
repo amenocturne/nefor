@@ -1,0 +1,30 @@
+{
+  "name": "M6 cold reopen waits for human input",
+  "command": {"argv": ["bash", "-c", "exec bash \"$NEFOR_FLOW_DIR/launch.sh\""], "cwd": ".", "cols": 180, "rows": 42},
+  "steps": [
+    {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
+    {"kind":"paste","text":"Detach first target"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_regex","regex":"MAG [0-9]+s first-target [(]0/2[)]","timeout_ms":20000},
+    {"kind":"wait_regex","regex":"(?s)Detached first-target is pending.*tok/s","timeout_ms":10000},
+    {"kind":"paste","text":"Interrupt just before cold reopen"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"[thinking","timeout_ms":10000},
+    {"kind":"type","text":"\u001b[27u"},
+    {"kind":"type","text":"\u001b[27u"},
+    {"kind":"wait_text","text":"[interrupted by user]","timeout_ms":10000},
+    {"kind":"wait_regex","regex":"MAG [0-9]+s first-target [(]0/2[)]","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"[interrupted by user]","timeout_ms":30000},
+    {"kind":"wait_not_text","text":"MAG ","timeout_ms":10000},
+    {"kind":"paste","text":"Human input after cold reopen"},
+    {"kind":"wait_idle","idle_ms":700,"timeout_ms":10000},
+    {"kind":"wait_not_text","text":"[thinking","timeout_ms":10000},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Cold lead answered only after human input","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":15000}
+  ]
+}
