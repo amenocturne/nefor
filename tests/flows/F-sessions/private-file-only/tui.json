@@ -1,0 +1,87 @@
+{
+  "name": "F-sessions private file-only frontend observation",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "exec bash \"$NEFOR_FLOW_DIR/launch.sh\""
+    ],
+    "cwd": ".",
+    "cols": 150,
+    "rows": 42
+  },
+  "steps": [
+    {
+      "kind": "wait_text",
+      "text": "file-origin-model",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "paste",
+      "text": "Original portable question"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Private file-only answer",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "wait_not_text",
+      "text": "[thinking",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "paste",
+      "text": "/quit"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Independent private reopen boundary",
+      "timeout_ms": 20000
+    },
+    {
+      "kind": "resize",
+      "cols": 151,
+      "rows": 42
+    },
+    {
+      "kind": "wait_text",
+      "text": "Private file-only answer",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "wait_text",
+      "text": "file-origin-model",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "wait_not_text",
+      "text": "[thinking",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "paste",
+      "text": "/quit"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_exit",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "assert_exit_code",
+      "expected": 0
+    }
+  ]
+}
