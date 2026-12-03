@@ -842,9 +842,10 @@ do
     eq(target, "basic-tools")
     invokes[#invokes + 1] = json.decode(payload).body
   end
+  local ordinal = 0
   local stage = module.new { source = "basic-tools", now = function() return "stamp" end,
     encode = json.encode, check_frame = function() return true end,
-    try_send = function() error("late reply must not publish") end, mint = function() return "private-slot" end }
+    try_send = function() error("late reply must not publish") end, mint = function() ordinal = ordinal + 1; return "private-slot-" .. ordinal end }
   local losses = 0
   local function loss() losses = losses + 1 end
   local actions = require("libs.actions.actor").new { name = "actions", on_loss = loss }
@@ -876,7 +877,7 @@ do
   source.receive_msg(delivery_failed)
   eq(#invokes, 2, "replayed diagnostic cannot discard the current write")
   local probe = stage.reserve("live-read-after-replay", "read_file")
-  eq(type(probe), "string", "replayed diagnostic cannot disconnect current private reads")
+  eq(type(probe), "table", "replayed diagnostic cannot disconnect current private reads")
   stage.cancel(probe)
   stage.close_wire()
   local engine_loss = raw("engine", { kind = "engine.plugin_process_terminated", plugin = "mag" })
