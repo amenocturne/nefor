@@ -957,3 +957,51 @@ do
   local fixture = { kind = "message_completed", message = { id = "fixture", text = "custom" } }
   assert(codec.decode(fixture) == fixture and fixture.context_messages == nil)
 end
+
+-- A current turn's complete provider/model pair owns effort, including its
+-- absence. A legacy turn with no actionable pair cannot establish a selection.
+for _, opening in ipairs({ 'framed', 'cold' }) do
+  for _, actionable in ipairs({ false, true }) do
+    local cold = opening == 'cold'
+    local in_replay, reply = false, nil
+    local restored = runtime.build {
+      read_imported = cold, resume_id = opening,
+      now = function() return "at" end, check_frame = function() return true end,
+      replay_active = function() return in_replay end,
+      emit = function(payload) reply = json.decode(payload).body end,
+    }
+    local function activate()
+      restored.receive_msg(envelope({ kind = 'sessions.session_start', session_id = 'generation',
+        producer_id = 'fixture-producer', resume_id = opening, from_resume = true,
+        from_import = cold or nil }, 'sessions'))
+    end
+    if not cold then activate(); in_replay = true end
+    for sequence, fact in ipairs({
+      { kind = 'created', provenance = {
+        surface = 'lead', provider = 'prior', model = 'prior-model', reasoning_effort = 'low',
+      } },
+      { kind = 'active_selected' },
+      { kind = 'turn_started', turn_id = 'turn', run_id = 'run',
+        provenance = actionable and { provider = 'later', model = 'later-model' } or nil },
+    }) do
+      fact.sequence, fact.event_id, fact.conversation_id = sequence, 'evt-' .. sequence, 'lead'
+      local row = envelope({ kind = 'conversation.fact.recorded', session_id = 'generation', event = fact },
+        'conversation-manager')
+      row.origin, row.historical = 'step', cold or nil
+      restored.receive_msg(row)
+    end
+    in_replay = false
+    if cold then activate() end
+    restored.receive_msg(envelope({ kind = 'conversation.context.request', request_id = 'generation',
+      scope = 'active_lead', view = 'model', provider = 'boot', model = 'boot-model' }))
+    eq(reply.kind, 'conversation.context.snapshot', opening)
+    eq(reply.found, true, opening)
+    if actionable then
+      eq(reply.last_generation.provider, 'later', opening)
+      eq(reply.last_generation.model, 'later-model', opening)
+      eq(reply.last_generation.reasoning_effort, nil, opening)
+    else
+      eq(reply.last_generation, nil, opening)
+    end
+  end
+end

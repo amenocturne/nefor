@@ -1504,14 +1504,12 @@ local function new(opts, test_hooks)
     if not active_session or not active_session.resume_id then return end
     if type(provenance) ~= "table" or type(provenance.provider) ~= "string" or provenance.provider == ""
         or type(provenance.model) ~= "string" or provenance.model == "" then return end
-    local changed = false
-    for _, key in ipairs({ "provider", "model", "reasoning_effort" }) do
-      local value = provenance[key]
-      if type(value) == "string" and value ~= "" and state.config[key] ~= value then
-        state.config[key] = value
-        changed = true
-      end
-    end
+    local effort = provenance.reasoning_effort
+    if type(effort) ~= "string" or effort == "" then effort = nil end
+    local changed = state.config.provider ~= provenance.provider or state.config.model ~= provenance.model
+      or state.config.reasoning_effort ~= effort
+    state.config.provider, state.config.model, state.config.reasoning_effort =
+      provenance.provider, provenance.model, effort
     if changed then
       nefor.log.info("agentic-loop: /resume restored canonical conversation configuration", {
         provider = state.config.provider,
@@ -1519,11 +1517,10 @@ local function new(opts, test_hooks)
         reasoning_effort = state.config.reasoning_effort,
       })
     end
-    local effort = state.config.reasoning_effort
     emit(nil, session_protocol.model_selection_ack {
       provider = state.config.provider,
       model = state.config.model,
-      reasoning_effort = type(effort) == "string" and effort ~= "" and effort or nil,
+      reasoning_effort = effort,
       selection_origin = "session_history",
       session_id = active_session.session_id,
       resume_id = active_session.resume_id,

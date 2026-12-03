@@ -25,7 +25,7 @@ view = function(state, ...)
 end
 ''' + q);p.write_text(s)
 p=Path(sys.argv[2]);s=p.read_text()
-q='dispatch = require("config.file-approval-route").new(file_gate, file_backend, dispatch_lifecycle)'
+q='dispatch = file_route.dispatch(route, dispatch_lifecycle, receipts)'
 assert s.count(q)==1
 s=s.replace(q,q+'''
 if os.getenv("NEFOR_FLOW_REOPEN") == "1" then

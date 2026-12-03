@@ -435,10 +435,12 @@ function M.build(options)
         for i = #conversation.turns, 1, -1 do
           local provenance = conversation.turns[i].provenance
           if nonempty(provenance.provider) and nonempty(provenance.model) then
+            -- A recorded provider/model pair owns the entire selection. A
+            -- missing effort must not inherit conversation-level provenance.
             last_generation = {
               provider = provenance.provider,
               model = provenance.model,
-              reasoning_effort = provenance.reasoning_effort or conversation.provenance.reasoning_effort,
+              reasoning_effort = nonempty(provenance.reasoning_effort) and provenance.reasoning_effort or nil,
             }
             break
           end

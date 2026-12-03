@@ -43,3 +43,9 @@ recorded by the conversation manager. The TUI records each acknowledgement's
 source and the resulting provider, model, and reasoning effort immediately
 after each delivery. A provider-origin lookalike, late provider hello, and
 stale same-opening engine restore all arrive after the confirmed choice.
+
+`absent-effort` switches between two offline provider processes through the
+TUI and generates a turn with no reasoning effort. Only the session JSONL is
+copied into a new workspace. The test checks the restored TUI selection at its
+first history acknowledgement and the first actual provider request, with
+separate nonempty efforts for the previous provider and the new boot default.
