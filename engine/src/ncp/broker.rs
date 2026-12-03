@@ -1488,14 +1488,7 @@ impl Broker {
 
     fn handle_runtime_callbacks(&mut self, first: crate::lua::bindings::process::RuntimeCallback) {
         let Some(host) = &self.host else { return };
-        host.invoke_runtime_callback(first);
-        const MAX_CALLBACKS_PER_TURN: usize = 256;
-        for _ in 1..MAX_CALLBACKS_PER_TURN {
-            let Ok(callback) = self.runtime_callbacks.try_recv() else {
-                break;
-            };
-            host.invoke_runtime_callback(callback);
-        }
+        host.invoke_runtime_callback_turn(&mut self.runtime_callbacks, first);
         self.drain_pending_dispatch();
     }
 

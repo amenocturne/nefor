@@ -377,6 +377,22 @@ fn stash_fn(lua: &Lua, f: Option<Function>) -> mlua::Result<Option<Arc<RegistryK
     }
 }
 
+/// Run a bounded turn of native callbacks on the VM owner, never on a reader task.
+pub(crate) fn invoke_callback_turn(
+    lua: &Lua,
+    callbacks: &mut RuntimeCallbackReceiver,
+    first: RuntimeCallback,
+) {
+    const MAX_CALLBACKS_PER_TURN: usize = 256;
+    invoke_runtime_callback(lua, first);
+    for _ in 1..MAX_CALLBACKS_PER_TURN {
+        let Ok(callback) = callbacks.try_recv() else {
+            break;
+        };
+        invoke_runtime_callback(lua, callback);
+    }
+}
+
 pub fn invoke_runtime_callback(lua: &Lua, callback: RuntimeCallback) {
     match callback {
         RuntimeCallback::ProcessLine {

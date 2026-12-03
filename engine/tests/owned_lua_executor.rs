@@ -116,6 +116,20 @@ Some("owned-child-deadline") => {
                     wait_for_marker(&dir, "peer-exit").await;
                     std::process::exit(19);
                 }
+                Some("owned-turn-peer") => {
+                    println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
+                    io::stdout().flush().unwrap();
+                    let mut line = String::new();
+                    let stdin = io::stdin();
+                    stdin.read_line(&mut line).unwrap();
+                    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["body"]["kind"], "ready_ok");
+                    println!(r#"{{"type":"event","body":{{"kind":"fixture.start","token":"turn-token"}}}}"#);
+                    io::stdout().flush().unwrap();
+                    line.clear();
+                    stdin.read_line(&mut line).unwrap();
+                    assert_eq!(line, "turn-token\n");
+                    std::process::exit(19);
+                }
                 Some("owned-ingress-peer") => {
                     println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
                     io::stdout().flush().unwrap();
@@ -182,6 +196,8 @@ Some("owned-child-deadline") => {
                         timeout(TEST_LIMIT, missing_shutdown_reply(mode)).await.expect("unconfirmed shutdown did not settle");
                         println!("ok: {mode} leaves shutdown unknown, with no retry");
                     }
+                    timeout(TEST_LIMIT, actor_turn_parity()).await.expect("actor turn did not settle");
+                    println!("ok: one admitted peer input drives the same actor, defer and native callbacks in both hosts");
                     timeout(TEST_LIMIT, real_peer_ingress()).await.expect("detached ingress did not settle");
                     println!("ok: owned peer stdout reaches the original NCP wrapper in detached Lua");
                     timeout(TEST_LIMIT, real_membership()).await.expect("detached membership did not settle");
@@ -237,6 +253,8 @@ Some("owned-child-deadline") => {
                 "live_subscription.lua"
             } else if mode.starts_with("shutdown-") {
                 "shutdown.lua"
+            } else if mode == "actor-turn" {
+                "actor_turn.lua"
             } else if mode == "ingress" {
                 "ingress.lua"
             } else if mode == "membership" {
@@ -582,6 +600,116 @@ Some("owned-child-deadline") => {
             dir.path().join("unknown").exists(),
             "Lua saw unknown rather than acceptance"
         );
+    }
+
+    async fn actor_turn_parity() {
+        let embedded = actor_turn(false).await;
+        let detached = actor_turn(true).await;
+        assert_eq!(embedded, detached);
+    }
+
+    async fn actor_turn(detached: bool) -> Vec<Value> {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let stop = if detached {
+            let broker = Broker::new_detached(Arc::clone(&shared));
+            let shutdown = broker.shutdown_handle();
+            let until_peer_exit = async {
+                loop {
+                    if shared.lock().unwrap().event_log.iter().any(|row| {
+                        serde_json::from_str::<Value>(&row.payload).is_ok_and(|env| {
+                            env["body"]["kind"] == "engine.plugin_process_terminated"
+                                && env["body"]["plugin"] == "turn-peer"
+                        })
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                shutdown.shutdown(1000).await;
+            };
+            let run = broker.run_with_config_boot(
+                name("config-lua"),
+                delivery_config(dir.path(), "actor-turn"),
+                vec![],
+                Duration::from_secs(2),
+            );
+            tokio::pin!(run);
+            tokio::select! {
+                end = &mut run => panic!("actor turn stopped before peer exit: {end:?}"),
+                () = until_peer_exit => {}
+            }
+            run.await.unwrap()
+        } else {
+            let plugins = Arc::new(Mutex::new(PluginRegistry::new()));
+            let mut host = LuaHost::new(
+                Arc::new(EventBus::new()),
+                Arc::clone(&plugins),
+                Arc::new(BrokerOps::new(Arc::clone(&shared))),
+                DataDir::new(dir.path().into()),
+            )
+            .unwrap();
+            host.set_runtime_options(&[
+                "actor-turn".into(),
+                dir.path().display().to_string(),
+                std::env::current_exe().unwrap().display().to_string(),
+            ]);
+            host.load_init(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/owned_lua_executor/config/actor_turn.lua"),
+            )
+            .await
+            .unwrap();
+            host.cache_dispatch().unwrap();
+            let mut broker = Broker::new(Arc::clone(&shared), host);
+            let specs = plugins.lock().unwrap().drain();
+            assert_eq!(specs.len(), 1);
+            broker.attach_transport(spawn_plugin(&specs[0]).unwrap(), specs[0].name.clone());
+            broker.run().await
+        };
+        if detached {
+            assert!(
+                matches!(
+                    stop,
+                    BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                        outcome: Some(ExitOutcome::CleanExit),
+                        forced: false,
+                        ..
+                    })
+                ),
+                "{stop:?}"
+            );
+        } else {
+            assert!(matches!(stop, BrokerStopReason::AllPluginsGone), "{stop:?}");
+        }
+        let state = shared.lock().unwrap();
+        let rows = &state.event_log;
+        assert_eq!(rows.len(), if detached { 7 } else { 6 }, "{rows:?}");
+        let kinds = [
+            "fixture.admitted",
+            "fixture.deferred",
+            "fixture.stdout",
+            "fixture.stderr",
+            "fixture.finished",
+        ];
+        for (row, kind) in rows.iter().zip(kinds) {
+            let env: Value = serde_json::from_str(&row.payload).unwrap();
+            assert_eq!(row.origin, Origin::Step);
+            assert_eq!(row.target, None);
+            assert!(!row.historical);
+            assert_eq!(env["body"], json!({"kind":kind,"token":"turn-token"}));
+        }
+        let exit: Value = serde_json::from_str(&rows[kinds.len()].payload).unwrap();
+        assert_eq!(exit["body"]["kind"], "engine.plugin_process_terminated");
+        assert_eq!(exit["body"]["plugin"], "turn-peer");
+        assert_eq!(
+            exit["body"]["outcome"],
+            json!({"kind":"exit_code", "code":19})
+        );
+        rows[..kinds.len()]
+            .iter()
+            .map(|row| serde_json::from_str(&row.payload).unwrap())
+            .collect()
     }
 
     async fn real_peer_ingress() {

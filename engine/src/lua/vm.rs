@@ -220,8 +220,12 @@ impl LuaHost {
         })
     }
 
-    pub fn invoke_runtime_callback(&self, callback: bindings::process::RuntimeCallback) {
-        bindings::process::invoke_runtime_callback(&self.lua, callback);
+    pub(crate) fn invoke_runtime_callback_turn(
+        &self,
+        callbacks: &mut bindings::process::RuntimeCallbackReceiver,
+        first: bindings::process::RuntimeCallback,
+    ) {
+        bindings::process::invoke_callback_turn(&self.lua, callbacks, first);
     }
 
     pub fn terminate_runtime_processes(&self) {

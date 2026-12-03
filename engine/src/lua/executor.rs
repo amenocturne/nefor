@@ -28,6 +28,7 @@ use super::{
             install_shutdown,
         },
         plugins::install_boot_plugins,
+        process::{self, RuntimeProcessRegistry},
         SendTarget, StdinPump,
     },
     log::log_entry_to_lua_table,
@@ -151,10 +152,23 @@ async fn run_source(
         }
     };
     let shutdown_grace = config.shutdown_grace;
+    let runtime = tokio::runtime::Handle::current();
     let owner = thread::Builder::new()
         .name("lua-executor".into())
         .spawn(move || {
-            let result = run_owner(source, config, append, &mut deliveries, boot_owner);
+            // Enter for the same process binding's spawn and IO registration.
+            // Lua still runs on this thread, outside an async task.
+            let _entered = runtime.enter();
+            let processes = Arc::default();
+            let result = run_owner(
+                source,
+                config,
+                append,
+                &mut deliveries,
+                boot_owner,
+                &processes,
+            );
+            process::terminate_runtime_processes(&processes);
             // Keep the receiver alive until the supervisor sees owner completion;
             // normal callback stop is not a DeliveryClosed transport failure.
             let _ = done_tx.send((result, deliveries));
@@ -217,6 +231,7 @@ fn run_owner(
     append: AppendClient,
     deliveries: &mut mpsc::Receiver<String>,
     boot: Option<(oneshot::Sender<()>, mpsc::Sender<BootRequest>)>,
+    processes: &RuntimeProcessRegistry,
 ) -> mlua::Result<()> {
     let lua = Lua::new();
     let nefor = install_nefor_surface(
@@ -231,7 +246,9 @@ fn run_owner(
     let engine = nefor.get::<Table>("engine")?;
     let subscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
     let tasks = Arc::new(Mutex::new(VecDeque::new()));
+    let (callback_tx, mut callbacks) = mpsc::unbounded_channel();
     if matches!(&source, Source::Config { .. }) {
+        process::install_process(&lua, &nefor, callback_tx, Arc::clone(processes))?;
         install_defer(&lua, &engine, Arc::clone(&tasks))?;
     }
     let append = Arc::new(append);
@@ -551,20 +568,27 @@ fn run_owner(
                 (&rows[range]).into()
             });
         }
-        let wire = match deliveries.try_recv() {
-            Ok(wire) => wire,
-            Err(mpsc::error::TryRecvError::Disconnected) => break,
-            Err(mpsc::error::TryRecvError::Empty) if ran_task || catch_up => continue,
-            Err(mpsc::error::TryRecvError::Empty) => {
-                let Some(wire) = deliveries.blocking_recv() else {
-                    break;
-                };
-                wire
+        // Wait for either source without entering Lua from the pipe driver or
+        // a native process task. During replay, native callbacks stay queued.
+        let input = tokio::runtime::Handle::current().block_on(async {
+            tokio::select! {
+                wire = deliveries.recv() => wire.map(OwnerInput::Wire),
+                Some(callback) = callbacks.recv(), if log_is_live(&lua) => Some(OwnerInput::Native(callback)),
+                () = std::future::ready(()), if ran_task || catch_up => Some(OwnerInput::Continue),
             }
-        };
+        });
         if deliveries.is_closed() {
             break;
         }
+        let wire = match input {
+            Some(OwnerInput::Wire(wire)) => wire,
+            Some(OwnerInput::Native(first)) => {
+                process::invoke_callback_turn(&lua, &mut callbacks, first);
+                continue;
+            }
+            Some(OwnerInput::Continue) => continue,
+            None => break,
+        };
         if let Some((hooks, input)) = ingress
             .as_ref()
             .and_then(|hooks| PeerInput::decode(&wire).map(|input| (hooks, input)))
@@ -639,6 +663,12 @@ fn run_owner(
         }
     }
     Ok(())
+}
+
+enum OwnerInput {
+    Wire(String),
+    Native(process::RuntimeCallback),
+    Continue,
 }
 
 struct PluginHooks {
