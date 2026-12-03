@@ -48,12 +48,22 @@ original engine failure status takes precedence over cleanup errors. Run
 `uv run --offline --no-project wrapper/tests/test_teardown.py` after building the
 wrapper to exercise these paths with fake children.
 
-A wrapper signal cancels replacement and sends one SIGINT to the current
-engine (the engine's cooperative signal; it has no SIGTERM handler), while
-keeping the relay active. Further signals do not reset the cutoff. The wrapper
-still exits with status 1 and its original interrupt or termination diagnostic.
-If the signal arrives before the engine installs its handler, or the engine
-cannot finish shutdown by the cutoff, cooperative cleanup is not guaranteed.
+Once the supervisor observes a wrapper-directed SIGINT or SIGTERM, it will
+not start another generation. The replacement commit point is the final
+signal check immediately before the synchronous spawn: if that check returns
+without observing a signal, the supervisor commits to the spawn. This is not
+an atomic veto on earlier OS delivery. Tokio may not yet have made a delivered
+signal observable; a pending signal can therefore apply to the newly owned
+engine instead.
+
+On observation, the wrapper sends one SIGINT to the engine it still owns
+(the engine's cooperative signal; it has no SIGTERM handler) and keeps the
+relay active within the shutdown bound. If teardown already started, the
+existing cutoff still applies; further signals do not reset it. The wrapper
+exits with status 1 and its original interrupt or termination diagnostic.
+If the forwarded signal arrives before the engine installs its handler, or
+the engine cannot finish shutdown by the cutoff, cooperative cleanup is not
+guaranteed.
 The wrapper only owns and can forcibly reap its direct children; the engine's
 separately scheduled plugin and subprocess groups may survive an engine hard
 kill. The wrapper does not signal those groups.

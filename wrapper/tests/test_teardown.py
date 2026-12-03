@@ -15,8 +15,22 @@ import unittest
 from test_next_session import DEBUG, REPO
 
 
+HANDOFF = b'{"next_session":{"resume":"saved","permission_mode":"auto"}}\n'
+
+
+def wait_for_marker(root, name, process):
+    deadline = time.monotonic() + 4
+    while not (root / name).exists():
+        if process.poll() is not None or time.monotonic() >= deadline:
+            raise AssertionError(f'missing {name}: {(root / "log").read_text()}')
+        time.sleep(0.01)
+
+
 def fixture(role):
     case = os.environ['CASE']
+    interrupt_case = case.startswith('interrupt-')
+    if interrupt_case and role == 'engine' and sys.argv[9:]:
+        role = 'replacement'
     # Count before the exclusive PID marker so even rejected respawns count.
     with Path(f'{role}.starts').open('a') as out:
         print(os.getpid(), file=out)
@@ -42,16 +56,28 @@ def fixture(role):
 
     assert sys.argv[2:4] == ['--config', str(Path('config').resolve())]
     assert sys.argv[6:8] == ['run', '--channel']
+    if interrupt_case:
+        if role == 'replacement':
+            assert sys.argv[9:] == ['--resume', 'saved', '--mode', 'auto']
+        signal.signal(signal.SIGINT, lambda *_: Path(f'{role}.interrupted').touch())
     path = sys.argv[8]
     Path('channel').write_text(path)
     with socket.socket(socket.AF_UNIX) as conn:
         conn.connect(path)
-        if case in ('handoff', 'headless-handoff'):
-            conn.sendall(b'{"next_session":{"resume":"saved","permission_mode":"auto"}}\n')
+        if case in ('handoff', 'headless-handoff') or (interrupt_case and role == 'engine'):
+            conn.sendall(HANDOFF)
             with conn.makefile() as incoming:
                 assert json.loads(incoming.readline()) == {'accepted': True}
             Path('handoff-acked').touch()
-            # Keep both the connection and the old engine alive after ACK.
+        if interrupt_case:
+            if role == 'replacement':
+                Path('replacement-ready').touch()
+            # Keep the actual engine and socket alive until the driver allows exit.
+            # In the stalled case only the supervisor should end this generation.
+            while not Path(f'{role}.release').exists():
+                time.sleep(0.01)
+            Path(f'{role}.finished').touch()
+        elif case in ('handoff', 'headless-handoff'):
             signal.pause()
         elif case.startswith('blocked-display'):
             # Larger than the stdin pipe on Darwin/Linux, under the frame cap.
@@ -77,6 +103,7 @@ def fixture(role):
 
 class SupervisorTeardown(unittest.TestCase):
     def run_case(self, case, diagnostic, status=1):
+        interrupt_case = case.startswith('interrupt-')
         (REPO / 'tmp').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='teardown-', dir=REPO / 'tmp') as tmp:
             root = Path(tmp)
@@ -90,7 +117,7 @@ class SupervisorTeardown(unittest.TestCase):
                 binary.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
                 binary.chmod(0o700)
             args = [DEBUG / 'nefor-wrapper', 'data', 'config']
-            if case != 'headless-handoff':
+            if case != 'headless-handoff' and not interrupt_case:
                 args.append('script.lua')
             env = dict(os.environ, CASE=case, TMPDIR='s', PYTHONDONTWRITEBYTECODE='1')
             with (root / 'log').open('w+') as log:
@@ -107,8 +134,23 @@ class SupervisorTeardown(unittest.TestCase):
                         with self.assertRaises(subprocess.TimeoutExpired):
                             process.wait(timeout=6)
                         process.terminate()
+                    if interrupt_case:
+                        wait_for_marker(root, 'handoff-acked', process)
+                        target = 'engine'
+                        if case != 'interrupt-before':
+                            (root / 'engine.release').touch()
+                            wait_for_marker(root, 'replacement-ready', process)
+                            self.assertTrue((root / 'engine.finished').exists())
+                            target = 'replacement'
+                        process.send_signal(signal.SIGINT if target == 'engine' else signal.SIGTERM)
+                        # Only the wrapper was signaled. Its forwarded SIGINT
+                        # witnesses observation, not just OS delivery.
+                        wait_for_marker(root, f'{target}.interrupted', process)
+                        self.assertFalse((root / f'{target}.finished').exists())
+                        if case != 'interrupt-after-stalled':
+                            (root / f'{target}.release').touch()
                     try:
-                        code = process.wait(timeout=13)
+                        code = process.wait(timeout=8 if interrupt_case else 13)
                         finished = True
                     except subprocess.TimeoutExpired:
                         log.seek(0)
@@ -118,10 +160,18 @@ class SupervisorTeardown(unittest.TestCase):
                     self.assertEqual(code, status, transcript)
                     self.assertIn(diagnostic, transcript)
                     self.assertEqual(list((root / 's').iterdir()), [])
-                    role_files = ['engine.pid'] if case == 'headless-handoff' else ['engine.pid', 'tui.pid']
-                    for role_file in role_files:
-                        pid = int((root / role_file).read_text())
-                        attempts = (root / Path(role_file).with_suffix('.starts')).read_text()
+                    roles = ['engine']
+                    if interrupt_case:
+                        if target == 'replacement':
+                            roles.append(target)
+                        self.assertEqual((root / f'{target}.finished').exists(),
+                                         case != 'interrupt-after-stalled', transcript)
+                    elif case != 'headless-handoff':
+                        roles.append('tui')
+                    self.assertEqual({p.stem for p in root.glob('*.starts')}, set(roles), transcript)
+                    for role in roles:
+                        pid = int((root / f'{role}.pid').read_text())
+                        attempts = (root / f'{role}.starts').read_text()
                         self.assertEqual(attempts.splitlines(), [str(pid)], transcript)
                         with self.assertRaises(ProcessLookupError):
                             os.kill(pid, 0)
@@ -134,7 +184,10 @@ class SupervisorTeardown(unittest.TestCase):
                 finally:
                     if not finished:
                         # Only this invocation's fresh private session, never the caller's group.
-                        os.killpg(process.pid, signal.SIGKILL)
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
                         process.wait(timeout=3)
 
     def test_handoff_ack_does_not_wait_forever_or_spawn_replacement(self):
@@ -160,6 +213,15 @@ class SupervisorTeardown(unittest.TestCase):
 
     def test_stalled_frontend_cleanup_preserves_engine_exit_status(self):
         self.run_case('engine-status', 'timed out closing terminal frontend', 37)
+
+    def test_signal_observed_during_handoff_vetoes_replacement(self):
+        self.run_case('interrupt-before', 'interrupted')
+
+    def test_signal_after_commit_reaches_replacement(self):
+        self.run_case('interrupt-after', 'terminated')
+
+    def test_signal_after_commit_cannot_leave_replacement_running(self):
+        self.run_case('interrupt-after-stalled', 'terminated')
 
     def test_idle_generation_has_no_deadline_but_signal_tears_down(self):
         self.run_case('idle', 'terminated')
