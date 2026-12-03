@@ -145,6 +145,7 @@ function M.translator(name)
         return session_protocol.model_selection_ack {
           provider = name,
           model    = model,
+          selection_origin = "provider_boot",
         }
       end
       return nil

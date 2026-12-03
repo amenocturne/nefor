@@ -1501,7 +1501,8 @@ local function new(opts, test_hooks)
   end
 
   local function restore_generation(provenance)
-    if type(provenance) ~= "table" then return end
+    if type(provenance) ~= "table" or type(provenance.provider) ~= "string" or provenance.provider == ""
+        or type(provenance.model) ~= "string" or provenance.model == "" then return end
     local changed = false
     for _, key in ipairs({ "provider", "model", "reasoning_effort" }) do
       local value = provenance[key]
@@ -1510,16 +1511,20 @@ local function new(opts, test_hooks)
         changed = true
       end
     end
-    if not changed then return end
-    nefor.log.info("agentic-loop: /resume restored canonical conversation configuration", {
-      provider = state.config.provider,
-      model = state.config.model,
-      reasoning_effort = state.config.reasoning_effort,
-    })
+    if changed then
+      nefor.log.info("agentic-loop: /resume restored canonical conversation configuration", {
+        provider = state.config.provider,
+        model = state.config.model,
+        reasoning_effort = state.config.reasoning_effort,
+      })
+    end
     if type(state.config.model) == "string" and state.config.model ~= "" then
       emit(nil, session_protocol.model_selection_ack {
         provider = state.config.provider,
         model = state.config.model,
+        reasoning_effort = state.config.reasoning_effort,
+        selection_origin = "session_history",
+        session_id = current_session_id(),
       })
     end
     if type(state.config.reasoning_effort) == "string"

@@ -229,6 +229,7 @@ local function reset_session_state(state)
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
+    model_from_history = NIL_SENTINEL,
     input_value = "",
     runs = {},
     sidebar_folds = {},
@@ -577,6 +578,7 @@ local function handle_session_end(msg, state, account_ids)
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
+    model_from_history = NIL_SENTINEL,
   }), {}
 end
 
@@ -633,6 +635,7 @@ local function handle_session_start(msg, state, account_ids)
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
+    model_from_history = NIL_SENTINEL,
     usage = clear_session_usage(state, account_ids),
   }), {}
 end

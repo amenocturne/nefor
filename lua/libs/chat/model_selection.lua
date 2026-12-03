@@ -183,6 +183,17 @@ function M.acknowledge(state, msg, lookups)
   local ack_model = nonempty(msg.model) and msg.model or nil
   local effort = nonempty(msg.reasoning_effort) and msg.reasoning_effort or nil
 
+  if msg.selection_origin == "session_history" then
+    if msg._event_source ~= "engine" or not nonempty(state.session_id) or msg.session_id ~= state.session_id
+        or not ack_provider or not ack_model or type(pending) == "table" then return state end
+    return shallow_merge(adopt(state, ack_provider, ack_model, effort, lookups), { model_from_history = true })
+  end
+  -- A provider hello remains useful for a fresh surface. It cannot settle an
+  -- explicit selection or overwrite an already-restored session selection.
+  if msg.selection_origin == "provider_boot" and (state.model_from_history or type(pending) == "table") then
+    return state
+  end
+
   if type(pending) == "table" then
     if ack_provider ~= nil and ack_provider ~= pending.provider then return state end
     if ack_model ~= nil and ack_model ~= pending.model then return state end

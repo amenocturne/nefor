@@ -170,6 +170,25 @@ local intruder = selection.acknowledge(base, { provider = "openrouter", model = 
 eq(intruder.model, "gpt-5",
   "an unsolicited ack from a non-active provider cannot take the surface over")
 
+local opening = { session_id = "resumed" }
+for k, v in pairs(base) do opening[k] = v end
+local restored = selection.acknowledge(opening, { provider = "openrouter", model = "saved-model",
+  reasoning_effort = "medium", selection_origin = "session_history", session_id = "resumed", _event_source = "engine" }, lookups)
+eq(restored.provider, "openrouter", "canonical resume can restore a non-default provider")
+eq(restored.model, "saved-model")
+eq(restored.reasoning_effort, "medium")
+eq(selection.acknowledge(restored, { provider = "openrouter", model = "boot-model", selection_origin = "provider_boot" }, lookups).model,
+  "saved-model", "late provider hello is not a new selection")
+eq(selection.acknowledge(opening, { provider = "openrouter", model = "not-saved", selection_origin = "session_history",
+  session_id = "resumed", _event_source = "openrouter" }, lookups).model, "gpt-5", "providers cannot impersonate history")
+eq(selection.acknowledge(opening, { provider = "openrouter", model = "not-saved", selection_origin = "session_history",
+  session_id = "different", _event_source = "engine" }, lookups).model, "gpt-5", "old session selection is inert")
+local choose = select(1, selection.request(restored, "openrouter", "new-model"))
+eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model", selection_origin = "provider_boot" }, lookups).model,
+  "saved-model", "hello cannot acknowledge a pending user pick")
+eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model" }, lookups).model,
+  "new-model", "a real matching acknowledgment still applies")
+
 -- ── overlay parity ────────────────────────────────────────────────────
 
 local active = selection.active(requested)
