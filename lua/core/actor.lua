@@ -165,8 +165,8 @@ local function diagnostic_text(text)
   return text:sub(1, stop) .. "… (see engine log)"
 end
 
-local function deliver(a, envelope, before_attachment)
-  local ok, err = pcall(a.receive_msg, envelope, before_attachment)
+local function deliver(a, envelope, before_attachment, ...)
+  local ok, err = pcall(a.receive_msg, envelope, before_attachment, ...)
   if not ok then
     local message = tostring(err)
     if nefor.log and nefor.log.error then
@@ -188,7 +188,11 @@ local function deliver(a, envelope, before_attachment)
 end
 
 subscribe = function(spec)
-  if spec.read_imported then
+  if spec.read_fold_index then
+    nefor.bus.on_fold(function(entry, before_attachment, index)
+      deliver(spec, entry, before_attachment, index)
+    end, true)
+  elseif spec.read_imported then
     nefor.bus.on_fold(function(entry, before_attachment) deliver(spec, entry, before_attachment) end)
   elseif spec.read_all_entries then
     nefor.bus.on_entry(function(entry, before_attachment) deliver(spec, entry, before_attachment) end)

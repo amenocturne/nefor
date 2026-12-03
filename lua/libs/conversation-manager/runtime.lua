@@ -178,6 +178,8 @@ function M.build(options)
   local reader = service:reader()
   local session_id = nil
   local active_session
+  local receipts = options.replay_receipts
+  local receipt_opening
   local usage_resume = options.resume_id and { kind = "pending" }
   -- Only the fresh opening may adopt the already-folded prefix. Later
   -- in-process switches still reset the store and use chunk replay.
@@ -335,12 +337,20 @@ function M.build(options)
     append_fact(fact, attempt)
   end
 
-  local function handle_recorded(body, lane, imported)
+  local function handle_recorded(body, lane, imported, occurrence)
     local event, conversation, err = fold_recorded(store, media, body, lane)
     if err and not imported then diagnose(body.event, err) end
     if not event then return end
     if event.kind == "active_selected" then active_conversation_id = event.conversation_id end
-    if not imported then project_recorded(event, conversation, replay_active(), session_id, send) end
+    if not imported then
+      if receipt_opening and replay_active() then
+        receipts.project(receipt_opening, occurrence, function(publish)
+          project_recorded(event, conversation, true, session_id, publish)
+        end, function(ts, body) return encode_event(json, ts, body) end)
+      else
+        project_recorded(event, conversation, replay_active(), session_id, send)
+      end
+    end
   end
 
   local function handle_get(body)
@@ -1092,8 +1102,8 @@ function M.build(options)
   }
 
   local catch_up_handler = require("nefor.message_type").receiver {
-    [conversation_protocol.fact_recorded] = function(body, from, lane)
-      if recorded_authority(body, from) then handle_recorded(body, lane) end
+    [conversation_protocol.fact_recorded] = function(body, from, lane, occurrence)
+      if recorded_authority(body, from) then handle_recorded(body, lane, nil, occurrence) end
     end,
     [conversation_protocol.fact_rejected] = function(body, from, lane)
       if from ~= "conversation-manager" then return end
@@ -1142,7 +1152,7 @@ function M.build(options)
     end
   end
 
-  local function receive_msg(entry, before_attachment)
+  local function receive_msg(entry, before_attachment, occurrence)
     local decoded = decode_event(entry)
     if not decoded then return end
     local body = decoded.body
@@ -1166,6 +1176,7 @@ function M.build(options)
     if control == session_protocol.session_end.kind then
       if not replay_active() and replay.same_session(active_session, body) then
         active_session = nil
+        receipt_opening = nil
         if usage_resume then usage_resume = { kind = "blocked" } end
         import_opening = nil
         reset(nil)
@@ -1181,6 +1192,7 @@ function M.build(options)
       end
       import_opening = nil
       active_session = body
+      receipt_opening = receipts and receipts.opening(occurrence)
       usage_resume = body.resume_id and { kind = "pending", opening = body }
       if not usage_resume then refresh_usage_subscriptions() end
       return
@@ -1189,6 +1201,9 @@ function M.build(options)
       if replay_active() or not usage_resume or usage_resume.kind ~= "pending" or not replay.retires_opening(usage_resume.opening, body) then
         return
       end
+      local completed = receipt_opening
+      receipt_opening = nil
+      if completed then receipts.finish(completed) end
       if control == session_protocol.transition_failed.kind then
         -- Retire the failed opening ID without allowing automatic requests again.
         usage_resume = { kind = "blocked" }
@@ -1199,7 +1214,7 @@ function M.build(options)
       return
     end
     local fold = catch_up_handler(body.kind)
-    if fold then fold(body, decoded.from, lane); return end
+    if fold then fold(body, decoded.from, lane, occurrence); return end
     if body.kind == conversation_protocol.tool_settlement_pending.kind then
       if options.settlement_ingress then
         local fact = options.settlement_ingress.take(entry, decoded.from, body)
@@ -1244,6 +1259,7 @@ function M.build(options)
     },
     name = "conversation-manager",
     read_imported = options.read_imported == true,
+    read_fold_index = receipts ~= nil,
     receive_msg = receive_msg,
     send_msg = function(_) end,
     _internals = {

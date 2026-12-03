@@ -146,6 +146,7 @@ local function new(options, test_hooks)
   if type(observe_flushed_tool_row) ~= "function" then observe_flushed_tool_row = nil end
   local allow_empty_handoff = options.allow_empty_handoff == true
   local validate_resume = options.validate_resume
+  local replay_receipts = options.replay_receipts
 
   local state = {
     ---@type string|nil
@@ -402,6 +403,10 @@ local function new(options, test_hooks)
   end
 
   local function cancel_replay()
+    if state.receipt_plan then
+      replay_receipts.abort(state.receipt_plan)
+      state.receipt_plan = nil
+    end
     if state.replay_file then
       state.replay_file:close()
       state.replay_file = nil
@@ -497,6 +502,14 @@ local function new(options, test_hooks)
 
   -- Strict and legacy replay use the same chunk cursor. Only strict replay
   -- materializes a finite sequence of wire strings before acquiring the writer.
+  local function publish_prepared(plan, frame)
+    if plan.receipts then
+      replay_receipts.publish(plan, frame)
+    else
+      nefor.engine.send(frame.payload, frame.target)
+    end
+  end
+
   local function begin_replay(fh, total, session_id, request_id, resume_id, report_progress, generation, finish, plan)
     state.replay_session_id = session_id
     state.replay_file = fh
@@ -513,7 +526,7 @@ local function new(options, test_hooks)
       local complete
       if plan then
         index = index + 1
-        for _, frame in ipairs(plan.chunks[index]) do nefor.engine.send(frame.payload, frame.target) end
+        for _, frame in ipairs(plan.chunks[index]) do publish_prepared(plan, frame) end
         complete = index == #plan.chunks
         delivered = plan.delivered
       else
@@ -636,7 +649,7 @@ local function new(options, test_hooks)
     local function wire(index, body, writer_id)
       local payload = encode_control(control_envelope(body), writer_id)
       check_wire(index, body.kind .. " frame", payload)
-      return payload
+      return { payload = payload, line = index }
     end
     plan.start = wire(1, session_protocol.session_start {
       session_id = id, request_id = request_id, resume_id = resume_id, from_resume = true,
@@ -652,10 +665,10 @@ local function new(options, test_hooks)
       local entries, source, complete, progress, row_index = next_chunk()
       local chunk = {}
       local function emit(payload, target)
-        chunk[#chunk + 1] = { payload = payload, target = target }
+        chunk[#chunk + 1] = { payload = payload, target = target, line = line }
       end
       chunk_frames(entries, source, progress, id, request_id, resume_id, total,
-        function(body) emit(wire(line, body)) end, emit)
+        function(body) chunk[#chunk + 1] = wire(line, body) end, emit)
       plan.chunks[#plan.chunks + 1] = chunk
       plan.delivered = plan.delivered + #entries
       line = row_index + 1
@@ -663,6 +676,11 @@ local function new(options, test_hooks)
     plan.done = wire(line, session_protocol.resume_ended {
       session_id = id, request_id = request_id, resume_id = resume_id, replayed = plan.delivered,
     })
+    if replay_receipts then
+      plan.receipts = replay_receipts.prepare(plan, function(frame, description, payload, target)
+        check_wire(frame.line, description, payload, target)
+      end)
+    end
     return plan
   end
 
@@ -791,12 +809,14 @@ end
     end
     resume_id = resume_id or uuid_v4()
     if plan then
-      nefor.engine.send(plan.start)
-      if plan.loading then nefor.engine.send(plan.loading) end
+      if plan.receipts then state.receipt_plan = plan end
+      publish_prepared(plan, plan.start)
+      if plan.loading then publish_prepared(plan, plan.loading) end
       local generation = state.replay_generation
       begin_replay(nil, total, target_session_id, request_id, resume_id, show_loading, generation, function()
         state.replay_session_id = nil
-        nefor.engine.send(plan.done)
+        publish_prepared(plan, plan.done)
+        state.receipt_plan = nil
       end, plan)
       return target_session_id
     end

@@ -410,6 +410,97 @@ elseif scenario == "cooperative" then
     if duplicate(rows[frame[1]]) then created_outputs = created_outputs + 1 end
   end
   assert(created_outputs == 1, "the second occurrence must not reproduce the created delta")
+
+  local bridge = require("libs.compositors.chat_bridge")
+  local receipt_module = require("libs.sessions.replay-receipts")
+  local ncp = require("core.ncp")
+  local peer = "nefor-tui"
+  local function route(_, target, origin) return target == peer and origin ~= "engine" end
+  for _, attaching in ipairs({ false, true }) do
+    ncp._reset()
+    local receipts = receipt_module.new(function(admit)
+      return runtime.prepare_cooperative_step(service_lib.new():writer(), now, admit)
+    end, bridge.prepare_wires(route))
+    local log = { { origin = "step", historical = true, payload = rows[3].payload } }
+    local delivered, expected, admitted = {}, {}, {}
+    local function append(payload, target)
+      log[#log + 1] = { origin = "step", payload = payload, target = target }
+      return #log
+    end
+    local function deliver(_, frame)
+      if json.decode(frame).type == "event" then delivered[#delivered + 1] = frame end
+    end
+    nefor.engine = { now = now, try_send_indexed = append, deliver = deliver, plugins = function() return { peer } end,
+      deliver_batch = function(name, frames) for _, frame in ipairs(frames) do deliver(name, frame) end end }
+    local spec = bridge.spawn_spec({ "offline" }, nil, receipts)
+    ncp._test_set_transforms(peer, spec)
+    if not attaching then ncp._test_set_ready(peer, true) end
+    local chunk = {}
+    for i = 2, #rows - 1 do
+      chunk[#chunk + 1] = { payload = rows[i].payload, target = rows[i].target }
+    end
+    -- A foreign target is delivered through the ready wrapper, but NCP
+    -- excludes it from catch-up. Give it identical bytes to a replay input.
+    local foreign = { payload = rows[3].payload, target = "other" }
+    chunk[#chunk + 1] = foreign
+    local plan = { start = rows[1], chunks = { chunk }, done = rows[#rows] }
+    plan.receipts = receipts.prepare(plan, function(_, _, wire) admitted[wire] = true end)
+    local mode = attaching and "attach" or "step"
+    local function scheduled(wire)
+      if wire and wire[mode] then expected[#expected + 1] = wire[mode] end
+    end
+    local derived = {}
+    local function publish(frame)
+      local prepared = plan.receipts[frame]
+      scheduled(prepared.wire)
+      for _, output in ipairs(prepared.outputs) do derived[#derived + 1] = output end
+      receipts.publish(plan, frame)
+    end
+    local function dispatch()
+      ncp.dispatch(log, function(env, target, origin, index)
+        if not route(env, target, origin) then return false end
+        receipts.select(env, origin, index)
+        return true
+      end, true)
+    end
+    local encode = bridge.encode_event
+    bridge.encode_event = function() error("planned replay was encoded a second time") end
+    publish(plan.start)
+    dispatch()
+    for _, frame in ipairs(chunk) do publish(frame) end
+    publish(plan.done)
+    dispatch() -- NCP sees completion before the final manager outputs exist.
+    local prefix = #log
+    local live = runtime.build { now = now, replay_receipts = receipts,
+      emit = function() error("projection bypassed its append receipt") end }
+    assert(live.read_fold_index)
+    for index = 1, prefix do live.receive_msg(log[index], false, index) end
+    assert(#derived == #planned and #log == prefix + #derived)
+    for i, output in ipairs(derived) do
+      assert(log[prefix + i].payload == planned[i][2])
+      scheduled(output.wire)
+    end
+    dispatch()
+    if attaching then
+      local ready = json.encode { type = "system", body = { kind = "ready", protocol_version = "0.1" } }
+      ncp.invoke_from_plugin(peer, ready)
+      ncp._test_set_ready(peer, false)
+      ncp.invoke_from_plugin(peer, ready) -- catch-up is not destructive
+    end
+    bridge.encode_event = encode
+    assert(#delivered == #expected * (attaching and 2 or 1), #delivered .. " vs " .. #expected)
+    for i, wire in ipairs(delivered) do
+      assert(admitted[wire] and wire == expected[(i - 1) % #expected + 1], "wire order or bytes changed")
+    end
+    local aborted = { start = plan.start, chunks = { chunk }, done = plan.done }
+    aborted.receipts = receipts.prepare(aborted, function() end)
+    receipts.publish(aborted, aborted.start)
+    for _, frame in ipairs(chunk) do receipts.publish(aborted, frame) end
+    assert(receipts.opening(aborted.opening_index))
+    receipts.abort(aborted)
+    assert(not receipts.opening(aborted.opening_index) and not aborted.receipts)
+    receipts.project(aborted.opening_index, #log, function() error("aborted projection") end)
+  end
 elseif scenario == "composed" then
   local equal = require("libs.conversation-manager.domain").equal
   local root = os.getenv("NEFOR_DATA_DIR") .. "/sessions"

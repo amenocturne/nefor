@@ -9,6 +9,8 @@
 
 local replay = require("libs.sessions.replay")
 local session_protocol = require("nefor.session_protocol")
+local ncp_protocol = require("nefor.ncp_protocol")
+local tool = require("nefor.tool_protocol")
 local conversation = require("nefor.conversation_protocol")
 local json = nefor.json
 
@@ -51,14 +53,50 @@ end
 
 -- Input is already routed and classified by NCP. Preparation may check the
 -- resulting wire, but cannot confer provenance or choose its recipients.
-function M.routed_frame(env)
+function M.routed_frame(env, admitted_wire)
   local kind = type(env.body) == "table" and env.body.kind
-  if kind == conversation.inspector_reply_pending.kind or kind == conversation.inspector_request_pending.kind
+  if admitted_wire == false or kind == conversation.inspector_reply_pending.kind or kind == conversation.inspector_request_pending.kind
       or env.from == "nefor-tui" or (lifecycle[kind] and not admits_lifecycle(env, kind)) then return end
-  return M.encode_event(env), env.replay == true or lifecycle[kind] == true, lifecycle[kind] and kind
+  return admitted_wire or M.encode_event(env), env.replay == true or lifecycle[kind] == true, lifecycle[kind] and kind
 end
 
-function M.spawn_spec(command, inspector)
+-- A fresh pair of readers per candidate opening. The composition supplies
+-- the same pure route predicate used by NCP, not a second routing policy.
+function M.prepare_wires(route)
+  return function()
+    local readers = { step = replay.reader(), attach = replay.reader() }
+    return function(payload, target, derived, check)
+      local ok, env = pcall(json.decode, payload)
+      if not ok or type(env) ~= "table" or env.type ~= "event" or type(env.body) ~= "table" then return end
+      local row = { origin = "step", target = target }
+      local wires = {}
+      for _, origin in ipairs({ "step", "attach" }) do
+        if origin == "step" or not target or target == "nefor-tui" then
+          -- A derived manager append follows the entire chunk, not the
+          -- recorder input that caused it. It cannot change either cursor.
+          local historical, delimiter
+          if not derived then historical, delimiter = readers[origin](row, env) end
+          local kind = env.body.kind
+          local wire
+          if kind ~= ncp_protocol.delivery_failed.kind and kind ~= tool.pending_result_kind
+              and route(env, "nefor-tui", origin) then
+            wire = M.routed_frame {
+              type = env.type, from = type(env.from) == "string" and env.from or "engine",
+              ts = env.ts, body = env.body, replay = historical, replay_frame = delimiter,
+              session_control = replay.bus_control(row, env),
+              original_broadcast_step = replay.original_broadcast_step(row),
+            }
+            if wire then check("TUI " .. origin .. " replay frame", wire, "nefor-tui") end
+          end
+          wires[origin] = wire or false
+        end
+      end
+      return wires
+    end
+  end
+end
+
+function M.spawn_spec(command, inspector, replay_receipts)
   if type(command) ~= "table" then
     error("chat_bridge.spawn_spec: command must be a table, got " .. type(command))
   end
@@ -85,8 +123,10 @@ function M.spawn_spec(command, inspector)
       if kind == conversation.inspector_reply_pending.kind then
         local reply = inspector and inspector.take_reply(env)
         if reply then payloads[#payloads + 1] = reply end
-else
-        local payload, protected, control = M.routed_frame(env)
+      else
+        local admitted
+        if replay_receipts then admitted = replay_receipts.wire(env) end
+        local payload, protected, control = M.routed_frame(env, admitted)
         if payload then
           if inspector and control then inspector.lifecycle(control, env.body) end
           payloads[#payloads + 1] = payload

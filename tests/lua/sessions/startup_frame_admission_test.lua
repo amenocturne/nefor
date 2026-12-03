@@ -178,3 +178,31 @@ assert(prepared(function(line) delivered[#delivered + 1] = line; return true end
 assert(#delivered == 3 and delivered[2] == restore_line)
 assert(json.decode(delivered[1]).body.request_id == "req-retry" and json.decode(delivered[3]).body.replayed == 2)
 strict.handle_shutdown()
+
+-- The opt-in consumer must reject TUI egress before the recorder acquires
+-- its append descriptor (not merely precheck the saved bus strings).
+local bridge = require("libs.compositors.chat_bridge")
+local receipts = require("libs.sessions.replay-receipts").new(function(admit)
+  return require("libs.conversation-manager.runtime").prepare_cooperative_step(
+    require("libs.conversation-manager.service").new():writer(), engine.now, admit)
+end, bridge.prepare_wires(function() return true end))
+local direct = assert(factory.new { root = root, validate_resume = validate, replay_receipts = receipts })
+local writer_count, defer_count = writers, defers
+local rejected_wire
+engine.check_frame = function(line, target)
+  assert(writers == writer_count)
+  if target == "nefor-tui" then
+    local env = json.decode(line)
+    if env.body.kind == "conversation.projection.delta" then
+      rejected_wire = line
+      return nil, { message = "injected direct TUI admission rejection" }
+    end
+  end
+  return true
+end
+engine.try_send_indexed = function() error("appended before admission") end
+emitted = {}
+assert(not direct.init("saved", "req-direct", "direct-rejected"))
+assert(rejected_wire and writers == writer_count and defers == defer_count and not direct.ready(), emitted[1] and emitted[1].body.message)
+assert(#emitted == 1 and emitted[1].body.before_activation and emitted[1].body.request_id == "req-direct")
+assert(emitted[1].body.message:find("injected direct TUI admission rejection", 1, true))
