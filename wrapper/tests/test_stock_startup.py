@@ -41,6 +41,7 @@ def main(launcher, driver, root):
     env = {**os.environ, 'TMPDIR': 's', 'NEFOR_SESSIONS_DIR': str(sessions),
            'NEFOR_TEST_FAST_MOCK': '1', 'NEFOR_LOG_STDERR': '',
            'NEFOR_DEFAULT_PROVIDER': 'mock-plugin', 'NEFOR_DEFAULT_MODEL': 'mock-model',
+           'NEFOR_PRIVATE_SESSION_REQUEST_ID': 'ambient-not-authority',
            'NEFOR_ENABLE_CHATGPT': '0', 'NEFOR_ENABLE_OLLAMA': '0', 'NEFOR_ENABLE_OPENROUTER': '0',
            'NEFOR_MOCK_PROVIDER_SCRIPT': str(REPO / 'tests/flows/F-startup/provider.lua')}
 
@@ -59,6 +60,9 @@ def main(launcher, driver, root):
         transcript = log.read_text()
         assert transcript.count('reason=Session handoff') == handoffs, name
         assert ('plugin spawned plugin=nefor-tui' in transcript) == raw, name
+        assert 'plugin spawned plugin=mock-plugin' in transcript, name
+        assert all(f'plugin spawned plugin={p}' not in transcript
+                   for p in ('chatgpt', 'ollama', 'openrouter', 'openai-provider')), name
         (pty,) = artifacts.glob('*/pty.raw')
         assert pty.read_bytes().count(b'\x1b[?1049h') == 1, name
         assert not list((workspace / 's').iterdir()), name
@@ -73,39 +77,48 @@ def main(launcher, driver, root):
     prefix = journal.read_bytes()
     assert sum(ANSWER in line and 'conversation.fact.recorded' in line for line in prefix.decode().splitlines()) == 1
 
-    log = scenario('cold-session-raw', ['run', '--session', journal.stem, '--frontend', 'tui'],
-                   [wait(ANSWER)], raw=True)
-    assert 'lead turn completed' not in log
-    assert journal.read_bytes().startswith(prefix)
-    log = scenario('cold-resume-prompt-raw', ['run', '--prompt', RESUME, '--resume', journal.stem],
-                   [wait(RECALLED)], raw=True)
-    assert log.count('lead turn completed') == 1
-    assert journal.read_bytes().startswith(prefix)
+    for raw in (False, True):
+        # A redundant frontend selector is legal startup argv, but not stock
+        # wrapper eligibility. Keep the same checkout and real raw actors.
+        prefix_args = ['run', '--frontend', 'tui', '--frontend', 'tui'] if raw else ['run']
+        suffix = 'raw' if raw else 'private'
+        log = scenario(f'cold-session-{suffix}', [*prefix_args, '--session', journal.stem],
+                       [wait(ANSWER)], raw=raw)
+        assert 'lead turn completed' not in log and journal.read_bytes().startswith(prefix)
+        log = scenario(f'cold-resume-prompt-{suffix}', [*prefix_args, '--prompt', RESUME, '--resume', journal.stem],
+                       [wait(RECALLED)], raw=raw)
+        assert log.count('lead turn completed') == 1 and journal.read_bytes().startswith(prefix)
 
-    old = {p.name: p.read_bytes() for p in sessions.glob('*.jsonl')}
-    for name in ('missing', 'unusable'):
-        if name == 'unusable':
-            # Reader/writer acquisition cannot use a directory as JSONL.
-            (sessions / 'unusable.jsonl').mkdir()
-        log = scenario(f'{name}-raw', ['run', '--resume', name, '--prompt', START],
-                       [wait(POPUP), key('Escape'), wait(POPUP, False)], raw=True)
-        assert 'lead turn completed' not in log and 'text_preview=' + START not in log
-        assert {p.name: p.read_bytes() for p in sessions.glob('*.jsonl') if p.is_file()} == old
-        if name == 'unusable':
-            (sessions / 'unusable.jsonl').rmdir()
+        malformed = sessions / 'malformed.jsonl'
+        corrupt = prefix.replace(journal.stem.encode(), b'malformed', 1) + b'not a JSON row\n'
+        malformed.write_bytes(corrupt)
+        old = {p.name: p.read_bytes() for p in sessions.glob('*.jsonl')}
+        for name, reason in [('missing', 'does not exist'), ('malformed', 'invalid JSON at session line')]:
+            log = scenario(f'{name}-{suffix}', [*prefix_args, '--session', name, '--prompt', START],
+                           [wait(POPUP), wait(reason), key('Escape'), wait(POPUP, False)], raw=raw)
+            assert 'lead turn completed' not in log and 'text_preview=' + START not in log
+            assert {p.name: p.read_bytes() for p in sessions.glob('*.jsonl')} == old
 
-    log = scenario('missing-then-recover-raw', ['run', '--resume', 'missing', '--prompt', 'Must stay held'],
-                   [wait(POPUP), key('Escape'), wait(POPUP, False), *submit(f'/resume {journal.stem}'),
-                    wait(ANSWER), *submit('Which model is running?'), wait('Requested model: mock-model')],
-                   raw=True)
-    assert log.count('lead turn completed') == 1 and 'text_preview=Must stay held' not in log
+        recovery_args = [*prefix_args, '--resume', 'malformed', '--prompt', 'Must stay held', '--mode', 'auto']
+        log = scenario(f'recover-resume-{suffix}', recovery_args,
+                       [wait(POPUP), key('Escape'), wait(POPUP, False), *submit('/resume missing'),
+                        wait('Session switch failed'), *submit(f'/resume {journal.stem}'), wait(ANSWER),
+                        wait('AUTO │ mock-model'), *submit('Which model is running?'),
+                        wait('Requested model: mock-model')], handoffs=int(not raw), raw=raw)
+        assert log.count('lead turn completed') == 1 and 'text_preview=Must stay held' not in log
+        assert journal.read_bytes().startswith(prefix) and malformed.read_bytes() == corrupt
 
-    # Malformed JSONL is not an acquisition failure on the legacy raw path.
-    # Keep this observation separate from tests of an unavailable reader/writer.
-    (sessions / 'malformed.jsonl').write_text('not a JSON record\n')
-    log = scenario('malformed-jsonl-raw', ['run', '--session', 'malformed', '--prompt', START],
-                   [wait(ANSWER), wait(POPUP, False)], raw=True)
-    assert log.count('lead turn completed') == 1
+        # Wait for the command to be reduced, not just for the previous
+        # generation's footer. Raw already shows the welcome message.
+        new_steps = [{'kind': 'paste', 'text': '/new'}, wait('/new'), key('Enter'), wait('/new', False)]
+        new_steps += ([{'kind': 'wait_idle', 'idle_ms': 200, 'timeout_ms': 10000}] if raw else [wait(WELCOME)])
+        log = scenario(f'recover-new-{suffix}', recovery_args,
+                       [wait(POPUP), key('Escape'), wait(POPUP, False), *new_steps,
+                        wait('AUTO │ mock-model'), *submit('Which model is running?'),
+                        wait('Requested model: mock-model')], handoffs=int(not raw), raw=raw)
+        assert log.count('lead turn completed') == 1 and 'text_preview=Must stay held' not in log
+        assert malformed.read_bytes() == corrupt
+        malformed.unlink()
 
     result = subprocess.run([launcher, 'run', '--frontend', 'cli', '--prompt', START, '--format', 'json'],
                             env={**env, 'NEFOR_LOG_FILE': str(root / 'direct-cli.log')}, cwd=workspace,
@@ -115,7 +128,7 @@ def main(launcher, driver, root):
     persisted = sessions / (outcome['session_id'] + '.jsonl')
     assert outcome['request_id'] in persisted.read_text()
     assert 'plugin spawned plugin=nefor-tui' not in (root / 'direct-cli.log').read_text()
-    print('PASS: stock private fresh/replace; cold raw resume, raw failures/recovery, direct CLI')
+    print('PASS: stock private and raw cold selectors, journal rejection and recovery, direct CLI')
 
 
 if __name__ == '__main__':
