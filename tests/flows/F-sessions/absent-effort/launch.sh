@@ -16,6 +16,7 @@ cat >> "$fixture/config/fixture.lua" <<'LUA'
 local effort = assert(os.getenv('FIXTURE_EFFORT'))
 M.active.default_reasoning_effort = effort
 M.active.lead_reasoning_effort = effort
+if os.getenv('FIXTURE_REOPEN') then M.active.default_provider = 'effortless' end
 M.active.providers[#M.active.providers + 1] = {
   kind = 'mock', name = 'effortless', mock_script = assert(os.getenv('NEFOR_FLOW_DIR')) .. '/effortless.lua',
 }
@@ -58,9 +59,10 @@ for ((i=0; i<200; i++)); do
   sleep 0.05
 done
 [[ $ready == 1 ]]
-FIXTURE_REOPEN=1 launch "$workspace/reopened" unrelated-boot-model high --resume "${name%.jsonl}"
+FIXTURE_REOPEN=1 launch "$workspace/reopened" effortless-model high --resume "${name%.jsonl}"
 jq -ens --slurpfile tui "$workspace/reopened/restored-selection.jsonl" \
   --slurpfile requests "$workspace/reopened/requests.jsonl" '
   {provider:"effortless", model:"effortless-model"} as $expected
-  | if $tui == [$expected + {before_effort:"high"}] and $requests == [$expected]
+  | if $tui == [$expected + {before_effort:"high", before_provider:$expected.provider, before_model:$expected.model}]
+      and $requests == [$expected]
     then true else error({tui:$tui, requests:$requests} | tostring) end'

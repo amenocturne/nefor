@@ -154,10 +154,6 @@ end
 -- previous pair's measured context usage.
 local function adopt(state, provider, model, effort, lookups)
   local pair_changed = provider ~= state.provider or model ~= state.model
-  if effort == nil then
-    effort = lookups.reasoning_default(provider, model)
-  end
-  if effort == nil and not pair_changed then effort = state.reasoning_effort end
   local max_tokens = lookups.context_window(provider, model)
   if max_tokens == nil and not pair_changed then max_tokens = state.max_tokens end
   local patch = {
@@ -170,6 +166,14 @@ local function adopt(state, provider, model, effort, lookups)
   }
   if pair_changed then patch.current_context_tokens = NIL_SENTINEL end
   return shallow_merge(state, patch)
+end
+
+local function adopt_with_defaults(state, provider, model, effort, lookups)
+  effort = effort or lookups.reasoning_default(provider, model)
+  if effort == nil and provider == state.provider and model == state.model then
+    effort = state.reasoning_effort
+  end
+  return adopt(state, provider, model, effort, lookups)
 end
 
 -- History and boot are initialization sources. Only an acknowledgement of
@@ -185,6 +189,7 @@ function M.acknowledge(state, msg, lookups)
         or not nonempty(state.completed_resume_id) or msg.resume_id ~= state.completed_resume_id
         or not ack_provider or not ack_model or state.model_selected_by_user
         or type(pending) == "table" then return state end
+    -- The recorded tuple includes the absence of effort.
     return shallow_merge(adopt(state, ack_provider, ack_model, effort, lookups), { model_from_history = true })
   end
   -- A provider hello remains useful for a fresh surface. It cannot settle an
@@ -197,7 +202,7 @@ function M.acknowledge(state, msg, lookups)
     if ack_provider ~= nil and ack_provider ~= pending.provider then return state end
     if ack_model ~= nil and ack_model ~= pending.model then return state end
     if ack_provider == nil and ack_model == nil then return state end
-    return shallow_merge(adopt(state, pending.provider, pending.model, effort, lookups),
+    return shallow_merge(adopt_with_defaults(state, pending.provider, pending.model, effort, lookups),
       { model_selected_by_user = true })
   end
 
@@ -205,7 +210,7 @@ function M.acknowledge(state, msg, lookups)
   if ack_provider ~= nil and nonempty(state.provider) and ack_provider ~= state.provider then
     return state
   end
-  return adopt(state, ack_provider or state.provider, ack_model or state.model,
+  return adopt_with_defaults(state, ack_provider or state.provider, ack_model or state.model,
     effort, lookups)
 end
 

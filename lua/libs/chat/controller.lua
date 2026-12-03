@@ -1096,7 +1096,8 @@ local function handle_models_listed(msg, state)
     next_state = shallow_merge(next_state, {
       max_tokens       = active_ctx or NIL_SENTINEL,
       max_context_tokens = active_max or NIL_SENTINEL,
-      reasoning_effort = state.reasoning_effort or active_effort,
+      -- A restored selection's nil is not an uninitialized default.
+      reasoning_effort = not state.model_from_history and not state.reasoning_effort and active_effort or nil,
     })
   end
   -- Update the open model_picker popup if one is up; otherwise drop.
