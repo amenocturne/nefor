@@ -4633,6 +4633,42 @@ fn stage_provider_history_cold_import(dir: &Path, owned: bool) {
     std::fs::write(init, source).unwrap();
 }
 
+// Stage only the disposable example config. Once owned history ships, the
+// physical witness uses it as-is and only the shadow rebuilds the shared oracle.
+fn stage_example_provider_history_mode(dir: &Path, owned: bool) {
+    let init = dir.join("fixture-config/init.lua");
+    let mut source = std::fs::read_to_string(&init).unwrap();
+    let reader = "local conversation_reader = conversation_service:reader()";
+    let service =
+        "local conversation_service = require(\"libs.conversation-manager.service\").new()";
+    let shared = "conversations = conversation_reader,";
+    let private = "own_history = true, import_opening = private_channel and resume_id,";
+    let actual_owned = source.matches(private).count() == 3;
+    assert_eq!(
+        source.matches(shared).count(),
+        if actual_owned { 0 } else { 3 }
+    );
+    assert_eq!(source.matches(reader).count(), usize::from(!actual_owned));
+    assert_eq!(
+        source.matches(private).count(),
+        if actual_owned { 3 } else { 0 }
+    );
+    if actual_owned == owned {
+        return;
+    }
+    if owned {
+        source = source
+            .replace(&format!("{reader}\n"), "")
+            .replace(shared, private);
+    } else {
+        assert_eq!(source.matches(service).count(), 1);
+        source = source
+            .replace(service, &format!("{service}\n{reader}"))
+            .replace(private, shared);
+    }
+    std::fs::write(init, source).unwrap();
+}
+
 fn assert_starter_file_image(direct: bool, history_mode: &str) {
     let shadow = history_mode == "shadow";
     let owned = history_mode == "owned";
@@ -4642,6 +4678,9 @@ fn assert_starter_file_image(direct: bool, history_mode: &str) {
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
     let dir = isolated_starter("img-");
     let trace = dir.join("fixture-config/provider-shadow-wire.jsonl");
+    if shadow || owned {
+        stage_example_provider_history_mode(&dir, owned);
+    }
     if shadow {
         let config = dir.join("fixture-config");
         fs::write(
@@ -4655,26 +4694,6 @@ fn assert_starter_file_image(direct: bool, history_mode: &str) {
         assert_eq!(source.matches(marker).count(), 1);
         fs::write(init, source.replace(marker, r#"local provider = dofile(STARTER_ROOT .. "/provider-stock-shadow.lua")(
           require("libs.compositors.provider"), STARTER_ROOT, private_channel and resume_id, resume_id ~= nil)"#)).unwrap();
-    }
-    if owned {
-        let init = dir.join("fixture-config/init.lua");
-        let mut source = fs::read_to_string(&init).unwrap();
-        for (from, to, count) in [
-            (
-                "local conversation_reader = conversation_service:reader()\n",
-                "",
-                1,
-            ),
-            (
-                "conversations = conversation_reader,",
-                "own_history = true, import_opening = private_channel and resume_id,",
-                3,
-            ),
-        ] {
-            assert_eq!(source.matches(from).count(), count, "{from}");
-            source = source.replace(from, to);
-        }
-        fs::write(init, source).unwrap();
     }
     let assert_shadow = |count: usize, expected: &str| {
         if !shadow {
