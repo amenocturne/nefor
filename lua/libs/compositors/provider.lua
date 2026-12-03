@@ -1111,6 +1111,21 @@ function M.spawn_spec(name, command, opts)
         elseif type(body) == "table" and ((kind == ncp_protocol.delivery_failed.kind and body.peer == name)
             or ((kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind)
               and body.plugin == name)) then
+          local correlation = body.positioned_callback == true and body.count == 1
+            and env.from == "engine" and (body.correlations or {})[1]
+          if correlation and correlation.kind == provider_protocol.generate.kind then
+            local id, cid = correlation.request_id, correlation.conversation_id
+            if correlation.provider == name and type(id) == "string" and type(cid) == "string" then
+              local pending = pending_requests[id]
+              if not pending or pending.conversation_id == cid then
+                pending_requests[id], cancelled_requests[id], request_usage_versions[id] = nil, nil, nil
+                report({ request_id = id, conversation_id = cid, event = "error",
+                  error = { code = "provider_delivery_failed", outcome = "unknown",
+                    message = "Provider invocation callback failed; physical delivery is unknown" } })
+              end
+            end
+            goto continue
+          end
           local ids, compactions, model, identified, incomplete = {}, {}, false, false, false
           if kind == ncp_protocol.delivery_failed.kind and body.extent == "none" then
             for _, correlation in ipairs(body.correlations or {}) do

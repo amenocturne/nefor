@@ -85,3 +85,26 @@ pending.fold_before_egress(fresh)
 pending.fold_before_egress(create)
 invoke(pending, 'fresh-after-fault', 1)
 assert(#delivered == 4 and delivered[4].watermark == 1, 'fresh start must clear the fold fault')
+
+local handled = spec({ own_history = true, hooks = { intercept_to_plugin = function(env)
+  if env.body.request_id == 'middle' then error('provider callback failed before pending registration') end
+end } })
+handled.fold_before_egress(fresh)
+handled.fold_before_egress(create)
+invoke(handled, 'first', 1)
+assert(not pcall(invoke, handled, 'middle', 1))
+invoke(handled, 'last', 1)
+local function callback_failure(provider_name)
+  handled.receive_msg(row({ kind = 'ncp.delivery_failed', peer = 'p', extent = 'unknown', count = 1,
+    positioned_callback = true, correlations = {{ kind = provider.generate.kind, request_id = 'middle',
+      conversation_id = 'c', provider = provider_name }} }, 'engine'))
+end
+local reports = #sent
+callback_failure('other')
+assert(#sent == reports, 'the wrong provider cannot settle the invocation')
+callback_failure('p')
+local terminal = sent[#sent]
+assert(#sent == reports + 1 and terminal.event == 'error' and terminal.request_id == 'middle')
+assert(terminal.error.code == 'provider_delivery_failed' and terminal.error.outcome == 'unknown')
+local inflight = handled._internals.pending_requests()
+assert(inflight.first and inflight.last and not inflight.middle, 'unrelated requests remain in flight')

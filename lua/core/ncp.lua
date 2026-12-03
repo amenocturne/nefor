@@ -275,12 +275,12 @@ local function bounded_diagnostic(value)
   return text:sub(1, stop)
 end
 
-local function delivery_failed(target, phase, extent, err, envs, error_kind)
+local function delivery_failed(target, phase, extent, err, envs, error_kind, positioned_callback)
   local correlations = {}
   for i, env in ipairs(envs) do
     if i > 16 then break end
     local item = {}
-    for _, key in ipairs({ "kind", "id", "in_reply_to", "run_id", "chat_id", "request_id", "model" }) do
+    for _, key in ipairs({ "kind", "id", "in_reply_to", "run_id", "chat_id", "request_id", "model", "conversation_id", "provider" }) do
       local value = env.body and env.body[key]
       -- Correlation identity must never be shortened into another identity.
       if type(value) == "string" and #value <= 512 then item[key] = value end
@@ -291,7 +291,7 @@ local function delivery_failed(target, phase, extent, err, envs, error_kind)
     nefor.engine.send(encode({ type = "event", from = "engine", ts = nefor.engine.now(),
       body = ncp_protocol.delivery_failed { peer = target, phase = phase,
         extent = extent, error_kind = error_kind, message = bounded_diagnostic(err), correlations = correlations,
-        count = #envs } }))
+        count = #envs, positioned_callback = positioned_callback } }))
   end)
   if not ok then
     nefor.log.error("ncp: delivery failure observation could not be published", {
@@ -405,7 +405,13 @@ local function call_to_plugin_for_batch(target, envs, entry_targets, encoded_cac
           end
           t.fold_hwm = index
         end
-        cb({ env })
+        local sent, failure = pcall(cb, { env })
+        if not sent then
+          -- A callback may already have sent this envelope. Do not retry it,
+          -- but do not conflate it with other independently positioned calls.
+          local kind = nefor.engine.error_kind(failure)
+          delivery_failed(target, delivery_phase(kind) or "egress", "unknown", failure, { env }, kind, true)
+        end
       end
     end)
     if not ok then

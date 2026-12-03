@@ -1600,8 +1600,8 @@ local function test_rejected_spawn_leaves_original_peer_and_cursor()
   spawn("p", true)
   _test.set_plugins({ "p" })
   ready("p")
+  local log = _test.bus_log()
   local function request(label)
-    local log = _test.bus_log()
     log[#log + 1] = { origin = "step", payload = make_event({ kind = "unit.invoke", label = label }) }
     ncp.dispatch(log, function(env) return env.body.kind == "unit.invoke" end)
   end
@@ -1621,7 +1621,50 @@ local function test_rejected_spawn_leaves_original_peer_and_cursor()
   nefor.plugins, nefor.bus = plugins, bus
 end
 
+local function test_positioned_middle_callback_failure_is_scoped()
+  reset()
+  local peer, seen, effects, folded = "ordered", {}, {}, 0
+  ncp._test_set_transforms(peer, {
+    fold_hwm = 0,
+    fold_before_egress = function() folded = folded + 1 end,
+    to_plugin = function(envs)
+      local id = envs[1].body.request_id
+      seen[#seen + 1] = id
+      effects[#effects + 1] = id .. ":" .. folded
+      if id == "middle" then error("after possible physical effect") end
+    end,
+  })
+  _test.set_plugins({ peer })
+  ready(peer)
+  _test.calls_clear()
+  local log = _test.bus_log()
+  local before = 0
+  for _, entry in ipairs(log) do if entry.origin == "step" and entry.target == nil then before = before + 1 end end
+  for _, id in ipairs({ "first", "middle", "last" }) do
+    log[#log + 1] = { origin = "step", payload = make_event({ kind = "unit.invoke", request_id = id }) }
+  end
+  local function route(env) return env.body.kind == "unit.invoke" end
+  ncp.dispatch(log, route)
+  ncp.dispatch(log, route)
+  assert_eq(table.concat(seen, ","), "first,middle,last")
+  assert_eq(#effects, 3, "do not repeat earlier physical work")
+  assert_eq(effects[3], "last:" .. (before + 3))
+  local failures = 0
+  for _, call in ipairs(_test.calls()) do
+    local body = json.decode(call.payload).body
+    if body.kind == "ncp.delivery_failed" then
+      failures = failures + 1
+      assert_eq(body.positioned_callback, true)
+      assert_eq(body.count, 1)
+      assert_eq(body.extent, "unknown")
+      assert_eq(body.correlations[1].request_id, "middle")
+    end
+  end
+  assert_eq(failures, 1)
+end
+
 local tests = {
+  { name = "positioned_middle_callback_failure_is_scoped", fn = test_positioned_middle_callback_failure_is_scoped },
   { name = "rejected_spawn_leaves_original_peer_and_cursor", fn = test_rejected_spawn_leaves_original_peer_and_cursor },
   { name = "fold_at_each_original_egress_position", fn = test_fold_at_each_original_egress_position },
   { name = "route_can_observe_original_log_positions", fn = test_route_can_observe_original_log_positions },
