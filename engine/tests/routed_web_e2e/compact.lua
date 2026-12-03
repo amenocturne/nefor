@@ -66,6 +66,12 @@ end
 actor.spawn(spec)
 
 local started = false
+local function generate(id)
+  local current = case.live() -- Oracle only: provides the expected watermark, not context or messages.
+  emit("conversation-manager", nil, { kind = "conversation.provider.invoke", request_id = id,
+    provider = provider, model = parity.model, conversation_id = case.id, watermark = current.watermark,
+    approval_policy = "Default", provider_options = { service_tier = "fast" } })
+end
 actor.spawn {
   name = "compaction-parity-driver",
   receive_msg = function(entry)
@@ -79,9 +85,23 @@ actor.spawn {
       baseline_chat = parity.deliver_baseline(comparator, case.baseline)
     elseif body.request_id == case.event.request_id then
       if body.kind == "conversation.context.compact.complete" then
-        finish(0, "both native compactions completed")
+        if LOCAL_HISTORY then
+          case.fact("context_compaction_completed", body)
+          generate("after-checkpoint")
+        else
+          finish(0, "both native compactions completed")
+        end
       elseif body.kind == "conversation.context.compact.failed" then
         finish(1, "reconstruction: " .. nefor.json.encode(body))
+      end
+    elseif body.kind == "conversation.provider.event.reported" then
+      if body.event == "failed" or body.event == "error" then
+        finish(1, "fresh provider request error: " .. nefor.json.encode(body))
+      elseif body.event == "completed" and body.request_id == "after-checkpoint" then
+        case.replace_branch()
+        generate("after-rewind")
+      elseif body.event == "completed" and body.request_id == "after-rewind" then
+        finish(0, "both compactions and follow-up requests completed")
       end
     end
   end,

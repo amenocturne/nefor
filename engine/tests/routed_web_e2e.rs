@@ -398,7 +398,8 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
     let server_thread = thread::spawn(move || {
         let mut captured = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(12);
-        while captured.len() < 2 {
+        let expected = if local_history { 4 } else { 2 };
+        while captured.len() < expected {
             let mut request = server
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .expect("receive fixture request")
@@ -423,11 +424,19 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
                     .read_to_string(&mut raw)
                     .expect("read POST body");
                 captured.push(raw);
-                (concat!(
+                if captured.len() > 2 {
+                    (concat!(
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"fresh answer\"}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"follow-up\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
+                        "data: [DONE]\n\n",
+                    ), "text/event-stream")
+                } else {
+                    (concat!(
                     "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"sealed\"},\"output_index\":0}\n\n",
                     "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
                     "data: [DONE]\n\n",
                 ), "text/event-stream")
+                }
             };
             request
                 .respond(
@@ -460,9 +469,8 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
         String::from_utf8_lossy(&output.stderr)
     );
     let captured = server_thread.join().expect("loopback fixture thread");
-    let [baseline, reconstructed] = captured.as_slice() else {
-        panic!("expected two HTTP requests")
-    };
+    assert_eq!(captured.len(), if local_history { 4 } else { 2 });
+    let (baseline, reconstructed) = (&captured[0], &captured[1]);
 
     // Compare the received UTF-8 body directly, before decoding any JSON.
     assert_eq!(baseline.as_bytes(), reconstructed.as_bytes(), "wire parity, compatible={compatible}:\nbaseline: {baseline}\nreconstructed: {reconstructed}");
@@ -478,4 +486,35 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
         json!([first, user("accepted \"tail\"\\\r\n\t雪 "), {"type":"compaction_trigger"}])
     );
     assert!(baseline.contains(r#"accepted \"tail\"\\\r\n\t雪 "#));
+    if local_history {
+        let checkpoint_turn: Value =
+            serde_json::from_str(&captured[2]).expect("checkpoint follow-up");
+        assert_eq!(
+            checkpoint_turn["input"][0],
+            json!({"type":"compaction", "encrypted_content":"sealed"})
+        );
+        assert!(
+            captured[2].contains("new tail"),
+            "late tail must be preserved: {checkpoint_turn}"
+        );
+        assert!(
+            !captured[2].contains("accepted"),
+            "the accepted prefix is represented only by the checkpoint: {checkpoint_turn}"
+        );
+        let rewound_turn: Value = serde_json::from_str(&captured[3]).expect("rewound follow-up");
+        let first = if compatible {
+            json!({"type":"compaction", "encrypted_content":"seed artifact"})
+        } else {
+            user("prefix")
+        };
+        assert_eq!(
+            rewound_turn["input"][0], first,
+            "rewind follows the chosen branch"
+        );
+        assert!(captured[3].contains("replacement branch"), "{rewound_turn}");
+        assert!(
+            !captured[3].contains("sealed") && !captured[3].contains("new tail"),
+            "discarded branch leaked: {rewound_turn}"
+        );
+    }
 }
