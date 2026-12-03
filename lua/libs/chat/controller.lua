@@ -655,7 +655,7 @@ local function handle_transition_failed(msg, state)
     and ((msg.operation == "new" and msg.session_id == nil)
       or (msg.operation == "resume" and msg.session_id == pending.session_id))
   local opening_matches = msg.operation == "resume" and msg.before_activation == nil
-    and not state.replay_chunk_active and matches_opening(msg, state)
+    and matches_opening(msg, state)
   if not pending_matches and not opening_matches then return state, {} end
   local patch = {}
   if pending_matches then patch.pending_session_transition = NIL_SENTINEL end

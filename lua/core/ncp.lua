@@ -93,15 +93,14 @@ local replay = require("libs.sessions.replay")
 local private_action_marker = require("nefor.action_protocol").pending_result_kind
 local private_tool_marker = require("nefor.tool_protocol").pending_result_kind
 
+local M = {}
+
 -- Common eligibility before application routing in either scan. The live
 -- private-tool reply exception is applied separately, only for MAG.
 function M.step_event(env)
   return type(env) == "table" and env.type == "event" and type(env.body) == "table"
     and env.body.kind ~= private_action_marker
 end
-
-
-local M = {}
 
 -- Protocol constants.
 local NCP_VERSION    = "0.1"

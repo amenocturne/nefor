@@ -51,6 +51,16 @@ engine's read-only journal check. If it refuses before activation, it reports
 why in the same TUI. The prior engine is already gone; `/resume` and `/new`
 retry from the unopened replacement without flushing a nonexistent writer.
 
+
+Unsupervised direct TUI resume admits the saved frames, projected conversation
+frames, and routed peer bytes before opening the writer. Publication can still
+fail later. The recorder closes that writer and publishes the matching failure;
+peers can leave even a partial chunk without a fabricated end or completion.
+Already appended rows remain real history. The startup prompt waits for the
+successful matching completion, and `/resume` or `/new` can recover in the same
+TUI. The real-broker witness is
+`cargo test -p nefor --features full-tests --test cooperative_session_resume_integration replay_receipts_deliver`.
+
 ## Staging fixture
 
 From the checkout, build `cargo build --locked -p nefor -p nefor-wrapper` and run

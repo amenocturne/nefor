@@ -504,10 +504,15 @@ local function new(options, test_hooks)
   -- materializes a finite sequence of wire strings before acquiring the writer.
   local function publish_prepared(plan, frame)
     if plan.receipts then
-      replay_receipts.publish(plan, frame)
+      local ok, failure = replay_receipts.publish(plan, frame)
+      if not ok then
+        plan.fail(nefor.json.decode(frame.payload).body.kind, failure, frame.line)
+        return false
+      end
     else
       nefor.engine.send(frame.payload, frame.target)
     end
+    return true
   end
 
   local function begin_replay(fh, total, session_id, request_id, resume_id, report_progress, generation, finish, plan)
@@ -526,7 +531,9 @@ local function new(options, test_hooks)
       local complete
       if plan then
         index = index + 1
-        for _, frame in ipairs(plan.chunks[index]) do publish_prepared(plan, frame) end
+        for _, frame in ipairs(plan.chunks[index]) do
+          if not publish_prepared(plan, frame) then return end
+        end
         complete = index == #plan.chunks
         delivered = plan.delivered
       else
@@ -540,7 +547,15 @@ local function new(options, test_hooks)
       if complete then
         if fh then fh:close() end
         state.replay_file = nil
-        finish(delivered)
+        if plan and plan.receipts then
+          -- The broker folds this chunk before the next continuation. Do
+          -- not announce success ahead of fallible manager projection appends.
+          nefor.engine.defer(function()
+            if generation == state.replay_generation then finish(delivered) end
+          end)
+        else
+          finish(delivered)
+        end
         return
       end
       nefor.engine.defer(step)
@@ -708,6 +723,7 @@ local function new(options, test_hooks)
   local function do_resume(target_session_id, show_loading, request_id, resume_id, validate_import, prepare_import)
     if not valid_opening_ids("resume", target_session_id, request_id, resume_id) then return nil end
     if show_loading == nil then show_loading = true end
+    local requested_resume_id = resume_id
     local function reject(message)
       transition_failed("resume", request_id, target_session_id, message, resume_id, true)
     end
@@ -809,13 +825,46 @@ end
     end
     resume_id = resume_id or uuid_v4()
     if plan then
-      if plan.receipts then state.receipt_plan = plan end
-      publish_prepared(plan, plan.start)
-      if plan.loading then publish_prepared(plan, plan.loading) end
+      if plan.receipts then
+        state.receipt_plan = plan
+        plan.fail = function(stage, failure, line)
+          if state.receipt_plan ~= plan then return end
+          local started = plan.opening_index ~= nil
+          cancel_replay()
+          -- Already appended occurrences are real history. Stop writing to
+          -- this journal, but keep the started session identity so a later
+          -- real /new or /resume can perform its normal transition.
+          close_session_file()
+          state.current_session_path, state.writer_opening_id = nil, nil
+          if not started then state.current_session_id = nil end
+          local message = ("Session reconstruction is incomplete: %s%s rejected%s. Use /resume or /new to recover.")
+            :format(stage, line and (" at session line " .. line) or "",
+              failure and (" (" .. failure.code .. ")") or "")
+          local body = session_protocol.transition_failed {
+            operation = "resume", request_id = request_id, session_id = target_session_id,
+            message = message, resume_id = started and resume_id or requested_resume_id,
+            before_activation = not started or nil,
+          }
+          local ok, report_failure = nefor.engine.try_send(encode_control(control_envelope(body)))
+          if not ok then
+            -- Without a failure notification peers cannot safely leave their
+            -- partial cursors. Do not keep running on an unretired opening.
+            if nefor.log then nefor.log.error(message, { report_failure = report_failure }) end
+            nefor.engine.shutdown()
+          end
+        end
+      end
+      if not publish_prepared(plan, plan.start) or (plan.loading and not publish_prepared(plan, plan.loading)) then
+        return nil
+      end
       local generation = state.replay_generation
       begin_replay(nil, total, target_session_id, request_id, resume_id, show_loading, generation, function()
+        if plan.receipts and not replay_receipts.complete(plan) then
+          plan.fail("unmatched manager replay projection")
+          return
+        end
+        if not publish_prepared(plan, plan.done) then return end
         state.replay_session_id = nil
-        publish_prepared(plan, plan.done)
         state.receipt_plan = nil
       end, plan)
       return target_session_id
@@ -983,7 +1032,7 @@ end
     end,
     resume           = do_resume,
     new              = do_new,
-    ready            = function() return state.initialised and state.current_session_id ~= nil and state.replay_session_id == nil end,
+    ready            = function() return state.initialised and state.current_session_path ~= nil and state.replay_session_id == nil end,
     producer_id      = function() return producer_id end,
     writer_opening     = function() return state.writer_opening_id end,
     current_id       = function() return state.current_session_id end,

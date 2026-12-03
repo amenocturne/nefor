@@ -94,6 +94,13 @@ function M.retires_opening(expected, body)
   return body.before_activation ~= true and M.same_opening(expected, body)
 end
 
+-- A failed publication may strand an open chunk. Only the exact live
+-- opening's failure can retire it; no synthetic replay_end is needed.
+function M.aborts_opening(expected, body)
+  return body.operation == "resume" and body.before_activation == nil and text(body.message)
+    and M.retires_opening(expected, body)
+end
+
 function M.failed_acquisition(expected, body)
   return body.before_activation == true and body.operation == "resume" and M.same_opening(expected, body)
 end
@@ -122,6 +129,9 @@ function M.reader()
         in_chunk = false
         source_producer_id = nil
         return false, "end"
+      elseif kind == protocol.transition_failed.kind and M.aborts_opening(opening, body) then
+        opening, in_chunk, source_producer_id = nil, false, nil
+        return false
       elseif not in_chunk then
         if kind == protocol.session_start.kind then
           if body.from_resume then
@@ -131,7 +141,7 @@ function M.reader()
             opening = nil
           end
         elseif (kind == protocol.session_end.kind and M.same_session(opening, body))
-            or ((kind == protocol.resume_ended.kind or kind == protocol.transition_failed.kind) and M.retires_opening(opening, body)) then
+            or (kind == protocol.resume_ended.kind and M.retires_opening(opening, body)) then
           opening = nil
         end
       end

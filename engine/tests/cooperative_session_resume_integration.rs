@@ -238,16 +238,20 @@ async fn send_line(writer: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>, v
 async fn read_line(
     reader: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
 ) -> JsonValue {
+    serde_json::from_str(read_wire(reader).await.trim_end()).expect("delivered NCP envelope")
+}
+
+async fn read_wire(reader: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>) -> String {
     let mut line = String::new();
     tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line))
         .await
         .expect("timed out waiting for broker delivery")
         .expect("read broker delivery");
     assert!(
-        !line.is_empty(),
-        "broker transport closed before resume completed"
+        line.ends_with('\n'),
+        "expected complete NCP line, got {line:?}"
     );
-    serde_json::from_str(line.trim_end()).expect("delivered line is an NCP envelope")
+    line
 }
 
 fn dispatch_to_tui(tui: &mut TuiEngine, envelope: &JsonValue) {
@@ -806,4 +810,257 @@ async fn late_lua_intent_actors_fold_facts_without_admitting_old_requests() {
         }),
         "catch-up must fold the saved conversation so the live provider request routes, without readmitting old requests",
     );
+}
+
+#[tokio::test]
+async fn replay_receipts_deliver_admitted_bytes_and_retire_partial_openings() {
+    for (late, reject_kind) in [
+        (false, ""),
+        (true, ""),
+        (false, "sessions.replay.end"),
+        (true, "sessions.replay.end"),
+        (false, "conversation.projection.delta"),
+    ] {
+        witness_receipts(late, reject_kind).await;
+    }
+}
+
+async fn witness_receipts(late: bool, reject_kind: &str) {
+    let root = repo_root();
+    let data_dir = TempDir::new().expect("engine data tempdir");
+    let tui_data = TempDir::new().expect("TUI data tempdir");
+    write_session_fixture(data_dir.path());
+    let journal = data_dir
+        .path()
+        .join("sessions")
+        .join(format!("{SESSION_ID}.jsonl"));
+    use std::io::Write;
+    let source = std::fs::read_to_string(&journal).expect("source journal");
+    let (header, rows) = source.split_once('\n').unwrap();
+    let mut fixture = std::fs::File::create(&journal).unwrap();
+    writeln!(fixture, "{header}").unwrap();
+    for (from, body) in [
+        (
+            "fixture",
+            json!({"kind":"fixture.provider.request", "id":"saved"}),
+        ),
+        (
+            "fixture-gate",
+            json!({"kind":"fixture-tool.tool.invoke", "id":"saved", "name":"count", "args":{}}),
+        ),
+        (
+            "actions",
+            json!({"kind":"action.result.pending", "id":"saved-private"}),
+        ),
+    ] {
+        let payload = json!({ "type":"event", "from":from, "body":body,
+            "ts":"2026-07-15T00:00:00.000Z" })
+        .to_string();
+        writeln!(
+            fixture,
+            "{}",
+            json!({"origin":"step", "payload":payload,
+            "ts":"2026-07-15T00:00:00.000Z"})
+        )
+        .unwrap();
+    }
+    fixture.write_all(rows.as_bytes()).unwrap();
+    drop(fixture);
+    let prefix = std::fs::read(&journal).expect("read source journal");
+    let shared = Arc::new(Mutex::new(BrokerShared::new()));
+    let mut host = LuaHost::new(
+        Arc::new(EventBus::new()),
+        Arc::new(Mutex::new(PluginRegistry::new())),
+        Arc::new(BrokerOps::new(Arc::clone(&shared))),
+        DataDir::new(data_dir.path().to_path_buf()),
+    )
+    .expect("real Lua host");
+    host.exec_str("receipt-fixture", &format!(r#"
+        local lua, example = {}, {}
+        package.path = lua .. "/?.lua;" .. lua .. "/?/init.lua;" .. example .. "/?.lua;" .. package.path
+        reject_kind = {reject_kind:?}
+        {}
+    "#, lua_string(&root.join("lua")), lua_string(&root.join("examples/nefor-agent")),
+    include_str!("cooperative_session_resume/receipt_actors.lua")))
+        .expect("strict replay composition");
+    host.cache_dispatch().expect("cache NCP dispatch");
+    let mut broker = Broker::new(shared, host);
+    let (mut driver, mut driver_read, transport) = transport_pair();
+    broker.attach_transport(transport, PluginName::new("fixture-driver").unwrap());
+    let (mut peer, mut peer_read, transport) = transport_pair();
+    broker.attach_transport(transport, PluginName::new("nefor-tui").unwrap());
+    let (mut provider, mut provider_read, transport) = transport_pair();
+    broker.attach_transport(transport, PluginName::new("fixture-provider").unwrap());
+    let shutdown = broker.shutdown_handle();
+    let task = tokio::spawn(broker.run());
+    let ready = json!({"type":"system", "body": {
+        "kind":"ready", "protocol_version":"0.1", "plugin_version":"receipt-fixture"
+    }});
+    let kind = |env: &JsonValue| env["body"]["kind"].as_str().unwrap_or("").to_owned();
+    send_line(&mut provider, ready.clone()).await;
+    assert_eq!(kind(&read_line(&mut provider_read).await), "ready_ok");
+    send_line(&mut driver, ready.clone()).await;
+    assert_eq!(kind(&read_line(&mut driver_read).await), "ready_ok");
+    if !late {
+        send_line(&mut peer, ready.clone()).await;
+        assert_eq!(kind(&read_line(&mut peer_read).await), "ready_ok");
+    }
+    let mut tui = TuiEngine::new(100, 25).expect("direct TUI");
+    tui.load_scenario(&tui_source(&root, tui_data.path()))
+        .expect("real chat example");
+    send_line(
+        &mut driver,
+        json!({"type":"event", "body":{"kind":"fixture.begin"}}),
+    )
+    .await;
+    if late {
+        while kind(&read_line(&mut driver_read).await) != "fixture.checkpoint" {}
+        send_line(&mut peer, ready).await;
+        assert_eq!(kind(&read_line(&mut peer_read).await), "ready_ok");
+    }
+    let mut received = Vec::new();
+    let mut saw_prefix = false;
+    let mut saw_done = false;
+    let mut saw_failure = false;
+    let mut saw_end = false;
+    let mut saw_start = false;
+    let mut saw_fact = false;
+    let mut saw_projection = false;
+    loop {
+        let line = read_wire(&mut peer_read).await;
+        let env: JsonValue = serde_json::from_str(&line).unwrap();
+        let event_kind = kind(&env);
+        dispatch_to_tui(&mut tui, &env);
+        match event_kind.as_str() {
+            "fixture.prefix" => saw_prefix = true,
+            "sessions.session_start" if env["body"]["session_id"] == SESSION_ID => {
+                assert!(
+                    saw_prefix,
+                    "an already present prefix must precede the opening"
+                );
+                saw_start = true;
+            }
+            "conversation.fact.recorded" => saw_fact = true,
+            "conversation.projection.delta" => saw_projection = true,
+            "sessions.replay.end" => saw_end = true,
+            "sessions.resume_done" => saw_done = true,
+            "sessions.transition_failed" => {
+                assert_eq!(env["body"]["session_id"], SESSION_ID);
+                assert!(env["body"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("fixture_rejected"));
+                saw_failure = true;
+            }
+            "action.result.pending" => panic!("private action marker reached TUI"),
+            "fixture.checkpoint" => break,
+            _ => {}
+        }
+        received.push(line);
+    }
+    loop {
+        let env = read_line(&mut peer_read).await;
+        if kind(&env) == "fixture.counters" {
+            assert_eq!(
+                env["body"]["provider"], 1,
+                "saved provider work was inert; live work reached provider"
+            );
+            assert_eq!(
+                env["body"]["tool"], 1,
+                "saved tool work was inert; live work reached tool"
+            );
+            break;
+        }
+        assert_ne!(
+            kind(&env),
+            "sessions.resume_done",
+            "no late success after the checkpoint"
+        );
+    }
+    let expected = std::fs::read_to_string(data_dir.path().join("expected-wire.jsonl"))
+        .expect("admitted frames in actual append order");
+    let mut cursor = 0;
+    let mut matched = 0;
+    for wire in expected.lines() {
+        let wire: JsonValue = serde_json::from_str(wire).unwrap();
+        if let Some(wire) = wire[if late { "attach" } else { "step" }].as_str() {
+            let wire = format!("{wire}\n");
+            // Skip the ordinary non-receipt prefix only. Once the opening
+            // begins, actual receipt-bearing frames form a contiguous run.
+            if matched == 0 {
+                cursor = received
+                    .iter()
+                    .position(|line| line == &wire)
+                    .expect("admitted opening bytes");
+            }
+            assert_eq!(
+                received[cursor], wire,
+                "admitted bytes at occurrence {matched}"
+            );
+            matched += 1;
+            cursor += 1;
+        }
+    }
+    assert!(matched > 10 && saw_start && saw_fact);
+    assert_eq!(saw_failure, !reject_kind.is_empty());
+    assert_eq!(saw_done, reject_kind.is_empty());
+    assert_eq!(saw_end, reject_kind != "sessions.replay.end");
+    assert_eq!(saw_projection, reject_kind.is_empty());
+    let _ = tui.render_if_dirty().expect("render reconstructed TUI");
+    assert!(!tui.snapshot().contains("rebuilding session"));
+    if saw_failure {
+        assert!(tui.snapshot().contains("Session switch failed"));
+        let failed_len = std::fs::metadata(&journal).unwrap().len();
+        tui.handle_paste("/new").expect("enter recovery command");
+        tui.handle_key(nefor_tui::input::KeyMessage {
+            name: "enter".into(),
+            mods: vec![],
+        })
+        .expect("submit recovery intent");
+        let effects = tui.take_emit_queue();
+        assert!(effects
+            .iter()
+            .any(|(_, body)| body["kind"] == "sessions.new_request"));
+        for (target, body) in effects {
+            send_line(
+                &mut peer,
+                json!({"type":"event", "target":target, "body":body}),
+            )
+            .await;
+        }
+        let mut recovered = false;
+        loop {
+            let env = read_line(&mut peer_read).await;
+            dispatch_to_tui(&mut tui, &env);
+            match kind(&env).as_str() {
+                "sessions.session_start" => {
+                    assert_ne!(env["body"]["session_id"], SESSION_ID);
+                    recovered = true;
+                }
+                "sessions.resume_done" | "sessions.replay.end" | "sessions.flush_done" => {
+                    panic!("failed opening must not invent completion, framing or flush: {env}");
+                }
+                "fixture.recovered" => break,
+                _ => {}
+            }
+        }
+        assert!(recovered);
+        let _ = tui.render_if_dirty().expect("render recovered TUI");
+        assert!(!tui.snapshot().contains("Session switch failed"));
+        let after = std::fs::read(&journal).unwrap();
+        assert!(
+            after.starts_with(&prefix),
+            "already appended bytes are not rolled back"
+        );
+        assert_eq!(
+            after.len() as u64,
+            failed_len,
+            "recovery cannot write to closed writer"
+        );
+    }
+    shutdown.shutdown(0).await;
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
 }

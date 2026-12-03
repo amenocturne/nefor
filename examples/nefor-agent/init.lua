@@ -851,6 +851,19 @@ if startup.frontend == "tui" and startup.session_id ~= nil then
   local envelope = require("core.envelope")
   startup_request_id = startup_request_id or ("startup-resume-" .. envelope.uuid_lite())
   local replay = require("libs.sessions.replay")
+  if direct_tui and boot_prompt ~= nil then
+    local expected = { session_id = startup.session_id, producer_id = sessions.producer_id(),
+      request_id = startup_request_id, resume_id = resume_id }
+    nefor.bus.on_event(session_protocol.resume_ended.kind, function(entry)
+      if boot_prompt == nil then return end
+      local env = require("core.json_decode").owned(entry.payload)
+      if replay.bus_control(entry, env) ~= session_protocol.resume_ended.kind
+          or not replay.same_opening(expected, env.body) or not sessions.ready() then return end
+      local prompt = boot_prompt
+      boot_prompt = nil
+      agentic_loop.submit(prompt, { submission_id = "request-" .. envelope.uuid_lite() })
+    end)
+  end
   -- Pre-activation failures have no session_start to correlate in the TUI.
   if not private_channel then
     nefor.bus.on_event(session_protocol.transition_failed.kind, function(entry)
@@ -895,7 +908,7 @@ if private_channel then
 else
   active_session = sessions.init(startup.session_id, startup_request_id, resume_id)
 end
-if active_session and resume_id and boot_prompt ~= nil then
+if active_session and resume_id and boot_prompt ~= nil and not direct_tui then
   local envelope = require("core.envelope")
   agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
 end

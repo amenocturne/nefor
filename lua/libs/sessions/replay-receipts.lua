@@ -34,29 +34,25 @@ function M.new(new_fold, admit_wire)
     return prepared
   end
 
-  local function append(payload, target)
-    local index, failure = nefor.engine.try_send_indexed(payload, target)
-    if not index then error(failure.message, 0) end
-    return index
-  end
-
   function receipt.publish(plan, frame)
     local admitted = assert(plan.receipts[frame])
-    local index = append(frame.payload, frame.target)
+    local index, failure = nefor.engine.try_send_indexed(frame.payload, frame.target)
+    if not index then return nil, failure end
     if frame == plan.start then
       plan.opening_index = index
-      openings[index] = {}
+      openings[index] = { plan = plan, pending = {} }
     end
     assert(plan.opening_index)
     plan.receipts[frame] = nil
     emitted[index] = admitted.wire
     if #admitted.outputs > 0 then
-      openings[plan.opening_index][index] = admitted.outputs
+      openings[plan.opening_index].pending[index] = admitted.outputs
     end
+    return true
   end
 
   function receipt.abort(plan)
-    plan.receipts = nil
+    plan.receipts, plan.fail = nil, nil
     if plan.opening_index then openings[plan.opening_index] = nil end
   end
 
@@ -64,17 +60,19 @@ function M.new(new_fold, admit_wire)
     if openings[index] then return index end
   end
 
-  -- A verified opening can finish publishing before the final chunk folds.
-  -- Retire on the ordered manager fold, not on publication of resume_ended.
+  function receipt.complete(plan)
+    local opening = openings[plan.opening_index]
+    return opening and next(opening.pending) == nil
+  end
+
   function receipt.finish(opening)
-    local pending = openings[opening]
     openings[opening] = nil
-    assert(not pending or next(pending) == nil, "unmatched replay projection")
   end
 
   function receipt.project(opening, index, project, encode_at)
-    local pending = openings[opening]
-    if not pending then return end -- abort retired this opening
+    local current = openings[opening]
+    if not current then return end -- abort retired this opening
+    local pending = current.pending
     local outputs = pending[index] or {}
     pending[index] = nil
     local ordinal = 0
@@ -86,7 +84,12 @@ function M.new(new_fold, admit_wire)
     end)
     assert(ordinal == #outputs, "planned replay projection missing")
     for _, output in ipairs(outputs) do
-      emitted[append(output.payload)] = output.wire
+      local appended, failure = nefor.engine.try_send_indexed(output.payload)
+      if not appended then
+        current.plan.fail("manager replay projection", failure)
+        return
+      end
+      emitted[appended] = output.wire
     end
   end
 
