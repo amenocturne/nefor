@@ -130,6 +130,12 @@ local pending_chat_popups = {}
 -- `drain_pending_dispatch`).
 local dispatch_hwm = 0
 local dispatch_route
+local dispatch_route_with_index
+
+local function call_route(route, with_index, env, peer, origin, index)
+  if with_index == true then return route(env, peer, origin, index) end
+  return route(env, peer, origin)
+end
 
 -- ------------------------------------------------------------------
 -- helpers
@@ -413,7 +419,7 @@ replay_prior_events = function(target, current_log)
   local history = ready_plugins[target]
   local envs = {}
   local entry_targets = {}
-  for _, entry in ipairs(current_log) do
+  for i, entry in ipairs(current_log) do
     if not entry.historical and entry.origin == "step" then
       -- Only re-deliver to this peer if the original emission was a
       -- broadcast (target nil) or addressed at this peer. Targeted
@@ -425,7 +431,7 @@ replay_prior_events = function(target, current_log)
             and decoded.body.kind ~= private_tool_marker then
           local current_replay, frame = history(entry, decoded)
           local session_control = replay.bus_control(entry, decoded)
-          if dispatch_route and not dispatch_route(decoded, target, "attach") then goto next_entry end
+          if dispatch_route and not call_route(dispatch_route, dispatch_route_with_index, decoded, target, "attach", i) then goto next_entry end
           local from = (type(decoded.from) == "string") and decoded.from or "engine"
           local transform = plugin_transforms[target]
           local pure = transform == nil or transform.to_plugin == nil
@@ -676,8 +682,9 @@ end
 -- and the composition can select live engine facts for the same ordered
 -- per-peer batch. Attachment catches up only the step events selected
 -- by the same route with origin "attach" (never the live engine facts).
-function M.dispatch(current_log, route)
+function M.dispatch(current_log, route, with_index)
   dispatch_route = route
+  dispatch_route_with_index = with_index
   -- Stash the current_log ref so `invoke_from_plugin` (which the broker
   -- calls in a different code path) can use it for replay-on-attach.
   M._current_log_ref = current_log
@@ -713,7 +720,7 @@ function M.dispatch(current_log, route)
         if route and decoded.type == "event" and type(decoded.body) == "table" then
           for _, name in ipairs(plugins_snapshot) do
             local envs = per_peer_envs[name]
-            if envs and route(decoded, name, "engine") then
+            if envs and call_route(route, with_index, decoded, name, "engine", i) then
               local env = deep_copy(decoded, true)
               env.session_control = nil
               env.replay_frame = nil
@@ -740,7 +747,7 @@ function M.dispatch(current_log, route)
             if private_tool and (not route or name ~= "mag" or current_replay or not original_broadcast_step
                 or not plugin_transforms[name] or not plugin_transforms[name].to_plugin) then goto next_peer end
             if route then
-              local allowed, route_scope = route(decoded, name, "step")
+              local allowed, route_scope = call_route(route, with_index, decoded, name, "step", i)
               if not allowed or (private_tool and route_scope ~= "private_tool_reply") then goto next_peer end
             end
             local key = frame or current_replay

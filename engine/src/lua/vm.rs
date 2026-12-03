@@ -524,7 +524,13 @@ impl LuaHost {
                         continue;
                     }
                 };
-                if let Err(e) = handler.call::<()>((env, index < sub.attached_at)) {
+                let before_attachment = index < sub.attached_at;
+                let result = if sub.with_index {
+                    handler.call::<()>((env, before_attachment, index + 1))
+                } else {
+                    handler.call::<()>((env, before_attachment))
+                };
+                if let Err(e) = result {
                     tracing::error!(error = %e, ?kind, "bus subscription handler raised");
                 }
             }
@@ -629,8 +635,10 @@ mod tests {
             &self,
             _target: SendTarget,
             _payload: String,
-        ) -> Result<(), crate::ncp::connection::AdmissionError> {
-            Ok(())
+        ) -> Result<usize, crate::ncp::connection::AdmissionError> {
+            Err(crate::ncp::connection::AdmissionError::Unavailable(
+                "no broker log".into(),
+            ))
         }
         fn plugins(&self) -> Vec<PluginName> {
             Vec::new()
@@ -655,9 +663,10 @@ mod tests {
             &self,
             target: SendTarget,
             payload: String,
-        ) -> Result<(), crate::ncp::connection::AdmissionError> {
-            self.calls.lock().unwrap().push((target, payload));
-            Ok(())
+        ) -> Result<usize, crate::ncp::connection::AdmissionError> {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push((target, payload));
+            Ok(calls.len())
         }
         fn plugins(&self) -> Vec<PluginName> {
             Vec::new()

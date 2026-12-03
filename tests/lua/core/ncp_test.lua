@@ -1468,7 +1468,61 @@ local function test_reserves_flush_completion_before_plugin_republish()
   end
 end
 
+local function test_route_can_observe_original_log_positions()
+  local peer = "nefor-tui"
+  local payload = make_event({ kind = "test.same" })
+  local log = {
+    { origin = "step", payload = payload, historical = true },
+    { origin = "step", payload = payload },
+    { origin = "step", payload = "not JSON" },
+    { origin = "step", payload = payload, target = "other" },
+    { origin = "step", payload = payload, target = peer },
+  }
+  for _, attaching in ipairs({ false, true }) do
+    local legacy_wire
+    for _, indexed in ipairs({ false, true }) do
+      reset()
+      _test.set_plugins({ peer })
+      if not attaching then ready(peer) end
+      _test.calls_clear()
+      local positions, offered = {}, 0
+      ncp.dispatch(log, function(...)
+        local env, target, origin, index = ...
+        assert_eq(select("#", ...), indexed and 4 or 3)
+        assert_eq(target, peer)
+        assert_eq(origin, attaching and "attach" or "step")
+        assert_eq(env.body.kind, "test.same")
+        assert_eq(env.index, nil)
+        offered = offered + 1
+        if indexed then positions[#positions + 1] = index end
+        return true
+      end, indexed)
+      if attaching then ncp.invoke_from_plugin(peer, make_ready("0.1")) end
+      -- Live routing sees the foreign target before default delivery filters
+      -- it; late attachment filters it before consulting the route.
+      assert_eq(offered, attaching and 2 or 3)
+      if indexed then assert_eq(table.concat(positions, ","), attaching and "2,5" or "2,4,5") end
+      local wire = {}
+      for _, call in ipairs(_test.calls()) do
+        local env = json.decode(call.payload)
+        if call.target == peer and env.type == "event" then
+          assert_eq(env.index, nil)
+          wire[#wire + 1] = call.payload
+        end
+      end
+      assert_eq(#wire, 2)
+      if indexed then
+        for i, line in ipairs(wire) do assert_eq(line, legacy_wire[i]) end
+      else
+        legacy_wire = wire
+      end
+    end
+  end
+end
+
+
 local tests = {
+  { name = "route_can_observe_original_log_positions", fn = test_route_can_observe_original_log_positions },
   { name = "workflow_control_is_local_to_composition", fn = test_workflow_control_is_local_to_composition },
   { name = "gate_invocation_is_bound_to_call_and_session", fn = test_gate_invocation_is_bound_to_call_and_session },
   { name = "transport_sender_cannot_be_impersonated", fn = test_transport_sender_cannot_be_impersonated },

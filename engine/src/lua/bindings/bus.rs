@@ -31,6 +31,7 @@ use mlua::{Function, Lua, RegistryKey, Table, Value};
 pub struct Subscription {
     /// Match shape (exact or prefix).
     pub historical: bool,
+    pub with_index: bool,
     pub pattern: Option<KindPattern>,
     /// Lua function to invoke. Borrowed back into a `Function` via the
     /// VM at dispatch time.
@@ -127,9 +128,10 @@ pub fn install_bus(
 ) -> mlua::Result<()> {
     let bus = lua.create_table()?;
 
-    let register = move |lua: &Lua, pattern, handler, historical| {
+    let register = move |lua: &Lua, pattern, handler, historical, with_index| {
         let sub = Subscription {
             historical,
+            with_index,
             pattern,
             handler: Arc::new(lua.create_registry_value(handler)?),
             next_entry: 0,
@@ -162,17 +164,33 @@ pub fn install_bus(
                 )));
             }
         };
-        register_event(lua, Some(KindPattern::parse(&pattern)), handler, false)
+        register_event(
+            lua,
+            Some(KindPattern::parse(&pattern)),
+            handler,
+            false,
+            false,
+        )
     })?;
     bus.set("on_event", on_event)?;
     let register_fold = register.clone();
     bus.set(
         "on_fold",
-        lua.create_function(move |lua, handler: Function| register_fold(lua, None, handler, true))?,
+        lua.create_function(move |lua, (handler, with_index): (Function, Value)| {
+            register_fold(
+                lua,
+                None,
+                handler,
+                true,
+                matches!(with_index, Value::Boolean(true)),
+            )
+        })?,
     )?;
     bus.set(
         "on_entry",
-        lua.create_function(move |lua, handler: Function| register(lua, None, handler, false))?,
+        lua.create_function(move |lua, handler: Function| {
+            register(lua, None, handler, false, false)
+        })?,
     )?;
 
     nefor_tbl.set("bus", bus)?;

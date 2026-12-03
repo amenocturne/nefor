@@ -36,13 +36,14 @@ Lua exposes these engine bindings:
 
 - nefor.engine.send(payload, target?) publishes a Step entry to the in-memory bus log. The broker drain invokes Lua dispatch for the new tail.
 - `nefor.engine.try_send(payload, target?)` uses the same publication path and returns `true, nil` on success or `nil, { code, message }` on admission rejection. `code` is `invalid_framing` or `frame_too_large`; `message` is the broker’s diagnostic string. Invalid Lua arguments still raise.
+- `nefor.engine.try_send_indexed(payload, target?)` opts into an append receipt. It returns `index, nil` on success or the same `nil, { code, message }` on rejection. `index` is the one-based position assigned by the broker when appending, including any seeded prefix and intervening rows. It identifies an occurrence only within this in-memory log, not a delivery, a saved journal position, or an application sequence.
 - `nefor.engine.check_frame(payload)` checks the same framing and size without publishing, delivering, or writing to the bus log. It returns the same success or error values as `try_send`; it does not reserve delivery capacity.
 - nefor.engine.deliver(peer, payload) writes one line to one peer stdin without appending a bus-log entry.
 - nefor.engine.deliver_batch(peer, payloads) writes a finite ordered batch to one peer without appending bus-log entries or applying the ordinary live-queue overflow policy. Earlier deliveries drain first; later deliveries and connection close cannot overtake the batch. This path is intended for replay/state restoration, not unbounded live streams.
 
-All five bindings normalize one optional final LF and reject remaining literal LF. The maximum is `16 * 1024 * 1024` UTF-8 wire bytes, including the one emitted LF. JSON-escaped `\\n` remains ordinary content; the engine does not parse JSON for admission. Rejected `send` and `try_send` publish nothing. `deliver_batch` validates every member before any enqueue: a later invalid member admits none. Atomic admission is not atomic writing, peer consumption, callback effects, or execution.
+All six bindings normalize one optional final LF and reject remaining literal LF. The maximum is `16 * 1024 * 1024` UTF-8 wire bytes, including the one emitted LF. JSON-escaped `\\n` remains ordinary content; the engine does not parse JSON for admission. Rejected sends publish nothing. `deliver_batch` validates every member before any enqueue: a later invalid member admits none. Atomic admission is not atomic writing, peer consumption, callback effects, or execution.
 
-Except for `try_send` and `check_frame`, these bindings raise admission/enqueue errors usable with `pcall`. `nefor.engine.error_kind(err)` classifies the caught error as `frame_too_large`, `invalid_framing`, `unavailable`, or `writer_closed` (nil for other errors). A missing or disconnected delivery target is an error, not acknowledged loss. `send` and `try_send` are publication, not delivery acknowledgements: the optional target is routing metadata consumed by Lua, and may identify an in-VM actor.
+Except for `try_send`, `try_send_indexed`, and `check_frame`, these bindings raise admission/enqueue errors usable with `pcall`. `nefor.engine.error_kind(err)` classifies the caught error as `frame_too_large`, `invalid_framing`, `unavailable`, or `writer_closed` (nil for other errors). A missing or disconnected delivery target is an error, not acknowledged loss. All three send bindings are publication, not delivery acknowledgements: the optional target is routing metadata consumed by Lua, and may identify an in-VM actor.
 
 Rust SDK producers use `nefor_plugin_sdk::checked_send(&sender, message).await`, returning typed `TransportError::FrameTooLarge { bytes, limit_bytes }`, `InvalidFraming`, or `WriterClosed` before enqueue. Producers own small correlated rejection responses; the transport does not infer application IDs. Successful enqueue does not promise OS write or peer consumption. The stdout writer defensively closes on unchecked invalid sends. The bounded stdin reader ends after one size, invalid-UTF-8, or I/O error, without interpreting the oversized remainder as a new frame. A final unterminated EOF frame is still accepted. Malformed bounded JSON is a parse error, not transport death; readiness ignores parse errors but returns terminal transport faults.
 
@@ -58,11 +59,14 @@ this prefix and the live tail through the same ordered cursor, including on
 late attachment. Imported entries have `entry.historical == true` in Lua;
 this metadata is not part of the recorded row and is independent of
 `before_attachment`. Fold handlers must not run effects for historical rows.
+Pass `true` as the second argument to `on_fold` to receive
+`handler(entry, before_attachment, index)`, where `index` is the same
+one-based position as in `dispatch`'s log table. It is not a field of `entry`.
 Ordinary `on_event`/`on_entry` subscriptions and the legacy NCP peer adapter
 exclude imported rows; the `dispatch` log view includes them, so configs
 which enable seeding must honor the provenance there too.
 
-The canonical bus log contains entries published by `send` or `try_send` and process lifecycle facts appended by the broker. Direct peer delivery, unpublished plugin lines, and the private shutdown callback are not entries. Session persistence is configured in Lua; the engine writes no session JSONL. The session actor opens the file at the first submit and writes the buffered prefix as well as the live tail. Resume currently reintroduces only the reconstruction inputs, not every stored entry.
+The canonical bus log contains entries published by the three send bindings and process lifecycle facts appended by the broker. Direct peer delivery, unpublished plugin lines, and the private shutdown callback are not entries. Session persistence is configured in Lua; the engine writes no session JSONL. The session actor opens the file at the first submit and writes the buffered prefix as well as the live tail. Resume currently reintroduces only the reconstruction inputs, not every stored entry.
 
 Default core.ncp routing offers published Step events to ready wrappers. Without a wrapper override, delivery:
 
@@ -70,6 +74,12 @@ Default core.ncp routing offers published Step events to ready wrappers. Without
 - respects a target passed to send;
 - applies the legacy peer kind-prefix routing convention when the prefix names a ready peer;
 - otherwise broadcasts to other ready peers.
+
+A composition using `core.ncp.dispatch(log, route, true)` opts into
+`route(env, peer, origin, index)`. The live and late-attachment scans pass
+the original one-based log position, not a number in the filtered batch.
+Without opt-in, `route` still receives three arguments. The index is not
+added to the envelope or sent to the peer.
 
 Wrappers may override from_plugin(envs) and to_plugin(envs). These callbacks are batched and side-effecting: they receive a list of envelopes and publish or deliver by calling engine bindings. Their return values are ignored.
 

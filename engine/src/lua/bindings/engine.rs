@@ -76,12 +76,9 @@ pub trait EngineOps: Send + Sync {
 
     /// Emit `payload` onto the bus and route to `target`.
     ///
-    /// The implementation appends a `LogEntry` (origin = Step) so the
-    /// emission is part of the canonical log, then writes the line to
-    /// every (broadcast) or one (targeted) connected plugin's stdin.
-    ///
-    /// Returns a typed admission failure before publication; routing happens later.
-    fn send(&self, target: SendTarget, payload: String) -> Result<(), AdmissionError>;
+    /// Returns the appended Step's one-based position in the canonical log.
+    /// Admission failures happen before publication; routing happens later.
+    fn send(&self, target: SendTarget, payload: String) -> Result<usize, AdmissionError>;
 
     /// Forward `payload` to one peer's stdin **without** appending a log
     /// entry.
@@ -134,12 +131,12 @@ pub trait EngineOps: Send + Sync {
     fn request_shutdown(&self, _code: i32, _reason: String, _grace_ms: u64) {}
 }
 
-fn admission_result(
+fn admission_result<T>(
     lua: &Lua,
-    result: Result<(), AdmissionError>,
-) -> mlua::Result<(Option<bool>, Option<Table>)> {
+    result: Result<T, AdmissionError>,
+) -> mlua::Result<(Option<T>, Option<Table>)> {
     match result {
-        Ok(()) => Ok((Some(true), None)),
+        Ok(value) => Ok((Some(value), None)),
         Err(error) => {
             let value = lua.create_table()?;
             value.set("code", error.kind())?;
@@ -266,14 +263,23 @@ pub fn install_engine(
     let ops_for_try_send = Arc::clone(&ops);
     let try_send_fn = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
         let (target, payload) = parse_send_args("try_send", args)?;
-        admission_result(lua, ops_for_try_send.send(target, payload))
+        admission_result(lua, ops_for_try_send.send(target, payload).map(|_| true))
     })?;
     engine.set("try_send", try_send_fn)?;
+
+    let ops_for_indexed_send = Arc::clone(&ops);
+    engine.set(
+        "try_send_indexed",
+        lua.create_function(move |lua, args: mlua::Variadic<Value>| {
+            let (target, payload) = parse_send_args("try_send_indexed", args)?;
+            admission_result(lua, ops_for_indexed_send.send(target, payload))
+        })?,
+    )?;
 
     engine.set(
         "check_frame",
         lua.create_function(|lua, payload: String| {
-            admission_result(lua, admit_frame(payload).map(drop))
+            admission_result(lua, admit_frame(payload).map(|_| true))
         })?,
     )?;
 
@@ -496,9 +502,10 @@ mod tests {
     }
 
     impl EngineOps for RecordOps {
-        fn send(&self, target: SendTarget, payload: String) -> Result<(), AdmissionError> {
-            self.calls.lock().unwrap().push((target, payload));
-            Ok(())
+        fn send(&self, target: SendTarget, payload: String) -> Result<usize, AdmissionError> {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push((target, payload));
+            Ok(calls.len())
         }
         fn deliver(&self, target: PluginName, payload: String) -> Result<(), AdmissionError> {
             if let Some(e) = self.deliver_err.lock().unwrap().clone() {

@@ -191,7 +191,7 @@ impl EngineOps for BrokerOps {
         guard.conns.keys().cloned().collect()
     }
 
-    fn send(&self, target: SendTarget, payload: String) -> Result<(), AdmissionError> {
+    fn send(&self, target: SendTarget, payload: String) -> Result<usize, AdmissionError> {
         let payload = admit_frame(payload)?;
         // Post-callback-refactor: `send` is pure emission. It appends a
         // canonical Step entry to the bus log; routing is owned entirely by
@@ -221,7 +221,7 @@ impl EngineOps for BrokerOps {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.event_log.push(entry);
-        Ok(())
+        Ok(guard.event_log.len())
     }
 
     fn deliver(&self, target: PluginName, payload: String) -> Result<(), AdmissionError> {
@@ -1431,6 +1431,80 @@ mod tests {
             .host
             .exec_str("check.lua", "check(11, 11, 2)")
             .unwrap();
+    }
+
+    #[test]
+    fn append_receipts_match_the_ordered_fold_and_mirrored_log() {
+        let shared = shared_state();
+        let host = build_host(
+            &shared,
+            r##"
+            local engine, bus = nefor.engine, nefor.bus
+            local payload = [[{"type":"event","body":{"kind":"same"}}]]
+            local saved_ts = "2026-04-23T12:00:00+00:00"
+            engine.seed_log({{ts = saved_ts, origin = "step", payload = payload}})
+            local early, late, arities = {}, {}, {}
+            local function observe(list)
+                bus.on_fold(function(entry, attached, index)
+                    list[#list + 1] = {entry, attached, index}
+                end, true)
+            end
+            observe(early)
+            bus.on_fold(function(...) arities[#arities + 1] = select("#", ...) end)
+            local mirror
+            function dispatch(log) mirror = log end
+            local first, first_err = engine.try_send_indexed(payload .. "\n")
+            assert(first == 2 and first_err == nil)
+            assert(select("#", engine.send(payload)) == 0)
+            local legacy = table.pack(engine.try_send("other"))
+            assert(legacy.n == 2 and legacy[1] == true and legacy[2] == nil)
+            local bad, err = engine.try_send_indexed("two\nlines", "peer")
+            assert(bad == nil and err.code == "invalid_framing")
+            assert(not pcall(engine.try_send_indexed, payload, false))
+            local last, last_err = engine.try_send_indexed(payload, "peer")
+            assert(last == 5 and last_err == nil)
+            function attach()
+                observe(late)
+                assert(engine.try_send_indexed(payload) == 6)
+            end
+            function check()
+                assert(#mirror == 6 and #early == 6 and #late == 6 and #arities == 6)
+                for i = 1, 6 do
+                    assert(arities[i] == 2)
+                    for _, list in ipairs({early, late}) do
+                        local entry, attached, index = table.unpack(list[i])
+                        local row = mirror[i]
+                        assert(index == i and entry.historical == row.historical)
+                        assert(attached == (i <= (list == early and 1 or 5)))
+                        for k, v in pairs(entry) do assert(row[k] == v) end
+                        for k, v in pairs(row) do assert(entry[k] == v) end
+                        assert(entry.index == nil and row.index == nil)
+                    end
+                    assert(mirror[i].payload == (i == 4 and "other" or payload))
+                end
+                assert(mirror[first].target == nil and mirror[last].target == "peer")
+            end
+            "##,
+        );
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        broker.drain_pending_dispatch();
+        broker.host.exec_str("attach.lua", "attach()").unwrap();
+        broker.drain_pending_dispatch();
+        broker.host.exec_str("check.lua", "check()").unwrap();
+
+        let log = &lock_shared(&shared).event_log;
+        for (offset, row) in log.iter().enumerate() {
+            let expected = serde_json::json!({
+                "ts": row.ts,
+                "origin": "step",
+                "payload": row.payload,
+            });
+            let mut expected = expected;
+            if offset == 4 {
+                expected["target"] = serde_json::json!("peer");
+            }
+            assert_eq!(serde_json::to_value(row).unwrap(), expected);
+        }
     }
 
     #[test]
