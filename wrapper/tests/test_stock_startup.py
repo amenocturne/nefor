@@ -56,20 +56,33 @@ def completed(journal, before, prompt, answer):
                    and fact['conversation_id'] == authored['conversation_id']]
     assert terminal['detail']['result']['text'] == answer, terminal
     print(f'Durable completion: {journal.stem} / {request} / {prompt}', flush=True)
+    return request
+
+
+def matched_flush(records, session_id):
+    (opened,) = [row for row in records if row['kind'] == 'sessions.session_start']
+    (requested,) = [row for row in records if row['kind'] == 'sessions.flush_request']
+    (done,) = [row for row in records if row['kind'] == 'sessions.flush_done']
+    assert opened['session_id'] == session_id and opened['writer_opening_id'], opened
+    assert opened['producer_id'] == requested['producer_id'] == done['producer_id']
+    assert requested['session_id'] == done['session_id'] == session_id
+    assert requested['request_id'] and done['request_id'] == requested['request_id'] and not done.get('error')
+    assert records.index(opened) < records.index(requested) < records.index(done)
+    print(f"Matched writer flush: {session_id} / {done['producer_id']} / {done['request_id']}", flush=True)
 
 
 def main(launcher, driver, root):
     home = Path(os.environ['HOME']).resolve()
     assert root.is_relative_to(REPO / 'tmp'), 'use a disposable checkout-local fixture'
     assert home.is_relative_to(REPO / 'tmp'), 'do not use a personal installation'
-    assert launcher.parent == home / '.local/share/nefor/bin'
+    assert launcher.is_symlink() and launcher.resolve() == home / '.local/share/nefor/bin/nefor-launcher'
     root.mkdir()
     workspace = root / 'workspace'
     workspace.mkdir()
     (workspace / 's').mkdir()  # short relative TMPDIR for Darwin Unix sockets
     sessions = root / 'sessions'
     sessions.mkdir()
-    env = {**os.environ, 'TMPDIR': 's', 'NEFOR_SESSIONS_DIR': str(sessions),
+    env = {**os.environ, 'TMPDIR': 's',
            'NEFOR_TEST_FAST_MOCK': '1', 'NEFOR_LOG_STDERR': '',
            'NEFOR_DEFAULT_PROVIDER': 'mock-plugin', 'NEFOR_DEFAULT_MODEL': 'mock-model',
            'NEFOR_PRIVATE_SESSION_REQUEST_ID': 'ambient-not-authority',
@@ -108,6 +121,7 @@ def main(launcher, driver, root):
     prefix = journal.read_bytes()
     seed_name = journal.name
     completed(journal, b'', START, ANSWER)
+    matched_flush(list(events(prefix)), journal.stem)
     assert sum(ANSWER in line and 'conversation.fact.recorded' in line for line in prefix.decode().splitlines()) == 1
 
     for raw in (False, True):
@@ -121,7 +135,14 @@ def main(launcher, driver, root):
         journal.write_bytes(prefix)
         log = scenario(f'cold-session-{suffix}', [*prefix_args, '--session', journal.stem],
                        [wait(ANSWER)], raw=raw)
-        assert 'lead turn completed' not in log and journal.read_bytes().startswith(prefix)
+        assert 'lead turn completed' not in log
+        replay = fresh_events(journal, prefix)
+        (opened,) = [row for row in replay if row['kind'] == 'sessions.session_start']
+        (resumed,) = [row for row in replay if row['kind'] == 'sessions.resume_done']
+        assert resumed['replayed'] > 0 and not [row for row in replay if row['kind'] == 'agentic_loop.request_completed']
+        for field in ('request_id', 'resume_id', 'producer_id'):
+            assert opened[field] and opened[field] == resumed[field], (opened, resumed)
+        assert opened['session_id'] == resumed['session_id'] == journal.stem
         before = journal.read_bytes()
         assert RECALLED.encode() not in before, suffix
         log = scenario(f'cold-resume-prompt-{suffix}', [*prefix_args, '--prompt', RESUME, '--resume', journal.stem],
@@ -132,49 +153,62 @@ def main(launcher, driver, root):
         malformed = sessions / 'malformed.jsonl'
         corrupt = prefix.replace(journal.stem.encode(), b'malformed', 1) + b'not a JSON row\n'
         malformed.write_bytes(corrupt)
-        old = {p.name: p.read_bytes() for p in sessions.glob('*.jsonl')}
-        for name, reason in [('missing', 'does not exist'), ('malformed', 'invalid JSON at session line')]:
+        unusable = sessions / 'unusable.jsonl'
+        unusable.mkdir()  # a directory at the exact journal path cannot be read as a journal
+        def snapshot():
+            return {p.name: p.read_bytes() if p.is_file() else None for p in sessions.glob('*.jsonl')}
+
+        old = snapshot()
+        for name, reason in [('missing', 'does not exist'), ('unusable', 'cannot read session JSONL line'),
+                             ('malformed', 'invalid JSON at session line')]:
             log = scenario(f'{name}-{suffix}', [*prefix_args, '--session', name, '--prompt', START],
                            [wait(POPUP), wait(reason), key('Escape'), wait(POPUP, False)], raw=raw)
             assert 'lead turn completed' not in log and 'text_preview=' + START not in log
-            assert {p.name: p.read_bytes() for p in sessions.glob('*.jsonl')} == old
+            assert snapshot() == old and list(unusable.iterdir()) == []
 
         recovery_args = [*prefix_args, '--resume', 'malformed', '--prompt', 'Must stay held', '--mode', 'auto']
+        before = journal.read_bytes()
         log = scenario(f'recover-resume-{suffix}', recovery_args,
                        [wait(POPUP), key('Escape'), wait(POPUP, False), *submit('/resume missing'),
                         wait('Session switch failed'), *submit(f'/resume {journal.stem}'), wait(ANSWER),
                         wait('AUTO │ mock-model'), *submit('Which model is running?'),
                         wait('Requested model: mock-model')], handoffs=int(not raw), raw=raw)
         assert log.count('lead turn completed') == 1 and 'text_preview=Must stay held' not in log
-        assert journal.read_bytes().startswith(prefix) and malformed.read_bytes() == corrupt
+        completed(journal, before, 'Which model is running?', 'Requested model: mock-model')
+        assert malformed.read_bytes() == corrupt
 
         # Wait for the command to be reduced, not just for the previous
         # generation's footer. Raw already shows the welcome message.
         new_steps = [{'kind': 'paste', 'text': '/new'}, wait('/new'), key('Enter'), wait('/new', False)]
         new_steps += ([{'kind': 'wait_idle', 'idle_ms': 200, 'timeout_ms': 10000}] if raw else [wait(WELCOME)])
+        old_paths = set(sessions.glob('*.jsonl'))
         log = scenario(f'recover-new-{suffix}', recovery_args,
                        [wait(POPUP), key('Escape'), wait(POPUP, False), *new_steps,
                         wait('AUTO │ mock-model'), *submit('Which model is running?'),
                         wait('Requested model: mock-model')], handoffs=int(not raw), raw=raw)
         assert log.count('lead turn completed') == 1 and 'text_preview=Must stay held' not in log
         assert malformed.read_bytes() == corrupt
-        malformed.unlink()
+        (new_journal,) = set(sessions.glob('*.jsonl')) - old_paths
+        completed(new_journal, b'', 'Which model is running?', 'Requested model: mock-model')
+
+    sessions = root / 'sessions-cli'
+    sessions.mkdir()
 
     result = subprocess.run([launcher, 'run', '--frontend', 'cli', '--prompt', START, '--format', 'json'],
-                            env={**env, 'NEFOR_LOG_FILE': str(root / 'direct-cli.log')}, cwd=workspace,
+                            env={**env, 'NEFOR_SESSIONS_DIR': str(sessions), 'NEFOR_LOG_FILE': str(root / 'direct-cli.log')}, cwd=workspace,
                             stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=20)
     outcome = json.loads(result.stdout)
     assert outcome['status'] == 'success' and outcome['answer'] == ANSWER
     persisted = sessions / (outcome['session_id'] + '.jsonl')
-    completed(persisted, b'', START, ANSWER)
-    assert outcome['request_id'] in persisted.read_text()
+    assert outcome['request_id'] == completed(persisted, b'', START, ANSWER)
     assert 'plugin spawned plugin=nefor-tui' not in (root / 'direct-cli.log').read_text()
     print('PASS: stock private and raw cold selectors, journal rejection and recovery, direct CLI')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for path in ('launcher', 'driver', 'output'):
+    parser.add_argument('launcher', type=lambda s: Path(s).absolute())
+    for path in ('driver', 'output'):
         parser.add_argument(path, type=lambda s: Path(s).resolve())
     args = parser.parse_args()
     main(args.launcher, args.driver, args.output)
