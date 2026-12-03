@@ -128,6 +128,8 @@ Some("owned-child-deadline") => {
                     println!("request-close");
                     io::stdout().flush().unwrap();
                     assert_eq!(io::stdin().read_line(&mut String::new()).unwrap(), 0);
+                    println!("post-cutoff");
+                    io::stdout().flush().unwrap();
                     std::fs::write(dir.join("peer-eof"), []).unwrap();
                     wait_for_marker(&dir, "peer-exit").await;
                     std::process::exit(19);
@@ -359,7 +361,9 @@ Some("owned-child-deadline") => {
         match end {
             Ok(LuaExecutorEnd::Transport(StdioEnd::BootRequestDeadline))
                 if mode == "tail-timeout" => {}
-            Ok(LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof))) => {}
+            Ok(LuaExecutorEnd::ShutdownFinished) if mode == "shutdown-real" => {}
+            Ok(LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof)))
+                if mode != "shutdown-real" => {}
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(25);
@@ -562,6 +566,8 @@ Some("owned-child-deadline") => {
             std::fs::write(dir.path().join("request-close"), []).unwrap();
             wait_for_marker(dir.path(), "accepted").await;
             wait_for_marker(dir.path(), "peer-eof").await;
+            wait_for_marker(dir.path(), "shutdown-hook").await;
+            wait_for_marker(dir.path(), "native-received-term").await;
             assert!(accepted.load(Ordering::SeqCst));
             assert_eq!(code.load(Ordering::SeqCst), 37);
             let state = shared.lock().unwrap();
@@ -581,10 +587,13 @@ Some("owned-child-deadline") => {
             run.await.unwrap(),
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 outcome: Some(ExitOutcome::CleanExit),
+                host_finished: true,
                 forced: false,
                 ..
             })
         ));
+        assert!(!dir.path().join("unexpected-deferred").exists());
+        assert!(!dir.path().join("unexpected-ingress").exists());
         let state = shared.lock().unwrap();
         assert_eq!(
             state.event_log.len(),
@@ -1409,6 +1418,7 @@ Some("owned-child-deadline") => {
             end,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
+                host_finished: false,
                 outcome: Some(ExitOutcome::CleanExit),
                 forced: false,
             })
@@ -1531,6 +1541,7 @@ Some("owned-child-deadline") => {
             end,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
+                host_finished: false,
                 outcome: Some(ExitOutcome::ExitCode(23)),
                 forced: false,
             })
@@ -1608,6 +1619,7 @@ Some("owned-child-deadline") => {
             end,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
+                host_finished: false,
                 outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
                 forced: true,
             })

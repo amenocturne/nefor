@@ -82,3 +82,31 @@ impl ShutdownResponse {
         serde_json::from_value(Value::Object(body)).ok()
     }
 }
+
+pub(super) const SHUTDOWN_FINISHED: &str = "engine.executor.shutdown_finished";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ShutdownFinished {
+    pub request_id: NonZeroU64,
+}
+
+impl ShutdownFinished {
+    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+        let body = Map::from_iter([
+            ("kind".into(), SHUTDOWN_FINISHED.into()),
+            ("request_id".into(), self.request_id.get().into()),
+        ]);
+        executor_line(PluginOutgoing::event(body).to_line())
+    }
+
+    pub(super) fn decode(line: &str) -> Option<Self> {
+        let Body::Event(mut body) = PluginOutgoing::parse_line(line).ok()?.body else {
+            return None;
+        };
+        if body.remove("kind")?.as_str()? != SHUTDOWN_FINISHED {
+            return None;
+        }
+        serde_json::from_value(Value::Object(body)).ok()
+    }
+}

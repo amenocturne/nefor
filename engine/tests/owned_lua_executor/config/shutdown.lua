@@ -32,12 +32,29 @@ end
 
 if mode == 'shutdown-real' then
     nefor.plugins.spawn({name = 'shutdown-peer', command = {fixture, 'owned-shutdown-peer', dir}})
+    local folded = false
+    nefor.events.on('shutdown', function()
+        assert(folded, 'shutdown hook overtook the confirmed append')
+        local ok, position = pcall(nefor.engine.try_send_indexed, 'fixture.after_cutoff')
+        assert(not ok or position == nil, 'post-cutoff append was admitted')
+        mark('shutdown-hook')
+    end)
+    function dispatch(log)
+        local last = log[#log]
+        if last and last.payload == 'fixture.before_shutdown' then
+            assert(not folded)
+            folded = true
+        end
+    end
     function invoke_from_plugin_batch(source, lines)
+        if lines[1] == 'post-cutoff' then mark('unexpected-ingress') end
         assert(source == 'shutdown-peer' and #lines == 1 and lines[1] == 'request-close')
         assert(nefor.engine.try_send_indexed('fixture.before_shutdown') == 1)
         assert(select('#', shutdown(request)) == 0)
+        nefor.engine.defer(function() mark('unexpected-deferred') end)
         mark('accepted')
     end
+    return
 end
 
 function dispatch(log)

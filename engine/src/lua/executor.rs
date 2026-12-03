@@ -18,7 +18,11 @@ use tokio::{
     time::{timeout_at, Instant},
 };
 
-use crate::{event_log::LogEntry, events::EventBus, paths::DataDir};
+use crate::{
+    event_log::LogEntry,
+    events::{EventBus, EventName, EventPayload, SHUTDOWN},
+    paths::DataDir,
+};
 
 use super::{
     bindings::{
@@ -54,6 +58,8 @@ use crate::ncp::{
 
 #[derive(Debug)]
 pub enum LuaExecutorEnd {
+    ShutdownFinished,
+    ShutdownFinishDeadline,
     CallbackStopped,
     Transport(StdioEnd),
     /// A native Lua binding need not be interruptible. The explicit child
@@ -157,9 +163,10 @@ async fn run_source(
     } else {
         (None, None)
     };
+    let (finish_tx, finish_rx) = oneshot::channel();
     let drive = async {
         match boot_driver {
-            Some((ready, seeds)) => driver.run_config(ready, seeds).await,
+            Some((ready, seeds)) => driver.run_config(ready, seeds, finish_rx).await,
             None => driver.run().await,
         }
     };
@@ -190,9 +197,10 @@ async fn run_source(
         })
         .map_err(mlua::Error::external)?;
 
+    tokio::pin!(drive);
     let (done, end, deadline) = tokio::select! {
         biased;
-        end = drive => {
+        end = &mut drive => {
             let deadline = Instant::now() + shutdown_grace;
             match timeout_at(deadline, &mut done_rx).await {
                 Ok(done) => (done, Some(end), deadline),
@@ -205,8 +213,18 @@ async fn run_source(
         .join()
         .map_err(|_| mlua::Error::runtime("Lua executor owner panicked"))?;
     let (result, _deliveries, processes) = done.map_err(mlua::Error::external)?;
-    let failure = match timeout_at(deadline, process::shutdown_runtime_processes(&processes)).await
-    {
+    let cleanup = timeout_at(deadline, process::shutdown_runtime_processes(&processes));
+    tokio::pin!(cleanup);
+    let (cleanup, end) = if end.is_some() || !matches!(result, Ok(Some(_))) {
+        (cleanup.await, end)
+    } else {
+        tokio::select! {
+            biased;
+            end = &mut drive => (cleanup.await, Some(end)),
+            cleanup = &mut cleanup => (cleanup, None),
+        }
+    };
+    let failure = match cleanup {
         Ok(true) => None,
         Ok(false) => Some(ProcessCleanupFailure::WaitUnconfirmed),
         Err(_) => Some(ProcessCleanupFailure::Deadline),
@@ -219,7 +237,17 @@ async fn run_source(
             reason,
         });
     }
-    result?;
+    let shutdown = result?;
+    if let Some(request_id) = shutdown.filter(|_| end.is_none()) {
+        if finish_tx.send(request_id).is_ok() {
+            return Ok(match timeout_at(deadline, &mut drive).await {
+                Ok(StdioEnd::ShutdownFinished) => LuaExecutorEnd::ShutdownFinished,
+                Ok(end) => LuaExecutorEnd::Transport(end),
+                Err(_) => LuaExecutorEnd::ShutdownFinishDeadline,
+            });
+        }
+        return Ok(LuaExecutorEnd::ShutdownFinishDeadline);
+    }
     Ok(end.map_or(LuaExecutorEnd::CallbackStopped, LuaExecutorEnd::Transport))
 }
 
@@ -264,17 +292,19 @@ fn run_owner(
     deliveries: &mut mpsc::Receiver<String>,
     boot: Option<(oneshot::Sender<()>, mpsc::Sender<BootRequest>)>,
     processes: &RuntimeProcessRegistry,
-) -> mlua::Result<()> {
+) -> mlua::Result<Option<NonZeroU64>> {
     let lua = Lua::new();
+    let events = Arc::new(EventBus::new());
     let nefor = install_nefor_surface(
         &lua,
         config.data_dir,
         move || config.engine_executable.canonicalize(),
-        Arc::new(EventBus::new()),
+        Arc::clone(&events),
         Arc::new(Mutex::new(StdinPump::empty())),
     )?;
     lua.set_app_data(ReplayCursor::default());
     lua.set_app_data(OwnAppendFrontier::default());
+    lua.set_app_data(VoluntaryShutdown::default());
     let append_budget = config.append_budget;
     let engine = nefor.get::<Table>("engine")?;
     let subscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
@@ -473,14 +503,17 @@ fn run_owner(
                 grace_ms,
                 Instant::now() + append_budget,
             ) {
-                Ok(Ok(ShutdownAdmission::Accepted)) => return Ok(()),
-                Ok(Ok(ShutdownAdmission::InvalidRequest)) => {
+                Ok(Ok((request_id, ShutdownAdmission::Accepted))) => {
+                    lua.set_app_data(VoluntaryShutdown(Some(request_id)));
+                    return Ok(());
+                }
+                Ok(Ok((_, ShutdownAdmission::InvalidRequest))) => {
                     "shutdown not admitted: invalid request".into()
                 }
-                Ok(Ok(ShutdownAdmission::ReplayIncomplete)) => {
+                Ok(Ok((_, ShutdownAdmission::ReplayIncomplete))) => {
                     "shutdown not admitted: replay incomplete".into()
                 }
-                Ok(Ok(ShutdownAdmission::Unavailable)) => {
+                Ok(Ok((_, ShutdownAdmission::Unavailable))) => {
                     "shutdown not admitted: lifecycle unavailable".into()
                 }
                 Ok(Err(reason)) => format!("shutdown admission unknown: {}", reason.as_str()),
@@ -605,7 +638,7 @@ fn run_owner(
     if let Some(ready) = ready {
         lua.set_app_data(SubscriptionPhase::Snapshot);
         if ready.send(()).is_err() {
-            return Ok(());
+            return Ok(None);
         }
     }
     // Late ordinary subscribers catch up from the validated stream, not the
@@ -627,13 +660,22 @@ fn run_owner(
                 (&rows[range]).into()
             });
         }
+        let shutdown = lua
+            .app_data_ref::<VoluntaryShutdown>()
+            .and_then(|state| state.0);
+        if let Some(request_id) = shutdown.filter(|_| !fold_pending(&lua, &callback, rows.len())) {
+            events.emit(&EventName::from(SHUTDOWN), EventPayload::None);
+            return Ok(Some(request_id));
+        }
         // A receipt asserts admission, not that dispatch and the subscribers
         // folded the row. Like the embedded host, fold our own append cascade
         // before another deferred turn. Never pump Lua inside a send binding.
-        let ran_task = log_is_live(&lua)
+        let ran_task = shutdown.is_none()
+            && log_is_live(&lua)
             && !fold_pending(&lua, &callback, rows.len())
             && run_one_cooperative_task(&lua, &tasks)?;
-        let callbacks_ready = log_is_live(&lua) && !fold_pending(&lua, &callback, rows.len());
+        let callbacks_ready =
+            shutdown.is_none() && log_is_live(&lua) && !fold_pending(&lua, &callback, rows.len());
         // Wait for either source without entering Lua from the pipe driver or
         // a native process task. During replay, native callbacks stay queued.
         let input = tokio::runtime::Handle::current().block_on(async {
@@ -667,7 +709,9 @@ fn run_owner(
                     "peer input does not match the live log tail",
                 ));
             }
-            hooks.invoke(&lua, input)?;
+            if shutdown.is_none() {
+                hooks.invoke(&lua, input)?;
+            }
             continue;
         }
         let frame = LogFrame::decode(&wire);
@@ -728,8 +772,11 @@ fn run_owner(
             (Dispatch::Log { .. }, None) => {}
         }
     }
-    Ok(())
+    Ok(None)
 }
+
+#[derive(Default)]
+struct VoluntaryShutdown(Option<NonZeroU64>);
 
 enum OwnerInput {
     Wire(String),

@@ -23,7 +23,8 @@ use super::executor_delivery::{
 };
 use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
 use super::executor_shutdown::{
-    ShutdownAdmission, ShutdownRequest, ShutdownResponse, SHUTDOWN, SHUTDOWN_OUTCOME,
+    ShutdownAdmission, ShutdownFinished, ShutdownRequest, ShutdownResponse, SHUTDOWN,
+    SHUTDOWN_OUTCOME,
 };
 use super::transport::{BoxedReader, BoxedWriter};
 
@@ -50,7 +51,7 @@ type DeliveryReply = Result<DeliveryOutcome, BeginError>;
 type PluginsReply = Result<Result<Vec<PluginName>, UnknownReason>, BeginError>;
 
 type LogTailReply = Result<Result<LogTailAdmission, UnknownReason>, BeginError>;
-type ShutdownReply = Result<Result<ShutdownAdmission, UnknownReason>, BeginError>;
+type ShutdownReply = Result<Result<(NonZeroU64, ShutdownAdmission), UnknownReason>, BeginError>;
 
 enum Operation {
     LogTail(oneshot::Sender<LogTailReply>),
@@ -185,6 +186,7 @@ impl AppendClient {
 /// How the pipes stopped, not an OS exit status or broker drain result.
 #[derive(Debug)]
 pub enum StdioEnd {
+    ShutdownFinished,
     Read(ReaderEnd),
     Write(WriterEnd),
     WriteDeadline,
@@ -231,20 +233,23 @@ impl ExecutorStdio {
 
     /// Run once. Both pipe halves are dropped on return or cancellation.
     pub async fn run(self) -> StdioEnd {
-        self.run_inner(None).await
+        self.run_inner(None, None).await
     }
 
     pub(crate) async fn run_config(
         self,
         ready: oneshot::Receiver<()>,
         boot_requests: mpsc::Receiver<BootRequest>,
+        finished: oneshot::Receiver<NonZeroU64>,
     ) -> StdioEnd {
-        self.run_inner(Some((ready, boot_requests))).await
+        self.run_inner(Some((ready, boot_requests)), Some(finished))
+            .await
     }
 
     async fn run_inner(
         self,
         boot: Option<(oneshot::Receiver<()>, mpsc::Receiver<BootRequest>)>,
+        finished: Option<oneshot::Receiver<NonZeroU64>>,
     ) -> StdioEnd {
         let Self {
             reader,
@@ -289,7 +294,10 @@ impl ExecutorStdio {
                     other => return boot_read_end(other),
                 }
             }
-            drive(connection, writer, requests, deliveries, rx, config).await
+            drive(
+                connection, writer, requests, deliveries, rx, config, finished,
+            )
+            .await
         };
         tokio::pin!(drive);
         tokio::select! {
@@ -381,7 +389,7 @@ enum PendingReply {
     Shutdown(
         NonZeroU64,
         oneshot::Sender<ShutdownReply>,
-        Option<Result<ShutdownAdmission, UnknownReason>>,
+        Option<Result<(NonZeroU64, ShutdownAdmission), UnknownReason>>,
     ),
     Plugins(
         NonZeroU64,
@@ -506,8 +514,11 @@ async fn drive(
     deliveries: mpsc::Sender<String>,
     mut frames: mpsc::Receiver<(ConnectionId, ConnectionInbound)>,
     config: bool,
+    mut finished: Option<oneshot::Receiver<NonZeroU64>>,
 ) -> StdioEnd {
     let mut writer = Some(writer);
+    let mut accepted_shutdown = None;
+    let mut requests_open = true;
     let mut matcher = AppendMatcher::new(connection);
     let mut pending: Option<Pending> = None;
     let mut last_runtime_id = 0;
@@ -519,7 +530,7 @@ async fn drive(
             continue;
         }
         let deadline = pending.as_ref().map(|p| p.deadline);
-        let accepting = pending.is_none() && writer.is_some();
+        let accepting = pending.is_none() && writer.is_some() && requests_open;
         let write = pending.as_mut().and_then(|p| p.write.as_mut());
         let writing = write.is_some();
         tokio::select! {
@@ -557,7 +568,10 @@ async fn drive(
                         if let Some(Pending { deadline, reply: PendingReply::Shutdown(request_id, _, outcome), .. }) = &mut pending {
                             if id == connection && outcome.is_none() && Instant::now() < *deadline {
                                 if let Some(response) = ShutdownResponse::decode(&line).filter(|response| response.request_id == *request_id) {
-                                    *outcome = Some(Ok(response.admission));
+                                    if matches!(response.admission, ShutdownAdmission::Accepted) {
+                                        accepted_shutdown = Some(response.request_id);
+                                    }
+                                    *outcome = Some(Ok((response.request_id, response.admission)));
                                 }
                             }
                         }
@@ -592,13 +606,38 @@ async fn drive(
                 Some((_, ConnectionInbound::Closed { reason })) => break StdioEnd::Read(reason),
                 None => break StdioEnd::Read(ReaderEnd::Eof),
             },
+            result = async {
+                match finished.as_mut() {
+                    Some(finished) => finished.await.ok(),
+                    None => std::future::pending().await,
+                }
+            } => {
+                let Some(request_id) = result.filter(|id| Some(*id) == accepted_shutdown) else {
+                    finished = None;
+                    continue;
+                };
+                let Some(writer) = writer.as_mut() else { break StdioEnd::DeliveryClosed; };
+                let Ok(line) = (ShutdownFinished { request_id }).encode() else {
+                    break StdioEnd::DeliveryClosed;
+                };
+                let mut frame = WriteFrame { line: line + "\n", offset: 0 };
+                break match frame.send(writer).await {
+                    Ok(()) => StdioEnd::ShutdownFinished,
+                    Err(error) => StdioEnd::Write(error),
+                };
+            },
             request = requests.recv(), if accepting => {
                 let Some(Request { operation, deadline, slot }) = request else {
                     // Close only the write half. Trailing ordinary deliveries
                     // still arrive in order until the peer closes stdout.
-                    writer = None;
+                    requests_open = false;
+                    if accepted_shutdown.is_none() { writer = None; }
                     continue;
                 };
+                if accepted_shutdown.is_some() {
+                    refuse_closed_request(operation);
+                    continue;
+                }
                 let (line, reply) = match operation {
                     Operation::Append(operation, reply) => match matcher.begin_operation(operation, Instant::now().into_std(), deadline.into_std()) {
                         Ok(line) => (line, PendingReply::Append(reply, None)),
@@ -638,25 +677,29 @@ async fn drive(
         active.complete();
     }
     while let Ok(request) = requests.try_recv() {
-        match request.operation {
-            Operation::Append(_, reply) => {
-                let _ = reply.send(Err(BeginError::Closed));
-            }
-            Operation::Shutdown(_, _, _, reply) => {
-                let _ = reply.send(Err(BeginError::Closed));
-            }
-            Operation::LogTail(reply) => {
-                let _ = reply.send(Err(BeginError::Closed));
-            }
-            Operation::Plugins(reply) => {
-                let _ = reply.send(Err(BeginError::Closed));
-            }
-            Operation::Deliver(_, _, reply) => {
-                let _ = reply.send(Err(BeginError::Closed));
-            }
-        }
+        refuse_closed_request(request.operation);
     }
     end
+}
+
+fn refuse_closed_request(operation: Operation) {
+    match operation {
+        Operation::Append(_, reply) => {
+            let _ = reply.send(Err(BeginError::Closed));
+        }
+        Operation::Shutdown(_, _, _, reply) => {
+            let _ = reply.send(Err(BeginError::Closed));
+        }
+        Operation::LogTail(reply) => {
+            let _ = reply.send(Err(BeginError::Closed));
+        }
+        Operation::Plugins(reply) => {
+            let _ = reply.send(Err(BeginError::Closed));
+        }
+        Operation::Deliver(_, _, reply) => {
+            let _ = reply.send(Err(BeginError::Closed));
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

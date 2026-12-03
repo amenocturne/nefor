@@ -496,7 +496,21 @@ fn decode_executor_append(line: &str) -> Option<(NonZeroU64, AppendOperation)> {
     }
 }
 
+#[derive(Default)]
+enum VoluntaryShutdown {
+    #[default]
+    Unrequested,
+    Awaiting {
+        request_id: NonZeroU64,
+        through: usize,
+        deadline: Instant,
+    },
+    Finished,
+}
+
 struct OwnedExecutor {
+    shutdown: VoluntaryShutdown,
+
     connection: ConnectionId,
     outcome: Option<ExitOutcome>,
     // Strictly rising positive IDs on this connection only. No receipt cache
@@ -556,6 +570,10 @@ pub enum ConfigBootRunError {
 /// The executor wait observation and the independent result of draining peers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutorRunOutcome {
+    /// A matching completion report from the owned host before the deadline.
+    /// Neither a zero exit nor EOF supplies this evidence.
+    pub host_finished: bool,
+
     /// Identity of this launch's stdio connection, assigned by the broker.
     pub connection: ConnectionId,
     /// From the owned child's watcher only. `None` means no wait observation
@@ -888,6 +906,7 @@ impl Broker {
             Some(executor) => BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection: executor.connection,
                 outcome: executor.outcome,
+                host_finished: matches!(executor.shutdown, VoluntaryShutdown::Finished),
                 forced: stop == BrokerStopReason::ForcedShutdown,
             }),
             None => stop,
@@ -1237,6 +1256,7 @@ impl Broker {
             }
         });
         self.executor = Some(OwnedExecutor {
+            shutdown: VoluntaryShutdown::Unrequested,
             connection,
             outcome: None,
             last_append_id: None,
@@ -1261,11 +1281,13 @@ impl Broker {
     }
 
     fn pump_replay(&mut self) {
-        if self.accepted_ingress_remaining.is_some() {
-            return;
-        }
         let Some(executor) = &mut self.executor else {
             return;
+        };
+        let cutoff = match executor.shutdown {
+            VoluntaryShutdown::Awaiting { through, .. } => Some(through),
+            VoluntaryShutdown::Unrequested if self.accepted_ingress_remaining.is_none() => None,
+            _ => return,
         };
         let Some(replay) = &mut executor.replay else {
             return;
@@ -1285,7 +1307,8 @@ impl Broker {
         }
         // Interleave with the canonical log without logging raw ingress.
         // A pipe flush frees the writer slot; it does not mean Lua ran a callback.
-        let input = replay.marker_sent
+        let input = cutoff.is_none()
+            && replay.marker_sent
             && replay
                 .input
                 .front()
@@ -1300,6 +1323,9 @@ impl Broker {
                     through: replay.through,
                 }
             } else {
+                if cutoff.is_some_and(|through| replay.sent >= through) {
+                    return;
+                }
                 let Some(row) = lock_shared(&self.shared)
                     .event_log
                     .get(replay.sent)
@@ -1457,9 +1483,7 @@ impl Broker {
                 self.drain_pending_dispatch();
             }
 
-            if shutdown_grace.is_none() {
-                self.pump_replay();
-            }
+            self.pump_replay();
             let dispatch_pending = self.has_pending_dispatch();
             // Close and process accounting keep their existing deadlines;
             // only pending log delivery can defer this early return.
@@ -1513,13 +1537,15 @@ impl Broker {
 
             // Replay writer progress wakes the broker without keeping the
             // actor scheduler or lifecycle branches waiting on a pipe.
+            let replay_active = self.executor.as_ref().is_some_and(|executor| {
+                matches!(executor.shutdown, VoluntaryShutdown::Awaiting { .. })
+                    || (shutdown_grace.is_none() && self.accepted_ingress_remaining.is_none())
+            });
             let replay_write = self
                 .executor
                 .as_mut()
                 .and_then(|executor| executor.replay.as_mut())
                 .and_then(|replay| replay.in_flight.as_mut());
-            let replay_active =
-                shutdown_grace.is_none() && self.accepted_ingress_remaining.is_none();
             if let Some(write) = &replay_write {
                 if replay_active {
                     sleep_dur =
@@ -1622,6 +1648,7 @@ impl Broker {
 
         // Closing outbound delivery does not invalidate lines accepted from the reader.
         let detached = self.host.is_none();
+        let owned_connection = self.executor.as_ref().map(|executor| executor.connection);
         let accepted = &mut self.accepted_ingress_remaining;
         let mut sort = |conns: &HashMap<ConnectionId, ConnectionRecord>,
                         batched: &mut Vec<(ConnectionId, PluginName, Vec<String>)>,
@@ -1640,7 +1667,11 @@ impl Broker {
                 return;
             };
             match msg {
-                ConnectionInbound::Line(line) if admit => {
+                ConnectionInbound::Line(line)
+                    if admit
+                        || (owned_connection == Some(id)
+                            && executor_shutdown::ShutdownFinished::decode(&line).is_some()) =>
+                {
                     let name = record.name.clone();
                     if let Some((_, _, lines)) =
                         batched
@@ -1711,6 +1742,19 @@ impl Broker {
                     .and_then(|body| body.get("kind"))
                     .and_then(Value::as_str)
                 {
+                    Some(executor_shutdown::SHUTDOWN_FINISHED) => {
+                        if let Some(finished) = executor_shutdown::ShutdownFinished::decode(&line) {
+                            if let Some(executor) =
+                                self.executor.as_mut().filter(|exec| exec.connection == id)
+                            {
+                                if matches!(executor.shutdown, VoluntaryShutdown::Awaiting { request_id, deadline, .. }
+                if request_id == finished.request_id && Instant::now() < deadline)
+                                {
+                                    executor.shutdown = VoluntaryShutdown::Finished;
+                                }
+                            }
+                        }
+                    }
                     Some(EXECUTOR_APPEND) => {
                         self.dispatch_plugin_lines(&name, &raw);
                         raw.clear();
@@ -2278,7 +2322,7 @@ impl Broker {
         }
     }
 
-    fn accept_shutdown(&self, signal: ShutdownSignal) -> Option<(ShutdownRequest, Instant)> {
+    fn accept_shutdown(&mut self, signal: ShutdownSignal) -> Option<(ShutdownRequest, Instant)> {
         match signal {
             ShutdownSignal::Local(request) => {
                 let deadline = Instant::now() + Duration::from_millis(request.grace_ms);
@@ -2307,6 +2351,17 @@ impl Broker {
                     );
                     return None;
                 };
+                let through = lock_shared(&self.shared).event_log.len();
+                let executor = self
+                    .executor
+                    .as_mut()
+                    .filter(|exec| exec.connection == connection)?;
+                executor.shutdown = VoluntaryShutdown::Awaiting {
+                    request_id,
+                    through,
+                    deadline,
+                };
+                self.accepted_ingress_remaining = Some(0);
                 use std::sync::atomic::Ordering;
                 self.exit_code_slot.store(request.code, Ordering::SeqCst);
                 self.exit_fired.store(true, Ordering::SeqCst);
@@ -2340,7 +2395,13 @@ impl Broker {
         // loop force-closes anything still alive.
         let ids: Vec<ConnectionId> = self.conns_by_id.keys().copied().collect();
         for id in ids {
-            self.force_close(id);
+            // The owned host needs this endpoint for the bounded final log
+            // prefix and completion report. Ordinary peers still close now.
+            if !self.executor.as_ref().is_some_and(|exec| {
+                exec.connection == id && matches!(exec.shutdown, VoluntaryShutdown::Awaiting { .. })
+            }) {
+                self.force_close(id);
+            }
         }
     }
 
@@ -2675,6 +2736,7 @@ mod tests {
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
+                host_finished: false,
                 outcome: Some(ExitOutcome::CleanExit),
                 forced: false,
             })
@@ -2723,6 +2785,7 @@ mod tests {
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
+                host_finished: false,
                 outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
                 forced: true,
             })
@@ -2797,6 +2860,7 @@ mod tests {
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
+                host_finished: false,
                 outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
                 forced: false,
             })
@@ -2844,6 +2908,7 @@ mod tests {
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
+                host_finished: false,
                 outcome: Some(ExitOutcome::ExitCode(23)),
                 forced: true,
             })
@@ -2882,6 +2947,7 @@ mod tests {
                 .unwrap(),
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
+                host_finished: false,
                 outcome: Some(ExitOutcome::ExitCode(17)),
                 forced: false,
             })
@@ -2906,6 +2972,7 @@ mod tests {
                 .unwrap(),
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
+                host_finished: false,
                 outcome: Some(ExitOutcome::ExitCode(31)),
                 forced: false,
             })

@@ -25,7 +25,7 @@ pub(super) async fn example_agent_child() {
     .await;
     if !matches!(
         result,
-        Ok(LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof)))
+        Ok(LuaExecutorEnd::ShutdownFinished)
     ) {
         eprintln!("example-agent executor: {result:?}");
         std::process::exit(25);
@@ -108,7 +108,7 @@ pub(super) async fn example_agent(tui: bool) {
 fn fixture_status(report: &nefor::private_executor::RunReport) -> Option<i32> {
     match &report.stop {
         Ok(BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-            outcome: Some(ExitOutcome::CleanExit), forced: false, ..
+            host_finished: true, outcome: Some(ExitOutcome::CleanExit), forced: false, ..
         })) => report.requested_status,
         _ => None,
     }
@@ -147,8 +147,10 @@ local peer = mode == 'forced' and 'printf "begin\\n"; exec sleep 60' or 'printf 
 nefor.plugins.spawn { name = 'status-peer', command = { '/bin/sh', '-c', peer } }
 function invoke_from_plugin_batch()
   if mode == 'loss' then os.exit(0) end
-  nefor.engine.shutdown { code = 0, reason = 'status fixture', grace_ms = mode == 'forced' and 250 or 1000 }
+  nefor.engine.shutdown { code = 0, reason = 'status fixture', grace_ms = (mode == 'forced' or mode == 'timeout') and 400 or 1000 }
   if mode == 'abnormal' then os.exit(29) end
+  if mode == 'absent' then os.exit(0) end
+  if mode == 'timeout' then while true do end end
 end
 "#).unwrap();
     let command = |mode: &str| {
@@ -166,18 +168,20 @@ end
     assert!(String::from_utf8_lossy(&output.stderr).contains("Protocol"));
     assert!(!marker.exists(), "invalid stdin ran init.lua");
 
-    for (mode, requested, expected_wait, forced) in [
-        ("loss", None, ExitOutcome::CleanExit, false),
-        ("abnormal", Some(0), ExitOutcome::ExitCode(29), false),
-        ("forced", Some(0), ExitOutcome::CleanExit, true),
+    for (mode, requested, host_finished, expected_wait, forced) in [
+        ("loss", None, false, ExitOutcome::CleanExit, false),
+        ("abnormal", Some(0), false, ExitOutcome::ExitCode(29), false),
+        ("absent", Some(0), false, ExitOutcome::CleanExit, false),
+        ("timeout", Some(0), false, ExitOutcome::Signal(libc::SIGKILL), true),
+        ("forced", Some(0), true, ExitOutcome::CleanExit, true),
     ] {
         let report = timeout(TEST_LIMIT, nefor::private_executor::run(
             Arc::new(Mutex::new(BrokerShared::new())), name("config-lua"), command(mode), TEST_LIMIT,
         )).await.unwrap();
         assert_eq!(report.requested_status, requested, "{report:?}");
         assert!(matches!(&report.stop, Ok(BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-            outcome: Some(wait), forced: observed, ..
-        })) if *observed == forced && *wait == expected_wait), "{report:?}");
+            host_finished: finished, outcome: Some(wait), forced: observed, ..
+        })) if *finished == host_finished && *observed == forced && *wait == expected_wait), "{report:?}");
         assert_eq!(fixture_status(&report), None, "{report:?}");
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "entry\n");
         std::fs::remove_file(&marker).unwrap();
