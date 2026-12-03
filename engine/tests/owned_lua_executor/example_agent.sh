@@ -22,30 +22,47 @@ cat > "$stage/no-ip.sb" <<'SANDBOX'
 (allow network* (local unix-socket))
 (allow network* (remote unix-socket))
 SANDBOX
-prompt='translate hello to japanese'
 run() (
-    side=$1
-    shift
+    side=$1 format=$2 prompt=$3 expected=$4
+    shift 4
     dir="$stage/$side"
     mkdir -p "$dir/data/packages/da/tag-v0%2e3%2e0/bin" "$dir/home" "$dir/cwd" "$dir/config" "$dir/cache"
     cp "$classifier" "$dir/data/packages/da/tag-v0%2e3%2e0/bin/da"
     cd "$dir/cwd"
+    rc=0
     /usr/bin/sandbox-exec -f "$stage/no-ip.sb" env -i HOME="$dir/home" PATH=/usr/bin:/bin \
         XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data" XDG_CACHE_HOME="$dir/cache" \
         NEFOR_DATA_DIR="$dir/data" NEFOR_DEV_DIR="$root" CARGO_TARGET_DIR="$stage/bin" \
-        GIT_ALLOW_PROTOCOL=file "$@" --frontend cli --format json --prompt "$prompt" \
-        >"$dir/stdout" 2>"$dir/stderr"
-) || { cat "$stage/$1/stderr" >&2; return 1; }
-run detached "$fixture" example-agent
-run embedded "$stage/bin/debug/nefor" --config "$root/examples/nefor-agent" run
-# The child's stdout is intentionally routed to broker diagnostics here. This
-# is evidence of Lua output, not a claim about the public CLI stdout contract.
-test ! -s "$stage/detached/stdout"
-normalize() {
-    jq -ce 'select(.status == "success" and (.session_id | length > 0) and (.request_id | length > 0)) | {status, answer}'
-}
-sed -n 's/^.*nefor::ncp::connection: \({.*}\) plugin=config-lua$/\1/p' "$stage/detached/stderr" | normalize > "$stage/detached/answer"
-normalize < "$stage/embedded/stdout" > "$stage/embedded/answer"
-cmp "$stage/detached/answer" "$stage/embedded/answer"
-grep -q 'こんにちは' "$stage/detached/answer"
-printf '%s\n' 'ok: unchanged example agent completed and flushed on both hosts'
+        GIT_ALLOW_PROTOCOL=file "$@" --frontend cli --format "$format" --prompt "$prompt" \
+        >"$dir/stdout" 2>"$dir/stderr" || rc=$?
+    test "$rc" -eq "$expected" || {
+        printf '%s: expected exit %s, got %s\n' "$side" "$expected" "$rc" >&2
+        cat "$dir/stdout" "$dir/stderr" >&2
+        exit 1
+    }
+)
+for format in text json; do
+    run "detached-$format" "$format" 'translate hello to japanese' 0 "$fixture" example-agent
+    run "embedded-$format" "$format" 'translate hello to japanese' 0 \
+        "$stage/bin/debug/nefor" --config "$root/examples/nefor-agent" run
+    for side in detached embedded; do
+        dir="$stage/$side-$format"
+        session=$(sed -n 's/^session_id: \([[:alnum:]_-][[:alnum:]_-]*\)$/\1/p' "$dir/stderr")
+        test -n "$session"
+        printf 'session_id: %s\n' "$session" > "$dir/expected-stderr"
+        cmp "$dir/stderr" "$dir/expected-stderr"
+        test "$(wc -l < "$dir/stdout")" -eq 1
+        grep -q 'こんにちは' "$dir/stdout"
+        if [ "$format" = json ]; then
+            jq -cSe --arg session "$session" '
+                select(.status == "success" and .session_id == $session and
+                  (.request_id | type == "string" and length > 0))
+                | .session_id = "SESSION" | .request_id = "REQUEST"
+            ' "$dir/stdout" > "$dir/answer"
+        else
+            cp "$dir/stdout" "$dir/answer"
+        fi
+    done
+    cmp "$stage/detached-$format/answer" "$stage/embedded-$format/answer"
+done
+printf '%s\n' 'ok: unchanged example agent text/JSON stdout, session stderr and exit 0 agree'

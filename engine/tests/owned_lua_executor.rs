@@ -170,6 +170,7 @@ Some("owned-child-deadline") => {
                     assert_eq!(line, "finish\n");
                     std::process::exit(19);
                 }
+                Some("output-fixture") => example_agent::output_fixture().await,
                 Some("example-agent-child") => example_agent_child().await,
                 Some("example-agent") => example_agent().await,
                 Some("owned-config-child") => config_child().await,
@@ -194,6 +195,12 @@ Some("owned-child-deadline") => {
                     std::future::pending::<()>().await;
                 }
                 _ => {
+                    let output = timeout(TEST_LIMIT, tokio::process::Command::new(std::env::current_exe().unwrap())
+                        .arg("output-fixture").kill_on_drop(true).output()).await.unwrap().unwrap();
+                    assert_eq!(output.status.code(), Some(17), "{output:?}");
+                    assert_eq!(output.stdout, b"{\"type\":\"event\",\"body\":{\"kind\":\"engine.executor.boot_ready\"}}\n lua\0\xffnative-tail");
+                    assert_eq!(output.stderr, b"lua diagnostic\r\nnative diagnostic\0");
+                    println!("ok: protocol-shaped Lua stdout and raw native output stayed byte-exact and outside NCP");
                     for mode in ["fresh", "seeded", "attachment", "seed-error", "register-refused", "error", "missing", "stall", "wrong-phase"] {
                         timeout(TEST_LIMIT, config_boot(mode)).await.expect("config boot did not settle");
                         println!("ok: owned config boot ({mode})");

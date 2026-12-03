@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 
 use crate::ncp::error::BrokerError;
 use crate::ncp::spawn::{PluginSpec, TerminalMode};
-use crate::ncp::transport::{stdio_transport, ExitOutcome, Transport};
+use crate::ncp::transport::{BoxedReader, BoxedStderr, BoxedWriter, ExitOutcome, Transport};
 #[cfg(unix)]
 use std::os::fd::AsRawFd as _;
 
@@ -20,6 +20,16 @@ use std::os::fd::AsRawFd as _;
 /// The caller filters virtual specs (`spec.command().is_none()`) before
 /// calling. The runner rejects them rather than guessing what to spawn.
 pub fn spawn_plugin(spec: &PluginSpec) -> Result<Transport, BrokerError> {
+    spawn(spec, ExecutorIo::ProtocolStdio)
+}
+
+pub(super) enum ExecutorIo {
+    ProtocolStdio,
+    #[cfg(unix)]
+    InheritOutput,
+}
+
+pub(super) fn spawn(spec: &PluginSpec, io: ExecutorIo) -> Result<Transport, BrokerError> {
     let command = spec.command().ok_or_else(|| BrokerError::Spawn {
         name: spec.name.as_str().to_owned(),
         command: Vec::new(),
@@ -36,46 +46,62 @@ pub fn spawn_plugin(spec: &PluginSpec) -> Result<Transport, BrokerError> {
     })?;
 
     let mut cmd = Command::new(binary);
-    cmd.args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    let spawn_error = |source| BrokerError::Spawn {
+        name: spec.name.as_str().to_owned(),
+        command: command.to_vec(),
+        source,
+    };
+    cmd.args(args).kill_on_drop(true);
+    #[cfg(unix)]
+    let endpoint = match io {
+        ExecutorIo::ProtocolStdio => None,
+        ExecutorIo::InheritOutput => {
+            // Bootstrap NCP via fd 0 without publishing FD numbers or
+            // routing application bytes through the broker.
+            use std::{os::fd::OwnedFd, os::unix::net::UnixStream};
+            let (broker, executor) = UnixStream::pair().map_err(spawn_error)?;
+            broker.set_nonblocking(true).map_err(spawn_error)?;
+            let broker = tokio::net::UnixStream::from_std(broker).map_err(spawn_error)?;
+            cmd.stdin(Stdio::from(OwnedFd::from(executor)))
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
+            Some(broker)
+        }
+    };
+    if matches!(io, ExecutorIo::ProtocolStdio) {
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    }
     #[cfg(unix)]
     cmd.process_group(0);
     let mut foreground_terminal =
-        configure_terminal_foreground(&mut cmd, spec.terminal, &spec.name).map_err(|source| {
-            BrokerError::Spawn {
-                name: spec.name.as_str().to_owned(),
-                command: command.to_vec(),
-                source,
-            }
-        })?;
+        configure_terminal_foreground(&mut cmd, spec.terminal, &spec.name).map_err(spawn_error)?;
 
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(source) => {
             restore_terminal_foreground(&mut foreground_terminal, &spec.name);
-            return Err(BrokerError::Spawn {
-                name: spec.name.as_str().to_owned(),
-                command: command.to_vec(),
-                source,
-            });
+            return Err(spawn_error(source));
         }
     };
 
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| io_err("child stdin missing"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| io_err("child stdout missing"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| io_err("child stderr missing"))?;
+    let stdio = |child: &mut tokio::process::Child| -> Result<(BoxedReader, BoxedWriter, BoxedStderr), BrokerError> {
+        let stdin = child.stdin.take().ok_or_else(|| io_err("child stdin missing"))?;
+        let stdout = child.stdout.take().ok_or_else(|| io_err("child stdout missing"))?;
+        let stderr = child.stderr.take().ok_or_else(|| io_err("child stderr missing"))?;
+        Ok((Box::pin(stdout), Box::pin(stdin), Some(Box::pin(stderr))))
+    };
+    #[cfg(unix)]
+    let (reader, writer, stderr): (BoxedReader, BoxedWriter, BoxedStderr) = match endpoint {
+        Some(endpoint) => {
+            let (reader, writer) = endpoint.into_split();
+            (Box::pin(reader), Box::pin(writer), None)
+        }
+        None => stdio(&mut child)?,
+    };
+    #[cfg(not(unix))]
+    let (reader, writer, stderr) = stdio(&mut child)?;
 
     let process_group = child.id();
     let plugin_name = spec.name.clone();
@@ -99,7 +125,13 @@ pub fn spawn_plugin(spec: &PluginSpec) -> Result<Transport, BrokerError> {
         }
     });
 
-    Ok(stdio_transport(stdin, stdout, stderr, terminate, exit))
+    Ok(Transport {
+        reader,
+        writer,
+        stderr,
+        terminate: Some(terminate),
+        exit: Some(exit),
+    })
 }
 
 #[cfg(unix)]

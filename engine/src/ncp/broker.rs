@@ -58,6 +58,7 @@ use crate::ncp::connection::{
     AdmissionError, ConnectionId, ConnectionInbound, ConnectionOutbound, ReaderEnd, WriterEnd,
     DEFAULT_QUEUE_CAPACITY,
 };
+use crate::ncp::runner::{self, ExecutorIo};
 use crate::ncp::transport::{ExitOutcome, Transport};
 use crate::ncp::{spawn_plugin, BrokerError, PluginKind, PluginSpec, TerminalMode};
 
@@ -889,11 +890,39 @@ impl Broker {
     /// the broker's append frontier for subscriptions.
     /// Nothing runs the normal broker loop until the boot exchange completes.
     pub async fn run_with_config_boot(
+        self,
+        name: PluginName,
+        argv: Vec<String>,
+        peers: Vec<PluginSpec>,
+        budget: Duration,
+    ) -> Result<BrokerStopReason, ConfigBootRunError> {
+        self.run_config_boot(name, argv, peers, budget, ExecutorIo::ProtocolStdio)
+            .await
+    }
+
+    /// Private noninteractive launch. The child takes NCP from the socket at
+    /// fd 0 before giving Lua an empty stdin. Stdout and stderr are inherited;
+    /// the broker does not read, forward, or drain application output.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub async fn run_with_config_boot_inheriting_output(
+        self,
+        name: PluginName,
+        argv: Vec<String>,
+        peers: Vec<PluginSpec>,
+        budget: Duration,
+    ) -> Result<BrokerStopReason, ConfigBootRunError> {
+        self.run_config_boot(name, argv, peers, budget, ExecutorIo::InheritOutput)
+            .await
+    }
+
+    async fn run_config_boot(
         mut self,
         name: PluginName,
         argv: Vec<String>,
         peers: Vec<PluginSpec>,
         budget: Duration,
+        io: ExecutorIo,
     ) -> Result<BrokerStopReason, ConfigBootRunError> {
         let mut registry = super::PluginRegistry::new();
         if self.executor.is_some() || !self.conns_by_id.is_empty() {
@@ -909,7 +938,7 @@ impl Broker {
             }
         }
         let deadline = tokio::time::Instant::now() + budget;
-        let connection = self.declare_executor(name.clone(), argv, true)?;
+        let connection = self.declare_executor(name.clone(), argv, true, io)?;
         let ready = tokio::time::timeout_at(
             deadline,
             self.config_boot_exchange(connection, deadline, &name, &mut registry),
@@ -1140,7 +1169,7 @@ impl Broker {
         name: PluginName,
         argv: Vec<String>,
     ) -> Result<ConnectionId, BrokerError> {
-        self.declare_executor(name, argv, false)
+        self.declare_executor(name, argv, false, ExecutorIo::ProtocolStdio)
     }
 
     /// Declare an executor that receives only the private ordered log and
@@ -1151,7 +1180,7 @@ impl Broker {
         name: PluginName,
         argv: Vec<String>,
     ) -> Result<ConnectionId, BrokerError> {
-        self.declare_executor(name, argv, true)
+        self.declare_executor(name, argv, true, ExecutorIo::ProtocolStdio)
     }
 
     fn declare_executor(
@@ -1159,6 +1188,7 @@ impl Broker {
         name: PluginName,
         argv: Vec<String>,
         with_replay: bool,
+        io: ExecutorIo,
     ) -> Result<ConnectionId, BrokerError> {
         if self.executor.is_some() || self.conns_by_id.values().any(|record| record.name == name) {
             return Err(std::io::Error::new(
@@ -1172,7 +1202,7 @@ impl Broker {
             terminal: TerminalMode::Detached,
             kind: PluginKind::Command(argv),
         };
-        let transport = spawn_plugin(&spec)?;
+        let transport = runner::spawn(&spec, io)?;
         let (connection, writer) =
             self.attach_managed_transport(transport, spec.name.clone(), with_replay);
         let replay = with_replay.then(|| {
