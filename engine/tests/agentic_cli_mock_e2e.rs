@@ -4562,17 +4562,22 @@ fn starter_cold_import_rejects_bad_rows_before_activation() {
 
 #[test]
 fn starter_file_image_is_recorded_once_and_restored_without_effects() {
-    assert_starter_file_image(true, false);
+    assert_starter_file_image(true, "baseline");
 }
 
 #[test]
 fn starter_shadow_provider_replays_real_image_history_at_native_lowering() {
-    assert_starter_file_image(true, true);
+    assert_starter_file_image(true, "shadow");
+}
+
+#[test]
+fn starter_owned_provider_replays_real_image_history_without_a_shared_reader() {
+    assert_starter_file_image(true, "owned");
 }
 
 #[test]
 fn ordinary_gate_file_image_is_recorded_once_and_restored_without_effects() {
-    assert_starter_file_image(false, false);
+    assert_starter_file_image(false, "baseline");
 }
 
 fn use_ordinary_file_gate(dir: &Path) {
@@ -4606,13 +4611,17 @@ fn use_ordinary_file_gate(dir: &Path) {
 
 // Opt the disposable headless starter into the shipped cold-seed entry point,
 // without installing a connector or moving the real CLI readiness ordering.
-fn stage_provider_shadow_cold_import(dir: &Path) {
+fn stage_provider_history_cold_import(dir: &Path, owned: bool) {
     let init = dir.join("fixture-config/init.lua");
     let mut source = std::fs::read_to_string(&init).unwrap();
     for (from, to, count) in [
         ("read_imported = private_channel ~= nil,", "read_imported = true,", 2),
-        ("STARTER_ROOT, private_channel and resume_id, resume_id ~= nil)",
-            "STARTER_ROOT, resume_id, resume_id ~= nil)", 1),
+        if owned {
+            ("import_opening = private_channel and resume_id,", "import_opening = resume_id,", 3)
+        } else {
+            ("STARTER_ROOT, private_channel and resume_id, resume_id ~= nil)",
+             "STARTER_ROOT, resume_id, resume_id ~= nil)", 1)
+        },
         ("local import_before_declarations = private_channel and startup.session_id ~= nil",
             "local import_before_declarations = startup.session_id ~= nil", 1),
         ("active_session = sessions.init(startup.session_id, startup_request_id, resume_id)",
@@ -4624,7 +4633,9 @@ fn stage_provider_shadow_cold_import(dir: &Path) {
     std::fs::write(init, source).unwrap();
 }
 
-fn assert_starter_file_image(direct: bool, shadow: bool) {
+fn assert_starter_file_image(direct: bool, history_mode: &str) {
+    let shadow = history_mode == "shadow";
+    let owned = history_mode == "owned";
     use serde_json::Value;
     use std::fs;
 
@@ -4633,11 +4644,6 @@ fn assert_starter_file_image(direct: bool, shadow: bool) {
     let trace = dir.join("fixture-config/provider-shadow-wire.jsonl");
     if shadow {
         let config = dir.join("fixture-config");
-        fs::write(
-            config.join("provider-ordered-history.lua"),
-            include_str!("provider_history_witness/ordered-history.lua"),
-        )
-        .unwrap();
         fs::write(
             config.join("provider-stock-shadow.lua"),
             include_str!("provider_history_witness/stock-shadow.lua"),
@@ -4649,6 +4655,26 @@ fn assert_starter_file_image(direct: bool, shadow: bool) {
         assert_eq!(source.matches(marker).count(), 1);
         fs::write(init, source.replace(marker, r#"local provider = dofile(STARTER_ROOT .. "/provider-stock-shadow.lua")(
           require("libs.compositors.provider"), STARTER_ROOT, private_channel and resume_id, resume_id ~= nil)"#)).unwrap();
+    }
+    if owned {
+        let init = dir.join("fixture-config/init.lua");
+        let mut source = fs::read_to_string(&init).unwrap();
+        for (from, to, count) in [
+            (
+                "local conversation_reader = conversation_service:reader()\n",
+                "",
+                1,
+            ),
+            (
+                "conversations = conversation_reader,",
+                "own_history = true, import_opening = private_channel and resume_id,",
+                3,
+            ),
+        ] {
+            assert_eq!(source.matches(from).count(), count, "{from}");
+            source = source.replace(from, to);
+        }
+        fs::write(init, source).unwrap();
     }
     let assert_shadow = |count: usize, expected: &str| {
         if !shadow {
@@ -4763,14 +4789,14 @@ fn assert_starter_file_image(direct: bool, shadow: bool) {
     assert_resume("legacy chunk replay");
     assert_shadow(3, "framed");
     fs::write(&path, &before).unwrap();
-    if shadow {
-        stage_provider_shadow_cold_import(&dir);
+    if shadow || owned {
+        stage_provider_history_cold_import(&dir, owned);
     } else {
         stage_starter_cold_import(&dir);
     }
     assert_resume("cold import");
     assert_shadow(4, "cold");
-    if shadow {
+    if shadow || owned {
         return;
     }
 

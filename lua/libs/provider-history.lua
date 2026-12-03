@@ -1,4 +1,4 @@
--- Test-only, private ordered fold for a provider. Nothing here can send an
+-- Private ordered fold for one provider instance. Nothing here can send an
 -- envelope, contact a backend, or read the manager actor's service.
 local conversation = require('nefor.conversation_protocol')
 local sessions = require('nefor.session_protocol')

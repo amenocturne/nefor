@@ -3,7 +3,7 @@
 local equal = require('libs.conversation-manager').domain.equal
 local copy = require('nefor.json_copy').copy
 return function(original, root, import_opening, is_resume)
-  local history = dofile(root .. '/provider-ordered-history.lua')
+  local history = require('libs.provider-history')
   local function spawn_spec(name, command, opts)
     local local_history = history.new { import_opening = import_opening }
     local make = opts.translator

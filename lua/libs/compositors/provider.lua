@@ -83,10 +83,11 @@ local tool_approval = require("nefor.tool_approval")
 --   selected_provider (required) — a function returning the currently
 --     selected provider name for providerless effort changes.
 --
---   conversations (required) — conversation-manager's runtime read facet.
---     context(conversation_id) supplies provider-neutral history and
---     watermark(conversation_id) optionally verifies invoke ordering. The
---     expanded context is delivered only to this provider process.
+--   own_history = true — build a provider-private conversation history from
+--     the ordered bus prefix. import_opening may name this instance's cold
+--     seed opening. Mutually exclusive with the transitional reader.
+--   conversations — transitional conversation-manager read facet, before
+--     a composition opts into provider-owned history.
 function M.spawn_spec(name, command, opts)
   if type(name) ~= "string" or #name == 0 then
     error("provider.spawn_spec: name required, got " .. type(name))
@@ -101,8 +102,14 @@ function M.spawn_spec(name, command, opts)
     return nil, require("core.settings").invalid("provider.spawn_spec: opts.selected_provider must be a function")
   end
   local conversations = opts.conversations
+  local owned_history
+  if opts.own_history == true then
+    if conversations ~= nil then error("provider.spawn_spec: choose provider history or an external reader, not both") end
+    owned_history = require("libs.provider-history").new { import_opening = opts.import_opening }
+    conversations = owned_history
+  end
   if type(conversations) ~= "table" or type(conversations.context) ~= "function" then
-    error("provider.spawn_spec: opts.conversations read facet is required")
+    error("provider.spawn_spec: choose own_history or a conversations read facet")
   end
 
   -- The gate's public tool registry by tool name, kept for the per-policy
@@ -1347,6 +1354,7 @@ function M.spawn_spec(name, command, opts)
     from_plugin = from_plugin,
     to_plugin   = to_plugin,
     to_plugin_readonly = true,
+    fold_before_egress = owned_history and owned_history.observe,
     -- These diagnostics are not physical egress. The Lua compositor still
     -- owns the pending operations after its provider's pipe is gone.
     receive_msg = function(entry, before_attachment)

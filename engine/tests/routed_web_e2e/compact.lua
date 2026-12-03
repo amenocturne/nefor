@@ -14,7 +14,7 @@ local parity = dofile(ROOT .. "/tests/lua/conversation-manager/compaction_parity
 local emit = require("core.envelope").emit_as
 local local_history, record
 if LOCAL_HISTORY then
-  local_history = dofile(ROOT .. "/engine/tests/provider_history_witness/ordered-history.lua").new()
+  local_history = require("libs.provider-history").new()
   local session_id = "compaction-parity"
   emit("sessions", nil, { kind = "sessions.session_start", session_id = session_id, producer_id = "native-loopback" })
   record = function(event)
