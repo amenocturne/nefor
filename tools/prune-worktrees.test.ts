@@ -843,3 +843,29 @@ test.skipIf(!qualifiedHost)("prune a restacked patch-equivalent branch but keep 
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test.skipIf(!qualifiedHost)("keep a checkout when main itself aliases its transient administrative HEAD", () => {
+  const { scratch, repo, git, cmd, worktree } = fixture();
+  try {
+    const path = worktree("main-alias-target");
+    const saved = git("rev-parse", "refs/heads/main").trim();
+    const admin = git("-C", path, "rev-parse", "--absolute-git-dir").trim();
+    const ref = join(repo, ".git/refs/heads/main");
+    git("switch", "--detach", "main");
+    git("update-ref", "-d", "refs/heads/main");
+    symlinkSync(join(admin, "HEAD"), ref);
+    expect(git("show-ref", "--hash", "refs/heads/main").trim()).toBe(saved);
+    expect(git("for-each-ref", "--format=%(symref)", "refs/heads/main").trim()).toBe("");
+    fixturePids(repo);
+    const before = snapshot(scratch);
+    for (const args of [["--dry-run"], []]) {
+      const output = cmd(repo, "just", "prune-worktrees", ...args);
+      expect(output).toContain(`keep ${JSON.stringify(path)}: local main is not backed by a durable branch ref`);
+      expect(output).toContain("removed=0 would-remove=0 kept=1 failed=0");
+      expect(git("rev-parse", "refs/heads/main").trim()).toBe(saved);
+      expect(snapshot(scratch)).toEqual(before);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});

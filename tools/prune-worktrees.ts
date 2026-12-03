@@ -201,47 +201,44 @@ function registrationDir(path: string, root: string) {
 // Git's files backend can present an absolute filesystem symlink to a
 // removed registration's HEAD as a non-symbolic ref. Verify storage as
 // well as Git's view: a regular loose ref or an unshadowed packed ref.
-function durablyNamed(root: string, commonDir: string, head: string) {
-  if (gitLine(root, "rev-parse", "--show-ref-format") !== "files" ||
-      realpathSync(commonDir) !== commonDir) return false;
-  const branches = text(git(root, ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)",
-    "--contains", head, "refs/heads/"]).stdout);
-  const oid = new RegExp(`^[0-9a-f]{${head.length}}$`);
+function durableRefCheck(commonDir: string, oidLength: number) {
+  const oid = new RegExp(`^[0-9a-f]{${oidLength}}$`);
   const packedPath = join(commonDir, "packed-refs");
   let packed: Set<string> | undefined;
-  for (const line of branches.split("\n")) {
-    const [ref, id, sym, extra] = line.split("\t");
-    if (!ref.startsWith("refs/heads/") || !oid.test(id) || sym !== "" || extra !== undefined) continue;
+  return (ref: string, id: string) => {
+    if (!ref.startsWith("refs/heads/") || !oid.test(id)) return false;
     const components = ref.split("/");
-    if (components.some((part) => !part || part === "." || part === "..")) continue;
+    if (components.some((part) => !part || part === "." || part === "..")) return false;
     let path = commonDir;
-    let hasAlias = false;
     for (const part of components.slice(0, -1)) {
       path = join(path, part);
       const entry = onDisk(path);
-      if (entry && !entry.isDirectory()) { hasAlias = true; break; }
+      if (entry && !entry.isDirectory()) return false;
     }
-    if (hasAlias) continue;
     path = join(path, components.at(-1)!);
     const loose = onDisk(path);
     if (loose) {
-      if (loose.isFile() && loose.size <= 128n && text(readFileSync(path)).trimEnd() === id) return true;
-      continue; // A loose alias or other override is not the packed branch.
+      // A loose alias or other override is not the packed branch.
+      return loose.isFile() && loose.size <= 128n && text(readFileSync(path)).trimEnd() === id;
     }
     if (!packed) packed = new Set(onDisk(packedPath)?.isFile() ? text(readFileSync(packedPath)).split("\n") : []);
-    if (packed.has(`${id} ${ref}`)) return true;
-  }
-  return false;
+    return packed.has(`${id} ${ref}`);
+  };
 }
 
-function landed(root: string, main: string, head: string, commonDir: string) {
+function landed(root: string, main: string, head: string, durableRef: ReturnType<typeof durableRefCheck>) {
   if (git(root, ["merge-base", "--is-ancestor", head, main], { allowed: [0, 1] }).exitCode === 0) {
     return true;
   }
   if (gitLine(root, "rev-parse", "--is-shallow-repository") !== "false") return false;
   // Patch-equivalence is not identity. Without a local branch retaining this
   // exact history, removing a detached checkout could delete its last name.
-  if (!durablyNamed(root, commonDir, head)) return false;
+  const branches = text(git(root, ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)",
+    "--contains", head, "refs/heads/"]).stdout);
+  if (!branches.split("\n").some((line) => {
+    const [ref, id, sym, extra] = line.split("\t");
+    return sym === "" && extra === undefined && durableRef(ref, id);
+  })) return false;
   // `git cherry` reports patch equivalence, but elides e.g. merge commits.
   // Require exact coverage of HEAD's missing commits, not just no '+' lines.
   const missing = new Set(gitLine(root, "rev-list", head, `^${main}`).split("\n"));
@@ -318,8 +315,14 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   if ("keep" in status) return status;
   const head = gitLine(path, "rev-parse", "--verify", "HEAD^{commit}");
   if (head !== current.head) return keep("checkout HEAD changed");
-  const main = gitLine(primary, "show-ref", "--verify", "--hash", "refs/heads/main");
-  if (!landed(primary, main, head, commonDir)) {
+  const mainRef = "refs/heads/main";
+  const main = gitLine(primary, "show-ref", "--verify", "--hash", mainRef);
+  const durableRef = durableRefCheck(commonDir, head.length);
+  if (gitLine(primary, "rev-parse", "--show-ref-format") !== "files" ||
+      realpathSync(commonDir) !== commonDir || !durableRef(mainRef, main)) {
+    return keep("local main is not backed by a durable branch ref");
+  }
+  if (!landed(primary, main, head, durableRef)) {
     return keep("HEAD is not reachable from local main or fully patch-equivalent");
   }
   // The registration also owns detached HEAD recovery history. Never remove
