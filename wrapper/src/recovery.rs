@@ -2,7 +2,7 @@
 use crate::Session;
 use anyhow::{ensure, Context, Result};
 use nefor_plugin_sdk::MAX_FRAME_BYTES;
-use nefor_protocol::private_executor::{ExecutorWait, Status};
+use nefor_protocol::private_executor::{ExecutorLoss, Status, TerminalControl};
 use serde::Deserialize;
 use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
 use tokio::{
@@ -52,15 +52,13 @@ pub(crate) async fn park(
         ensure!(wait.success(), "terminal frontend exited with {wait}");
         return Ok(None);
     }
-    let wait = status.map_or(ExecutorWait::Unknown, |status| status.wait);
-    let allow = match wait {
-        ExecutorWait::Exit(code) => (0..=255).contains(&code),
-        ExecutorWait::Signal(signal) => signal > 0,
-        ExecutorWait::Unknown => false,
+    let loss = ExecutorLoss {
+        generation: generation.to_owned(),
+        status,
+        can_recover: status.is_some_and(|status| status.wait.observed()),
     };
-    let mut notice = serde_json::to_vec(&serde_json::json!({"executor_lost": {
-        "generation": generation, "status": status, "can_recover": allow,
-    }}))?;
+    let allow = loss.allows_recovery();
+    let mut notice = serde_json::to_vec(&TerminalControl::ExecutorLost(loss))?;
     notice.push(b'\n');
     timeout(Duration::from_secs(5), async {
         output.write_all(&notice).await?;

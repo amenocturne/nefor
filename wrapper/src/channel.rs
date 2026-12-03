@@ -192,6 +192,7 @@ where
                     engine_buffered = false;
                     ensure!(engine_line.last() == Some(&b'\n'), "incomplete engine frame");
                     let body: serde_json::Value = serde_json::from_slice(&engine_line)?;
+                    ensure!(body.get("executor_lost").is_none(), "reserved terminal control from connector");
                     if body.get("next_session").is_some() {
                         ensure!(!frontend_done, "handoff after terminal exit");
                         let handoff: Handoff = serde_json::from_value(body)?;

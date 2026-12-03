@@ -31,6 +31,7 @@ use nefor_tui::mouse::from_crossterm as from_mouse_event;
 use nefor_tui::transport::drain_emits_to_writer;
 
 mod private_channel;
+mod recovery;
 
 const CHANNEL_CAP: usize = 128;
 use nefor_tui::tty::{open_tty, RawModeGuard};
@@ -282,31 +283,85 @@ async fn run(script: Option<&PathBuf>) -> Result<(), TuiError> {
     };
     tracing::info!(engine_version = %engine_version, "ready");
 
-    run_terminal(script, Transport::Ncp, out_tx, in_rx).await
+    run_terminal(script, out_tx, Ingress::Ncp(in_rx)).await
 }
 
-enum Transport {
-    Ncp,
-    Private,
+enum Incoming {
+    Display(Envelope),
+    ExecutorLost(nefor_protocol::private_executor::ExecutorLoss),
+}
+
+enum Ingress {
+    Ncp(mpsc::Receiver<Result<Envelope, TransportError>>),
+    Private(
+        mpsc::Receiver<Result<Incoming, TransportError>>,
+        mpsc::Sender<recovery::Request>,
+    ),
+}
+
+impl Ingress {
+    async fn recv(&mut self) -> Option<Result<Incoming, TransportError>> {
+        match self {
+            Self::Ncp(rx) => rx.recv().await.map(|frame| frame.map(Incoming::Display)),
+            Self::Private(rx, _) => rx.recv().await,
+        }
+    }
+
+    fn try_recv(&mut self) -> Result<Result<Incoming, TransportError>, mpsc::error::TryRecvError> {
+        match self {
+            Self::Ncp(rx) => rx.try_recv().map(|frame| frame.map(Incoming::Display)),
+            Self::Private(rx, _) => rx.try_recv(),
+        }
+    }
+}
+
+fn terminal_engine(script: Option<&PathBuf>, private: bool) -> Result<Engine, TuiError> {
+    let (cols, rows) = term_size().unwrap_or((80, 24));
+    let mut engine = Engine::new(cols, rows)?;
+    let tui: mlua::Table = engine.lua().globals().get("tui")?;
+    tui.set("_private_channel", private)?;
+    load_script_or_placeholder(&mut engine, script)?;
+    Ok(engine)
+}
+
+fn process_incoming(
+    incoming: Incoming,
+    engine: &mut Engine,
+    state: &mut recovery::TerminalState,
+    shutdown: &mut bool,
+    tty: &mut impl std::io::Write,
+    last_render: &mut std::time::Instant,
+) -> Result<(), TuiError> {
+    match incoming {
+        Incoming::ExecutorLost(loss) => {
+            let parked = recovery::Parked::new(loss, engine);
+            parked.paint(tty)?;
+            *state = recovery::TerminalState::Parked(parked);
+        }
+        Incoming::Display(env) if !matches!(state, recovery::TerminalState::Parked(_)) => {
+            if process_envelope(engine, env, shutdown) {
+                paint(engine, tty, last_render)?;
+            }
+        }
+        Incoming::Display(_) => {}
+    }
+    Ok(())
 }
 
 async fn run_terminal(
     script: Option<&PathBuf>,
-    transport: Transport,
     out_tx: mpsc::Sender<PluginOutgoing>,
-    mut in_rx: mpsc::Receiver<Result<Envelope, TransportError>>,
+    mut in_rx: Ingress,
 ) -> Result<(), TuiError> {
+    use recovery::TerminalState;
     // Bring up the terminal *after* the handshake so an early reject
     // doesn't clobber the user's cooked-mode tty.
     let tty_writer = open_tty()?;
     let mut tty_main = open_tty()?;
     let _guard = RawModeGuard::enter(tty_writer)?;
 
-    let (cols, rows) = term_size().unwrap_or((80, 24));
-    let mut engine = Engine::new(cols, rows)?;
-    let tui: mlua::Table = engine.lua().globals().get("tui")?;
-    tui.set("_private_channel", matches!(transport, Transport::Private))?;
-    load_script_or_placeholder(&mut engine, script)?;
+    let mut engine = terminal_engine(script, matches!(in_rx, Ingress::Private(..)))?;
+    let mut state = TerminalState::Live;
 
     // Flush any emit-queue entries the script produced at load time
     // (e.g. an initial `tui.emit { kind = "nefor-tui.hello" }` style
@@ -335,15 +390,13 @@ async fn run_terminal(
     // independent and continues to serve sub-second animation
     // primitives (toast slide, spinner, …).
     let mut wallclock_tick = interval(Duration::from_secs(1));
-    loop {
+    'terminal: loop {
         tokio::select! {
             _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
             maybe_env = in_rx.recv() => match maybe_env {
                 Some(Ok(env)) => {
                     let mut shutdown = false;
-                    if process_envelope(&mut engine, env, &mut shutdown) {
-                        paint(&mut engine, &mut tty_main, &mut last_render)?;
-                    }
+                    process_incoming(env, &mut engine, &mut state, &mut shutdown, &mut tty_main, &mut last_render)?;
                     if shutdown { break; }
                     // Drain any further pending envelopes in this tick
                     // before we paint. Post batch-protocol refactor the
@@ -379,9 +432,7 @@ async fn run_terminal(
                     while drained < MAX_DRAIN_PER_TICK {
                         match in_rx.try_recv() {
                             Ok(Ok(e)) => {
-                                if process_envelope(&mut engine, e, &mut shutdown) {
-                                    paint(&mut engine, &mut tty_main, &mut last_render)?;
-                                }
+                                process_incoming(e, &mut engine, &mut state, &mut shutdown, &mut tty_main, &mut last_render)?;
                                 if shutdown { break; }
                                 drained += 1;
                             }
@@ -409,14 +460,42 @@ async fn run_terminal(
                         _ => None,
                     }
                 });
-                pump_terminal_events(
-                    &mut engine,
-                    &mut tty_main,
-                    &mut last_render,
-                    std::iter::once(first).chain(queued.take(64)),
-                )?;
+                let events = std::iter::once(first).chain(queued.take(64));
+                match &mut state {
+                    TerminalState::Live => pump_terminal_events(&mut engine, &mut tty_main, &mut last_render, events)?,
+                    TerminalState::Parked(parked) => {
+                        let mut request = None;
+                        for event in events {
+                            let event = event?;
+                            if request.is_some() {
+                                if recovery::quits(&event) { break 'terminal; }
+                                continue;
+                            }
+                            match parked.event(event) {
+                                recovery::Action::Quit => break 'terminal,
+                                recovery::Action::Open(open) => request = Some(open),
+                                recovery::Action::None => {},
+                            }
+                        }
+                        if let Some(request) = request {
+                            let Ingress::Private(_, out) = &in_rx else { unreachable!() };
+                            engine = terminal_engine(script, true)?;
+                            request.seed(&mut engine)?;
+                            out.send(request).await.map_err(|_| TransportError::WriterClosed)?;
+                            state = TerminalState::Opening;
+                            crossterm::execute!(tty_main, crossterm::terminal::Clear(crossterm::terminal::ClearType::All))?;
+                        } else {
+                            parked.paint(&mut tty_main)?;
+                        }
+                    }
+                    TerminalState::Opening => for event in events {
+                        let event = event?;
+                        if recovery::quits(&event) { break 'terminal; }
+                        if let Event::Resize(w,h) = event { engine.handle_resize(w,h)?; }
+                    },
+                }
             },
-            _ = anim_tick.tick() => {
+            _ = anim_tick.tick(), if matches!(state, TerminalState::Live) => {
                 if engine.has_scheduled_dispatches() {
                     engine.drive_scheduled_dispatches()?;
                 }
@@ -435,7 +514,7 @@ async fn run_terminal(
                     engine.drive_drag_auto_scroll_tick();
                 }
             }
-            _ = wallclock_tick.tick() => {
+            _ = wallclock_tick.tick(), if !matches!(state, TerminalState::Parked(_)) => {
                 // Force a repaint so live elapsed-ms labels (run-panel node
                 // 'running Ns', [thinking… Ns]) advance even when no
                 // bus envelope or keystroke arrives. The Lua composition
@@ -448,7 +527,18 @@ async fn run_terminal(
         // Drain Lua egress before painting — the user expects a single
         // pass: handle event → emit messages → repaint reflecting the
         // new state.
-        drain_emits_to_writer(&mut engine, &out_tx).await?;
+        match state {
+            TerminalState::Parked(_) => continue,
+            TerminalState::Opening => {
+                // The old input queue is gone with the old VM. Suppress any
+                // output generated by rendering/replaying the new opening.
+                engine.take_emit_queue();
+                if recovery::opened(&engine)? {
+                    state = TerminalState::Live;
+                }
+            }
+            TerminalState::Live => drain_emits_to_writer(&mut engine, &out_tx).await?,
+        }
 
         if last_render.elapsed() >= MIN_RENDER_INTERVAL {
             paint(&mut engine, &mut tty_main, &mut last_render)?;

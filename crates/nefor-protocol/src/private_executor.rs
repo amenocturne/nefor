@@ -40,3 +40,43 @@ impl Status {
         }
     }
 }
+
+impl ExecutorWait {
+    pub fn observed(self) -> bool {
+        match self {
+            Self::Exit(code) => (0..=255).contains(&code),
+            Self::Signal(signal) => signal > 0,
+            Self::Unknown => false,
+        }
+    }
+}
+
+/// Wrapper-to-terminal control, never a stamped connector display event.
+#[doc(hidden)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutorLoss {
+    pub generation: String,
+    pub status: Option<Status>,
+    pub can_recover: bool,
+}
+
+impl ExecutorLoss {
+    pub fn wait(&self) -> ExecutorWait {
+        self.status
+            .map(|status| status.wait)
+            .filter(|wait| wait.observed())
+            .unwrap_or(ExecutorWait::Unknown)
+    }
+
+    pub fn allows_recovery(&self) -> bool {
+        self.can_recover && !self.generation.is_empty() && self.wait().observed()
+    }
+}
+
+#[doc(hidden)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalControl {
+    ExecutorLost(ExecutorLoss),
+}
