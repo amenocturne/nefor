@@ -1,4 +1,6 @@
 local runtime = require('libs.conversation-manager.runtime')
+local sessions = require('nefor.session_protocol')
+local provider = require('nefor.provider_protocol')
 local json = nefor.json
 local sent, delivered = {}, {}
 nefor.engine = { now = function() return 't' end,
@@ -20,7 +22,7 @@ local function row(body, from, historical)
     payload = json.encode({ type = 'event', from = from, body = body }) }
 end
 local function control(kind, fields)
-  local body = { kind = 'sessions.' .. kind, session_id = 's', producer_id = 'producer' }
+  local body = { kind = assert(sessions[kind]).kind, session_id = 's', producer_id = 'producer' }
   for k, v in pairs(fields or {}) do body[k] = v end
   return row(body, 'sessions')
 end
@@ -30,7 +32,7 @@ local function fact(kind, sequence, fields)
   return { kind = 'conversation.fact.recorded', event = event, session_id = 's' }
 end
 local function invoke(s, id, watermark)
-  s.to_plugin({{ from = 'conversation-manager', body = { kind = 'conversation.provider.invoke',
+  s.to_plugin({{ from = 'conversation-manager', body = { kind = provider.generate.kind,
     provider = 'p', model = 'm', request_id = id, conversation_id = 'c', watermark = watermark,
     approval_policy = require('nefor.tool_approval').ReadOnly } }})
 end
@@ -56,7 +58,8 @@ owned.fold_before_egress(failed)
 owned.fold_before_egress(row(fact('message_started', 3, { role = 'user', message_id = 'not-accepted' })))
 invoke(shared, 'legacy', 2)
 invoke(owned, 'legacy', 2)
-assert(#delivered == 2 and delivered[1].watermark == 2 and delivered[2].watermark == 2)
+assert(#delivered == 2 and delivered[1].watermark == 2 and delivered[2].watermark == 2,
+  'legacy prefix/retirement parity: ' .. json.encode({ delivered = delivered, events = sent }))
 assert(require('libs.conversation-manager.domain').equal(delivered[1], delivered[2]), 'senderless legacy row changed the lowered request')
 
 local pending = spec({ own_history = true, import_opening = 'resume' })
@@ -77,6 +80,7 @@ bad.image_acceptance = { occurrence = 'missing' }
 pending.fold_before_egress(row(bad, 'conversation-manager'))
 invoke(pending, 'unresolved-receipt', 1)
 assert(#delivered == 3 and sent[#sent].error.code == 'provider_history_unavailable')
+assert(sent[#sent].error.message:find('missing_image_occurrence', 1, true))
 pending.fold_before_egress(fresh)
 pending.fold_before_egress(create)
 invoke(pending, 'fresh-after-fault', 1)
