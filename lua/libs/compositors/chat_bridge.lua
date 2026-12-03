@@ -87,7 +87,12 @@ function M.prepare_wires(route)
               session_control = replay.bus_control(row, env),
               original_broadcast_step = replay.original_broadcast_step(row),
             }
-            if wire then check("TUI " .. origin .. " replay frame", wire, "nefor-tui") end
+            if wire then
+              local description = "TUI " .. origin .. " replay frame"
+              check(description, wire, "nefor-tui")
+              local accepted, reason = nefor.engine.check_ncp_envelope(wire)
+              if not accepted then return nil, description .. " rejected: " .. reason end
+            end
           end
           wires[origin] = wire or false
         end

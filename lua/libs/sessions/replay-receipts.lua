@@ -12,7 +12,9 @@ function M.new(new_fold, admit_wire)
     local outputs, input
     local admit_wire = admit_wire()
     local function admit(payload, target, derived)
-      return admit_wire(payload, target, derived, function(...) check_wire(input, ...) end)
+      local wire, reason = admit_wire(payload, target, derived, function(...) check_wire(input, ...) end)
+      if reason then error(("session line %d: %s"):format(input.line, reason), 0) end
+      return wire
     end
     local function output(_, payload)
       check_wire(input, "manager replay step", payload)

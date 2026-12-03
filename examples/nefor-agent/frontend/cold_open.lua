@@ -26,7 +26,13 @@ end
 -- Prepare the private view of the same rows the recorder will seed. The
 -- returned closure keeps only admitted wire strings, not mutable envelopes.
 function M.prepare(rows, opening, done, json_null, prepare)
-  prepare = prepare or connector.prepare
+  prepare = prepare or function(envelope)
+    local wire, reason = connector.prepare(envelope)
+    if not wire then return nil, reason end
+    local accepted, parse_error = nefor.engine.check_ncp_envelope(wire)
+    if not accepted then return nil, parse_error end
+    return wire
+  end
   if replay.event_control(opening) ~= session.session_start.kind or opening.body.from_resume ~= true
       or replay.event_control(done) ~= session.resume_ended.kind
       or not replay.same_opening(opening.body, done.body) then
@@ -36,10 +42,10 @@ function M.prepare(rows, opening, done, json_null, prepare)
 
   local correlation = restore.identity(opening.body)
   local first, err = prepare(frame(opening))
-  if not first then return nil, "private session start rejected: " .. err end
+  if not first then return nil, "private session start rejected at session line 1: " .. err end
   local last
   last, err = prepare(frame(done))
-  if not last then return nil, "private resume completion rejected: " .. err end
+  if not last then return nil, ("private resume completion rejected at session line %d: %s"):format(#rows + 1, err) end
   local frames = { first }
   local observe_notice = recorded_notices.reader(opening.body.session_id, json_null)
   for index, row in ipairs(rows) do

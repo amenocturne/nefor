@@ -41,7 +41,7 @@ use mlua::{Lua, RegistryKey, Table, Value};
 pub type CooperativeTasks = Arc<Mutex<VecDeque<RegistryKey>>>;
 use crate::event_log::LogEntry;
 use mlua::LuaSerdeExt;
-use nefor_protocol::{PluginName, Timestamp};
+use nefor_protocol::{Envelope, PluginName, Timestamp};
 
 /// Outbound routing decision produced by a dispatch call.
 ///
@@ -290,6 +290,19 @@ pub fn install_engine(
         lua.create_function(|lua, args: mlua::Variadic<Value>| {
             let (_, payload) = parse_send_args("check_frame", args)?;
             admission_result(lua, admit_frame(payload).map(|_| true))
+        })?,
+    )?;
+
+    // Opt-in check for Lua compositions that prepare stamped NCP output.
+    // The string bus itself deliberately does not require NCP envelopes.
+    engine.set(
+        "check_ncp_envelope",
+        lua.create_function(|_, payload: mlua::String| {
+            let payload = payload.to_str()?;
+            Ok(match Envelope::parse_line(payload.trim()) {
+                Ok(_) => (true, None),
+                Err(error) => (false, Some(error.to_string())),
+            })
         })?,
     )?;
 

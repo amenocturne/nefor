@@ -150,6 +150,7 @@ engine.check_frame = function(line)
   end
   return true
 end
+engine.check_ncp_envelope = function() return true end
 local function prepare(rows, opening, done, null)
   local send, err = cold_open.prepare(rows, opening, done, null)
   if not send then error(err, 0) end
