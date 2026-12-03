@@ -38,9 +38,9 @@ use super::executor_append::{
     AppendOperation, RawAppend, EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME,
 };
 use super::executor_boot::{
-    self, RegisterOutcome, RegisterReceipt, RegisterRequest, SeedOutcome, SeedReceipt, SeedRequest,
-    BOOT_ACCEPTED, BOOT_READY, REGISTER_OUTCOME, REGISTER_PEER, SEED_LOG, SEED_OUTCOME,
-    SEED_UNAVAILABLE,
+    self, LogTailReceipt, LogTailRequest, RegisterOutcome, RegisterReceipt, RegisterRequest,
+    SeedOutcome, SeedReceipt, SeedRequest, BOOT_ACCEPTED, BOOT_READY, REGISTER_OUTCOME,
+    REGISTER_PEER, SEED_LOG, SEED_OUTCOME, SEED_UNAVAILABLE,
 };
 use super::executor_replay::{LogFrame, EXECUTOR_LOG};
 use crate::event_log::{LogEntry, Origin};
@@ -433,7 +433,9 @@ fn decode_executor_append(line: &str) -> Option<AppendOperation> {
             | SEED_LOG
             | SEED_OUTCOME
             | REGISTER_PEER
-            | REGISTER_OUTCOME,
+            | REGISTER_OUTCOME
+            | executor_boot::LOG_TAIL
+            | executor_boot::LOG_TAIL_RECEIPT,
         ) => None,
         _ => Some(AppendOperation::Event(event)),
     }
@@ -812,7 +814,8 @@ impl Broker {
     }
 
     /// One-shot private config boot. Init may seed the existing log before readiness;
-    /// init may also register detached command peers in launch order.
+    /// It may also register detached command peers in launch order and read
+    /// the broker's append frontier for subscriptions.
     /// Nothing runs the normal broker loop until the boot exchange completes.
     pub async fn run_with_config_boot(
         mut self,
@@ -914,10 +917,16 @@ impl Broker {
             } else {
                 None
             };
+            let log_tail = if seed.is_none() && registration.is_none() {
+                LogTailRequest::decode(&line)
+            } else {
+                None
+            };
             let id = seed
                 .as_ref()
                 .map(|request| request.request_id)
                 .or_else(|| registration.as_ref().map(|request| request.request_id))
+                .or_else(|| log_tail.as_ref().map(|request| request.request_id))
                 .ok_or(ConfigBootFailure::WrongFrame)?;
             if last_request.is_some_and(|last| id <= last) {
                 return Err(ConfigBootFailure::WrongFrame);
@@ -957,7 +966,17 @@ impl Broker {
                 }
                 .encode()
             } else {
-                return Err(ConfigBootFailure::WrongFrame);
+                // Same append frontier as the embedded subscription binding, not
+                // the replay watermark. Nothing about this read seals config boot.
+                let guard = lock_shared(&self.shared);
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(ConfigBootFailure::Deadline);
+                }
+                LogTailReceipt {
+                    request_id: id,
+                    through: guard.event_log.len(),
+                }
+                .encode()
             };
             let flushed = self.write_boot_frame(connection, receipt)?;
             tokio::select! {
@@ -1539,7 +1558,9 @@ impl Broker {
                         | SEED_LOG
                         | SEED_OUTCOME
                         | REGISTER_PEER
-                        | REGISTER_OUTCOME,
+                        | REGISTER_OUTCOME
+                        | executor_boot::LOG_TAIL
+                        | executor_boot::LOG_TAIL_RECEIPT,
                     ) => {}
                     _ if self
                         .executor

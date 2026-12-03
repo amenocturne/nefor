@@ -17,11 +17,13 @@ use tokio::{
     time::{timeout, Instant},
 };
 
-use crate::{events::EventBus, paths::DataDir};
+use crate::{event_log::LogEntry, events::EventBus, paths::DataDir};
 
 use super::{
     bindings::{
+        bus::{dispatch_subscriptions, EventSubscriptions},
         engine::{install_seed, install_send},
+        install_bus,
         plugins::install_boot_plugins,
         SendTarget, StdinPump,
     },
@@ -32,7 +34,10 @@ use super::{
 use crate::ncp::{
     connection::admit_frame,
     executor_append::AppendOutcome,
-    executor_boot::{RegisterOutcome, RegisterRequest, SeedOutcome, SeedRequest, SEED_UNAVAILABLE},
+    executor_boot::{
+        LogTailRequest, RegisterOutcome, RegisterRequest, SeedOutcome, SeedRequest,
+        SEED_UNAVAILABLE,
+    },
     executor_replay::{LogFrame, ReplayCursor},
     executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd},
     transport::{BoxedReader, BoxedWriter},
@@ -216,6 +221,7 @@ fn run_owner(
     lua.set_app_data(ReplayCursor::default());
     let append_budget = config.append_budget;
     let engine = nefor.get::<Table>("engine")?;
+    let subscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
     let ready = if let Some((ready, boot_requests)) = boot {
         let next = Arc::new(AtomicU64::new(0));
         let seed_next = Arc::clone(&next);
@@ -244,6 +250,24 @@ fn run_owner(
                     "seed outcome unknown: no matching boot receipt",
                 )),
             }
+        })?;
+        let tail = boot_requests.clone();
+        let tail_next = Arc::clone(&next);
+        install_bus(&lua, &nefor, Arc::clone(&subscriptions), move || {
+            let (reply, result) = oneshot::channel();
+            submit_boot(
+                &tail,
+                &tail_next,
+                append_budget,
+                "log-tail attachment",
+                BootReply::LogTail(reply),
+                |id| LogTailRequest { request_id: id }.encode(),
+            )?;
+            result.blocking_recv().map_err(|_| {
+                mlua::Error::runtime(
+                    "log-tail attachment outcome unknown: no matching boot receipt",
+                )
+            })
         })?;
         install_boot_plugins(&lua, &nefor, move |name, command| {
             let (reply, result) = oneshot::channel();
@@ -357,6 +381,9 @@ fn run_owner(
             return Ok(());
         }
     }
+    // Only the pending snapshot/turn is retained for subscribers. Do not
+    // read from the mutable dispatch table or keep another history after delivery.
+    let mut pending_rows = Vec::<LogEntry>::new();
     while let Some(wire) = deliveries.blocking_recv() {
         let frame = LogFrame::decode(&wire);
         if deliveries.is_closed() {
@@ -375,7 +402,9 @@ fn run_owner(
                 }
             }
             (Dispatch::Log { callback, log }, Some(frame)) => {
-                let invoke = match frame {
+                let snapshot;
+                let live_row;
+                let (end, rows) = match frame {
                     LogFrame::Historical {
                         position,
                         seeded,
@@ -383,18 +412,38 @@ fn run_owner(
                     } => {
                         row.historical = seeded;
                         log.set(position.get(), log_entry_to_lua_table(&lua, &row)?)?;
-                        false
+                        pending_rows.push(row);
+                        continue;
                     }
-                    LogFrame::SnapshotEnd { through } => through != 0,
+                    LogFrame::SnapshotEnd { through } => {
+                        if !subscriptions
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .attachments_within(through)
+                        {
+                            return Err(mlua::Error::runtime(
+                                "ordered snapshot ends before attachment",
+                            ));
+                        }
+                        snapshot = std::mem::take(&mut pending_rows);
+                        (through, snapshot.as_slice())
+                    }
                     LogFrame::Live { position, row } => {
                         log.set(position.get(), log_entry_to_lua_table(&lua, &row)?)?;
-                        true
+                        live_row = row;
+                        (position.get(), std::slice::from_ref(&live_row))
                     }
                 };
-                if invoke {
+                if !rows.is_empty() {
                     if let Err(error) = callback.call::<()>(log.clone()) {
                         tracing::error!(%error, "detached dispatch invocation failed");
                     }
+                    // Registrations are closed, so every subscription has already
+                    // caught up to the start of this batch (or starts at zero).
+                    let start = end - rows.len();
+                    dispatch_subscriptions(&lua, &subscriptions, end, |range| {
+                        (&rows[range.start - start..range.end - start]).into()
+                    });
                 }
             }
             (Dispatch::Log { .. }, None) => {}

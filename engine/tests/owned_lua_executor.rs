@@ -22,7 +22,7 @@ mod unix {
         event_log::{LogEntry, Origin},
         events::EventBus,
         lua::{
-            bindings::EngineOps,
+            bindings::{EngineOps, SendTarget},
             executor::{self, ExecutorConfig, LuaExecutorEnd},
             LuaHost,
         },
@@ -113,9 +113,13 @@ Some("owned-child-deadline") => {
                     std::future::pending::<()>().await;
                 }
                 _ => {
-                    for mode in ["fresh", "seeded", "seed-error", "register-refused", "error", "missing", "stall", "wrong-phase"] {
+                    for mode in ["fresh", "seeded", "attachment", "seed-error", "register-refused", "error", "missing", "stall", "wrong-phase"] {
                         timeout(TEST_LIMIT, config_boot(mode)).await.expect("config boot did not settle");
                         println!("ok: owned config boot ({mode})");
+                    }
+                    for mode in ["tail-eof", "tail-timeout"] {
+                        timeout(TEST_LIMIT, missing_tail_receipt(mode)).await.expect("attachment did not settle");
+                        println!("ok: {mode} leaves attachment unknown, with no retry or readiness");
                     }
                     timeout(TEST_LIMIT, raw_send_parity()).await.expect("raw send parity did not finish");
                     println!("ok: same embedded and detached Lua send contract, ordered rows and exact targeted bytes");
@@ -179,7 +183,7 @@ Some("owned-child-deadline") => {
             Box::pin(writer),
             init.clone(),
             vec![
-                mode,
+                mode.clone(),
                 dir.display().to_string(),
                 std::env::current_exe()
                     .unwrap()
@@ -196,13 +200,19 @@ Some("owned-child-deadline") => {
             ExecutorConfig {
                 data_dir: DataDir::new(dir),
                 engine_executable: "/bin/sh".into(),
-                append_budget: Duration::from_secs(2),
+                append_budget: if mode == "tail-timeout" {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::from_secs(2)
+                },
                 delivery_capacity: NonZeroUsize::new(8).unwrap(),
                 shutdown_grace: Duration::from_millis(250),
             },
         )
         .await;
         match end {
+            Ok(LuaExecutorEnd::Transport(StdioEnd::BootRequestDeadline))
+                if mode == "tail-timeout" => {}
             Ok(LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof))) => {}
             Err(error) => {
                 eprintln!("{error}");
@@ -212,8 +222,48 @@ Some("owned-child-deadline") => {
         }
     }
 
+    async fn missing_tail_receipt(mode: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = argv("owned-config-child");
+        command.extend([
+            dir.path().display().to_string(),
+            mode.into(),
+            std::env::current_dir()
+                .unwrap()
+                .canonicalize()
+                .unwrap()
+                .display()
+                .to_string(),
+        ]);
+        let transport = spawn_plugin(&PluginSpec {
+            name: name("controlled-config"),
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(command),
+        })
+        .unwrap();
+        let _terminate = transport.terminate;
+        let mut reads = BufReader::new(transport.reader).lines();
+        let mut writer = Some(transport.writer);
+        let request: Value =
+            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            request["body"],
+            json!({"kind": "engine.executor.log_tail", "request_id": 1})
+        );
+        if mode == "tail-eof" {
+            drop(writer.take());
+        }
+        assert_eq!(reads.next_line().await.unwrap(), None, "no retry or ready");
+        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
+        assert!(dir.path().join("tail-unknown").exists());
+        assert!(!dir.path().join("unexpected-handler").exists());
+    }
+
+    const BEFORE: &str = r#"{"body":{"kind":"fixture.before"}}"#;
+    const AFTER: &str = r#"{"body":{"kind":"fixture.after"}}"#;
+
     async fn config_boot(mode: &str) {
-        let (shared, _ops, broker) = fixture_broker(
+        let (shared, ops, broker) = fixture_broker(
             r#"
             function dispatch(log) end
             function invoke_from_plugin(source, line)
@@ -256,8 +306,26 @@ Some("owned-child-deadline") => {
             peers,
             Duration::from_secs(2),
         );
-        if matches!(mode, "fresh" | "seeded") {
+        if matches!(mode, "fresh" | "seeded" | "attachment") {
             let witness = async {
+                if mode == "attachment" {
+                    for (marker, release, payload, position) in [
+                        ("seeded", "published-before", BEFORE, 2),
+                        ("attached", "published-after", AFTER, 3),
+                    ] {
+                        while !dir.path().join(marker).exists() {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        for marker in ["launched", "caller-launched", "second-launched"] {
+                            assert!(!dir.path().join(marker).exists());
+                        }
+                        assert_eq!(
+                            ops.send(SendTarget::Broadcast, payload.into()).unwrap(),
+                            position
+                        );
+                        std::fs::write(dir.path().join(release), "").unwrap();
+                    }
+                }
                 loop {
                     if shared
                         .lock()
@@ -267,6 +335,7 @@ Some("owned-child-deadline") => {
                         .any(|r| r.payload == "live-effect")
                         && dir.path().join("caller-launched").exists()
                         && dir.path().join("second-launched").exists()
+                        && (mode != "attachment" || dir.path().join("attachment-order").exists())
                     {
                         break;
                     }
@@ -295,7 +364,29 @@ Some("owned-child-deadline") => {
                 .take_while(|r| !r.payload.contains("engine.plugin_process_terminated"))
                 .map(|r| r.payload.as_str())
                 .collect();
-            let expected = if mode == "seeded" {
+            let expected = if mode == "attachment" {
+                assert_eq!(
+                    std::fs::read_to_string(dir.path().join("attachment-order")).unwrap(),
+                    format!(
+                        concat!(
+                            "fold:1:true:true\n",
+                            "fold:2:true:false\nevent:fixture.before:true\nentry:{}:true\n",
+                            "fold:3:false:false\nevent:fixture.after:false\nentry:{}:true\n",
+                            "dispatch:live-input\nfold:4:false:false\nentry:live-input:false\n",
+                            "dispatch:live-effect\nfold:5:false:false\nentry:live-effect:false\n",
+                        ),
+                        BEFORE, AFTER
+                    )
+                );
+                assert!(!dir.path().join("unexpected-handler").exists());
+                vec![
+                    r#"{"body":{"kind":"fixture.saved"}}"#,
+                    BEFORE,
+                    AFTER,
+                    "live-input",
+                    "live-effect",
+                ]
+            } else if mode == "seeded" {
                 vec!["saved", "live-input", "live-effect"]
             } else {
                 vec!["live-input", "live-effect"]

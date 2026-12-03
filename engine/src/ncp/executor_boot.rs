@@ -145,6 +145,63 @@ impl RegisterReceipt {
     }
 }
 
+pub(super) const LOG_TAIL: &str = "engine.executor.log_tail";
+pub(super) const LOG_TAIL_RECEIPT: &str = "engine.executor.log_tail_receipt";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LogTailRequest {
+    pub request_id: NonZeroU64,
+}
+
+impl LogTailRequest {
+    pub(crate) fn encode(&self) -> Result<String, AdmissionError> {
+        let mut frame = body(LOG_TAIL);
+        frame.insert("request_id".into(), self.request_id.get().into());
+        executor_line(PluginOutgoing::event(frame).to_line())
+    }
+
+    pub(super) fn decode(line: &str) -> Option<Self> {
+        let Body::Event(mut frame) = PluginOutgoing::parse_line(line).ok()?.body else {
+            return None;
+        };
+        if frame.remove("kind")?.as_str()? != LOG_TAIL {
+            return None;
+        }
+        serde_json::from_value(Value::Object(frame)).ok()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LogTailReceipt {
+    pub request_id: NonZeroU64,
+    pub through: usize,
+}
+
+impl LogTailReceipt {
+    pub(super) fn encode(&self) -> String {
+        let mut frame = body(LOG_TAIL_RECEIPT);
+        frame.insert("request_id".into(), self.request_id.get().into());
+        frame.insert("through".into(), self.through.into());
+        Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line()
+    }
+
+    pub(super) fn decode(line: &str) -> Option<Self> {
+        let envelope = Envelope::parse_line(line).ok()?;
+        if envelope.from != PluginName::engine() {
+            return None;
+        }
+        let Body::Event(mut frame) = envelope.body else {
+            return None;
+        };
+        if frame.remove("kind")?.as_str()? != LOG_TAIL_RECEIPT {
+            return None;
+        }
+        serde_json::from_value(Value::Object(frame)).ok()
+    }
+}
+
 pub(crate) const BOOT_READY: &str = "engine.executor.boot_ready";
 pub(crate) const BOOT_ACCEPTED: &str = "engine.executor.boot_accepted";
 

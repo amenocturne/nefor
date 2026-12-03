@@ -2,6 +2,17 @@ local mode, dir, fixture, config_dir = table.unpack(nefor.runtime.argv)
 assert(NEFOR_CONFIG_DIR == config_dir)
 assert(nefor.io.read_line() == nil)
 assert(io.read('*a') == '')
+local function mark(name)
+    local f = assert(io.open(dir .. '/' .. name, 'w'))
+    assert(f:close())
+end
+if mode == 'tail-eof' or mode == 'tail-timeout' then
+    local ok, err = pcall(nefor.bus.on_fold, function() mark('unexpected-handler') end, true)
+    assert(not ok and tostring(err):find('log-tail attachment outcome unknown', 1, true), tostring(err))
+    mark('tail-unknown')
+    function dispatch() error('dispatch before ready') end
+    return
+end
 local saved = {ts = '2026-04-23T12:00:00.000Z', origin = 'config-input', target = 'saved-peer', payload = 'saved'}
 local function peer(name, marker)
     return {name = name, command = {fixture, 'owned-config-peer', dir, marker}}
@@ -20,13 +31,46 @@ refused({name = 'cli', cli = function() end}, 'only detached command peers')
 local foreground = peer('foreground', 'forbidden')
 foreground.terminal = 'foreground'
 refused(foreground, 'only detached command peers')
-if mode == 'seeded' or mode == 'seed-error' then
+local fence = mode == 'attachment'
+if fence then saved.payload = '{"body":{"kind":"fixture.saved"}}' end
+if mode == 'seeded' or mode == 'seed-error' or fence then
     assert(not pcall(nefor.engine.seed_log, {saved, {payload = 'bad row'}}))
     assert(select('#', nefor.engine.seed_log({saved})) == 0)
     local ok, err = pcall(nefor.engine.seed_log, {saved})
     assert(not ok and tostring(err):find('cannot seed a nonempty log', 1, true))
 end
+local observations = {}
+local function observe(text) observations[#observations + 1] = text end
+local function wait_for(name)
+    repeat
+        local f = io.open(dir .. '/' .. name, 'r')
+        if f then f:close(); return end
+    until false -- bounded by the broker boot deadline
+end
+if fence then
+    mark('seeded')
+    wait_for('published-before')
+    assert(select('#', nefor.bus.on_fold(function(row, before, position)
+        observe(('fold:%d:%s:%s'):format(position, tostring(before), tostring(row.historical == true)))
+    end, true)) == 0)
+    nefor.bus.on_event('fixture.*', function(row, before)
+        observe('event:' .. nefor.json.decode(row.payload).body.kind .. ':' .. tostring(before))
+    end)
+    mark('attached')
+    wait_for('published-after')
+end
 assert(select('#', nefor.plugins.spawn(peer('config-second', 'second-launched'))) == 0)
+if fence then
+    nefor.bus.on_entry(function(row, before)
+        observe('entry:' .. row.payload .. ':' .. tostring(before))
+        if row.payload == 'live-effect' then
+            local out = assert(io.open(dir .. '/attachment-order', 'w'))
+            assert(out:write(table.concat(observations, '\n'), '\n'))
+            assert(out:close())
+        end
+    end)
+    assert(#observations == 0) -- init never runs a subscriber turn
+end
 for _, marker in ipairs({'launched', 'second-launched', 'caller-launched'}) do
     assert(io.open(dir .. '/' .. marker, 'r') == nil)
 end
@@ -43,16 +87,23 @@ local cursor = 0
 function dispatch(log)
     for i = cursor + 1, #log do
         local row = log[i]
-        if row.payload == 'saved' then
-            assert(i == 1 and mode == 'seeded')
+        if row.payload == saved.payload then
+            assert(i == 1 and (mode == 'seeded' or fence))
             assert(row.ts == saved.ts)
             assert(row.historical and row.origin == 'config-input' and row.target == 'saved-peer')
         elseif row.payload == 'live-input' then
-            assert(i == (mode == 'seeded' and 2 or 1) and not row.historical)
+            assert(i == (fence and 4 or (mode == 'seeded' and 2 or 1)) and not row.historical)
+            if fence then
+                local attached, why = pcall(nefor.bus.on_entry, function() mark('unexpected-handler') end)
+                assert(not attached and tostring(why):find('config boot is not open', 1, true))
+                observe('dispatch:live-input')
+            end
             local ok, err = pcall(nefor.engine.seed_log, {})
             assert(not ok and tostring(err):find('config boot is not open', 1, true))
             refused(peer('too-late', 'forbidden'), 'config boot is not open')
             assert(nefor.engine.try_send_indexed('live-effect') == i + 1)
+        elseif fence and row.payload == 'live-effect' then
+            observe('dispatch:live-effect')
         end
     end
     cursor = #log

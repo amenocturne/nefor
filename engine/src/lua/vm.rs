@@ -121,7 +121,7 @@ impl LuaHost {
             )?;
             bindings::install_plugins(&lua, &nefor, Arc::clone(&plugins))?;
             bindings::install_bus(&lua, &nefor, Arc::clone(&subscriptions), move || {
-                engine_ops.bus_log_len()
+                Ok(engine_ops.bus_log_len())
             })?;
             lua.globals().set("nefor", nefor)
         };
@@ -429,62 +429,12 @@ impl LuaHost {
         self.subscriptions.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Deliver a snapshot of subscriptions through the exclusive log index
-    /// `end`. `load_entries` supplies only the needed range, without holding
-    /// the log lock during Lua calls. Each entry's `payload` is parsed as JSON to extract
-    /// `body.kind`; pattern-matching subscriptions are invoked with the
-    /// envelope as a Lua table.
-    ///
-    /// Errors raised inside a handler are logged and swallowed (D-21a-style
-    /// — same policy as `dispatch`); subsequent handlers still run. Entries
-    /// whose payload is not parseable JSON, has no `body.kind`, etc., are
-    /// silently skipped by kind-filtered subscribers; raw subscribers see them.
     pub(crate) fn dispatch_subscriptions<'a>(
         &self,
         end: usize,
         load_entries: impl FnOnce(std::ops::Range<usize>) -> std::borrow::Cow<'a, [LogEntry]>,
     ) {
-        let snap = self.subscription_registry().take_pending(end);
-        let Some(start) = snap.iter().map(|s| s.next_entry).min() else {
-            return;
-        };
-        let entries = load_entries(start..end);
-        for (index, entry) in (start..end).zip(entries.iter()) {
-            let kind = extract_body_kind(&entry.payload);
-            for sub in &snap {
-                if (entry.historical && !sub.historical)
-                    || index < sub.next_entry
-                    || sub.pattern.as_ref().is_some_and(|pattern| {
-                        !kind.as_ref().is_some_and(|kind| pattern.matches(kind))
-                    })
-                {
-                    continue;
-                }
-                let handler: mlua::Function = match self.lua.registry_value(sub.handler.as_ref()) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        tracing::error!(error = %e, "bus.on_event handler missing from registry");
-                        continue;
-                    }
-                };
-                let env = match log_entry_to_lua_table(&self.lua, entry) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        tracing::error!(error = %e, "failed to convert entry for handler");
-                        continue;
-                    }
-                };
-                let before_attachment = index < sub.attached_at;
-                let result = if sub.with_index {
-                    handler.call::<()>((env, before_attachment, index + 1))
-                } else {
-                    handler.call::<()>((env, before_attachment))
-                };
-                if let Err(e) = result {
-                    tracing::error!(error = %e, ?kind, "bus subscription handler raised");
-                }
-            }
-        }
+        bindings::bus::dispatch_subscriptions(&self.lua, &self.subscriptions, end, load_entries);
     }
 
     /// Invoke the cli function registered under `name` (via
@@ -519,16 +469,6 @@ impl LuaHost {
             }
         }
     }
-}
-
-/// Extract `body.kind` from a JSON payload string. Returns `None` for
-/// any failure to parse, missing fields, or non-string `kind` — the
-/// dispatch path treats such entries as "no kind to match" and moves on.
-fn extract_body_kind(payload: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(payload).ok()?;
-    let body = v.get("body")?;
-    let kind = body.get("kind")?;
-    kind.as_str().map(|s| s.to_owned())
 }
 
 pub(super) fn install_runtime_options(
@@ -999,18 +939,21 @@ mod tests {
     #[test]
     fn extract_body_kind_returns_string() {
         let p = r#"{"type":"event","from":"a","ts":"x","body":{"kind":"chat.input"}}"#;
-        assert_eq!(extract_body_kind(p), Some("chat.input".to_string()));
+        assert_eq!(
+            bindings::bus::extract_body_kind(p),
+            Some("chat.input".to_string())
+        );
     }
 
     #[test]
     fn extract_body_kind_missing_returns_none() {
         let p = r#"{"type":"event","from":"a","ts":"x","body":{}}"#;
-        assert_eq!(extract_body_kind(p), None);
+        assert_eq!(bindings::bus::extract_body_kind(p), None);
     }
 
     #[test]
     fn extract_body_kind_garbage_returns_none() {
-        assert_eq!(extract_body_kind("not json"), None);
+        assert_eq!(bindings::bus::extract_body_kind("not json"), None);
     }
 
     #[test]

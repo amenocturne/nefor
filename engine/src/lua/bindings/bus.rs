@@ -24,6 +24,10 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, RegistryKey, Table, Value};
 
+use crate::event_log::LogEntry;
+
+use super::super::log::log_entry_to_lua_table;
+
 /// One subscription kept in the registry. The function lives in the Lua
 /// registry so its lifetime tracks the VM, not Rust references; we hold
 /// the key. Pattern is parsed once at registration.
@@ -110,6 +114,10 @@ impl EventSubscriptions {
             .collect()
     }
 
+    pub(crate) fn attachments_within(&self, through: usize) -> bool {
+        self.subs.iter().all(|sub| sub.attached_at <= through)
+    }
+
     /// Append a subscription.
     pub fn push(&mut self, sub: Subscription) {
         self.subs.push(sub);
@@ -124,7 +132,7 @@ pub fn install_bus(
     lua: &Lua,
     nefor_tbl: &Table,
     subscriptions: SharedSubscriptions,
-    log_len: impl Fn() -> usize + Send + Clone + 'static,
+    log_len: impl Fn() -> mlua::Result<usize> + Send + Clone + 'static,
 ) -> mlua::Result<()> {
     let bus = lua.create_table()?;
 
@@ -135,7 +143,7 @@ pub fn install_bus(
             pattern,
             handler: Arc::new(lua.create_registry_value(handler)?),
             next_entry: 0,
-            attached_at: log_len(),
+            attached_at: log_len()?,
         };
         let mut guard = match subscriptions.lock() {
             Ok(g) => g,
@@ -197,6 +205,79 @@ pub fn install_bus(
     Ok(())
 }
 
+/// Deliver a snapshot of subscriptions through the exclusive log index
+/// `end`. `load_entries` supplies only the needed range, without holding
+/// the log lock during Lua calls. Each entry's `payload` is parsed as JSON to extract
+/// `body.kind`; pattern-matching subscriptions are invoked with the
+/// envelope as a Lua table.
+///
+/// Errors raised inside a handler are logged and swallowed (D-21a-style
+/// — same policy as `dispatch`); subsequent handlers still run. Entries
+/// whose payload is not parseable JSON, has no `body.kind`, etc., are
+/// silently skipped by kind-filtered subscribers; raw subscribers see them.
+pub(crate) fn dispatch_subscriptions<'a>(
+    lua: &Lua,
+    subscriptions: &SharedSubscriptions,
+    end: usize,
+    load_entries: impl FnOnce(std::ops::Range<usize>) -> std::borrow::Cow<'a, [LogEntry]>,
+) {
+    let snap = subscriptions
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take_pending(end);
+    let Some(start) = snap.iter().map(|s| s.next_entry).min() else {
+        return;
+    };
+    let entries = load_entries(start..end);
+    for (index, entry) in (start..end).zip(entries.iter()) {
+        let kind = extract_body_kind(&entry.payload);
+        for sub in &snap {
+            if (entry.historical && !sub.historical)
+                || index < sub.next_entry
+                || sub
+                    .pattern
+                    .as_ref()
+                    .is_some_and(|pattern| !kind.as_ref().is_some_and(|kind| pattern.matches(kind)))
+            {
+                continue;
+            }
+            let handler: mlua::Function = match lua.registry_value(sub.handler.as_ref()) {
+                Ok(f) => f,
+                Err(e) => {
+                    tracing::error!(error = %e, "bus.on_event handler missing from registry");
+                    continue;
+                }
+            };
+            let env = match log_entry_to_lua_table(lua, entry) {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::error!(error = %e, "failed to convert entry for handler");
+                    continue;
+                }
+            };
+            let before_attachment = index < sub.attached_at;
+            let result = if sub.with_index {
+                handler.call::<()>((env, before_attachment, index + 1))
+            } else {
+                handler.call::<()>((env, before_attachment))
+            };
+            if let Err(e) = result {
+                tracing::error!(error = %e, ?kind, "bus subscription handler raised");
+            }
+        }
+    }
+}
+
+/// Extract `body.kind` from a JSON payload string. Returns `None` for
+/// any failure to parse, missing fields, or non-string `kind` — the
+/// dispatch path treats such entries as "no kind to match" and moves on.
+pub(crate) fn extract_body_kind(payload: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let body = v.get("body")?;
+    let kind = body.get("kind")?;
+    kind.as_str().map(|s| s.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,7 +286,7 @@ mod tests {
         let lua = Lua::new();
         let subs: SharedSubscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
         let nefor = lua.create_table().unwrap();
-        install_bus(&lua, &nefor, Arc::clone(&subs), || 0).unwrap();
+        install_bus(&lua, &nefor, Arc::clone(&subs), || Ok(0)).unwrap();
         lua.globals().set("nefor", nefor).unwrap();
         (lua, subs)
     }

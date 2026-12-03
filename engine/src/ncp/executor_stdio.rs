@@ -13,7 +13,9 @@ use super::connection::{run_framed_reader, ConnectionId, ConnectionInbound, Read
 use super::executor_append::{
     AppendMatcher, AppendOperation, AppendOutcome, BeginError, RawAppend, UnknownReason,
 };
-use super::executor_boot::{RegisterOutcome, RegisterReceipt, SeedOutcome, SeedReceipt};
+use super::executor_boot::{
+    LogTailReceipt, RegisterOutcome, RegisterReceipt, SeedOutcome, SeedReceipt,
+};
 use super::transport::{BoxedReader, BoxedWriter};
 
 pub(crate) struct BootRequest {
@@ -29,6 +31,7 @@ pub(crate) enum BootReply {
         reply: oneshot::Sender<SeedOutcome>,
     },
     Register(oneshot::Sender<RegisterOutcome>),
+    LogTail(oneshot::Sender<usize>),
 }
 
 type Reply = Result<AppendOutcome, BeginError>;
@@ -268,6 +271,12 @@ async fn drive_boot_request(
                 return Err(StdioEnd::BootProtocol);
             }
             let _ = reply.send(receipt.outcome);
+        }
+        BootReply::LogTail(reply) => {
+            let receipt = LogTailReceipt::decode(&line)
+                .filter(|receipt| receipt.request_id == id)
+                .ok_or(StdioEnd::BootProtocol)?;
+            let _ = reply.send(receipt.through);
         }
         BootReply::Register(reply) => {
             let receipt = RegisterReceipt::decode(&line)
