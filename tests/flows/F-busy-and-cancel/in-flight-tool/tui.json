@@ -1,0 +1,17 @@
+{
+  "name": "M6: a late native read must not advance the next turn",
+  "command": {"argv": ["bash", "-c", "exec bash \"$NEFOR_FLOW_DIR/launch.sh\""], "cwd": ".", "cols": 180, "rows": 50},
+  "steps": [
+    {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
+    {"kind":"paste","text":"Stop the first native read"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"[interrupted by user]","timeout_ms":30000},
+    {"kind":"paste","text":"Please make a fresh native read"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Only the fresh native result advanced the model","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":0}
+  ]
+}
