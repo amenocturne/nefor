@@ -67,5 +67,8 @@ name = "compaction_process"
 path = "tests/compaction_process.rs"
 required-features = ["full-tests"]
 
-[lints]
-workspace = true
+[[test]]
+name = "owned_lua_executor"
+path = "tests/owned_lua_executor.rs"
+harness = false
+required-features = ["full-tests"]

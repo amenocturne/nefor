@@ -6,6 +6,9 @@
 
 pub mod bindings;
 pub mod error;
+#[doc(hidden)]
+pub mod executor;
+
 pub mod log;
 pub mod mode;
 pub mod vm;
