@@ -449,11 +449,13 @@ local function new(options, test_hooks)
         if offset == nil then return end
         if offset >= total then break end
 
-        local decoded
+        local payload, kind, value
         if snapshot then
           row_index = row_index + 1
-          decoded = snapshot.rows[row_index]
+          local operation = snapshot.operations[row_index]
+          kind, value, payload = operation.kind, operation.value, operation.payload
         else
+          local decoded
           local line, read_error = fh:read("*l")
           if line == nil then
             fail(read_error and ("reader failed: " .. tostring(read_error))
@@ -464,6 +466,8 @@ local function new(options, test_hooks)
             local ok, row = pcall(json.decode, line)
             if ok then decoded = row end
           end
+          kind, value = replay_step(decoded, session_id)
+          if kind == "send" then payload = decoded.payload end
         end
         local after = cursor()
         if after == nil then return end
@@ -472,7 +476,6 @@ local function new(options, test_hooks)
           return
         end
 
-        local kind, value = replay_step(decoded, session_id, snapshot and snapshot.null)
         if kind == "producer" then
           -- The original start is evidence, not a control to republish.
           -- If this chunk already has rows, the next chunk uses the new ID.
@@ -480,7 +483,7 @@ local function new(options, test_hooks)
           if source_producer_id ~= chunk_producer_id and #replay_entries > 0 then break end
           chunk_producer_id = source_producer_id
         elseif kind == "send" then
-          replay_entries[#replay_entries + 1] = { payload = decoded.payload, target = value }
+          replay_entries[#replay_entries + 1] = { payload = payload, target = value }
         end
         if after - chunk_start >= REPLAY_CHUNK_BYTES then break end
       end
@@ -593,6 +596,7 @@ local function new(options, test_hooks)
       end
       local null = json.decode("null")
       local rows, offsets = {}, { [0] = assert(reader:seek()) }
+      local operations = encode_replay_start and {}
       while offsets[#rows] < total do
         local index = #rows + 1
         local row = read_row(index + 1)
@@ -606,11 +610,15 @@ local function new(options, test_hooks)
             check_wire(index + 1, "replay start frame", encode_replay_start(value))
           end
         end
+        if operations then
+          operations[index] = { kind = kind, value = value, line = index + 1,
+            payload = kind == "send" and row.payload or nil }
+        end
         rows[index], offsets[index] = row, assert(reader:seek())
       end
       assert(offsets[#rows] == total, "session file changed during import")
       validate_import(rows, null)
-      return { rows = rows, offsets = offsets, null = null }
+      return { rows = rows, offsets = offsets, operations = operations }
     end)
     if not ok then return nil, "Session import failed: " .. tostring(snapshot) end
     return snapshot

@@ -14,6 +14,10 @@ local json = nefor.json
 
 local M = {}
 
+function M.encode_event(env)
+  return json.encode({ type = env.type, from = env.from, ts = env.ts, body = env.body })
+end
+
 local chunk_delimiters = {
   [session_protocol.replay_start.kind] = "start",
   [session_protocol.replay_end.kind] = "end",
@@ -75,12 +79,7 @@ function M.spawn_spec(command, inspector)
       elseif kind ~= conversation.inspector_request_pending.kind
           and env.from ~= name and (not lifecycle[kind] or admits_lifecycle(env, kind)) then
         if inspector and lifecycle[kind] then inspector.lifecycle(kind, env.body) end
-        payloads[#payloads + 1] = json.encode({
-          type = env.type,
-          from = env.from,
-          ts   = env.ts,
-          body = env.body,
-        })
+        payloads[#payloads + 1] = M.encode_event(env)
         if env.replay == true or lifecycle[kind] then
           needs_protected_delivery = true
         end

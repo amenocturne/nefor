@@ -852,11 +852,6 @@ if startup.frontend == "tui" and startup.session_id ~= nil then
       })
     end)
   end
-  -- The loop already holds this opening's resume_id. Accept before init so
-  -- even acquisition failure settles the prompt through the same FIFO.
-  if boot_prompt ~= nil and not private_channel then
-    agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
-  end
 end
 if resume_id then
   agentic_loop.expect_startup_resume {
@@ -878,10 +873,6 @@ if private_channel then
   }
   active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id,
     conversation_manager.validate_import, prepare_import)
-  if active_session and resume_id and boot_prompt ~= nil then
-    local envelope = require("core.envelope")
-    agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
-  end
   -- A refused resume or replacement reports directly to the live TUI.
   if not active_session and not startup.session_id and not replacement_request_id then
     return stop_startup({ code = "private_session_open_failed",
@@ -889,6 +880,10 @@ if private_channel then
   end
 else
   active_session = sessions.init(startup.session_id, startup_request_id, resume_id)
+end
+if active_session and resume_id and boot_prompt ~= nil then
+  local envelope = require("core.envelope")
+  agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
 end
 if import_before_declarations then declare_types() end
 startup_args.apply_mode(startup, agentic_loop)
