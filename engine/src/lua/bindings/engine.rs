@@ -289,7 +289,7 @@ pub fn install_engine(
         "check_frame",
         lua.create_function(|lua, args: mlua::Variadic<Value>| {
             let (_, payload) = parse_send_args("check_frame", args)?;
-            admission_result(lua, admit_frame(payload).map(drop))
+            admission_result(lua, admit_frame(payload).map(|_| true))
         })?,
     )?;
 
