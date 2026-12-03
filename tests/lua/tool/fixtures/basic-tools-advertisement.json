@@ -185,6 +185,10 @@
             "type": "string",
             "description": "Absolute or relative path to the destination file."
           },
+          "cwd": {
+            "type": "string",
+            "description": "Optional absolute caller worktree root for a relative path. Does not grant write permission."
+          },
           "new_string": {
             "type": "string",
             "description": "New UTF-8 text. Without old_string this is the complete file content; with old_string this is the replacement text. May be empty."
@@ -230,7 +234,8 @@
         "folders": [
           {
             "from": "file_path",
-            "arg": "path"
+            "arg": "path",
+            "cwd_arg": "cwd"
           }
         ]
       }
