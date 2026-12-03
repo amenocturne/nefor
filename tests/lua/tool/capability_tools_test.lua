@@ -173,7 +173,7 @@ eq(last_sent("tool.result", "bad-1").error,
   "read_file: argument `max_bytes` must be at most 12345, got 20000", "configured cap enforced in Lua")
 invoke(basic, "bad-2", "write_file", { path = "x", new_string = "y", mode = "append" })
 eq(last_sent("tool.result", "bad-2").error,
-  "write_file: unknown argument `mode`; accepted arguments: path, new_string, old_string",
+  "write_file: unknown argument `mode`; accepted arguments: path, new_string, cwd, old_string",
   "closed schema rejects unknown arguments")
 invoke(basic, "bad-3", "read_image", { path = "x", extra = 1 })
 eq(last_sent("tool.result", "bad-3").error,
