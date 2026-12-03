@@ -205,25 +205,49 @@ function durableRefCheck(commonDir: string, oidLength: number) {
   const oid = new RegExp(`^[0-9a-f]{${oidLength}}$`);
   const packedPath = join(commonDir, "packed-refs");
   let packed: Set<string> | undefined;
-  return (ref: string, id: string) => {
-    if (!ref.startsWith("refs/heads/") || !oid.test(id)) return false;
+  function pathFor(ref: string) {
     const components = ref.split("/");
-    if (components.some((part) => !part || part === "." || part === "..")) return false;
+    if (!ref.startsWith("refs/heads/") || components.some((part) => !part || part === "." || part === "..")) return;
     let path = commonDir;
     for (const part of components.slice(0, -1)) {
       path = join(path, part);
       const entry = onDisk(path);
-      if (entry && !entry.isDirectory()) return false;
+      if (entry && !entry.isDirectory()) return;
     }
-    path = join(path, components.at(-1)!);
+    return join(path, components.at(-1)!);
+  }
+  return (ref: string, id: string, symbolic = "") => {
+    const path = pathFor(ref);
+    if (!path || !oid.test(id)) return false;
     const loose = onDisk(path);
     if (loose) {
-      // A loose alias or other override is not the packed branch.
-      return loose.isFile() && loose.size <= 128n && text(readFileSync(path)).trimEnd() === id;
+      const contents = symbolic ? `ref: ${symbolic}` : id;
+      return loose.isFile() && loose.size <= BigInt(Buffer.byteLength(contents) + 2) &&
+        text(readFileSync(path)).trimEnd() === contents;
     }
+    if (symbolic) return false;
     if (!packed) packed = new Set(onDisk(packedPath)?.isFile() ? text(readFileSync(packedPath)).split("\n") : []);
     return packed.has(`${id} ${ref}`);
   };
+}
+
+const branchFields = "--format=%(refname)%09%(objectname)%09%(symref)";
+
+// A branch name must not disappear as a side effect of pruning. Common
+// direct branches and simple aliases to them are provably independent of
+// linked checkouts. If branch storage is unusual, fail closed for this scan.
+function localBranchesAreDurable(root: string, durableRef: ReturnType<typeof durableRefCheck>) {
+  const out = text(git(root, ["for-each-ref", branchFields, "refs/heads/"]).stdout);
+  if (!out.endsWith("\n")) return false;
+  const direct = new Map<string, string>();
+  const aliases: [string, string, string][] = [];
+  for (const line of out.slice(0, -1).split("\n")) {
+    const [ref, id, sym, extra] = line.split("\t");
+    if (sym === undefined || extra !== undefined || !durableRef(ref, id, sym)) return false;
+    if (sym) aliases.push([ref, id, sym]);
+    else direct.set(ref, id);
+  }
+  return aliases.every(([, id, target]) => direct.get(target) === id);
 }
 
 function landed(root: string, main: string, head: string, durableRef: ReturnType<typeof durableRefCheck>) {
@@ -233,7 +257,7 @@ function landed(root: string, main: string, head: string, durableRef: ReturnType
   if (gitLine(root, "rev-parse", "--is-shallow-repository") !== "false") return false;
   // Patch-equivalence is not identity. Without a local branch retaining this
   // exact history, removing a detached checkout could delete its last name.
-  const branches = text(git(root, ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)",
+  const branches = text(git(root, ["for-each-ref", branchFields,
     "--contains", head, "refs/heads/"]).stdout);
   if (!branches.split("\n").some((line) => {
     const [ref, id, sym, extra] = line.split("\t");
@@ -321,6 +345,9 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   if (gitLine(primary, "rev-parse", "--show-ref-format") !== "files" ||
       realpathSync(commonDir) !== commonDir || !durableRef(mainRef, main)) {
     return keep("local main is not backed by a durable branch ref");
+  }
+  if (!localBranchesAreDurable(primary, durableRef)) {
+    return keep("local branch may depend on a worktree registration");
   }
   if (!landed(primary, main, head, durableRef)) {
     return keep("HEAD is not reachable from local main or fully patch-equivalent");

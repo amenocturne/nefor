@@ -814,6 +814,20 @@ test.skipIf(!qualifiedHost)("prune a restacked patch-equivalent branch but keep 
     expect(git("for-each-ref", "--contains", detachedHead, "--format=%(refname)|%(symref)", link).trim())
       .toBe(`${link}|`);
     expect(git("rev-parse", link).trim()).toBe(detachedHead);
+    fixturePids(repo);
+    const unsafe = snapshot(scratch);
+    for (const args of [["--dry-run"], []]) {
+      const guarded = cmd(repo, "just", "prune-worktrees", ...args);
+      expect(guarded).toContain(`keep ${JSON.stringify(detached)}: local branch may depend on a worktree registration`);
+      expect(guarded).toContain("removed=0 would-remove=0 kept=1 failed=0");
+      expect(git("rev-parse", alias).trim()).toBe(detachedHead);
+      expect(git("rev-parse", link).trim()).toBe(detachedHead);
+      expect(snapshot(scratch)).toEqual(unsafe);
+    }
+    // Remove only the injected unsafe aliases, then test branch-preserving
+    // prune for the equivalent packed branch in an otherwise normal repo.
+    rmSync(join(repo, ".git", alias));
+    rmSync(join(repo, ".git", link));
     const good = join(root, "restacked");
     const bad = join(root, "unmatched");
     const omitted = join(root, "has-merge");
@@ -836,8 +850,7 @@ test.skipIf(!qualifiedHost)("prune a restacked patch-equivalent branch but keep 
     expect(existsSync(bad)).toBe(true);
     expect(existsSync(omitted)).toBe(true);
     expect(existsSync(detached)).toBe(true);
-    expect(git("rev-parse", alias).trim()).toBe(detachedHead);
-    expect(git("rev-parse", link).trim()).toBe(detachedHead);
+    expect(git("rev-parse", "refs/heads/aaa-original-alias").trim()).toBe(second);
     expect(git("rev-parse", "original").trim()).toBe(second);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -863,6 +876,30 @@ test.skipIf(!qualifiedHost)("keep a checkout when main itself aliases its transi
       expect(output).toContain(`keep ${JSON.stringify(path)}: local main is not backed by a durable branch ref`);
       expect(output).toContain("removed=0 would-remove=0 kept=1 failed=0");
       expect(git("rev-parse", "refs/heads/main").trim()).toBe(saved);
+      expect(snapshot(scratch)).toEqual(before);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!qualifiedHost)("keep a landed checkout when a non-main branch aliases its administrative HEAD", () => {
+  const { scratch, repo, git, cmd, worktree } = fixture();
+  try {
+    const path = worktree("topic-alias-target");
+    const saved = git("rev-parse", "refs/heads/main").trim();
+    const ref = "refs/heads/topic";
+    const admin = git("-C", path, "rev-parse", "--absolute-git-dir").trim();
+    symlinkSync(join(admin, "HEAD"), join(repo, ".git", ref));
+    expect(git("show-ref", "--hash", ref).trim()).toBe(saved);
+    expect(git("for-each-ref", "--format=%(symref)", ref).trim()).toBe("");
+    fixturePids(repo);
+    const before = snapshot(scratch);
+    for (const args of [["--dry-run"], []]) {
+      const output = cmd(repo, "just", "prune-worktrees", ...args);
+      expect(output).toContain(`keep ${JSON.stringify(path)}: local branch may depend on a worktree registration`);
+      expect(output).toContain("removed=0 would-remove=0 kept=1 failed=0");
+      expect(git("show-ref", "--hash", ref).trim()).toBe(saved);
       expect(snapshot(scratch)).toEqual(before);
     }
   } finally {
