@@ -355,8 +355,11 @@ pub struct Broker {
 /// Outcome of the broker's run loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrokerStopReason {
-    /// `shutdown` signal completed its grace window.
+    /// Shutdown completed without deadline escalation.
     Shutdown,
+    /// A shutdown deadline required forced teardown. Process exit facts
+    /// still report the wait outcome separately.
+    ForcedShutdown,
     /// All connections exited and no shutdown was requested.
     AllPluginsGone,
 }
@@ -626,6 +629,7 @@ impl Broker {
         let mut shutdown_grace: Option<u64> = None;
         let mut shutdown_deadline: Option<Instant> = None;
         let mut forced_exit_deadline: Option<Instant> = None;
+        let mut escalated = false;
 
         loop {
             // Synthetic engine envelopes (queued via `queue_engine_envelope`)
@@ -647,7 +651,9 @@ impl Broker {
                     self.settle_writer_failure(id).await;
                 }
             }
-            self.observe_local_deadlines().await;
+            if self.observe_local_deadlines().await && shutdown_grace.is_some() {
+                escalated = true;
+            }
             for id in finished_exits {
                 self.account_exit(id).await;
             }
@@ -659,14 +665,17 @@ impl Broker {
             // Cooperative close gets one grace window. After it expires,
             // terminate every still-owned process tree and keep consuming exit
             // watchers so teardown cannot turn children into unaccounted work.
-            if shutdown_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            if shutdown_deadline.is_some_and(|deadline| Instant::now() >= deadline)
+                && (!self.conns_by_id.is_empty() || self.host.active_runtime_processes() != 0)
+            {
+                escalated = true;
                 self.force_terminate_all().await;
                 shutdown_deadline = None;
                 forced_exit_deadline = Some(Instant::now() + Duration::from_secs(2));
             }
             if forced_exit_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 self.account_unreaped_processes().await;
-                return BrokerStopReason::Shutdown;
+                return BrokerStopReason::ForcedShutdown;
             }
 
             // Run one deferred Lua continuation per broker turn while live.
@@ -688,7 +697,11 @@ impl Broker {
                 && self.host.active_runtime_processes() == 0
                 && !dispatch_pending
             {
-                return BrokerStopReason::Shutdown;
+                return if escalated {
+                    BrokerStopReason::ForcedShutdown
+                } else {
+                    BrokerStopReason::Shutdown
+                };
             }
 
             // If no shutdown in flight and all connections have quietly
@@ -1048,7 +1061,8 @@ impl Broker {
         }
     }
 
-    async fn observe_local_deadlines(&mut self) {
+    async fn observe_local_deadlines(&mut self) -> bool {
+        let mut escalated = false;
         let now = Instant::now();
         let expired: Vec<_> = self
             .conns_by_id
@@ -1071,12 +1085,15 @@ impl Broker {
                 stderr.abort();
             }
             if let Some(terminate) = record.terminate.take() {
-                let _ = terminate.send(());
+                let requested = terminate.send(()).is_ok();
+                escalated |= record.pending_exit.is_none() && requested;
             }
             if !record.has_watcher {
                 self.conns_by_id.remove(&id);
+                escalated = true;
             }
         }
+        escalated
     }
 
     async fn handle_exit(&mut self, id: ConnectionId, outcome: ExitOutcome) {
@@ -2711,7 +2728,7 @@ mod tests {
             .await
             .expect("callback with no send must allow broker shutdown")
             .unwrap();
-        assert_eq!(outcome, BrokerStopReason::Shutdown);
+        assert_eq!(outcome, BrokerStopReason::ForcedShutdown);
         tokio::time::sleep(Duration::from_millis(1100)).await;
         assert_eq!(
             lua.globals().get::<i64>("callback_count").unwrap(),
@@ -2916,6 +2933,69 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_reports_cooperative_child_exit() {
+        let (stop, outcome) =
+            shutdown_real_peer("while read -r line; do :; done; exit 23", 1500).await;
+        assert_eq!(
+            outcome,
+            serde_json::json!({"kind": "exit_code", "code": 23})
+        );
+        assert_eq!(stop, BrokerStopReason::Shutdown);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_reports_global_deadline_escalation() {
+        assert_forced_shutdown(50).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_reports_connection_deadline_escalation() {
+        assert_forced_shutdown(10_000).await;
+    }
+
+    #[cfg(unix)]
+    async fn assert_forced_shutdown(grace_ms: u64) {
+        let (stop, outcome) = shutdown_real_peer("kill -STOP $$", grace_ms).await;
+        assert_eq!(
+            outcome,
+            serde_json::json!({"kind": "signal", "signal": libc::SIGKILL})
+        );
+        assert_eq!(stop, BrokerStopReason::ForcedShutdown);
+    }
+
+    #[cfg(unix)]
+    async fn shutdown_real_peer(
+        script: &str,
+        grace_ms: u64,
+    ) -> (BrokerStopReason, serde_json::Value) {
+        use crate::ncp::spawn::{PluginKind, PluginSpec, TerminalMode};
+
+        let shared = shared_state();
+        let host = build_host(&shared, "function dispatch(current) end");
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let spec = PluginSpec {
+            name: pn("observed-child"),
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+        };
+        let transport = crate::ncp::runner::spawn_plugin(&spec).unwrap();
+        broker.attach_transport(transport, spec.name);
+        let handle = broker.shutdown_handle();
+        handle.shutdown(grace_ms).await;
+        let stop = tokio::time::timeout(Duration::from_secs(5), broker.run())
+            .await
+            .unwrap();
+        let facts = engine_facts(&shared);
+        assert_eq!(facts.len(), 1, "{facts:?}");
+        assert_eq!(facts[0]["kind"], "engine.plugin_process_terminated");
+        assert_eq!(facts[0]["plugin"], "observed-child");
+        (stop, facts[0]["outcome"].clone())
+    }
+
     #[tokio::test]
     async fn shutdown_closes_peer_connections() {
         // An explicit shutdown request closes peer connections within the grace window.
@@ -2935,7 +3015,7 @@ mod tests {
             .await
             .expect("broker should stop within grace")
             .expect("join ok");
-        assert_eq!(outcome, BrokerStopReason::Shutdown);
+        assert_eq!(outcome, BrokerStopReason::ForcedShutdown);
 
         // After shutdown the plugin-side reader should observe EOF.
         let mut pb = pb;
@@ -3009,7 +3089,7 @@ mod tests {
         let outcome = tokio::time::timeout(Duration::from_secs(1), broker.run())
             .await
             .expect("first grace must control the deadline");
-        assert_eq!(outcome, BrokerStopReason::Shutdown);
+        assert_eq!(outcome, BrokerStopReason::ForcedShutdown);
         assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(code.load(std::sync::atomic::Ordering::SeqCst), 7);
     }
