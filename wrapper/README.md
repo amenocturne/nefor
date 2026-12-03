@@ -32,7 +32,7 @@ install. Run:
 
 ```sh
 uv run --offline --no-project wrapper/tests/test_stock_startup.py \
-  "$HOME/.local/share/nefor/bin/nefor-launcher" /path/to/tui-driver "$PWD/tmp/stock-startup"
+  "$HOME/.local/bin/nefor" /path/to/tui-driver "$PWD/tmp/stock-startup"
 ```
 
 The output directory must not already exist. The script runs only the stock
@@ -53,7 +53,8 @@ retry from the unopened replacement without flushing a nonexistent writer.
 
 
 Unsupervised direct TUI resume admits the saved frames, projected conversation
-frames, and routed peer bytes before opening the writer. Publication can still
+frames, and routed peer bytes before opening the writer. Both TUI paths
+validate the frozen bytes with the same stamped envelope parser used by the TUI. Publication can still
 fail later. The recorder closes that writer and publishes the matching failure;
 peers can leave even a partial chunk without a fabricated end or completion.
 Already appended rows remain real history. The startup prompt waits for the

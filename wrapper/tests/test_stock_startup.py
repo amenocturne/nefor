@@ -153,6 +153,17 @@ def main(launcher, driver, root):
         malformed = sessions / 'malformed.jsonl'
         corrupt = prefix.replace(journal.stem.encode(), b'malformed', 1) + b'not a JSON row\n'
         malformed.write_bytes(corrupt)
+        bad_stamp = sessions / 'bad-stamp.jsonl'
+        rows = [json.loads(line) for line in prefix.replace(journal.stem.encode(), bad_stamp.stem.encode()).splitlines()]
+        for row in rows[1:]:
+            env = json.loads(row['payload'])
+            if env.get('from') == 'conversation-manager' and env['body']['kind'] == 'conversation.fact.recorded':
+                env['ts'] = 'not-a-timestamp'
+                row['payload'] = json.dumps(env)
+                break
+        else:
+            raise AssertionError('missing recorded fact in stock journal')
+        bad_stamp.write_text(''.join(json.dumps(row) + '\n' for row in rows))
         unusable = sessions / 'unusable.jsonl'
         unusable.mkdir()  # a directory at the exact journal path cannot be read as a journal
         def snapshot():
@@ -160,7 +171,7 @@ def main(launcher, driver, root):
 
         old = snapshot()
         for name, reason in [('missing', 'does not exist'), ('unusable', 'cannot read session JSONL line'),
-                             ('malformed', 'invalid JSON at session line')]:
+                             ('malformed', 'invalid JSON at session line'), ('bad-stamp', 'not a valid ISO-8601 UTC timestamp')]:
             log = scenario(f'{name}-{suffix}', [*prefix_args, '--session', name, '--prompt', START],
                            [wait(POPUP), wait(reason), key('Escape'), wait(POPUP, False)], raw=raw)
             assert 'lead turn completed' not in log and 'text_preview=' + START not in log
