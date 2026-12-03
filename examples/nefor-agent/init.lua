@@ -190,6 +190,7 @@ if sessions_root == nil or sessions_root == "" then
   sessions_root = nefor.fs.data_root() .. "/sessions"
 end
 local sessions_factory = require("libs.sessions")
+local conversation_manager = require("libs.conversation-manager.runtime")
 local observe_mag_writer_row
 -- Stock writer evidence is enabled unless explicitly disabled. Only an
 -- authenticated current writer opening lets MAG defer eligible feedback.
@@ -198,6 +199,7 @@ local mag_writer_deferral = sidecar_setting == nil or sidecar_setting == "1"
 local sessions, sessions_err = sessions_factory.new {
   root = sessions_root,
   allow_empty_handoff = private_channel ~= nil,
+  validate_resume = startup.frontend == "tui" and not private_channel and conversation_manager.validate_import or nil,
   observe_flushed_tool_row = mag_writer_deferral and function(receipt)
     if observe_mag_writer_row then observe_mag_writer_row(receipt) end
   end or nil,
@@ -759,7 +761,6 @@ if membership_err then return stop_startup(membership_err) end
 
 actor.install()
 actor.spawn(sessions)
-local conversation_manager = require("libs.conversation-manager.runtime")
 actor.spawn(conversation_manager.build({
   service = conversation_service,
   read_imported = private_channel ~= nil,
@@ -870,16 +871,17 @@ if private_channel then
     provider_peers = provider_peers, tool_gate = tool_settings.gate, inspector = inspector_transport,
     validate_import = conversation_manager.validate_import,
     replacement = replacement_request_id ~= nil,
+    startup_mode = startup.mode or "safe",
     expected_opening = { session_id = startup.session_id, producer_id = sessions.producer_id(),
       resume_id = resume_id, request_id = startup_request_id },
     shutdown = nefor.engine.shutdown,
   }
   active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id,
     conversation_manager.validate_import)
-  -- Resume replacement rejection is emitted by the recorder. Return to the
-  -- broker so the private frontend can forward it and close the TUI honestly.
+  -- Resume rejection is emitted by the recorder. Return to the broker to
+  -- deliver the actual outcome (local recovery on startup, terminal on replacement).
   -- Fresh acquisition failure in init does not emit a transition failure.
-  if not active_session and not (replacement_request_id and resume_id) then
+  if not active_session and not resume_id then
     return stop_startup({ code = "private_session_open_failed",
       message = startup.session_id and ("Could not resume session " .. startup.session_id) or "Could not open a new session" }, 1)
   end

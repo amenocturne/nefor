@@ -127,6 +127,7 @@ local function new(options, test_hooks)
   local observe_flushed_tool_row = options.observe_flushed_tool_row
   if type(observe_flushed_tool_row) ~= "function" then observe_flushed_tool_row = nil end
   local allow_empty_handoff = options.allow_empty_handoff == true
+  local validate_resume = options.validate_resume
 
   local state = {
     ---@type string|nil
@@ -378,7 +379,7 @@ local function new(options, test_hooks)
 
   -- The reader and sampled size are acquired before activation. Once activated,
   -- a fault leaves the selected session in place, with reconstruction incomplete.
-  local function begin_replay(fh, total, session_id, request_id, resume_id, report_progress, generation, finish)
+  local function begin_replay(fh, total, session_id, request_id, resume_id, report_progress, generation, finish, snapshot)
     state.replay_session_id = session_id
     state.replay_file = fh
 
@@ -388,7 +389,9 @@ local function new(options, test_hooks)
         "Session reconstruction is incomplete: " .. tostring(message), resume_id)
     end
 
+    local row_index = 0
     local function cursor()
+      if snapshot then return snapshot.offsets[row_index] end
       local offset, err = fh:seek()
       if offset == nil then fail("reader seek failed: " .. tostring(err)) end
       return offset
@@ -413,13 +416,20 @@ local function new(options, test_hooks)
         if offset == nil then return end
         if offset >= total then break end
 
-        local line, read_error = fh:read("*l")
-        if line == nil then
-          fail(read_error and ("reader failed: " .. tostring(read_error))
-            or "unexpected EOF before sampled session size")
-          return
+        local decoded
+        if snapshot then
+          row_index = row_index + 1
+          decoded = snapshot.rows[row_index]
+        else
+          local line, read_error = fh:read("*l")
+          if line == nil then
+            fail(read_error and ("reader failed: " .. tostring(read_error))
+              or "unexpected EOF before sampled session size")
+            return
+          end
+          local ok, row = pcall(json.decode, line)
+          if ok then decoded = row end
         end
-
         local after = cursor()
         if after == nil then return end
         if after <= offset or after > total then
@@ -427,25 +437,20 @@ local function new(options, test_hooks)
           return
         end
 
-        if line:sub(1, 12) ~= [[{"_session":]] then
-          local ok, decoded = pcall(json.decode, line)
-          if ok and type(decoded) == "table" and decoded.origin == "step"
-              and type(decoded.payload) == "string" then
-            local saved = event.decode(decoded)
-            if saved and replay.bus_control(decoded, saved.decoded) == session_protocol.session_start.kind
-                and saved.body.session_id == session_id then
-              -- The original start is evidence, not a control to republish.
-              -- If this chunk already has rows, the next chunk uses the new ID.
-              source_producer_id = saved.body.producer_id
-              if source_producer_id ~= chunk_producer_id and #replay_entries > 0 then break end
-              chunk_producer_id = source_producer_id
-            elseif reconstructive_payload(saved) and (decoded.target == nil or (type(decoded.target) == "string"
-                and not (images.is_image_append(saved.body) or images.is_action_image(saved.body) or images.is_action_request(saved.body)))) then
-              replay_entries[#replay_entries + 1] = decoded
-            end
+        if type(decoded) == "table" and decoded.origin == "step" and type(decoded.payload) == "string" then
+          local saved = event.decode(decoded)
+          if saved and replay.bus_control(decoded, saved.decoded) == session_protocol.session_start.kind
+              and saved.body.session_id == session_id then
+            -- The original start is evidence, not a control to republish.
+            -- If this chunk already has rows, the next chunk uses the new ID.
+            source_producer_id = saved.body.producer_id
+            if source_producer_id ~= chunk_producer_id and #replay_entries > 0 then break end
+            chunk_producer_id = source_producer_id
+          elseif reconstructive_payload(saved) and (decoded.target == nil or (type(decoded.target) == "string"
+              and not (images.is_image_append(saved.body) or images.is_action_image(saved.body) or images.is_action_request(saved.body)))) then
+            replay_entries[#replay_entries + 1] = decoded
           end
         end
-
         if after - chunk_start >= REPLAY_CHUNK_BYTES then break end
       end
 
@@ -480,7 +485,7 @@ local function new(options, test_hooks)
       end
 
       if complete then
-        fh:close()
+        if fh then fh:close() end
         state.replay_file = nil
         finish(delivered)
         return
@@ -537,27 +542,33 @@ local function new(options, test_hooks)
   end
 
   local function read_import(reader, total, target_session_id, validate_import)
-  local ok, rows = pcall(function()
-    -- The append-only writer assumes a complete, newline-terminated prefix.
-    local function read_row()
-      local line = assert(reader:read("*L"))
-      assert(line:sub(-1) == "\n", "unterminated session JSONL row")
-      return json.decode(line)
-    end
-    local header = read_row()
-    assert(header._session == true and header.session_id == target_session_id, "invalid session header")
-    local entries = {}
-    while assert(reader:seek()) < total do
-      local row = read_row()
-      assert(type(row) == "table", "expected a session row")
-      entries[#entries + 1] = row
-    end
-    assert(reader:seek() == total, "session file changed during import")
-    validate_import(entries)
-    return entries
-  end)
-    if not ok then return nil, "Session import failed: " .. tostring(rows) end
-    return rows
+    local ok, snapshot = pcall(function()
+      -- The append-only writer assumes a complete, newline-terminated prefix.
+      local function read_row(index)
+        local line = reader:read("*L")
+        if not line then error("cannot read session JSONL line " .. index, 0) end
+        if line:sub(-1) ~= "\n" then error("unterminated session JSONL line " .. index, 0) end
+        local decoded, row = pcall(json.decode, line)
+        if not decoded then error("invalid JSON at session line " .. index, 0) end
+        return row
+      end
+      local header = read_row(1)
+      if type(header) ~= "table" or header._session ~= true or header.session_id ~= target_session_id then
+        error("invalid session header", 0)
+      end
+      local rows, offsets = {}, { [0] = assert(reader:seek()) }
+      while offsets[#rows] < total do
+        local index = #rows + 1
+        local row = read_row(index + 1)
+        nefor.engine.check_log_entry(row)
+        rows[index], offsets[index] = row, assert(reader:seek())
+      end
+      assert(offsets[#rows] == total, "session file changed during import")
+      validate_import(rows)
+      return { rows = rows, offsets = offsets }
+    end)
+    if not ok then return nil, "Session import failed: " .. tostring(snapshot) end
+    return snapshot
   end
 
   -- Check a selection without changing the open writer or publishing anything.
@@ -609,27 +620,28 @@ local function new(options, test_hooks)
       reject("Failed to acquire session reader: " .. tostring(read_error))
       return nil
     end
-    local originals
-    if validate_import then
-      local rows, import_error = read_import(reader, total, target_session_id, validate_import)
+    local snapshot
+    if validate_import or validate_resume then
+      local import_error
+      snapshot, import_error = read_import(reader, total, target_session_id, validate_import or validate_resume)
       reader:close()
-      if not rows then
+      reader = nil
+      if not snapshot then
         reject(import_error)
         return nil
       end
-      originals = rows
     end
     local fh, err, had_content = open_session_file(acquired.path, target_session_id)
     if not fh then
-      if not originals then reader:close() end
+      if reader then reader:close() end
       if nefor.log then nefor.log.error("sessions.resume: failed to open session file", {
         path = acquired.path, error = err,
       }) end
       reject(tostring(err))
       return nil
     end
-    if originals then
-      local ok, seed_error = pcall(nefor.engine.seed_log, originals)
+    if validate_import then
+      local ok, seed_error = pcall(nefor.engine.seed_log, snapshot.rows)
       if not ok then
         fh:close()
         reject("Session import failed: " .. tostring(seed_error))
@@ -651,10 +663,10 @@ local function new(options, test_hooks)
     send_control(session_protocol.session_start {
       session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
     })
-    if originals then
+    if validate_import then
       send_control(session_protocol.resume_ended {
         session_id = target_session_id, request_id = request_id,
-        replayed = #originals, resume_id = resume_id,
+        replayed = #snapshot.rows, resume_id = resume_id,
       })
       return target_session_id
     end
@@ -669,7 +681,7 @@ local function new(options, test_hooks)
         session_id = target_session_id, request_id = request_id,
         replayed = replayed, resume_id = resume_id,
       })
-    end)
+    end, snapshot)
     return target_session_id
   end
 
@@ -696,7 +708,9 @@ local function new(options, test_hooks)
   local function do_shutdown()
     state.shutting_down = true
     cancel_replay()
-    send_control(session_protocol.session_end { session_id = state.current_session_id })
+    if state.current_session_id then
+      send_control(session_protocol.session_end { session_id = state.current_session_id })
+    end
     -- The broker still drains the canonical tail, including session_end,
     -- after this private lifecycle callback. The writer flushes each append.
     if state.should_prune_session then close_and_prune_if_empty() end

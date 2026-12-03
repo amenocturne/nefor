@@ -236,6 +236,14 @@ pub fn install_engine(
     })?;
     engine.set("defer", defer_fn)?;
 
+    engine.set(
+        "check_log_entry",
+        lua.create_function(|lua, row: Value| {
+            let _: LogEntry = lua.from_value(row)?;
+            Ok(())
+        })?,
+    )?;
+
     let ops_for_seed = Arc::clone(&ops);
     engine.set(
         "seed_log",

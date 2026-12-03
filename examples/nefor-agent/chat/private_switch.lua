@@ -35,10 +35,23 @@ local function present(state, pending)
 end
 
 function M.wrap(update)
-  local pending, failed, terminating
+  local pending, failed, terminating, rejected_startup
   return function(message, state)
     local kind, source = message.kind or "", message._event_source
     if terminating then return state, {} end
+    if kind == outcomes.startup_rejected then
+      local attempt = message.attempt
+      if source ~= "frontend" or rejected_startup or pending or state.session_producer_id ~= nil
+          or state.pending_session_transition ~= nil or type(attempt) ~= "table" then return state, {} end
+      for _, field in ipairs({ "session_id", "producer_id", "request_id", "resume_id" }) do
+        if attempt[field] == nil or not replay.optional_id(attempt[field]) then return state, {} end
+      end
+      if message.message == nil or not replay.optional_id(message.message) then return state, {} end
+      rejected_startup = attempt
+      local popup = chat.popup { level = "error", title = "Startup resume failed", message = message.message }
+      popup._event_source = "startup"
+      return update(popup, state)
+    end
     if kind == outcomes.preflight_rejected or kind == outcomes.replacement_failed then
       local request = state.pending_session_transition
       if source ~= "frontend" or not request or not request.request_id
@@ -47,7 +60,8 @@ function M.wrap(update)
           or not replay.optional_id(message.producer_id) or not message.message
           or not replay.optional_id(message.message) then return state, {} end
       if kind == outcomes.preflight_rejected then
-        if request.operation ~= "resume" or message.producer_id ~= state.session_producer_id then return state, {} end
+        local producer = rejected_startup and rejected_startup.producer_id or state.session_producer_id
+        if request.operation ~= "resume" or message.producer_id ~= producer then return state, {} end
         return update(session.transition_failed {
           operation = "resume", before_activation = true, request_id = request.request_id,
           session_id = request.session_id, producer_id = message.producer_id, message = message.message,
@@ -107,7 +121,11 @@ function M.wrap(update)
       -- without an interrupt to a session that isn't open for input.
       if not switching then
         local command = kind == "input.submit" and slash.parse(message.value or "")
-        if kind == "key.ctrl_d" or command == "quit" or command == "exit" then
+        local recovery = rejected_startup and (command == "new" or command == "resume"
+          or (state.popup and kind:sub(1, 4) == "key." and kind ~= "key.ctrl_c" and kind ~= "key.ctrl_d"))
+        if recovery then
+          -- The ordinary reducer still owns popup dismissal and the resume picker.
+        elseif kind == "key.ctrl_d" or command == "quit" or command == "exit" then
           return state, { { kind = "exit" } }
         elseif kind == "key.ctrl_c" then
           local next_state, effects = update(message, state)
@@ -118,16 +136,19 @@ function M.wrap(update)
             end
           end
           return next_state, local_effects
+        else
+          return state, {}
         end
+      else
+        return state, {}
       end
-      return state, {}
     end
     if failed and control ~= session.session_start.kind and control ~= session.session_end.kind
         and kind ~= "input.changed" and kind ~= chat.exit_timeout.kind then return state, {} end
 
     local next_state, effects = update(message, state)
     if control == session.session_start.kind and next_state.session_producer_id ~= state.session_producer_id then
-      failed = nil
+      failed, rejected_startup = nil, nil
       -- The terminal outlives the engine. Provider status for this opening
       -- is delivered after its lifecycle frames by the private frontend.
       next_state = copy(next_state)
@@ -159,6 +180,7 @@ function M.wrap(update)
           resume = transition.session_id,
           permission_mode = state.gate_mode,
           request_id = transition.request_id,
+          recover = rejected_startup,
         } } }
       elseif not (body and body.kind == chat.interrupt_all.kind
           and body.session_transition_request_id == transition.request_id) then

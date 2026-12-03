@@ -33,7 +33,7 @@ function M.install(options)
   end
   local imported, deferred = {}, {}
   local read_replay = replay.reader()
-  local opening, active, stopped, retiring, flush, closed, send_private, terminal_failure
+  local opening, active, stopped, retiring, flush, closed, send_private, terminal_failure, rejected_startup
 
   local function close(code, reason)
     if closed then return end
@@ -151,6 +151,14 @@ function M.install(options)
           report_replacement_failure(body, send)
         else
           imported, opening, deferred, stopped = {}, nil, {}, true
+          if acquiring then
+            rejected_startup = { session_id = body.session_id, producer_id = producer,
+              request_id = body.request_id, resume_id = body.resume_id }
+            local ok, err = send { type = "event", from = "frontend", ts = nefor.engine.now(), body = {
+              kind = outcomes.startup_rejected, attempt = rejected_startup, message = body.message,
+            } }
+            if not ok then close(1, tostring(err)) end
+          end
         end
       elseif kind == conversation.inspector_reply_pending.kind then
         -- Carry the private result at its ordered marker, not as a bus row.
@@ -256,10 +264,18 @@ function M.install(options)
       retiring = true
       if inspector then inspector.disconnect() end
     end,
-    can_switch = function(request)
-      return active ~= nil and not stopped and not retiring and not flush and type(request) == "table"
-        and type(request.permission_mode) == "string" and request.permission_mode ~= ""
-        and replay.optional_id(request.resume) and request.request_id ~= nil and replay.optional_id(request.request_id)
+    admit_switch = function(request)
+      if retiring or flush or closed or type(request) ~= "table" or not replay.optional_id(request.resume)
+          or request.request_id == nil or not replay.optional_id(request.request_id) then return end
+      if active and not stopped and request.recover == nil
+          and type(request.permission_mode) == "string" and request.permission_mode ~= "" then
+        return { resume = request.resume, permission_mode = request.permission_mode, request_id = request.request_id }, "flush"
+      end
+      if rejected_startup and type(request.recover) == "table" and api.current_id() == nil
+          and request.request_id ~= rejected_startup.request_id
+          and replay.same_opening(rejected_startup, request.recover) then
+        return { resume = request.resume, permission_mode = options.startup_mode, request_id = request.request_id }, "unopened"
+      end
     end,
   }
 end

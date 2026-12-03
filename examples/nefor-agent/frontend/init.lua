@@ -26,7 +26,8 @@ function M.install(options)
     inputs = options.inputs,
     publish = options.publish,
     switch = function(request)
-      if not options.can_switch or options.can_switch(request) then begin_switch(request) end
+      local admitted, disposition = options.admit_switch(request)
+      if admitted then begin_switch(admitted, disposition) end
     end,
     quit = options.quit,
     failed = options.failed,

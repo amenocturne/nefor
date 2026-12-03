@@ -15,16 +15,20 @@ function M.install(options)
     options.shutdown()
   end)
 
-  return function(request)
+  return function(request, disposition)
     if pending then return end
     local rejection = options.check_resume(request.resume)
     if rejection then
       options.reject(request, rejection)
       return
     end
-    local flush_id = options.new_id()
+    local flush_id = disposition ~= "unopened" and options.new_id() or nil
     pending = { flush_id = flush_id }
     options.handoff(request, function()
+      if disposition == "unopened" then
+        options.shutdown()
+        return
+      end
       pending.accepted = true
       options.publish(session.flush_requested { request_id = flush_id, allow_empty_handoff = true })
     end)
