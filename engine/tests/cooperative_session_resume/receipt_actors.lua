@@ -100,10 +100,10 @@ local function send(kind)
 end
 local prompts = 0
 require("frontend.resume_prompt").install({ session_id = session_id, producer_id = sessions.producer_id(),
-  request_id = "startup-request", resume_id = "startup-opening" }, sessions.ready, function()
+  resume_id = "startup-opening" }, sessions.ready, function()
   prompts = prompts + 1
 end)
-nefor.bus.on_event("fixture.begin", function() sessions.resume(session_id, true, "startup-request", "startup-opening") end)
+nefor.bus.on_event("fixture.begin", function() sessions.resume(session_id, true, nil, "startup-opening") end)
 local failed = false
 nefor.bus.on_event("sessions.session_start", function(entry)
   local body = nefor.json.decode(entry.payload).body
