@@ -284,10 +284,12 @@ pub fn install_engine(
         })?,
     )?;
 
+    // Same argument and wire admission as send, without calling EngineOps.
     engine.set(
         "check_frame",
-        lua.create_function(|lua, payload: String| {
-            admission_result(lua, admit_frame(payload).map(|_| true))
+        lua.create_function(|lua, args: mlua::Variadic<Value>| {
+            let (_, payload) = parse_send_args("check_frame", args)?;
+            admission_result(lua, admit_frame(payload).map(drop))
         })?,
     )?;
 
@@ -568,6 +570,29 @@ mod tests {
             !ran,
             "deferred work must not cross the synchronous dispatch boundary"
         );
+    }
+
+    #[test]
+    fn check_frame_uses_native_wire_admission_without_publication() {
+        let (lua, ops) = setup();
+        let limit = crate::ncp::connection::MAX_LINE_BYTES;
+        lua.globals().set("line_limit", limit).unwrap();
+        lua.load(
+            r#"
+            local check = nefor.engine.check_frame
+            local body = ("x"):rep(line_limit - 1)
+            assert(check(body .. "\n", "mock-plugin"))
+            local ok, err = check(body .. "x")
+            assert(not ok and err.code == "frame_too_large")
+            ok, err = check("first\nsecond")
+            assert(not ok and err.code == "invalid_framing")
+            assert(not pcall(check, "hello", "engine"))
+        "#,
+        )
+        .exec()
+        .unwrap();
+        assert!(ops.snapshot().is_empty());
+        assert!(ops.delivered().is_empty());
     }
 
     #[test]

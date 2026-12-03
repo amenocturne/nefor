@@ -68,6 +68,20 @@ fn session_factory_keeps_roots_identity_and_flush_state_separate() {
 }
 
 #[test]
+fn strict_resume_checks_frames_before_activation() {
+    let scratch = tempfile::tempdir().unwrap();
+    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", scratch.path());
+    let lua = Lua::new();
+    install_stub_nefor(&lua).unwrap();
+    set_package_path(&lua).unwrap();
+    lua.load(include_str!(
+        "../../tests/lua/sessions/startup_frame_admission_test.lua"
+    ))
+    .exec()
+    .expect("strict session admission ordering");
+}
+
+#[test]
 fn optional_writer_stamp_does_not_overrun_required_session_start() {
     let scratch = tempfile::tempdir().unwrap();
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", scratch.path());

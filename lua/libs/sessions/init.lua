@@ -118,6 +118,24 @@ local function reconstructive_payload(saved)
   return true
 end
 
+local function replay_step(row, session_id, json_null)
+  if type(row) ~= "table" or row.origin ~= "step" or type(row.payload) ~= "string" then return end
+  local saved = event.decode(row)
+  local target = row.target
+  if target == json_null then target = nil end
+  if saved and target == nil and not row.historical
+      and replay.event_control(saved.decoded) == session_protocol.session_start.kind
+      and saved.body.session_id == session_id then
+    return "producer", saved.body.producer_id
+  elseif reconstructive_payload(saved) then
+    if target == nil or (type(target) == "string" and not (images.is_image_append(saved.body)
+        or images.is_action_image(saved.body) or images.is_action_request(saved.body))) then
+      return "send", target
+    end
+    return "retained"
+  end
+end
+
 local function new(options, test_hooks)
   local sessions_dir = type(options) == "table" and options.root
   if type(sessions_dir) ~= "string" or sessions_dir == "" then
@@ -257,9 +275,20 @@ local function new(options, test_hooks)
     return fh
   end
 
-  local function send_control(body)
+  local function control_envelope(body)
     body.producer_id = producer_id
-    local env = { type = "event", from = "sessions", ts = nefor.engine.now(), body = body }
+    return { type = "event", from = "sessions", ts = nefor.engine.now(), body = body }
+  end
+
+  local function replay_start(session_id, request_id, resume_id, total, source_producer_id)
+    return session_protocol.replay_start {
+      session_id = session_id, request_id = request_id, resume_id = resume_id,
+      count = total, source_producer_id = source_producer_id,
+    }
+  end
+
+  local function send_control(body)
+    local env = control_envelope(body)
     if body.kind == session_protocol.session_start.kind and state.writer_opening_id then
       body.writer_opening_id = state.writer_opening_id
       local ok, enriched = pcall(function()
@@ -439,20 +468,15 @@ local function new(options, test_hooks)
           return
         end
 
-        if type(decoded) == "table" and decoded.origin == "step" and type(decoded.payload) == "string" then
-          if snapshot and decoded.target == snapshot.null then decoded.target = nil end
-          local saved = event.decode(decoded)
-          if saved and replay.bus_control(decoded, saved.decoded) == session_protocol.session_start.kind
-              and saved.body.session_id == session_id then
-            -- The original start is evidence, not a control to republish.
-            -- If this chunk already has rows, the next chunk uses the new ID.
-            source_producer_id = saved.body.producer_id
-            if source_producer_id ~= chunk_producer_id and #replay_entries > 0 then break end
-            chunk_producer_id = source_producer_id
-          elseif reconstructive_payload(saved) and (decoded.target == nil or (type(decoded.target) == "string"
-              and not (images.is_image_append(saved.body) or images.is_action_image(saved.body) or images.is_action_request(saved.body)))) then
-            replay_entries[#replay_entries + 1] = decoded
-          end
+        local kind, value = replay_step(decoded, session_id, snapshot and snapshot.null)
+        if kind == "producer" then
+          -- The original start is evidence, not a control to republish.
+          -- If this chunk already has rows, the next chunk uses the new ID.
+          source_producer_id = value
+          if source_producer_id ~= chunk_producer_id and #replay_entries > 0 then break end
+          chunk_producer_id = source_producer_id
+        elseif kind == "send" then
+          replay_entries[#replay_entries + 1] = { payload = decoded.payload, target = value }
         end
         if after - chunk_start >= REPLAY_CHUNK_BYTES then break end
       end
@@ -467,10 +491,7 @@ local function new(options, test_hooks)
       -- The byte budget is checked at record boundaries: replay remains
       -- lossless for valid JSONL, so one unusually large record may make a
       -- single chunk larger than REPLAY_CHUNK_BYTES.
-      send_control(session_protocol.replay_start {
-        session_id = session_id, request_id = request_id, resume_id = resume_id,
-        count = total, source_producer_id = chunk_producer_id,
-      })
+      send_control(replay_start(session_id, request_id, resume_id, total, chunk_producer_id))
       for _, decoded in ipairs(replay_entries) do
         nefor.engine.send(decoded.payload, decoded.target)
         delivered = delivered + 1
@@ -544,7 +565,7 @@ local function new(options, test_hooks)
     return false
   end
 
-  local function read_import(reader, total, target_session_id, validate_import)
+  local function read_import(reader, total, target_session_id, validate_import, encode_replay_start)
     local ok, snapshot = pcall(function()
       -- The append-only writer assumes a complete, newline-terminated prefix.
       local function read_row(index)
@@ -559,17 +580,33 @@ local function new(options, test_hooks)
       if type(header) ~= "table" or header._session ~= true or header.session_id ~= target_session_id then
         error("invalid session header", 0)
       end
+      local function check_wire(index, description, payload, target)
+        local called, admitted, failure = pcall(nefor.engine.check_frame, payload, target)
+        if not called or not admitted then
+          local reason = called and failure.message or tostring(admitted)
+          error(("%s rejected at session line %d: %s"):format(description, index, reason), 0)
+        end
+      end
+      local null = json.decode("null")
       local rows, offsets = {}, { [0] = assert(reader:seek()) }
       while offsets[#rows] < total do
         local index = #rows + 1
         local row = read_row(index + 1)
         local valid, err = pcall(nefor.engine.check_log_entry, row)
         if not valid then error(("invalid session row at line %d: %s"):format(index + 1, err), 0) end
+        local kind, value = replay_step(row, target_session_id, null)
+        if kind then
+          check_wire(index + 1, "saved step frame", row.payload, kind == "send" and value or nil)
+          -- Only cooperative replay serializes a new control with saved producer metadata.
+          if kind == "producer" and encode_replay_start then
+            check_wire(index + 1, "replay start frame", encode_replay_start(value))
+          end
+        end
         rows[index], offsets[index] = row, assert(reader:seek())
       end
       assert(offsets[#rows] == total, "session file changed during import")
       validate_import(rows)
-      return { rows = rows, offsets = offsets, null = json.decode("null") }
+      return { rows = rows, offsets = offsets, null = null }
     end)
     if not ok then return nil, "Session import failed: " .. tostring(snapshot) end
     return snapshot
@@ -627,7 +664,15 @@ local function new(options, test_hooks)
     local snapshot
     if validate_import or validate_resume then
       local import_error
-      snapshot, import_error = read_import(reader, total, target_session_id, validate_import or validate_resume)
+      local encode_replay_start
+      if not validate_import then
+        resume_id = resume_id or uuid_v4()
+        encode_replay_start = function(source)
+          return json.encode(control_envelope(replay_start(target_session_id, request_id, resume_id, total, source)))
+        end
+      end
+      snapshot, import_error = read_import(reader, total, target_session_id, validate_import or validate_resume,
+        encode_replay_start)
       reader:close()
       reader = nil
       if not snapshot then
