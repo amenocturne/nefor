@@ -1,6 +1,81 @@
 //! One-time, connection-scoped startup exchange. Neither frame is a log row.
+use std::num::NonZeroU64;
+
 use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use crate::event_log::LogEntry;
+
+use super::{connection::AdmissionError, executor_append::executor_line};
+
+pub(super) const SEED_LOG: &str = "engine.executor.seed_log";
+pub(super) const SEED_OUTCOME: &str = "engine.executor.seed_outcome";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SeedRequest {
+    pub request_id: NonZeroU64,
+    pub rows: Vec<LogEntry>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum SeedOutcome {
+    Seeded { through: usize },
+    Unavailable,
+}
+
+pub(crate) const SEED_UNAVAILABLE: &str = "cannot seed a nonempty log";
+
+impl SeedRequest {
+    pub(crate) fn encode(&self) -> Result<String, AdmissionError> {
+        let mut frame = body(SEED_LOG);
+        frame.insert("request_id".into(), self.request_id.get().into());
+        frame.insert("rows".into(), serde_json::json!(&self.rows));
+        executor_line(PluginOutgoing::event(frame).to_line())
+    }
+
+    pub(super) fn decode(line: &str) -> Option<Self> {
+        let Body::Event(mut frame) = PluginOutgoing::parse_line(line).ok()?.body else {
+            return None;
+        };
+        if frame.remove("kind")?.as_str()? != SEED_LOG {
+            return None;
+        }
+        serde_json::from_value(Value::Object(frame)).ok()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SeedReceipt {
+    pub request_id: NonZeroU64,
+    pub outcome: SeedOutcome,
+}
+
+impl SeedReceipt {
+    pub(super) fn encode(&self) -> String {
+        let mut frame = body(SEED_OUTCOME);
+        frame.insert("request_id".into(), self.request_id.get().into());
+        frame.insert("outcome".into(), serde_json::json!(&self.outcome));
+        Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line()
+    }
+
+    pub(super) fn decode(line: &str) -> Option<Self> {
+        let envelope = Envelope::parse_line(line).ok()?;
+        if envelope.from != PluginName::engine() {
+            return None;
+        }
+        let Body::Event(mut frame) = envelope.body else {
+            return None;
+        };
+        if frame.remove("kind")?.as_str()? != SEED_OUTCOME {
+            return None;
+        }
+        serde_json::from_value(Value::Object(frame)).ok()
+    }
+}
 
 pub(crate) const BOOT_READY: &str = "engine.executor.boot_ready";
 pub(crate) const BOOT_ACCEPTED: &str = "engine.executor.boot_accepted";

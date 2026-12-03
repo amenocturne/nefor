@@ -199,3 +199,55 @@ async fn deadline_during_partial_write_retires_both_halves() {
     assert_eq!(prefix.len(), 16);
     assert!(!prefix.contains(&10));
 }
+
+#[tokio::test]
+async fn boot_seed_requires_a_matching_engine_receipt_and_never_resends() {
+    use super::{drive_boot_seed, BootSeed, SeedOutcome, SeedReceipt};
+    use std::num::NonZeroU64;
+    use tokio::io::AsyncBufReadExt;
+
+    for (id, through, reply_from_engine) in [(2, 1, true), (1, 0, true), (1, 1, false)] {
+        let connection = ConnectionId::next();
+        let (driver, peer) = tokio::io::duplex(128);
+        let mut writer: BoxedWriter = Box::pin(driver);
+        let mut peer = tokio::io::BufReader::new(peer);
+        let (frames, mut rx) = mpsc::channel(1);
+        let (reply, result) = oneshot::channel();
+        let seed = BootSeed {
+            id: NonZeroU64::new(1).unwrap(),
+            line: "request\n".into(),
+            through: 1,
+            deadline: Instant::now() + std::time::Duration::from_secs(2),
+            reply,
+        };
+        let exchange = async {
+            let end = drive_boot_seed(connection, seed, &mut writer, &mut rx).await;
+            drop(writer);
+            end
+        };
+        let observe = async {
+            let mut line = String::new();
+            peer.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "request\n");
+            let receipt = SeedReceipt {
+                request_id: NonZeroU64::new(id).unwrap(),
+                outcome: SeedOutcome::Seeded { through },
+            }
+            .encode();
+            let receipt = if reply_from_engine {
+                receipt
+            } else {
+                receipt.replace("\"from\":\"engine\"", "\"from\":\"mock\"")
+            };
+            frames
+                .send((connection, ConnectionInbound::Line(receipt)))
+                .await
+                .unwrap();
+            line.clear();
+            assert_eq!(peer.read_line(&mut line).await.unwrap(), 0);
+        };
+        let (end, ()) = tokio::join!(exchange, observe);
+        assert!(matches!(end, Err(StdioEnd::BootProtocol)));
+        assert!(result.await.is_err());
+    }
+}

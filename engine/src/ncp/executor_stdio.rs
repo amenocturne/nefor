@@ -1,19 +1,28 @@
 //! Executor side of one owned NCP stdio connection. This drives only the
 //! pipes: the caller owns process invocation, Lua dispatch, and OS wait.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore, TryAcquireError};
-use tokio::time::{sleep_until, Instant};
+use tokio::time::{sleep_until, timeout_at, Instant};
 
 use super::connection::{run_framed_reader, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd};
 use super::executor_append::{
     AppendMatcher, AppendOperation, AppendOutcome, BeginError, RawAppend, UnknownReason,
 };
+use super::executor_boot::{SeedOutcome, SeedReceipt};
 use super::transport::{BoxedReader, BoxedWriter};
+
+pub(crate) struct BootSeed {
+    pub(crate) id: NonZeroU64,
+    pub(crate) line: String,
+    pub(crate) through: usize,
+    pub(crate) deadline: Instant,
+    pub(crate) reply: oneshot::Sender<SeedOutcome>,
+}
 
 type Reply = Result<AppendOutcome, BeginError>;
 
@@ -103,6 +112,7 @@ pub enum StdioEnd {
     DeliveryClosed,
     DeliveryOverflow,
     BootProtocol,
+    BootSeedDeadline,
 }
 
 pub struct ExecutorStdio {
@@ -145,11 +155,18 @@ impl ExecutorStdio {
         self.run_inner(None).await
     }
 
-    pub(crate) async fn run_config(self, ready: oneshot::Receiver<()>) -> StdioEnd {
-        self.run_inner(Some(ready)).await
+    pub(crate) async fn run_config(
+        self,
+        ready: oneshot::Receiver<()>,
+        seeds: mpsc::Receiver<BootSeed>,
+    ) -> StdioEnd {
+        self.run_inner(Some((ready, seeds))).await
     }
 
-    async fn run_inner(self, ready: Option<oneshot::Receiver<()>>) -> StdioEnd {
+    async fn run_inner(
+        self,
+        boot: Option<(oneshot::Receiver<()>, mpsc::Receiver<BootSeed>)>,
+    ) -> StdioEnd {
         let Self {
             reader,
             mut writer,
@@ -161,14 +178,24 @@ impl ExecutorStdio {
         let read = run_framed_reader(connection, reader, tx);
         let drive = async {
             let mut rx = rx;
-            if let Some(ready) = ready {
-                // An early inbound frame (including snapshot-end) cannot
-                // stand in for acceptance or be delivered to Lua.
-                tokio::select! {
-                    biased;
-                    frame = rx.recv() => return boot_read_end(frame),
-                    result = ready => if result.is_err() { return StdioEnd::BootProtocol; },
+            if let Some((mut ready, mut seeds)) = boot {
+                loop {
+                    tokio::select! {
+                        biased;
+                        // No stream delivery is valid before acceptance.
+                        frame = rx.recv() => return boot_read_end(frame),
+                        result = &mut ready => {
+                            if result.is_err() { return StdioEnd::BootProtocol; }
+                            break;
+                        }
+                        Some(seed) = seeds.recv() => {
+                            if let Err(end) = drive_boot_seed(connection, seed, &mut writer, &mut rx).await {
+                                return end;
+                            }
+                        }
+                    }
                 }
+                drop(seeds);
                 let mut frame = WriteFrame {
                     line: super::executor_boot::ready_line() + "\n",
                     offset: 0,
@@ -190,6 +217,49 @@ impl ExecutorStdio {
             end = &mut drive => end,
         }
     }
+}
+
+async fn drive_boot_seed(
+    connection: ConnectionId,
+    seed: BootSeed,
+    writer: &mut BoxedWriter,
+    frames: &mut mpsc::Receiver<(ConnectionId, ConnectionInbound)>,
+) -> Result<(), StdioEnd> {
+    let BootSeed {
+        id,
+        line,
+        through,
+        deadline,
+        reply,
+    } = seed;
+    if Instant::now() >= deadline {
+        return Err(StdioEnd::BootSeedDeadline);
+    }
+    let exchange = async {
+        WriteFrame { line, offset: 0 }
+            .send(writer)
+            .await
+            .map_err(StdioEnd::Write)?;
+        let line = match frames.recv().await {
+            Some((source, ConnectionInbound::Line(line))) if source == connection => line,
+            other => return Err(boot_read_end(other)),
+        };
+        let receipt = SeedReceipt::decode(&line)
+            .filter(|receipt| receipt.request_id == id)
+            .ok_or(StdioEnd::BootProtocol)?;
+        if matches!(receipt.outcome, SeedOutcome::Seeded { through: actual } if actual != through) {
+            return Err(StdioEnd::BootProtocol);
+        }
+        Ok(receipt.outcome)
+    };
+    let outcome = timeout_at(deadline, exchange)
+        .await
+        .map_err(|_| StdioEnd::BootSeedDeadline)??;
+    if Instant::now() >= deadline {
+        return Err(StdioEnd::BootSeedDeadline);
+    }
+    let _ = reply.send(outcome);
+    Ok(())
 }
 
 fn boot_read_end(frame: Option<(ConnectionId, ConnectionInbound)>) -> StdioEnd {

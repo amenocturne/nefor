@@ -109,7 +109,7 @@ Some("owned-child-deadline") => {
                     std::future::pending::<()>().await;
                 }
                 _ => {
-                    for mode in ["fresh", "seeded", "error", "missing", "stall", "wrong-phase"] {
+                    for mode in ["fresh", "seeded", "seed-error", "error", "missing", "stall", "wrong-phase"] {
                         timeout(TEST_LIMIT, config_boot(mode)).await.expect("config boot did not settle");
                         println!("ok: owned config boot ({mode})");
                     }
@@ -204,7 +204,7 @@ Some("owned-child-deadline") => {
     }
 
     async fn config_boot(mode: &str) {
-        let (shared, ops, broker) = fixture_broker(
+        let (shared, _ops, broker) = fixture_broker(
             r#"
             function dispatch(log) end
             function invoke_from_plugin(source, line)
@@ -238,16 +238,6 @@ Some("owned-child-deadline") => {
             terminal: TerminalMode::Detached,
             kind: PluginKind::Command(peer),
         }];
-        if mode == "seeded" {
-            ops.seed_log(vec![LogEntry {
-                ts: Timestamp::now().to_iso8601(),
-                historical: true,
-                origin: Origin::Plugin(name("config-input")),
-                target: Some(name("saved-peer")),
-                payload: "saved".into(),
-            }])
-            .unwrap();
-        }
         let shutdown = broker.shutdown_handle();
         let run = broker.run_with_config_boot(
             name("config-lua"),
@@ -317,7 +307,18 @@ Some("owned-child-deadline") => {
                 }
             }
             assert!(!dir.path().join("launched").exists());
-            assert!(shared.lock().unwrap().event_log.is_empty());
+            let state = shared.lock().unwrap();
+            if mode == "seed-error" {
+                // The seed result confirms a real operation, not a transaction
+                // deferred until boot acceptance. Failed init admits no peers.
+                let [row] = state.event_log.as_slice() else {
+                    panic!("expected one seed row");
+                };
+                assert_eq!(row.payload, "saved");
+                assert!(row.historical);
+            } else {
+                assert!(state.event_log.is_empty());
+            }
         }
         if mode != "wrong-phase" {
             assert_eq!(

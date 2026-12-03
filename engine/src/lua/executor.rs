@@ -2,7 +2,8 @@
 //! broker's owned stdio halves and the Lua source. No installed launch route.
 
 use std::{
-    num::NonZeroUsize,
+    cell::Cell,
+    num::{NonZeroU64, NonZeroUsize},
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
@@ -19,7 +20,10 @@ use tokio::{
 use crate::{events::EventBus, paths::DataDir};
 
 use super::{
-    bindings::{engine::install_send, SendTarget, StdinPump},
+    bindings::{
+        engine::{install_seed, install_send},
+        SendTarget, StdinPump,
+    },
     log::log_entry_to_lua_table,
     vm::{config_dispatch, install_nefor_surface, install_runtime_options, load_init_chunk},
 };
@@ -27,8 +31,9 @@ use super::{
 use crate::ncp::{
     connection::admit_frame,
     executor_append::AppendOutcome,
+    executor_boot::{SeedOutcome, SeedRequest, SEED_UNAVAILABLE},
     executor_replay::{LogFrame, ReplayCursor},
-    executor_stdio::{AppendClient, ExecutorStdio, StdioEnd},
+    executor_stdio::{AppendClient, BootSeed, ExecutorStdio, StdioEnd},
     transport::{BoxedReader, BoxedWriter},
 };
 
@@ -118,15 +123,16 @@ async fn run_source(
     let (driver, append, mut deliveries) =
         ExecutorStdio::new(reader, writer, config.delivery_capacity);
     let (done_tx, mut done_rx) = oneshot::channel();
-    let (ready_tx, ready_rx) = if matches!(source, Source::Config { .. }) {
-        let (tx, rx) = oneshot::channel();
-        (Some(tx), Some(rx))
+    let (boot_owner, boot_driver) = if matches!(source, Source::Config { .. }) {
+        let (ready, ready_rx) = oneshot::channel();
+        let (seed, seeds) = mpsc::channel(1);
+        (Some((ready, seed)), Some((ready_rx, seeds)))
     } else {
         (None, None)
     };
     let drive = async {
-        match ready_rx {
-            Some(ready) => driver.run_config(ready).await,
+        match boot_driver {
+            Some((ready, seeds)) => driver.run_config(ready, seeds).await,
             None => driver.run().await,
         }
     };
@@ -134,7 +140,7 @@ async fn run_source(
     let owner = thread::Builder::new()
         .name("lua-executor".into())
         .spawn(move || {
-            let result = run_owner(source, config, append, &mut deliveries, ready_tx);
+            let result = run_owner(source, config, append, &mut deliveries, boot_owner);
             // Keep the receiver alive until the supervisor sees owner completion;
             // normal callback stop is not a DeliveryClosed transport failure.
             let _ = done_tx.send((result, deliveries));
@@ -162,7 +168,7 @@ fn run_owner(
     config: ExecutorConfig,
     append: AppendClient,
     deliveries: &mut mpsc::Receiver<String>,
-    ready: Option<oneshot::Sender<()>>,
+    boot: Option<(oneshot::Sender<()>, mpsc::Sender<BootSeed>)>,
 ) -> mlua::Result<()> {
     let lua = Lua::new();
     let nefor = install_nefor_surface(
@@ -175,6 +181,44 @@ fn run_owner(
     lua.set_app_data(ReplayCursor::default());
     let append_budget = config.append_budget;
     let engine = nefor.get::<Table>("engine")?;
+    let ready = if let Some((ready, seed)) = boot {
+        let next = Cell::new(0u64);
+        install_seed(&lua, &engine, move |rows| {
+            let id = next
+                .get()
+                .checked_add(1)
+                .and_then(NonZeroU64::new)
+                .ok_or_else(|| mlua::Error::runtime("seed not submitted: request IDs exhausted"))?;
+            let deadline = Instant::now() + append_budget;
+            let through = rows.len();
+            let line = SeedRequest {
+                request_id: id,
+                rows,
+            }
+            .encode()
+            .map_err(|error| mlua::Error::runtime(format!("seed not submitted: {error}")))?;
+            let (reply, result) = oneshot::channel();
+            seed.try_send(BootSeed {
+                id,
+                line,
+                through,
+                deadline,
+                reply,
+            })
+            .map_err(|_| mlua::Error::runtime("seed not submitted: config boot is not open"))?;
+            next.set(id.get());
+            match result.blocking_recv() {
+                Ok(SeedOutcome::Seeded { .. }) => Ok(()),
+                Ok(SeedOutcome::Unavailable) => Err(mlua::Error::runtime(SEED_UNAVAILABLE)),
+                Err(_) => Err(mlua::Error::runtime(
+                    "seed outcome unknown: no matching boot receipt",
+                )),
+            }
+        })?;
+        Some(ready)
+    } else {
+        None
+    };
     let append = Arc::new(append);
     let raw = Arc::clone(&append);
     install_send(&lua, &engine, move |lua, target, payload| {

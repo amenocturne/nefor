@@ -37,7 +37,10 @@ use super::connection::run_framed_reader;
 use super::executor_append::{
     AppendOperation, RawAppend, EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME,
 };
-use super::executor_boot::{self, BOOT_ACCEPTED, BOOT_READY};
+use super::executor_boot::{
+    self, SeedOutcome, SeedReceipt, SeedRequest, BOOT_ACCEPTED, BOOT_READY, SEED_LOG, SEED_OUTCOME,
+    SEED_UNAVAILABLE,
+};
 use super::executor_replay::{LogFrame, EXECUTOR_LOG};
 use crate::event_log::{LogEntry, Origin};
 use crate::events::{EventBus, EventName, EventPayload, SHUTDOWN};
@@ -155,13 +158,20 @@ impl BrokerOps {
     }
 }
 
+fn seed_empty_log(log: &mut Vec<LogEntry>, entries: Vec<LogEntry>) -> bool {
+    if !log.is_empty() {
+        return false;
+    }
+    *log = entries;
+    true
+}
+
 impl EngineOps for BrokerOps {
     fn seed_log(&self, entries: Vec<LogEntry>) -> mlua::Result<()> {
         let mut guard = lock_shared(&self.shared);
-        if guard.replay_declared || !guard.event_log.is_empty() {
-            return Err(mlua::Error::runtime("cannot seed a nonempty log"));
+        if guard.replay_declared || !seed_empty_log(&mut guard.event_log, entries) {
+            return Err(mlua::Error::runtime(SEED_UNAVAILABLE));
         }
-        guard.event_log = entries;
         Ok(())
     }
 
@@ -385,7 +395,13 @@ fn decode_executor_append(line: &str) -> Option<AppendOperation> {
     };
     match event.get("kind").and_then(Value::as_str) {
         Some(
-            EXECUTOR_APPEND | EXECUTOR_APPEND_OUTCOME | EXECUTOR_LOG | BOOT_READY | BOOT_ACCEPTED,
+            EXECUTOR_APPEND
+            | EXECUTOR_APPEND_OUTCOME
+            | EXECUTOR_LOG
+            | BOOT_READY
+            | BOOT_ACCEPTED
+            | SEED_LOG
+            | SEED_OUTCOME,
         ) => None,
         _ => Some(AppendOperation::Event(event)),
     }
@@ -763,8 +779,8 @@ impl Broker {
         }
     }
 
-    /// One-shot private config boot. The caller stages history before entry and
-    /// supplies the participating commands; the child gets no pre-start RPC.
+    /// One-shot private config boot. Init may seed the existing log before readiness;
+    /// the caller still supplies the participating commands.
     /// Nothing runs the normal broker loop until the boot exchange completes.
     pub async fn run_with_config_boot(
         mut self,
@@ -786,9 +802,10 @@ impl Broker {
         }
         let deadline = tokio::time::Instant::now() + budget;
         let connection = self.declare_executor(name, argv, true)?;
-        let ready = tokio::time::timeout_at(deadline, self.config_boot_exchange(connection))
-            .await
-            .unwrap_or(Err(ConfigBootFailure::Deadline));
+        let ready =
+            tokio::time::timeout_at(deadline, self.config_boot_exchange(connection, deadline))
+                .await
+                .unwrap_or(Err(ConfigBootFailure::Deadline));
         let ready = ready.and_then(|()| {
             if tokio::time::Instant::now() >= deadline {
                 Err(ConfigBootFailure::Deadline)
@@ -836,29 +853,63 @@ impl Broker {
     async fn config_boot_exchange(
         &mut self,
         connection: ConnectionId,
+        deadline: tokio::time::Instant,
     ) -> Result<(), ConfigBootFailure> {
-        tokio::select! {
-            biased;
-            _ = self.shutdown_rx.recv() => return Err(ConfigBootFailure::Shutdown),
-            frame = self.inbound_rx.recv() => match frame {
-                Some((id, ConnectionInbound::Line(line))) if id == connection && executor_boot::is_ready(&line) => {}
-                Some((_, ConnectionInbound::Closed { reason: ReaderEnd::Eof })) | None => return Err(ConfigBootFailure::Disconnected),
-                _ => return Err(ConfigBootFailure::WrongFrame),
-            },
+        let mut last_seed = None;
+        loop {
+            let line = tokio::select! {
+                biased;
+                _ = self.shutdown_rx.recv() => return Err(ConfigBootFailure::Shutdown),
+                frame = self.inbound_rx.recv() => match frame {
+                    Some((id, ConnectionInbound::Line(line))) if id == connection => line,
+                    Some((id, ConnectionInbound::Closed { reason: ReaderEnd::Eof })) if id == connection => return Err(ConfigBootFailure::Disconnected),
+                    None => return Err(ConfigBootFailure::Disconnected),
+                    _ => return Err(ConfigBootFailure::WrongFrame),
+                },
+            };
+            if executor_boot::is_ready(&line) {
+                break;
+            }
+            let mut request = SeedRequest::decode(&line).ok_or(ConfigBootFailure::WrongFrame)?;
+            if last_seed.is_some_and(|last| request.request_id <= last) {
+                return Err(ConfigBootFailure::WrongFrame);
+            }
+            last_seed = Some(request.request_id);
+            for row in &mut request.rows {
+                row.historical = true;
+            }
+            let outcome = {
+                let mut guard = lock_shared(&self.shared);
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(ConfigBootFailure::Deadline);
+                }
+                if seed_empty_log(&mut guard.event_log, request.rows) {
+                    SeedOutcome::Seeded {
+                        through: guard.event_log.len(),
+                    }
+                } else {
+                    SeedOutcome::Unavailable
+                }
+            };
+            let receipt = SeedReceipt {
+                request_id: request.request_id,
+                outcome,
+            };
+            let flushed = self.write_boot_frame(connection, receipt.encode())?;
+            tokio::select! {
+                biased;
+                _ = self.shutdown_rx.recv() => return Err(ConfigBootFailure::Shutdown),
+                result = flushed => result.map_err(|_| ConfigBootFailure::AcceptanceWrite)?,
+            }
         }
-        let executor = self
+        let through = lock_shared(&self.shared).event_log.len();
+        let replay = self
             .executor
-            .as_ref()
-            .filter(|exec| exec.connection == connection)
+            .as_mut()
+            .and_then(|executor| executor.replay.as_mut())
             .ok_or(ConfigBootFailure::Disconnected)?;
-        let (credit, flushed) = oneshot::channel();
-        executor
-            .writer
-            .send(ConnectionOutbound::SendTracked(
-                with_trailing_newline(executor_boot::accepted_line()),
-                credit,
-            ))
-            .map_err(|_| ConfigBootFailure::AcceptanceWrite)?;
+        replay.through = through;
+        let flushed = self.write_boot_frame(connection, executor_boot::accepted_line())?;
         tokio::select! {
             biased;
             _ = self.shutdown_rx.recv() => Err(ConfigBootFailure::Shutdown),
@@ -869,6 +920,27 @@ impl Broker {
             },
             result = flushed => result.map_err(|_| ConfigBootFailure::AcceptanceWrite),
         }
+    }
+
+    fn write_boot_frame(
+        &self,
+        connection: ConnectionId,
+        line: String,
+    ) -> Result<oneshot::Receiver<()>, ConfigBootFailure> {
+        let executor = self
+            .executor
+            .as_ref()
+            .filter(|exec| exec.connection == connection)
+            .ok_or(ConfigBootFailure::Disconnected)?;
+        let (credit, flushed) = oneshot::channel();
+        executor
+            .writer
+            .send(ConnectionOutbound::SendTracked(
+                with_trailing_newline(line),
+                credit,
+            ))
+            .map_err(|_| ConfigBootFailure::AcceptanceWrite)?;
+        Ok(flushed)
     }
 
     async fn wait_for_boot_exit(
@@ -1395,7 +1467,14 @@ impl Broker {
                         }
                     }
                     // A child never supplies its own append outcome.
-                    Some(EXECUTOR_APPEND_OUTCOME | EXECUTOR_LOG | BOOT_READY | BOOT_ACCEPTED) => {}
+                    Some(
+                        EXECUTOR_APPEND_OUTCOME
+                        | EXECUTOR_LOG
+                        | BOOT_READY
+                        | BOOT_ACCEPTED
+                        | SEED_LOG
+                        | SEED_OUTCOME,
+                    ) => {}
                     _ if self
                         .executor
                         .as_ref()

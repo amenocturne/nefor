@@ -294,10 +294,10 @@ pub(crate) fn install_send(
     )
 }
 
-pub(crate) fn install_engine_ops(
+pub(crate) fn install_seed(
     lua: &Lua,
     engine: &Table,
-    ops: Arc<dyn EngineOps>,
+    seed: impl Fn(Vec<LogEntry>) -> mlua::Result<()> + Send + 'static,
 ) -> mlua::Result<()> {
     engine.set(
         "check_log_entry",
@@ -307,7 +307,6 @@ pub(crate) fn install_engine_ops(
         })?,
     )?;
 
-    let ops_for_seed = Arc::clone(&ops);
     engine.set(
         "seed_log",
         lua.create_function(move |lua, rows: Table| {
@@ -317,9 +316,20 @@ pub(crate) fn install_engine_ops(
                 entry.historical = true;
                 entries.push(entry);
             }
-            ops_for_seed.seed_log(entries)
+            seed(entries)
         })?,
-    )?;
+    )
+}
+
+pub(crate) fn install_engine_ops(
+    lua: &Lua,
+    engine: &Table,
+    ops: Arc<dyn EngineOps>,
+) -> mlua::Result<()> {
+    install_seed(lua, engine, {
+        let ops = Arc::clone(&ops);
+        move |entries| ops.seed_log(entries)
+    })?;
 
     let ops_for_send = Arc::clone(&ops);
     install_send(lua, engine, move |_, target, payload| {
