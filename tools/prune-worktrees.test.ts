@@ -798,6 +798,8 @@ test.skipIf(!qualifiedHost)("prune a restacked patch-equivalent branch but keep 
     expect(git("cherry", "main", detachedHead)).toContain(`- ${detachedHead}`);
     expect(git("branch", "--contains", detachedHead).trim()).toBe("");
     const detached = join(root, "unnamed-equivalent");
+    git("pack-refs", "--all");
+    expect(existsSync(join(repo, ".git/refs/heads/original"))).toBe(false);
     git("worktree", "add", "--detach", detached, detachedHead);
     // These are refs/heads names, but only the direct original branch can
     // survive removal of the checkout that supplied the detached target.
@@ -806,6 +808,12 @@ test.skipIf(!qualifiedHost)("prune a restacked patch-equivalent branch but keep 
     git("symbolic-ref", "refs/heads/aaa-original-alias", "refs/heads/original");
     expect(git("for-each-ref", "--contains", detachedHead, "--format=%(refname)%09%(symref)", "refs/heads/").trim())
       .toBe(`${alias}\tworktrees/unnamed-equivalent/HEAD`);
+    const link = "refs/heads/filesystem-detached-alias";
+    const admin = git("-C", detached, "rev-parse", "--absolute-git-dir").trim();
+    symlinkSync(join(admin, "HEAD"), join(repo, ".git", link));
+    expect(git("for-each-ref", "--contains", detachedHead, "--format=%(refname)|%(symref)", link).trim())
+      .toBe(`${link}|`);
+    expect(git("rev-parse", link).trim()).toBe(detachedHead);
     const good = join(root, "restacked");
     const bad = join(root, "unmatched");
     const omitted = join(root, "has-merge");
@@ -829,6 +837,7 @@ test.skipIf(!qualifiedHost)("prune a restacked patch-equivalent branch but keep 
     expect(existsSync(omitted)).toBe(true);
     expect(existsSync(detached)).toBe(true);
     expect(git("rev-parse", alias).trim()).toBe(detachedHead);
+    expect(git("rev-parse", link).trim()).toBe(detachedHead);
     expect(git("rev-parse", "original").trim()).toBe(second);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
