@@ -79,6 +79,26 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
         })?,
     )?;
 
+    // Return a physical path only for an existing directory. Do not silently
+    // widen an allowlist if its configured root is missing or not UTF-8.
+    fs_tbl.set(
+        "canonical_dir",
+        lua.create_function(|_, path: String| {
+            match fs::canonicalize(&path).and_then(|resolved| {
+                if !fs::metadata(&resolved)?.is_dir() {
+                    return Err(std::io::Error::other("not a directory"));
+                }
+                resolved
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| std::io::Error::other("canonical directory path is not UTF-8"))
+            }) {
+                Ok(resolved) => Ok((Some(resolved), None)),
+                Err(err) => Ok((None, Some(err.to_string()))),
+            }
+        })?,
+    )?;
+
     fs_tbl.set(
         "is_dir",
         lua.create_function(|_, path: String| {
