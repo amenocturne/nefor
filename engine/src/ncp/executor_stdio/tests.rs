@@ -202,7 +202,7 @@ async fn deadline_during_partial_write_retires_both_halves() {
 
 #[tokio::test]
 async fn boot_seed_requires_a_matching_engine_receipt_and_never_resends() {
-    use super::{drive_boot_seed, BootSeed, SeedOutcome, SeedReceipt};
+    use super::{drive_boot_request, BootReply, BootRequest, SeedOutcome, SeedReceipt};
     use std::num::NonZeroU64;
     use tokio::io::AsyncBufReadExt;
 
@@ -213,15 +213,14 @@ async fn boot_seed_requires_a_matching_engine_receipt_and_never_resends() {
         let mut peer = tokio::io::BufReader::new(peer);
         let (frames, mut rx) = mpsc::channel(1);
         let (reply, result) = oneshot::channel();
-        let seed = BootSeed {
+        let seed = BootRequest {
             id: NonZeroU64::new(1).unwrap(),
             line: "request\n".into(),
-            through: 1,
             deadline: Instant::now() + std::time::Duration::from_secs(2),
-            reply,
+            reply: BootReply::Seed { through: 1, reply },
         };
         let exchange = async {
-            let end = drive_boot_seed(connection, seed, &mut writer, &mut rx).await;
+            let end = drive_boot_request(connection, seed, &mut writer, &mut rx).await;
             drop(writer);
             end
         };
@@ -249,5 +248,80 @@ async fn boot_seed_requires_a_matching_engine_receipt_and_never_resends() {
         let (end, ()) = tokio::join!(exchange, observe);
         assert!(matches!(end, Err(StdioEnd::BootProtocol)));
         assert!(result.await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn boot_registration_receipt_requires_id_origin_and_operation() {
+    use super::{
+        drive_boot_request, BootReply, BootRequest, RegisterOutcome, RegisterReceipt, SeedOutcome,
+        SeedReceipt,
+    };
+    use std::{num::NonZeroU64, time::Duration};
+    use tokio::io::AsyncBufReadExt;
+
+    let id = NonZeroU64::MIN;
+    let receipt = |request_id| {
+        RegisterReceipt {
+            request_id,
+            outcome: RegisterOutcome::Refused {
+                reason: "fixture refusal".into(),
+            },
+        }
+        .encode()
+    };
+    for (line, expected) in [
+        (receipt(id), true),
+        (receipt(NonZeroU64::new(2).unwrap()), false),
+        (
+            receipt(id).replace("\"from\":\"engine\"", "\"from\":\"peer\""),
+            false,
+        ),
+        (
+            SeedReceipt {
+                request_id: id,
+                outcome: SeedOutcome::Unavailable,
+            }
+            .encode(),
+            false,
+        ),
+    ] {
+        let connection = ConnectionId::next();
+        let (driver, peer) = tokio::io::duplex(128);
+        let mut writer: BoxedWriter = Box::pin(driver);
+        let mut peer = tokio::io::BufReader::new(peer);
+        let (frames, mut rx) = mpsc::channel(1);
+        let (reply, result) = oneshot::channel();
+        let request = BootRequest {
+            id,
+            line: "register\n".into(),
+            deadline: Instant::now() + Duration::from_secs(2),
+            reply: BootReply::Register(reply),
+        };
+        let exchange = async {
+            let end = drive_boot_request(connection, request, &mut writer, &mut rx).await;
+            drop(writer);
+            end
+        };
+        let observe = async {
+            let mut observed = String::new();
+            peer.read_line(&mut observed).await.unwrap();
+            assert_eq!(observed, "register\n");
+            frames
+                .send((connection, ConnectionInbound::Line(line)))
+                .await
+                .unwrap();
+            assert_eq!(peer.read_line(&mut observed).await.unwrap(), 0);
+        };
+        let (end, ()) = tokio::join!(exchange, observe);
+        if expected {
+            assert!(end.is_ok());
+            assert!(
+                matches!(result.await.unwrap(), RegisterOutcome::Refused { reason } if reason == "fixture refusal")
+            );
+        } else {
+            assert!(matches!(end, Err(StdioEnd::BootProtocol)));
+            assert!(result.await.is_err());
+        }
     }
 }

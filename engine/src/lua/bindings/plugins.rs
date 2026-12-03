@@ -69,131 +69,8 @@ pub fn install_plugins(
     lua.globals().set(CLI_REGISTRY_GLOBAL, cli_registry)?;
 
     let spawn_fn = lua.create_function(move |lua, opts: Table| {
-        // Reject the fields that were removed in the runner-broker split
-        // with a specific, actionable error message. Better than a
-        // generic "unknown field" — we can tell users exactly what to do
-        // instead.
-        for removed in ["args", "env", "cwd"] {
-            let v: Value = opts.get(removed)?;
-            if !matches!(v, Value::Nil) {
-                let hint = match removed {
-                    "args" => "put args inside the command array, e.g. command = { binary, \"--flag\", \"value\" }",
-                    "env" => "set env vars in a wrapper script and invoke that script as the command",
-                    "cwd" => "plugin commands inherit the engine working directory; use a wrapper script if you need a different one",
-                    // Safety: the `for` loop iterates a fixed 3-element array;
-                    // every element is handled by the branches above.
-                    _ => unreachable!(),
-                };
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.plugins.spawn: unknown field '{removed}'; {hint}"
-                )));
-            }
-        }
-
-        let name_raw: String = match opts.get::<Value>("name")? {
-            Value::String(s) => s.to_str()?.to_owned(),
-            Value::Nil => {
-                return Err(mlua::Error::runtime(
-                    "nefor.plugins.spawn: 'name' is required",
-                ));
-            }
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.plugins.spawn: 'name' must be a string (got {})",
-                    other.type_name(),
-                )));
-            }
-        };
-        let name = PluginName::new(name_raw).map_err(|e| {
-            mlua::Error::runtime(format!("nefor.plugins.spawn: {e}"))
-        })?;
-
-        let command: Option<Vec<String>> = match opts.get::<Value>("command")? {
-            Value::Table(t) => {
-                let mut out = Vec::new();
-                for pair in t.pairs::<i64, Value>() {
-                    let (_idx, v) = pair?;
-                    match v {
-                        Value::String(s) => out.push(s.to_str()?.to_owned()),
-                        other => {
-                            return Err(mlua::Error::runtime(format!(
-                                "nefor.plugins.spawn: 'command' entries must be strings (got {})",
-                                other.type_name(),
-                            )));
-                        }
-                    }
-                }
-                if out.is_empty() {
-                    return Err(mlua::Error::runtime(
-                        "nefor.plugins.spawn: 'command' must be a non-empty array of strings",
-                    ));
-                }
-                if out.iter().any(String::is_empty) {
-                    return Err(mlua::Error::runtime(
-                        "nefor.plugins.spawn: 'command' entries must be non-empty strings",
-                    ));
-                }
-                Some(out)
-            }
-            Value::Nil => None,
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.plugins.spawn: 'command' must be an array of strings (got {})",
-                    other.type_name(),
-                )));
-            }
-        };
-
-        let cli_fn: Option<mlua::Function> = match opts.get::<Value>("cli")? {
-            Value::Function(f) => Some(f),
-            Value::Nil => None,
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.plugins.spawn: 'cli' must be a function (got {})",
-                    other.type_name(),
-                )));
-            }
-        };
-
-        let terminal = match opts.get::<Value>("terminal")? {
-            Value::Nil => TerminalMode::Detached,
-            Value::String(value) if value.to_str()?.as_ref() == "foreground" => {
-                TerminalMode::Foreground
-            }
-            Value::String(_) => {
-                return Err(mlua::Error::runtime(
-                    "nefor.plugins.spawn: 'terminal' must be 'foreground' when provided",
-                ));
-            }
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.plugins.spawn: 'terminal' must be a string (got {})",
-                    other.type_name(),
-                )));
-            }
-        };
-
-        let kind = match (command, cli_fn.is_some()) {
-            (Some(cmd), false) => PluginKind::Command(cmd),
-            (Some(cmd), true) => PluginKind::Both { command: cmd },
-            (None, true) => PluginKind::Cli,
-            (None, false) => {
-                return Err(mlua::Error::runtime(format!(
-                    "spawn entry {:?} has neither command nor cli — pointless",
-                    name.as_str(),
-                )));
-            }
-        };
-        if terminal == TerminalMode::Foreground && matches!(kind, PluginKind::Cli) {
-            return Err(mlua::Error::runtime(
-                "nefor.plugins.spawn: 'terminal' requires a subprocess command",
-            ));
-        }
-        let spec = PluginSpec {
-            name: name.clone(),
-            terminal,
-            kind,
-        };
+        let (spec, cli_fn) = parse_spawn(opts)?;
+        let name = spec.name.clone();
 
         // Validate via the registry first — `register` enforces the
         // pointless-entry rule (D-10) so we don't leave a CLI function
@@ -220,6 +97,157 @@ pub fn install_plugins(
 
     nefor_tbl.set("plugins", tbl)?;
     Ok(())
+}
+
+fn parse_spawn(opts: Table) -> mlua::Result<(PluginSpec, Option<mlua::Function>)> {
+    // Reject the fields that were removed in the runner-broker split
+    // with a specific, actionable error message. Better than a
+    // generic "unknown field" — we can tell users exactly what to do
+    // instead.
+    for removed in ["args", "env", "cwd"] {
+        let v: Value = opts.get(removed)?;
+        if !matches!(v, Value::Nil) {
+            let hint = match removed {
+                "args" => "put args inside the command array, e.g. command = { binary, \"--flag\", \"value\" }",
+                "env" => "set env vars in a wrapper script and invoke that script as the command",
+                "cwd" => "plugin commands inherit the engine working directory; use a wrapper script if you need a different one",
+                // Safety: the `for` loop iterates a fixed 3-element array;
+                // every element is handled by the branches above.
+                _ => unreachable!(),
+            };
+            return Err(mlua::Error::runtime(format!(
+                "nefor.plugins.spawn: unknown field '{removed}'; {hint}"
+            )));
+        }
+    }
+
+    let name_raw: String = match opts.get::<Value>("name")? {
+        Value::String(s) => s.to_str()?.to_owned(),
+        Value::Nil => {
+            return Err(mlua::Error::runtime(
+                "nefor.plugins.spawn: 'name' is required",
+            ));
+        }
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "nefor.plugins.spawn: 'name' must be a string (got {})",
+                other.type_name(),
+            )));
+        }
+    };
+    let name = PluginName::new(name_raw)
+        .map_err(|e| mlua::Error::runtime(format!("nefor.plugins.spawn: {e}")))?;
+
+    let command: Option<Vec<String>> = match opts.get::<Value>("command")? {
+        Value::Table(t) => {
+            let mut out = Vec::new();
+            for pair in t.pairs::<i64, Value>() {
+                let (_idx, v) = pair?;
+                match v {
+                    Value::String(s) => out.push(s.to_str()?.to_owned()),
+                    other => {
+                        return Err(mlua::Error::runtime(format!(
+                            "nefor.plugins.spawn: 'command' entries must be strings (got {})",
+                            other.type_name(),
+                        )));
+                    }
+                }
+            }
+            if out.is_empty() {
+                return Err(mlua::Error::runtime(
+                    "nefor.plugins.spawn: 'command' must be a non-empty array of strings",
+                ));
+            }
+            if out.iter().any(String::is_empty) {
+                return Err(mlua::Error::runtime(
+                    "nefor.plugins.spawn: 'command' entries must be non-empty strings",
+                ));
+            }
+            Some(out)
+        }
+        Value::Nil => None,
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "nefor.plugins.spawn: 'command' must be an array of strings (got {})",
+                other.type_name(),
+            )));
+        }
+    };
+
+    let cli_fn: Option<mlua::Function> = match opts.get::<Value>("cli")? {
+        Value::Function(f) => Some(f),
+        Value::Nil => None,
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "nefor.plugins.spawn: 'cli' must be a function (got {})",
+                other.type_name(),
+            )));
+        }
+    };
+
+    let terminal = match opts.get::<Value>("terminal")? {
+        Value::Nil => TerminalMode::Detached,
+        Value::String(value) if value.to_str()?.as_ref() == "foreground" => {
+            TerminalMode::Foreground
+        }
+        Value::String(_) => {
+            return Err(mlua::Error::runtime(
+                "nefor.plugins.spawn: 'terminal' must be 'foreground' when provided",
+            ));
+        }
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "nefor.plugins.spawn: 'terminal' must be a string (got {})",
+                other.type_name(),
+            )));
+        }
+    };
+
+    let kind = match (command, cli_fn.is_some()) {
+        (Some(cmd), false) => PluginKind::Command(cmd),
+        (Some(cmd), true) => PluginKind::Both { command: cmd },
+        (None, true) => PluginKind::Cli,
+        (None, false) => {
+            return Err(mlua::Error::runtime(format!(
+                "spawn entry {:?} has neither command nor cli — pointless",
+                name.as_str(),
+            )));
+        }
+    };
+    if terminal == TerminalMode::Foreground && matches!(kind, PluginKind::Cli) {
+        return Err(mlua::Error::runtime(
+            "nefor.plugins.spawn: 'terminal' requires a subprocess command",
+        ));
+    }
+    let spec = PluginSpec {
+        name,
+        terminal,
+        kind,
+    };
+    Ok((spec, cli_fn))
+}
+
+pub(crate) fn install_boot_plugins(
+    lua: &Lua,
+    nefor: &Table,
+    register: impl Fn(PluginName, Vec<String>) -> mlua::Result<()> + Send + 'static,
+) -> mlua::Result<()> {
+    let plugins = lua.create_table()?;
+    plugins.set(
+        "spawn",
+        lua.create_function(move |_, opts: Table| {
+            let (spec, _) = parse_spawn(opts)?;
+            match (spec.terminal, spec.kind) {
+                (TerminalMode::Detached, PluginKind::Command(command)) => {
+                    register(spec.name, command)
+                }
+                _ => Err(mlua::Error::runtime(
+                    "config boot accepts only detached command peers",
+                )),
+            }
+        })?,
+    )?;
+    nefor.set("plugins", plugins)
 }
 
 #[cfg(test)]

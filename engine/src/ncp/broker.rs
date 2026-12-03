@@ -38,7 +38,8 @@ use super::executor_append::{
     AppendOperation, RawAppend, EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME,
 };
 use super::executor_boot::{
-    self, SeedOutcome, SeedReceipt, SeedRequest, BOOT_ACCEPTED, BOOT_READY, SEED_LOG, SEED_OUTCOME,
+    self, RegisterOutcome, RegisterReceipt, RegisterRequest, SeedOutcome, SeedReceipt, SeedRequest,
+    BOOT_ACCEPTED, BOOT_READY, REGISTER_OUTCOME, REGISTER_PEER, SEED_LOG, SEED_OUTCOME,
     SEED_UNAVAILABLE,
 };
 use super::executor_replay::{LogFrame, EXECUTOR_LOG};
@@ -156,6 +157,35 @@ impl BrokerOps {
     pub fn new(shared: Arc<Mutex<BrokerShared>>) -> Self {
         Self { shared }
     }
+}
+
+fn register_boot_peer(
+    registry: &mut super::PluginRegistry,
+    executor_name: &PluginName,
+    request: RegisterRequest,
+) -> Result<(), String> {
+    let name = PluginName::new(request.name).map_err(|error| error.to_string())?;
+    if &name == executor_name {
+        return Err("plugin name is the owned executor identity".into());
+    }
+    if request.command.iter().any(String::is_empty) {
+        return Err("nefor.plugins.spawn: 'command' entries must be non-empty strings".into());
+    }
+    registry
+        .register(PluginSpec {
+            name,
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(request.command),
+        })
+        .map_err(|error| {
+            let reason = error.to_string();
+            // A rejected name can be nearly as large as the framed request.
+            if reason.len() <= 1024 {
+                reason
+            } else {
+                "plugin registration refused".into()
+            }
+        })
 }
 
 fn seed_empty_log(log: &mut Vec<LogEntry>, entries: Vec<LogEntry>) -> bool {
@@ -401,7 +431,9 @@ fn decode_executor_append(line: &str) -> Option<AppendOperation> {
             | BOOT_READY
             | BOOT_ACCEPTED
             | SEED_LOG
-            | SEED_OUTCOME,
+            | SEED_OUTCOME
+            | REGISTER_PEER
+            | REGISTER_OUTCOME,
         ) => None,
         _ => Some(AppendOperation::Event(event)),
     }
@@ -780,7 +812,7 @@ impl Broker {
     }
 
     /// One-shot private config boot. Init may seed the existing log before readiness;
-    /// the caller still supplies the participating commands.
+    /// init may also register detached command peers in launch order.
     /// Nothing runs the normal broker loop until the boot exchange completes.
     pub async fn run_with_config_boot(
         mut self,
@@ -789,23 +821,27 @@ impl Broker {
         peers: Vec<PluginSpec>,
         budget: Duration,
     ) -> Result<BrokerStopReason, ConfigBootRunError> {
-        let mut names = std::collections::HashSet::from([name.clone()]);
-        if self.executor.is_some()
-            || !self.conns_by_id.is_empty()
-            || peers.iter().any(|spec| {
-                spec.terminal != TerminalMode::Detached
-                    || spec.command().is_none_or(|cmd| cmd.is_empty())
-                    || !names.insert(spec.name.clone())
-            })
-        {
+        let mut registry = super::PluginRegistry::new();
+        if self.executor.is_some() || !self.conns_by_id.is_empty() {
             return Err(ConfigBootRunError::InvalidPlan);
         }
+        for spec in peers {
+            if spec.terminal != TerminalMode::Detached
+                || spec.command().is_none()
+                || spec.name == name
+                || registry.register(spec).is_err()
+            {
+                return Err(ConfigBootRunError::InvalidPlan);
+            }
+        }
         let deadline = tokio::time::Instant::now() + budget;
-        let connection = self.declare_executor(name, argv, true)?;
-        let ready =
-            tokio::time::timeout_at(deadline, self.config_boot_exchange(connection, deadline))
-                .await
-                .unwrap_or(Err(ConfigBootFailure::Deadline));
+        let connection = self.declare_executor(name.clone(), argv, true)?;
+        let ready = tokio::time::timeout_at(
+            deadline,
+            self.config_boot_exchange(connection, deadline, &name, &mut registry),
+        )
+        .await
+        .unwrap_or(Err(ConfigBootFailure::Deadline));
         let ready = ready.and_then(|()| {
             if tokio::time::Instant::now() >= deadline {
                 Err(ConfigBootFailure::Deadline)
@@ -835,7 +871,7 @@ impl Broker {
             }
             .into());
         }
-        for spec in peers {
+        for spec in registry.drain() {
             // Match embedded serve: a participating spawn failure is logged,
             // and does not undo a successful boot or retry the command.
             match spawn_plugin(&spec) {
@@ -854,8 +890,10 @@ impl Broker {
         &mut self,
         connection: ConnectionId,
         deadline: tokio::time::Instant,
+        executor_name: &PluginName,
+        registry: &mut super::PluginRegistry,
     ) -> Result<(), ConfigBootFailure> {
-        let mut last_seed = None;
+        let mut last_request = None;
         loop {
             let line = tokio::select! {
                 biased;
@@ -870,32 +908,58 @@ impl Broker {
             if executor_boot::is_ready(&line) {
                 break;
             }
-            let mut request = SeedRequest::decode(&line).ok_or(ConfigBootFailure::WrongFrame)?;
-            if last_seed.is_some_and(|last| request.request_id <= last) {
+            let seed = SeedRequest::decode(&line);
+            let registration = if seed.is_none() {
+                RegisterRequest::decode(&line)
+            } else {
+                None
+            };
+            let id = seed
+                .as_ref()
+                .map(|request| request.request_id)
+                .or_else(|| registration.as_ref().map(|request| request.request_id))
+                .ok_or(ConfigBootFailure::WrongFrame)?;
+            if last_request.is_some_and(|last| id <= last) {
                 return Err(ConfigBootFailure::WrongFrame);
             }
-            last_seed = Some(request.request_id);
-            for row in &mut request.rows {
-                row.historical = true;
+            last_request = Some(id);
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ConfigBootFailure::Deadline);
             }
-            let outcome = {
+            let receipt = if let Some(mut request) = seed {
+                for row in &mut request.rows {
+                    row.historical = true;
+                }
                 let mut guard = lock_shared(&self.shared);
                 if tokio::time::Instant::now() >= deadline {
                     return Err(ConfigBootFailure::Deadline);
                 }
-                if seed_empty_log(&mut guard.event_log, request.rows) {
+                let outcome = if seed_empty_log(&mut guard.event_log, request.rows) {
                     SeedOutcome::Seeded {
                         through: guard.event_log.len(),
                     }
                 } else {
                     SeedOutcome::Unavailable
+                };
+                SeedReceipt {
+                    request_id: id,
+                    outcome,
                 }
+                .encode()
+            } else if let Some(request) = registration {
+                let outcome = match register_boot_peer(registry, executor_name, request) {
+                    Ok(()) => RegisterOutcome::Registered,
+                    Err(reason) => RegisterOutcome::Refused { reason },
+                };
+                RegisterReceipt {
+                    request_id: id,
+                    outcome,
+                }
+                .encode()
+            } else {
+                return Err(ConfigBootFailure::WrongFrame);
             };
-            let receipt = SeedReceipt {
-                request_id: request.request_id,
-                outcome,
-            };
-            let flushed = self.write_boot_frame(connection, receipt.encode())?;
+            let flushed = self.write_boot_frame(connection, receipt)?;
             tokio::select! {
                 biased;
                 _ = self.shutdown_rx.recv() => return Err(ConfigBootFailure::Shutdown),
@@ -1473,7 +1537,9 @@ impl Broker {
                         | BOOT_READY
                         | BOOT_ACCEPTED
                         | SEED_LOG
-                        | SEED_OUTCOME,
+                        | SEED_OUTCOME
+                        | REGISTER_PEER
+                        | REGISTER_OUTCOME,
                     ) => {}
                     _ if self
                         .executor
@@ -1996,6 +2062,47 @@ mod tests {
     use crate::lua::LuaHost;
     use crate::ncp::transport::Transport;
     use crate::ncp::PluginRegistry;
+
+    #[test]
+    fn boot_registration_keeps_caller_then_acceptance_order() {
+        let mut registry = PluginRegistry::new();
+        let executor = pn("executor");
+        registry
+            .register(PluginSpec {
+                name: pn("caller"),
+                terminal: TerminalMode::Detached,
+                kind: PluginKind::Command(vec!["fixture".into()]),
+            })
+            .unwrap();
+        let register = |registry: &mut PluginRegistry, name: &str, command: Vec<String>| {
+            register_boot_peer(
+                registry,
+                &executor,
+                RegisterRequest {
+                    request_id: NonZeroU64::MIN,
+                    name: name.into(),
+                    command,
+                },
+            )
+        };
+        let command = || vec!["fixture".into()];
+        register(&mut registry, "z-first", command()).unwrap();
+        for name in ["caller", "executor", "z-first", "engine", "step"] {
+            assert!(register(&mut registry, name, command()).is_err());
+        }
+        assert!(register(&mut registry, "bad", vec![]).is_err());
+        assert!(register(&mut registry, "bad", vec![String::new()]).is_err());
+        register(&mut registry, "a-second", command()).unwrap();
+        let launch = registry.drain();
+        assert_eq!(
+            launch
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect::<Vec<_>>(),
+            ["caller", "z-first", "a-second"]
+        );
+    }
+
     use std::pin::Pin;
     use std::sync::Mutex as StdMutex;
     use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};

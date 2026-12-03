@@ -13,15 +13,22 @@ use super::connection::{run_framed_reader, ConnectionId, ConnectionInbound, Read
 use super::executor_append::{
     AppendMatcher, AppendOperation, AppendOutcome, BeginError, RawAppend, UnknownReason,
 };
-use super::executor_boot::{SeedOutcome, SeedReceipt};
+use super::executor_boot::{RegisterOutcome, RegisterReceipt, SeedOutcome, SeedReceipt};
 use super::transport::{BoxedReader, BoxedWriter};
 
-pub(crate) struct BootSeed {
+pub(crate) struct BootRequest {
     pub(crate) id: NonZeroU64,
     pub(crate) line: String,
-    pub(crate) through: usize,
     pub(crate) deadline: Instant,
-    pub(crate) reply: oneshot::Sender<SeedOutcome>,
+    pub(crate) reply: BootReply,
+}
+
+pub(crate) enum BootReply {
+    Seed {
+        through: usize,
+        reply: oneshot::Sender<SeedOutcome>,
+    },
+    Register(oneshot::Sender<RegisterOutcome>),
 }
 
 type Reply = Result<AppendOutcome, BeginError>;
@@ -112,7 +119,7 @@ pub enum StdioEnd {
     DeliveryClosed,
     DeliveryOverflow,
     BootProtocol,
-    BootSeedDeadline,
+    BootRequestDeadline,
 }
 
 pub struct ExecutorStdio {
@@ -158,14 +165,14 @@ impl ExecutorStdio {
     pub(crate) async fn run_config(
         self,
         ready: oneshot::Receiver<()>,
-        seeds: mpsc::Receiver<BootSeed>,
+        boot_requests: mpsc::Receiver<BootRequest>,
     ) -> StdioEnd {
-        self.run_inner(Some((ready, seeds))).await
+        self.run_inner(Some((ready, boot_requests))).await
     }
 
     async fn run_inner(
         self,
-        boot: Option<(oneshot::Receiver<()>, mpsc::Receiver<BootSeed>)>,
+        boot: Option<(oneshot::Receiver<()>, mpsc::Receiver<BootRequest>)>,
     ) -> StdioEnd {
         let Self {
             reader,
@@ -178,7 +185,7 @@ impl ExecutorStdio {
         let read = run_framed_reader(connection, reader, tx);
         let drive = async {
             let mut rx = rx;
-            if let Some((mut ready, mut seeds)) = boot {
+            if let Some((mut ready, mut boot_requests)) = boot {
                 loop {
                     tokio::select! {
                         biased;
@@ -188,14 +195,14 @@ impl ExecutorStdio {
                             if result.is_err() { return StdioEnd::BootProtocol; }
                             break;
                         }
-                        Some(seed) = seeds.recv() => {
-                            if let Err(end) = drive_boot_seed(connection, seed, &mut writer, &mut rx).await {
+                        Some(request) = boot_requests.recv() => {
+                            if let Err(end) = drive_boot_request(connection, request, &mut writer, &mut rx).await {
                                 return end;
                             }
                         }
                     }
                 }
-                drop(seeds);
+                drop(boot_requests);
                 let mut frame = WriteFrame {
                     line: super::executor_boot::ready_line() + "\n",
                     offset: 0,
@@ -219,21 +226,20 @@ impl ExecutorStdio {
     }
 }
 
-async fn drive_boot_seed(
+async fn drive_boot_request(
     connection: ConnectionId,
-    seed: BootSeed,
+    request: BootRequest,
     writer: &mut BoxedWriter,
     frames: &mut mpsc::Receiver<(ConnectionId, ConnectionInbound)>,
 ) -> Result<(), StdioEnd> {
-    let BootSeed {
+    let BootRequest {
         id,
         line,
-        through,
         deadline,
         reply,
-    } = seed;
+    } = request;
     if Instant::now() >= deadline {
-        return Err(StdioEnd::BootSeedDeadline);
+        return Err(StdioEnd::BootRequestDeadline);
     }
     let exchange = async {
         WriteFrame { line, offset: 0 }
@@ -244,21 +250,33 @@ async fn drive_boot_seed(
             Some((source, ConnectionInbound::Line(line))) if source == connection => line,
             other => return Err(boot_read_end(other)),
         };
-        let receipt = SeedReceipt::decode(&line)
-            .filter(|receipt| receipt.request_id == id)
-            .ok_or(StdioEnd::BootProtocol)?;
-        if matches!(receipt.outcome, SeedOutcome::Seeded { through: actual } if actual != through) {
-            return Err(StdioEnd::BootProtocol);
-        }
-        Ok(receipt.outcome)
+        Ok(line)
     };
-    let outcome = timeout_at(deadline, exchange)
+    let line = timeout_at(deadline, exchange)
         .await
-        .map_err(|_| StdioEnd::BootSeedDeadline)??;
+        .map_err(|_| StdioEnd::BootRequestDeadline)??;
     if Instant::now() >= deadline {
-        return Err(StdioEnd::BootSeedDeadline);
+        return Err(StdioEnd::BootRequestDeadline);
     }
-    let _ = reply.send(outcome);
+    match reply {
+        BootReply::Seed { through, reply } => {
+            let receipt = SeedReceipt::decode(&line)
+                .filter(|receipt| receipt.request_id == id)
+                .ok_or(StdioEnd::BootProtocol)?;
+            if matches!(receipt.outcome, SeedOutcome::Seeded { through: actual } if actual != through)
+            {
+                return Err(StdioEnd::BootProtocol);
+            }
+            let _ = reply.send(receipt.outcome);
+        }
+        BootReply::Register(reply) => {
+            let receipt = RegisterReceipt::decode(&line)
+                .filter(|receipt| receipt.request_id == id)
+                .ok_or(StdioEnd::BootProtocol)?;
+            let _ = reply.send(receipt.outcome);
+        }
+    }
+
     Ok(())
 }
 

@@ -77,6 +77,74 @@ impl SeedReceipt {
     }
 }
 
+pub(super) const REGISTER_PEER: &str = "engine.executor.register_peer";
+pub(super) const REGISTER_OUTCOME: &str = "engine.executor.register_outcome";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegisterRequest {
+    pub request_id: NonZeroU64,
+    pub name: String,
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum RegisterOutcome {
+    Registered,
+    Refused { reason: String },
+}
+
+impl RegisterRequest {
+    pub(crate) fn encode(&self) -> Result<String, AdmissionError> {
+        let mut frame = body(REGISTER_PEER);
+        frame.insert("request_id".into(), self.request_id.get().into());
+        frame.insert("name".into(), self.name.as_str().into());
+        frame.insert("command".into(), serde_json::json!(&self.command));
+        executor_line(PluginOutgoing::event(frame).to_line())
+    }
+
+    pub(super) fn decode(line: &str) -> Option<Self> {
+        let Body::Event(mut frame) = PluginOutgoing::parse_line(line).ok()?.body else {
+            return None;
+        };
+        if frame.remove("kind")?.as_str()? != REGISTER_PEER {
+            return None;
+        }
+        serde_json::from_value(Value::Object(frame)).ok()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RegisterReceipt {
+    pub request_id: NonZeroU64,
+    pub outcome: RegisterOutcome,
+}
+
+impl RegisterReceipt {
+    pub(super) fn encode(&self) -> String {
+        let mut frame = body(REGISTER_OUTCOME);
+        frame.insert("request_id".into(), self.request_id.get().into());
+        frame.insert("outcome".into(), serde_json::json!(&self.outcome));
+        Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line()
+    }
+
+    pub(super) fn decode(line: &str) -> Option<Self> {
+        let envelope = Envelope::parse_line(line).ok()?;
+        if envelope.from != PluginName::engine() {
+            return None;
+        }
+        let Body::Event(mut frame) = envelope.body else {
+            return None;
+        };
+        if frame.remove("kind")?.as_str()? != REGISTER_OUTCOME {
+            return None;
+        }
+        serde_json::from_value(Value::Object(frame)).ok()
+    }
+}
+
 pub(crate) const BOOT_READY: &str = "engine.executor.boot_ready";
 pub(crate) const BOOT_ACCEPTED: &str = "engine.executor.boot_accepted";
 

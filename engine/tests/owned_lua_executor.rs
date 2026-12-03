@@ -94,10 +94,14 @@ Some("owned-child-deadline") => {
                 Some("owned-config-child") => config_child().await,
                 Some("owned-config-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
-                    std::fs::write(dir.join("launched"), b"yes").unwrap();
+                    let marker = std::env::args().nth(3).unwrap();
+                    let mut evidence = std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&marker)).unwrap();
+                    std::io::Write::write_all(&mut evidence, b"yes").unwrap();
                     assert_eq!(std::fs::read_to_string(dir.join("configured")).unwrap(), "configured\n");
-                    println!("live-input");
-                    io::stdout().flush().unwrap();
+                    if marker == "launched" {
+                        println!("live-input");
+                        io::stdout().flush().unwrap();
+                    }
                     std::io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
                 }
                 Some("owned-config-wrong-phase") => {
@@ -109,7 +113,7 @@ Some("owned-child-deadline") => {
                     std::future::pending::<()>().await;
                 }
                 _ => {
-                    for mode in ["fresh", "seeded", "seed-error", "error", "missing", "stall", "wrong-phase"] {
+                    for mode in ["fresh", "seeded", "seed-error", "register-refused", "error", "missing", "stall", "wrong-phase"] {
                         timeout(TEST_LIMIT, config_boot(mode)).await.expect("config boot did not settle");
                         println!("ok: owned config boot ({mode})");
                     }
@@ -177,6 +181,11 @@ Some("owned-child-deadline") => {
             vec![
                 mode,
                 dir.display().to_string(),
+                std::env::current_exe()
+                    .unwrap()
+                    .into_os_string()
+                    .into_string()
+                    .unwrap(),
                 init.parent()
                     .unwrap()
                     .canonicalize()
@@ -231,12 +240,14 @@ Some("owned-child-deadline") => {
                 .display()
                 .to_string(),
         ]);
-        let mut peer = argv("owned-config-peer");
-        peer.push(directory);
         let peers = vec![PluginSpec {
-            name: name("config-input"),
+            name: name("caller-peer"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(peer),
+            kind: PluginKind::Command({
+                let mut command = argv("owned-config-peer");
+                command.extend([directory, "caller-launched".into()]);
+                command
+            }),
         }];
         let shutdown = broker.shutdown_handle();
         let run = broker.run_with_config_boot(
@@ -254,6 +265,8 @@ Some("owned-child-deadline") => {
                         .event_log
                         .iter()
                         .any(|r| r.payload == "live-effect")
+                        && dir.path().join("caller-launched").exists()
+                        && dir.path().join("second-launched").exists()
                     {
                         break;
                     }
@@ -306,7 +319,9 @@ Some("owned-child-deadline") => {
                     assert_eq!(error.outcome, Some(ExitOutcome::ExitCode(25)));
                 }
             }
-            assert!(!dir.path().join("launched").exists());
+            for marker in ["launched", "caller-launched", "second-launched"] {
+                assert!(!dir.path().join(marker).exists());
+            }
             let state = shared.lock().unwrap();
             if mode == "seed-error" {
                 // The seed result confirms a real operation, not a transaction

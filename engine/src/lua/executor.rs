@@ -2,9 +2,9 @@
 //! broker's owned stdio halves and the Lua source. No installed launch route.
 
 use std::{
-    cell::Cell,
     num::{NonZeroU64, NonZeroUsize},
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     sync::{Arc, Mutex},
     thread,
     time::Duration,
@@ -22,6 +22,7 @@ use crate::{events::EventBus, paths::DataDir};
 use super::{
     bindings::{
         engine::{install_seed, install_send},
+        plugins::install_boot_plugins,
         SendTarget, StdinPump,
     },
     log::log_entry_to_lua_table,
@@ -31,9 +32,9 @@ use super::{
 use crate::ncp::{
     connection::admit_frame,
     executor_append::AppendOutcome,
-    executor_boot::{SeedOutcome, SeedRequest, SEED_UNAVAILABLE},
+    executor_boot::{RegisterOutcome, RegisterRequest, SeedOutcome, SeedRequest, SEED_UNAVAILABLE},
     executor_replay::{LogFrame, ReplayCursor},
-    executor_stdio::{AppendClient, BootSeed, ExecutorStdio, StdioEnd},
+    executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd},
     transport::{BoxedReader, BoxedWriter},
 };
 
@@ -163,12 +164,46 @@ async fn run_source(
     Ok(end.map_or(LuaExecutorEnd::CallbackStopped, LuaExecutorEnd::Transport))
 }
 
+fn submit_boot(
+    requests: &mpsc::Sender<BootRequest>,
+    next: &AtomicU64,
+    budget: Duration,
+    operation: &str,
+    reply: BootReply,
+    encode: impl FnOnce(NonZeroU64) -> Result<String, crate::ncp::connection::AdmissionError>,
+) -> mlua::Result<()> {
+    let id = next
+        .load(Ordering::Relaxed)
+        .checked_add(1)
+        .and_then(NonZeroU64::new)
+        .ok_or_else(|| {
+            mlua::Error::runtime(format!("{operation} not submitted: request IDs exhausted"))
+        })?;
+    let deadline = Instant::now() + budget;
+    let line = encode(id)
+        .map_err(|error| mlua::Error::runtime(format!("{operation} not submitted: {error}")))?;
+    requests
+        .try_send(BootRequest {
+            id,
+            line,
+            deadline,
+            reply,
+        })
+        .map_err(|_| {
+            mlua::Error::runtime(format!(
+                "{operation} not submitted: config boot is not open"
+            ))
+        })?;
+    next.store(id.get(), Ordering::Relaxed);
+    Ok(())
+}
+
 fn run_owner(
     source: Source,
     config: ExecutorConfig,
     append: AppendClient,
     deliveries: &mut mpsc::Receiver<String>,
-    boot: Option<(oneshot::Sender<()>, mpsc::Sender<BootSeed>)>,
+    boot: Option<(oneshot::Sender<()>, mpsc::Sender<BootRequest>)>,
 ) -> mlua::Result<()> {
     let lua = Lua::new();
     let nefor = install_nefor_surface(
@@ -181,37 +216,57 @@ fn run_owner(
     lua.set_app_data(ReplayCursor::default());
     let append_budget = config.append_budget;
     let engine = nefor.get::<Table>("engine")?;
-    let ready = if let Some((ready, seed)) = boot {
-        let next = Cell::new(0u64);
+    let ready = if let Some((ready, boot_requests)) = boot {
+        let next = Arc::new(AtomicU64::new(0));
+        let seed_next = Arc::clone(&next);
+        let seed = boot_requests.clone();
         install_seed(&lua, &engine, move |rows| {
-            let id = next
-                .get()
-                .checked_add(1)
-                .and_then(NonZeroU64::new)
-                .ok_or_else(|| mlua::Error::runtime("seed not submitted: request IDs exhausted"))?;
-            let deadline = Instant::now() + append_budget;
             let through = rows.len();
-            let line = SeedRequest {
-                request_id: id,
-                rows,
-            }
-            .encode()
-            .map_err(|error| mlua::Error::runtime(format!("seed not submitted: {error}")))?;
             let (reply, result) = oneshot::channel();
-            seed.try_send(BootSeed {
-                id,
-                line,
-                through,
-                deadline,
-                reply,
-            })
-            .map_err(|_| mlua::Error::runtime("seed not submitted: config boot is not open"))?;
-            next.set(id.get());
+            submit_boot(
+                &seed,
+                &seed_next,
+                append_budget,
+                "seed",
+                BootReply::Seed { through, reply },
+                |id| {
+                    SeedRequest {
+                        request_id: id,
+                        rows,
+                    }
+                    .encode()
+                },
+            )?;
             match result.blocking_recv() {
                 Ok(SeedOutcome::Seeded { .. }) => Ok(()),
                 Ok(SeedOutcome::Unavailable) => Err(mlua::Error::runtime(SEED_UNAVAILABLE)),
                 Err(_) => Err(mlua::Error::runtime(
                     "seed outcome unknown: no matching boot receipt",
+                )),
+            }
+        })?;
+        install_boot_plugins(&lua, &nefor, move |name, command| {
+            let (reply, result) = oneshot::channel();
+            submit_boot(
+                &boot_requests,
+                &next,
+                append_budget,
+                "registration",
+                BootReply::Register(reply),
+                |id| {
+                    RegisterRequest {
+                        request_id: id,
+                        name: name.as_str().into(),
+                        command,
+                    }
+                    .encode()
+                },
+            )?;
+            match result.blocking_recv() {
+                Ok(RegisterOutcome::Registered) => Ok(()),
+                Ok(RegisterOutcome::Refused { reason }) => Err(mlua::Error::runtime(reason)),
+                Err(_) => Err(mlua::Error::runtime(
+                    "registration outcome unknown: no matching boot receipt",
                 )),
             }
         })?;
