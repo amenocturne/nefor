@@ -153,18 +153,20 @@ function M.install(options)
         local reconstructing = opening and control == kind and body.operation == "resume"
           and body.before_activation == nil and replay.same_opening(opening.body, body)
         if not acquiring and not reconstructing then return end
-        if replacement then
+        if acquiring then
+          imported_count, prepared, opening, deferred, stopped = 0, nil, nil, {}, true
+          rejected_startup = { session_id = body.session_id, producer_id = producer,
+            request_id = body.request_id, resume_id = body.resume_id }
+          local ok, err = send { type = "event", from = "frontend", ts = nefor.engine.now(), body = {
+            kind = outcomes.startup_rejected, attempt = rejected_startup, operation = body.operation,
+            message = body.message,
+          } }
+          if not ok then close(1, tostring(err)) end
+        elseif replacement then
+          -- A runtime reconstruction failure is not an unopened rejection.
           report_replacement_failure(body, send)
         else
           imported_count, prepared, opening, deferred, stopped = 0, nil, nil, {}, true
-          if acquiring then
-            rejected_startup = { session_id = body.session_id, producer_id = producer,
-              request_id = body.request_id, resume_id = body.resume_id }
-            local ok, err = send { type = "event", from = "frontend", ts = nefor.engine.now(), body = {
-              kind = outcomes.startup_rejected, attempt = rejected_startup, message = body.message,
-            } }
-            if not ok then close(1, tostring(err)) end
-          end
         end
       elseif kind == conversation.inspector_reply_pending.kind then
         -- Carry the private result at its ordered marker, not as a bus row.
@@ -250,7 +252,7 @@ function M.install(options)
     failed = function(message)
       failed(message)
       if terminal_failure then finish_failure()
-      elseif flush and not closed then close(1, tostring(message)) end
+      elseif (flush or rejected_startup) and not closed and not retiring then close(1, tostring(message)) end
     end,
     quit = function()
       if terminal_failure then

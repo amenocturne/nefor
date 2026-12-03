@@ -882,10 +882,8 @@ if private_channel then
     local envelope = require("core.envelope")
     agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
   end
-  -- Resume rejection is emitted by the recorder. Return to the broker to
-  -- deliver the actual outcome (local recovery on startup, terminal on replacement).
-  -- Fresh acquisition failure in init does not emit a transition failure.
-  if not active_session and not resume_id then
+  -- A refused resume or replacement reports directly to the live TUI.
+  if not active_session and not startup.session_id and not replacement_request_id then
     return stop_startup({ code = "private_session_open_failed",
       message = startup.session_id and ("Could not resume session " .. startup.session_id) or "Could not open a new session" }, 1)
   end

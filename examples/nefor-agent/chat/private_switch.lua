@@ -41,14 +41,32 @@ function M.wrap(update)
     if terminating then return state, {} end
     if kind == outcomes.startup_rejected then
       local attempt = message.attempt
-      if source ~= "frontend" or rejected_startup or pending or state.session_producer_id ~= nil
-          or state.pending_session_transition ~= nil or type(attempt) ~= "table" then return state, {} end
-      for _, field in ipairs({ "session_id", "producer_id", "request_id", "resume_id" }) do
-        if attempt[field] == nil or not replay.optional_id(attempt[field]) then return state, {} end
+      if source ~= "frontend" or pending or type(attempt) ~= "table" then return state, {} end
+      local operation = message.operation
+      if operation == "resume" then
+        if attempt.session_id == nil or not replay.optional_id(attempt.session_id)
+            or not replay.optional_id(attempt.resume_id) then return state, {} end
+      elseif operation ~= "new" or attempt.session_id ~= nil or attempt.resume_id ~= nil then
+        return state, {}
       end
-      if message.message == nil or not replay.optional_id(message.message) then return state, {} end
+      if attempt.producer_id == nil or not replay.optional_id(attempt.producer_id)
+          or attempt.request_id == nil or not replay.optional_id(attempt.request_id)
+          or message.message == nil or not replay.optional_id(message.message) then return state, {} end
+      local request = state.pending_session_transition
+      if request then
+        local previous = rejected_startup and rejected_startup.producer_id or state.session_producer_id
+        if attempt.request_id ~= request.request_id or operation ~= request.operation
+            or attempt.session_id ~= request.session_id or attempt.producer_id == previous then return state, {} end
+        -- This is a new engine's refusal, not an ordinary preflight rejection
+        -- from the old active engine. Keep the display but retire its identity.
+        state = copy(state)
+        state.pending_session_transition, state.session_producer_id, state.session_id = nil, nil, nil
+      elseif rejected_startup or state.session_producer_id ~= nil or operation ~= "resume" then
+        return state, {}
+      end
       rejected_startup = attempt
-      local popup = chat.popup { level = "error", title = "Startup resume failed", message = message.message }
+      local title = request and "Session switch failed" or "Startup resume failed"
+      local popup = chat.popup { level = "error", title = title, message = message.message }
       popup._event_source = "startup"
       return update(popup, state)
     end

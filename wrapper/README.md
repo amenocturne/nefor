@@ -47,7 +47,9 @@ prepares the exact correlated private restore frames before opening the
 writer or seeding history. An initial rejection keeps the frontend available
 for an unopened retry; that handoff does not flush a nonexistent writer. A
 replacement independently validates its opening rather than trusting the old
-engine's read-only journal check.
+engine's read-only journal check. If it refuses before activation, it reports
+why in the same TUI. The prior engine is already gone; `/resume` and `/new`
+retry from the unopened replacement without flushing a nonexistent writer.
 
 ## Staging fixture
 

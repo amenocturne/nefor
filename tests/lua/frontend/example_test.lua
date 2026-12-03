@@ -250,14 +250,15 @@ activation_failure()
 input { input = chat.submitted { text = 'blocked after failure' } }
 input { input = chat.surface_ready {} }
 input { next_session = { resume = 'newer', request_id = 'r', permission_mode = 'safe' } }
-assert(#outputs == 1 and #bus == 0 and #shutdowns == 0 and #stderr == 0 and on_timeout)
-assert(outputs[1].from == 'frontend' and outputs[1].body.kind == outcomes.replacement_failed
-  and outputs[1].body.request_id == 'switch' and outputs[1].body.session_id == 'current')
-input { frontend_quit = true }
-on_timeout()
+assert(#outputs == 1 and #bus == 0 and #shutdowns == 0 and #stderr == 0 and not on_timeout)
+assert(outputs[1].from == 'frontend' and outputs[1].body.kind == outcomes.startup_rejected
+  and outputs[1].body.operation == 'resume' and outputs[1].body.attempt.request_id == 'switch'
+  and outputs[1].body.attempt.session_id == 'current' and outputs[1].body.attempt.resume_id == 'resume')
+input { next_session = recovery }
+assert(outputs[2].next_session.request_id == 'retry')
+input { accepted = true }
 connector_exit(0)
-assert(#bus == 0 and #shutdowns == 1 and shutdowns[1].code == 1 and #stderr == 1)
-assert(stderr[1]:find('cannot acquire saved session', 1, true))
+assert(#bus == 0 and #shutdowns == 1 and shutdowns[1].code == 0 and #stderr == 0)
 
 -- A late acquisition failure cannot replace a correlated live opening failure.
 install(expected, true)
@@ -275,7 +276,7 @@ event(sessions.replay_end(expected), 'sessions')
 event(abort, 'sessions')
 assert(#outputs == 1 and outputs[1].body.kind == outcomes.replacement_failed and #shutdowns == 0)
 on_timeout()
-assert(#shutdowns == 1 and shutdowns[1].code == 1 and #stderr == 2)
+assert(#shutdowns == 1 and shutdowns[1].code == 1 and #stderr == 1)
 
 -- Fresh acquisition can emit the recorder's optional `new` shape, without a destination or resume ID.
 install({ request_id = 'fresh' }, true, false)
@@ -283,9 +284,12 @@ local fresh = sessions.transition_failed { operation = 'new', producer_id = 'rec
 event(sessions.transition_failed { operation = 'new', producer_id = 'recorder', request_id = 'fresh', session_id = 'invented', message = 'no' }, 'sessions')
 assert(#outputs == 0)
 event(fresh, 'sessions')
-assert(#outputs == 1 and outputs[1].body.operation == 'new' and outputs[1].body.session_id == nil)
-input { frontend_quit = true }
-assert(#shutdowns == 1 and shutdowns[1].code == 1)
+assert(#outputs == 1 and outputs[1].body.kind == outcomes.startup_rejected
+  and outputs[1].body.operation == 'new' and outputs[1].body.attempt.session_id == nil)
+input { next_session = { request_id = 'new-retry', recover = outputs[1].body.attempt } }
+assert(outputs[2].next_session.request_id == 'new-retry')
+input { accepted = true }
+assert(#shutdowns == 1 and shutdowns[1].code == 0 and #bus == 0)
 
 -- An accepted opening is immune to a delayed/duplicate transition failure.
 install({ request_id = 'fresh' }, true)
@@ -301,9 +305,9 @@ install(expected, true, false)
 activation_failure({ resume_id = 'unexpected' })
 assert(#outputs == 0)
 activation_failure()
-assert(#outputs == 1)
+assert(#outputs == 1 and outputs[1].body.attempt.resume_id == nil)
 input { frontend_quit = true }
-assert(#shutdowns == 1 and shutdowns[1].code == 1)
+assert(#shutdowns == 1 and shutdowns[1].code == 0)
 expected = original_expected
 
 -- Unavailable connector cannot keep the failed engine resident.

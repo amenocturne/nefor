@@ -147,28 +147,30 @@ if not arg[2] or arg[2] == 'replacement-failed' then
     local step, submit, deliver = fixture()
     start(deliver)
     local handoff = assert(submit(operation == 'new' and '/new' or '/resume saved')[1].body.next_session)
-    local frame = { kind = outcomes.replacement_failed, producer_id = 'p2', operation = operation,
-      request_id = handoff.request_id, session_id = handoff.resume, message = 'recorder failed' }
-    local function spoof(field, value, source)
+    local frame = { kind = outcomes.startup_rejected, operation = operation, message = 'recorder failed',
+      attempt = { producer_id = 'p2', request_id = handoff.request_id, session_id = handoff.resume,
+        resume_id = handoff.resume and 'replay-2' or nil } }
+    local function spoof(field, value)
       local msg = {}; for k, v in pairs(frame) do msg[k] = v end
-      msg[field] = value
-      assert(#deliver(msg, source or 'frontend') == 0)
+      msg.attempt = {}; for k, v in pairs(frame.attempt) do msg.attempt[k] = v end
+      msg.attempt[field] = value
+      assert(#deliver(msg, 'frontend') == 0)
       local effects, state = submit('still blocked')
       assert(#effects == 0 and state.pending_session_transition.request_id == handoff.request_id
         and state.session_producer_id == 'p1' and persisted == 0)
     end
     spoof('request_id', 'another-request')
     spoof('session_id', 'another-session')
-    spoof('operation', operation == 'new' and 'resume' or 'new')
     spoof('producer_id', 'p1')
     spoof('producer_id', nil)
-    spoof('message', 7)
-    spoof('kind', frame.kind, 'sessions')
-    spoof('kind', session.transition_failed.kind, 'sessions')
+    deliver(frame, 'sessions')
     local effects, state = deliver(frame, 'frontend')
-    assert(#effects == 1 and effects[1].kind == 'exit' and state.pending_session_transition)
-    start(deliver, { session_id = 'too-late', producer_id = 'p3', request_id = handoff.request_id })
+    assert(#effects == 0 and not state.pending_session_transition and not state.session_producer_id)
+    assert(state.popup and state.popup.title == 'Session switch failed')
     assert(#step { kind = 'input.submit', value = 'must not persist' } == 0 and persisted == 0)
     assert(#deliver(frame, 'frontend') == 0)
+    step { kind = 'key.escape' }
+    local retry = assert(submit(operation == 'new' and '/resume saved' or '/new')[1].body.next_session)
+    assert(retry.request_id ~= handoff.request_id and retry.recover == frame.attempt)
   end
 end

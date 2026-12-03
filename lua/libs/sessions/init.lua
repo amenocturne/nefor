@@ -806,9 +806,12 @@ local function new(options, test_hooks)
     end
 
     local id = uuid_v4()
-    local acquired = acquire_session("create", id)
+    local acquired, error_message = acquire_session("create", id)
     if not acquired then
       state.initialised = false
+      if prepare_import and request_id ~= nil then
+        transition_failed("new", request_id, nil, error_message, nil, true)
+      end
       return nil
     end
     state.current_session_id = id
