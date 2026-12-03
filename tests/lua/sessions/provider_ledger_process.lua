@@ -41,6 +41,18 @@ local provider = assert(require('libs.compositors.provider').spawn_spec(meter, {
     contributions = {{ usage_id = usage_id, event_kind = recorded, extension = 'cost', currency = 'USD' }} },
 }))
 
+local projected_target, received_target = 0, 0
+local receive = provider.to_plugin
+provider.to_plugin = function(envs)
+  for _, env in ipairs(envs) do
+    if env.replay and env.body.contribution_id == 'not-broadcast' then
+      assert(env.from == meter and not env.original_broadcast_step)
+      received_target = received_target + 1
+    end
+  end
+  return receive(envs)
+end
+
 local function advance()
   if asked or not opened or not ready then return end
   asked = true
@@ -72,11 +84,20 @@ actor.spawn(provider)
 nefor.plugins.spawn { name = 'fixture-target', command = { '/bin/cat' } }
 actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)
-  if not decoded or history(entry, decoded.decoded) or not replay.original_broadcast_step(entry) then return end
+  if not decoded then return end
+  local historical = history(entry, decoded.decoded)
+  if not entry.historical and historical and entry.target == 'fixture-target'
+      and decoded.body.contribution_id == 'not-broadcast' then
+    projected_target = projected_target + 1
+  end
+  if historical or not replay.original_broadcast_step(entry) then return end
   local body = decoded.body
   local control = replay.bus_control(entry, decoded.decoded)
   if body.kind == 'fixture.meter_ready' and decoded.decoded.from == meter then
     ready = true
+    -- Keep file-only replay, but start one open after NCP attachment:
+    -- attach catch-up skips other peers' addressed rows before the wrapper.
+    if phase == 'framed-ready' then assert(sessions.init(restored, request_id, opening.resume_id)) end
     advance()
   elseif (control == sessions_protocol.resume_ended.kind and replay.same_opening(opening, body))
       or (phase == 'live' and control == sessions_protocol.session_start.kind
@@ -91,6 +112,7 @@ actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
       and body.request_id == query_id then
     local out = assert(io.open(nefor.fs.data_root() .. '/ledger-observed.json', 'w'))
     out:write(nefor.json.encode({ session_id = sessions.current_id(), producer_id = sessions.producer_id(),
+      projected_target = projected_target, received_target = received_target,
       query_id = query_id, direct = provider._internals.usage_value(usage_id), reported = body.values }))
     out:close()
     nefor.engine.shutdown { code = 0, reason = 'ledger observation complete', grace_ms = 100 }
@@ -99,6 +121,6 @@ end }
 actor.install()
 if phase == 'cold' then
   assert(sessions.init_import(restored, request_id, opening.resume_id, manager.validate_import))
-else
+elseif phase ~= 'framed-ready' then
   assert(sessions.init(restored, request_id, opening.resume_id))
 end

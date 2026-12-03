@@ -2356,10 +2356,27 @@ async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
             && line.contains(live_query)));
     let framed = tempfile::tempdir().unwrap();
     let cold = tempfile::tempdir().unwrap();
-    for (phase, root) in [("framed", &framed), ("cold", &cold)] {
+    let framed_ready = tempfile::tempdir().unwrap();
+    for (phase, root) in [
+        ("framed", &framed),
+        ("cold", &cold),
+        ("framed-ready", &framed_ready),
+    ] {
         let actual =
             observe_session_file_actor(root.path(), phase, Some((id, &bytes)), fixture, report)
                 .await;
+        if phase != "cold" {
+            assert_eq!(
+                actual["projected_target"], 1,
+                "{phase}: recorder selected the addressed row"
+            );
+        }
+        if phase == "framed-ready" {
+            assert_eq!(
+                actual["received_target"], 1,
+                "addressed replay entered the attached provider's callback"
+            );
+        }
         assert_eq!(actual["session_id"], id);
         assert_ne!(actual["producer_id"], live["producer_id"]);
         assert!(query_ids.insert(actual["query_id"].as_str().unwrap().to_owned()));

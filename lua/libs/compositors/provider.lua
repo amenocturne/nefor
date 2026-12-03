@@ -555,6 +555,13 @@ function M.spawn_spec(name, command, opts)
     return rule.event_kind .. "|" .. rule.usage_id
   end
 
+  local function recorded_contribution(env, broadcast_step)
+    if broadcast_step and env.type == "event" and env.from == name
+        and type(env.body) == "table" and contribution_rules_by_kind[env.body.kind] then
+      return env.body
+    end
+  end
+
   local function fold_recorded_contribution(body)
     if type(body) ~= "table" then return false end
     local rule = contribution_rules_by_kind[body.kind]
@@ -1090,9 +1097,10 @@ function M.spawn_spec(name, command, opts)
       if env.replay then
         -- Provider calls remain inert during replay. Only this actor's durable
         -- records may reconstruct the ledger it owns.
-        if env.from == name then
+        local contribution = recorded_contribution(env, env.original_broadcast_step)
+        if contribution then
           suppress_usage_notifications = true
-          fold_recorded_contribution(env.body)
+          fold_recorded_contribution(contribution)
           suppress_usage_notifications = false
         end
       elseif env.replay_frame == "end" then
@@ -1388,10 +1396,8 @@ function M.spawn_spec(name, command, opts)
     if not imported_accounting or not entry.historical or not replay.broadcast_step(entry)
         or next(contribution_rules_by_kind) == nil then return end
     local ok, env = pcall(json_decode.owned, entry.payload or "")
-    if ok and type(env) == "table" and env.type == "event" and env.from == name
-        and type(env.body) == "table" and contribution_rules_by_kind[env.body.kind] then
-      imported_accounting[#imported_accounting + 1] = env.body
-    end
+    local contribution = ok and type(env) == "table" and recorded_contribution(env, true)
+    if contribution then imported_accounting[#imported_accounting + 1] = contribution end
   end
 
   local history = replay.reader()
