@@ -16,7 +16,14 @@ end
 mock.serve {respond = function(request)
   local last = request.messages[#request.messages]
   local trace = assert(io.open('await-provider-calls.txt', 'a'))
-  assert(trace:write(last.role, ':', tostring(last.role == 'tool' and last.name or last.content), '\n')); assert(trace:close())
+  local detached = last.role == 'user' and type(last.content) == 'string'
+    and last.content:match('^%[mag_run%(run_name=await%-child,') ~= nil
+  assert(trace:write(last.role, ':', tostring(detached and 'await-child-nudge'
+    or (last.role == 'tool' and last.name or last.content)), '\n')); assert(trace:close())
+  if detached then
+    if not exists('await-child-finished') then return mock.error('Nudge before child finished') end
+    return mock.text('Detached completion reached a separate turn')
+  end
   if last.role == 'user' and last.content == 'Start and await the held child' then
     return mock.tool_call('mag-apply', {file = 'await-child.mag', content = graph})
   end

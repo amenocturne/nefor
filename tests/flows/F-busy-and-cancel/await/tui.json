@@ -1,19 +1,77 @@
 {
   "name": "M6: a cancelled await does not kill the detached child",
-  "command": {"argv": ["bash", "-c", "exec bash \"$NEFOR_FLOW_DIR/launch.sh\""], "cwd": ".", "cols": 180, "rows": 50},
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "exec bash \"$NEFOR_FLOW_DIR/launch.sh\""
+    ],
+    "cwd": ".",
+    "cols": 180,
+    "rows": 50
+  },
   "steps": [
-    {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
-    {"kind":"paste","text":"Start and await the held child"},
-    {"kind":"key","key":"Enter"},
-    {"kind":"wait_text","text":"[interrupted by user]","timeout_ms":30000},
-    {"kind":"wait_regex","regex":"MAG [0-9]+s await-child [(]0/2[)]","timeout_ms":10000},
-    {"kind":"paste","text":"Fresh input while child is still held"},
-    {"kind":"key","key":"Enter"},
-    {"kind":"wait_text","text":"Fresh input answered without waiting on the old child","timeout_ms":10000},
-    {"kind":"wait_regex","regex":"MAG [0-9]+s await-child [(]2/2[)]","timeout_ms":10000},
-    {"kind":"paste","text":"/quit"},
-    {"kind":"key","key":"Enter"},
-    {"kind":"wait_exit","timeout_ms":10000},
-    {"kind":"assert_exit_code","expected":0}
+    {
+      "kind": "wait_text",
+      "text": "mock-model",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "Start and await the held child"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "[interrupted by user]",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "wait_regex",
+      "regex": "MAG [0-9]+s await-child [(]0/2[)]",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "paste",
+      "text": "Fresh input while child is still held"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Fresh input answered without waiting on the old child",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "wait_regex",
+      "regex": "MAG [0-9]+s await-child [(]2/2[)]",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "wait_text",
+      "text": "Detached completion reached a separate turn",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "paste",
+      "text": "/quit"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_exit",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "assert_exit_code",
+      "expected": 0
+    }
   ]
 }

@@ -7,7 +7,7 @@ jq '.lead.tools += ["mag-await"]' "$manifest" > "$manifest.fixture"
 mv "$manifest.fixture" "$manifest"
 "$NEFOR_FLOW_BIN" run --mode yolo
 [[ -f await-child-ready && -f await-child-release && -f await-child-finished ]]
-[[ $(cat await-provider-calls.txt) == $'user:Start and await the held child\ntool:mag-apply\nuser:Fresh input while child is still held' ]]
+[[ $(cat await-provider-calls.txt) == $'user:Start and await the held child\ntool:mag-apply\nuser:Fresh input while child is still held\nuser:await-child-nudge' ]]
 jq -es '
   [ .[] | select(.payload) | .payload | fromjson | objects | .body | objects ] as $wire |
   [ $wire[] | select(.kind == "mag.host.input") | .packet.value ] as $commands |
@@ -17,8 +17,12 @@ jq -es '
     [.turn_id, .kind] ] as $finished |
   ($await|length) == 1 and
   any($wire[]; .kind == "lead-workflow.tool.cancel" and .id == $await[0]) and
-  ($commands | map(.constructor)) == ["Begin", "Cancel", "Begin"] and
+  ($commands | map(.constructor)) == ["Begin", "Cancel", "Begin", "Begin"] and
   $commands[0].value.turn_id == $commands[1].value.turn_id and
   $commands[0].value.turn_id != $commands[2].value.turn_id and
-  $finished == [[$commands[0].value.turn_id, "turn_interrupted"], [$commands[2].value.turn_id, "turn_completed"]]
+  $commands[3].value.turn_id != $commands[0].value.turn_id and
+  $commands[3].value.turn_id != $commands[2].value.turn_id and
+  $commands[3].value.messages[0].input_cause.value == "internal_async_completion" and
+  $finished == [[$commands[0].value.turn_id, "turn_interrupted"],
+    [$commands[2].value.turn_id, "turn_completed"], [$commands[3].value.turn_id, "turn_completed"]]
 ' "$NEFOR_SESSIONS_DIR"/*.jsonl
