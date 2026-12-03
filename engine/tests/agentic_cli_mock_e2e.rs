@@ -4562,12 +4562,17 @@ fn starter_cold_import_rejects_bad_rows_before_activation() {
 
 #[test]
 fn starter_file_image_is_recorded_once_and_restored_without_effects() {
-    assert_starter_file_image(true);
+    assert_starter_file_image(true, false);
+}
+
+#[test]
+fn starter_shadow_provider_replays_real_image_history_at_native_lowering() {
+    assert_starter_file_image(true, true);
 }
 
 #[test]
 fn ordinary_gate_file_image_is_recorded_once_and_restored_without_effects() {
-    assert_starter_file_image(false);
+    assert_starter_file_image(false, false);
 }
 
 fn use_ordinary_file_gate(dir: &Path) {
@@ -4599,12 +4604,51 @@ fn use_ordinary_file_gate(dir: &Path) {
     std::fs::write(init, source).unwrap();
 }
 
-fn assert_starter_file_image(direct: bool) {
+fn assert_starter_file_image(direct: bool, shadow: bool) {
     use serde_json::Value;
     use std::fs;
 
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
     let dir = isolated_starter("img-");
+    let trace = dir.join("fixture-config/provider-shadow-wire.jsonl");
+    if shadow {
+        let config = dir.join("fixture-config");
+        fs::write(
+            config.join("provider-ordered-history.lua"),
+            include_str!("provider_history_witness/ordered-history.lua"),
+        )
+        .unwrap();
+        fs::write(
+            config.join("provider-stock-shadow.lua"),
+            include_str!("provider_history_witness/stock-shadow.lua"),
+        )
+        .unwrap();
+        let init = config.join("init.lua");
+        let source = fs::read_to_string(&init).unwrap();
+        let marker = "local provider = require(\"libs.compositors.provider\")";
+        assert_eq!(source.matches(marker).count(), 1);
+        fs::write(init, source.replace(marker, r#"local provider = dofile(STARTER_ROOT .. "/provider-stock-shadow.lua")(
+          require("libs.compositors.provider"), STARTER_ROOT, private_channel and resume_id, resume_id ~= nil)"#)).unwrap();
+    }
+    let assert_shadow = |count: usize, expected: &str| {
+        if !shadow {
+            return;
+        }
+        let rows: Vec<Value> = fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), count, "{rows:?}");
+        assert_eq!(rows.last().unwrap()["phase"], expected, "{rows:?}");
+        for row in rows {
+            assert_eq!(row["matches"], true, "native lowering differs: {row}");
+            assert_eq!(
+                row["local_watermark"], row["stock_watermark"],
+                "ordered fold differs: {row}"
+            );
+        }
+    };
     if !direct {
         use_ordinary_file_gate(&dir);
     }
@@ -4627,6 +4671,7 @@ fn assert_starter_file_image(direct: bool) {
     );
     let result: Value = serde_json::from_str(&success(&first)).unwrap();
     assert_eq!(result["status"], "success", "{result}");
+    assert_shadow(2, "fresh");
     let id = result["session_id"].as_str().unwrap();
     let path = dir.join("data/nefor/sessions").join(format!("{id}.jsonl"));
     let before = fs::read_to_string(&path).unwrap();
@@ -4699,6 +4744,16 @@ fn assert_starter_file_image(direct: bool) {
     fs::write(&path, &before).unwrap();
     stage_starter_cold_import(&dir);
     assert_resume("cold import");
+    assert_shadow(4, "cold");
+    if shadow {
+        let wire = fs::read_to_string(&trace).unwrap();
+        let phases: Vec<Value> = wire
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(phases[2]["phase"], "framed");
+        return;
+    }
 
     // A pre-reference session only needs the original accepted event with inline bytes.
     let source_row = before.lines().find(|line| line.contains(PNG)).unwrap();
