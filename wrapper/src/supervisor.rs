@@ -2,12 +2,15 @@
 use crate::{channel, recovery, Handoff, Session};
 use anyhow::{ensure, Context, Result};
 use nefor_plugin_sdk::MAX_FRAME_BYTES;
+use nefor_protocol::private_executor::{Drain, ExecutorWait, Status};
 use std::{
     cell::Cell,
     env,
     ffi::OsString,
     fmt,
+    fs::OpenOptions,
     future::{ready, Future},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
     process::{ExitCode, ExitStatus, Stdio},
     time::Duration,
@@ -128,6 +131,15 @@ pub(crate) enum ChannelArgument<'a> {
     Staging(&'a [OsString]),
     Installed(&'a [OsString]),
     DetachedStaging(&'a [OsString]),
+    // The future selector supplies a qualified frontend, a matching engine
+    // path/revision, and resolved paths. This plan does not select them.
+    #[allow(dead_code)]
+    InstalledDetached {
+        revision: &'a str,
+        config: &'a Path,
+        data: &'a Path,
+        initial_args: &'a [OsString],
+    },
 }
 
 pub(crate) fn supervise(
@@ -135,6 +147,16 @@ pub(crate) fn supervise(
     frontend: Option<std::process::Command>,
     channel: ChannelArgument<'_>,
 ) -> Result<ExitCode> {
+    if matches!(channel, ChannelArgument::InstalledDetached { .. }) {
+        ensure!(
+            frontend.is_some(),
+            "installed detached requires a qualified frontend"
+        );
+        ensure!(
+            engine.get_args().len() == 0,
+            "installed detached takes an engine path, not engine flags"
+        );
+    }
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -169,7 +191,10 @@ async fn run(
         terminate: signal(SignalKind::terminate())?,
         interrupt: signal(SignalKind::interrupt())?,
     };
-    let socket_root = if matches!(channel, ChannelArgument::Installed(_)) {
+    let socket_root = if matches!(
+        channel,
+        ChannelArgument::Installed(_) | ChannelArgument::InstalledDetached { .. }
+    ) {
         env::temp_dir()
     } else {
         env::var_os("TMPDIR").map_or_else(|| "/tmp".into(), Into::into)
@@ -228,6 +253,29 @@ enum Frontend {
     Running(Child, BufReader<ChildStdout>, ChildStdin, Vec<u8>),
 }
 
+fn installed_report(path: &Path) -> Result<Stdio> {
+    Ok(OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .context("creating private generation report")?
+        .into())
+}
+
+fn installed_status(path: &Path) -> Option<Status> {
+    recovery::read_status(path).filter(|status| {
+        // A broker wait is not evidence that the executor or its peers were
+        // accounted for. The private entry only publishes completed reports.
+        status.drain == Drain::Completed
+            && match status.wait {
+                ExecutorWait::Exit(code) => (0..=255).contains(&code),
+                ExecutorWait::Signal(signal) => signal > 0,
+                ExecutorWait::Unknown => false,
+            }
+    })
+}
+
 async fn run_engines(
     engine: &std::process::Command,
     socket_root: &Path,
@@ -236,7 +284,10 @@ async fn run_engines(
     signals: &mut ShutdownSignals,
 ) -> Result<()> {
     let mut next: Option<Replacement> = None;
-    let detached = matches!(channel, ChannelArgument::DetachedStaging(_));
+    let detached = matches!(
+        channel,
+        ChannelArgument::DetachedStaging(_) | ChannelArgument::InstalledDetached { .. }
+    );
     loop {
         // A short path matters on Darwin (sockaddr_un.sun_path is 104 bytes).
         let directory = tempfile::Builder::new()
@@ -257,14 +308,33 @@ async fn run_engines(
         let listener = UnixListener::bind(&path)?;
         let mut command = Command::new(engine.get_program());
         let report_path = directory.path().join("executor-status");
-        command
-            .args(engine.get_args())
-            .env_remove(SESSION_REQUEST_ENV)
-            .args(["run", "--channel"])
-            .arg(path);
-        if detached {
-            command.env(recovery::REPORT_ENV, &report_path);
+        command.env_remove(SESSION_REQUEST_ENV).kill_on_drop(true);
+        match channel {
+            ChannelArgument::InstalledDetached {
+                revision,
+                config,
+                data,
+                ..
+            } => {
+                command
+                    .args(["--private-generation-v1", revision])
+                    .arg(config)
+                    .arg(data)
+                    .arg("--")
+                    .env_remove(recovery::REPORT_ENV)
+                    .stdin(installed_report(&report_path)?);
+            }
+            _ => {
+                command
+                    .args(engine.get_args())
+                    .arg("run")
+                    .stdin(Stdio::null());
+                if detached {
+                    command.env(recovery::REPORT_ENV, &report_path);
+                }
+            }
         }
+        command.arg("--channel").arg(path);
         let replacement_deadline = next.as_ref().map(|next| next.deadline);
         if let Some(Replacement { session, .. }) = next.take() {
             if let Some(request_id) = session.request_id {
@@ -277,7 +347,8 @@ async fn run_engines(
         } else {
             let (ChannelArgument::Staging(initial_args)
             | ChannelArgument::Installed(initial_args)
-            | ChannelArgument::DetachedStaging(initial_args)) = channel;
+            | ChannelArgument::DetachedStaging(initial_args)
+            | ChannelArgument::InstalledDetached { initial_args, .. }) = channel;
             command.args(*initial_args);
         }
         if replacement_deadline.is_some() {
@@ -293,7 +364,6 @@ async fn run_engines(
                 }
             }
         }
-        command.stdin(Stdio::null()).kill_on_drop(true);
         // Listener/argv preparation also consumes the old generation's grace.
         // This is the last check before committing to a synchronous spawn.
         check_teardown_deadline(replacement_deadline)?;
@@ -312,9 +382,11 @@ async fn run_engines(
             }
         }
         let generation = result?;
-        let status = detached
-            .then(|| recovery::read_status(&report_path))
-            .flatten();
+        let status = match channel {
+            ChannelArgument::InstalledDetached { .. } => installed_status(&report_path),
+            ChannelArgument::DetachedStaging(_) => recovery::read_status(&report_path),
+            _ => None,
+        };
         next = match generation {
             Some(replacement) => {
                 ensure!(
@@ -593,7 +665,7 @@ async fn run_generation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{future::poll_fn, task::Poll};
+    use std::{fs, future::poll_fn, os::unix::fs::PermissionsExt, task::Poll};
 
     #[tokio::test(start_paused = true)]
     async fn ready_handoff_at_deadline_cannot_reach_replacement() {
@@ -618,5 +690,44 @@ mod tests {
         tokio::time::advance(SHUTDOWN_GRACE).await;
         let result = generation.await;
         assert!(matches!(result, Err(error) if error.to_string() == DRAIN_TIMEOUT));
+    }
+    #[test]
+    fn report_is_exclusive_and_unknown_status_has_no_authority() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report");
+        let _writer = installed_report(&path).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(installed_report(&path).is_err());
+        assert!(installed_status(&path).is_none());
+        for (wait, drain) in [
+            (ExecutorWait::Exit(29), Drain::Forced),
+            (ExecutorWait::Exit(29), Drain::Unknown),
+            (ExecutorWait::Unknown, Drain::Completed),
+        ] {
+            let status = Status {
+                selected_status: Some(0),
+                host_finished: true,
+                wait,
+                drain,
+            };
+            fs::write(
+                &path,
+                format!("{}\n", serde_json::to_string(&status).unwrap()),
+            )
+            .unwrap();
+            assert!(installed_status(&path).is_none());
+        }
+        fs::write(
+            &path,
+            r#"{"selected_status":0,"host_finished":true,"wait":{"exit":0},"drain":"completed"}"#,
+        )
+        .unwrap();
+        assert!(
+            installed_status(&path).is_none(),
+            "missing frame terminator"
+        );
     }
 }

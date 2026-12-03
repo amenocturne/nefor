@@ -169,3 +169,31 @@ qualified detached broker/child entrypoint and a frontend implementation that
 uses the current generation token only for a new explicit `/new` or `/resume`.
 The real stock TUI, exact journal replay, and absence of replay provider/tool
 work are not qualified by the staging witness.
+
+## Installed-detached supervisor fixture (not an installed launch)
+
+The installed-detached plan is not selected by any launcher. The fixture
+calls the production supervisor directly with a release engine, a disposable
+Lua composition, and a mock frontend. On macOS, with a warm Cargo cache and
+jq, run from the checkout root:
+
+```sh
+export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$PWD/target"
+revision=$(git rev-parse HEAD)
+cargo build --locked --release -p nefor --bin nefor -p nefor-wrapper --bin nefor-connector -p nefor-test-watchdog
+cargo build --locked --release -p nefor-wrapper --example installed-detached-supervisor-fixture
+sh wrapper/tests/installed_detached/run.sh "$CARGO_TARGET_DIR/release" "$revision"
+```
+
+The fixture checks confirmed handoff and explicit recovery after a known
+executor exit in separate no-IP runs. Both keep the same mock frontend and
+boot the replacement with a new channel and correlated arguments. It does
+not exercise the installer, stock config, stock frontend, or session writes.
+
+The supervisor reads the private report only after broker wait. A completed
+drain and known executor wait are necessary for recovery; a selected zero
+status also needs host completion and a clean executor wait to confirm a
+handoff. The report does not attest session persistence or settle any broader
+question about drain authority. Forced or unconfirmed teardown cannot
+start a replacement; the wrapper does not substitute its own broker wait
+for the missing executor evidence.

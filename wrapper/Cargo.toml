@@ -19,5 +19,7 @@ libc = "0.2"
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 
-[lints]
-workspace = true
+# Manual witness with a separately built, exact-revision release engine.
+[[example]]
+name = "installed-detached-supervisor-fixture"
+path = "tests/installed_detached/fixture.rs"

@@ -1,4 +1,4 @@
-//! Detached staging only. No ordinary engine frame grants recovery authority.
+//! Detached recovery. No ordinary engine frame grants recovery authority.
 use crate::Session;
 use anyhow::{ensure, Context, Result};
 use nefor_plugin_sdk::MAX_FRAME_BYTES;
