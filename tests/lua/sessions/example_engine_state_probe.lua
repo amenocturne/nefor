@@ -3,7 +3,10 @@
 local mode = assert(os.getenv('NEFOR_TEST_FILE_ONLY_PHASE'))
 local actor = require('core.actor')
 local event = require('core.event')
-local replay = require('libs.sessions.replay').reader()
+local frames = require('libs.sessions.replay')
+local replay = frames.reader()
+local sessions = require('nefor.session_protocol')
+local chat = require('nefor.chat_protocol')
 local loop_protocol = require('nefor.agentic_loop_protocol')
 local provider_protocol = require('nefor.provider_protocol')
 local tool_protocol = require('nefor.tool_protocol')
@@ -15,7 +18,10 @@ local actors, physical, history = {}, {}, {}
 local registrations, effects, lead_hosts = {}, {}, {}
 local provider_at_probe = {}
 local resume_ready, lead_ready, probe_sent = false, false, false
+local opening, opened, ready, expected_opening
+local effects_at_submission
 local finish_observation
+local submitted = 0
 local latest_history
 local spawn_actor, spawn_physical = actor.spawn, nefor.plugins.spawn
 actor.spawn = function(spec)
@@ -41,17 +47,15 @@ providers.spawn_spec = function(name, ...)
     history[name] = assert(latest_history, 'provider did not create its own fold')
     local to_plugin = spec.to_plugin
     spec.to_plugin = function(envs)
-      if mode == 'live' then return to_plugin(envs) end
-      local forwarded, saw_probe = {}, false
+      to_plugin(envs)
+      if mode == 'live' then return end
+      local saw_probe = false
       for _, env in ipairs(envs) do
         if probe_sent and not env.replay and env.from == 'fixture'
             and type(env.body) == 'table' and env.body.kind == 'fixture.observe_provider_prefix' then
           saw_probe = true
-        else
-          forwarded[#forwarded + 1] = env
         end
       end
-      if #forwarded > 0 then to_plugin(forwarded) end
       if saw_probe and not provider_at_probe[name] then
         provider_at_probe[name] = true
         for peer in pairs(history) do if not provider_at_probe[peer] then return end end
@@ -62,7 +66,7 @@ providers.spawn_spec = function(name, ...)
   return spec, err
 end
 
-local function inspect()
+local function inspect(path)
   local recorder = assert(actors.sessions)
   local manager = assert(actors['conversation-manager'])._internals
   local loop = assert(actors['agentic-loop'])
@@ -88,21 +92,38 @@ local function inspect()
     roster[name] = spec.command and 'native-wrapper' or 'lua'
     if spec.source and spec.source.advertisement then source_tools[name] = spec.source.advertisement('tool-gate') end
   end
-  local f = assert(io.open('actor-observation.json', 'w'))
+  local f = assert(io.open(path or 'actor-observation.json', 'w'))
   assert(f:write(nefor.json.encode({ session_id = recorder.current_id(), producer_id = recorder.producer_id(),
     actors = roster, native_peers = physical, source_tools = source_tools, registrations = registrations,
     manager = { active = active, conversations = conversations }, loop = { history = loop.history(), selection = loop.model_snapshot() },
-    provider_contexts = local_context, effects = effects, lead_hosts = lead_hosts }), '\n'))
+    provider_contexts = local_context, effects = effects, lead_hosts = lead_hosts, submitted = submitted, effects_at_submission = effects_at_submission }), '\n'))
   assert(f:close())
 end
 
 finish_observation = function()
   inspect()
+  if mode == 'continue' then
+    ready = true
+    emit('fixture', nil, { kind = 'fixture.owners_observed' })
+    return
+  end
   nefor.engine.shutdown { code = 0, reason = 'passive actor observation complete', grace_ms = 100 }
 end
 
+-- Keep the real CLI (including its request correlation and recorder flush).
+-- The fixture adds a read-only observation to its existing readiness check.
+if mode == 'continue' then
+  local cli = require('libs.cli')
+  local start_cli = cli.start
+  cli.start = function(opts)
+    local is_ready = opts.is_ready
+    opts.is_ready = function() return ready == true and is_ready() end
+    return start_cli(opts)
+  end
+end
+
 local function probe_when_ready()
-  if mode == 'live' or probe_sent or not resume_ready or not lead_ready
+  if mode == 'live' or probe_sent or not opened or resume_ready ~= opening.session_id or not lead_ready
       or not registrations.read_file or not registrations['mag-apply'] or not registrations.skill then return end
   probe_sent = true
   emit('fixture', nil, { kind = 'fixture.observe_provider_prefix' })
@@ -112,21 +133,38 @@ nefor.bus.on_event('*', function(row)
   local decoded = event.decode(row)
   if not decoded or replay(row, decoded.decoded) then return end
   local b = decoded.body
+  local control = frames.bus_control(row, decoded.decoded)
+  if control == sessions.session_start.kind and b.from_resume and frames.same_opening(expected_opening, b) then
+    opening, opened, resume_ready = b, false, false
+  elseif control == sessions.resume_ended.kind and frames.same_opening(opening, b) then
+    opened = true
+  end
   if b.kind == tool_protocol.registered.kind and decoded.decoded.from == 'tool-gate' then
     registrations = {}
     for _, tool in ipairs(b.tools or {}) do registrations[tool.name] = copy(tool) end
   elseif b.kind == 'mag.run_started' and b.principal == 'lead' and lead_hosts[b.run_id] then
     lead_ready = true
-  elseif b.kind == loop_protocol.ready.kind then
-    resume_ready = true
+  elseif b.kind == loop_protocol.ready.kind and decoded.decoded.from == 'engine' then
+    resume_ready = b.session_id
+  elseif b.kind == chat.submitted.kind and decoded.decoded.from == 'cli' then
+    submitted = submitted + 1
+    if submitted == 1 then effects_at_submission = copy(effects) end
   end
   if b.kind == 'mag.execute' and decoded.decoded.from == 'agentic-loop'
       and b.principal == 'lead' and type(b.host_binding) == 'string' and not b.parent_run_id then
     lead_hosts[b.run_id] = true -- The newly started idle lead, not replayed work.
   elseif b.kind == provider_protocol.generate.kind or b.kind == 'mag.execute' or b.kind == 'mag.apply'
-      or b.kind == 'mag.host.input' or b.kind == 'action.request' or b.kind == 'chat.tool.permission_request' then
+      or b.kind == 'mag.host.input' or b.kind == 'action.request' or b.kind == 'chat.tool.permission_request'
+      or b.kind == tool_protocol.invoke.kind or b.kind == tool_protocol.capability_invoke.kind
+      or tool_protocol.has_addressed_kind(b.kind, tool_protocol.prepare)
+      or tool_protocol.has_addressed_kind(b.kind, tool_protocol.invoke) then
     effects[b.kind] = (effects[b.kind] or 0) + 1
   end
-  if mode == 'live' and b.kind == loop_protocol.request_completed.kind then inspect() end
+  if b.kind == loop_protocol.request_completed.kind then
+    if mode == 'live' then inspect() end
+    if mode == 'continue' then inspect('actor-after-turn.json') end
+  end
   probe_when_ready()
 end)
+
+return function(expected) expected_opening = expected end

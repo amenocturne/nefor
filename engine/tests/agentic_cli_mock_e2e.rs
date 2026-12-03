@@ -6871,7 +6871,15 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
             config.join("mock-provider/acceptance.lua"),
             r#"
 local mock = require('libs.mock-provider')
-mock.serve { respond = function() return mock.text('nonempty durable actor witness') end }
+local phase = os.getenv('NEFOR_TEST_FILE_ONLY_PHASE')
+mock.serve { model = assert(os.getenv('NEFOR_DEFAULT_MODEL')), respond = function(request)
+  if phase == 'live' then return mock.text('nonempty durable actor witness') end
+  assert(phase == 'continue', 'provider called during passive open')
+  local f = assert(io.open('actor-continuation-request.jsonl', 'a'))
+  assert(f:write(nefor.json.encode({ model = request.model, messages = request.messages }), '\n'))
+  assert(f:close())
+  return mock.text('continued actor witness answer')
+end }
 "#,
         )
         .unwrap();
@@ -6881,9 +6889,11 @@ mock.serve { respond = function() return mock.text('nonempty durable actor witne
         assert_eq!(source.matches(marker).count(), 1);
         source = source.replace(
             marker,
-            &format!("{marker}\ndofile(EXAMPLE_ROOT .. '/actor-probe.lua')"),
+            &format!(
+                "{marker}\nlocal expect_actor_opening = dofile(EXAMPLE_ROOT .. '/actor-probe.lua')"
+            ),
         );
-        if phase != "live" {
+        if phase != "live" && phase != "continue" {
             // CLI parsing asks for a prompt. Suppress only the copied CLI
             // submitter so observation cannot mutate a resumed conversation.
             let marker = "startup_request_id, cli_err = require(\"libs.cli\").start {";
@@ -6898,12 +6908,42 @@ mock.serve { respond = function() return mock.text('nonempty durable actor witne
                 "startup_request_id = 'passive-file-only-observation'\n",
             );
         }
+        let marker = "  agentic_loop.expect_startup_resume {";
+        assert_eq!(source.matches(marker).count(), 1);
+        source = source.replace(marker, &format!("  expect_actor_opening {{ session_id = startup.session_id, producer_id = sessions.producer_id(), resume_id = resume_id, request_id = startup_request_id }}\n{marker}"));
         fs::write(init, source).unwrap();
     }
 
+    fn read_json(dir: &Path, file: &str) -> Value {
+        let bytes = fs::read(dir.join(file)).unwrap_or_else(|err| panic!("{file}: {err}"));
+        serde_json::from_slice(&bytes).unwrap_or_else(|err| panic!("{file}: {err}"))
+    }
+
     fn report(dir: &Path) -> Value {
-        let bytes = fs::read(dir.join("actor-observation.json")).expect("read actor observation");
-        serde_json::from_slice(&bytes).expect("actor observation JSON")
+        read_json(dir, "actor-observation.json")
+    }
+
+    fn open_from_log(
+        relative_log: &Path,
+        bytes: &[u8],
+        id: &str,
+        phase: &str,
+        prompt: &str,
+    ) -> (PathBuf, Output) {
+        let dir = isolated_example("af-");
+        stage_actor_probe(&dir, phase);
+        let log = dir.join(relative_log);
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, bytes).unwrap();
+        let output = run_with_env(
+            &dir,
+            &["--frontend", "cli", "--resume", id, "--prompt", prompt],
+            &[
+                ("NEFOR_TEST_FILE_ONLY_PHASE", phase),
+                ("NEFOR_DEFAULT_MODEL", "resumed-boot-model"),
+            ],
+        );
+        (dir, output)
     }
 
     let live_dir = isolated_example("af-");
@@ -6916,10 +6956,14 @@ mock.serve { respond = function() return mock.text('nonempty durable actor witne
             "--prompt",
             "durable actor witness question",
         ],
-        &[("NEFOR_TEST_FILE_ONLY_PHASE", "live")],
+        &[
+            ("NEFOR_TEST_FILE_ONLY_PHASE", "live"),
+            ("NEFOR_DEFAULT_MODEL", "file-origin-model"),
+        ],
     );
     assert_eq!(success(&first).trim(), "nonempty durable actor witness");
     let live = report(&live_dir);
+    assert_eq!(live["loop"]["selection"]["model"], "file-origin-model");
     let id = live["session_id"].as_str().unwrap();
     let relative_log = Path::new("data/nefor/sessions").join(format!("{id}.jsonl"));
     let seed = fs::read(live_dir.join(&relative_log)).unwrap();
@@ -6937,23 +6981,8 @@ mock.serve { respond = function() return mock.text('nonempty durable actor witne
     assert_eq!(live["effects"]["conversation.provider.invoke"], 1);
     let mut differences = Vec::new();
     for phase in ["framed", "cold"] {
-        let dir = isolated_example("af-");
-        stage_actor_probe(&dir, phase);
-        let log = dir.join(&relative_log);
-        fs::create_dir_all(log.parent().unwrap()).unwrap();
-        fs::write(&log, &seed).unwrap();
-        let resumed = run_with_env(
-            &dir,
-            &[
-                "--frontend",
-                "cli",
-                "--resume",
-                id,
-                "--prompt",
-                "must never be submitted",
-            ],
-            &[("NEFOR_TEST_FILE_ONLY_PHASE", phase)],
-        );
+        let (dir, resumed) =
+            open_from_log(&relative_log, &seed, id, phase, "must never be submitted");
         success(&resumed);
         let actual = report(&dir);
         assert_eq!(actual["session_id"], id);
@@ -6990,4 +7019,80 @@ mock.serve { respond = function() return mock.text('nonempty durable actor witne
         fs::remove_dir_all(dir).unwrap();
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+
+    let prompt = "continue from the durable actor witness";
+    let answer = "continued actor witness answer";
+    let (dir, continued) = open_from_log(&relative_log, &seed, id, "continue", prompt);
+    assert_eq!(success(&continued).trim(), answer);
+    let before = report(&dir);
+    assert_eq!(before["session_id"], id);
+    assert_eq!(before["manager"], live["manager"]);
+    assert_eq!(before["loop"], live["loop"]);
+    assert_eq!(before["provider_contexts"], live["provider_contexts"]);
+    assert_eq!(before["submitted"], 0);
+    assert!(
+        before["effects"].as_object().unwrap().is_empty(),
+        "{before}"
+    );
+    let after = read_json(&dir, "actor-after-turn.json");
+    assert_eq!(after["submitted"], 1);
+    assert!(after["effects_at_submission"]
+        .as_object()
+        .unwrap()
+        .is_empty());
+    assert_eq!(after["effects"]["conversation.provider.invoke"], 1);
+    let request = read_json(&dir, "actor-continuation-request.jsonl");
+    assert_eq!(request["model"], live["loop"]["selection"]["model"]);
+    let mut expected = vec![
+        ("user", "durable actor witness question"),
+        ("assistant", "nonempty durable actor witness"),
+        ("user", prompt),
+    ];
+    assert_semantic_messages(&request["messages"], &expected);
+
+    let continued_log = fs::read(dir.join(&relative_log)).unwrap();
+    assert!(continued_log.starts_with(&seed) && continued_log.len() > seed.len());
+    fs::remove_dir_all(dir).unwrap();
+    let (dir, reopened) = open_from_log(
+        &relative_log,
+        &continued_log,
+        id,
+        "cold",
+        "must never be submitted",
+    );
+    success(&reopened);
+    let reopened = report(&dir);
+    assert_eq!(reopened["session_id"], id);
+    assert_ne!(reopened["producer_id"], after["producer_id"]);
+    assert_eq!(reopened["submitted"], 0);
+    assert!(
+        reopened["effects"].as_object().unwrap().is_empty(),
+        "{reopened}"
+    );
+    assert_eq!(reopened["loop"]["selection"], live["loop"]["selection"]);
+    let conversation = live["manager"]["active"].as_str().unwrap();
+    assert_eq!(reopened["manager"]["active"], conversation);
+    expected.push(("assistant", answer));
+    assert_semantic_messages(&reopened["loop"]["history"], &expected);
+    assert_semantic_messages(
+        &reopened["manager"]["conversations"][conversation]["context"]["messages"],
+        &expected,
+    );
+    fs::remove_dir_all(dir).unwrap();
+
+    fn assert_semantic_messages(messages: &Value, expected: &[(&str, &str)]) {
+        let messages: Vec<_> = messages
+            .as_array()
+            .unwrap_or_else(|| panic!("not messages: {messages}"))
+            .iter()
+            .filter_map(|message| match message["role"].as_str() {
+                Some(role @ ("user" | "assistant")) => Some((
+                    role,
+                    message["content"].as_str().expect("text fixture message"),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, expected);
+    }
 }
