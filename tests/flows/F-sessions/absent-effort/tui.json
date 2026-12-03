@@ -1,0 +1,116 @@
+{
+  "name": "F-sessions restore absent reasoning effort",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "exec bash \"$NEFOR_FLOW_DIR/launch.sh\""
+    ],
+    "cwd": ".",
+    "cols": 150,
+    "rows": 42
+  },
+  "steps": [
+    {
+      "kind": "wait_text",
+      "text": "prior-model",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "paste",
+      "text": "Before switching provider"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Answer from prior-model",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "paste",
+      "text": "/model effortless effortless-model"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "effortless-model",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "paste",
+      "text": "│ effortless-model"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Answer from effortless-model",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "paste",
+      "text": "/quit"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Reopen generation from session file",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "resize",
+      "cols": 151,
+      "rows": 42
+    },
+    {
+      "kind": "wait_text",
+      "text": "Answer from effortless-model",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "paste",
+      "text": "Continue the reopened session"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Continued answer from effortless-model",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "wait_idle",
+      "idle_ms": 700,
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "paste",
+      "text": "/quit"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_exit",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "assert_exit_code",
+      "expected": 0
+    }
+  ]
+}
