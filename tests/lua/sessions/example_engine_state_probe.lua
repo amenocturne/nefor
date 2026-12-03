@@ -7,6 +7,7 @@ local frames = require('libs.sessions.replay')
 local replay = frames.reader()
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
+local conversation_protocol = require('nefor.conversation_protocol')
 local loop_protocol = require('nefor.agentic_loop_protocol')
 local provider_protocol = require('nefor.provider_protocol')
 local tool_protocol = require('nefor.tool_protocol')
@@ -21,6 +22,7 @@ local resume_ready, lead_ready, probe_sent = false, false, false
 local opening, opened, ready, expected_opening
 local effects_at_submission
 local finish_observation
+local context_request_id, manager_reply
 local submitted = 0
 local latest_history
 local spawn_actor, spawn_physical = actor.spawn, nefor.plugins.spawn
@@ -59,7 +61,12 @@ providers.spawn_spec = function(name, ...)
       if saw_probe and not provider_at_probe[name] then
         provider_at_probe[name] = true
         for peer in pairs(history) do if not provider_at_probe[peer] then return end end
-        nefor.engine.defer(finish_observation)
+        nefor.engine.defer(function()
+          context_request_id = 'fixture.context:' .. assert(actors.sessions.producer_id())
+          emit('fixture', 'conversation-manager', conversation_protocol.context_request {
+            request_id = context_request_id, scope = 'active_lead',
+          })
+        end)
       end
     end
   end
@@ -96,7 +103,7 @@ local function inspect(path)
   assert(f:write(nefor.json.encode({ session_id = recorder.current_id(), producer_id = recorder.producer_id(),
     actors = roster, native_peers = physical, source_tools = source_tools, registrations = registrations,
     manager = { active = active, conversations = conversations }, loop = { history = loop.history(), selection = loop.model_snapshot() },
-    provider_contexts = local_context, effects = effects, lead_hosts = lead_hosts, submitted = submitted, effects_at_submission = effects_at_submission }), '\n'))
+    manager_reply = manager_reply, provider_contexts = local_context, effects = effects, lead_hosts = lead_hosts, submitted = submitted, effects_at_submission = effects_at_submission }), '\n'))
   assert(f:close())
 end
 
@@ -138,6 +145,12 @@ nefor.bus.on_event('*', function(row)
     opening, opened, resume_ready = b, false, false
   elseif control == sessions.resume_ended.kind and frames.same_opening(opening, b) then
     opened = true
+  end
+  if context_request_id and b.request_id == context_request_id and decoded.decoded.from == 'conversation-manager'
+      and (b.kind == conversation_protocol.context_snapshot.kind or b.kind == conversation_protocol.query_rejected.kind) then
+    assert(not manager_reply, 'duplicate reply to fresh context request')
+    manager_reply = copy(b)
+    nefor.engine.defer(finish_observation)
   end
   if b.kind == tool_protocol.registered.kind and decoded.decoded.from == 'tool-gate' then
     registrations = {}

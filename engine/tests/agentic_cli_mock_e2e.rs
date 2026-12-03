@@ -7097,6 +7097,15 @@ end }
     );
     assert_eq!(success(&first).trim(), "nonempty durable actor witness");
     let live = report(&live_dir);
+    let conversation = live["manager"]["active"].as_str().unwrap();
+    let live_context = &live["manager"]["conversations"][conversation]["context"];
+    let live_usage = &live_context["latest_response_usage"];
+    assert_eq!(live_usage["kind"], "completed_response");
+    // The existing mock reports one output token per byte and zero input tokens.
+    assert_eq!(
+        live_usage["total_tokens"],
+        "nonempty durable actor witness".len()
+    );
     assert_eq!(live["loop"]["selection"]["model"], "file-origin-model");
     let id = live["session_id"].as_str().unwrap();
     let relative_log = Path::new("data/nefor/sessions").join(format!("{id}.jsonl"));
@@ -7121,6 +7130,33 @@ end }
         let actual = report(&dir);
         assert_eq!(actual["session_id"], id);
         assert_ne!(actual["producer_id"], live["producer_id"]);
+        assert_eq!(actual["submitted"], 0, "{phase}");
+        let reply = &actual["manager_reply"];
+        let request_id = format!(
+            "fixture.context:{}",
+            actual["producer_id"].as_str().unwrap()
+        );
+        assert!(!seed
+            .windows(request_id.len())
+            .any(|window| window == request_id.as_bytes()));
+        assert_eq!(reply["request_id"], request_id, "{phase}: {reply}");
+        assert_eq!(
+            reply["kind"], "conversation.context.snapshot",
+            "{phase}: {reply}"
+        );
+        assert_eq!(reply["found"], true, "{phase}: {reply}");
+        assert_eq!(reply["conversation_id"], conversation, "{phase}");
+        for field in [
+            "latest_response_usage",
+            "messages",
+            "history_id",
+            "watermark",
+        ] {
+            assert_eq!(
+                reply["context"][field], live_context[field],
+                "{phase}: {field}"
+            );
+        }
         let new_hosts = actual["lead_hosts"].as_object().unwrap();
         assert_eq!(new_hosts.len(), 1, "{phase}: one fresh idle lead host");
         for id in new_hosts.keys() {
@@ -7204,7 +7240,6 @@ end }
         "{reopened}"
     );
     assert_eq!(reopened["loop"]["selection"], live["loop"]["selection"]);
-    let conversation = live["manager"]["active"].as_str().unwrap();
     assert_eq!(reopened["manager"]["active"], conversation);
     expected.push(("assistant", answer));
     assert_semantic_messages(&reopened["loop"]["history"], &expected);
