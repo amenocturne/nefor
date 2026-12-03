@@ -21,6 +21,9 @@ use super::executor_delivery::{
     DeliveryOutcome, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER, DELIVERY_OUTCOME,
 };
 use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
+use super::executor_shutdown::{
+    ShutdownAdmission, ShutdownRequest, ShutdownResponse, SHUTDOWN, SHUTDOWN_OUTCOME,
+};
 use super::transport::{BoxedReader, BoxedWriter};
 
 pub(crate) struct BootRequest {
@@ -44,7 +47,10 @@ type Reply = Result<AppendOutcome, BeginError>;
 type DeliveryReply = Result<DeliveryOutcome, BeginError>;
 type PluginsReply = Result<Result<Vec<PluginName>, UnknownReason>, BeginError>;
 
+type ShutdownReply = Result<Result<ShutdownAdmission, UnknownReason>, BeginError>;
+
 enum Operation {
+    Shutdown(i32, String, u64, oneshot::Sender<ShutdownReply>),
     Append(AppendOperation, oneshot::Sender<Reply>),
     Deliver(String, DirectedDelivery, oneshot::Sender<DeliveryReply>),
     Plugins(oneshot::Sender<PluginsReply>),
@@ -122,6 +128,20 @@ impl AppendClient {
     pub(crate) fn plugins_blocking(&self, deadline: Instant) -> PluginsReply {
         let (reply, result) = oneshot::channel();
         self.enqueue(Operation::Plugins(reply), deadline)?;
+        result
+            .blocking_recv()
+            .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
+    }
+
+    pub(crate) fn shutdown_blocking(
+        &self,
+        code: i32,
+        reason: String,
+        grace_ms: u64,
+        deadline: Instant,
+    ) -> ShutdownReply {
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Operation::Shutdown(code, reason, grace_ms, reply), deadline)?;
         result
             .blocking_recv()
             .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
@@ -336,6 +356,11 @@ fn boot_read_end(frame: Option<(ConnectionId, ConnectionInbound)>) -> StdioEnd {
 }
 
 enum PendingReply {
+    Shutdown(
+        NonZeroU64,
+        oneshot::Sender<ShutdownReply>,
+        Option<Result<ShutdownAdmission, UnknownReason>>,
+    ),
     Plugins(
         NonZeroU64,
         oneshot::Sender<PluginsReply>,
@@ -363,6 +388,7 @@ impl Pending {
                 PendingReply::Append(_, outcome) => outcome.is_some(),
                 PendingReply::Deliver(_, _, outcome) => outcome.is_some(),
                 PendingReply::Plugins(_, _, outcome) => outcome.is_some(),
+                PendingReply::Shutdown(_, _, outcome) => outcome.is_some(),
             }
     }
 
@@ -373,6 +399,9 @@ impl Pending {
                 let _ = reply.send(Ok(
                     outcome.unwrap_or(AppendOutcome::Unknown(UnknownReason::Disconnected))
                 ));
+            }
+            PendingReply::Shutdown(_, reply, outcome) => {
+                let _ = reply.send(Ok(outcome.unwrap_or(Err(UnknownReason::Disconnected))));
             }
             PendingReply::Plugins(_, reply, outcome) => {
                 let _ = reply.send(Ok(outcome.unwrap_or(Err(UnknownReason::Disconnected))));
@@ -390,7 +419,14 @@ fn is_runtime_control(line: &str) -> bool {
     serde_json::from_str::<Value>(line).ok().is_some_and(|env| {
         matches!(
             env["body"]["kind"].as_str(),
-            Some(DELIVER | DELIVERY_OUTCOME | PLUGINS | PLUGINS_OUTCOME)
+            Some(
+                DELIVER
+                    | DELIVERY_OUTCOME
+                    | PLUGINS
+                    | PLUGINS_OUTCOME
+                    | SHUTDOWN
+                    | SHUTDOWN_OUTCOME
+            )
         )
     })
 }
@@ -467,6 +503,7 @@ async fn drive(
                         PendingReply::Append(_, outcome) => *outcome = matcher.expire(Instant::now().into_std()),
                         PendingReply::Deliver(_, _, outcome) => *outcome = Some(DeliveryOutcome::Unknown(UnknownReason::Deadline)),
                         PendingReply::Plugins(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
+                        PendingReply::Shutdown(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
                     }
                 }
             }
@@ -485,6 +522,13 @@ async fn drive(
                             if id == connection && outcome.is_none() && Instant::now() < *deadline {
                                 if let Some(response) = DeliveryResponse::decode(&line).filter(|response| response.request_id == *request_id) {
                                     *outcome = Some(DeliveryOutcome::Admission(response.admission));
+                                }
+                            }
+                        }
+                        if let Some(Pending { deadline, reply: PendingReply::Shutdown(request_id, _, outcome), .. }) = &mut pending {
+                            if id == connection && outcome.is_none() && Instant::now() < *deadline {
+                                if let Some(response) = ShutdownResponse::decode(&line).filter(|response| response.request_id == *request_id) {
+                                    *outcome = Some(Ok(response.admission));
                                 }
                             }
                         }
@@ -524,6 +568,10 @@ async fn drive(
                         Ok(line) => (line, PendingReply::Append(reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },
+                    Operation::Shutdown(code, reason, grace_ms, reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| ShutdownRequest { request_id, code, reason, grace_ms }.encode()) {
+                        Ok((id, line)) => (line, PendingReply::Shutdown(id, reply, None)),
+                        Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
+                    },
                     Operation::Plugins(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| PluginsRequest { request_id }.encode()) {
                         Ok((id, line)) => (line, PendingReply::Plugins(id, reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
@@ -552,6 +600,9 @@ async fn drive(
     while let Ok(request) = requests.try_recv() {
         match request.operation {
             Operation::Append(_, reply) => {
+                let _ = reply.send(Err(BeginError::Closed));
+            }
+            Operation::Shutdown(_, _, _, reply) => {
                 let _ = reply.send(Err(BeginError::Closed));
             }
             Operation::Plugins(reply) => {

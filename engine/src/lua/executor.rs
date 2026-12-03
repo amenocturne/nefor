@@ -25,6 +25,7 @@ use super::{
         bus::{dispatch_subscriptions, EventSubscriptions},
         engine::{
             install_defer, install_delivery, install_plugin_list, install_seed, install_send,
+            install_shutdown,
         },
         install_bus,
         plugins::install_boot_plugins,
@@ -46,6 +47,7 @@ use crate::ncp::{
     },
     executor_delivery::{DeliveryAdmission, DeliveryOutcome, DirectedDelivery},
     executor_replay::{LogFrame, PeerInput, ReplayCursor},
+    executor_shutdown::ShutdownAdmission,
     executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd},
     transport::{BoxedReader, BoxedWriter},
 };
@@ -345,6 +347,35 @@ fn run_owner(
         }
     })?;
     if ready.is_some() {
+        let shutdown = Arc::clone(&append);
+        install_shutdown(&lua, &engine, move |lua, code, reason, grace_ms| {
+            if !log_is_live(lua) {
+                return Err(mlua::Error::runtime(
+                    "shutdown not submitted: ordered log is not live",
+                ));
+            }
+            // Success acknowledges the request only, not process exit or drain.
+            let message = match shutdown.shutdown_blocking(
+                code,
+                reason,
+                grace_ms,
+                Instant::now() + append_budget,
+            ) {
+                Ok(Ok(ShutdownAdmission::Accepted)) => return Ok(()),
+                Ok(Ok(ShutdownAdmission::InvalidRequest)) => {
+                    "shutdown not admitted: invalid request".into()
+                }
+                Ok(Ok(ShutdownAdmission::ReplayIncomplete)) => {
+                    "shutdown not admitted: replay incomplete".into()
+                }
+                Ok(Ok(ShutdownAdmission::Unavailable)) => {
+                    "shutdown not admitted: lifecycle unavailable".into()
+                }
+                Ok(Err(reason)) => format!("shutdown admission unknown: {}", reason.as_str()),
+                Err(error) => format!("shutdown not submitted: {error}"),
+            };
+            Err(mlua::Error::runtime(message))
+        })?;
         let membership = Arc::clone(&append);
         install_plugin_list(&lua, &engine, move |lua| {
             if !log_is_live(lua) {

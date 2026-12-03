@@ -100,6 +100,17 @@ Some("owned-child-deadline") => {
                     assert_eq!(bytes, " Ж\0raw \nfirst\nsecond\n".as_bytes());
                     std::fs::write(dir.join("received"), bytes).unwrap();
                 }
+                Some("owned-shutdown-peer") => {
+                    let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
+                    std::fs::write(dir.join("peer-started"), []).unwrap();
+                    wait_for_marker(&dir, "request-close").await;
+                    println!("request-close");
+                    io::stdout().flush().unwrap();
+                    assert_eq!(io::stdin().read_line(&mut String::new()).unwrap(), 0);
+                    std::fs::write(dir.join("peer-eof"), []).unwrap();
+                    wait_for_marker(&dir, "peer-exit").await;
+                    std::process::exit(19);
+                }
                 Some("owned-ingress-peer") => {
                     println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
                     io::stdout().flush().unwrap();
@@ -154,6 +165,12 @@ Some("owned-child-deadline") => {
                         timeout(TEST_LIMIT, missing_tail_receipt(mode)).await.expect("attachment did not settle");
                         println!("ok: {mode} leaves attachment unknown, with no retry or readiness");
                     }
+                    timeout(TEST_LIMIT, real_shutdown()).await.expect("detached shutdown did not settle");
+                    println!("ok: owned Lua requested cooperative shutdown; receipt, OS waits and drain are separate");
+                    for mode in ["shutdown-timeout", "shutdown-eof"] {
+                        timeout(TEST_LIMIT, missing_shutdown_reply(mode)).await.expect("unconfirmed shutdown did not settle");
+                        println!("ok: {mode} leaves shutdown unknown, with no retry");
+                    }
                     timeout(TEST_LIMIT, real_peer_ingress()).await.expect("detached ingress did not settle");
                     println!("ok: owned peer stdout reaches the original NCP wrapper in detached Lua");
                     timeout(TEST_LIMIT, real_membership()).await.expect("detached membership did not settle");
@@ -205,6 +222,8 @@ Some("owned-child-deadline") => {
             .join("tests/owned_lua_executor/config")
             .join(if mode.starts_with("delivery-") {
                 "delivery.lua"
+            } else if mode.starts_with("shutdown-") {
+                "shutdown.lua"
             } else if mode == "ingress" {
                 "ingress.lua"
             } else if mode == "membership" {
@@ -252,7 +271,10 @@ Some("owned-child-deadline") => {
             ExecutorConfig {
                 data_dir: DataDir::new(dir),
                 engine_executable: "/bin/sh".into(),
-                append_budget: if matches!(mode.as_str(), "tail-timeout" | "delivery-timeout") {
+                append_budget: if matches!(
+                    mode.as_str(),
+                    "tail-timeout" | "delivery-timeout" | "shutdown-timeout"
+                ) {
                     Duration::from_millis(500)
                 } else {
                     Duration::from_secs(2)
@@ -287,6 +309,135 @@ Some("owned-child-deadline") => {
                 .to_string(),
         ]);
         command
+    }
+
+    async fn wait_for_marker(dir: &std::path::Path, marker: &str) {
+        timeout(Duration::from_secs(3), async {
+            while !dir.join(marker).exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("missing marker {marker}"));
+    }
+
+    async fn real_shutdown() {
+        use std::sync::atomic::Ordering;
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
+        let (code, accepted) = broker.requested_exit_code_handle();
+        let dir = tempfile::tempdir().unwrap();
+        let run = broker.run_with_config_boot(
+            name("config-lua"),
+            delivery_config(dir.path(), "shutdown-real"),
+            vec![],
+            Duration::from_secs(2),
+        );
+        tokio::pin!(run);
+        let while_peer_is_alive = async {
+            wait_for_marker(dir.path(), "peer-started").await;
+            assert!(!accepted.load(Ordering::SeqCst));
+            assert!(shared.lock().unwrap().event_log.is_empty());
+            std::fs::write(dir.path().join("request-close"), []).unwrap();
+            wait_for_marker(dir.path(), "accepted").await;
+            wait_for_marker(dir.path(), "peer-eof").await;
+            assert!(accepted.load(Ordering::SeqCst));
+            assert_eq!(code.load(Ordering::SeqCst), 37);
+            let state = shared.lock().unwrap();
+            assert_eq!(state.event_log[0].payload, "fixture.before_shutdown");
+            assert!(state.event_log.iter().skip(1).all(|row| {
+                let env: Value = serde_json::from_str(&row.payload).unwrap();
+                env["body"]["kind"] == "engine.plugin_process_terminated"
+                    && env["body"]["plugin"] == "config-lua"
+            }));
+        };
+        tokio::select! {
+            end = &mut run => panic!("broker finished before the peer was released: {end:?}"),
+            () = while_peer_is_alive => {}
+        }
+        std::fs::write(dir.path().join("peer-exit"), []).unwrap();
+        assert!(matches!(
+            run.await.unwrap(),
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                outcome: Some(ExitOutcome::CleanExit),
+                forced: false,
+                ..
+            })
+        ));
+        let state = shared.lock().unwrap();
+        assert_eq!(
+            state.event_log.len(),
+            3,
+            "only the confirmed effect and two OS waits"
+        );
+        let peer = state.event_log[1..]
+            .iter()
+            .map(|row| serde_json::from_str::<Value>(&row.payload).unwrap())
+            .find(|env| env["body"]["plugin"] == "shutdown-peer")
+            .unwrap();
+        assert_eq!(
+            peer["body"]["outcome"],
+            json!({"kind": "exit_code", "code": 19})
+        );
+    }
+
+    async fn missing_shutdown_reply(mode: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let transport = spawn_plugin(&PluginSpec {
+            name: name("controlled-shutdown"),
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(delivery_config(dir.path(), mode)),
+        })
+        .unwrap();
+        let _terminate = transport.terminate;
+        let mut reads = BufReader::new(transport.reader).lines();
+        let mut writer = transport.writer;
+        let ready: Value =
+            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
+        let acceptance = envelope(
+            PluginName::engine(),
+            json!({"kind": "engine.executor.boot_accepted"}),
+        );
+        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
+        let trigger = log_delivery(json!({"phase": "live", "position": 1,
+            "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": "request-close"}}));
+        writer
+            .write_all(format!("{acceptance}\n{marker}\n{trigger}\n").as_bytes())
+            .await
+            .unwrap();
+        let request: Value =
+            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            request["body"],
+            json!({"kind": "engine.executor.shutdown", "request_id": 1,
+            "code": 37, "reason": "fixture requested close", "grace_ms": 1800})
+        );
+        for (origin, request_id) in [(PluginName::engine(), 2), (name("ordinary-peer"), 1)] {
+            let unrelated = envelope(
+                origin,
+                json!({"kind": "engine.executor.shutdown_outcome",
+                "request_id": request_id, "admission": "accepted"}),
+            );
+            writer
+                .write_all(format!("{unrelated}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        if mode == "shutdown-timeout" {
+            wait_for_marker(dir.path(), "unknown").await;
+        }
+        drop(writer);
+        assert_eq!(
+            reads.next_line().await.unwrap(),
+            None,
+            "no retry or fallback append"
+        );
+        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
+        assert!(
+            dir.path().join("unknown").exists(),
+            "Lua saw unknown rather than acceptance"
+        );
     }
 
     async fn real_peer_ingress() {

@@ -32,6 +32,7 @@ pub(crate) mod executor_boot;
 pub(crate) mod executor_delivery;
 mod executor_membership;
 pub(crate) mod executor_replay;
+pub(crate) mod executor_shutdown;
 pub mod executor_stdio;
 pub mod runner;
 pub mod spawn;

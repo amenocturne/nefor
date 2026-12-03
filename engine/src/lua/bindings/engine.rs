@@ -505,7 +505,20 @@ pub(crate) fn install_engine_ops(
     // shutdown policy. All fields are explicit; the broker applies first-request
     // semantics to the complete request.
     let ops_for_shutdown = Arc::clone(&ops);
-    let shutdown_fn = lua.create_function(move |_, request: Table| {
+    install_shutdown(lua, &engine, move |_, code, reason, grace_ms| {
+        ops_for_shutdown.request_shutdown(code, reason, grace_ms);
+        Ok(())
+    })?;
+
+    Ok(())
+}
+
+pub(crate) fn install_shutdown(
+    lua: &Lua,
+    engine: &Table,
+    submit: impl Fn(&Lua, i32, String, u64) -> mlua::Result<()> + mlua::MaybeSend + 'static,
+) -> mlua::Result<()> {
+    let shutdown_fn = lua.create_function(move |lua, request: Table| {
         let code = request
             .get::<i64>("code")
             .map_err(|_| mlua::Error::runtime("nefor.engine.shutdown: code must be an integer"))?;
@@ -528,12 +541,9 @@ pub(crate) fn install_engine_ops(
         let grace_ms = u64::try_from(grace_ms).map_err(|_| {
             mlua::Error::runtime("nefor.engine.shutdown: grace_ms must be a non-negative integer")
         })?;
-        ops_for_shutdown.request_shutdown(code, reason, grace_ms);
-        Ok(())
+        submit(lua, code, reason, grace_ms)
     })?;
-    engine.set("shutdown", shutdown_fn)?;
-
-    Ok(())
+    engine.set("shutdown", shutdown_fn)
 }
 
 #[cfg(test)]

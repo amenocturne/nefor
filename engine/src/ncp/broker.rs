@@ -48,6 +48,7 @@ use super::executor_delivery::{
 };
 use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
 use super::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG, PEER_INPUT};
+use super::executor_shutdown::{self, ShutdownAdmission, ShutdownResponse};
 use crate::event_log::{LogEntry, Origin};
 use crate::events::{EventBus, EventName, EventPayload, SHUTDOWN};
 use crate::lua::bindings::{EngineOps, SendTarget};
@@ -111,7 +112,11 @@ impl ShutdownRequestSink {
             .is_ok()
         {
             self.code.store(request.code, Ordering::SeqCst);
-            if let Err(error) = self.shutdown.0.try_send(request.clone()) {
+            if let Err(error) = self
+                .shutdown
+                .0
+                .try_send(ShutdownSignal::Local(request.clone()))
+            {
                 tracing::warn!(?request, %error, "engine shutdown channel rejected request");
             }
         } else {
@@ -128,6 +133,16 @@ pub struct ShutdownRequest {
     pub code: i32,
     pub reason: String,
     pub grace_ms: u64,
+}
+
+#[derive(Debug)]
+enum ShutdownSignal {
+    Local(ShutdownRequest),
+    Executor {
+        connection: ConnectionId,
+        request_id: NonZeroU64,
+        request: ShutdownRequest,
+    },
 }
 
 impl BrokerShared {
@@ -383,8 +398,8 @@ pub struct Broker {
     writer_tx: mpsc::Sender<ConnectionId>,
     writer_rx: mpsc::Receiver<ConnectionId>,
     /// Triggered only after Lua composition has completed its shutdown policy.
-    shutdown_rx: mpsc::Receiver<ShutdownRequest>,
-    shutdown_tx: mpsc::Sender<ShutdownRequest>,
+    shutdown_rx: mpsc::Receiver<ShutdownSignal>,
+    shutdown_tx: mpsc::Sender<ShutdownSignal>,
     /// External interrupt observations are facts, not teardown authority. The
     /// broker reports them to Lua while every surviving plugin remains live.
     interrupt_rx: mpsc::Receiver<()>,
@@ -548,7 +563,7 @@ impl Broker {
         let (inbound_tx, inbound_rx) = mpsc::channel(1024);
         let (exit_tx, exit_rx) = mpsc::channel(64);
         let (writer_tx, writer_rx) = mpsc::channel(64);
-        let (shutdown_tx, shutdown_rx) = mpsc::channel::<ShutdownRequest>(4);
+        let (shutdown_tx, shutdown_rx) = mpsc::channel::<ShutdownSignal>(4);
         let (interrupt_tx, interrupt_rx) = mpsc::channel::<()>(4);
 
         // Install the shutdown-request sink so `nefor.engine.shutdown { code, reason, grace_ms }` can
@@ -1455,11 +1470,13 @@ impl Broker {
                             }));
                             self.drain_engine_envelopes();
                         }
-                        Some(request) = self.shutdown_rx.recv(), if shutdown_grace.is_none() => {
-                            tracing::info!(code = request.code, reason = %request.reason, grace_ms = request.grace_ms, "engine shutdown requested");
-                            shutdown_grace = Some(request.grace_ms);
-                            shutdown_deadline = Some(Instant::now() + Duration::from_millis(request.grace_ms));
-                            self.begin_shutdown();
+                        Some(signal) = self.shutdown_rx.recv(), if shutdown_grace.is_none() => {
+                            if let Some((request, deadline)) = self.accept_shutdown(signal) {
+                                tracing::info!(code = request.code, reason = %request.reason, grace_ms = request.grace_ms, "engine shutdown requested");
+                                shutdown_grace = Some(request.grace_ms);
+                                shutdown_deadline = Some(deadline);
+                                self.begin_shutdown();
+                            }
                         }
                         _ = tokio::time::sleep(sleep_dur) => {
                             // Loop iteration to re-check shutdown or advance a deferred task.
@@ -1628,7 +1645,7 @@ impl Broker {
                             self.handle_executor_append(id, request_id, &line);
                         }
                     }
-                    Some(DELIVER | PLUGINS)
+                    Some(kind @ (DELIVER | PLUGINS | executor_shutdown::SHUTDOWN))
                         if self
                             .executor
                             .as_ref()
@@ -1639,21 +1656,15 @@ impl Broker {
                             .and_then(Value::as_u64)
                             .and_then(NonZeroU64::new)
                         {
-                            self.handle_executor_runtime(
-                                id,
-                                request_id,
-                                &line,
-                                body.and_then(|body| body.get("kind"))
-                                    .and_then(Value::as_str)
-                                    == Some(PLUGINS),
-                            );
+                            self.handle_executor_runtime(id, request_id, &line, kind);
                         }
                     }
-                    Some(DELIVERY_OUTCOME | PLUGINS_OUTCOME)
-                        if self
-                            .executor
-                            .as_ref()
-                            .is_some_and(|exec| exec.config_runtime.is_some()) => {}
+                    Some(
+                        DELIVERY_OUTCOME | PLUGINS_OUTCOME | executor_shutdown::SHUTDOWN_OUTCOME,
+                    ) if self
+                        .executor
+                        .as_ref()
+                        .is_some_and(|exec| exec.config_runtime.is_some()) => {}
                     // A child never supplies its own append outcome.
                     Some(
                         EXECUTOR_APPEND_OUTCOME
@@ -1738,7 +1749,7 @@ impl Broker {
         id: ConnectionId,
         request_id: NonZeroU64,
         line: &str,
-        plugins: bool,
+        kind: &str,
     ) {
         let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
             return;
@@ -1762,7 +1773,38 @@ impl Broker {
             .replay
             .as_ref()
             .is_some_and(|replay| replay.marker_sent);
-        if plugins {
+        if kind == executor_shutdown::SHUTDOWN {
+            let admission = if !live {
+                ShutdownAdmission::ReplayIncomplete
+            } else if let Some(request) = executor_shutdown::ShutdownRequest::decode(line)
+                .filter(|request| !request.reason.is_empty())
+            {
+                let request = ShutdownRequest {
+                    code: request.code,
+                    reason: request.reason,
+                    grace_ms: request.grace_ms,
+                };
+                if self
+                    .shutdown_tx
+                    .try_send(ShutdownSignal::Executor {
+                        connection: id,
+                        request_id,
+                        request,
+                    })
+                    .is_ok()
+                {
+                    // Enqueue is not acceptance. The lifecycle loop arbitrates
+                    // first request vs. cutoff, and sends the reply if selected.
+                    return;
+                }
+                ShutdownAdmission::Unavailable
+            } else {
+                ShutdownAdmission::InvalidRequest
+            };
+            self.reply_executor_shutdown(id, request_id, admission);
+            return;
+        }
+        if kind == PLUGINS {
             if live && PluginsRequest::decode(line).is_some() {
                 let names = BrokerOps::new(Arc::clone(&self.shared)).plugins();
                 if let Ok(line) = (PluginsResponse { request_id, names }).encode() {
@@ -2127,6 +2169,67 @@ impl Broker {
 
     // ---- helpers ----------------------------------------------------------
 
+    fn reply_executor_shutdown(
+        &self,
+        id: ConnectionId,
+        request_id: NonZeroU64,
+        admission: ShutdownAdmission,
+    ) {
+        if let Some(executor) = self.executor.as_ref().filter(|exec| exec.connection == id) {
+            if let Ok(line) = (ShutdownResponse {
+                request_id,
+                admission,
+            })
+            .encode()
+            {
+                // The response is private, not a journal row, and is queued ahead
+                // of Close. Losing it never replays or rolls back the request.
+                let _ = executor
+                    .writer
+                    .send(ConnectionOutbound::SendLosslessBatch(vec![line]));
+            }
+        }
+    }
+
+    fn accept_shutdown(&self, signal: ShutdownSignal) -> Option<(ShutdownRequest, Instant)> {
+        match signal {
+            ShutdownSignal::Local(request) => {
+                let deadline = Instant::now() + Duration::from_millis(request.grace_ms);
+                Some((request, deadline))
+            }
+            ShutdownSignal::Executor {
+                connection,
+                request_id,
+                request,
+            } => {
+                if self.accepted_ingress_remaining.is_some()
+                    || !self
+                        .conns_by_id
+                        .get(&connection)
+                        .is_some_and(|record| !record.closing)
+                {
+                    return None;
+                }
+                let Some(deadline) =
+                    Instant::now().checked_add(Duration::from_millis(request.grace_ms))
+                else {
+                    self.reply_executor_shutdown(
+                        connection,
+                        request_id,
+                        ShutdownAdmission::InvalidRequest,
+                    );
+                    return None;
+                };
+                use std::sync::atomic::Ordering;
+                self.exit_code_slot.store(request.code, Ordering::SeqCst);
+                self.exit_fired.store(true, Ordering::SeqCst);
+                tracing::debug!(?connection, %request_id, "owned Lua shutdown accepted");
+                self.reply_executor_shutdown(connection, request_id, ShutdownAdmission::Accepted);
+                Some((request, deadline))
+            }
+        }
+    }
+
     fn begin_shutdown(&mut self) {
         // Emit `shutdown` on the engine-internal lifecycle bus BEFORE closing
         // any connection. Lua subscribers (the example agent's
@@ -2282,18 +2385,18 @@ impl InterruptHandle {
 
 /// Handle for requesting shutdown from outside the loop.
 #[derive(Debug, Clone)]
-pub struct ShutdownHandle(mpsc::Sender<ShutdownRequest>);
+pub struct ShutdownHandle(mpsc::Sender<ShutdownSignal>);
 
 impl ShutdownHandle {
     /// Request shutdown with a grace window in milliseconds.
     pub async fn shutdown(&self, grace_ms: u64) {
         let _ = self
             .0
-            .send(ShutdownRequest {
+            .send(ShutdownSignal::Local(ShutdownRequest {
                 code: 0,
                 reason: "external shutdown".into(),
                 grace_ms,
-            })
+            }))
             .await;
     }
 }
