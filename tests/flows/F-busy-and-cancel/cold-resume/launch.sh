@@ -15,7 +15,7 @@ export NEFOR_COLD_FLOW_STAGE=reopened
 # response that happened to paint. Only one request, from the new human turn.
 [[ $(cat cold-provider-prompts.txt) == 'Human input after cold reopen' ]]
 jq -es --slurpfile old old-session.jsonl '
-  def wire: [.[] | select(.payload) | .payload | fromjson];
+  def wire: [.[] | select(.payload) | .payload | fromjson | objects | select(.body | type == "object")];
   ($old | wire) as $before | (wire) as $all |
   ($all[:($before|length)] == $before) and
   ([ $before[] | select(.from == "mag") | .body |

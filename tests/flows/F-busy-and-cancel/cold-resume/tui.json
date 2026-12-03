@@ -25,6 +25,7 @@
     {"kind":"wait_text","text":"Cold lead answered only after human input","timeout_ms":10000},
     {"kind":"paste","text":"/quit"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_exit","timeout_ms":15000}
+    {"kind":"wait_exit","timeout_ms":15000},
+    {"kind":"assert_exit_code","expected":0}
   ]
 }
