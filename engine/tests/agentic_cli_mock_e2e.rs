@@ -6851,3 +6851,135 @@ fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
         "{feedback}"
     );
 }
+
+#[test]
+fn example_engine_owners_compare_after_a_file_only_reopen() {
+    use serde_json::Value;
+    use std::fs;
+
+    fn stage_actor_probe(dir: &Path, phase: &str) {
+        if phase == "cold" {
+            stage_provider_history_cold_import(dir, true);
+        }
+        let config = dir.join("fixture-config");
+        fs::write(
+            config.join("actor-probe.lua"),
+            include_str!("../../tests/lua/sessions/example_engine_state_probe.lua"),
+        )
+        .unwrap();
+        fs::write(
+            config.join("mock-provider/acceptance.lua"),
+            r#"
+local mock = require('libs.mock-provider')
+mock.serve { respond = function() return mock.text('nonempty durable actor witness') end }
+"#,
+        )
+        .unwrap();
+        let init = config.join("init.lua");
+        let mut source = fs::read_to_string(&init).unwrap();
+        let marker = "local actor          = require(\"core.actor\")";
+        assert_eq!(source.matches(marker).count(), 1);
+        source = source.replace(
+            marker,
+            &format!("{marker}\ndofile(EXAMPLE_ROOT .. '/actor-probe.lua')"),
+        );
+        if phase != "live" {
+            // CLI parsing asks for a prompt. Suppress only the copied CLI
+            // submitter so observation cannot mutate a resumed conversation.
+            let marker = "startup_request_id, cli_err = require(\"libs.cli\").start {";
+            assert_eq!(source.matches(marker).count(), 1);
+            source = source.replace(marker, &format!("{marker}\n"));
+            let start = source.find(marker).unwrap();
+            let end = source[start..]
+                .find("  if cli_err then return stop_startup(cli_err) end")
+                .unwrap()
+                + start;
+            source.replace_range(
+                start..end,
+                "startup_request_id = 'passive-file-only-observation'\n",
+            );
+        }
+        fs::write(init, source).unwrap();
+    }
+
+    fn report(dir: &Path) -> Value {
+        let bytes = fs::read(dir.join("actor-observation.json")).expect("read actor observation");
+        serde_json::from_slice(&bytes).expect("actor observation JSON")
+    }
+
+    let live_dir = isolated_example("af-");
+    stage_actor_probe(&live_dir, "live");
+    let first = run_with_env(
+        &live_dir,
+        &[
+            "--frontend",
+            "cli",
+            "--prompt",
+            "durable actor witness question",
+        ],
+        &[("NEFOR_TEST_FILE_ONLY_PHASE", "live")],
+    );
+    assert_eq!(success(&first).trim(), "nonempty durable actor witness");
+    let live = report(&live_dir);
+    let id = live["session_id"].as_str().unwrap();
+    let relative_log = Path::new("data/nefor/sessions").join(format!("{id}.jsonl"));
+    let seed = fs::read(live_dir.join(&relative_log)).unwrap();
+    fs::remove_dir_all(&live_dir).unwrap();
+    assert!(!live_dir.exists());
+    assert!(live["actors"].as_object().unwrap().len() >= 10);
+    assert!(live["registrations"]
+        .as_object()
+        .unwrap()
+        .contains_key("read_file"));
+    assert!(live["provider_contexts"]
+        .as_object()
+        .unwrap()
+        .contains_key("mock-plugin"));
+    assert_eq!(live["effects"]["conversation.provider.invoke"], 1);
+    let mut differences = Vec::new();
+    for phase in ["framed", "cold"] {
+        let dir = isolated_example("af-");
+        stage_actor_probe(&dir, phase);
+        let log = dir.join(&relative_log);
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, &seed).unwrap();
+        let resumed = run_with_env(
+            &dir,
+            &[
+                "--frontend",
+                "cli",
+                "--resume",
+                id,
+                "--prompt",
+                "must never be submitted",
+            ],
+            &[("NEFOR_TEST_FILE_ONLY_PHASE", phase)],
+        );
+        success(&resumed);
+        let actual = report(&dir);
+        assert_eq!(actual["session_id"], id);
+        assert_ne!(actual["producer_id"], live["producer_id"]);
+        assert!(
+            actual["effects"].as_object().unwrap().is_empty(),
+            "{phase}: reissued work: {actual}"
+        );
+        for field in [
+            "actors",
+            "native_peers",
+            "source_tools",
+            "registrations",
+            "manager",
+            "loop",
+            "provider_contexts",
+        ] {
+            if actual[field] != live[field] {
+                differences.push(format!(
+                    "{phase}: {field}: expected {}, observed {}",
+                    live[field], actual[field]
+                ));
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
