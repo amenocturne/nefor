@@ -11,7 +11,7 @@ fn main() {
 #[cfg(unix)]
 mod unix {
     use std::{
-        io,
+        io::{self, Write},
         num::NonZeroUsize,
         os::fd::AsFd,
         sync::{Arc, Mutex},
@@ -50,7 +50,7 @@ mod unix {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             match std::env::args().nth(1).as_deref() {
                 Some("owned-child-committed") => {
-                    assert!(matches!(child(include_str!("owned_lua_executor/committed.lua"), Duration::from_secs(4)).await, LuaExecutorEnd::ChunkReturned));
+                    assert!(matches!(child(include_str!("owned_lua_executor/committed.lua"), Duration::from_secs(4)).await, LuaExecutorEnd::CallbackStopped));
                     // Fixture status only; exercise a real nonzero OS wait fact.
                     std::process::exit(23);
                 }
@@ -59,12 +59,26 @@ Some("owned-child-overflow") => {
     assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua"), Duration::from_secs(4)).await, LuaExecutorEnd::Transport(StdioEnd::DeliveryOverflow)));
 }
 Some("owned-child-deadline") => {
-                    assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua"), Duration::from_millis(500)).await, LuaExecutorEnd::ChunkReturned));
+                    assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua"), Duration::from_millis(500)).await, LuaExecutorEnd::CallbackStopped));
                 }
                 Some("owned-child-eof") => {
                     assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua"), Duration::from_secs(4)).await, LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof))));
                 }
+                Some(mode @ ("owned-child-blocked" | "owned-child-blocked-eof")) => {
+                    let directory = std::env::args().nth(2).unwrap();
+                    let source = format!("gate_dir = {}\n{}", json!(directory), include_str!("owned_lua_executor/blocked.lua"));
+                    let end = child(&source, Duration::from_secs(4)).await;
+                    if mode == "owned-child-blocked-eof" {
+                        assert!(matches!(end, LuaExecutorEnd::OwnerUnresponsive(StdioEnd::Read(ReaderEnd::Eof))));
+                        std::process::exit(24);
+                    }
+                    assert!(matches!(end, LuaExecutorEnd::CallbackStopped));
+                }
                 _ => {
+                    timeout(TEST_LIMIT, blocked_callback(false)).await.expect("blocked Lua prevented pipe progress");
+                    println!("ok: real stdio advanced while synchronous Lua exec was blocked; callbacks ran in order after settlement");
+                    timeout(TEST_LIMIT, blocked_callback(true)).await.expect("blocked Lua prevented EOF shutdown");
+                    println!("ok: EOF while native Lua call is blocked exhausts owner grace and child exits");
                     timeout(TEST_LIMIT, real_broker()).await.expect("broker and Lua child did not finish");
                     println!("ok: owned Lua child, authoritative row, ordered history/live, OS status and drain");
                     timeout(TEST_LIMIT, stalled_pipe()).await.expect("stalled child was not reaped");
@@ -103,6 +117,7 @@ Some("owned-child-deadline") => {
                 engine_executable: "/bin/sh".into(),
                 append_budget: budget,
                 delivery_capacity: NonZeroUsize::new(8).unwrap(),
+                shutdown_grace: Duration::from_secs(1),
             },
         )
         .await
@@ -306,6 +321,96 @@ Some("owned-child-deadline") => {
             PluginName::engine(),
             json!({"kind": "engine.executor.log", "delivery": delivery}),
         )
+    }
+
+    async fn blocked_callback(disconnect: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("gate");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        // Hold both ends so opening the FIFO does not itself need coordination.
+        let mut gate = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fifo)
+            .unwrap();
+        let mode = if disconnect {
+            "owned-child-blocked-eof"
+        } else {
+            "owned-child-blocked"
+        };
+        let mut command = argv(mode);
+        command.push(dir.path().to_str().unwrap().into());
+        let spec = PluginSpec {
+            name: name("blocked-lua"),
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(command),
+        };
+        let transport = spawn_plugin(&spec).unwrap();
+        let _terminate = transport.terminate;
+        let mut reads = BufReader::new(transport.reader).lines();
+        let mut writes = transport.writer;
+        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
+        writes
+            .write_all(format!("{marker}\n").as_bytes())
+            .await
+            .unwrap();
+        while !dir.path().join("entered").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if !disconnect {
+            let row = |position, payload| {
+                log_delivery(json!({"phase": "live", "position": position,
+                "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": payload}}))
+            };
+            // Neither write fits in the OS pipe. Finish both before releasing
+            // the shell: a driver co-polled with Lua would deadlock here.
+            for i in 1..=2 {
+                writes
+                    .write_all(format!("{}\n", row(i, i.to_string().repeat(256 * 1024))).as_bytes())
+                    .await
+                    .unwrap();
+            }
+            gate.write_all(b"release\n").unwrap();
+            let request: Value =
+                serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(
+                request["body"],
+                json!({"kind": "engine.executor.append", "request_id": 1,
+                "event": {"kind": "fixture.after_block"}})
+            );
+            let receipt = envelope(
+                PluginName::engine(),
+                json!({"kind": "engine.executor.append_outcome", "request_id": 1,
+                "outcome": {"kind": "appended", "position": 3}}),
+            );
+            writes
+                .write_all(format!("{}\n{receipt}\n", row(3, "confirmed".into())).as_bytes())
+                .await
+                .unwrap();
+        } else {
+            drop(writes);
+        }
+        assert_eq!(reads.next_line().await.unwrap(), None, "unexpected append");
+        let outcome = transport.exit.unwrap().await;
+        let expected = if disconnect {
+            ExitOutcome::ExitCode(24)
+        } else {
+            ExitOutcome::CleanExit
+        };
+        if outcome != expected {
+            let mut diagnostic = String::new();
+            tokio::io::AsyncReadExt::read_to_string(
+                &mut transport.stderr.unwrap(),
+                &mut diagnostic,
+            )
+            .await
+            .unwrap();
+            panic!("Lua child ended with {outcome:?}, expected {expected:?}: {diagnostic}");
+        }
     }
 
     async fn controlled_endpoint(mode: &str, reason: &str) {

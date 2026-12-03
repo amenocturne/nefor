@@ -33,6 +33,24 @@ impl AppendClient {
     /// A busy or closed connection never enqueues a second submission. The
     /// absolute deadline includes time between enqueue and the first write.
     pub async fn append(&self, event: Map<String, Value>, deadline: Instant) -> Reply {
+        self.submit(event, deadline)?
+            .await
+            .unwrap_or(Ok(AppendOutcome::Unknown(UnknownReason::Disconnected)))
+    }
+
+    /// Only for a synchronous owner thread, never the driver's runtime.
+    /// The driver settles the one-shot on receipt, deadline or disconnect.
+    pub(crate) fn append_blocking(&self, event: Map<String, Value>, deadline: Instant) -> Reply {
+        self.submit(event, deadline)?
+            .blocking_recv()
+            .unwrap_or(Ok(AppendOutcome::Unknown(UnknownReason::Disconnected)))
+    }
+
+    fn submit(
+        &self,
+        event: Map<String, Value>,
+        deadline: Instant,
+    ) -> Result<oneshot::Receiver<Reply>, BeginError> {
         if self.requests.is_closed() {
             return Err(BeginError::Closed);
         }
@@ -54,9 +72,7 @@ impl AppendClient {
                 mpsc::error::TrySendError::Closed(_) => BeginError::Closed,
                 mpsc::error::TrySendError::Full(_) => BeginError::Pending,
             })?;
-        result
-            .await
-            .unwrap_or(Ok(AppendOutcome::Unknown(UnknownReason::Disconnected)))
+        Ok(result)
     }
 }
 
@@ -241,6 +257,9 @@ async fn drive(
         }
     };
     requests.close();
+    // Publish closure to the ordered consumer before waking an RPC waiter.
+    // A buffered prefix is not a usable continuation after transport loss.
+    drop(deliveries);
     if let Some(mut active) = pending {
         let outcome = active
             .outcome

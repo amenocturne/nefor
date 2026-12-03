@@ -1,19 +1,21 @@
 local executor = nefor.executor
-local marker = executor.next_log()
-if marker.phase == "historical" then
-    assert(marker.position == 1)
-    marker = executor.next_log()
-    assert(marker.through == 1)
-end
-assert(marker.phase == "snapshot_end")
-local position, kind, reason = executor.append({kind = "fixture.unconfirmed", value = 12})
-assert(position == nil and kind == "unknown", tostring(position) .. ": " .. tostring(kind))
-if reason == "deadline" then
-    local live = executor.next_log()
-    assert(live.phase == "live" and live.position == 1 and live.row.payload == reason)
-else
-    assert(reason == "disconnected", reason)
-    assert(not pcall(executor.next_log))
-    local retry, status = executor.append({kind = "fixture.unsafe_after_loss"})
-    assert(retry == nil and status == "not_submitted")
+return function(frame)
+    if frame.phase == "historical" then
+        assert(frame.position == 1)
+    elseif frame.phase == "snapshot_end" then
+        local position, kind, reason = executor.append({kind = "fixture.unconfirmed", value = 12})
+        assert(position == nil and kind == "unknown", tostring(position) .. ": " .. tostring(kind))
+        if reason == "disconnected" then
+            local retry, status = executor.append({kind = "fixture.unsafe_after_loss"})
+            assert(retry == nil and status == "not_submitted")
+        else
+            assert(reason == "deadline", reason)
+        end
+    else
+        -- Only the quiet deadline leaves the stream open. After EOF or
+        -- overflow this callback must not receive the buffered live row.
+        assert(frame.phase == "live" and frame.position == 1 and frame.row.payload == "deadline")
+        return true
+    end
+    return false
 end
