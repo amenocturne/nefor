@@ -89,7 +89,7 @@
               name:
               let
                 # The MAG runtime crate directory is mag; mag is also the
-                # compiler CLI, not the subprocess the starter launches.
+                # compiler CLI, not the subprocess the example agent launches.
                 binary = if name == "mag" then "mag-plugin" else name;
               in
               ''
@@ -141,12 +141,12 @@
 
           nefor-agent =
             if builtins.match "[0-9a-f]{40}|[0-9a-f]{64}" buildRevision == null then
-              throw "The Nix starter needs a clean Git flake with a full revision. Use a clean checkout or run just run-example for development."
+              throw "The Nix example agent needs a clean Git flake with a full revision. Use a clean checkout or run just run-example for development."
             else
               pkgs.runCommandLocal "nefor-agent" { } ''
                 cp -r ${./examples/nefor-agent} "$out"
                 chmod u+w "$out/config"
-                ${pkgs.bash}/bin/bash ${./tools/stamp-starter-packages.sh} "$out/config/packages.lua" ${buildRevision}
+                ${pkgs.bash}/bin/bash ${./tools/stamp-example-packages.sh} "$out/config/packages.lua" ${buildRevision}
               '';
         in
         {

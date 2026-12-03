@@ -337,7 +337,7 @@ impl LuaHost {
         self.dispatch = Some(self.lua.create_registry_value(func)?);
 
         // Optional: cache `invoke_from_plugin` if `init.lua` defines one.
-        // Production starter wires this to `ncp.invoke_from_plugin`; test
+        // Production example agent wires this to `ncp.invoke_from_plugin`; test
         // harnesses that drive dispatch directly (not through inbound
         // lines) may omit it.
         if let Ok(mlua::Value::Function(f)) = globals.get::<mlua::Value>("invoke_from_plugin") {

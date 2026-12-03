@@ -1,7 +1,7 @@
 -- tests/lua/mag-kernel/adapter_test.lua — unit tests for the entry adapter
 -- factory (plugins/mag/lua/mag-kernel/factories/adapter.lua).
 --
--- Driven from engine/tests/starter_mag_kernel_test.rs (installs the minimal
+-- Driven from engine/tests/example_mag_kernel_test.rs (installs the minimal
 -- nefor.log surface, points package.path at plugins/mag/lua/mag-kernel/). Tests the
 -- factory in isolation: a capturing `emit` stands in for the kernel outbound.
 -- The adapter lifts fresh typed input into a `ProviderInput` turn and passes an

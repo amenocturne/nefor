@@ -26,7 +26,7 @@ if fixture == "mag-clean-exit" or fixture == "capability-loss" then
     end }
   end
 
-  -- Assemble the real starter, but drive its actor specs without starting peers.
+  -- Assemble the real example agent, but drive its actor specs without starting peers.
   package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
   local specs = {}
   local actor = require("core.actor")

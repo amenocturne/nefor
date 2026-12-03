@@ -1,4 +1,4 @@
--- Load the starter opinion explicitly, not from config search precedence.
+-- Load the example agent opinion explicitly, not from config search precedence.
 local common_path = assert(package.searchpath("libs.chat.common", package.path))
 local root = assert(common_path:match("^(.*)/lua/libs/chat/common.lua$"))
 package.loaded["nefor-tui"] = { util = {} }

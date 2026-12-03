@@ -1,6 +1,6 @@
 -- Lazy construction over the v4 typed topology. The topology buffers anonymous
 -- assembly state; only a complete typed input reaches routing and constructs an
--- actor. Driven from engine/tests/starter_mag_kernel_test.rs.
+-- actor. Driven from engine/tests/example_mag_kernel_test.rs.
 
 local inventory = require("inventory")
 local Registry = require("registry")

@@ -95,7 +95,7 @@ local embedded_modules = {
 local runtime_modules = { "", "workflow", "process", "path", "worktree",
   "collections", "retry", "actors" }
 
--- Inspect what the starter really sends, not a second assembly in the test.
+-- Inspect what the example agent really sends, not a second assembly in the test.
 local function mag_prompt_problem(request, role, authored_system)
   local system = request.system
   if not system then return role .. " has no system prompt" end

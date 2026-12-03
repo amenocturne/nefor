@@ -1,6 +1,6 @@
 # Configuration
 
-## Starter settings
+## Example agent settings
 
 Keep machine-local preferences in `config/local.lua`, which is ignored by Git. The file must return a table; if it fails to load, startup stops.
 
@@ -13,7 +13,7 @@ return {
 }
 ```
 
-`init.lua` selects skill folders. Use absolute paths for shared folders and relative paths for the starting directory and for projects. An agent's first dispatched tool action in a project announces the skills from its relative folders in that agent's conversation history and later model requests. The starter uses the tool's existing filesystem scope (including the Git root when applicable); there is no project selector. Starting in a subdirectory does not make the launch project a new scope. The announcement is once per project in the agent’s active history. To load a project skill, pass the announced path to `skill`. Each skill lives at `<folder>/<name>/SKILL.md` (lowercase `skill.md` also works).
+`init.lua` selects skill folders. Use absolute paths for shared folders and relative paths for the starting directory and for projects. An agent's first dispatched tool action in a project announces the skills from its relative folders in that agent's conversation history and later model requests. The example agent uses the tool's existing filesystem scope (including the Git root when applicable); there is no project selector. Starting in a subdirectory does not make the launch project a new scope. The announcement is once per project in the agent’s active history. To load a project skill, pass the announced path to `skill`. Each skill lives at `<folder>/<name>/SKILL.md` (lowercase `skill.md` also works).
 
 Edit the lead, worker, and shared text in `prompt-sources/`. `config/prompts.lua` assembles those fragments; `init.lua` adds the MAG authoring material.
 

@@ -1,5 +1,5 @@
 -- Retain already-shaped tool results beside, not in, the ordered bus.
--- The starter owns the native audience and passes its original Step payload
+-- The example agent owns the native audience and passes its original Step payload
 -- to take. Tokens and reservations are one-shot and not tool protocol data.
 local tool = require("nefor.tool_protocol")
 local M = { marker = tool.pending_result_kind }

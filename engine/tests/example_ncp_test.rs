@@ -21,7 +21,7 @@ use mlua::{Lua, Value};
 
 /// Resolve `<repo-root>/examples/nefor-agent/`. `CARGO_MANIFEST_DIR` points at the
 /// engine crate (`engine/`), so we walk up one level.
-fn starter_dir() -> PathBuf {
+fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
 
@@ -38,7 +38,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn starter_ncp_unit_tests() {
+fn example_ncp_unit_tests() {
     let lua = Lua::new();
     install_mock_engine_and_test_helpers(&lua).expect("install mocks");
     set_package_path(&lua).expect("set package.path");
@@ -185,7 +185,7 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     nefor_tbl.set("engine", engine_tbl)?;
     nefor::lua::bindings::install_json(lua, &nefor_tbl)?;
 
-    // Stub `nefor.log` so the starter modules' `nefor.log.info(...)`
+    // Stub `nefor.log` so the example agent modules' `nefor.log.info(...)`
     // diagnostic calls don't blow up at test time. Tests don't inspect
     // log output; a no-op accepting any arguments is enough.
     let log_tbl = lua.create_table()?;
@@ -277,8 +277,8 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let starter = starter_dir();
-    let starter_str = starter.display().to_string();
+    let example = example_dir();
+    let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
     let op_plugin_lua = repo_root()
@@ -291,8 +291,8 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{starter}/?.lua",
-          "{starter}/?/init.lua",
+          "{example}/?.lua",
+          "{example}/?/init.lua",
           "{op_plugin_lua}/?.lua",
           "{op_plugin_lua}/?/init.lua",
           "{tg_plugin_lua}/?.lua",
@@ -301,12 +301,12 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
           "{lua_root}/?/init.lua",
           package.path,
         }}, ";")
-        -- starter Lua code resolves sibling files relative to
+        -- example agent Lua code resolves sibling files relative to
         -- NEFOR_CONFIG_DIR; tests must set it for parity with engine
         -- startup.
-        NEFOR_CONFIG_DIR = "{starter}"
+        NEFOR_CONFIG_DIR = "{example}"
         "#,
-        starter = starter_str,
+        example = example_str,
         lua_root = lua_root_str,
         op_plugin_lua = op_plugin_lua_str,
         tg_plugin_lua = tg_plugin_lua_str,

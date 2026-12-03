@@ -2,7 +2,7 @@
 set -euo pipefail
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/provider.lua"
 export NEFOR_DEFAULT_MODEL=gpt-test
-# Opt the disposable starter into native compaction. Keep its actual input,
+# Opt the disposable example agent into native compaction. Keep its actual input,
 # lead graph, presentation, and cancellation path unchanged.
 init="$NEFOR_CONFIG_DIR/init.lua"
 awk '

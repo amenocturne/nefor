@@ -1,8 +1,8 @@
-local dispatch_starter = dispatch
+local dispatch_example = dispatch
 local hwm = 0
 function dispatch(log)
   local tail = #log
-  dispatch_starter(log)
+  dispatch_example(log)
   for i = hwm + 1, tail do
     local row = log[i]
     local ev = require('core.event').decode(row)

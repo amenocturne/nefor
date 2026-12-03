@@ -98,7 +98,7 @@ end
 -- is shared via STYLE.status_dim.
 
 local WELCOME_BANNER_LINES = {
-  "Welcome to the starter config!",
+  "Welcome to the example config!",
   "",
   "This is your average agentic workflow, but nefor can do much more than that.",
   "",

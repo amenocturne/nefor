@@ -21,7 +21,7 @@ let tools: fn(String, nefor.contracts.Toolset) -> nefor.graph.Node<ToolCalls, To
   nefor.graph.node(id, "ordinary", [nefor.graph.with_stock_toolset(actor, toolset)], [], [], input, output)
 }
 
-// Opt in to a second, one-shot reply from calls to the named workflow starter.
+// Opt in to a second, one-shot reply from calls to the named workflow example.
 // Connect workflow_result explicitly; the ToolHandle still carries the ack.
 type WorkflowToolsParams {tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy, workflow_start_tool: String}
 let tools_with_workflow_results: fn(String, nefor.contracts.Toolset, String) -> named.NamedNode = |id, toolset, workflow_start_tool| => {

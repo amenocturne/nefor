@@ -1,5 +1,5 @@
 //! Unit tests for `libs.sessions` persistence + control-event
-//! filtering, driven from Rust. Mirrors the `starter_ncp_test.rs`
+//! filtering, driven from Rust. Mirrors the `example_ncp_test.rs`
 //! harness pattern: install a stub `nefor.*` surface, point
 //! NEFOR_DATA_DIR at a tempdir, then exercise the module directly.
 
@@ -12,7 +12,7 @@ mod support;
 
 use support::ScopedEnvVar;
 
-fn starter_dir() -> PathBuf {
+fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
 
@@ -1703,8 +1703,8 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let starter = starter_dir();
-    let starter_str = starter.display().to_string();
+    let example = example_dir();
+    let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
     // `tests/lua/?.lua` makes the explicit test-only module
@@ -1715,8 +1715,8 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{starter}/?.lua",
-          "{starter}/?/init.lua",
+          "{example}/?.lua",
+          "{example}/?/init.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           "{tests_lua}/?.lua",
@@ -1724,7 +1724,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
           package.path,
         }}, ";")
         "#,
-        starter = starter_str,
+        example = example_str,
         lua_root = lua_root_str,
         tests_lua = tests_lua_str,
     );
@@ -2054,12 +2054,12 @@ async fn fresh_engines_and_in_process_switches_end_only_their_own_openings() {
 }
 
 #[tokio::test]
-async fn empty_handoff_requires_a_private_recorder_and_a_targeted_starter_step() {
+async fn empty_handoff_requires_a_private_recorder_and_a_targeted_example_step() {
     for mode in [
         "stock-wire",
-        "stock-starter",
+        "stock-example",
         "private-wire",
-        "private-starter",
+        "private-example",
     ] {
         let scratch = tempfile::tempdir().unwrap();
         let data = scratch.path().join("data");

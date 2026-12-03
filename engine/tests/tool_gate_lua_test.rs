@@ -3,13 +3,13 @@
 //!
 //! These tests drive each exported primitive directly under a stubbed
 //! `nefor.*` surface. The lib never reaches into `agentic-loop` (the
-//! starter wrapper owns that coupling), so no agentic-loop stub is
+//! example agent wrapper owns that coupling), so no agentic-loop stub is
 //! needed — the tests cover translation, body construction, output
 //! shaping, and the AGENTS.md side-effect bridge in isolation.
 //!
 //! The wider integration shape — dump-swap + AGENTS.md emission driven
 //! through `from_plugin` / `to_plugin` — is already covered by
-//! `starter_tool_gate_test.rs`. That suite continues to run against
+//! `example_tool_gate_test.rs`. That suite continues to run against
 //! the rewritten composition file, so behaviour equivalence falls out
 //! of it.
 
@@ -39,7 +39,7 @@ fn plugin_lib_dir() -> PathBuf {
 }
 
 /// Package path: plugins/tool-gate/lua/ FIRST so `require("tool-gate")`
-/// resolves to the plugin lib (not the starter composition file). Then
+/// resolves to the plugin lib (not the example agent composition file). Then
 /// lua/ for core.* and libs.*.
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let plugin = plugin_lib_dir();
@@ -354,7 +354,7 @@ fn tool_result_payload_extracts_text_table_output() {
 
 #[test]
 fn tool_result_payload_lifts_error_string_into_output_when_output_missing() {
-    // Mirrors the bug fix in starter_tool_gate that drove the lift:
+    // Mirrors the bug fix in example_tool_gate that drove the lift:
     // a denied tool comes back with { error = "denied by gate policy" }
     // and no output, and the chat-side payload must surface the error
     // string so the tool block renders the WHY of the denial.
@@ -696,7 +696,7 @@ fn maybe_dump_output_ignores_bodies_without_string_id() {
 #[test]
 fn agents_md_emit_for_invoke_no_ops_on_non_outbound_invoke_envelopes() {
     // The lib must short-circuit when the envelope isn't a
-    // <gate>.tool.invoke. The starter wrapper drives every outbound
+    // <gate>.tool.invoke. The example agent wrapper drives every outbound
     // envelope through this helper, so a no-op on non-invoke shapes is
     // load-bearing.
     let lua = Lua::new();

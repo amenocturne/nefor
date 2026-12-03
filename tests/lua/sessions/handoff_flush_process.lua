@@ -22,14 +22,14 @@ local producer = recorder.producer_id()
 local request = protocol.flush_requested {
   request_id = mode, session_id = id, producer_id = producer, allow_empty_handoff = true,
 }
-local targeted = mode:match("%-starter$") ~= nil
+local targeted = mode:match("%-example$") ~= nil
 
 nefor.bus.on_event(protocol.flush_done.kind, function(entry)
   local result = assert(event.decode(entry))
   local body = result.body
   assert(replay.original_broadcast_step(entry) and result.decoded.from == "sessions")
   assert(body.session_id == id and body.producer_id == producer and body.request_id == mode)
-  if mode == "private-starter" then
+  if mode == "private-example" then
     assert(not body.error, body.error and body.error.message)
   else
     assert(body.error and body.error.code == "persistence_failed", "ordinary flush must fail for unpersisted empty session")

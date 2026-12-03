@@ -21,7 +21,7 @@ const ABI: &[u8] = b"nefor-private-tui/v1\n";
 const INSTALLATION: &str = ".nefor-private-install.json";
 
 // v1 qualifies only the per-user source route. This is emitted by a verified
-// package producer, not inferred from directory names or the starter marker.
+// package producer, not inferred from directory names or the example agent marker.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Installation {
@@ -91,7 +91,7 @@ fn private_frontend(bin: &Path) -> Option<Command> {
     let (tui, runtime) = stock_installation(bin, &config, &data)?;
     let lua = runtime.join("lua");
     // Do not redirect the engine. The TUI consumes the same selected package
-    // as the starter, not a second runtime inferred from the launcher path.
+    // as the example agent, not a second runtime inferred from the launcher path.
     let mut frontend = Command::new(tui);
     frontend
         .args(["--private-channel", "--script"])
@@ -130,7 +130,7 @@ fn stock_installation(bin: &Path, config: &Path, data: &Path) -> Option<(PathBuf
     let template = installed.join("examples/nefor-agent");
     let runtime = data.join(format!("packages/nefor/commit-{commit}"));
     for path in [config, data, &runtime] {
-        // These paths form Lua module search patterns in the stock starter.
+        // These paths form Lua module search patterns in the stock example.
         if path.to_str()?.contains([';', '?']) {
             return None;
         }

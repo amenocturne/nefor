@@ -1,4 +1,4 @@
--- Adapter from the starter's engine bindings to the Git loader's host contract.
+-- Adapter from the example agent's engine bindings to the Git loader's host contract.
 local fs = nefor.fs
 local M = {}
 

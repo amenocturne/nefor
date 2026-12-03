@@ -7,11 +7,11 @@ The shipped capabilities are `read_file`, `read_image`, `write_file`,
 the tools of the same names — descriptions, parameter schemas, display
 contracts, argument validation, and tool-gate advertisement — are Lua
 definitions in [`lua/libs/basic-tools`](../../lua/libs/basic-tools/init.lua),
-built with [`libs.tool`](../../lua/libs/tool/init.lua). The starter wraps this
+built with [`libs.tool`](../../lua/libs/tool/init.lua). The example agent wraps this
 process with `libs.compositors.tools.basic_actor_spec`, which advertises those
 tools to `tool-gate` as source `basic-tools` and forwards each validated
 invocation to the capability. Destructive or long-running operations are run
-behind `tool-gate` in the starter composition.
+behind `tool-gate` in the example agent composition.
 
 ## Wire contract
 
@@ -57,7 +57,7 @@ Rejects:
 - IO error → `io error reading <path>: <message>`
 
 `read_file` deliberately does NOT validate path traversal or sandbox. The
-caller passes whatever path it wants; starter safety comes from routing tools
+caller passes whatever path it wants; example agent safety comes from routing tools
 through the validator/gate layers before basic-tools sees mutation/execution
 requests.
 
@@ -130,13 +130,13 @@ Both capabilities support `basic-tools.capability.cancel { id }`.
 These two names replace the old ambiguous command helpers; there is no current
 `bash`, `BashOptions`, `command-with-options`, or `pipe-command` API.
 
-In the starter these are composed behind `tool-validator` and `tool-gate`, so
+In the example agent these are composed behind `tool-validator` and `tool-gate`, so
 mutation/execution can be auto-approved, prompted, or denied according to the
 active policy/mode.
 
 ## Running
 
-basic-tools is composed into the default starter. To run it ad-hoc against a
+basic-tools is composed into the default example. To run it ad-hoc against a
 fake engine, see [`tools/fake-engine`](../../tools/fake-engine).
 
 Process capture retains the first and last 512KiB of each stream. Up to 1MiB
@@ -212,4 +212,4 @@ The implementation is compiled on macOS and Linux, using `O_EVTONLY` and
 verified. No new dependencies are needed. There is no wire capability, gate
 integration, or shell sandbox. The shipped unprepared `write_file` retains its
 existing behavior, including parent creation. This candidate does not change
-starter containment.
+example agent containment.

@@ -1,7 +1,7 @@
 -- tests/lua/mag-kernel/flow_test.lua — factory-level unit tests for the
 -- sink factory.
 --
--- Driven from `engine/tests/starter_mag_kernel_test.rs` (same harness as
+-- Driven from `engine/tests/example_mag_kernel_test.rs` (same harness as
 -- factory_test.lua): a bare Lua VM with a stub `nefor.log` and package.path
 -- pointed at `plugins/mag/lua/mag-kernel/`.
 --

@@ -52,7 +52,7 @@ above the kernel directory, then `<data-root>/nefor/lua`. The host searches
 its kernel-local modules before these roots and their `libs/` subdirectories.
 
 Use `--data-root=<path>` to pass an explicit data directory to `mag-plugin`.
-The starter uses this same form so a relative path like `-state` is passed
+The example agent uses this same form so a relative path like `-state` is passed
 as a value, not a separate option. The path must be non-empty and valid UTF-8;
 a bare `--data-root` is also an error.
 MAG uses it for structured-output drafts and the existing `<data-root>/nefor/lua`

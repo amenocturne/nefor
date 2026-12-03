@@ -12,7 +12,7 @@ persisted full-output path for this read.
 The wide viewport, compact Unicode filler, and batch of 18 Page Down presses
 keep the first omission marker and both sentinels visible together. This is
 terminal smoke evidence, not a byte comparison of the wrapped output. The
-production popup fixture used by `starter_mag_kernel_tool_truncation_parity`
+production popup fixture used by `example_mag_kernel_tool_truncation_parity`
 compares whole widget strings before wrapping. Separately,
 `fresh_resume_reconstructs_exact_tool_result_bytes` compares serialized live
 and resumed provider bytes. The smoke does not inventory other runtime files or claim that no

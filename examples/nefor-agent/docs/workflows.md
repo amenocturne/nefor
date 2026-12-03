@@ -4,7 +4,7 @@ The lead can write MAG sources in its workflow workspace, preview what they woul
 
 ## Sidebar and run inspection
 
-Use the sidebar to inspect runs and their nodes. The tool detail view shows tool arguments and results. Paste an image into a prompt or use `read_image` to read an existing image; the terminal supports copying selected content. Clicking a Markdown link shows `Link: no action`; the starter does not open links.
+Use the sidebar to inspect runs and their nodes. The tool detail view shows tool arguments and results. Paste an image into a prompt or use `read_image` to read an existing image; the terminal supports copying selected content. Clicking a Markdown link shows `Link: no action`; the example agent does not open links.
 
 ## Path references
 

@@ -1,5 +1,5 @@
 {
-  "name": "starter-crash-exit",
+  "name": "example-crash-exit",
   "command": {
     "argv": ["bash", "-c", "export NEFOR_MOCK_PROVIDER_SCRIPT=$PWD/tests/tui/crash-provider.lua; exec bash tests/tui/run-nefor-under-test.sh"],
     "cwd": ".",

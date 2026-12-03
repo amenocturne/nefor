@@ -1,4 +1,4 @@
--- Runs only from an isolated copied starter. Preserve its real provider path;
+-- Runs only from an isolated copied example. Preserve its real provider path;
 -- produce a second native request body on paper, without ever delivering it.
 local equal = require('libs.conversation-manager').domain.equal
 local copy = require('nefor.json_copy').copy

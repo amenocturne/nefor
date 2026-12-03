@@ -1,7 +1,7 @@
 local startup
 local lead_workflow
--- init.lua — starter composition.
-local STARTER_ROOT = NEFOR_CONFIG_DIR or "."
+-- init.lua — example agent composition.
+local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 
 local function stop_startup(err, status)
   local message = err.message
@@ -16,25 +16,25 @@ local function stop_startup(err, status)
   os.exit(status or 2)
 end
 
-local host = dofile(STARTER_ROOT .. "/config/package_host.lua")
-local specs = dofile(STARTER_ROOT .. "/config/packages.lua")
+local host = dofile(EXAMPLE_ROOT .. "/config/package_host.lua")
+local specs = dofile(EXAMPLE_ROOT .. "/config/packages.lua")
 local dev = os.getenv("NEFOR_DEV_DIR")
 if dev == "" then dev = nil end
 specs.nefor.dev = dev
 
 local commit = specs.nefor.pin.value
 if not dev and not commit then
-  return stop_startup { code = "package_pin_missing", message = "Set NEFOR_DEV_DIR to the checkout or install a stamped starter." }
+  return stop_startup { code = "package_pin_missing", message = "Set NEFOR_DEV_DIR to the checkout or install a stamped example." }
 end
 local version = nefor.engine.version()
 local built_at = version:match("%-g(%x+)$") or version:match("^(%x+)$")
 if not built_at or (#built_at ~= 40 and #built_at ~= 64) then
   local detail = dev and (". Rebuild the engine from the Git checkout at " .. dev .. " to stamp its commit.")
-    or ("; nefor package commit " .. commit .. ". Install a commit-stamped engine and its matching starter together.")
+    or ("; nefor package commit " .. commit .. ". Install a commit-stamped engine and its matching example agent together.")
   return stop_startup { code = "engine_commit_missing", message = "Engine " .. version .. " has no exact build commit" .. detail }
 end
 
-local advice = "Install the matching engine and starter together."
+local advice = "Install the matching engine and example agent together."
 if dev then
   local head = host.run({ "git", "rev-parse", "--verify", "HEAD" }, dev)
   if head.code ~= 0 then
@@ -71,12 +71,12 @@ end
 local runtime, classifier = table.unpack(packages)
 if not runtime or not classifier then
   local missing = not runtime and "nefor" or "da"
-  return stop_startup { code = "package_bootstrap", message = "Required starter package missing: " .. missing }
+  return stop_startup { code = "package_bootstrap", message = "Required example package missing: " .. missing }
 end
 
 local argv = nefor.runtime.argv
 if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
-local exposed, expose_err = host.expose(STARTER_ROOT, runtime)
+local exposed, expose_err = host.expose(EXAMPLE_ROOT, runtime)
 if not exposed then return stop_startup(expose_err) end
 local startup_args = require("libs.startup")
 -- The wrapper prepends its private socket argument to the ordinary run argv.
@@ -169,7 +169,7 @@ local lead_settings = {
   provider = type(cfg.default_provider) == "string" and cfg.default_provider ~= ""
     and cfg.default_provider or "ollama",
   login_message = "Sign in to the ChatGPT provider before retrying this request.",
-  source_dir = STARTER_ROOT,
+  source_dir = EXAMPLE_ROOT,
   entry = "agentic-loop/lead.mag",
 }
 local SHELL_CLASSIFIER = classifier.roots.bin .. "/da"
@@ -177,7 +177,7 @@ local SHELL_CLASSIFIER = classifier.roots.bin .. "/da"
 local MAG_PACKAGE_ROOT = runtime.roots.mag
 local MAG_MODULE_ROOTS = {
   MAG_PACKAGE_ROOT .. "/lib",
-  STARTER_ROOT .. "/mag/lib",
+  EXAMPLE_ROOT .. "/mag/lib",
 }
 
 local engine_protocol = require("nefor.engine_protocol")
@@ -209,7 +209,7 @@ local skill_tools    = require("read-only-tools")
 local instruction_cwd = os.getenv("PWD")
 if instruction_cwd == nil or instruction_cwd == "" then instruction_cwd = "." end
 local project_skills = skill_tools.project_notice(skills_folders, nefor.engine.cwd())
-local prompts        = require("config.prompts").load(STARTER_ROOT)
+local prompts        = require("config.prompts").load(EXAMPLE_ROOT)
 
 local file_backend
 local file_gate
@@ -332,14 +332,14 @@ by libraries and knows neither concept.]],
   book_path = MAG_PACKAGE_ROOT .. "/book/README.md",
   module_roots = {
     { name = "nefor-mag", path = MAG_PACKAGE_ROOT .. "/lib" },
-    { name = "config", path = STARTER_ROOT .. "/mag/lib" },
+    { name = "config", path = EXAMPLE_ROOT .. "/mag/lib" },
   },
   -- Embedded: what every workflow is written against (this configuration's
   -- agent module, the data types agents and commands exchange, and the shell
   -- script step). Listed with
   -- their path only: the modules a task may or may not need.
   public_modules = {
-    STARTER_ROOT .. "/mag/lib/agents.mag",
+    EXAMPLE_ROOT .. "/mag/lib/agents.mag",
     MAG_PACKAGE_ROOT .. "/lib/nefor/contracts.mag",
     MAG_PACKAGE_ROOT .. "/lib/nefor/shell.mag",
     { path = MAG_PACKAGE_ROOT .. "/lib/nefor.mag", embed = false },
@@ -352,7 +352,7 @@ by libraries and knows neither concept.]],
     { path = MAG_PACKAGE_ROOT .. "/lib/nefor/actors.mag", embed = false },
   },
   toolsets = {
-    manifest = STARTER_ROOT .. "/mag/lib/nefor/toolsets.json",
+    manifest = EXAMPLE_ROOT .. "/mag/lib/nefor/toolsets.json",
     names = {
       { key = "read_only", name = "nefor.read_only_tools" },
       { key = "general", name = "nefor.general_tools" },
@@ -414,7 +414,7 @@ local model_context_policy = require("libs.model-context-policy")
 -- own assessment and the permission mode. What a call means is defined by
 -- each tool, below where the tools are built; the gate has no per-tool
 -- settings except configured route selection and an optional `--deny <tool>`
--- restriction this starter does not use.
+-- restriction this example agent does not use.
 local tool_gate_argv = { executables["tool-gate"] }
 
 -- Tool-validator owns command classification: what running a command means
@@ -521,7 +521,7 @@ for _, p in ipairs(cfg.providers or {}) do
     -- binary, so the same actor spec works — only the binary differs. The
     -- script's behavior builds on libs.mock-provider from this lua/ tree.
     local mock_script = p.mock_script:sub(1, 1) == "/" and p.mock_script
-      or (STARTER_ROOT .. "/" .. p.mock_script)
+      or (EXAMPLE_ROOT .. "/" .. p.mock_script)
     local spec, err = provider.spawn_spec(
       p.name,
       {
@@ -797,7 +797,7 @@ actor.spawn(basic_tools)
 if startup.frontend == "tui" and not private_channel then
 actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({
   executables["nefor-tui"],
-  "--script", STARTER_ROOT .. "/chat/init.lua",
+  "--script", EXAMPLE_ROOT .. "/chat/init.lua",
   -- Thread the composition's resolved lua/ tree explicitly (same contract
   -- as mag's --lua-root). The chat script's env-based fallbacks can
   -- otherwise resolve a different tree than the one this init picked.
@@ -865,7 +865,7 @@ if resume_id then
 end
 local active_session
 if private_channel then
-  require("frontend.starter").install {
+  require("frontend.example_agent").install {
     command = executables["nefor-connector"], channel = private_channel, sessions = sessions,
     provider_peers = provider_peers, tool_gate = tool_settings.gate, inspector = inspector_transport,
     validate_import = conversation_manager.validate_import,

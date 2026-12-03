@@ -1,6 +1,6 @@
 //! Unit tests for `examples/nefor-agent/lead-workflow/init.lua`. Mirrors the harness
-//! pattern in `starter_agentic_workflow_test.rs` /
-//! `starter_agent_reasoner_test.rs`: install a stub `nefor.*` surface,
+//! pattern in `example_agentic_workflow_test.rs` /
+//! `example_agent_reasoner_test.rs`: install a stub `nefor.*` surface,
 //! then load the Lua test driver at `examples/nefor-agent/lead_workflow_test.lua`.
 
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use support::ScopedEnvVar;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-fn starter_dir() -> PathBuf {
+fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
 
@@ -31,7 +31,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn starter_lead_workflow_full() {
+fn example_lead_workflow_full() {
     let tempdir = tempfile::tempdir().expect("tempdir");
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
 
@@ -174,21 +174,21 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let starter = starter_dir();
-    let starter_str = starter.display().to_string();
+    let example = example_dir();
+    let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{starter}/?.lua",
-          "{starter}/?/init.lua",
+          "{example}/?.lua",
+          "{example}/?/init.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
         }}, ";")
         "#,
-        starter = starter_str,
+        example = example_str,
         lua_root = lua_root_str,
     );
     lua.load(&script).exec()?;

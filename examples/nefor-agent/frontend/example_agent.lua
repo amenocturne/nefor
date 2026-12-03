@@ -101,7 +101,7 @@ function M.install(options)
       if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= screen) then return end
       local body, kind, from = msg.body, msg.kind, msg.decoded.from
       local control = replay.bus_control(entry, msg.decoded)
-      -- The shared starter reports acquisition failures before any session
+      -- The shared example agent reports acquisition failures before any session
       -- exists. A private endpoint is not a registered NCP peer.
       if kind == chat.popup.kind and from == "startup" and entry.target == screen then
         deliver(entry)

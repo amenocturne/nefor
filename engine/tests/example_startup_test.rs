@@ -21,7 +21,7 @@ fn run_lua_test(lua: &Lua, path: &std::path::Path) {
 }
 
 #[test]
-fn starter_startup_parser_and_mode_application() {
+fn example_startup_parser_and_mode_application() {
     let lua = Lua::new();
     let nefor = lua.create_table().unwrap();
     nefor::lua::bindings::install_json(&lua, &nefor).unwrap();
@@ -44,10 +44,10 @@ fn starter_startup_parser_and_mode_application() {
     );
 
     let init = std::fs::read_to_string(root.join("examples/nefor-agent/init.lua"))
-        .expect("read starter init");
+        .expect("read example agent init");
     assert!(
         !init.contains("state-tracking") && !init.contains("state_tracking"),
-        "starter composition must not import or spawn personal state tracking"
+        "example agent composition must not import or spawn personal state tracking"
     );
     assert!(
         !root.join("lua/libs/state-tracking").exists(),
@@ -55,7 +55,7 @@ fn starter_startup_parser_and_mode_application() {
     );
 }
 
-async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
+async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
     use std::{os::unix::fs::PermissionsExt, process::Stdio, time::Duration};
 
     let root = repo_root();
@@ -92,7 +92,7 @@ async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
         .env("GIT_ALLOW_PROTOCOL", "file")
         .env("NEFOR_STARTUP_FIXTURE", fixture)
         .arg("--config")
-        .arg(root.join("engine/tests/starter_startup"))
+        .arg(root.join("engine/tests/example_startup"))
         .arg("--data-dir")
         .arg(data)
         .arg("run")
@@ -105,7 +105,7 @@ async fn run_starter(fixture: &str, args: &[&str]) -> std::process::Output {
 
 #[tokio::test]
 async fn tui_startup_prompt_is_interrupted_and_not_retried_on_same_session_reopen() {
-    let output = run_starter(
+    let output = run_example(
         "resume-prompt",
         &["--resume", "saved", "--prompt", "boot input"],
     )
@@ -127,7 +127,7 @@ async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
         (["--mode"], "--mode requires one of: safe, auto, yolo\n"),
         (["--wat"], "unknown startup arg: --wat\n"),
     ] {
-        let output = run_starter("usage", &args).await;
+        let output = run_example("usage", &args).await;
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         let stderr = std::str::from_utf8(&output.stderr).expect("UTF-8 diagnostic");
@@ -143,8 +143,8 @@ async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
 }
 
 #[tokio::test]
-async fn starter_reports_git_worktree_and_lead_workflow_capability_loss() {
-    let output = run_starter("capability-loss", &[]).await;
+async fn example_reports_git_worktree_and_lead_workflow_capability_loss() {
+    let output = run_example("capability-loss", &[]).await;
     assert!(
         output.status.success(),
         "{}",
@@ -155,7 +155,7 @@ async fn starter_reports_git_worktree_and_lead_workflow_capability_loss() {
 
 #[tokio::test]
 async fn prepare_packages_exits_without_loading_local_config_or_composing_actors() {
-    let output = run_starter("prepare", &["--prepare-packages"]).await;
+    let output = run_example("prepare", &["--prepare-packages"]).await;
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
@@ -163,7 +163,7 @@ async fn prepare_packages_exits_without_loading_local_config_or_composing_actors
 
 #[tokio::test]
 async fn bad_config_prevents_composition() {
-    let output = run_starter("bad-config", &[]).await;
+    let output = run_example("bad-config", &[]).await;
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(
@@ -174,7 +174,7 @@ async fn bad_config_prevents_composition() {
 
 #[tokio::test]
 async fn unknown_provider_is_an_init_failure_not_a_usage_error() {
-    let output = run_starter("unknown-provider", &[]).await;
+    let output = run_example("unknown-provider", &[]).await;
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(
@@ -186,7 +186,7 @@ async fn unknown_provider_is_an_init_failure_not_a_usage_error() {
 
 #[tokio::test]
 async fn clean_mag_exit_without_transport_failure_settles_outstanding_request() {
-    let output = run_starter("mag-clean-exit", &[]).await;
+    let output = run_example("mag-clean-exit", &[]).await;
     assert!(
         output.status.success(),
         "{}",
@@ -197,7 +197,7 @@ async fn clean_mag_exit_without_transport_failure_settles_outstanding_request() 
 
 #[tokio::test]
 async fn missing_cli_resume_preserves_acquisition_error_without_submit_or_flush() {
-    let output = run_starter(
+    let output = run_example(
         "missing-cli-resume",
         &[
             "--frontend",

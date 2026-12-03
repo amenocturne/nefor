@@ -173,10 +173,13 @@ async fn shutdown(mut stdin: ChildStdin, mut child: Child) {
 }
 
 #[test]
-fn starter_prompts_defer_mag_reference_material_to_ambient_context() {
+fn example_prompts_defer_mag_reference_material_to_ambient_context() {
     let root = repo_root();
     let prompts = source_files(&root.join("examples/nefor-agent/prompt-sources"), "md");
-    assert!(!prompts.is_empty(), "no authored starter prompts found");
+    assert!(
+        !prompts.is_empty(),
+        "no authored example agent prompts found"
+    );
     let tutorial_markers = [
         "```mag",
         "import nefor.",
@@ -190,12 +193,13 @@ fn starter_prompts_defer_mag_reference_material_to_ambient_context() {
     ];
 
     for path in prompts {
-        let source = fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read starter prompt {}: {error}", path.display()));
+        let source = fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!("read example agent prompt {}: {error}", path.display())
+        });
         for marker in tutorial_markers {
             assert!(
                 !source.contains(marker),
-                "starter prompt {} duplicates ambient MAG reference material {marker:?}",
+                "example agent prompt {} duplicates ambient MAG reference material {marker:?}",
                 path.display()
             );
         }
@@ -284,9 +288,9 @@ fn shipped_mag_sources_use_canonical_snake_case_identifiers() {
 #[tokio::test]
 async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     let root = repo_root();
-    let starter = root.join("examples/nefor-agent");
+    let example = root.join("examples/nefor-agent");
     let lib_root = root.join("mag/lib");
-    let config_lib_root = starter.join("mag/lib");
+    let config_lib_root = example.join("mag/lib");
     let module_roots = vec![lib_root.clone(), config_lib_root.clone()];
     let fixture_root = root.join("plugins/mag/tests/fixtures/invalid");
     let book_root = root.join("mag/examples");
@@ -314,7 +318,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     let entrypoints = all_mag
         .iter()
         .filter(|path| {
-            path.starts_with(&starter)
+            path.starts_with(&example)
                 && !path.starts_with(&lib_root)
                 && !path.starts_with(&config_lib_root)
         })
@@ -395,7 +399,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         &mut reader,
         &mut stdin,
         "corpus-configured-entrypoint",
-        &starter,
+        &example,
         Path::new("agentic-loop/lead.mag"),
         &module_roots,
     )
@@ -1165,13 +1169,13 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
 
     for (index, path) in entrypoints.iter().enumerate() {
         let entry = path
-            .strip_prefix(&starter)
-            .expect("entrypoint under starter");
+            .strip_prefix(&example)
+            .expect("entrypoint under example agent");
         let result = load(
             &mut reader,
             &mut stdin,
             &format!("corpus-entry-{index}"),
-            &starter,
+            &example,
             entry,
             &module_roots,
         )

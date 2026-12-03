@@ -38,7 +38,7 @@ type Cancels = Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>;
 /// NCP version this plugin speaks.
 const PROTOCOL_VERSION: &str = "0.1";
 
-/// Plugin name on the bus. Must match the `name` the starter spawns us under:
+/// Plugin name on the bus. Must match the `name` the example agent spawns us under:
 /// capability requests are addressed as `<name>.capability.invoke`.
 /// Hard-coded here rather than parsed from CLI: the kind-prefix is part of the
 /// wire contract, not a per-spawn detail.

@@ -2121,7 +2121,7 @@ mod tests {
             .and_then(std::path::Path::parent)
             .expect("repository root")
             .to_path_buf();
-        let starter = root.join("examples/nefor-agent");
+        let example = root.join("examples/nefor-agent");
         let shared = root.join("lua");
         let tool_gate = root.join("plugins/tool-gate/lua");
         lua.load(format!(
@@ -2130,8 +2130,8 @@ mod tests {
               "{}/?.lua", "{}/?/init.lua",
               "{}/?.lua", "{}/?/init.lua", package.path
             }}, ";")"#,
-            starter.display(),
-            starter.display(),
+            example.display(),
+            example.display(),
             shared.display(),
             shared.display(),
             tool_gate.display(),
@@ -2457,7 +2457,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn starter_files_round_trip_through_gate_and_actions_actor() {
+    async fn example_files_round_trip_through_gate_and_actions_actor() {
         let lua = production_lua();
         lua.load(
             r#"

@@ -32,7 +32,7 @@ nefor = {
     end }
   end },
 }
-local starter = require('frontend.starter')
+local example = require('frontend.example_agent')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local outcomes = require('chat.switch_contract')
@@ -44,7 +44,7 @@ local validate = function() end
 local function install(expected, replacement, current_id)
   on_timeout, write_error = nil, nil
   outputs, bus, shutdowns, errors, preflights = {}, {}, {}, {}, {}
-  starter.install {
+  example.install {
     command = 'connector', channel = 'channel', tool_gate = 'custom-gate', provider_peers = { ['mock-plugin'] = true },
     expected_opening = expected, replacement = replacement, validate_import = validate,
     sessions = {

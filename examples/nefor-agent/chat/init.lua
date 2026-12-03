@@ -23,7 +23,7 @@
 -- embedded Lua VM starts with a vanilla package.path; install two
 -- searchers up front:
 --   * nefor-tui[.<sub>] → <plugin lib>/lua/<...>.lua
---   * chat.<sub>        → <starter dir>/chat/<...>.lua
+--   * chat.<sub>        → <example agent dir>/chat/<...>.lua
 -- A custom searcher avoids the filesystem mutation a path graft would
 -- need (the plugin lib's init.lua sits directly at `<lua-dir>/init.lua`
 -- rather than `<lua-dir>/<name>/`).
@@ -88,7 +88,7 @@ do
   end
 
   -- The entry script and its sibling modules belong together. The config
-  -- directory supplies settings, not replacements for the starter's chat
+  -- directory supplies settings, not replacements for the example agent's chat
   -- modules. nefor-tui exports the --script parent as NEFOR_STARTER_CHAT_DIR.
   local chat_dir = pick_dir("NEFOR_STARTER_CHAT_DIR", "/commands.lua", table.pack(
     dev_dir    and (dev_dir    .. "/examples/nefor-agent/chat") or nil,
@@ -196,7 +196,7 @@ local update = require("libs.chat.controller").build {
   manager_preview = private_tui,
   usage_policy = active_config().usage,
   handler_groups = {
-    dispatch.group("starter commands", { ["input.submit"] = input_submit }),
+    dispatch.group("example agent commands", { ["input.submit"] = input_submit }),
   },
 }
 

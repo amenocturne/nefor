@@ -1,11 +1,11 @@
 # Headless frontend
 
 `libs.cli` is a noninteractive frontend over the same agentic-loop, providers,
-conversation-manager and sessions used by the starter TUI. It starts no TUI
+conversation-manager and sessions used by the example agent TUI. It starts no TUI
 process, requires no terminal and never reads stdin. It does not run a second
 agent loop or infer request completion from tool names or graph activity.
 
-## Starter usage
+## Example agent usage
 
 ```sh
 nefor run --frontend cli --prompt "summarize this codebase"
@@ -70,7 +70,7 @@ The readiness table supplies `required_plugins`, `required_tools`,
 Pass `initial_session_id` only when attaching after a session is already ready.
 Otherwise register replay consumers and frontend observers before calling
 `sessions.init(startup.session_id)`; replay may begin synchronously.
-Apply explicit startup mode after session initialization. The starter
+Apply explicit startup mode after session initialization. The example agent
 composition is the executable ordering example.
 
 Both frontends submit `chat.input.submit` with a stable `submission_id`.
@@ -80,7 +80,7 @@ its root. Resume instead waits for full replay and its correlated context query.
 Direct `agentic_loop.submit` is not a frontend persistence boundary.
 
 Invalid startup arguments must exit during composition loading, before spawning
-processes. The starter uses `os.exit(2)` there: the broker shutdown sink is not
+processes. The example agent uses `os.exit(2)` there: the broker shutdown sink is not
 yet installed during `init.lua`. After startup the frontend uses cooperative
 `nefor.engine.shutdown`. SIGINT is first reported as
 `engine.interrupt_requested`; required-process termination is reported as

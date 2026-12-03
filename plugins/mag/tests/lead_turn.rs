@@ -27,7 +27,7 @@ fn binary_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin"))
 }
 
-fn starter_dir() -> PathBuf {
+fn example_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent")
 }
 
@@ -38,7 +38,7 @@ fn fixture_dir() -> PathBuf {
 fn module_roots() -> [PathBuf; 2] {
     [
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"),
-        starter_dir().join("mag/lib"),
+        example_dir().join("mag/lib"),
     ]
 }
 
@@ -1723,7 +1723,7 @@ async fn start_lead(
     send_event(
         stdin,
         obj(json!({
-            "kind": "mag.load", "id": "load", "source_dir": starter_dir(),
+            "kind": "mag.load", "id": "load", "source_dir": example_dir(),
             "module_roots": module_roots(), "entry": "agentic-loop/lead.mag",
         })),
     )
@@ -1744,7 +1744,7 @@ async fn start_lead(
 async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
     const PROVIDER: &str = "mock-provider";
     const RUN: &str = "hosted-model-run";
-    let scratch = starter_dir().join("../../tmp");
+    let scratch = example_dir().join("../../tmp");
     std::fs::create_dir_all(&scratch).unwrap();
     let data = tempfile::tempdir_in(scratch).unwrap();
     let mut child = spawn_mag(data.path()).await;
@@ -2020,7 +2020,7 @@ async fn admit(stdin: &mut ChildStdin, reader: &mut ProcessReader, input: Map<St
 }
 
 async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
-    let scratch = starter_dir().join("../../tmp");
+    let scratch = example_dir().join("../../tmp");
     std::fs::create_dir_all(&scratch).unwrap();
     let data = tempfile::tempdir_in(scratch).unwrap();
     let mut child = spawn_mag(data.path()).await;
@@ -2311,7 +2311,7 @@ async fn terminating_interrupt_cancels_active_tool_before_terminal() {
 }
 
 async fn check_lead_teardown(terminate: bool) {
-    let data = tempfile::tempdir_in(starter_dir().join("../../tmp")).unwrap();
+    let data = tempfile::tempdir_in(example_dir().join("../../tmp")).unwrap();
     let mut child = spawn_mag(data.path()).await;
     let (mut stdin, mut reader) = regression_conversation_process::attach(
         &mut child,

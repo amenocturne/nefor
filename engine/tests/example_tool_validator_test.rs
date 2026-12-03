@@ -72,11 +72,11 @@ fn command_classification_per_policy_and_argv_quoting() {
     }
 }
 
-/// The starter's own classifier flags against a released `da` binary. Opt-in:
+/// The example agent's own classifier flags against a released `da` binary. Opt-in:
 /// it runs only when NEFOR_TEST_REAL_DA names that binary, because the
 /// repository's tests never download anything.
 #[test]
-fn the_starters_flags_classify_with_a_released_classifier() {
+fn the_example_agents_flags_classify_with_a_released_classifier() {
     let Some(real) = std::env::var_os("NEFOR_TEST_REAL_DA") else {
         eprintln!("skipped: NEFOR_TEST_REAL_DA is not set");
         return;
@@ -186,14 +186,14 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let root = repo_root();
-    let starter = root.join("examples/nefor-agent").display().to_string();
+    let example = root.join("examples/nefor-agent").display().to_string();
     let lua_root = root.join("lua").display().to_string();
     let script = format!(
         r#"
-        NEFOR_CONFIG_DIR = "{starter}"
+        NEFOR_CONFIG_DIR = "{example}"
         package.path = table.concat({{
-          "{starter}/?.lua",
-          "{starter}/?/init.lua",
+          "{example}/?.lua",
+          "{example}/?/init.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,

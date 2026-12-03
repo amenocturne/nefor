@@ -4,7 +4,7 @@
 //! 10–40× slower than serde_json for the same workload. With token-grain
 //! `chat.stream.delta` events that quickly dominates step latency. This
 //! module exposes serde_json through mlua's `serialize` feature so the
-//! starter Lua can drop the bundled pure-Lua decoder.
+//! example agent Lua can drop the bundled pure-Lua decoder.
 //!
 //! Surface:
 //! - `nefor.json.encode(value) -> string`

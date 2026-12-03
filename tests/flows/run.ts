@@ -1,4 +1,4 @@
-import { localLoaderGit, useLocalClassifier } from "../../tools/starter-package-fixtures";
+import { localLoaderGit, useLocalClassifier } from "../../tools/example-package-fixtures";
 import {
   accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
   readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 
 const flows = import.meta.dir;
 const repo = resolve(flows, "../..");
-const starter = "examples/nefor-agent";
+const example = "examples/nefor-agent";
 const flowName = /^F-[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const assertionSteps = new Set([
   "wait_text", "wait_not_text", "wait_regex", "assert_exit_code", "assert_file_contains",
@@ -77,17 +77,17 @@ function loadFlow(id: string): Flow {
   return { id, dir, headless, tui: { scenario, assertions } };
 }
 
-function trackedStarterFiles(): string[] {
-  const result = Bun.spawnSync(["git", "ls-files", "-z", "--", starter], { cwd: repo });
+function trackedExampleFiles(): string[] {
+  const result = Bun.spawnSync(["git", "ls-files", "-z", "--", example], { cwd: repo });
   if (!result.success) throw new Error(`git ls-files: ${result.stderr.toString()}`);
   return result.stdout.toString().split("\0").filter(Boolean);
 }
 
-function stageStarter(config: string, files: string[], localDa: string) {
+function stageExample(config: string, files: string[], localDa: string) {
   for (const path of files) {
     const source = join(repo, path);
-    if (!lstatSync(source).isFile()) throw new Error(`starter file is not a regular file: ${path}`);
-    const dest = join(config, path.slice(starter.length + 1));
+    if (!lstatSync(source).isFile()) throw new Error(`example agent file is not a regular file: ${path}`);
+    const dest = join(config, path.slice(example.length + 1));
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(source, dest);
   }
@@ -98,7 +98,7 @@ function stageStarter(config: string, files: string[], localDa: string) {
     const nativeActors = ["basic_tools", "git_worktree_tools"];
     const gate = "actor.spawn(gate_spec)";
     if (!source.includes(gate) || [...luaActors, ...nativeActors].some(name => !source.includes(`actor.spawn(${name})\n`))) {
-      throw new Error("gate-first fixture could not locate the starter's tool actors");
+      throw new Error("gate-first fixture could not locate the example agent's tool actors");
     }
     let reordered = source;
     for (const name of [...luaActors, ...nativeActors]) {
@@ -182,7 +182,7 @@ function executable(path: string, hint: string): string {
 function main() {
   const available = readdirSync(flows, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && flowName.test(entry.name)).map(entry => entry.name).sort();
-  // A flow may have a separate scenario with its own disposable starter copy.
+  // A flow may have a separate scenario with its own disposable example agent copy.
   const variants = new Map(available.map(id => [id, readdirSync(join(flows, id), { withFileTypes: true })
     .filter(entry => entry.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name)
       && ["tui.json", "headless.sh"].some(file => existsSync(join(flows, id, entry.name, file))))
@@ -204,7 +204,7 @@ function main() {
   const classifier = process.env.NEFOR_TEST_DA_BINARY;
   if (!classifier) throw new Error("set NEFOR_TEST_DA_BINARY to a prepared local da executable");
   const da = executable(resolve(repo, classifier), "set NEFOR_TEST_DA_BINARY to a prepared local da executable");
-  const files = trackedStarterFiles();
+  const files = trackedExampleFiles();
   mkdirSync(join(repo, "tmp"), { recursive: true });
   const suite = mkdtempSync(join(repo, "tmp/check-flows."));
   const git = localLoaderGit(repo);
@@ -222,7 +222,7 @@ function main() {
         }
         const daLink = join(localDa, "bin/da");
         symlinkSync(da, daLink);
-        stageStarter(config, files, localDa);
+        stageExample(config, files, localDa);
         const provider = join(flow.dir, "provider.lua");
         const mock = existsSync(provider) ? provider : join(config, "mock-provider/init.lua");
         const env = {

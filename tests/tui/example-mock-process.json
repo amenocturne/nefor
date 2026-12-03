@@ -1,5 +1,5 @@
 {
-  "name": "starter-mock-process-workflows",
+  "name": "example-mock-process-workflows",
   "command": {
     "argv": ["bash", "tests/tui/run-nefor-under-test.sh"],
     "cwd": ".",

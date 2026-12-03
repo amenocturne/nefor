@@ -11,7 +11,7 @@ or download dependencies. Prepare these beforehand:
   `PATH`. TUI flows also need the environment's `tui-driver` on `PATH`.
 
 Each frontend gets its own disposable workspace, HOME, sessions, data, and
-copy of the tracked starter config. Only the local classifier and mock
+copy of the tracked example config. Only the local classifier and mock
 provider are configured. Failures retain logs and driver artifacts under
 `tmp/check-flows.*`; a successful run removes its temp directories.
 
@@ -21,7 +21,7 @@ Put runnable files under `tests/flows/<F-id>/`. An optional `provider.lua`
 can script responses with `libs.mock-provider`; otherwise the shipped demo
 mock answers. A TUI-only flow needs no headless script, and vice versa.
 A flow can put a separate scenario in a named subdirectory, with its own
-disposable workspace and starter copy. Select it alone as `F-id/scenario`,
+disposable workspace and example agent copy. Select it alone as `F-id/scenario`,
 or select `F-id` to run the base scenario and its subdirectories. Assertions
 in a subdirectory still use the parent flow’s statement IDs.
 

@@ -1,4 +1,4 @@
--- config/init.lua — starter defaults.
+-- config/init.lua — example agent defaults.
 --
 -- Providers:
 --   * mock    — default local scripted provider.
@@ -58,7 +58,7 @@ local providers = {
     kind        = "mock",
     name        = "mock-plugin",
     -- The interactive demo behavior; relative paths resolve against the
-    -- starter root. NEFOR_MOCK_PROVIDER_SCRIPT selects another behavior
+    -- example root. NEFOR_MOCK_PROVIDER_SCRIPT selects another behavior
     -- script, e.g. a test's own scenario.
     mock_script = os.getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua",
   },

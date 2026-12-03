@@ -1,5 +1,5 @@
 {
-  "name": "starter-slash-feedback",
+  "name": "example-slash-feedback",
   "command": {
     "argv": ["bash", "tests/tui/run-nefor-under-test.sh"],
     "cwd": ".",

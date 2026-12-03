@@ -84,7 +84,7 @@ pub fn launch_staging() -> Result<ExitCode> {
     let initial_args = parts.next().unwrap_or_default();
     ensure!(
         (2..=3).contains(&staging.len()),
-        "expected DATA_ROOT CONFIG_DIR [TUI_SCRIPT] [-- STARTER_ARGS...]"
+        "expected DATA_ROOT CONFIG_DIR [TUI_SCRIPT] [-- EXAMPLE_ARGS...]"
     );
     let root = Path::new(&staging[0]).canonicalize()?;
     let config = Path::new(&staging[1]).canonicalize()?;

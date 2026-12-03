@@ -1,5 +1,5 @@
 {
-  "name": "starter-global-interrupt-recovers-for-next-turn",
+  "name": "example-global-interrupt-recovers-for-next-turn",
   "command": {
     "argv": ["bash", "tests/tui/run-nefor-under-test.sh"],
     "cwd": ".",

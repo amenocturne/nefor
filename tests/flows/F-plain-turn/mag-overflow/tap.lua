@@ -31,7 +31,7 @@ local function fill_mag_queue(ts)
 end
 
 function observe_dispatch()
-  local starter_dispatch = dispatch
+  local example_dispatch = dispatch
   local seen = 0
   local triggered = false
   dispatch = function(log)
@@ -57,7 +57,7 @@ function observe_dispatch()
       end
     end
     seen = #log
-    starter_dispatch(log)
+    example_dispatch(log)
     if exited then
       -- A fixture-only PTY barrier on the real exit fact, including clean exit.
       nefor.engine.deliver("nefor-tui", nefor.json.encode({ type = "event", from = "engine",

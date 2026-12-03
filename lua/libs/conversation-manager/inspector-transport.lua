@@ -1,4 +1,4 @@
--- Starter-only transport. Ordered bus markers never contain request data or
+-- Example-agent-only transport. Ordered bus markers never contain request data or
 -- an outcome. The authenticated TUI bridge consumes the private reply exactly
 -- where its marker would otherwise have appeared in the egress stream.
 local protocol = require("nefor.conversation_protocol")

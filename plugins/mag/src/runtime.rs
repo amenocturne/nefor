@@ -164,7 +164,7 @@ const BASH_STREAM_KIND: &str = "tool.stream";
 /// Fallback tool-gate bus name when the spawn config passes no `--tool-gate`.
 /// The gate's name is composition-owned (examples/nefor-agent/init.lua names the gate when
 /// spawning it and threads the same name here); this default only keeps a bare
-/// `mag-plugin` spawn functional against the shipped starter composition.
+/// `mag-plugin` spawn functional against the shipped example agent composition.
 const DEFAULT_GATE_TARGET: &str = "tool-gate";
 
 #[tokio::main]
@@ -355,7 +355,7 @@ fn shared_lua_trees(
 }
 
 /// Resolve the tool gate's bus name from `--tool-gate <name>` argv — how the
-/// starter threads the composition-owned gate identity into this plugin
+/// example agent threads the composition-owned gate identity into this plugin
 /// (mirroring how it names the gate itself: `tools.gate_spec("tool-gate", …)`).
 /// Falls back to [`DEFAULT_GATE_TARGET`] when the flag is absent.
 fn resolve_gate_target() -> String {

@@ -88,7 +88,7 @@ The first request owns all three fields; later requests are ignored. The engine
 notifies Lua before honoring a shutdown requested in reaction to a process
 fact. During the single grace window, lifecycle subscribers and queued plugin
 writes run before stdin EOF; remaining connections are force-closed at the
-deadline. The shipped starter keeps its existing product behavior by requesting
+deadline. The shipped example agent keeps its existing product behavior by requesting
 shutdown with a 2000 ms grace whenever any spawned plugin terminates.
 
 A plugin may publish a namespaced goodbye event before exiting, but the engine

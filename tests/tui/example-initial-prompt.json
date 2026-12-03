@@ -1,5 +1,5 @@
 {
-  "name": "starter-initial-prompt-is-visible",
+  "name": "example-initial-prompt-is-visible",
   "command": {
     "argv": ["bash", "-c", "NEFOR_DEV_DIR=$PWD NEFOR_CONFIG_DIR=$PWD/examples/nefor-agent; target=${CARGO_TARGET_DIR:-target}; \"$target/debug/nefor\" run --yolo --prompt 'the secret key is CLI_INITIAL_PROMPT_MARKER'; status=$?; printf '\\nNEFOR_EXIT_CODE=%s\\n' \"$status\"; exit \"$status\""],
     "cwd": ".",

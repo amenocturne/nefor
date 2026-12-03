@@ -17,27 +17,27 @@ fn repo_root() -> PathBuf {
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let starter = repo_root().join("tests/lua/lead-workflow/fixtures");
-    let starter_str = starter.display().to_string();
+    let example = repo_root().join("tests/lua/lead-workflow/fixtures");
+    let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
     let script = format!(
         r#"
-        ROLE_FIXTURE = "{starter}/../../tests/lua/lead-workflow/fixtures/prompts"
+        ROLE_FIXTURE = "{example}/../../tests/lua/lead-workflow/fixtures/prompts"
         package.path = table.concat({{
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
         }}, ";")
         "#,
-        starter = starter_str,
+        example = example_str,
         lua_root = lua_root_str,
     );
     lua.load(&script).exec()
 }
 
 #[test]
-fn starter_lead_role_smoke() {
+fn example_lead_role_smoke() {
     let lua = Lua::new();
     set_package_path(&lua).expect("set package.path");
 
@@ -125,7 +125,7 @@ fn shipped_role_prompts_contain_no_personal_references() {
         assert_public_prompt(source, text);
     }
 
-    let starter = repo_root().join("examples/nefor-agent");
+    let example = repo_root().join("examples/nefor-agent");
     let lua = Lua::new();
     let package: mlua::Table = lua.globals().get("package").expect("Lua package table");
     package
@@ -133,7 +133,7 @@ fn shipped_role_prompts_contain_no_personal_references() {
             "path",
             format!(
                 "{}/?.lua;{}/?/init.lua",
-                starter.display(),
+                example.display(),
                 lua_dir().display()
             ),
         )
@@ -143,7 +143,7 @@ fn shipped_role_prompts_contain_no_personal_references() {
         .eval()
         .expect("load the example's prompt assembler");
     let prompts: mlua::Table = load
-        .call(starter.to_str().expect("UTF-8 example directory"))
+        .call(example.to_str().expect("UTF-8 example directory"))
         .expect("assemble the shipped prompts");
     for role in ["lead", "worker"] {
         let prompt: String = prompts.get(role).expect("assembled role prompt");

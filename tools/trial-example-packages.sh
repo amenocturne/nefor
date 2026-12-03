@@ -33,7 +33,7 @@ limit=$(command -v gtimeout || command -v timeout) || {
   echo 'Install GNU timeout (timeout or gtimeout) before running.' >&2; exit 2;
 }
 mkdir -p "$repo/tmp"
-trial=$(mktemp -d "$repo/tmp/starter-trial.XXXXXX")
+trial=$(mktemp -d "$repo/tmp/example-trial.XXXXXX")
 echo "Trial files and logs: $trial"
 trap 'rc=$?; if (( rc != 0 )); then echo "Trial failed ($rc); inspect $trial" >&2; fi' EXIT
 unset NEFOR_VERSION_OVERRIDE NEFOR_BUILD_REVISION
@@ -47,7 +47,7 @@ cp -R "$trial/match" "$trial/mismatch"
 marker="local nefor_commit = \"$pin\" -- installed nefor commit"
 packages="$trial/mismatch/config/packages.lua"
 if [[ $(grep -Fxc "$marker" "$packages") != 1 ]]; then
-  echo "Missing or duplicate bundled starter commit marker in $packages" >&2
+  echo "Missing or duplicate bundled example agent commit marker in $packages" >&2
   exit 1
 fi
 wrong="${pin%?}0"
@@ -91,7 +91,7 @@ test "$status" -eq 2
 test ! -e "$trial/mismatch-data/package-loader"
 test ! -s "$trial/mismatch-git.log"
 grep -F 'nefor: engine_and_package_differ:' "$trial/mismatch.err" | grep -F "$pin" | \
-  grep -F "nefor package commit $wrong. Install the matching engine and starter together."
+  grep -F "nefor package commit $wrong. Install the matching engine and example agent together."
 
 start match 3m
 grep -Fq '**MOCK PROVIDER**' "$trial/match.out"

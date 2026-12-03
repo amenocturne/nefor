@@ -1,6 +1,6 @@
 -- core/ncp_test.lua — unit tests for ncp.invoke_from_plugin / dispatch.
 --
--- Loaded by `crates/nefor/tests/starter_ncp_test.rs`. The Rust test:
+-- Loaded by `crates/nefor/tests/example_ncp_test.rs`. The Rust test:
 --   * Installs a mock `nefor.engine` that records every `send` and
 --     `deliver` call (both into `_test.calls()`), accumulates a synthetic
 --     bus log on each `send` (`_test.bus_log()`), and returns a

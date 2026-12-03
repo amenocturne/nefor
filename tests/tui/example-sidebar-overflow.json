@@ -1,5 +1,5 @@
 {
-  "name": "starter-sidebar-overflow-remains-navigable",
+  "name": "example-sidebar-overflow-remains-navigable",
   "command": {
     "argv": [
       "env",

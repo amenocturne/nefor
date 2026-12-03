@@ -1,6 +1,6 @@
-# Starter session switch through the wrapper
+# Example agent session switch through the wrapper
 
-`starter-session-switch.json` runs two real starter turns in a PTY with the
+`example-session-switch.json` runs two real example agent turns in a PTY with the
 scripted mock provider, switches to a blank session with `/new`, then selects
 the original session in `/resume`. A real file read generates the instruction
 notice that must reappear before the next prompt. The mock checks the ordered
@@ -14,8 +14,8 @@ engine boots), checks that the terminal never leaves the alternate screen during
 either switch, and checks for one saved transcript, ordered submissions, and no
 second recorded file read. It does not depend on private-channel tracing.
 
-**Activation:** the current starter still uses the engine-first launcher. When
-the stock launcher and starter open sessions through the wrapper, add this
+**Activation:** the current example agent still uses the engine-first launcher. When
+the stock launcher and example agent open sessions through the wrapper, add this
 scenario to `just test-tui-scenarios`, using its existing launcher and package
 preparation. Give it a fresh `NEFOR_DATA_DIR` and `NEFOR_SESSIONS_DIR`, disable
 all optional real providers (including OpenRouter), and keep INFO engine startup
@@ -29,4 +29,4 @@ bun --no-env-file tests/tui/assert-session-switch.ts "$bundle" "$sessions_dir" "
 
 Use the bundle from this invocation, not the most recent bundle from a shared
 artifact directory. Do not register this as a passing stock test using a staged
-starter adapter.
+example agent adapter.

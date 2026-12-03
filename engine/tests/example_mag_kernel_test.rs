@@ -1,6 +1,6 @@
 //! Runs the mag-kernel Lua unit tests (`tests/lua/mag-kernel/*.lua`) in a
 //! bare Lua VM. Mirrors the harness pattern in
-//! `starter_loop_counter_reasoner_test.rs`: install a minimal `nefor` stub
+//! `example_loop_counter_reasoner_test.rs`: install a minimal `nefor` stub
 //! (`nefor.log` as a function, matching the real mag plugin host —
 //! `plugins/mag/src/kernel.rs`, `install_nefor`), point `package.path` at
 //! the kernel directory so bare requires (`require("inventory")`,
@@ -20,92 +20,92 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn starter_mag_kernel_fold() {
+fn example_mag_kernel_fold() {
     run_lua_test("tests/lua/mag-kernel/fold_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_factory_contracts() {
+fn example_mag_kernel_factory_contracts() {
     run_lua_test("tests/lua/mag-kernel/factory_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_routing() {
+fn example_mag_kernel_routing() {
     run_lua_test("tests/lua/mag-kernel/routing_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_interrupt() {
+fn example_mag_kernel_interrupt() {
     run_lua_test("tests/lua/mag-kernel/interrupt_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_flow_primitives() {
+fn example_mag_kernel_flow_primitives() {
     run_lua_test("tests/lua/mag-kernel/flow_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_lazy_construction() {
+fn example_mag_kernel_lazy_construction() {
     run_lua_test("tests/lua/mag-kernel/lazy_construct_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_observability() {
+fn example_mag_kernel_observability() {
     run_lua_test("tests/lua/mag-kernel/observability_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_activity_events() {
+fn example_mag_kernel_activity_events() {
     run_lua_test("tests/lua/mag-kernel/activity_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_llm_factory() {
+fn example_mag_kernel_llm_factory() {
     run_lua_test("tests/lua/mag-kernel/llm_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_provider_round_metadata() {
+fn example_mag_kernel_provider_round_metadata() {
     run_lua_test("tests/lua/mag-kernel/provider_round_metadata_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_structured_output_factory() {
+fn example_mag_kernel_structured_output_factory() {
     run_lua_test("tests/lua/mag-kernel/structured_output_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_tool_primitives() {
+fn example_mag_kernel_tool_primitives() {
     run_lua_test("tests/lua/mag-kernel/tools_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_process_primitives() {
+fn example_mag_kernel_process_primitives() {
     run_lua_test("tests/lua/mag-kernel/process_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_adapter_factory() {
+fn example_mag_kernel_adapter_factory() {
     run_lua_test("tests/lua/mag-kernel/adapter_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_multi_run() {
+fn example_mag_kernel_multi_run() {
     run_lua_test("tests/lua/mag-kernel/multi_run_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_validation() {
+fn example_mag_kernel_validation() {
     run_lua_test("tests/lua/mag-kernel/validation_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_worktree_factories() {
+fn example_mag_kernel_worktree_factories() {
     run_lua_test("tests/lua/mag-kernel/worktree_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_creator_ceiling() {
+fn example_mag_kernel_creator_ceiling() {
     run_lua_test("tests/lua/mag-kernel/creator_ceiling_test.lua");
 }
 
@@ -300,41 +300,41 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
 }
 
 #[test]
-fn starter_mag_kernel_compaction_boundary() {
+fn example_mag_kernel_compaction_boundary() {
     run_lua_test("tests/lua/mag-kernel/compaction_boundary_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_authored_compaction_cancel() {
+fn example_mag_kernel_authored_compaction_cancel() {
     run_lua_test("tests/lua/mag-kernel/compaction_authored_cancel_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_tool_truncation_parity() {
+fn example_mag_kernel_tool_truncation_parity() {
     run_lua_test("tests/lua/mag-kernel/tool_truncation_parity_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_inspector_refresh() {
+fn example_mag_kernel_inspector_refresh() {
     run_lua_test("tests/lua/mag-kernel/inspector_refresh_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_feedback_persistence_predicate() {
+fn example_mag_kernel_feedback_persistence_predicate() {
     run_lua_test("tests/lua/mag-kernel/feedback_persistence_predicate_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_output_persistence_capture() {
+fn example_mag_kernel_output_persistence_capture() {
     run_lua_test("tests/lua/mag-kernel/output_persistence_capture_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_feedback_slots() {
+fn example_mag_kernel_feedback_slots() {
     run_lua_test("tests/lua/mag-kernel/feedback_slots_test.lua");
 }
 
 #[test]
-fn starter_mag_kernel_feedback_acceptance() {
+fn example_mag_kernel_feedback_acceptance() {
     run_lua_test("tests/lua/mag-kernel/feedback_acceptance_test.lua");
 }

@@ -12,7 +12,7 @@
 - `F-startup-05` also completes a CLI turn using the packaged executables
   with a Cargo tripwire and checks the startup error for a missing binary.
 - The headless flow also removes the mock provider's selection callback from
-  the staged starter init and checks the startup diagnostic and exit code.
+  the staged example agent init and checks the startup diagnostic and exit code.
 - `F-startup-10`–`11`: initial and resumed TUI prompts generate answers without
   keyboard submission. The resumed answer depends on restored history.
 
@@ -22,7 +22,7 @@ network download (`04`) is tested separately. `14`–`15` and `17` are source-on
 in the spec; `16` needs live login.
 
 For the opt-in native acceptance trial, the owner can run
-`bash tools/trial-starter-packages.sh FULL_REVISION` on a supported native host
+`bash tools/trial-example-packages.sh FULL_REVISION` on a supported native host
 with the [packaging prerequisites](../../../docs/source-install.md#pinned-native-runtime-packaging)
 and GNU `timeout`. Pass the full commit ID for the clean checkout's HEAD. The
 commit must be reachable from a local branch for the trial's Git clone.
@@ -31,7 +31,7 @@ commit must be reachable from a local branch for the trial's Git clone.
 startup runs with disposable HOME and XDG roots and with Cargo, rustc and
 rustup replaced by failing tripwires.
 
-The trial makes two disposable copies of the packaged starter and changes only
+The trial makes two disposable copies of the packaged example agent and changes only
 the stamped pin in the mismatch copy. Expect that copy to exit 2 with both
 commits and install guidance before Git runs. The matching copy must clone the
 pinned loader and Lua sources, install the pinned `da`, and complete a mock CLI

@@ -125,7 +125,7 @@ fn export_lua_root(lua_root: &std::path::Path) {
     }
 }
 
-/// Export the script's own directory as the starter-chat dir candidate.
+/// Export the script's own directory as the example-chat dir candidate.
 /// The composition script (`chat/init.lua`) is loaded under the chunk name
 /// "scenario", so it cannot self-locate — but its submodules are by
 /// construction its siblings, and this process knows the path it was told

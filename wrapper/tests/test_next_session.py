@@ -145,7 +145,7 @@ def verify_handoff(root, expected_version, large):
         assert fold["projection"] == original["projection"]
         assert fold["context"] == original["context"]
         assert fold["watermark"] == 5 and fold["active"] == "fixture-conversation"
-        assert fold["ordinary_missing"], "starter's ordinary subscription must not receive imported facts"
+        assert fold["ordinary_missing"], "example agent's ordinary subscription must not receive imported facts"
         assert not fold["emitted"], "import must not publish replacement facts or projections"
     assert any(row["target"] == "fixture-idle" and row["payload"] == "  opaque payload \t"
                for row in early_rows if "target" in row)

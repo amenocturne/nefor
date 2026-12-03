@@ -1,14 +1,14 @@
 -- lua/libs/compositors/provider.lua — engine-side actor for
 -- OpenAI-compatible providers. Threads the openai-provider plugin
 -- lib's translation primitives with conversation-manager projections and
--- starter-owned control-plane state.
+-- example-agent-owned control-plane state.
 --
 -- The mock-plugin binary uses the same actor spec with a different
 -- command. Both provider paths use request-scoped `<prefix>.completion.request`
 -- and `<prefix>.completion.event` messages for completions.
 --
 -- Legacy provider events and chat controls are translated by the plugin
--- library; model output in the starter uses the request-scoped wire above.
+-- library; model output in the example agent uses the request-scoped wire above.
 --
 --   <prefix>.stream.delta          → chat.stream.delta
 --   <prefix>.stream.end            → chat.stream.end

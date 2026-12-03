@@ -129,7 +129,7 @@ end
 
 local service_lib = require("libs.conversation-manager.service")
 local conversation_runtime = require("libs.conversation-manager.runtime")
-local starter_service = service_lib.new()
+local example_service = service_lib.new()
 local conversation_id = "fixture-conversation"
 
 local opening = require("libs.sessions").new_resume_id()
@@ -170,7 +170,7 @@ local function observe_fold(label)
         active = runtime._internals.active_conversation_id(), emitted = emitted,
         projection = reader:conversation(conversation_id),
         context = reader:context(conversation_id),
-        ordinary_missing = starter_service:reader():watermark(conversation_id) == nil,
+        ordinary_missing = example_service:reader():watermark(conversation_id) == nil,
       })
     end
   end)
@@ -187,7 +187,7 @@ end
 actor.install()
 actor.spawn(sessions)
 if resume then
-  actor.spawn(conversation_runtime.build { service = starter_service, resume_id = opening })
+  actor.spawn(conversation_runtime.build { service = example_service, resume_id = opening })
 end
 actor.spawn {
   name = "fixture",

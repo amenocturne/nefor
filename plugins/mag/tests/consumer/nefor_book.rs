@@ -18,8 +18,8 @@ fn nefor_book_graph_example_compiles() {
     let inputs = book_inputs(&repo);
     let entry = "05-dynamic-workflow.mag";
     let module_root = repo.join("mag/lib");
-    let starter = repo.join("examples/nefor-agent/mag/lib");
-    let roots = [root.clone(), module_root, starter];
+    let example = repo.join("examples/nefor-agent/mag/lib");
+    let roots = [root.clone(), module_root, example];
     compile_file_with_inputs_and_module_roots_and_options_and_syntax(
         &root,
         entry,

@@ -1,6 +1,6 @@
 # Git package loader (unpublished)
 
-The starter bootstraps this loader from an exact nefor repository commit.
+The example agent bootstraps this loader from an exact nefor repository commit.
 It checks the package commit against the engine before doing any installation.
 The loader has no engine version policy or native Lua dependencies.
 

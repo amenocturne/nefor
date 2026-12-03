@@ -159,7 +159,7 @@ function M.new(opts)
           if #selected_array > 0 then
             for _, watch in ipairs(selected) do watch.carrier = id end
             pending[id].writer_event_ids = selected_ids
-            -- Starter consumes this hint from the native wire only; manager
+            -- Example agent consumes this hint from the native wire only; manager
             -- queries do not publish or depend on it.
             table.sort(selected_array)
             input.writer_event_ids = selected_array

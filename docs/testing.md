@@ -65,7 +65,7 @@ for that transport claim.
 
 ## Explicit local-package process fixtures
 
-The CLI mock process tests copy the starter configuration into retained project
+The CLI mock process tests copy the example config into retained project
 `tmp/` directories and replace only the external classifier package with a local
 test fixture. Providers, gate, tools, MAG, sessions and CLI still use their real
 routed owners. Fixture observation does not perform settlement.
@@ -77,7 +77,7 @@ processes when CI or a local caller selects another tree. From the repository
 root, `just build-headless` followed by `just test-engine agentic_cli_mock_e2e`
 runs just this pack; neither command prepares the Lua tree.
 
-Before starting the TUI scenario clocks, the recipe installs the starter's
+Before starting the TUI scenario clocks, the recipe installs the example agent's
 external packages once into a private suite data directory through `nefor-pm`.
 `examples/nefor-agent/config/packages.lua` owns the same release pins and
 verification for both preparation and normal startup. Each scenario gets a copy
@@ -92,9 +92,9 @@ variable for offline execution with an existing real classifier executable.
 only copied scenario launch arguments. The executable is not a classifier stub;
 permission-policy scenarios continue exercising its actual behavior. Without
 this explicit test-only option, normal package resolution is unchanged. Neither
-fixture edits the production starter or its archive pin.
+fixture edits the production example agent or its archive pin.
 
-## Starter coverage inventory
+## Example agent coverage inventory
 
-See [Starter test disposition](starter-test-disposition.md) for which checks
-remain below the offline flow pack and which starter assertions were retired.
+See [Example agent test disposition](example-test-disposition.md) for which checks
+remain below the offline flow pack and which example agent assertions were retired.

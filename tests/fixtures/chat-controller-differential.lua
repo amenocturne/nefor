@@ -23,7 +23,7 @@ local commands = require("chat.commands")
 
 local current = controller.build {
   handler_groups = {
-    dispatch.group("starter commands", { ["input.submit"] = commands }),
+    dispatch.group("example agent commands", { ["input.submit"] = commands }),
   },
 }
 

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use mlua::{Function, Lua, Table, Value};
 
-fn starter_dir() -> PathBuf {
+fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
 
@@ -21,7 +21,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn starter_chatgpt_command_has_no_web_search_bypass_and_compositor_advertises_routed_tools() {
+fn example_chatgpt_command_has_no_web_search_bypass_and_compositor_advertises_routed_tools() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
@@ -910,8 +910,8 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let starter = starter_dir();
-    let starter_str = starter.display().to_string();
+    let example = example_dir();
+    let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
     let plugin_lua = repo_root()
@@ -927,8 +927,8 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{starter}/?.lua",
-          "{starter}/?/init.lua",
+          "{example}/?.lua",
+          "{example}/?/init.lua",
           "{plugin_lua}/?.lua",
           "{plugin_lua}/?/init.lua",
           "{chatgpt_lua}/?.lua",
@@ -941,9 +941,9 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         -- `require("openai-provider")`. The plugin's `lua/` parent is on
         -- package.path above so that resolves to
         -- plugins/openai-provider/lua/openai-provider/init.lua.
-        NEFOR_CONFIG_DIR = "{starter}"
+        NEFOR_CONFIG_DIR = "{example}"
         "#,
-        starter = starter_str,
+        example = example_str,
         lua_root = lua_root_str,
         plugin_lua = plugin_lua_str,
         chatgpt_lua = chatgpt_lua_str,
@@ -1237,7 +1237,7 @@ fn adapter_preparation_waits_for_observed_regular_capacity_without_polling() {
 }
 
 #[test]
-fn starter_openai_command_encodes_selected_or_custom_policy_once() {
+fn example_openai_command_encodes_selected_or_custom_policy_once() {
     let lua = Lua::new();
     install_stub_nefor(&lua).unwrap();
     set_package_path(&lua).unwrap();
@@ -1294,7 +1294,7 @@ fn starter_openai_command_encodes_selected_or_custom_policy_once() {
     "#,
     )
     .exec()
-    .expect("starter explicit retry command wiring");
+    .expect("example agent explicit retry command wiring");
 }
 
 #[test]

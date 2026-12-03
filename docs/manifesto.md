@@ -6,11 +6,11 @@ Nefor is a hyperextensible runtime for composing tools, plugins, and interfaces 
 
 Think Neovim as a runtime: a programmable core, process plugins, and a Lua config you own. The engine spawns processes, routes lines, hosts Lua, and stamps identity. Your `init.lua` decides what exists, how it talks, what gets persisted, and which interface sits on top.
 
-Nefor does not require LLMs. Models, scripts, tools, agents, orchestrators, and plain interfaces are composable units when wired in. The bundled starter is one distribution, not the product boundary.
+Nefor does not require LLMs. Models, scripts, tools, agents, orchestrators, and plain interfaces are composable units when wired in. The bundled example agent is one distribution, not the product boundary.
 
 ## The world this manifesto protects
 
-This manifesto guides development inside the Nefor repository: the engine, shipped libraries and plugins, starter, and public boundaries maintained here. Projects that use Nefor are free to build different architectures and do not have to follow it.
+This manifesto guides development inside the Nefor repository: the engine, shipped libraries and plugins, example agent, and public boundaries maintained here. Projects that use Nefor are free to build different architectures and do not have to follow it.
 
 Every feature added to Nefor must fit the world described below. If it does not, discard it or redesign it. In the rare case where the feature exposes a fundamental mistake in that world, reconsider the world explicitly before changing the code. Existing code and an attractive feature are evidence, not automatic exceptions.
 
@@ -28,7 +28,7 @@ The engine is Nefor's most important and most protected part. Feature work does 
 
 Change the engine only after designing the engine change explicitly and establishing that Nefor lacks a general mechanism which ordinary components cannot provide with equal authority. The mechanism must remain domain-independent. It must not assume chats, models, tools, agents, graphs, providers, approvals, or any other product vocabulary.
 
-A feature does not belong in the engine merely because every current distribution uses it, because it would be faster there, or because putting it there removes a wrapper. A feature fails this principle when a non-agent product must invent agent concepts to use the engine, or when removing a starter feature requires an engine change.
+A feature does not belong in the engine merely because every current distribution uses it, because it would be faster there, or because putting it there removes a wrapper. A feature fails this principle when a non-agent product must invent agent concepts to use the engine, or when removing an example agent feature requires an engine change.
 
 ## Put product decisions in composition
 
@@ -118,9 +118,9 @@ Shipping a type, Lua API, wire shape, or file format does not automatically free
 
 ## Keep distributions outside the core
 
-The starter demonstrates one useful Nefor product. Its chat surface, providers, tools, sessions, approvals, MAG workflow, and defaults may be opinionated. Their prominence gives them no authority over the engine or other distributions.
+The example agent demonstrates one useful Nefor product. Its chat surface, providers, tools, sessions, approvals, MAG workflow, and defaults may be opinionated. Their prominence gives them no authority over the engine or other distributions.
 
-A distribution may define a strong local vocabulary and local contracts. Other distributions must be able to remove it, replace it, or build something unrelated without patching the engine or fabricating the starter's concepts.
+A distribution may define a strong local vocabulary and local contracts. Other distributions must be able to remove it, replace it, or build something unrelated without patching the engine or fabricating the example agent's concepts.
 
 Replaceability is semantic, not a synonym for “separate process.” Processes are today's useful isolation boundary, but a contract should require a language, runtime, transport, or deployment form only when that property is itself essential to the promise being made.
 

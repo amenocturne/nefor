@@ -1,4 +1,4 @@
-# Exercise the starter reducer through the real TUI wire and a controlling PTY.
+# Exercise the example agent reducer through the real TUI wire and a controlling PTY.
 
 import argparse
 import fcntl

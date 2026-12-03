@@ -1,5 +1,5 @@
 -- Appended to the disposable flow config only. Inject the same addressed
--- input used by the starter for lead stop. Escape in a permission popup is
+-- input used by the example agent for lead stop. Escape in a permission popup is
 -- a denial; it must not be used as evidence for authored turn cancellation.
 local emit = require('core.envelope').emit
 local old_turn, question

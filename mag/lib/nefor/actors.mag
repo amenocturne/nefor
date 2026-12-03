@@ -59,7 +59,7 @@ let resolve_agent_spec<M>: fn(fn(M) -> AuthoredModel, AgentConfig<M>) -> nefor.l
   }
 }
 
-// A worker may receive deferred results from one explicitly named starter
+// A worker may receive deferred results from one explicitly named example agent
 // tool. This selects feedback wiring, not tool access or approval.
 type WorkflowStart = Disabled | Tool(String)
 type WorkerConfig<M> {agent: AgentConfig<M>, workflow_start: WorkflowStart}

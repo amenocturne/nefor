@@ -1,4 +1,4 @@
-//! Headless starter acceptance: the real engine/plugins, deterministic provider,
+//! Headless example agent acceptance: the real engine/plugins, deterministic provider,
 //! closed stdin, and a plugin directory in which no TUI executable exists.
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -114,7 +114,7 @@ fn run_inner(
     // Exit contract: 0 approve, 1 defer, 2 deny. The fixture defers a command
     // that creates a file and approves everything else. With
     // NEFOR_TEST_REAL_DA set to a released `da` binary the same tests run
-    // against it instead, with the starter's own flags.
+    // against it instead, with the example agent's own flags.
     let _ = std::fs::remove_file(&classifier);
     match std::env::var_os("NEFOR_TEST_REAL_DA") {
         Some(real) => std::os::unix::fs::symlink(real, &classifier).unwrap(),
@@ -473,7 +473,7 @@ fn success(out: &Output) -> String {
 }
 
 #[test]
-fn starter_rejects_wrong_classifier_version_before_starting_actors() {
+fn example_rejects_wrong_classifier_version_before_starting_actors() {
     if std::env::var_os("NEFOR_TEST_REAL_DA").is_some() {
         return; // The injected wrong-version fixture is intentionally synthetic.
     }
@@ -511,9 +511,9 @@ fn change_startup_toolsets(dir: &Path, change: impl FnOnce(&mut serde_json::Valu
 }
 
 #[test]
-fn starter_rejects_object_tool_lists_before_session_activation() {
+fn example_rejects_object_tool_lists_before_session_activation() {
     for set in ["lead", "read_only", "general"] {
-        let dir = isolated_starter("object-tool-list-");
+        let dir = isolated_example("object-tool-list-");
         change_startup_toolsets(&dir, |sets| {
             sets[set]["tools"] = serde_json::json!({});
         });
@@ -551,8 +551,8 @@ end)
 }
 
 #[test]
-fn starter_accepts_empty_tool_lists() {
-    let dir = isolated_starter("empty-tool-list-");
+fn example_accepts_empty_tool_lists() {
+    let dir = isolated_example("empty-tool-list-");
     change_startup_toolsets(&dir, |sets| {
         for set in ["lead", "read_only", "general"] {
             sets[set]["tools"] = serde_json::json!([]);
@@ -571,7 +571,7 @@ mock.serve { respond = function() return mock.text("empty tool lists accepted") 
 }
 
 #[test]
-fn starter_rejects_bad_toolset_membership_before_session_activation() {
+fn example_rejects_bad_toolset_membership_before_session_activation() {
     let cases = [
         (
             "general",
@@ -597,7 +597,7 @@ fn starter_rejects_bad_toolset_membership_before_session_activation() {
         ("lead", "read_file", "repeats tool \x60read_file\x60"),
     ];
     for (set, member, expected) in cases {
-        let dir = isolated_starter("bad-toolset-");
+        let dir = isolated_example("bad-toolset-");
         change_startup_toolsets(&dir, |sets| {
             if member == "missing-policy" {
                 sets[set].as_object_mut().unwrap().remove("policy");
@@ -634,8 +634,8 @@ fn starter_rejects_bad_toolset_membership_before_session_activation() {
 }
 
 #[test]
-fn starter_validates_and_waits_for_an_aliased_provider_tool_source() {
-    let dir = isolated_starter("alias-toolset-");
+fn example_validates_and_waits_for_an_aliased_provider_tool_source() {
+    let dir = isolated_example("alias-toolset-");
     let path = dir.join("fixture-config/config/init.lua");
     let config = std::fs::read_to_string(&path).unwrap();
     let marker = "M.active = {";
@@ -719,17 +719,17 @@ mock.serve { respond = function() return mock.text("alias startup ok") end }"#,
 }
 
 #[test]
-fn starter_inspection_artifact_unlink_keeps_live_and_cold_provider_bytes() {
+fn example_inspection_artifact_unlink_keeps_live_and_cold_provider_bytes() {
     run_inspection_artifact_unlink(false);
 }
 
 #[test]
-fn starter_stock_private_inspector_observes_advertised_artifact_unlink() {
+fn example_stock_private_inspector_observes_advertised_artifact_unlink() {
     run_inspection_artifact_unlink(true);
 }
 
 fn run_inspection_artifact_unlink(native: bool) {
-    let dir = isolated_starter("inspection-artifact-");
+    let dir = isolated_example("inspection-artifact-");
     let config = dir.join("fixture-config");
     std::fs::write(
         config.join("mock-provider/acceptance.lua"),
@@ -758,7 +758,7 @@ fn run_inspection_artifact_unlink(native: bool) {
         let code = code.replace(legacy, "private_tool_result_lookup_only = false");
         let marker = "local active_session = sessions.init(";
         assert_eq!(code.matches(marker).count(), 1);
-        let tap = r#"assert(loadfile(STARTER_ROOT .. "/inspection_artifact_observer.lua"))()"#;
+        let tap = r#"assert(loadfile(EXAMPLE_ROOT .. "/inspection_artifact_observer.lua"))()"#;
         std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
     }
     let start = "visible-artifact-prefix\n";
@@ -886,12 +886,12 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
 }
 
 #[test]
-fn starter_live_settlement_appends_are_body_free_and_cold_resume_exact() {
+fn example_live_settlement_appends_are_body_free_and_cold_resume_exact() {
     run_canonical_tool_result_resume(false, false, StockFeedbackWitness::Eager);
 }
 
 #[test]
-fn starter_private_inspector_native_peer_keeps_order_and_text_off_log() {
+fn example_private_inspector_native_peer_keeps_order_and_text_off_log() {
     run_canonical_tool_result_resume(true, false, StockFeedbackWitness::Eager);
 }
 
@@ -904,17 +904,17 @@ enum StockFeedbackWitness {
 }
 
 #[test]
-fn starter_stock_writer_confirmation_removes_only_the_generic_arrival_copy() {
+fn example_stock_writer_confirmation_removes_only_the_generic_arrival_copy() {
     run_canonical_tool_result_resume(true, true, StockFeedbackWitness::Confirmed);
 }
 
 #[test]
-fn starter_stock_unenrichable_context_snapshot_delivers_and_retains_feedback() {
+fn example_stock_unenrichable_context_snapshot_delivers_and_retains_feedback() {
     run_canonical_tool_result_resume(true, true, StockFeedbackWitness::OversizeHint);
 }
 
 #[test]
-fn starter_stock_unrelated_near_limit_reply_cannot_spend_matched_writer_proof() {
+fn example_stock_unrelated_near_limit_reply_cannot_spend_matched_writer_proof() {
     run_canonical_tool_result_resume(true, true, StockFeedbackWitness::Interleaved);
 }
 
@@ -929,7 +929,7 @@ fn stage_private_inspector_bridge(mut code: String) -> String {
 actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({"#,
             r#"do
 local inspector_peer = require("libs.compositors.chat_bridge").spawn_spec({
-  executables["mock-plugin"], "--script", STARTER_ROOT .. "/private_inspector_peer.lua",
+  executables["mock-plugin"], "--script", EXAMPLE_ROOT .. "/private_inspector_peer.lua",
   "--lua-root", LUA_ROOT,
 }, inspector_transport)
 inspector_peer.terminal = nil
@@ -985,7 +985,7 @@ fn run_canonical_tool_result_resume(
     strict: bool,
     feedback: StockFeedbackWitness,
 ) {
-    let dir = isolated_starter("canonical-tool-resume-");
+    let dir = isolated_example("canonical-tool-resume-");
     let config = dir.join("fixture-config");
     std::fs::write(
         config.join("mock-provider/acceptance.lua"),
@@ -1669,7 +1669,7 @@ fn verify_settlement_append_rows(
 }
 
 #[test]
-fn headless_starter_request_resume_tools_and_failures() {
+fn headless_example_request_resume_tools_and_failures() {
     std::fs::create_dir_all(root().join("tmp")).unwrap();
     let dir = tempfile::Builder::new()
         .prefix("headless-acceptance-")
@@ -1986,7 +1986,7 @@ fn headless_starter_request_resume_tools_and_failures() {
 
 #[test]
 fn materialized_template_worker_receives_mag_authoring_context() {
-    let dir = isolated_starter("template-authoring-");
+    let dir = isolated_example("template-authoring-");
     let out = run(
         &dir,
         &[
@@ -2217,7 +2217,7 @@ end }
 
 // Only fixture configuration is altered. Routing, providers, tool-gate, MAG,
 // conversation authority, sessions and CLI are the shipped processes/owners.
-fn isolated_starter(prefix: &str) -> PathBuf {
+fn isolated_example(prefix: &str) -> PathBuf {
     std::fs::create_dir_all(root().join("tmp")).unwrap();
     let dir = tempfile::Builder::new()
         .prefix(prefix)
@@ -2279,7 +2279,7 @@ end)
 
 #[test]
 fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
-    let dir = isolated_starter("tool-output-admission-");
+    let dir = isolated_example("tool-output-admission-");
     let init = dir.join("fixture-config/init.lua");
     let original = std::fs::read_to_string(&init).unwrap();
     std::fs::write(
@@ -2649,7 +2649,7 @@ end }
 /// listing exactly what their own request offered, in that order.
 #[test]
 fn terminating_mag_stops_a_real_action_and_settles_once() {
-    let dir = isolated_starter("direct-action-stop-");
+    let dir = isolated_example("direct-action-stop-");
     std::fs::write(dir.join("fixture-config/mock-provider/acceptance.lua"), r#"
 local mock = require("libs.mock-provider")
 mock.serve { respond = function(request)
@@ -2743,7 +2743,7 @@ end }
 
 #[test]
 fn unusable_tool_call_answers_with_the_callers_available_tools() {
-    let dir = isolated_starter("unknown-tool-");
+    let dir = isolated_example("unknown-tool-");
     std::fs::copy(
         root().join("engine/tests/agentic_cli_mock_e2e/unknown_tool_provider.lua"),
         dir.join("fixture-config/mock-provider/acceptance.lua"),
@@ -2768,7 +2768,7 @@ fn unusable_tool_call_answers_with_the_callers_available_tools() {
         "a tool outside the allowlist never runs"
     );
 
-    // Match the starter's lead-turn allowlist in authored order, not the
+    // Match the example agent's lead-turn allowlist in authored order, not the
     // wider set of tools registered at startup.
     let lead_tools = "read_file, read_image, discover_instruction_files, skill, mag-status, \
                       mag-terminate, mag-write-file, mag-preview, mag-apply";
@@ -2814,7 +2814,7 @@ fn unusable_tool_call_answers_with_the_callers_available_tools() {
 /// sentence, and nothing is written or compiled for it.
 #[test]
 fn mag_apply_keeps_the_file_name_the_model_gave() {
-    let dir = isolated_starter("mag-file-name-");
+    let dir = isolated_example("mag-file-name-");
     let content =
         include_str!("../../plugins/openai-provider/tests/fixtures/mag_apply_locate_content.mag");
     let provider = std::fs::read_to_string(
@@ -2903,7 +2903,7 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
             {
                 &body["args"]["file"]
             }
-            // The starter compiles through the project build; a configuration
+            // The example agent compiles through the project build; a configuration
             // without one sends `mag.load` with the same entry.
             "mag.build" | "mag.load" if envelope["from"] == "lead-workflow" => &body["entry"],
             _ => continue,
@@ -2947,7 +2947,7 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
 
 #[test]
 fn routed_replay_reader_fault_closes_cli_and_reader_without_submission() {
-    let dir = isolated_starter("routed-replay-fault-");
+    let dir = isolated_example("routed-replay-fault-");
     let first = run(
         &dir,
         &["--frontend", "cli", "--format", "json", "--prompt", "hello"],
@@ -3076,7 +3076,7 @@ end
 
 #[test]
 fn accepted_real_mag_giant_join_has_small_authoritative_terminal() {
-    let dir = isolated_starter("mag-output-admission-");
+    let dir = isolated_example("mag-output-admission-");
     let branches = (0..18).map(|index| format!(
         "script(\"branch-{index}\", ShellScriptParams {{script: \"head -c 9437184 /dev/zero | tr '\\\\000' x\", cwd: \".\", timeout: Timeout.Seconds(10)}})"
     )).collect::<Vec<_>>().join(",\n");
@@ -3269,9 +3269,9 @@ fn stage_native_write_trace(dir: &Path) {
 
 fn check_uncertain_call(probe: &str, prepare_kind: &str, tool: &str, reason: &str) {
     for (mode, prompts, dispatches) in [("safe", 1, 0), ("auto", 0, 0), ("yolo", 0, 1)] {
-        let dir = isolated_starter("uncertain-call-");
+        let dir = isolated_example("uncertain-call-");
         if probe == "file" {
-            // The starter lists writes for workers, not its lead. Give this fixture's lead
+            // The example agent lists writes for workers, not its lead. Give this fixture's lead
             // the ordinary write tool without changing its route.
             let path = dir.join("fixture-config/mag/lib/nefor/toolsets.json");
             let mut manifest: serde_json::Value =
@@ -3289,7 +3289,7 @@ fn check_uncertain_call(probe: &str, prepare_kind: &str, tool: &str, reason: &st
                 format!(
                     "{source}\n{}",
                     r#"
-            assert(loadfile(STARTER_ROOT .. '/trace-native-writes.lua'))()(basic_tools.name, function(row)
+            assert(loadfile(EXAMPLE_ROOT .. '/trace-native-writes.lua'))()(basic_tools.name, function(row)
               local f = assert(io.open('native-write-trace.jsonl', 'a'))
               assert(f:write(nefor.json.encode(row), '\n')); assert(f:close())
             end)
@@ -3472,7 +3472,7 @@ fn assert_uncertain_native_write(dir: &Path, mode: &str, gate_id: &str, dispatch
 #[test]
 fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
     for mode in ["safe", "auto", "yolo"] {
-        let dir = isolated_starter("approval-policy-");
+        let dir = isolated_example("approval-policy-");
         std::fs::copy(
             root().join("engine/tests/agentic_cli_mock_e2e/approval_policy_provider.lua"),
             dir.join("fixture-config/mock-provider/acceptance.lua"),
@@ -3722,7 +3722,7 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
 
 #[test]
 fn first_project_action_announces_skills_to_its_agent_only() {
-    let project = isolated_starter("project-skills-");
+    let project = isolated_example("project-skills-");
     let dir = project.join("launch");
     std::fs::create_dir(&dir).unwrap();
     for name in ["home", "config", "data", "cache", "bin", "fixture-config"] {
@@ -3842,7 +3842,7 @@ fn first_project_action_announces_skills_to_its_agent_only() {
 
 #[test]
 fn cold_resume_of_interrupted_lead_does_not_readmit_old_turn() {
-    let dir = isolated_starter("cold-interrupted-lead-");
+    let dir = isolated_example("cold-interrupted-lead-");
     let old_prompt = "INTERRUPTED_LEAD_PROBE";
     std::fs::write(
         dir.join("fixture-config/mock-provider/acceptance.lua"),
@@ -3966,8 +3966,8 @@ end)
 }
 
 #[test]
-fn starter_relays_a_bounded_deferred_result_to_its_worker() {
-    let dir = isolated_starter("deferred-worker-");
+fn example_relays_a_bounded_deferred_result_to_its_worker() {
+    let dir = isolated_example("deferred-worker-");
     std::fs::copy(
         root().join("engine/tests/agentic_cli_mock_e2e/deferred_worker_provider.lua"),
         dir.join("fixture-config/mock-provider/acceptance.lua"),
@@ -4061,7 +4061,7 @@ fn starter_relays_a_bounded_deferred_result_to_its_worker() {
 
 #[test]
 fn detached_worker_result_does_not_stop_the_lead() {
-    let dir = isolated_starter("detached-worker-");
+    let dir = isolated_example("detached-worker-");
     std::fs::copy(
         root().join("engine/tests/agentic_cli_mock_e2e/detached_worker_provider.lua"),
         dir.join("fixture-config/mock-provider/acceptance.lua"),
@@ -4138,8 +4138,8 @@ fn detached_worker_result_does_not_stop_the_lead() {
     );
 }
 
-fn stage_starter_cold_import(dir: &Path) {
-    // Keep the installed starter unchanged. In its copy, register the real
+fn stage_example_cold_import(dir: &Path) {
+    // Keep the installed example agent unchanged. In its copy, register the real
     // headless frontend early so it supplies the actual request ID to import.
     let init = dir.join("fixture-config/init.lua");
     let source = std::fs::read_to_string(&init).unwrap();
@@ -4172,9 +4172,9 @@ local active_session = sessions.init_import(startup.session_id, startup_request_
 }
 
 #[test]
-fn starter_dispatch_preserves_file_order_across_authentic_process_exit() {
+fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
     for case in ["verdict-first", "loss-first", "result-first"] {
-        let dir = isolated_starter("ordered-file-loss-");
+        let dir = isolated_example("ordered-file-loss-");
         let config = dir.join("fixture-config");
         std::fs::write(dir.join("edited.txt"), "seed").unwrap();
         std::fs::write(
@@ -4184,17 +4184,17 @@ fn starter_dispatch_preserves_file_order_across_authentic_process_exit() {
         .unwrap();
         std::fs::write(
             config.join("file-loss-driver.lua"),
-            include_str!("file_approval_order/starter_driver.lua"),
+            include_str!("file_approval_order/example_driver.lua"),
         )
         .unwrap();
         std::fs::write(
             config.join("mock-provider/acceptance.lua"),
-            include_str!("file_approval_order/starter_provider.lua"),
+            include_str!("file_approval_order/example_provider.lua"),
         )
         .unwrap();
         let init = config.join("init.lua");
         let original = std::fs::read_to_string(&init).unwrap();
-        // Drive the real starter without the noninteractive frontend's auto-deny.
+        // Drive the real example agent without the noninteractive frontend's auto-deny.
         let interface = "require(\"libs.cli\").start {";
         assert_eq!(original.matches(interface).count(), 1);
         let policy =
@@ -4203,7 +4203,7 @@ fn starter_dispatch_preserves_file_order_across_authentic_process_exit() {
         let source = original
             .replace(interface, "(function() return 'fixture-frontend' end) {")
             .replace(policy, "  prepared_writes = { cwd = nefor.engine.cwd(), decide = function() return 'unsure', 'fixture review' end },");
-        std::fs::write(&init, format!("{source}\nassert(loadfile(STARTER_ROOT .. '/file-loss-driver.lua'))()({case:?}, active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, agentic_loop)\n")).unwrap();
+        std::fs::write(&init, format!("{source}\nassert(loadfile(EXAMPLE_ROOT .. '/file-loss-driver.lua'))()({case:?}, active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, agentic_loop)\n")).unwrap();
         let output = run(
             &dir,
             &[
@@ -4309,11 +4309,11 @@ fn starter_dispatch_preserves_file_order_across_authentic_process_exit() {
 }
 
 #[test]
-fn starter_cold_import_supplies_context_to_first_fresh_mock_turn() {
+fn example_cold_import_supplies_context_to_first_fresh_mock_turn() {
     use serde_json::{json, Value};
     use std::{fs, io::Write};
 
-    let dir = isolated_starter("starter-cold-import-");
+    let dir = isolated_example("example-cold-import-");
     fs::write(
         dir.join("fixture-config")
             .join("mock-provider/acceptance.lua"),
@@ -4391,7 +4391,7 @@ fn starter_cold_import_supplies_context_to_first_fresh_mock_turn() {
     drop(file);
     let before = fs::read(&path).unwrap();
 
-    stage_starter_cold_import(&dir);
+    stage_example_cold_import(&dir);
 
     let resumed = run(
         &dir,
@@ -4449,17 +4449,17 @@ fn starter_cold_import_supplies_context_to_first_fresh_mock_turn() {
 }
 
 #[test]
-fn starter_cold_import_rejects_bad_rows_before_activation() {
+fn example_cold_import_rejects_bad_rows_before_activation() {
     use serde_json::{json, Value};
     use std::fs;
 
-    let dir = isolated_starter("starter-cold-reject-");
+    let dir = isolated_example("example-cold-reject-");
     fs::write(
         dir.join("fixture-config/mock-provider/acceptance.lua"),
         include_str!("agentic_cli_mock_e2e/startup_import_provider.lua"),
     )
     .unwrap();
-    stage_starter_cold_import(&dir);
+    stage_example_cold_import(&dir);
     let sessions = dir.join("data/nefor/sessions");
     fs::create_dir_all(&sessions).unwrap();
     let id = "cold-import-rejected";
@@ -4561,23 +4561,23 @@ fn starter_cold_import_rejects_bad_rows_before_activation() {
 }
 
 #[test]
-fn starter_file_image_is_recorded_once_and_restored_without_effects() {
-    assert_starter_file_image(true, "baseline");
+fn example_file_image_is_recorded_once_and_restored_without_effects() {
+    assert_example_file_image(true, "baseline");
 }
 
 #[test]
-fn starter_shadow_provider_replays_real_image_history_at_native_lowering() {
-    assert_starter_file_image(true, "shadow");
+fn example_shadow_provider_replays_real_image_history_at_native_lowering() {
+    assert_example_file_image(true, "shadow");
 }
 
 #[test]
-fn starter_owned_provider_replays_real_image_history_without_a_shared_reader() {
-    assert_starter_file_image(true, "owned");
+fn example_owned_provider_replays_real_image_history_without_a_shared_reader() {
+    assert_example_file_image(true, "owned");
 }
 
 #[test]
 fn ordinary_gate_file_image_is_recorded_once_and_restored_without_effects() {
-    assert_starter_file_image(false, "baseline");
+    assert_example_file_image(false, "baseline");
 }
 
 fn use_ordinary_file_gate(dir: &Path) {
@@ -4609,7 +4609,7 @@ fn use_ordinary_file_gate(dir: &Path) {
     std::fs::write(init, source).unwrap();
 }
 
-// Opt the disposable headless starter into the shipped cold-seed entry point,
+// Opt the disposable headless example agent into the shipped cold-seed entry point,
 // without installing a connector or moving the real CLI readiness ordering.
 fn stage_provider_history_cold_import(dir: &Path, owned: bool) {
     let init = dir.join("fixture-config/init.lua");
@@ -4619,8 +4619,8 @@ fn stage_provider_history_cold_import(dir: &Path, owned: bool) {
         if owned {
             ("import_opening = private_channel and resume_id,", "import_opening = resume_id,", 3)
         } else {
-            ("STARTER_ROOT, private_channel and resume_id, resume_id ~= nil)",
-             "STARTER_ROOT, resume_id, resume_id ~= nil)", 1)
+            ("EXAMPLE_ROOT, private_channel and resume_id, resume_id ~= nil)",
+             "EXAMPLE_ROOT, resume_id, resume_id ~= nil)", 1)
         },
         ("local import_before_declarations = private_channel and startup.session_id ~= nil",
             "local import_before_declarations = startup.session_id ~= nil", 1),
@@ -4669,14 +4669,14 @@ fn stage_example_provider_history_mode(dir: &Path, owned: bool) {
     std::fs::write(init, source).unwrap();
 }
 
-fn assert_starter_file_image(direct: bool, history_mode: &str) {
+fn assert_example_file_image(direct: bool, history_mode: &str) {
     let shadow = history_mode == "shadow";
     let owned = history_mode == "owned";
     use serde_json::Value;
     use std::fs;
 
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
-    let dir = isolated_starter("img-");
+    let dir = isolated_example("img-");
     let trace = dir.join("fixture-config/provider-shadow-wire.jsonl");
     if shadow || owned {
         stage_example_provider_history_mode(&dir, owned);
@@ -4692,8 +4692,8 @@ fn assert_starter_file_image(direct: bool, history_mode: &str) {
         let source = fs::read_to_string(&init).unwrap();
         let marker = "local provider = require(\"libs.compositors.provider\")";
         assert_eq!(source.matches(marker).count(), 1);
-        fs::write(init, source.replace(marker, r#"local provider = dofile(STARTER_ROOT .. "/provider-stock-shadow.lua")(
-          require("libs.compositors.provider"), STARTER_ROOT, private_channel and resume_id, resume_id ~= nil)"#)).unwrap();
+        fs::write(init, source.replace(marker, r#"local provider = dofile(EXAMPLE_ROOT .. "/provider-stock-shadow.lua")(
+          require("libs.compositors.provider"), EXAMPLE_ROOT, private_channel and resume_id, resume_id ~= nil)"#)).unwrap();
     }
     let assert_shadow = |count: usize, expected: &str| {
         if !shadow {
@@ -4863,7 +4863,7 @@ fn assert_starter_file_image(direct: bool, history_mode: &str) {
     if shadow || owned {
         stage_provider_history_cold_import(&dir, owned);
     } else {
-        stage_starter_cold_import(&dir);
+        stage_example_cold_import(&dir);
     }
     let cold_seed = if shadow || owned {
         // This was an accepted text fact before the sender became mandatory
@@ -5206,7 +5206,7 @@ const IMAGE_WITNESS_PNG: &str =
 fn stage_image_terminal() -> PathBuf {
     use serde_json::json;
     use std::fs;
-    let dir = isolated_starter("img-terminal-");
+    let dir = isolated_example("img-terminal-");
     let png = IMAGE_WITNESS_BYTES;
     fs::write(dir.join("witness.png"), png).unwrap();
     fs::create_dir(dir.join("other")).unwrap();
@@ -5384,7 +5384,7 @@ fn assert_standalone_image_terminal(direct: bool) {
     for (name, suffix) in new_files.iter().zip([b"third", b"four!"]) {
         fs::write(dir.join(name), [IMAGE_WITNESS_BYTES, suffix].concat()).unwrap();
     }
-    stage_starter_cold_import(&dir);
+    stage_example_cold_import(&dir);
     let init = dir.join("fixture-config/init.lua");
     let source = fs::read_to_string(&init).unwrap();
     fs::write(
@@ -5891,7 +5891,7 @@ fn stage_linked_image() -> PathBuf {
     use serde_json::json;
     use std::fs;
 
-    let dir = isolated_starter("img-linked-");
+    let dir = isolated_example("img-linked-");
     let input = dir.join("witness.png");
     fs::write(&input, IMAGE_WITNESS_BYTES).unwrap();
     fs::write(
@@ -5950,7 +5950,7 @@ fn standalone_image_occurrence_survives_linked_reopens() {
     fs::remove_file(input).unwrap();
 
     fs::write(&init, original).unwrap();
-    stage_starter_cold_import(&dir);
+    stage_example_cold_import(&dir);
     install_linked_image_barrier(&dir, "local active_session = sessions.init_import(");
     let cold = run(
         &dir,
@@ -6001,7 +6001,7 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
     // B appends its own original rows; neither producer's rows are manufactured
     // or rewritten for C. The same configured route reads a different PNG.
     fs::write(&input, SECOND_BYTES).unwrap();
-    stage_starter_cold_import(&dir);
+    stage_example_cold_import(&dir);
     let reopen = |prompt| {
         run(
             &dir,
@@ -6554,7 +6554,7 @@ fn assert_linked_image_effects(
 }
 
 #[test]
-fn starter_containment_uses_actual_cwd_and_never_replays_native_writes() {
+fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
     use serde_json::Value;
     use std::{fs, os::unix::fs::symlink};
 
@@ -6565,7 +6565,7 @@ fn starter_containment_uses_actual_cwd_and_never_replays_native_writes() {
         ("auto", true),
     ] {
         let allow_outside = mode == "yolo" || alias;
-        let dir = isolated_starter("contain-");
+        let dir = isolated_example("contain-");
         let outside = tempfile::tempdir().unwrap();
         let outside_file = outside.path().join("target.txt");
         fs::write(&outside_file, b"seed outside").unwrap();
@@ -6604,7 +6604,7 @@ fn starter_containment_uses_actual_cwd_and_never_replays_native_writes() {
         } else {
             custom
         };
-        fs::write(&init, format!("{custom}\nassert(loadfile(STARTER_ROOT .. '/containment-driver.lua'))()(active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(STARTER_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
+        fs::write(&init, format!("{custom}\nassert(loadfile(EXAMPLE_ROOT .. '/containment-driver.lua'))()(active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(EXAMPLE_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
         let output = run_with_env(
             &dir,
             &[
@@ -6728,8 +6728,8 @@ fn starter_containment_uses_actual_cwd_and_never_replays_native_writes() {
 }
 
 #[test]
-fn starter_explicit_caller_roots_select_writes_without_expanding_containment() {
-    let dir = isolated_starter("caller-root-");
+fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
+    let dir = isolated_example("caller-root-");
     let outside = tempfile::tempdir().unwrap();
     let outside = outside.path().canonicalize().unwrap();
     let git = |args: &[&str]| {
@@ -6794,7 +6794,7 @@ fn starter_explicit_caller_roots_select_writes_without_expanding_containment() {
     let interface = "require(\"libs.cli\").start {";
     assert_eq!(original.matches(interface).count(), 1);
     let custom = original.replace(interface, "(function() return 'fixture-frontend' end) {");
-    std::fs::write(&init, format!("{custom}\nassert(loadfile(STARTER_ROOT .. '/containment-driver.lua'))()(active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(STARTER_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
+    std::fs::write(&init, format!("{custom}\nassert(loadfile(EXAMPLE_ROOT .. '/containment-driver.lua'))()(active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(EXAMPLE_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
     let output = run_with_env(
         &dir,
         &[

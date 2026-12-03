@@ -1,6 +1,6 @@
 -- tests/lua/agentic-loop/workflow_test.lua — unit tests for the
 -- agentic-loop turn spawner. The Rust harness
--- (`engine/tests/starter_agentic_workflow_test.rs`) installs a stub
+-- (`engine/tests/example_agentic_workflow_test.rs`) installs a stub
 -- `nefor.*` surface (json + engine.* + log.* + bus.on_event) so
 -- `require("libs.agentic-loop")` succeeds, then loads this file. Tests drive
 -- the actor by:
@@ -362,7 +362,7 @@ local function fresh_loop()
     },
   }
   run_model_snapshot_resolutions = 0
-  local mag_root = _starter_dir .. "/../../mag"
+  local mag_root = _example_dir .. "/../../mag"
   local context = require("libs.mag-context").new {
     reasoner_intro = "# Reasoner mental model\n\nFixture introduction.",
     guides = {
@@ -372,14 +372,14 @@ local function fresh_loop()
     book_path = mag_root .. "/book/README.md",
     module_roots = {
       { name = "nefor-mag", path = mag_root .. "/lib" },
-      { name = "config", path = _starter_dir .. "/mag/lib" },
+      { name = "config", path = _example_dir .. "/mag/lib" },
     },
     public_modules = {
-      _starter_dir .. "/mag/lib/agents.mag",
+      _example_dir .. "/mag/lib/agents.mag",
       { path = mag_root .. "/lib/nefor.mag", embed = false },
     },
     toolsets = {
-      manifest = _starter_dir .. "/mag/lib/nefor/toolsets.json",
+      manifest = _example_dir .. "/mag/lib/nefor/toolsets.json",
       names = { { key = "general", name = "nefor.general_tools" } },
     },
     trailing_sections = { "TRAILING RUNTIME MARKER" },
@@ -393,8 +393,8 @@ local function fresh_loop()
       return selected_run_model_snapshot
     end,
     lead_program = {
-      source_dir = _starter_dir,
-      module_roots = { mag_root .. "/lib", _starter_dir .. "/mag/lib" },
+      source_dir = _example_dir,
+      module_roots = { mag_root .. "/lib", _example_dir .. "/mag/lib" },
     },
   }
   _test.set_plugins({ "mock", "mag", "nefor-tui" })
@@ -526,8 +526,8 @@ do
   local load = find_kind(decode_calls(), "mag.load")
   assert(load ~= nil, "default-root submit emits mag.load")
   assert_list_eq(load.body.module_roots, {
-    _starter_dir .. "/../../mag/lib",
-    _starter_dir .. "/mag/lib",
+    _example_dir .. "/../../mag/lib",
+    _example_dir .. "/mag/lib",
   }, "standard module roots")
 end
 
@@ -538,7 +538,7 @@ do
   local roots = { "/nefor/standard/lib", "/composition/config/lib" }
   agentic_loop._internals.configure {
     lead_program = {
-      source_dir = _starter_dir,
+      source_dir = _example_dir,
       module_roots = roots,
     },
   }
@@ -1093,9 +1093,9 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   assert_eq(loop.lead_program.admission.id, cancel.id, "A's Cancel receipt is outstanding")
   _test.calls_clear()
 
-  -- Run the shipped starter submit reducer, controller and view. Replace
+  -- Run the shipped example agent submit reducer, controller and view. Replace
   -- only the native drawing primitives and prompt-history disk writes.
-  local widgets = _starter_dir .. "/../../plugins/nefor-tui/lua/"
+  local widgets = _example_dir .. "/../../plugins/nefor-tui/lua/"
   package.preload["nefor-tui"] = assert(loadfile(widgets .. "init.lua"))
   package.preload["nefor-tui.util"] = assert(loadfile(widgets .. "util.lua"))
   for _, name in ipairs({ "prompt", "chat", "text_pane", "popup", "picker", "toast" }) do
@@ -1117,7 +1117,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   history.persist = function() end
   local dispatch = require("libs.chat.dispatch")
   local update = require("libs.chat.controller").build { handler_groups = {
-    dispatch.group("starter commands", { ["input.submit"] = require("chat.commands") }),
+    dispatch.group("example agent commands", { ["input.submit"] = require("chat.commands") }),
   } }
   local view = require("libs.chat.view").build {
     statusline = { view = function() end }, slash = require("chat.slash"),
@@ -2427,7 +2427,7 @@ for _, status in ipairs({ "miss", "hit" }) do
   assert(load ~= nil, "opt-in lead emits project build")
   assert_eq(load.body.cache_dir, "/persistent/cache", "build settings are copied")
   assert_eq(load.body.no_cache, true, "bypass policy is forwarded")
-  assert_eq(load.body.project_root, _starter_dir, "lead source stays config-owned")
+  assert_eq(load.body.project_root, _example_dir, "lead source stays config-owned")
   assert_eq(load.body.source_dir, nil, "build uses explicit project root")
   _test.calls_clear()
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "queued" })
@@ -2597,12 +2597,12 @@ end
 -- transports; assertions inspect canonical context at each provider invocation.
 do
   nefor.opaque_id = require("core.envelope").uuid_lite
-  local kernel = _starter_dir .. "/../../plugins/mag/lua/mag-kernel"
+  local kernel = _example_dir .. "/../../plugins/mag/lua/mag-kernel"
   package.path = kernel .. "/?.lua;" .. kernel .. "/?/init.lua;" .. package.path
   local factory = require("factories.llm")
   local manager = require("libs.conversation-manager")
   local projection = require("libs.conversation-manager.projection")
-  local Async = dofile(_starter_dir .. "/../../tests/lua/mag-kernel/async_compaction_fixture.lua")
+  local Async = dofile(_example_dir .. "/../../tests/lua/mag-kernel/async_compaction_fixture.lua")
 
   local function coupled(exec)
     local store = manager.new()

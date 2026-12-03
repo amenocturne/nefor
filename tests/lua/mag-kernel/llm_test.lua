@@ -2,7 +2,7 @@ local tool_result = require("factories.tool-result")
 -- tests/lua/mag-kernel/llm_test.lua — unit tests for the llm provider-boundary
 -- factory (plugins/mag/lua/mag-kernel/factories/llm.lua).
 --
--- Driven from engine/tests/starter_mag_kernel_test.rs (installs the minimal
+-- Driven from engine/tests/example_mag_kernel_test.rs (installs the minimal
 -- nefor.log surface, points package.path at plugins/mag/lua/mag-kernel/). Tests the
 -- factory in isolation: a capturing `emit` stands in for the kernel outbound,
 -- so no real provider, bus, or router is needed. Covers the task's factory-

@@ -773,7 +773,7 @@ local function new(options, test_hooks)
 
     if kind == session_protocol.flush_requested.kind then
       if before_attachment then return end
-      -- NCP ingress republishes a broadcast, even if a plugin claims to be starter.
+      -- NCP ingress republishes a broadcast, even if a plugin claims to be example.
       -- Only the composition can target the recorder on the ordered bus.
       local body = decoded.body
       local empty_handoff = allow_empty_handoff and body.allow_empty_handoff == true

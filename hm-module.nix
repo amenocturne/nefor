@@ -25,7 +25,7 @@ in
         type = lib.types.bool;
         default = true;
         description = ''
-          Use the bundled starter configuration.
+          Use the bundled example config.
           Disable to provide your own via xdg.configFile."nefor".
         '';
       };
@@ -43,7 +43,7 @@ in
     xdg.configFile."nefor" = lib.mkIf cfg.starter.enable {
       source =
         if cfg.package.outPath == neforPkgs.nefor.outPath then neforPkgs.nefor-agent
-        else throw "The bundled Nefor starter requires this flake's engine. Use the default programs.nefor.package or disable programs.nefor.starter.enable and provide a matching config.";
+        else throw "The bundled Nefor example agent requires this flake's engine. Use the default programs.nefor.package or disable programs.nefor.starter.enable and provide a matching config.";
       recursive = true;
     };
   };

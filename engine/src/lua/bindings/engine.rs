@@ -390,7 +390,7 @@ pub fn install_engine(
 
     // nefor.engine.now() returns an ISO-8601 timestamp with millisecond
     // precision — the wire format spec §3 requires for the `ts` field.
-    // Starter's NCP module uses this to stamp outbound envelopes with the
+    // Example agent's NCP module uses this to stamp outbound envelopes with the
     // engine's authoritative clock. Exposed from here rather than leaving
     // Lua to build its own timestamp because Lua's stdlib has no millisecond
     // precision and no UTC helper.

@@ -3,7 +3,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
   local delivery_failed = require("nefor.ncp_protocol").delivery_failed
   local unrelated_id = "fixture-unrelated-delivery"
   local lost = case == "verdict-first" and gate or backend
-  local run = "starter-file-loss"
+  local run = "example-file-loss"
   local popup, seen, holding, released = nil, 0, false, false
   local route = dispatch
   local delivery = nefor.engine.deliver
@@ -32,7 +32,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
   end
   local function stop()
     nefor.engine.deliver(lost, nefor.json.encode { type = "system", from = "engine", ts = nefor.engine.now(),
-      body = { kind = "shutdown", reason = "starter loss regression", grace_ms = 100 } })
+      body = { kind = "shutdown", reason = "example agent loss regression", grace_ms = 100 } })
   end
   local function witness(body)
     local f = assert(io.open("file-loss-trace.jsonl", "a"))
@@ -128,7 +128,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
       witness(b)
     end
     if b.kind == "fixture.loss_drained" then
-      nefor.engine.shutdown { code = 0, reason = "starter loss fixture complete", grace_ms = 200 }
+      nefor.engine.shutdown { code = 0, reason = "example agent loss fixture complete", grace_ms = 200 }
     elseif not drain_requested and terminal and (case ~= "loss-first" or drained)
         and (case ~= "verdict-first" or gate_failed) and (case ~= "result-first" or unrelated_failed) then
       -- Let the actor's settlement or failure report reach the observer before shutdown.

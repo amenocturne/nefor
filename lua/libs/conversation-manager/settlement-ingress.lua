@@ -1,4 +1,4 @@
--- Starter-owned handoff between authenticated MAG ingress and the manager's
+-- Example-agent-owned handoff between authenticated MAG ingress and the manager's
 -- ordered live fold. Only the small marker is published to the bus.
 local protocol = require("nefor.conversation_protocol")
 local context = require("libs.model-context-policy")

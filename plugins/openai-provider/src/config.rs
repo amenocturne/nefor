@@ -16,7 +16,7 @@
 //! still falls back to `OPENAI_PROVIDER_API_KEY` so users can keep
 //! secrets out of init.lua.
 //!
-//! The starter assembles explicit per-instance arguments in `config.provider_command`.
+//! The example agent assembles explicit per-instance arguments in `config.provider_command`.
 //!
 //! # Example
 //!
@@ -226,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn starter_lua_argv_crosses_the_native_checked_parser() {
+    fn example_lua_argv_crosses_the_native_checked_parser() {
         use mlua::LuaSerdeExt;
         let lua = mlua::Lua::new();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

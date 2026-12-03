@@ -50,7 +50,7 @@ strip it down, or use it as a reference for your own distribution.
 
 Run the repository example in development mode with `just run-example`.
 This builds the engine and plugins from the checkout and uses that checkout's
-HEAD for the starter's commit check.
+HEAD for the example agent's commit check.
 
 ### Build a release archive
 
@@ -62,7 +62,7 @@ just package aarch64-apple-darwin tmp/package
 ```
 
 The archive's `share/nefor/examples/nefor-agent` contains the installed
-starter, with the exact nefor commit stamped into `config/packages.lua`.
+example agent, with the exact nefor commit stamped into `config/packages.lua`.
 Use it with the archive's engine. `nefor run --prepare-packages` clones the
 package loader and nefor package at that same commit and builds missing
 executables before the first run. The package builds require Cargo and the
@@ -79,7 +79,7 @@ The example ships with a deterministic offline mock provider, plus
 `openai-provider` for OpenAI-compatible APIs and `chatgpt-provider` for the
 ChatGPT Responses API.
 
-The starter's permission modes are documented in
+The example agent's permission modes are documented in
 [`examples/nefor-agent/docs/permissions.md`](examples/nefor-agent/docs/permissions.md).
 
 ## Quick Start
@@ -90,7 +90,7 @@ Run the example:
 nefor
 ```
 
-The same starter can run without a terminal, or resume a session in either frontend:
+The same example agent can run without a terminal, or resume a session in either frontend:
 
 ```sh
 nefor run --frontend cli --prompt "question"
@@ -146,7 +146,7 @@ release-bundle and deterministic TUI daily-path suites.
 - [Glossary](docs/glossary.md)
 - [Current protocol](docs/protocol.md)
 - [Plugins](plugins/README.md)
-- [Starter composition](examples/nefor-agent/README.md)
+- [Example agent composition](examples/nefor-agent/README.md)
 - [Lua core](lua/core/README.md)
 
 ## License

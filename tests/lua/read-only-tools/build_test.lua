@@ -65,13 +65,13 @@ assert_true(discovery.error == nil and discovery.output:find("AGENTS.md", 1, tru
 assert_true(not discovery.output:find("Root repository guidance", 1, true),
   "discovery lists instruction paths without loading their contents")
 
--- The actual starter source advertises a surviving capability and can satisfy
+-- The actual example agent source advertises a surviving capability and can satisfy
 -- a readiness barrier without any deleted base tool.
-local starter = require("read-only-tools").build({}, "tool-gate", READ_ONLY_TEST_WORKSPACE)
-local starter_names = advertise(starter)
-assert_true(starter_names.discover_instruction_files, "starter advertises repository discovery")
+local example = require("read-only-tools").build({}, "tool-gate", READ_ONLY_TEST_WORKSPACE)
+local example_names = advertise(example)
+assert_true(example_names.discover_instruction_files, "example agent advertises repository discovery")
 for _, name in ipairs(removed) do
-  assert_true(not starter_names[name], "starter does not advertise removed tool: " .. name)
+  assert_true(not example_names[name], "example agent does not advertise removed tool: " .. name)
 end
 local ready = false
 local barrier = require("libs.startup-readiness")._new {
@@ -79,10 +79,10 @@ local barrier = require("libs.startup-readiness")._new {
   on_ready = function() ready = true end,
 }
 barrier.observe({ kind = "tool.register", tools = captured })
-assert_true(ready, "surviving starter advertisement satisfies readiness")
-assert_true(invoke(starter, "discover_instruction_files", {
+assert_true(ready, "surviving example agent advertisement satisfies readiness")
+assert_true(invoke(example, "discover_instruction_files", {
   path = "nested", scope = "subfolders",
-}).error == nil, "starter dispatches the surviving capability")
+}).error == nil, "example agent dispatches the surviving capability")
 
 assert_true(next(advertise(rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills" })) == nil, "base tools remain opt-in")
 assert_true(not pcall(rot.build, { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", include = { "does_not_exist" } }), "unknown base name fails")

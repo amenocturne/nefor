@@ -120,7 +120,7 @@ name to text the tool adds to its description for an agent with that policy.
 The gate passes it to the public registry unchanged; whoever assembles an
 agent's request appends it.
 
-Runtime modes are `safe`, `auto`, and `yolo`. The starter's user-facing mode
+Runtime modes are `safe`, `auto`, and `yolo`. The example agent's user-facing mode
 behavior is documented in [the agent example permission guide](../../examples/nefor-agent/docs/permissions.md).
 
 ## Runtime events
@@ -135,7 +135,7 @@ behavior is documented in [the agent example permission guide](../../examples/ne
   an active source correlation is removed before cancellation is forwarded, so
   late source results and duplicate cancellation are ignored.
 
-The starter starts `tool-validator` before the gate; its actor forwards the
+The example agent starts `tool-validator` before the gate; its actor forwards the
 gate's question to the chat popup. It decides nothing.
 
 ## Tool display contract

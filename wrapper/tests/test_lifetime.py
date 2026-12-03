@@ -20,7 +20,7 @@ from test_next_session import DEBUG, REPO, print_diagnostics, run_wrapper
 
 STARTUP_EXITS = {"startup-failure": 23, "startup-exit-2": 2, "startup-exit-37": 37}
 INVALID_ARG = b"--invalid-fixture-arg"
-STARTUP_STDERR = "fixture: invalid starter argument --invalid-fixture-arg"
+STARTUP_STDERR = "fixture: invalid example agent argument --invalid-fixture-arg"
 ENTER_ALT = b"\x1b[?1049h"
 LEAVE_ALT = b"\x1b[?1049l"
 CONNECTED_FAILURE_STDERR = "fixture: engine failed after ordered shutdown"

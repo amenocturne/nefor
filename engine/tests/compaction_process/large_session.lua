@@ -42,7 +42,7 @@ function M.observe(reader, payload, send)
 end
 
 function M.start(reader)
-  local starter = ROOT .. "/examples/nefor-agent"
+  local example = ROOT .. "/examples/nefor-agent"
   local sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
   local loop = assert(require("libs.agentic-loop").new {
     current_session_id = sessions.current_id, sessions_root = DIR .. "/sessions",
@@ -55,8 +55,8 @@ function M.start(reader)
         profiles = { current = profile } }
     end,
     lead_program = {
-      source_dir = starter, entry = "agentic-loop/lead.mag",
-      module_roots = { ROOT .. "/mag/lib", starter .. "/mag/lib" },
+      source_dir = example, entry = "agentic-loop/lead.mag",
+      module_roots = { ROOT .. "/mag/lib", example .. "/mag/lib" },
     },
   })
   loop.install()

@@ -120,7 +120,7 @@ pub mod kernel {
                 .next()
                 .unwrap();
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let starter = root.join("examples/nefor-agent");
+            let example_root = root.join("examples/nefor-agent");
             let contracts = json!({"factory_contracts": [
                 {"identity":"nefor.factory.source","type_scheme":{"input_tags":["mag.Unit"],"outputs":["nefor.graph.Value"]}},
                 {"identity":"test.receive","type_scheme":{"input_tags":["test.Value"],"outputs":["test.Value"]}}
@@ -128,9 +128,9 @@ pub mod kernel {
             let compile = |source: &str| {
                 mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
                     source,
-                    &starter,
+                    &example_root,
                     contracts.clone(),
-                    &[root.join("mag/lib"), starter.join("mag/lib")],
+                    &[root.join("mag/lib"), example_root.join("mag/lib")],
                     mag::CompilerOptions::default(),
                     mag::SyntaxMode::New,
                 )
@@ -2636,12 +2636,12 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             source: &str,
         ) -> Result<JsonValue, mag::error::MagError> {
             let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let starter = repository.join("examples/nefor-agent/mag/lib");
+            let example = repository.join("examples/nefor-agent/mag/lib");
             mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
                 source,
-                &starter,
+                &example,
                 serde_json::json!({"factory_contracts": host.registry_contracts().expect("runtime contracts")}),
-                &[repository.join("mag/lib"), starter.clone()],
+                &[repository.join("mag/lib"), example.clone()],
                 mag::CompilerOptions::default(),
                 mag::SyntaxMode::New,
             )

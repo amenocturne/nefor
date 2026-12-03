@@ -1,6 +1,6 @@
 -- tests/lua/mag-kernel/activity_test.lua — per-actor busy/idle activity
 -- events (plugins/mag/lua/mag-kernel/routing.lua wired the way init.lua does).
--- Driven from engine/tests/starter_mag_kernel_test.rs.
+-- Driven from engine/tests/example_mag_kernel_test.rs.
 --
 -- The contract under test (actor-model.md, Activity): `mag.actor_busy` fires
 -- at activation delivery, `mag.actor_idle` when that activation's completion

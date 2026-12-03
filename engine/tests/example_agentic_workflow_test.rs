@@ -1,5 +1,5 @@
 //! Unit tests for `examples/nefor-agent/agentic_workflow.lua`'s for_chat adapter,
-//! driven from Rust. Mirrors `starter_ncp_test.rs`'s harness pattern.
+//! driven from Rust. Mirrors `example_ncp_test.rs`'s harness pattern.
 //!
 //! The module under test depends on the same `nefor.*` surface as the
 //! agentic_cli parser test plus a working `nefor.engine.{send, plugins,
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use mlua::{Function, Lua, Table, Value};
 
-fn starter_dir() -> PathBuf {
+fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
 
@@ -31,7 +31,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn starter_agentic_workflow_for_chat_model_switch() {
+fn example_agentic_workflow_for_chat_model_switch() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
@@ -249,26 +249,26 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let starter = starter_dir();
-    let starter_str = starter.display().to_string();
+    let example = example_dir();
+    let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{starter}/?.lua",
-          "{starter}/?/init.lua",
+          "{example}/?.lua",
+          "{example}/?/init.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
         }}, ";")
         "#,
-        starter = starter_str,
+        example = example_str,
         lua_root = lua_root_str,
     );
     lua.load(&script).exec()?;
-    // Expose the starter tree so the test can point the lead-program /
+    // Expose the example agent tree so the test can point the lead-program /
     // mag-lib source dir at it (the ambient MAG-context block reads
     // mag/lib from there).
-    lua.globals().set("_starter_dir", starter_str)
+    lua.globals().set("_example_dir", example_str)
 }

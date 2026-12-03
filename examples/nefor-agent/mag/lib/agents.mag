@@ -16,7 +16,7 @@ type AgentConfig {
   workflow_start: nefor.actors.WorkflowStart,
 }
 
-// Opt in to deferred results from the starter's workflow-start tool.
+// Opt in to deferred results from the example agent's workflow-start tool.
 let start_workflows = nefor.actors.WorkflowStart.Tool("mag-apply")
 let no_workflow_start = nefor.actors.WorkflowStart.Disabled
 

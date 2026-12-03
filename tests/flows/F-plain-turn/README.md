@@ -15,7 +15,7 @@ bus. This checks routing below queue capacity, not overflow behavior.
 
 The \`mag-overflow\` variant (12) fills the real MAG write queue just before a
 required validated delta during a mock turn. It checks the Engine-origin
-fact at starter dispatch, a correlated request error without a MAG terminal,
+fact at example agent dispatch, a correlated request error without a MAG terminal,
 and the visible transcript error and idle sidebar after MAG exits. The test
 controls when the mock provider releases its delta; it does not inject a
 transport fact or alter the Engine's queue policy.

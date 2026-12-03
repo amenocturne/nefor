@@ -6,13 +6,13 @@
 connector. An explicit argument tail, even `run` alone, goes directly to the
 sibling `nefor-engine` via `exec`. Only a bare invocation on the controlling
 foreground terminal can use supervision. That path requires a matching stock
-marker, read-only install descriptor, starter tree, prepared runtime and
+marker, read-only install descriptor, example agent tree, prepared runtime and
 binaries; no environment variable can opt into it. If those checks fail, the
 launcher executes the engine directly.
 
 Only a fresh stock source install can publish the launcher and its descriptor
 and marker: set `NEFOR_PRIVATE_SOURCE_REVISION` to the exact checkout commit
-and run `just install source safe` with no existing starter config or config
+and run `just install source safe` with no existing example config or config
 override. This is an install-time opt-in, not a launch-time switch. Ordinary
 source installs, retained configs, release bundles, and Homebrew installs
 remain unmarked and use the engine directly.
@@ -78,7 +78,7 @@ production fold before the log is seeded. Rejection emits only the current
 opening's failure, not a fold diagnostic or a successful opening marker.
 The fixture checks early and late fold
 readers against the unchanged disk prefix while effect handlers follow only the
-live tail. This currently reads the file into a batch; it is not the starter's
+live tail. This currently reads the file into a batch; it is not the example agent's
 cooperative resume path. A real TUI session switch and public launcher cutover
 remain separate from this staged handoff.
 
@@ -89,11 +89,11 @@ imported events enter its writer queue. Early and late folds see exact original
 rows; the file is unchanged during seeding. `large-invalid-tail` rejects a
 malformed canonical row after the valid prefix, without exposing that prefix
 or appending to the file. Early and late conversation-manager actors use the
-same production fold as the starter and restore the same projection and model
+same production fold as the example agent and restore the same projection and model
 context without publishing replacement facts or deltas. An ordinary actor
 subscription still cannot see imported facts.
 
-The starter's cold-import CLI process test stages two composition choices:
+The example agent's cold-import CLI process test stages two composition choices:
 set `read_imported` on the conversation manager and the lead, and start the
 CLI and call `sessions.init_import` with its request ID and the conversation
 validator before the first boot publication. The existing context

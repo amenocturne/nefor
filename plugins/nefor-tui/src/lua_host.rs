@@ -75,7 +75,7 @@ pub enum SideEffect {
     /// MUST contain a `kind` string per the protocol; the engine wraps
     /// it as a `PluginOutgoing::event(body)` and writes it to stdout.
     /// `target_hint` is documentation-only at the plugin layer — actual
-    /// per-peer delivery is the engine's broker / Lua-side starter
+    /// per-peer delivery is the engine's broker / Lua-side example agent
     /// transforms job (see `examples/nefor-agent/ncp.lua`'s prefix-targeting).
     Emit {
         target_hint: Option<String>,
@@ -884,7 +884,7 @@ fn install_tui(
     // Both push a `SideEffect::Emit` onto the shared queue; the engine
     // drains the queue after every dispatch and writes one
     // `PluginOutgoing::event(body)` per entry. `target` is a hint —
-    // actual per-peer routing is the engine's broker / starter NCP
+    // actual per-peer routing is the engine's broker / example agent NCP
     // transforms job.
 
     let queue_for_emit = Arc::clone(&emit_queue);

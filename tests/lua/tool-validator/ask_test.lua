@@ -1,7 +1,7 @@
 -- The validator's actor: it forwards the gate's question to the chat surface
 -- and decides nothing. Also the classifier probe: one cached probe, and only
 -- the configured executable is ever run. Driven by
--- engine/tests/starter_tool_validator_test.rs with a stubbed process runner.
+-- engine/tests/example_tool_validator_test.rs with a stubbed process runner.
 
 local CLASSIFIER = "/managed/plugins/da/bin/da"
 local tv_lib = require("libs.tool-validator")

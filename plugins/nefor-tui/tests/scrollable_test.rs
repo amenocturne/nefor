@@ -229,7 +229,7 @@ fn first_render_with_stick_to_end_pins_to_bottom() {
 
 #[test]
 fn wheel_inside_scrollable_does_not_bubble() {
-    // The starter scenario doesn't track raw mouse.wheel events; this
+    // The example agent scenario doesn't track raw mouse.wheel events; this
     // assertion is implicit: if wheel bubbled to Lua, the offset
     // wouldn't move (only key-driven and on_scroll do). After three
     // wheel-ups, scroll_y advances by 9 rows from the bottom, so

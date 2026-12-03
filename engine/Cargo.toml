@@ -45,13 +45,13 @@ path = "tests/nefor_pm_test.rs"
 required-features = ["full-tests"]
 
 [[test]]
-name = "starter_lead_workflow_test"
-path = "tests/starter_lead_workflow_test.rs"
+name = "example_lead_workflow_test"
+path = "tests/example_lead_workflow_test.rs"
 required-features = ["full-tests"]
 
 [[test]]
-name = "starter_sessions_test"
-path = "tests/starter_sessions_test.rs"
+name = "example_sessions_test"
+path = "tests/example_sessions_test.rs"
 required-features = ["full-tests"]
 
 [[test]]

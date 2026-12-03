@@ -44,7 +44,7 @@ printf 'return false\n' > "$local_config"
 flow_assert F-startup-06 reject_local_config
 flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: must return a table" broken.err
 
-# The normal runs above use the real starter's wiring. Remove just the
+# The normal runs above use the real example agent's wiring. Remove just the
 # mock provider's selection callback from the disposable copy and boot again.
 printf 'return {}\n' > "$NEFOR_CONFIG_DIR/config/local.lua"
 awk '

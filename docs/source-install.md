@@ -59,7 +59,7 @@ locked closure satisfies the distribution and every installed rockspec.
 An error retains the old prepared tree; successful preparation atomically
 replaces it and writes `dependencies.lock` and `installed-packages.tsv` provenance.
 Linux modules use system OpenSSL; macOS carries relocated non-system dylibs.
-See [distribution Lua dependencies](architecture.md#starter-packages)
+See [distribution Lua dependencies](architecture.md#example-agent-packages)
 for runtime certificate and platform-tree constraints.
 
 ## Declared network inputs

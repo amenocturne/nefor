@@ -56,7 +56,7 @@ test-prune-worktrees:
 test-test-lanes-checker:
     tools/test-test-lanes-checker.sh
 
-# Verify source, artifact, and Brew starter routing with local stubs.
+# Verify source, artifact, and Brew example agent routing with local stubs.
 test-install-routes:
     bash tools/test-install-routes.sh
 
@@ -82,7 +82,7 @@ test-fast:
     cargo test -p nefor --lib
     cargo test -p nefor --test conversation_manager_test
     cargo test -p nefor --test message_type_test
-    cargo test -p nefor --test starter_tool_gate_test
+    cargo test -p nefor --test example_tool_gate_test
     cargo test -p nefor --test read_only_tools_test
     cargo test -p nefor --test tool_constructor_test
     # The file-approval fixture launches these sibling binaries beside nefor.
@@ -99,32 +99,32 @@ test-pm-http engine tree scratch:
 test-pm:
     cargo test -p nefor --features full-tests --test nefor_pm_test
 
-# Starter Lua, session, workflow, role, and bundled tool integration tests.
+# Example agent Lua, session, workflow, role, and bundled tool integration tests.
 test-example:
-    cargo test -p nefor --test starter_tool_gate_test
-    cargo test -p nefor --features full-tests --test starter_sessions_test
-    cargo test -p nefor --test starter_startup_test
-    cargo test -p nefor --test starter_openai_provider_test
-    cargo test -p nefor --test starter_agentic_workflow_test
-    cargo test -p nefor --test starter_agentic_cli_test
-    cargo test -p nefor --features full-tests --test starter_lead_workflow_test
-    cargo test -p nefor --test starter_lead_role_test
-    cargo test -p nefor --test starter_mag_kernel_test
-    cargo test -p nefor --test starter_ncp_test
+    cargo test -p nefor --test example_tool_gate_test
+    cargo test -p nefor --features full-tests --test example_sessions_test
+    cargo test -p nefor --test example_startup_test
+    cargo test -p nefor --test example_openai_provider_test
+    cargo test -p nefor --test example_agentic_workflow_test
+    cargo test -p nefor --test example_agentic_cli_test
+    cargo test -p nefor --features full-tests --test example_lead_workflow_test
+    cargo test -p nefor --test example_lead_role_test
+    cargo test -p nefor --test example_mag_kernel_test
+    cargo test -p nefor --test example_ncp_test
     cargo test -p nefor --test instruction_files_test
     cargo test -p nefor --test read_only_tools_test
 
-# Build only the deterministic headless starter's runtime processes.
+# Build only the deterministic headless example agent's runtime processes.
 build-headless:
     cargo build -p nefor -p mag-plugin -p mock-plugin -p tool-gate-plugin -p basic-tools-plugin -p git-worktree-plugin
 
 # Headless startup, persistence, and non-TTY process acceptance (mock provider only).
 test-headless: build-headless
-    just test-engine starter_startup_test
-    just test-engine starter_agentic_cli_test
-    just test-engine starter_sessions_test
-    just test-engine starter_agentic_workflow_test
-    just test-engine starter_lead_workflow_test
+    just test-engine example_startup_test
+    just test-engine example_agentic_cli_test
+    just test-engine example_sessions_test
+    just test-engine example_agentic_workflow_test
+    just test-engine example_lead_workflow_test
     just test-engine agentic_cli_mock_e2e
 
 # Format Rust without touching unrelated Markdown files.
@@ -152,7 +152,7 @@ test-provider:
     cargo test -p chatgpt-provider --features full-tests
     cargo test -p generic-provider
     cargo test -p nefor --test openai_provider_lib_test
-    cargo test -p nefor --test starter_openai_provider_test
+    cargo test -p nefor --test example_openai_provider_test
 
 # One OpenAI-provider integration target with optional test-runner filters.
 test-openai-provider target="openai_provider_default" *args:
@@ -200,17 +200,17 @@ test-tui-scenarios prepared="false":
     rm -rf "{{ justfile_directory() }}/tmp/tui-driver-artifacts"
     if [ "{{prepared}}" != "true" ]; then cargo build --workspace --locked; fi
     scenarios=(
-      tests/tui/starter-initial-prompt.json
-      tests/tui/starter-mock-smoke.json
-      tests/tui/starter-mock-multi-turn.json
-      tests/tui/starter-permission-commands.json
-      tests/tui/starter-sidebar-overflow.json
-      tests/tui/starter-interrupt-recovery.json
-      tests/tui/starter-crash-exit.json
-      tests/tui/starter-startup-resume-failure.json
-      tests/tui/starter-slash-feedback.json
-      tests/tui/starter-help-commands.json
-      tests/tui/starter-mock-process.json
+      tests/tui/example-initial-prompt.json
+      tests/tui/example-mock-smoke.json
+      tests/tui/example-mock-multi-turn.json
+      tests/tui/example-permission-commands.json
+      tests/tui/example-sidebar-overflow.json
+      tests/tui/example-interrupt-recovery.json
+      tests/tui/example-crash-exit.json
+      tests/tui/example-startup-resume-failure.json
+      tests/tui/example-slash-feedback.json
+      tests/tui/example-help-commands.json
+      tests/tui/example-mock-process.json
     )
     export NEFOR_LUA_DEPENDENCIES_ROOT="${NEFOR_LUA_DEPENDENCIES_ROOT:-$repo/target/lua-dependencies}"
     config_dir="$repo/examples/nefor-agent"
@@ -230,7 +230,7 @@ test-tui-scenarios prepared="false":
       mkdir -p "$data_dir"
       cp -R "$suite_dir/prepared/." "$data_dir/"
       fast_mock=1
-      if [ "$scenario_name" = "starter-interrupt-recovery" ]; then fast_mock=0; fi
+      if [ "$scenario_name" = "example-interrupt-recovery" ]; then fast_mock=0; fi
       tui-driver run-script "$scenario" \
         --repo-root "{{ justfile_directory() }}" \
         --artifacts-dir "{{ justfile_directory() }}/tmp/tui-driver-artifacts" \
@@ -246,7 +246,7 @@ test-tui-scenarios prepared="false":
         --env NEFOR_ENABLE_OLLAMA=0 \
         --env NEFOR_USE_REPO_PLUGIN_BINS=0 \
         --env "NEFOR_TEST_FAST_MOCK=$fast_mock" \
-        --env "NEFOR_TEST_SIDEBAR_OVERFLOW=$([ "$scenario_name" = "starter-sidebar-overflow" ] && echo 1 || echo 0)"
+        --env "NEFOR_TEST_SIDEBAR_OVERFLOW=$([ "$scenario_name" = "example-sidebar-overflow" ] && echo 1 || echo 0)"
     done
 
 # Run the offline black-box flow pack (see tests/flows/README.md).
@@ -316,7 +316,7 @@ build:
 preflight-source-install:
     tools/preflight-source-install.sh
 
-# Prepare the starter's declared Lua dependencies into a private platform-specific tree.
+# Prepare the example agent's declared Lua dependencies into a private platform-specific tree.
 prepare-distribution-lua-dependencies tree="target/lua-dependencies":
     tools/prepare-lua-dependencies.sh lua/nefor-pm/nefor-pm-dev-1.rockspec lua/nefor-pm/dependencies.lock "{{tree}}"
 
@@ -393,7 +393,7 @@ test-session-inspector:
 version:
     @cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="nefor") | .version'
 
-# Install a matching engine and starter; safe preserves an existing config.
+# Install a matching engine and example agent; safe preserves an existing config.
 [positional-arguments]
 install channel="source" mode="safe":
     #!/usr/bin/env bash
@@ -451,9 +451,9 @@ install-nefor channel="source" source_config="":
     }
 
     descriptor="$LIBEXEC_ROOT/.nefor-private-install.json"
-    starter="$LIBEXEC_ROOT/runtime/examples/nefor-agent"
+    example="$LIBEXEC_ROOT/runtime/examples/nefor-agent"
     revoke_private_source() {
-      rm -f "$descriptor" "$starter/.nefor-private-tui"
+      rm -f "$descriptor" "$example/.nefor-private-tui"
     }
 
     install_tarball() {
@@ -480,9 +480,9 @@ install-nefor channel="source" source_config="":
       echo "Downloading $url..."
       curl -fsSL "$url" -o "$tmp/nefor.tar.gz"
       tar -xzf "$tmp/nefor.tar.gz" -C "$tmp"
-      "$repo/tools/stamp-starter-packages.sh" --check \
+      "$repo/tools/stamp-example-packages.sh" --check \
         "$bundle/share/nefor/runtime/examples/nefor-agent/config/packages.lua" "$bundle/bin/nefor"
-      "$repo/tools/stamp-starter-packages.sh" --user-install \
+      "$repo/tools/stamp-example-packages.sh" --user-install \
         "$bundle/share/nefor/runtime/examples/nefor-agent/config/packages.lua"
       remove_old_layout_bins
       mkdir -p "$PREFIX/bin" "$LIBEXEC_BIN"
@@ -524,7 +524,7 @@ install-nefor channel="source" source_config="":
         mkdir -p "$repo/tmp"
         stage=$(mktemp -d "$repo/tmp/source-install.XXXXXX")
         cache= metadata= entry= marking=
-        trap 'if [[ -n "$marking" ]]; then rm -f "$config/.nefor-private-tui" "$starter/.nefor-private-tui"; fi
+        trap 'if [[ -n "$marking" ]]; then rm -f "$config/.nefor-private-tui" "$example/.nefor-private-tui"; fi
               rm -rf "$stage" ${cache:+"$cache"} ${metadata:+"$metadata"} ${entry:+"$entry"}' EXIT
         plugins=$(tools/plugin-binaries.sh)
         if [[ -n "$private_revision" ]]; then
@@ -540,9 +540,9 @@ install-nefor channel="source" source_config="":
         else
           cp -R examples/nefor-agent "$stage/nefor-agent"
           rm -f "$stage/nefor-agent/.nefor-private-tui"
-          tools/stamp-starter-packages.sh "$stage/nefor-agent/config/packages.lua" "$revision"
-          tools/stamp-starter-packages.sh --check "$stage/nefor-agent/config/packages.lua" target/release/nefor
-          tools/stamp-starter-packages.sh --user-install "$stage/nefor-agent/config/packages.lua"
+          tools/stamp-example-packages.sh "$stage/nefor-agent/config/packages.lua" "$revision"
+          tools/stamp-example-packages.sh --check "$stage/nefor-agent/config/packages.lua" target/release/nefor
+          tools/stamp-example-packages.sh --user-install "$stage/nefor-agent/config/packages.lua"
         fi
         remove_old_layout_bins
         mkdir -p "$PREFIX/bin" "$LIBEXEC_BIN"
@@ -569,9 +569,9 @@ install-nefor channel="source" source_config="":
             install -m 0755 "$file" "$LIBEXEC_BIN/$(basename "$file")"
           done
           prune_libexec_bin $plugins nefor-engine nefor-connector nefor-launcher
-          just install-example fresh "$PREFIX/bin/nefor" "$starter"
+          just install-example fresh "$PREFIX/bin/nefor" "$example"
           chmod -R u+w "$config"
-          diff -r "$starter" "$config"
+          diff -r "$example" "$config"
 
           # Reserve both namespaces without replacing anything user-owned.
           mkdir "$data/package-loader"
@@ -584,8 +584,8 @@ install-nefor channel="source" source_config="":
           install -m 0444 "$stage/.nefor-private-install.json" "$metadata/descriptor"
           ln -s "$LIBEXEC_BIN/nefor-launcher" "$entry/nefor"
           marking=1
-          (set -C; printf 'nefor-private-tui/v1\n' > "$starter/.nefor-private-tui")
-          chmod 0444 "$starter/.nefor-private-tui"
+          (set -C; printf 'nefor-private-tui/v1\n' > "$example/.nefor-private-tui")
+          chmod 0444 "$example/.nefor-private-tui"
           (set -C; printf 'nefor-private-tui/v1\n' > "$config/.nefor-private-tui")
           # The descriptor is the final gate. Until it exists the launcher execs raw.
           mv -f "$entry/nefor" "$PREFIX/bin/nefor"
@@ -624,14 +624,14 @@ install-nefor channel="source" source_config="":
         ;;
     esac
 
-# Copy a stamped starter from the installed distribution, never the checkout.
+# Copy a stamped example agent from the installed distribution, never the checkout.
 [positional-arguments]
-install-example mode="safe" engine="" starter="":
+install-example mode="safe" engine="" example="":
     #!/usr/bin/env bash
     set -eu
     DEST="${XDG_CONFIG_HOME:-$HOME/.config}/nefor"
     engine="${2:-${PREFIX:-$HOME/.local}/bin/nefor}"
-    starter="${3:-$HOME/.local/share/nefor/runtime/examples/nefor-agent}"
+    example="${3:-$HOME/.local/share/nefor/runtime/examples/nefor-agent}"
     case "$1" in
       safe|force|fresh) ;;
       *) echo 'Expected safe, force or fresh.' >&2; exit 2 ;;
@@ -640,10 +640,10 @@ install-example mode="safe" engine="" starter="":
       echo "  $DEST already exists; leaving it alone."
       exit 0
     fi
-    test -f "$starter/init.lua" || { echo "Missing installed starter at $starter. Run 'just install source' or use a matching release bundle." >&2; exit 1; }
-    "{{justfile_directory()}}/tools/stamp-starter-packages.sh" --check "$starter/config/packages.lua" "$engine"
+    test -f "$example/init.lua" || { echo "Missing installed example agent at $example. Run 'just install source' or use a matching release bundle." >&2; exit 1; }
+    "{{justfile_directory()}}/tools/stamp-example-packages.sh" --check "$example/config/packages.lua" "$engine"
     # Standalone copies must not carry a previously published activation marker.
-    if [[ -e "$starter/.nefor-private-tui" || -L "$starter/.nefor-private-tui" ]]; then
+    if [[ -e "$example/.nefor-private-tui" || -L "$example/.nefor-private-tui" ]]; then
       echo 'Refusing to copy an activated template; run a fresh source install.' >&2
       exit 1
     fi
@@ -651,12 +651,12 @@ install-example mode="safe" engine="" starter="":
     if [[ "$1" == fresh ]]; then
       mkdir -p "$(dirname "$DEST")"
       mkdir "$DEST"
-      if ! cp -R "$starter/." "$DEST/"; then rm -rf "$DEST"; exit 1; fi
+      if ! cp -R "$example/." "$DEST/"; then rm -rf "$DEST"; exit 1; fi
     else
       mkdir -p "$DEST"
-      cp -R "$starter/." "$DEST/"
+      cp -R "$example/." "$DEST/"
     fi
-    echo "  $DEST (copied from $starter)"
+    echo "  $DEST (copied from $example)"
 
 # Remove the entire target/ directory. Next build is a full cold compile.
 clean:

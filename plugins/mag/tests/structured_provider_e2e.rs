@@ -121,7 +121,7 @@ fn kernel_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/init.lua")
 }
 
-fn starter_dir() -> PathBuf {
+fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
 
@@ -578,7 +578,7 @@ nefor.artifact.compile(topology)
             "kind": "mag.load",
             "id": "structured-load",
             "source_dir": source_dir,
-            "module_roots": [repo_root().join("mag/lib"), starter_dir().join("mag/lib")],
+            "module_roots": [repo_root().join("mag/lib"), example_dir().join("mag/lib")],
             "entry": "final-answer.mag"
         })),
     )

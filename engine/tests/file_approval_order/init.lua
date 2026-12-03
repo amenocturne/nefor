@@ -2,8 +2,8 @@ package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua", ROOT .. "/l
   ROOT .. "/plugins/openai-provider/lua/?/init.lua", ROOT .. "/plugins/tool-gate/lua/?.lua", ROOT .. "/plugins/tool-gate/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
 local ncp = require("core.ncp")
-local starter_dispatch = require("config.file-approval-route").new("tool-gate", "basic-tools")
-function dispatch(log) starter_dispatch(log) end
+local example_dispatch = require("config.file-approval-route").new("tool-gate", "basic-tools")
+function dispatch(log) example_dispatch(log) end
 function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
 actor.install()
 require("libs.generic-provider").declare()

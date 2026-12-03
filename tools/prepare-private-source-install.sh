@@ -6,13 +6,13 @@ set -euo pipefail
 revision=$1 stage=$2 target=$3 data=$4 cache=$5
 shift 5
 plugins=("$@")
-starter="$stage/nefor-agent"
+example="$stage/nefor-agent"
 refs="$stage/references"
 fail() { echo "private source install: $*" >&2; exit 1; }
 
 [[ $revision =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail 'expected a full source commit'
 [[ $data == /* && $data != *[';?']* ]] || fail 'expected absolute data root without Lua pattern separators'
-# The explicit revision is the owner's approval of the integrated starter and
+# The explicit revision is the owner's approval of the integrated example agent and
 # binaries, not a way to make an unreviewed/dirty checkout claim that identity.
 [[ $(git rev-parse --verify HEAD) == "$revision" ]] || fail 'checkout does not match opted-in revision'
 git diff HEAD --quiet -- || fail 'opt-in requires a clean tracked checkout'
@@ -20,11 +20,11 @@ git diff HEAD --quiet -- || fail 'opt-in requires a clean tracked checkout'
 
 mkdir "$refs" "$stage/private-bin"
 git archive "$revision" examples/nefor-agent lua mag plugins package-loader/load.lua | tar -xf - -C "$refs"
-mv "$refs/examples/nefor-agent" "$starter"
-[[ ! -e "$starter/.nefor-private-tui" && ! -L "$starter/.nefor-private-tui" ]] || fail 'stock source must not carry a private marker'
-tools/stamp-starter-packages.sh "$starter/config/packages.lua" "$revision"
-tools/stamp-starter-packages.sh --check "$starter/config/packages.lua" "$target/nefor"
-tools/stamp-starter-packages.sh --user-install "$starter/config/packages.lua"
+mv "$refs/examples/nefor-agent" "$example"
+[[ ! -e "$example/.nefor-private-tui" && ! -L "$example/.nefor-private-tui" ]] || fail 'stock source must not carry a private marker'
+tools/stamp-example-packages.sh "$example/config/packages.lua" "$revision"
+tools/stamp-example-packages.sh --check "$example/config/packages.lua" "$target/nefor"
+tools/stamp-example-packages.sh --user-install "$example/config/packages.lua"
 
 for name in "${plugins[@]}"; do
   [[ $name =~ ^[a-zA-Z0-9-]+$ && ! -e "$stage/private-bin/$name" ]] || fail "invalid or duplicate plugin name: $name"
@@ -50,7 +50,7 @@ done
 (
   unset NEFOR_DEV_DIR
   NEFOR_LOG_STDERR=1 "$stage/private-bin/nefor-engine" \
-    --config "$starter" --data-dir "$cache" run --prepare-packages
+    --config "$example" --data-dir "$cache" run --prepare-packages
 ) || fail 'stock --prepare-packages failed; no descriptor or launcher published'
 loader="$cache/package-loader/commit-$revision/package-loader/load.lua"
 selected="$cache/packages/nefor/commit-$revision"
@@ -64,7 +64,7 @@ for tree in "$refs" "$selected"; do
 done
 cmp "$stage/plugin-lua.references" "$stage/plugin-lua.commit-$revision"
 while IFS= read -r path; do diff -r "$refs/$path" "$selected/$path"; done < "$stage/plugin-lua.references"
-test -f "$selected/lua/core/ncp.lua" -a -f "$selected/plugins/nefor-tui/lua/init.lua" -a -f "$starter/chat/commands.lua"
+test -f "$selected/lua/core/ncp.lua" -a -f "$selected/plugins/nefor-tui/lua/init.lua" -a -f "$example/chat/commands.lua"
 
 sha() { shasum -a 256 < "$1" | cut -d ' ' -f1; }
 for file in "$stage/private-bin/"*; do
@@ -72,8 +72,8 @@ for file in "$stage/private-bin/"*; do
 done | jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add' > "$stage/binaries.json"
 # Validate the shape and the launcher's size limit before any publication.
 jq -cn --arg commit "$revision" --slurpfile bins "$stage/binaries.json" \
-  --arg init "$(sha "$starter/init.lua")" --arg packages "$(sha "$starter/config/packages.lua")" \
-  --arg host "$(sha "$starter/config/package_host.lua")" --arg loader "$(sha "$refs/package-loader/load.lua")" '
+  --arg init "$(sha "$example/init.lua")" --arg packages "$(sha "$example/config/packages.lua")" \
+  --arg host "$(sha "$example/config/package_host.lua")" --arg loader "$(sha "$refs/package-loader/load.lua")" '
   {schema: "nefor-private-source/argv-v1", commit: $commit, binaries: $bins[0],
    init_sha256: $init, packages_sha256: $packages, package_host_sha256: $host, loader_sha256: $loader}
   | select([.binaries[], .init_sha256, .packages_sha256, .package_host_sha256, .loader_sha256]
@@ -82,4 +82,4 @@ jq -cn --arg commit "$revision" --slurpfile bins "$stage/binaries.json" \
 chmod 0444 "$stage/.nefor-private-install.json"
 # Keep reference files read-only; managed directories remain removable by the
 # existing raw installers. The copied user configuration is not a reference.
-find "$starter" "$refs/lua" "$refs/mag" "$refs/plugins" -type f -exec chmod a-w {} +
+find "$example" "$refs/lua" "$refs/mag" "$refs/plugins" -type f -exec chmod a-w {} +

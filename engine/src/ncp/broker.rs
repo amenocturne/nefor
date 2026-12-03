@@ -307,7 +307,7 @@ pub struct Broker {
     runtime_callbacks: crate::lua::bindings::process::RuntimeCallbackReceiver,
     /// Handle to the engine-internal lifecycle bus. The broker emits
     /// [`SHUTDOWN`] on this bus inside [`Broker::begin_shutdown`] so Lua
-    /// subscribers (`sessions.handle_shutdown` in starter) fire
+    /// subscribers (`sessions.handle_shutdown` in example agent) fire
     /// synchronously before plugin connections close.
     events_bus: Arc<EventBus>,
     conns_by_id: HashMap<ConnectionId, ConnectionRecord>,
@@ -1142,7 +1142,7 @@ impl Broker {
 
     fn begin_shutdown(&mut self) {
         // Emit `shutdown` on the engine-internal lifecycle bus BEFORE closing
-        // any connection. Lua subscribers (the starter's
+        // any connection. Lua subscribers (the example agent's
         // `sessions.handle_shutdown`) fire synchronously here, so they can
         // emit `sessions.session_end` onto the NCP bus while every plugin's
         // writer queue is still open. Order matters — once `force_close`

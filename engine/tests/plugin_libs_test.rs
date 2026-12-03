@@ -15,7 +15,7 @@
 //! `plugins/<plugin>/lua/`, then load the per-plugin test script
 //! which performs `assert`s.
 //!
-//! The harness mirrors `starter_ncp_test.rs`'s shape: shared call
+//! The harness mirrors `example_ncp_test.rs`'s shape: shared call
 //! recorder + `_test.calls()` / `_test.calls_clear()` Lua helpers.
 //! Each test creates its own `Lua` VM so state doesn't leak across
 //! tests.
@@ -142,13 +142,13 @@ fn install_mocks(lua: &Lua, shared: std::sync::Arc<Shared>) -> mlua::Result<()> 
 ///     symlink `<staging>/<plugin>` -> `<plugin_lua>` and grafting
 ///     `<staging>/?/init.lua` + `<staging>/?.lua` onto package.path —
 ///     same shape pm.install lays out at runtime for dir overrides)
-fn starter_dir() -> PathBuf {
+fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
 
 fn set_package_path(lua: &Lua, plugin: &str) -> mlua::Result<()> {
     let lua_root = lua_dir().display().to_string();
-    let starter_root = starter_dir().display().to_string();
+    let example_root = example_dir().display().to_string();
     let plugin_lua = plugin_lua_dir(plugin);
     let plugin_lua_str = plugin_lua.display().to_string();
 
@@ -175,8 +175,8 @@ fn set_package_path(lua: &Lua, plugin: &str) -> mlua::Result<()> {
           "{plugin_lua_str}/?/init.lua",
           "{staging_str}/?.lua",
           "{staging_str}/?/init.lua",
-          "{starter_root}/?.lua",
-          "{starter_root}/?/init.lua",
+          "{example_root}/?.lua",
+          "{example_root}/?/init.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,

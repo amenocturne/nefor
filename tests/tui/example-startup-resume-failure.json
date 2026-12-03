@@ -1,5 +1,5 @@
 {
-  "name": "starter-startup-resume-failure",
+  "name": "example-startup-resume-failure",
   "command": {
     "argv": ["bash", "tests/tui/run-nefor-under-test.sh", "run", "--resume", "startup-missing-fixture"],
     "cwd": ".",

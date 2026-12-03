@@ -8,7 +8,7 @@
 --   -> <name>.completion.event { request_id, event = "reasoning_delta" | "reasoning_end"
 --                                | "text_delta" | "usage" | "completed" | "error", ... }
 --
--- plus the lifecycle the starter's provider adapter expects: `hello` and a
+-- plus the lifecycle the example agent's provider adapter expects: `hello` and a
 -- permanent `auth.status = connected` after ready_ok, `auth.set`,
 -- `models.list_requested`, and `model.set`.
 --

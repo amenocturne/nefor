@@ -6,7 +6,7 @@ local read_action = require('libs.action-image').read
 local json = nefor.json
 local cold = startup.session_id ~= nil
 local phase = cold and 'cold' or 'live'
-local deliver, shutdown, starter = nefor.engine.deliver, nefor.engine.shutdown, dispatch
+local deliver, shutdown, example = nefor.engine.deliver, nefor.engine.shutdown, dispatch
 local request_id = 'linked-image-reopen'
 local finish, hwm = nil, 0
 
@@ -81,7 +81,7 @@ end
 
 function dispatch(log)
   local tail = #log
-  starter(log)
+  example(log)
   for i = hwm + 1, tail do
     local ev = event.decode(log[i])
     if ev and phase == 'resume' and ev.body.request_id == request_id then

@@ -1,5 +1,5 @@
 {
-  "name": "starter-session-switch",
+  "name": "example-session-switch",
   "command": {
     "argv": ["bash", "-ec", "launcher=$PWD/tests/tui/run-nefor-under-test.sh; export NEFOR_MOCK_PROVIDER_SCRIPT=$PWD/tests/tui/session-switch-provider.lua; mkdir -p \"${NEFOR_DATA_DIR:?}/workspace\"; cd \"${NEFOR_DATA_DIR:?}/workspace\"; mkdir notice-fixture; printf '%s\\n' 'Session-switch test fixture only.' > notice-fixture/AGENTS.md; printf '%s\\n' 'witness lantern inventory' > notice-fixture/item.txt; exec bash \"$launcher\""],
     "cwd": ".",
@@ -31,7 +31,7 @@
     {"kind": "wait_text", "text": "SAFE │ unused-model", "timeout_ms": 10000},
     {"kind": "paste", "text": "/new"},
     {"kind": "key", "key": "Enter"},
-    {"kind": "wait_text", "text": "Welcome to the starter config!", "timeout_ms": 10000},
+    {"kind": "wait_text", "text": "Welcome to the example config!", "timeout_ms": 10000},
     {"kind": "wait_text", "text": "SAFE │ mock-model", "timeout_ms": 10000},
     {"kind": "capture"},
     {"kind": "paste", "text": "/resume"},

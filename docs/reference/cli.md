@@ -34,7 +34,7 @@ nefor --config ./my-config run --resume SESSION --mode safe
 Arguments after `run` are opaque strings owned by the selected `init.lua`.
 The engine imposes no syntax or meaning on them.
 
-The shipped agent starter defaults to `tui` and accepts a startup-selected
+The shipped agent example agent defaults to `tui` and accepts a startup-selected
 noninteractive frontend over the same providers, loop, and sessions:
 
 ```sh

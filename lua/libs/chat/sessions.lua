@@ -2,7 +2,7 @@
 -- the last N sessions on disk newest-first with a one-line preview of
 -- the first user prompt. Selecting a row emits a
 -- `sessions.resume_request { session_id }` envelope onto the NCP bus;
--- the starter's `sessions` Lua module subscribes to that kind and runs
+-- the example agent's `sessions` Lua module subscribes to that kind and runs
 -- the in-process swap (emit session_end → swap state → session_start →
 -- replay jsonl → resume_done). No process exit, no sidechannel file —
 -- the TUI stays alive across the whole flip.
@@ -170,7 +170,7 @@ function M.format_started_at(s)
 end
 
 -- Build a `sessions.resume_request` send_to effect for `id`. The
--- starter's sessions module subscribes to this kind and runs the swap
+-- example agent's sessions module subscribes to this kind and runs the swap
 -- sequence in-process. No process exit, no file write — the TUI stays
 -- alive across the resume.
 function M.emit_resume_request(id, request_id)

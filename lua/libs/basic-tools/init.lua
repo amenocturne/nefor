@@ -14,7 +14,7 @@
 --   } -> { tool definitions }
 --
 -- The composition decides what a
--- `write_file` call means for a `Default` caller. The starter defers its
+-- `write_file` call means for a `Default` caller. The example agent defers its
 -- decision until native preparation resolves the destination. `write_file`
 -- is always denied for a `ReadOnly`
 -- caller, and the reading tools are safe for every caller.

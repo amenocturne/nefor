@@ -69,7 +69,7 @@ Why CLI flags and not env vars: the engine's `nefor.plugins.spawn` API does not 
 
 ## Transport retry policy
 
-Lua configuration owns every value. The starter chooses the following policy
+Lua configuration owns every value. The example agent chooses the following policy
 once and attaches it to its OpenAI-compatible provider entries; these are example
 settings, not defaults compiled into the plugin:
 
@@ -104,7 +104,7 @@ Inner delays are `initial_delay_ms * backoff_multiplier^(failed_attempt - 1)`,
 capped locally at `max_delay_ms` before additive jitter. `backoff_multiplier` is
 a required finite number >= 1 (including fractional values); 1 keeps delays
 constant. Fractional millisecond results truncate to whole milliseconds. The
-starter selects 2; the plugin has no multiplier default.
+example agent selects 2; the plugin has no multiplier default.
 `jitter_bps` adds uniformly sampled jitter (1000 means up to 10%); the local inner
 cap still applies. Exhausted eligible rounds use one `round_cooldown_ms` plus
 additive jitter instead of an additional inner wait. Valid Retry-After seconds

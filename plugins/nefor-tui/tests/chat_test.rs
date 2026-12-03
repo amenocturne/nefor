@@ -2426,7 +2426,7 @@ fn slash_new_clears_transcript_and_mints_new_session() {
     // in the same jsonl no matter how many times the user typed `/new`,
     // so the picker only ever showed one growing entry. The egress is
     // chat.interrupt_all (kills graphs/pending tool calls) +
-    // sessions.new_request (the starter's sessions module mints a
+    // sessions.new_request (the example agent's sessions module mints a
     // fresh id and runs end → swap → start in-process).
     assert_eq!(
         emits.len(),
@@ -7800,7 +7800,7 @@ fn model_picker_arrow_navigation_keeps_cursor_visible() {
 // The picker reads from `$NEFOR_DATA_DIR/sessions/` (overridable via
 // env var, set per-test for isolation). Selecting a row emits a
 // `sessions.resume_request { session_id }` envelope onto the NCP bus —
-// no process exit, no sidechannel file. The starter's `sessions` Lua
+// no process exit, no sidechannel file. The example agent's `sessions` Lua
 // module subscribes to that kind and runs the in-process swap.
 //
 // Test isolation: each test creates a tempdir, sets NEFOR_DATA_DIR to
@@ -7989,7 +7989,7 @@ fn session_picker_skips_empty_recent_sessions_until_it_finds_resumable_ones() {
 fn resume_keeps_tui_alive() {
     // Picker selection must NOT terminate the TUI process. Instead it
     // emits a `sessions.resume_request { session_id }` envelope onto the
-    // bus; the starter's sessions module owns the in-process swap.
+    // bus; the example agent's sessions module owns the in-process swap.
     let env = ResumeEnv::new();
     let session_id = "abcd1234-5678-9012-3456-7890abcdef00";
     env.write_session(session_id, "2026-05-01T10:00:00.000Z", Some("anything"));
@@ -8062,7 +8062,7 @@ fn session_picker_escape_cancels_without_emitting() {
 fn slash_resume_with_arg_emits_resume_request() {
     // `/resume <id>` is the bypass-picker path: emit the resume_request
     // straight onto the bus, no popup. The TUI process stays alive —
-    // the starter's sessions module runs the swap in-process.
+    // the example agent's sessions module runs the swap in-process.
     let _env = ResumeEnv::new();
     let session_id = "feedface-0000-0000-0000-000000000000";
 
@@ -8174,7 +8174,7 @@ fn chat_toast_slides_horizontally_during_enter() {
 // ──────────────────────────────────────────────────────────────────────────
 //
 // These tests pin the chat-side handling of the four control envelopes the
-// starter `sessions` module emits — `sessions.session_end`,
+// example agent `sessions` module emits — `sessions.session_end`,
 // `sessions.session_start`, `sessions.resume_done` (broadcast events) — and
 // the canonical user-message round trip. The earlier
 // tests in this file cover the egress side (`/resume <id>` → emits
@@ -9283,7 +9283,7 @@ fn input_history_round_trips_multiline_payload_through_disk() {
 // chat.lua's submit reducer scans plain-text submits for `@<path>`
 // tokens and inlines the file contents as a `<file path="…">` block
 // before emitting `chat.input.submit`. The lead workflow spec
-// (lead-workflow-spec §1, §6, §8) treats this as a starter-config
+// (lead-workflow-spec §1, §6, §8) treats this as a example-config
 // prerequisite: the orchestrator's first turn sees `@`-files already
 // resolved, with the existing `read_file` tool as the fallback for
 // truncated or larger files.
@@ -11366,7 +11366,7 @@ fn tool_display_projection_preserves_entry_payload_identity() {
 
 #[test]
 #[cfg(unix)]
-fn starter_chat_uses_config_settings_without_shadowing_its_modules() {
+fn example_chat_uses_config_settings_without_shadowing_its_modules() {
     let temp = tempfile::tempdir().expect("chat config tempdir");
     let config = temp.path().join("config");
     std::fs::create_dir_all(config.join("config")).expect("config module dir");
@@ -11400,7 +11400,7 @@ fn starter_chat_uses_config_settings_without_shadowing_its_modules() {
     let mut engine = Engine::new(120, 40).expect("engine");
     engine
         .load_scenario(&canonical_chat_lua_source_for_config(&config))
-        .expect("load starter chat with config settings");
+        .expect("load example agent chat with config settings");
     let initial = render_snapshot(&mut engine);
     assert!(initial.contains("SAFE │ mock-model · medium"), "{initial}");
 
@@ -11468,7 +11468,7 @@ fn starter_chat_uses_config_settings_without_shadowing_its_modules() {
 }
 
 #[test]
-fn starter_tool_catalog_replay_freshness_and_atomic_replacement() {
+fn example_tool_catalog_replay_freshness_and_atomic_replacement() {
     let mut engine = Engine::new(100, 24).expect("engine");
     load_chat_scenario(&mut engine);
     let _ = render_str(&mut engine);
@@ -13065,7 +13065,7 @@ fn independent_house_composes_public_chat_blocks_without_example_imports() {
             && !source.contains("chat.slash")
             && !source.contains("libs.chat.view")
             && !source.contains("examples/nefor-agent"),
-        "independent assembly must use public blocks and direct nefor-tui primitives without starter opinions"
+        "independent assembly must use public blocks and direct nefor-tui primitives without example agent opinions"
     );
     let lua_root = repo_root.join("lua").display().to_string();
     let tui_root = repo_root
@@ -13702,7 +13702,7 @@ fn model_picker_marks_the_active_pair_and_the_pending_one() {
 }
 
 #[test]
-fn starter_link_has_no_action_and_permission_popup_still_claims_escape() {
+fn example_link_has_no_action_and_permission_popup_still_claims_escape() {
     let mut engine = Engine::new(100, 30).unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent");
     engine

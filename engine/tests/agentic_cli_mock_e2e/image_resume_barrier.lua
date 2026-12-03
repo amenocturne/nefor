@@ -1,11 +1,11 @@
 -- Hold exactly one real native delivery. The action and MAG run have already
 -- accepted it. Let the other image settle before reopening the same session.
-local deliver, dispatch_starter = nefor.engine.deliver, dispatch
+local deliver, dispatch_example = nefor.engine.deliver, dispatch
 local held, settled_first, resumed, released, session_id
 local hwm = 0
 local witness = 'image-live-reopen'
 local send = nefor.engine.send
--- Session teardown cancels starter-owned workflows. Reuse the compiled
+-- Session teardown cancels example-agent-owned workflows. Reuse the compiled
 -- program, not the child submission: only the fixture owns this root and
 -- its execute correlation. Leave the real teardown and replay in place.
 function nefor.engine.send(payload, target)
@@ -47,7 +47,7 @@ end
 
 function dispatch(log)
   local tail = #log
-  dispatch_starter(log)
+  dispatch_example(log)
   for i = hwm + 1, tail do
     local ev = require('core.event').decode(log[i])
     if ev then

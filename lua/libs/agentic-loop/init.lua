@@ -1,4 +1,4 @@
--- Host the starter lead's live MAG program and coordinate each admission
+-- Host the example agent lead's live MAG program and coordinate each admission
 -- with conversation-manager's authoritative commit and delivery fence.
 
 local actor_protocol = require("nefor.actor_protocol")

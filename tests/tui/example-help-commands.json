@@ -1,5 +1,5 @@
 {
-  "name": "starter-help-commands",
+  "name": "example-help-commands",
   "command": {
     "argv": ["bash", "tests/tui/run-nefor-under-test.sh"],
     "cwd": ".",

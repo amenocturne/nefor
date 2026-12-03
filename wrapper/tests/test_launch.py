@@ -16,7 +16,7 @@ REQUEST_ENV = "NEFOR_PRIVATE_SESSION_REQUEST_ID"
 STALE_REQUEST = "stale-request-123"
 HANDOFF_REQUEST = "handoff-request-456"
 COLD_ARGS = [b"--resume", b"cold-session", b"--mode", b"auto"]
-# The fake engine checks byte-for-byte forwarding; it does not parse starter flags.
+# The fake engine checks byte-for-byte forwarding; it does not parse example agent flags.
 COLD_WITH_PROMPT = [*COLD_ARGS, b"--prompt", b"line one\nline two \xff", b"--", b""]
 CASES = {"cold": COLD_ARGS, "cold-with-prompt": COLD_WITH_PROMPT, "legacy": []}
 

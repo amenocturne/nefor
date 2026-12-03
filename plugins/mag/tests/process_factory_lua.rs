@@ -1,6 +1,6 @@
 //! Runs the process-factory kernel Lua unit tests
 //! (`tests/lua/mag-kernel/process_test.lua`) in a bare Lua VM — the same harness
-//! shape as `engine/tests/starter_mag_kernel_test.rs`: a minimal `nefor` stub
+//! shape as `engine/tests/example_mag_kernel_test.rs`: a minimal `nefor` stub
 //! (`nefor.log`, matching the plugin host's `install_nefor`), `package.path`
 //! pointed at `plugins/mag/lua/mag-kernel/`, then exec the chunk (which `error()`s on
 //! the first failed assertion). Hosted here rather than in the engine's

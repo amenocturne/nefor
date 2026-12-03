@@ -1,5 +1,5 @@
 -- Compare the backend's resolved destination to physically resolved roots.
--- The starter adds none; an alternate composition can explicitly add roots.
+-- The example agent adds none; an alternate composition can explicitly add roots.
 local M = {}
 
 local function root_prefix(folder)

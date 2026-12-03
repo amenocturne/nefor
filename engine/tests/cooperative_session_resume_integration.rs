@@ -174,7 +174,7 @@ fn engine_init_source(root: &Path) -> String {
 
 fn tui_source(root: &Path, data_dir: &Path) -> String {
     let source = std::fs::read_to_string(root.join("examples/nefor-agent/chat/init.lua"))
-        .expect("read starter chat composition");
+        .expect("read example agent chat composition");
     let overrides = format!(
         r#"{{
           NEFOR_CONFIG_DIR = {},

@@ -1,7 +1,7 @@
 -- tests/lua/mag-kernel/tools_test.lua — factory-level unit tests for the
 -- tool-boundary primitives: run-tool, tool-result.
 --
--- Driven from `engine/tests/starter_mag_kernel_test.rs` (same harness as
+-- Driven from `engine/tests/example_mag_kernel_test.rs` (same harness as
 -- flow_test.lua): a bare Lua VM with a stub `nefor.log` and package.path
 -- pointed at `plugins/mag/lua/mag-kernel/`.
 --

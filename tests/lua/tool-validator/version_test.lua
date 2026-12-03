@@ -78,7 +78,7 @@ nefor.engine.exec = function(argv, opts)
   assert(argv[2] == "--ml" and opts.stdin == "git status")
   return { code = 0 }
 end
--- Pass through the starter wrapper, proving it retains the check.
+-- Pass through the example agent wrapper, proving it retains the check.
 local validator = require("tool-validator").build {
   classifier = path, classifier_check = function(p) return da.verify_version(p, "0.3.0") end,
 }

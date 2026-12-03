@@ -1,4 +1,4 @@
--- Staged as the starter's read-only-tools config for the ordering turn only.
+-- Staged as the example agent's read-only-tools config for the ordering turn only.
 local tool = require('libs.tool')
 local display = require('nefor.tool_display')
 local source = require('libs.read-only-tools')

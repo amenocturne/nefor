@@ -1,4 +1,4 @@
--- examples/nefor-agent/mock-provider/init.lua — the starter's interactive mock.
+-- examples/nefor-agent/mock-provider/init.lua — the example agent's interactive mock.
 --
 -- A canned demo for developers who launch `nefor --config ./examples/nefor-agent`
 -- without a real model: each recognised input exercises one part of the chat

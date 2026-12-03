@@ -77,9 +77,9 @@ specs="$NEFOR_CONFIG_DIR/config/packages.lua"
 cp "$specs" packages.saved
 sed '/^  da = /d' packages.saved > "$specs"
 flow_assert F-startup-05 reject_prepare
-flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: Required starter package missing: da' rejected.err
+flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: Required example package missing: da' rejected.err
 flow_assert F-startup-05 reject
-flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: Required starter package missing: da' rejected.err
+flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: Required example package missing: da' rejected.err
 mv packages.saved "$specs"
 
 mv "$checkout/lua" "$checkout/lua.saved"

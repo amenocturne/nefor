@@ -1,5 +1,5 @@
 -- Admission for the private TUI's existing live capability preview. Only the
--- starter's live fold calls this; neither the replay path nor inputs use it.
+-- example agent's live fold calls this; neither the replay path nor inputs use it.
 local run_bindings = require("libs.mag-run-bindings")
 local graph = require("nefor.graph_protocol")
 local provider = require("nefor.provider_protocol")

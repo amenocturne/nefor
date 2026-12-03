@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 use mlua::{Function, Lua, Table, Value};
 
-fn starter_dir() -> PathBuf {
+fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
 
@@ -39,7 +39,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn starter_agentic_cli_parser_tests() {
+fn example_agentic_cli_parser_tests() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
@@ -105,21 +105,21 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let starter = starter_dir();
-    let starter_str = starter.display().to_string();
+    let example = example_dir();
+    let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{starter}/?.lua",
-          "{starter}/?/init.lua",
+          "{example}/?.lua",
+          "{example}/?/init.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
         }}, ";")
         "#,
-        starter = starter_str,
+        example = example_str,
         lua_root = lua_root_str,
     );
     lua.load(&script).exec()

@@ -1,5 +1,5 @@
--- The starter's classifier flags against a released `da` binary
--- (REAL_CLASSIFIER). Opt-in; see engine/tests/starter_tool_validator_test.rs.
+-- The example agent's classifier flags against a released `da` binary
+-- (REAL_CLASSIFIER). Opt-in; see engine/tests/example_tool_validator_test.rs.
 
 local validator = require("tool-validator").build { classifier = REAL_CLASSIFIER }
 

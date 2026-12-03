@@ -64,7 +64,7 @@ pub enum Command {
     /// Run the engine in serve mode with trailing args passed verbatim
     /// to Lua composition code as `nefor.runtime.argv`.
     Run {
-        /// Opaque args owned by init.lua / starter modules. `--` is not
+        /// Opaque args owned by init.lua / example agent modules. `--` is not
         /// required because every token after `run` belongs to Lua.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,

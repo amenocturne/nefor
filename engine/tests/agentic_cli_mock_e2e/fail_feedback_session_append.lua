@@ -1,4 +1,4 @@
--- Copied starter only. Fail one concrete raw append after the real manager
+-- Copied example agent only. Fail one concrete raw append after the real manager
 -- published it. Do not change the manager result or native MAG egress.
 local original_open = io.open
 local failed = false

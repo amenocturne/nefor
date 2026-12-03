@@ -267,16 +267,16 @@ jobs:
               src, n = pat.subn(rf'\1"{url}"\2"{sha}"', src, count=1)
               if n != 1:
                   raise SystemExit(f"slot {slot} not found in Formula/nefor.rb (need '# slot: {slot}' marker)")
-          # Neither formula supports building a HEAD keg with an unstamped starter.
+          # Neither formula supports building a HEAD keg with an unstamped example.
           src = re.sub(r'\n(?:  # `brew install --HEAD [^\n]*\n)?  head do\n.*?\n  end\n',
                        '\n', src, flags=re.DOTALL)
           if re.search(r'^\s*head\b', src, flags=re.MULTILINE):
               raise SystemExit("Remove the unsupported HEAD stanza from Formula/nefor.rb")
-          # The tap may still contain caveats that copy an unchecked starter.
+          # The tap may still contain caveats that copy an unchecked example.
           src = re.sub(
               r'\n  def caveats\n.*?\n  end\n',
               '\n  def caveats\n    <<~EOS\n'
-              '      From a Nefor checkout, run `just install latest` to install a matching starter.\n'
+              '      From a Nefor checkout, run `just install latest` to install a matching example.\n'
               '    EOS\n  end\n',
               src,
               count=1,

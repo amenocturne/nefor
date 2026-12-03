@@ -69,7 +69,7 @@ fn kernel_path() -> PathBuf {
 
 /// The provider capability name targeted by the `llm` actors.
 const PROVIDER: &str = "chatgpt-provider";
-/// The gate bus name threaded via `--tool-gate`, mirroring the starter
+/// The gate bus name threaded via `--tool-gate`, mirroring the example agent
 /// composition (examples/nefor-agent/init.lua). Tool invocations must reach the wire as
 /// `<GATE>.tool.invoke`, never a bare `tool.invoke`.
 const GATE: &str = "tool-gate";

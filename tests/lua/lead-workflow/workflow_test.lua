@@ -1,7 +1,7 @@
 -- examples/nefor-agent/lead_workflow_test.lua — unit tests for the lead-workflow
 -- actor. Driven from
--- `crates/nefor/tests/starter_lead_workflow_test.rs`. Mirrors the
--- harness pattern in `starter_agentic_workflow_test.rs`.
+-- `crates/nefor/tests/example_lead_workflow_test.rs`. Mirrors the
+-- harness pattern in `example_agentic_workflow_test.rs`.
 
 -- Load Lua files from this checkout; keep the explicit mock preload below.
 package.path = _repo_root .. "/lua/?.lua;" .. _repo_root .. "/lua/?/init.lua;"
@@ -3696,7 +3696,7 @@ do
   local tool_lib = require("libs.tool")
   local approval = require("nefor.tool_approval")
 
-  -- The capability meanings the starter wires in, with a stand-in classifier.
+  -- The capability meanings the example agent wires in, with a stand-in classifier.
   local function fake_classify(policy, command)
     if command:find("rm ", 1, true) or command:find("'rm'", 1, true) then
       return "denied", "forbidden by the command classifier"

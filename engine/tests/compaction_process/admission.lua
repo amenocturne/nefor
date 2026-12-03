@@ -1,6 +1,6 @@
 local actor = require("core.actor")
 local envelope = require("core.envelope")
-local starter = ROOT .. "/examples/nefor-agent"
+local example = ROOT .. "/examples/nefor-agent"
 local model_case = CASE == "admission-model"
 local terminal_case = CASE == "admission-terminal"
 local facet_case = CASE == "admission-facet" or CASE == "admission-native-oversized-facet"
@@ -131,8 +131,8 @@ return function(service)
         profiles = { current = profile } }
     end,
     lead_program = {
-      source_dir = starter, entry = "agentic-loop/lead.mag",
-      module_roots = { ROOT .. "/mag/lib", starter .. "/mag/lib" },
+      source_dir = example, entry = "agentic-loop/lead.mag",
+      module_roots = { ROOT .. "/mag/lib", example .. "/mag/lib" },
     },
   })
   loop.install()

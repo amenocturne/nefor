@@ -7,7 +7,7 @@ trap 'rm -rf "$root"' EXIT
 checkout="$root/checkout"
 mkdir -p "$checkout/tools" "$checkout/lua" "$checkout/plugins" "$root/bin"
 cp "$repo/justfile" "$checkout/"
-cp "$repo/tools/stamp-starter-packages.sh" "$checkout/tools/"
+cp "$repo/tools/stamp-example-packages.sh" "$checkout/tools/"
 cp -R "$repo/examples" "$checkout/"
 cd "$checkout"
 git init -q
@@ -58,16 +58,16 @@ case "$(uname -s)/$(uname -m)" in
   Linux/aarch64|Linux/arm64) target=aarch64-unknown-linux-gnu ;;
 esac
 bundle="$root/nefor-$target"
-starter="$bundle/share/nefor/runtime/examples/nefor-agent"
-mkdir -p "$bundle/bin" "$bundle/share/nefor/plugins" "$(dirname "$starter")"
-cp -R examples/nefor-agent "$starter"
+example="$bundle/share/nefor/runtime/examples/nefor-agent"
+mkdir -p "$bundle/bin" "$bundle/share/nefor/plugins" "$(dirname "$example")"
+cp -R examples/nefor-agent "$example"
 stub "$bundle/bin/nefor" <<STUB
 echo "nefor fixture-g$artifact_pin"
 STUB
 cp "$bundle/bin/nefor" "$bundle/bin/mag"
 cp "$bundle/bin/nefor" "$bundle/share/nefor/plugins/mock-plugin"
 tar -czf "$root/bad.tar.gz" -C "$root" "nefor-$target"
-tools/stamp-starter-packages.sh "$starter/$packages" "$artifact_pin"
+tools/stamp-example-packages.sh "$example/$packages" "$artifact_pin"
 tar -czf "$root/good.tar.gz" -C "$root" "nefor-$target"
 stub "$root/bin/curl" <<'STUB'
 case "$2" in
@@ -78,7 +78,7 @@ esac
 STUB
 for channel in latest nightly; do
   if ARTIFACT=bad just install "$channel" force > "$root/out" 2>&1; then exit 1; fi
-  grep -Fq 'No matching stamped starter' "$root/out"
+  grep -Fq 'No matching stamped example agent' "$root/out"
   assert_pin "$source_pin"
 done
 ARTIFACT=good just install latest force
@@ -89,7 +89,7 @@ assert_pin "$artifact_pin"
 assert_layout user-install
 test -x "$HOME/.local/share/nefor/bin/mock-plugin"
 mkdir "$bundle/share/nefor/examples"
-cp -R "$starter" "$bundle/share/nefor/examples/"
+cp -R "$example" "$bundle/share/nefor/examples/"
 export KEG="$bundle"
 stub "$root/bin/brew" <<'STUB'
 case "$1" in
@@ -107,5 +107,5 @@ assert_layout distribution
 test -x "$KEG/share/nefor/plugins/mock-plugin"
 test ! -e "$XDG_CONFIG_HOME/nefor/user-file"
 if just install-example force "$KEG/bin/nefor" examples/nefor-agent > "$root/out" 2>&1; then exit 1; fi
-grep -Fq 'No matching stamped starter' "$root/out"
+grep -Fq 'No matching stamped example agent' "$root/out"
 assert_pin "$artifact_pin"

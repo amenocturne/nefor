@@ -771,7 +771,7 @@ end
 
 
 -- Run the exact stock private egress wrapper against deterministic ordered
--- tails. The real starter test separately verifies native wire substitution.
+-- tails. The real example agent test separately verifies native wire substitution.
 do
   local module = require("libs.compositors.private-tool-replies")
   local function run(events, injection)

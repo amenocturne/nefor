@@ -171,7 +171,7 @@ os.exit(37)
     assert run(public, clap_cases[-4][0])[1] == b'1:--help\n2:--\n3:\n'
     print('PASS: real Clap, redirects, prep argv, help/version and opaque tail parity')
 
-    # Use the actual starter's early pin check. No bootstrap can run with
+    # Use the actual example agent's early pin check. No bootstrap can run with
     # this deliberately wrong pin, and a frontend must not spawn before it.
     shutil.rmtree(stock)
     shutil.copytree(REPO / 'examples/nefor-agent', stock)
@@ -188,13 +188,13 @@ os.exit(37)
     code, transcript = pty_run([public], root, env)
     assert code == 2 and b'engine_and_package_differ' in transcript, (code, transcript)
     assert not (root / 'frontend-started').exists()
-    print('PASS: real starter pin rejection before any frontend or bootstrap')
+    print('PASS: real example agent pin rejection before any frontend or bootstrap')
 
     # Keep the actual M6 init and package host bytes. Stamp only packages.lua,
     # as the source installer does, and seed both caches without Git/network.
     commit = subprocess.check_output([engine, '--version'], text=True).strip().split()[-1].removeprefix('commit-g')
     shutil.copy2(REPO / 'examples/nefor-agent/config/packages.lua', packages)
-    stamper = REPO / 'tools/stamp-starter-packages.sh'
+    stamper = REPO / 'tools/stamp-example-packages.sh'
     for args in ([packages, commit], ['--check', packages, engine], ['--user-install', packages]):
         subprocess.run([stamper, *args], env=env, cwd=root, check=True, timeout=10)
     shutil.rmtree(config)
@@ -210,14 +210,14 @@ os.exit(37)
     shutil.copy2(REPO / 'package-loader/load.lua', loader)
     (data / 'packages/da/tag-v0%2e3%2e0/bin').mkdir(parents=True)
     # Missing first plugin is an intentional pre-spawn diagnostic. This
-    # observes the actual starter resolver, not a reconstruction in Python.
+    # observes the actual example agent resolver, not a reconstruction in Python.
     home_b = root / 'home B'
     (home_b / '.local/share/nefor/bin').mkdir(parents=True)
     wrong_home = {**env, 'HOME': str(home_b)}
     for chosen in (env, wrong_home):
         code, transcript = pty_run([public, "run"], root, chosen)
         assert code == 2 and f'{chosen["HOME"]}/.local/share/nefor/bin/tool-gate'.encode() in transcript, (code, transcript)
-    print('PASS: real M6 starter reads the stamped, preseeded package shape and resolves both HOME plugin roots')
+    print('PASS: real M6 example agent reads the stamped, preseeded package shape and resolves both HOME plugin roots')
 
     for binary, role in [(engine, 'engine'), (bin_dir / 'nefor-tui', 'tui')]:
         binary.unlink(missing_ok=True)
@@ -253,7 +253,7 @@ os.exit(37)
     assert code == 37 and json.loads(transcript)[2:] == [[], None], (code, transcript)
 
     # An incidental distribution-shaped directory used to take precedence
-    # over source even though the starter still resolved the HOME A install.
+    # over source even though the example agent still resolved the HOME A install.
     decoy = install / 'share/nefor/runtime'
     (decoy / 'examples').mkdir(parents=True)
     shutil.copytree(stock, decoy / 'examples/nefor-agent')

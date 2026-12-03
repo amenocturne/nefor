@@ -11,7 +11,7 @@
 //! the bash tool to extract specifics it didn't get inline.
 //!
 //! These tests drive the Lua module directly under a stubbed
-//! `nefor.*` surface (matches `starter_sessions_test.rs`'s harness).
+//! `nefor.*` surface (matches `example_sessions_test.rs`'s harness).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -22,7 +22,7 @@ mod support;
 
 use support::ScopedEnvVar;
 
-fn starter_dir() -> PathBuf {
+fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
 
@@ -1043,8 +1043,8 @@ fn install_stub_nefor_with_send_and_deliver_recorders(lua: &Lua) -> mlua::Result
 }
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
-    let starter = starter_dir();
-    let starter_str = starter.display().to_string();
+    let example = example_dir();
+    let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
     let plugin_lua = repo_root().join("plugins").join("tool-gate").join("lua");
@@ -1052,8 +1052,8 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{starter}/?.lua",
-          "{starter}/?/init.lua",
+          "{example}/?.lua",
+          "{example}/?/init.lua",
           "{plugin_lua}/?.lua",
           "{plugin_lua}/?/init.lua",
           "{lua_root}/?.lua",
@@ -1064,9 +1064,9 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         -- `require("tool-gate")`. The plugin's `lua/` parent is on
         -- package.path above so that resolves to
         -- plugins/tool-gate/lua/tool-gate/init.lua.
-        NEFOR_CONFIG_DIR = "{starter}"
+        NEFOR_CONFIG_DIR = "{example}"
         "#,
-        starter = starter_str,
+        example = example_str,
         lua_root = lua_root_str,
         plugin_lua = plugin_lua_str,
     );

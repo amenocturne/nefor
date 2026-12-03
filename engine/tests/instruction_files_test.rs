@@ -52,13 +52,13 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let root = repo_root();
-    let starter = root.join("examples/nefor-agent").display().to_string();
+    let example = root.join("examples/nefor-agent").display().to_string();
     let lua_root = root.join("lua").display().to_string();
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{starter}/?.lua",
-          "{starter}/?/init.lua",
+          "{example}/?.lua",
+          "{example}/?/init.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,

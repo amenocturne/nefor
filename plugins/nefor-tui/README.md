@@ -157,9 +157,9 @@ NEFOR_DEV_DIR=$PWD NEFOR_CONFIG_DIR=$PWD/examples/nefor-agent cargo run --bin ne
 | `tests/*_test.rs`     | In-process integration tests for engine, layout, scrollable, text_input, animation.   |
 | `scenarios/*.lua`     | Standalone Lua apps for direct inspection.                                            |
 
-# Starter TUI
+# Example agent TUI
 
-This guide describes the chat interface shipped in `examples/nefor-agent/`. It is not a contract for every Nefor configuration: the TUI engine supplies widgets, input, rendering, selection, clipboard-image handling, and link activation, while the starter Lua composition chooses the commands, keys, workflow controls, session behavior, and permission policy documented here.
+This guide describes the chat interface shipped in `examples/nefor-agent/`. It is not a contract for every Nefor configuration: the TUI engine supplies widgets, input, rendering, selection, clipboard-image handling, and link activation, while the example agent Lua composition chooses the commands, keys, workflow controls, session behavior, and permission policy documented here.
 
 ## The screen
 
@@ -180,7 +180,7 @@ Type `@path` anywhere in a message to include a text file. Completion is cwd-rel
 
 Paste an image from the system clipboard with `Ctrl+V` or `Super+V`. The TUI saves it as a PNG and inserts its absolute path into the prompt. This gives the agent a path it can inspect with `read_image`; it does not itself attach image bytes to the user message. Text paste continues through the normal prompt path. Image interpretation still depends on a vision-capable provider/model.
 
-Rendered Markdown destinations are preserved exactly as provided by the parser and delivered to optional user-owned Lua activation. The starter has no built-in open action: without a configured handler, clicking shows a visible no-action diagnostic. See the callback and extension contracts below.
+Rendered Markdown destinations are preserved exactly as provided by the parser and delivered to optional user-owned Lua activation. The example agent has no built-in open action: without a configured handler, clicking shows a visible no-action diagnostic. See the callback and extension contracts below.
 
 ## Sessions and context
 
@@ -190,11 +190,11 @@ Every real user submission is persisted to a JSONL session. `/new` (alias `/clea
 
 ## Permissions
 
-The starter begins in `safe` unless this invocation explicitly selects another startup mode. `/safe`, `/auto`, and `/yolo` change the live mode. Read [permissions](../../examples/nefor-agent/docs/permissions.md) for the example’s tool and workflow approval policy.
+The example agent begins in `safe` unless this invocation explicitly selects another startup mode. `/safe`, `/auto`, and `/yolo` change the live mode. Read [permissions](../../examples/nefor-agent/docs/permissions.md) for the example’s tool and workflow approval policy.
 
 ## More
 
-- [Commands and keys](../../examples/nefor-agent/chat/slash.lua) — complete starter command and key reference
+- [Commands and keys](../../examples/nefor-agent/chat/slash.lua) — complete example agent command and key reference
 - [Sessions and context](../../examples/nefor-agent/docs/sessions.md) — persistence, replay, resume, and compaction
 - [Workflows and tools](../../examples/nefor-agent/docs/workflows.md) — sidebar, termination, paths, images, receipts, and links
 - [Permissions](../../examples/nefor-agent/docs/permissions.md) — safe/auto/yolo and all approval paths
@@ -221,11 +221,11 @@ the supplied table before a possible error.
 
 ## Composing a chat interface
 
-The [starter chat entry](../../examples/nefor-agent/chat/init.lua) supplies
+The [example agent chat entry](../../examples/nefor-agent/chat/init.lua) supplies
 its statusline and slash registry to the chat view and registers its command
 handler with the controller. To build a different chat interface, compose
 those Lua modules directly or use the TUI widgets in your own script. The
-starter does not install a link callback or open links.
+example agent does not install a link callback or open links.
 
 ## Queued output admission
 

@@ -42,12 +42,12 @@ done
 
 cp -R "$NEFOR_CONFIG_DIR" "$fixture/installed"
 cp -R "$NEFOR_CONFIG_DIR" "$fixture/mismatch"
-"$repo/tools/stamp-starter-packages.sh" "$fixture/installed/config/packages.lua" "$pin"
-"$repo/tools/stamp-starter-packages.sh" "$fixture/mismatch/config/packages.lua" "$wrong"
+"$repo/tools/stamp-example-packages.sh" "$fixture/installed/config/packages.lua" "$pin"
+"$repo/tools/stamp-example-packages.sh" "$fixture/mismatch/config/packages.lua" "$wrong"
 unset NEFOR_DEV_DIR
 export NEFOR_DATA_DIR="$fixture/installed-mismatch" NEFOR_CONFIG_DIR="$fixture/mismatch"
 flow_assert F-startup-05 reject
-flow_assert F-startup-05 grep -Fq "nefor package commit $wrong. Install the matching engine and starter together." "$fixture/stderr"
+flow_assert F-startup-05 grep -Fq "nefor package commit $wrong. Install the matching engine and example agent together." "$fixture/stderr"
 flow_assert F-startup-05 grep -Fq "$pin" "$fixture/stderr"
 
 export NEFOR_DATA_DIR="$fixture/clone-failure" NEFOR_CONFIG_DIR="$fixture/installed"
@@ -124,7 +124,7 @@ flow_assert F-startup-05 test -z "$(find "$NEFOR_DATA_DIR" -name '*lockfile*' -o
 # Source installs and the latest/nightly copy installer use the per-user
 # bin directory, even when data and PREFIX are in other locations.
 cp -R "$fixture/installed" "$fixture/user-config"
-"$repo/tools/stamp-starter-packages.sh" --user-install "$fixture/user-config/config/packages.lua"
+"$repo/tools/stamp-example-packages.sh" --user-install "$fixture/user-config/config/packages.lua"
 export HOME="$fixture/home"
 mkdir -p "$fixture/user-prefix/bin" "$HOME/.local/share/nefor/bin"
 cp "$bundle/bin/nefor" "$fixture/user-prefix/bin/nefor"
