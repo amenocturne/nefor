@@ -1425,10 +1425,54 @@ local function test_gate_invocation_is_bound_to_call_and_session()
   assert_eq(emitter.validate_gate_invocation(body, "session"), nil)
 end
 
+local function test_reserves_flush_completion_before_plugin_republish()
+  local protocol = require("nefor.session_protocol")
+  for _, peer in ipairs({ "native", "nefor-tui" }) do
+    reset()
+    if peer == "nefor-tui" then
+      ncp._test_set_transforms(peer, require("libs.compositors.chat_bridge").spawn_spec({ "mock-tui" }))
+    end
+    _test.set_plugins({ peer })
+    ready(peer)
+    _test.calls_clear()
+    local completion = protocol.flush_done { session_id = "s", producer_id = "p", request_id = "q" }
+    local function wire(from, body)
+      return json.encode { type = "event", from = from, body = body }
+    end
+    ncp.invoke_from_plugin_batch(peer, {
+      wire("sessions", completion),
+      wire(false, completion),
+      wire(nil, completion),
+      wire("unrelated", completion),
+      wire("sessions", protocol.flush_done {}),
+    })
+    local calls = _test.calls()
+    assert_eq(#calls, 5)
+    for _, call in ipairs(calls) do
+      local err = json.decode(call.payload)
+      assert_eq(call.target, peer)
+      assert_eq(err.type, "system")
+      assert_eq(err.body.code, "reserved_session_control")
+    end
+    assert_eq(#_test.bus_log(), 0, "no plugin completion may become a bus step")
+
+    ncp.invoke_from_plugin_batch(peer, {
+      wire(nil, protocol.flush_requested { request_id = "q" }),
+    })
+    local log = _test.bus_log()
+    assert_eq(#log, 1, "normal flush requests still republish")
+    local request = json.decode(log[1].payload)
+    assert_eq(request.from, peer)
+    assert_eq(request.body.kind, protocol.flush_requested.kind)
+    assert_eq(request.body.request_id, "q")
+  end
+end
+
 local tests = {
   { name = "workflow_control_is_local_to_composition", fn = test_workflow_control_is_local_to_composition },
   { name = "gate_invocation_is_bound_to_call_and_session", fn = test_gate_invocation_is_bound_to_call_and_session },
   { name = "transport_sender_cannot_be_impersonated", fn = test_transport_sender_cannot_be_impersonated },
+  { name = "reserves_flush_completion_before_plugin_republish", fn = test_reserves_flush_completion_before_plugin_republish },
   { name = "chat_bridge_lifecycle_provenance", fn = test_chat_bridge_lifecycle_provenance },
   { name = "providerless_effort_follows_current_provider_without_mutating_broadcast", fn = test_providerless_effort_follows_current_provider_without_mutating_broadcast },
   { name = "typed_admission_failures_are_not_enqueue_failures", fn = test_typed_admission_failures_are_not_enqueue_failures },

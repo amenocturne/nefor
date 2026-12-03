@@ -1753,16 +1753,24 @@ local function handle_rewind_rejected(msg, state)
   }), {}
 end
 
+local function present_conversation(state, projection_state, actions)
+  local next_state = shallow_merge(state, { conversation_projection = projection_state })
+  for _, item in ipairs(actions) do
+    next_state = apply_conversation_action(next_state, item)
+  end
+  return next_state
+end
+
+function M.present_cold_conversation(state, projection_state)
+  return present_conversation(state, projection_state, conversation_projection.present_cold(projection_state))
+end
+
 local function handle_conversation_event(msg, state)
   if msg.session_id ~= nil and state.session_id ~= nil
       and msg.session_id ~= state.session_id then return state, {} end
   local projection_state, actions = conversation_projection.reduce(
     state.conversation_projection, msg)
-  local next_state = shallow_merge(state, { conversation_projection = projection_state })
-  for _, item in ipairs(actions) do
-    next_state = apply_conversation_action(next_state, item)
-  end
-  return next_state, {}
+  return present_conversation(state, projection_state, actions), {}
 end
 
 -- ── dispatch table ────────────────────────────────────────────────────
@@ -2184,7 +2192,7 @@ end
 
 -- ── main entry point ──────────────────────────────────────────────────
 
-local function reduce(msg, state, handlers)
+local function reduce(msg, state, handlers, manager_preview)
   state = prune_expired(state)
   local kind = msg.kind or ""
   local user_action = kind:sub(1, 4) == "key."
@@ -2199,8 +2207,10 @@ local function reduce(msg, state, handlers)
   if handler then
     next_state, effects = handler(msg, state)
   else
-    local observed = state.replay_mode and state
-      or preview_state.observe_capability(state, msg, tui.now_ms())
+    local observed = state
+    if not state.replay_mode then
+      observed = preview_state.observe_capability(state, msg, tui.now_ms(), manager_preview)
+    end
     if observed ~= state then
       local invocation = msg.invocation
       local correlation = type(invocation) == "table" and invocation.capability_id
@@ -2244,7 +2254,7 @@ function M.build(options)
     duplicate = options.duplicate_handlers or "error",
   })
   return function(msg, state)
-    return reduce(msg, state, handlers)
+    return reduce(msg, state, handlers, options.manager_preview)
   end
 end
 

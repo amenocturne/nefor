@@ -10,6 +10,13 @@ source_library() {
   done
   return 1
 }
+source_prerequisites_tools=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Scope the hook to production LuaRocks invocations.
+source_luarocks() (
+  export LUA_INIT="@$source_prerequisites_tools/luarocks-init.lua"
+  export LUA_INIT_5_1="$LUA_INIT" LUA_INIT_5_2="$LUA_INIT" LUA_INIT_5_3="$LUA_INIT" LUA_INIT_5_4="$LUA_INIT" LUA_INIT_5_5="$LUA_INIT"
+  command luarocks "$@"
+)
 source_luarocks_version() (
   set -e
   mkdir -p "${SOURCE_PREREQUISITES_TMP:-tmp}"
@@ -20,7 +27,9 @@ source_luarocks_version() (
   export LUAROCKS_SYSCONFDIR="$probe/system" LUAROCKS_CONFIG=/dev/null
   export LUAROCKS_CONFIG_5_1=/dev/null LUAROCKS_CONFIG_5_2=/dev/null LUAROCKS_CONFIG_5_3=/dev/null LUAROCKS_CONFIG_5_4=/dev/null LUAROCKS_CONFIG_5_5=/dev/null
   unset LUA_PATH LUA_CPATH LUA_INIT LUA_INIT_5_1 LUA_INIT_5_2 LUA_INIT_5_3 LUA_INIT_5_4 LUA_INIT_5_5
-  luarocks --version > "$probe/version"
+  mkdir "$probe/tmp"
+  export TMPDIR="$(cd "$probe/tmp" && pwd)"
+  source_luarocks --version > "$probe/version" || exit 1
   cat "$probe/version" >&2
   grep -Eq "[[:space:]]3\.[0-9]+" "$probe/version" || { echo "source install requires LuaRocks 3.x" >&2; exit 1; }
 )

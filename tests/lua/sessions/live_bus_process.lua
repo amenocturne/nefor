@@ -55,6 +55,9 @@ runtime.spawn {
     elseif event.body.submission_id == "first-input" then
       submitted = true
     elseif event.kind == protocol.flush_done.kind then
+      assert(require("libs.sessions.replay").original_broadcast_step(entry))
+      assert(event.decoded.type == "event" and event.decoded.from == "sessions")
+      assert(event.body.producer_id == sessions.producer_id() and event.body.session_id == sessions.current_id())
       assert(event.body.request_id == "first-input" and not event.body.error)
       local file = assert(io.open(sessions.current_path(), "r"))
       local text = assert(file:read("*a"))

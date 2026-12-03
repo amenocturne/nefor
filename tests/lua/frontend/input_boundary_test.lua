@@ -1,0 +1,174 @@
+local root = assert(arg[1])
+local spec, persisted
+local getenv = os.getenv
+local function fixture_getenv(key)
+  if key == 'NEFOR_DEV_DIR' then return root end
+  return nil
+end
+nefor = { json = {}, engine = {} }
+tui = {
+  _private_channel = true,
+  start = function(value) spec = value end,
+  emit = function() end,
+  now_ms = function() return 100 end,
+  scroll_into_view = function() end,
+}
+os.getenv = fixture_getenv
+assert(loadfile(root .. '/examples/nefor-agent/chat/init.lua'))()
+os.getenv = getenv
+require('libs.chat.history').persist = function() persisted = persisted + 1 end
+local session = require('nefor.session_protocol')
+local chat = require('nefor.chat_protocol')
+local outcomes = require('chat.switch_contract')
+
+local function fixture()
+  local state = spec.initial_state
+  persisted = 0
+  local function step(message)
+    local effects
+    state, effects = spec.update(message, state)
+    return effects, state
+  end
+  local function submit(text)
+    local _, draft = step { kind = 'input.changed', value = text }
+    assert(draft.input_value == text)
+    return step { kind = 'input.submit', value = text }
+  end
+  local function deliver(body, source)
+    body._event_source = source or 'sessions'
+    return step(body)
+  end
+  local function fresh(text)
+    local effects, next_state = submit(text)
+    assert(#effects == 1 and effects[1].body.kind == chat.submitted.kind and effects[1].body.text == text)
+    assert(persisted == 1 and next_state.pending and #next_state.entries > 0)
+  end
+  return step, submit, deliver, fresh
+end
+
+local function start(deliver, fields)
+  return deliver(session.session_start(fields or { session_id = 'first', producer_id = 'p1' }))
+end
+
+if not arg[2] or arg[2] == 'early-text' then
+  local _, submit, deliver, fresh = fixture()
+  local effects, state = submit('early draft')
+  assert(#effects == 0 and not state.pending and #state.entries == 0 and persisted == 0, 'early submit crossed the reducer')
+  assert(state.input_value == 'early draft')
+  start(deliver)
+  fresh('first admitted')
+end
+
+if not arg[2] or arg[2] == 'early-new' then
+  local _, submit, deliver, fresh = fixture()
+  local effects, state = submit('/new')
+  assert(#effects == 0 and state.pending_session_transition == nil, 'early /new poisoned first-open correlation')
+  assert(state.input_value == '/new')
+  start(deliver)
+  fresh('first admitted')
+end
+
+if not arg[2] or arg[2] == 'handoff' then
+  local step, submit, deliver, fresh = fixture()
+  start(deliver)
+  local effects = submit('/new')
+  local handoff = assert(effects[1].body.next_session)
+  assert(#effects == 1 and handoff.resume == nil)
+  local function blocked_model()
+    local sent, state = submit('/model')
+    assert(#sent == 0 and state.popup == nil and state.input_value == '/model', 'pending handoff reduced /model')
+  end
+  blocked_model()
+  assert(#step { kind = 'key.ctrl_d' } == 0, 'quit must not race accepted handoff')
+  start(deliver, { session_id = 'next', producer_id = 'p2', request_id = 'stale' })
+  blocked_model()
+  start(deliver, { session_id = 'next', producer_id = 'p2', request_id = handoff.request_id })
+  fresh('replacement input')
+end
+
+if not arg[2] or arg[2] == 'resume' then
+  local step, submit, deliver, fresh = fixture()
+  start(deliver)
+  local rejected = assert(submit('/resume bad')[1].body.next_session)
+  local function rejection(id, producer, source)
+    deliver(session.transition_failed { request_id = id, session_id = 'bad', producer_id = producer,
+      operation = 'resume', before_activation = true, message = 'invalid import' }, source)
+  end
+  rejection('stale', 'p1')
+  rejection(rejected.request_id, 'stale-producer')
+  local effects, state = submit('pending draft')
+  assert(#effects == 0 and state.pending_session_transition.request_id == rejected.request_id)
+  rejection(rejected.request_id, 'p1', 'engine')
+  effects, state = submit('pending draft')
+  assert(#effects == 0 and state.pending_session_transition, 'non-sessions rejection reopened admission')
+  rejection(rejected.request_id, 'p1') -- Even an otherwise matching bus frame cannot recover.
+  local rejected_frame = {kind = outcomes.preflight_rejected, request_id = rejected.request_id,
+    operation = 'resume', session_id = 'bad', producer_id = 'p1', message = 'invalid import'}
+  local function preflight(field, value)
+    local frame = {}; for k, v in pairs(rejected_frame) do frame[k] = v end
+    if field then frame[field] = value end
+    deliver(frame, 'frontend')
+  end
+  preflight('request_id', 'stale')
+  preflight('session_id', 'different')
+  preflight('producer_id', 'p2')
+  effects, state = submit('pending draft')
+  assert(#effects == 0 and state.pending_session_transition and persisted == 0)
+  preflight()
+  fresh('after preflight rejection')
+
+  step, submit, deliver, fresh = fixture()
+  start(deliver)
+  local resume = assert(submit('/resume saved')[1].body.next_session)
+  assert(resume.resume == 'saved')
+  local opening = { session_id = 'saved', producer_id = 'p2', request_id = resume.request_id,
+    from_resume = true, resume_id = 'replay' }
+  start(deliver, opening)
+  deliver(session.resume_ended { session_id = 'saved', producer_id = 'p2', request_id = 'stale', resume_id = 'replay' })
+  assert(#step { kind = 'input.submit', value = 'not reconstructed' } == 0 and persisted == 0)
+  deliver(session.resume_ended(opening))
+  fresh('after resumed session opened')
+end
+
+if not arg[2] or arg[2] == 'quit' then
+  local step, _, deliver = fixture()
+  local effects = step { kind = 'key.ctrl_d' }
+  assert(#effects == 1 and effects[1].kind == 'exit', 'initial quit wrote an ordinary input')
+  start(deliver)
+  effects = step { kind = 'input.submit', value = '/quit' }
+  assert(#effects == 2 and effects[1].body.kind == chat.interrupt_all.kind and effects[2].kind == 'exit')
+end
+
+if not arg[2] or arg[2] == 'replacement-failed' then
+  for _, operation in ipairs { 'new', 'resume' } do
+    os.getenv = fixture_getenv
+    assert(loadfile(root .. '/examples/nefor-agent/chat/init.lua'))()
+    os.getenv = getenv
+    local step, submit, deliver = fixture()
+    start(deliver)
+    local handoff = assert(submit(operation == 'new' and '/new' or '/resume saved')[1].body.next_session)
+    local frame = { kind = outcomes.replacement_failed, producer_id = 'p2', operation = operation,
+      request_id = handoff.request_id, session_id = handoff.resume, message = 'recorder failed' }
+    local function spoof(field, value, source)
+      local msg = {}; for k, v in pairs(frame) do msg[k] = v end
+      msg[field] = value
+      assert(#deliver(msg, source or 'frontend') == 0)
+      local effects, state = submit('still blocked')
+      assert(#effects == 0 and state.pending_session_transition.request_id == handoff.request_id
+        and state.session_producer_id == 'p1' and persisted == 0)
+    end
+    spoof('request_id', 'another-request')
+    spoof('session_id', 'another-session')
+    spoof('operation', operation == 'new' and 'resume' or 'new')
+    spoof('producer_id', 'p1')
+    spoof('producer_id', nil)
+    spoof('message', 7)
+    spoof('kind', frame.kind, 'sessions')
+    spoof('kind', session.transition_failed.kind, 'sessions')
+    local effects, state = deliver(frame, 'frontend')
+    assert(#effects == 1 and effects[1].kind == 'exit' and state.pending_session_transition)
+    start(deliver, { session_id = 'too-late', producer_id = 'p3', request_id = handoff.request_id })
+    assert(#step { kind = 'input.submit', value = 'must not persist' } == 0 and persisted == 0)
+    assert(#deliver(frame, 'frontend') == 0)
+  end
+end

@@ -183,15 +183,17 @@ end
 local chat_protocol = require("nefor.chat_protocol")
 local history = require("libs.chat.history")
 local raw_selector = require("libs.chat.raw_selector")
+local private_tui = tui._private_channel == true
 local statusline = require("chat.statusline")
 local slash = require("chat.slash")
 local view = require("libs.chat.view").build {
-  statusline = statusline,
+  statusline = private_tui and statusline.private or statusline,
   slash = slash,
 }
 local input_submit = require("chat.commands")
 local dispatch = require("libs.chat.dispatch")
 local update = require("libs.chat.controller").build {
+  manager_preview = private_tui,
   usage_policy = active_config().usage,
   handler_groups = {
     dispatch.group("starter commands", { ["input.submit"] = input_submit }),
@@ -292,6 +294,10 @@ local function initial_state()
     history_cursor   = nil,
     command_completions = slash.completions(),
   }
+end
+
+if private_tui then
+  update = require("chat.private_switch").wrap(update)
 end
 
 tui.start {

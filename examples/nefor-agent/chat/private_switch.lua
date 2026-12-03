@@ -1,0 +1,172 @@
+local session = require("nefor.session_protocol")
+local chat = require("nefor.chat_protocol")
+local Entry = require("libs.chat.entry")
+local conversation = require("nefor.conversation_protocol")
+local projection = require("libs.chat.conversation_projection")
+local controller = require("libs.chat.controller")
+local replay = require("libs.sessions.replay")
+local restore = require("chat.restore_contract")
+local outcomes = require("chat.switch_contract")
+local slash = require("chat.slash")
+local M = {}
+
+local function copy(t)
+  local out = {}
+  for key, value in pairs(t) do out[key] = value end
+  return out
+end
+
+local function present_notices(state, notices)
+  local entries = copy(state.entries)
+  local seen = copy(state.instruction_notice_ids or {})
+  for _, notice in ipairs(notices) do
+    if not seen[notice.notice_id] then
+      entries[#entries + 1] = Entry.agents_md(notice.path, notice.dir, notice.text, notice.notice_id)
+      seen[notice.notice_id] = true
+    end
+  end
+  local next_state = copy(state)
+  next_state.entries, next_state.instruction_notice_ids = entries, seen
+  return next_state
+end
+
+local function present(state, pending)
+  return present_notices(controller.present_cold_conversation(state, pending.projection), pending.notices)
+end
+
+function M.wrap(update)
+  local pending, failed, terminating
+  return function(message, state)
+    local kind, source = message.kind or "", message._event_source
+    if terminating then return state, {} end
+    if kind == outcomes.preflight_rejected or kind == outcomes.replacement_failed then
+      local request = state.pending_session_transition
+      if source ~= "frontend" or not request or not request.request_id
+          or message.request_id ~= request.request_id or message.operation ~= request.operation
+          or message.session_id ~= request.session_id or not message.producer_id
+          or not replay.optional_id(message.producer_id) or not message.message
+          or not replay.optional_id(message.message) then return state, {} end
+      if kind == outcomes.preflight_rejected then
+        if request.operation ~= "resume" or message.producer_id ~= state.session_producer_id then return state, {} end
+        return update(session.transition_failed {
+          operation = "resume", before_activation = true, request_id = request.request_id,
+          session_id = request.session_id, producer_id = message.producer_id, message = message.message,
+        }, state)
+      end
+      if message.producer_id == state.session_producer_id then return state, {} end
+      -- Do not tell the ordinary reducer this was a recoverable rejection.
+      -- The old engine is gone. Exit locally; the engine reports after drain.
+      terminating = true
+      return state, { { kind = "exit" } }
+    end
+    if kind == session.transition_failed.kind then return state, {} end
+    local control = replay.frame_control(source, message)
+    local function fail(reason)
+      local body = session.transition_failed(pending.opening)
+      body.operation, body.message, body._event_source = "resume", reason, "sessions"
+      pending, failed = nil, true
+      return update(body, state)
+    end
+
+    if message._restore ~= nil or kind == restore.notice or kind == restore.failed then
+      if pending and type(message._restore) == "table" and replay.same_opening(pending.opening, message._restore) then
+        if source == "conversation-manager" and kind == conversation.fact_recorded.kind then
+          local ok, err = pcall(projection.fold_cold, pending.projection, message)
+          if not ok then return fail("Cannot restore conversation: " .. tostring(err)) end
+        elseif source == "engine" and kind == restore.notice then
+          pending.notices[#pending.notices + 1] = message
+        elseif source == "frontend" and kind == restore.failed then
+          return fail(message.message)
+        end
+      end
+      return state, {}
+    end
+
+    if kind == session.resume_ended.kind then
+      if not pending or control ~= kind or not replay.same_opening(pending.opening, message) then return state, {} end
+      local next_state, effects = update(message, state)
+      if next_state.resume_opening then return state, {} end
+      local ok, restored = pcall(present, next_state, pending)
+      if not ok then return fail("Cannot present conversation: " .. tostring(restored)) end
+      pending = nil
+      return restored, effects
+    end
+
+    if control ~= kind and (kind == session.session_start.kind or kind == session.session_end.kind) then return state, {} end
+    local switching = state.pending_session_transition ~= nil
+    if pending and control ~= session.session_end.kind then
+      return state, {}
+    end
+
+    -- Enter can persist history or create optimistic state even when the
+    -- engine would discard its frame. Admit at reduction, not at effect send.
+    local user_action = kind:sub(1, 4) == "key." or kind:sub(1, 6) == "input."
+      or kind:sub(1, 6) == "mouse."
+    if user_action and (switching or failed or state.session_producer_id == nil) and kind ~= "input.changed" then
+      -- A handoff already owns shutdown. Otherwise permit a local quit
+      -- without an interrupt to a session that isn't open for input.
+      if not switching then
+        local command = kind == "input.submit" and slash.parse(message.value or "")
+        if kind == "key.ctrl_d" or command == "quit" or command == "exit" then
+          return state, { { kind = "exit" } }
+        elseif kind == "key.ctrl_c" then
+          local next_state, effects = update(message, state)
+          local local_effects = {}
+          for _, effect in ipairs(effects) do
+            if effect.kind == "exit" or effect.kind == "dispatch_after" then
+              local_effects[#local_effects + 1] = effect
+            end
+          end
+          return next_state, local_effects
+        end
+      end
+      return state, {}
+    end
+    if failed and control ~= session.session_start.kind and control ~= session.session_end.kind
+        and kind ~= "input.changed" and kind ~= chat.exit_timeout.kind then return state, {} end
+
+    local next_state, effects = update(message, state)
+    if control == session.session_start.kind and next_state.session_producer_id ~= state.session_producer_id then
+      failed = nil
+      -- The terminal outlives the engine. Provider status for this opening
+      -- is delivered after its lifecycle frames by the private frontend.
+      next_state = copy(next_state)
+      next_state.auth = {}
+      if next_state.resume_opening then
+        pending = { opening = restore.identity(message), projection = projection.new(), notices = {} }
+      end
+    elseif pending and not next_state.resume_opening then
+      pending = nil
+    end
+
+    -- Keep slash completion and picker behavior in the TUI's Lua. Only the
+    -- chosen session and current permission mode cross as a private request.
+    local transition
+    for _, effect in ipairs(effects) do
+      local body = effect.body
+      if body and (body.kind == session.new_requested.kind or body.kind == session.resume_requested.kind) then
+        transition = body
+        break
+      end
+    end
+    if not transition then return next_state, effects end
+
+    local private = {}
+    for _, effect in ipairs(effects) do
+      local body = effect.body
+      if body == transition then
+        private[#private + 1] = { kind = "emit", body = { next_session = {
+          resume = transition.session_id,
+          permission_mode = state.gate_mode,
+          request_id = transition.request_id,
+        } } }
+      elseif not (body and body.kind == chat.interrupt_all.kind
+          and body.session_transition_request_id == transition.request_id) then
+        private[#private + 1] = effect
+      end
+    end
+    return next_state, private
+  end
+end
+
+return M

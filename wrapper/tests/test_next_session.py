@@ -30,12 +30,14 @@ def version(binary, root, env):
     ).stdout.strip()
 
 
-def run_wrapper(wrapper, root, env):
+def run_wrapper(wrapper, root, env, *extra_args, stderr_only=False, stderr_fd=None):
     # Avoid pipes held open by descendants defeating the timeout.
     with (root / "output.log").open("wb") as output:
         process = subprocess.Popen(
-            [wrapper, "data", "config"], cwd=root, env=env, start_new_session=True,
-            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+            [wrapper, "data", "config", *extra_args], cwd=root, env=env, start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL if stderr_only else output,
+            stderr=stderr_fd if stderr_fd is not None else (output if stderr_only else subprocess.STDOUT),
         )
         try:
             status = process.wait(timeout=TIMEOUT)
@@ -112,7 +114,7 @@ def verify_handoff(root, expected_version, large):
         assert not (root / boot["argv"][1]).exists(), "wrapper left a channel socket behind"
     session_id = accepted["session_id"]
     assert session_id == second["argv"][3] == replayed["session_id"], events
-    assert second["argv"][4:] == ["--permission-mode", "auto"], second
+    assert second["argv"][4:] == ["--mode", "auto"], second
     assert replayed["texts"] == ["before-request", "after-ack"], replayed
 
     session = root / "data/sessions" / f"{session_id}.jsonl"

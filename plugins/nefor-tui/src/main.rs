@@ -30,6 +30,8 @@ use nefor_tui::input::from_key_event;
 use nefor_tui::mouse::from_crossterm as from_mouse_event;
 use nefor_tui::transport::drain_emits_to_writer;
 
+mod private_channel;
+
 const CHANNEL_CAP: usize = 128;
 use nefor_tui::tty::{open_tty, RawModeGuard};
 
@@ -61,12 +63,14 @@ const PLACEHOLDER_SCENARIO: &str = r#"
 /// build times for what is structurally a two-flag CLI. Unrecognised flags
 /// abort the run with a usage hint so a typo doesn't silently load the
 /// placeholder.
-fn parse_flags() -> Result<(Option<PathBuf>, Option<PathBuf>), String> {
+fn parse_flags() -> Result<(Option<PathBuf>, Option<PathBuf>, bool), String> {
     let mut iter = std::env::args().skip(1);
     let mut script: Option<PathBuf> = None;
     let mut lua_root: Option<PathBuf> = None;
+    let mut private_channel = false;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--private-channel" => private_channel = true,
             "-s" | "--script" => {
                 let path = iter
                     .next()
@@ -95,7 +99,7 @@ fn parse_flags() -> Result<(Option<PathBuf>, Option<PathBuf>), String> {
             }
         }
     }
-    Ok((script, lua_root))
+    Ok((script, lua_root, private_channel))
 }
 
 /// Export `--lua-root` to the script via the env vars the composition
@@ -216,7 +220,7 @@ fn main() -> ExitCode {
     // Flag parsing and env export happen before the tokio runtime spawns
     // worker threads — `export_lua_root` mutates the process environment,
     // which is only sound while the process is single-threaded.
-    let (script, lua_root) = match parse_flags() {
+    let (script, lua_root, private_channel) = match parse_flags() {
         Ok(f) => f,
         Err(msg) => {
             eprintln!("{msg}");
@@ -229,14 +233,18 @@ fn main() -> ExitCode {
     if let Some(script) = &script {
         export_script_dir(script);
     }
-    async_main(script)
+    async_main(script, private_channel)
 }
 
 #[tokio::main]
-async fn async_main(script: Option<PathBuf>) -> ExitCode {
+async fn async_main(script: Option<PathBuf>, private_channel: bool) -> ExitCode {
     init_tracing();
 
-    let result = run(script.as_ref()).await;
+    let result = if private_channel {
+        private_channel::run(script.as_ref()).await
+    } else {
+        run(script.as_ref()).await
+    };
 
     // `tokio::io::stdin()` parks a blocking reader thread the runtime
     // cannot cancel; letting `tokio::main` drop the runtime would hang
@@ -274,6 +282,20 @@ async fn run(script: Option<&PathBuf>) -> Result<(), TuiError> {
     };
     tracing::info!(engine_version = %engine_version, "ready");
 
+    run_terminal(script, Transport::Ncp, out_tx, in_rx).await
+}
+
+enum Transport {
+    Ncp,
+    Private,
+}
+
+async fn run_terminal(
+    script: Option<&PathBuf>,
+    transport: Transport,
+    out_tx: mpsc::Sender<PluginOutgoing>,
+    mut in_rx: mpsc::Receiver<Result<Envelope, TransportError>>,
+) -> Result<(), TuiError> {
     // Bring up the terminal *after* the handshake so an early reject
     // doesn't clobber the user's cooked-mode tty.
     let tty_writer = open_tty()?;
@@ -282,6 +304,8 @@ async fn run(script: Option<&PathBuf>) -> Result<(), TuiError> {
 
     let (cols, rows) = term_size().unwrap_or((80, 24));
     let mut engine = Engine::new(cols, rows)?;
+    let tui: mlua::Table = engine.lua().globals().get("tui")?;
+    tui.set("_private_channel", matches!(transport, Transport::Private))?;
     load_script_or_placeholder(&mut engine, script)?;
 
     // Flush any emit-queue entries the script produced at load time

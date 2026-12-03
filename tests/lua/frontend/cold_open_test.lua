@@ -1,0 +1,310 @@
+local root = assert(arg[1])
+package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
+
+-- Use the actual domain fold, canonical projection and controller. Mock only
+-- JSON encoding/decoding and TUI/child process primitives.
+local payloads = {}
+nefor = { json = { decode = function(payload) return assert(payloads[payload], payload) end } }
+tui = { now_ms = function() return 0 end }
+package.preload['nefor-tui'] = function()
+  local nil_sentinel = {}
+  return { widget = {}, util = { NIL = nil_sentinel, shallow_merge = function(base, patch)
+    local out = {}
+    for key, value in pairs(base) do out[key] = value end
+    for key, value in pairs(patch) do
+      if value == nil_sentinel then out[key] = nil else out[key] = value end
+    end
+    return out
+  end } }
+end
+
+local cold_open = require('frontend.cold_open')
+local manager = require('libs.conversation-manager')
+local projection = require('libs.conversation-manager.projection')
+local protocol = require('nefor.conversation_protocol')
+local sessions = require('nefor.session_protocol')
+local chat = require('nefor.chat_protocol')
+local graph = require('nefor.graph_protocol')
+local restore = require('chat.restore_contract')
+local input_count = 0
+local dispatch = require('libs.chat.dispatch')
+local update = require('chat.private_switch').wrap(require('libs.chat.controller').build {
+  handler_groups = { dispatch.group('submit probe', { ['input.submit'] = function(_, state)
+    input_count = input_count + 1
+    return state, {}
+  end }) },
+})
+
+local function envelope(from, body, ts)
+  return { type = 'event', from = from, ts = ts or 'saved', body = body }
+end
+local rows = {}
+local function save(from, body, target, historical)
+  local key = tostring(#rows + 1)
+  payloads[key] = envelope(from, body)
+  rows[#rows + 1] = { origin = 'step', target = target, payload = key, historical = historical ~= false }
+end
+
+local store = manager.new()
+local count = 0
+local function record(id, kind, fact)
+  count = count + 1
+  fact = fact or {}
+  fact.kind, fact.conversation_id, fact.event_id = kind, id, 'fact-' .. count
+  local folded, failure, _, recorded = store:append(fact)
+  assert(folded, failure and failure.code)
+  local body = protocol.fact_recorded { event = recorded, session_id = 'saved-session' }
+  save('conversation-manager', body)
+  return body
+end
+local function message(id, message_id, role, text)
+  record(id, 'message_started', { message_id = message_id, role = role })
+  record(id, 'content_chunk_appended', { message_id = message_id, chunk = { kind = 'text', data = text } })
+  record(id, 'message_completed', { message_id = message_id })
+end
+local function lead_messages()
+  return projection.transcript(store:peek('lead')).messages
+end
+
+local function lifecycle(kind, generation)
+  return envelope('sessions', kind {
+    session_id = 'saved-session', producer_id = 'producer-' .. generation,
+    request_id = 'request-' .. generation, resume_id = 'resume-' .. generation,
+    from_resume = kind == sessions.session_start and true or nil,
+  }, generation)
+end
+local opening = lifecycle(sessions.session_start, 'fresh')
+local done = lifecycle(sessions.resume_ended, 'fresh')
+local stale_done = lifecycle(sessions.resume_ended, 'old')
+local function run(run_id)
+  return graph.run_started { session_id = 'saved-session', run_id = run_id, scope = 'reused-scope', principal = 'lead' }
+end
+local function notice(id, run_id, text)
+  return chat.instruction_notice {
+    notice_id = id, path = '/missing/AGENTS.md', dir = '/missing', text = text,
+    invocation = {
+      session_id = 'saved-session', run_id = run_id, run_scope = 'reused-scope',
+      principal = 'lead', actor_id = 'actor', capability_id = 'reused-scope/invoke',
+    },
+  }
+end
+
+save('sessions', lifecycle(sessions.session_start, 'old').body)
+save('mag', run('old-run'))
+save('sessions', stale_done.body)
+record('lead', 'created', { provenance = { surface = 'lead' } })
+record('worker', 'created')
+record('lead', 'active_selected')
+record('worker', 'active_selected')
+message('worker', 'worker-output', 'assistant', 'not the lead')
+message('lead', 'first', 'user', 'real prompt')
+save('engine', notice('saved-first', 'old-run', 'Recorded first text'))
+message('lead', 'answer', 'assistant', 'real answer')
+message('lead', 'removed', 'user', 'discarded draft')
+local before_rewind = lead_messages()
+record('lead', 'rewind_committed', { target_history_id = before_rewind[3].history_id,
+  expected_head = before_rewind[3].history_id })
+assert(store:peek('lead').pending_edit.text == 'discarded draft')
+save('sessions', lifecycle(sessions.session_start, 'later').body)
+save('engine', notice('stale-binding', 'old-run', 'old producer binding must not admit this'))
+save('mag', run('later-run'))
+save('engine', notice('saved-first', 'later-run', 'duplicate across producers'))
+save('engine', notice('saved-second', 'later-run', 'Recorded second text'))
+save('engine', { kind = 'chat.message', text = 'old notice screen update' })
+save('engine', { kind = 'chat.input.submit', text = 'never queued' })
+save('conversation-manager', protocol.snapshot { conversation_id = 'worker', found = true })
+save('conversation-manager', protocol.projection_delta { conversation_id = 'lead', change = { kind = 'old_screen' } })
+save('lead-workflow', { kind = 'chat.graph_result.append', run_id = 'not-a-fact' })
+local selected = record('lead', 'active_selected')
+save('conversation-manager', protocol.fact_recorded { event = selected.event, duplicate = true })
+local impostor = protocol.fact_recorded { event = { kind = 'created', conversation_id = 'impostor' } }
+save('engine', impostor)
+save('conversation-manager', impostor, 'directed')
+save('conversation-manager', impostor, nil, false)
+done.body.replayed = #rows
+local function no_artifact_read()
+  error('restoration attempted artifact I/O')
+end
+io.open, io.input, io.lines, io.read, io.popen = no_artifact_read, no_artifact_read,
+  no_artifact_read, no_artifact_read, no_artifact_read
+nefor.fs = setmetatable({}, { __index = function() return no_artifact_read end })
+
+local function collect(rows, opening, done)
+  local frames = {}
+  local ok, err = cold_open.send(rows, opening, done, function(frame)
+    frames[#frames + 1] = frame
+    return true
+  end)
+  return frames, ok, err
+end
+local empty_done = lifecycle(sessions.resume_ended, 'fresh')
+empty_done.body.replayed = 0
+local empty, sent = collect({}, opening, empty_done)
+assert(sent and #empty == 2, 'empty session needs only the new lifecycle pair')
+local rejected, matched = collect(rows, opening, stale_done)
+assert(not matched and #rejected == 0)
+local mismatch, covered = collect(rows, opening, empty_done)
+assert(not covered and #mismatch == 0)
+
+local frames, sent = collect(rows, opening, done)
+assert(sent and #frames == count + 4)
+assert(frames[1].body == opening.body and frames[1].ts == 'fresh')
+local completion = frames[#frames]
+assert(completion.from == done.from and completion.ts == done.ts and completion.body == done.body)
+local initial = { entries = {}, runs = {}, usage = {}, input_value = '' }
+local state = initial
+local function apply(body, source)
+  local message = { _event_source = source }
+  for key, value in pairs(body) do message[key] = value end
+  local effects
+  state, effects = update(message, state)
+  assert(#effects == 0, 'restoration and notices are display-only')
+end
+apply(frames[2].body, frames[2].from) -- data before start is stale
+local admitted = 0
+for index, frame in ipairs(frames) do
+  assert(frame.type == 'event')
+  if index > 1 then
+    assert(state.replay_mode and state.resume_opening and #state.entries == 0)
+    assert(next(state.conversation_projection.facts.conversations) == nil)
+    apply({kind = 'input.submit'})
+    assert(input_count == 0)
+  end
+  if frame == completion then
+    apply(stale_done.body, 'sessions')
+    apply(frame.body, 'engine')
+    assert(state.resume_opening and #state.entries == 0)
+  elseif index > 1 then
+    assert(require('libs.sessions.replay').same_opening(opening.body, frame.body._restore))
+    if frame.body.kind == protocol.fact_recorded.kind then
+      admitted = admitted + 1
+      assert(frame.body.event.event_id == 'fact-' .. admitted)
+      local stale = protocol.fact_recorded { event = impostor.event, _restore = stale_done.body }
+      apply(stale, frame.from)
+    else
+      assert(frame.body.kind == restore.notice)
+    end
+    apply(opening.body, 'sessions') -- duplicated start must not reset the fold
+  end
+  apply(frame.body, frame.from)
+end
+assert(admitted == count)
+assert(next(state.conversation_projection.facts.rewinds) == nil, 'cold rewind must not retain a checkpoint')
+assert(state.conversation_projection.facts.conversations.lead.pending_edit.text == 'discarded draft')
+apply({kind = 'input.submit'})
+assert(input_count == 1, 'accepted done reopens input')
+assert(not state.replay_mode and not state.resume_opening and not state.resume_loading)
+assert(state.input_value == '' and not state.pending and not state.pending_rewind)
+assert(state.conversation_id == 'lead' and #state.entries == 4)
+assert(state.entries[1].text == 'real prompt' and state.entries[2].text == 'real answer')
+local first, second = state.entries[3], state.entries[4]
+assert(first.kind == 'agents_md' and first.notice_id == 'saved-first' and first.text == 'Recorded first text')
+assert(first.path == '/missing/AGENTS.md' and first.dir == '/missing')
+assert(second.kind == 'agents_md' and second.notice_id == 'saved-second' and second.text == 'Recorded second text')
+assert(next(state.runs) == nil and next(state.scope_to_run) == nil, 'historical runs must not register live')
+apply(completion.body, completion.from)
+apply(frames[2].body, frames[2].from)
+apply(notice('not-live', 'later-run', 'historical binding must not validate a live notice'), 'engine')
+assert(#state.entries == 4)
+
+-- A new live producer can reuse an old scope without inheriting or poisoning
+-- the bindings. The restored IDs still participate in transcript deduplication.
+apply(run('live-run'), 'mag')
+assert(state.runs['live-run'] and state.scope_to_run['reused-scope'] == 'live-run')
+apply(notice('saved-first', 'live-run', 'duplicate restored ID'), 'engine')
+assert(#state.entries == 4)
+apply(notice('live', 'live-run', 'New live text'), 'engine')
+assert(#state.entries == 5 and state.entries[5].kind == 'agents_md' and state.entries[5].text == 'New live text')
+
+-- A later live rewind relies on the TUI's canonical history having been seeded.
+local body = record('lead', 'rewind_committed', { target_history_id = lead_messages()[1].history_id,
+  expected_head = store:peek('lead').head })
+apply(body, 'conversation-manager')
+apply(protocol.projection_delta { conversation_id = 'lead', sequence = body.event.sequence,
+  change = { kind = 'rewind_committed' } }, 'conversation-manager')
+assert(#state.entries == 0 and state.input_value == 'real prompt')
+-- Inject a tiny cap at the actual connector, after accepting some data.
+local delivered = {}
+local encoded_frame
+nefor.json.encode = function(frame)
+  encoded_frame = frame
+  -- Model an already encoded oversized JSON line; the connector counts bytes,
+  -- not payload characters or fact fields, and includes the terminating LF.
+  return frame.body.kind == protocol.fact_recorded.kind and frame.body.event.event_id == 'fact-3'
+    and string.rep('x', 64) or '{}'
+end
+nefor.process = { spawn = function()
+  return { write_stdin = function(_, line)
+    assert(line == '{}\n')
+    delivered[#delivered + 1] = encoded_frame
+    return true
+  end }
+end }
+local connector = require('frontend.connector').open('mock-connector', '', error, error, 64)
+done.body.replayed = #rows
+local sent, failure, reported = cold_open.send(rows, opening, done, connector.send)
+assert(not sent and reported and failure:find('65 bytes, limit 64', 1, true), tostring(failure))
+assert(#delivered == 4 and delivered[4].body.kind == restore.failed)
+state = initial
+for _, frame in ipairs(delivered) do apply(frame.body, frame.from) end
+assert(not state.resume_opening and #state.entries == 1 and state.entries[1].kind == 'error')
+assert(next(state.conversation_projection.facts.conversations) == nil)
+apply(completion.body, completion.from)
+apply({kind = 'input.submit'})
+assert(input_count == 1 and #state.entries == 1, 'failed partial restore cannot reopen input or publish on late done')
+print('cold_open: correlated atomic restore, notices, input gating, live rewind and bounded partial failure passed')
+
+-- Compare display actions from resolved canonical images with the metadata
+-- stream. A large image must not take any of its sibling's text allocation.
+local display = require('libs.chat.conversation_projection')
+local image_metadata = require('libs.conversation-manager.image-occurrences')
+local id = 'image-fixture'
+local begin_image = #rows + 1
+record(id, 'created')
+record(id, 'active_selected')
+record(id, 'message_started', { message_id = 'assistant-image', role = 'assistant' })
+for _, call in ipairs({'picture', 'sibling'}) do
+  record(id, 'tool_exchange_started', { message_id = 'assistant-image', exchange_id = call, tool_call_id = call })
+  record(id, 'tool_call_completed', { exchange_id = call, call = { id = call, name = 'test', arguments = {} } })
+end
+record(id, 'message_completed', { message_id = 'assistant-image' })
+local image_fact
+for _, call in ipairs({'picture', 'sibling'}) do
+  record(id, 'message_started', { message_id = 'tool-' .. call, role = 'tool', tool_call_id = call })
+  local result = call == 'picture' and { type = 'media', data = 'never sent', media_type = 'image/png' }
+    or string.rep('s', 20000)
+  local body = record(id, 'tool_result_recorded', { exchange_id = call, result = result,
+    allocation = 'continuation', original_size = 100000 })
+  if call == 'picture' then
+    image_fact = body.event.event_id
+    -- The durable envelope already holds metadata after producer admission.
+    body.event = image_metadata.recorded_event(body.event)
+  end
+  record(id, 'message_completed', { message_id = 'tool-' .. call })
+end
+local image_rows = {}
+for i = begin_image, #rows do image_rows[#image_rows + 1] = rows[i] end
+local image_done = lifecycle(sessions.resume_ended, 'fresh')
+image_done.body.replayed = #image_rows
+local cold = display.new()
+assert(cold_open.send(image_rows, opening, image_done, function(frame)
+  if frame.body.kind == protocol.fact_recorded.kind then
+    local event = frame.body.event
+    if event.event_id == image_fact then assert(event.result.data == nil and event.result.occurrence == nil) end
+    display.fold_cold(cold, frame.body)
+  end
+  return true
+end))
+local resolved = display.reduce(display.new(), protocol.active_changed { conversation_id = id })
+local _, expected = display.reduce(resolved, protocol.snapshot { conversation_id = id, found = true,
+  projection = projection.transcript(store:peek(id)) })
+local function output(actions, id)
+  for _, action in ipairs(actions) do
+    if action.kind == 'tool_completed' and action.exchange_id == id then return action.output end
+  end
+end
+local actual = display.present_cold(cold)
+assert(output(actual, 'picture') == '[Image result: image/png]')
+assert(type(output(expected, 'sibling')) == 'string')
+assert(output(actual, 'sibling') == output(expected, 'sibling'))
+print('cold_open: resolved and metadata-only continuation images render alike without reading image data')

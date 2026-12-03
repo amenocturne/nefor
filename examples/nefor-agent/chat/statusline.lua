@@ -133,4 +133,20 @@ function M.welcome_banner()
   }
 end
 
+M.private = {
+  welcome_banner = M.welcome_banner,
+  input_border_style = M.input_border_style,
+  view = function(state, pane_width)
+    local label
+    if not state.session_producer_id or state.resume_opening or state.pending_session_transition then
+      label = "Opening session…"
+    elseif state.provider then
+      local status = (state.auth or {})[state.provider]
+      if not status then label = "Waiting for provider status…"
+      elseif status ~= "connected" then label = "Provider not connected" end
+    end
+    if label then return tui.text { content = label, style = STYLE.status_dim, wrap = "none" } end
+    return M.view(state, pane_width)
+  end,
+}
 return M

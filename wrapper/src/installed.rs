@@ -1,0 +1,337 @@
+use crate::supervisor::{supervise, ChannelArgument};
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    env,
+    ffi::c_int,
+    fs::{self, File},
+    io::{self, IsTerminal},
+    os::{
+        fd::AsRawFd,
+        unix::{fs::PermissionsExt, process::CommandExt},
+    },
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+};
+
+const MARKER: &str = ".nefor-private-tui";
+const ABI: &[u8] = b"nefor-private-tui/v1\n";
+const INSTALLATION: &str = ".nefor-private-install.json";
+
+// v1 qualifies only the per-user source route. This is emitted by a verified
+// package producer, not inferred from directory names or the starter marker.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Installation {
+    schema: String,
+    commit: String,
+    binaries: BTreeMap<String, String>,
+    init_sha256: String,
+    packages_sha256: String,
+    package_host_sha256: String,
+    loader_sha256: String,
+}
+
+pub fn launch_installed() -> Result<ExitCode> {
+    let launcher = env::current_exe()?.canonicalize()?;
+    let bin = launcher
+        .parent()
+        .context("missing installation bin directory")?;
+    let engine = bin.join("nefor-engine");
+    let mut argv = env::args_os();
+    let argv0 = argv.next();
+    let tail: Vec<_> = argv.collect();
+
+    // No outer option recognition at all: Clap in the engine owns every
+    // invocation with arguments, including an explicit empty `run`.
+    if tail.is_empty() {
+        if let Some(frontend) = private_frontend(bin) {
+            return supervise(
+                Command::new(engine),
+                Some(frontend),
+                ChannelArgument::Installed,
+            );
+        }
+    }
+    let mut raw = Command::new(&engine);
+    if let Some(argv0) = argv0 {
+        raw.arg0(argv0);
+    }
+    Err(raw.args(tail).exec()).with_context(|| format!("exec {}", engine.display()))
+}
+
+fn private_frontend(bin: &Path) -> Option<Command> {
+    // These are composition/source redirects, not data/log redirects. Keep
+    // their existing semantics by leaving such launches with the raw engine.
+    if [
+        "NEFOR_CONFIG_DIR",
+        "NEFOR_DEV_DIR",
+        "NEFOR_RUNTIME_ROOT",
+        "NEFOR_EXECUTABLE_ROOT",
+        "NEFOR_STARTER_CHAT_DIR",
+        "NEFOR_STARTER_CONFIG_DIR",
+        "NEFOR_TUI_LUA_DIR",
+        "NEFOR_LUA_DIR",
+        "NEFOR_PRIVATE_FRONTEND_CHANNEL",
+    ]
+    .iter()
+    .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()))
+        || !foreground_terminal()
+    {
+        return None;
+    }
+    let config = xdg_path("XDG_CONFIG_HOME", ".config")?;
+    let data = env::var("NEFOR_DATA_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| xdg_path("XDG_DATA_HOME", ".local/share"))?;
+    let (tui, runtime) = stock_installation(bin, &config, &data)?;
+    let lua = runtime.join("lua");
+    // Do not redirect the engine. The TUI consumes the same selected package
+    // as the starter, not a second runtime inferred from the launcher path.
+    let mut frontend = Command::new(tui);
+    frontend
+        .args(["--private-channel", "--script"])
+        .arg(config.join("chat/init.lua"))
+        .arg("--lua-root")
+        .arg(lua)
+        .env("NEFOR_RUNTIME_ROOT", runtime)
+        .env("NEFOR_CONFIG_DIR", config)
+        .env("NEFOR_DATA_DIR", data);
+    Some(frontend)
+}
+
+fn stock_installation(bin: &Path, config: &Path, data: &Path) -> Option<(PathBuf, PathBuf)> {
+    let descriptor = bin.parent()?.join(INSTALLATION);
+    let attrs = fs::symlink_metadata(&descriptor).ok()?;
+    if !attrs.is_file() || attrs.permissions().mode() & 0o222 != 0 || attrs.len() > 8192 {
+        return None;
+    }
+    let install: Installation = serde_json::from_slice(&fs::read(descriptor).ok()?).ok()?;
+    let commit = &install.commit;
+    if install.schema != "nefor-private-source/argv-v1"
+        || !matches!(commit.len(), 40 | 64)
+        || !commit
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    // Match the M6 user-install resolver, not XDG_DATA_HOME or executable
+    // proximity. An absolute HOME alias resolving to this bin is fine.
+    let home = PathBuf::from(env::var("HOME").ok()?);
+    if !home.is_absolute() || home.join(".local/share/nefor/bin").canonicalize().ok()? != bin {
+        return None;
+    }
+    let installed = bin.parent()?.join("runtime");
+    let template = installed.join("examples/nefor-agent");
+    let runtime = data.join(format!("packages/nefor/commit-{commit}"));
+    for path in [config, data, &runtime] {
+        // These paths form Lua module search patterns in the stock starter.
+        if path.to_str()?.contains([';', '?']) {
+            return None;
+        }
+    }
+    if template.canonicalize().ok()? != template
+        || !marker_matches(&template)
+        || !same_tree(&template, config).ok()?
+        || !matches_digest(&template.join("init.lua"), &install.init_sha256, false)
+    {
+        return None;
+    }
+    let packages_path = template.join("config/packages.lua");
+    if !matches_digest(&packages_path, &install.packages_sha256, false)
+        || !matches_digest(
+            &template.join("config/package_host.lua"),
+            &install.package_host_sha256,
+            false,
+        )
+    {
+        return None;
+    }
+    let packages = fs::read_to_string(packages_path).ok()?;
+    for (prefix, expected) in [
+        (
+            "local nefor_commit = ",
+            format!("local nefor_commit = \"{commit}\" -- installed nefor commit"),
+        ),
+        (
+            "local nefor_layout = ",
+            "local nefor_layout = \"user-install\" -- installed executable layout".into(),
+        ),
+    ] {
+        if !packages
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .eq([expected.as_str()])
+        {
+            return None;
+        }
+    }
+    // The pinned bootstrap loader selects the commit checkout below the
+    // engine's data root. Cold/missing caches remain the raw engine's job.
+    if runtime.canonicalize().ok()?
+        != data
+            .canonicalize()
+            .ok()?
+            .join(format!("packages/nefor/commit-{commit}"))
+        || !matches_digest(
+            &data.join(format!(
+                "package-loader/commit-{commit}/package-loader/load.lua"
+            )),
+            &install.loader_sha256,
+            false,
+        )
+        || !same_tree(&installed.join("lua"), &runtime.join("lua")).ok()?
+        || !same_tree(&installed.join("mag"), &runtime.join("mag")).ok()?
+        || !same_plugin_lua(&installed.join("plugins"), &runtime.join("plugins")).ok()?
+        || !runtime.join("plugins/nefor-tui/lua/init.lua").is_file()
+        || !runtime.join("lua/core/ncp.lua").is_file()
+        || !config.join("chat/commands.lua").is_file()
+    {
+        return None;
+    }
+    let required = [
+        "nefor-engine",
+        "nefor-tui",
+        "nefor-connector",
+        "tool-gate",
+        "basic-tools",
+        "git-worktree",
+        "mag-plugin",
+        "mock-plugin",
+        "openai-provider",
+        "chatgpt-provider",
+    ];
+    if !required
+        .iter()
+        .all(|name| install.binaries.contains_key(*name))
+        || !install.binaries.iter().all(|(name, digest)| {
+            !name.is_empty()
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && matches_digest(&bin.join(name), digest, true)
+        })
+    {
+        return None;
+    }
+    Some((bin.join("nefor-tui"), runtime))
+}
+
+fn matches_digest(path: &Path, expected: &str, executable: bool) -> bool {
+    (|| -> io::Result<bool> {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_file() || (executable && meta.permissions().mode() & 0o111 == 0) {
+            return Ok(false);
+        }
+        let mut hash = Sha256::new();
+        io::copy(&mut File::open(path)?, &mut hash)?;
+        Ok(format!("{:x}", hash.finalize()) == expected)
+    })()
+    .unwrap_or(false)
+}
+
+fn same_plugin_lua(stock: &Path, selected: &Path) -> io::Result<bool> {
+    fn roots(path: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+        if !fs::symlink_metadata(path)?.is_dir() {
+            return Err(io::Error::other("aliased plugin Lua root"));
+        }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            if entry.path().join("lua").is_dir() {
+                if !entry.file_type()?.is_dir() {
+                    return Err(io::Error::other("aliased plugin Lua directory"));
+                }
+                names.push(entry.file_name());
+            }
+        }
+        names.sort_unstable();
+        Ok(names)
+    }
+    let names = roots(stock)?;
+    if names != roots(selected)? {
+        return Ok(false);
+    }
+    for name in names {
+        let path = PathBuf::from(name).join("lua");
+        if !same_tree(&stock.join(&path), &selected.join(&path))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn xdg_path(key: &str, fallback: &str) -> Option<PathBuf> {
+    let root = env::var_os(key)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|v| PathBuf::from(v).join(fallback)))?;
+    Some(root.join("nefor"))
+}
+
+fn marker_matches(template: &Path) -> bool {
+    let path = template.join(MARKER);
+    fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == ABI.len() as u64)
+        && fs::read(path).is_ok_and(|bytes| bytes == ABI)
+}
+
+// A marker copied into a custom tree is not an opt-in. The packaged tree is
+// the comparison baseline; extra files can change Lua module resolution too.
+fn same_tree(stock: &Path, selected: &Path) -> io::Result<bool> {
+    let source = fs::symlink_metadata(stock)?;
+    let target = fs::symlink_metadata(selected)?;
+    if source.is_file() && target.is_file() {
+        return Ok(source.len() == target.len() && fs::read(stock)? == fs::read(selected)?);
+    }
+    if !source.is_dir() || !target.is_dir() {
+        return Ok(false);
+    }
+    let names = |path: &Path| -> io::Result<Vec<_>> {
+        let mut entries = fs::read_dir(path)?
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<io::Result<Vec<_>>>()?;
+        entries.sort_unstable();
+        Ok(entries)
+    };
+    let entries = names(stock)?;
+    if entries != names(selected)? {
+        return Ok(false);
+    }
+    for name in entries {
+        if !same_tree(&stock.join(&name), &selected.join(name))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn foreground_terminal() -> bool {
+    unsafe extern "C" {
+        fn getpgrp() -> c_int;
+        fn tcgetpgrp(fd: c_int) -> c_int;
+    }
+    let (input, output, error) = (io::stdin(), io::stdout(), io::stderr());
+    if !input.is_terminal() || !output.is_terminal() || !error.is_terminal() {
+        return false;
+    }
+    let Ok(tty) = File::open("/dev/tty") else {
+        return false;
+    };
+    // SAFETY: Linux and Darwin use int for pid_t and file descriptors.
+    // All four descriptors remain open during these read-only POSIX calls.
+    unsafe {
+        let group = getpgrp();
+        group > 0
+            && [
+                tty.as_raw_fd(),
+                input.as_raw_fd(),
+                output.as_raw_fd(),
+                error.as_raw_fd(),
+            ]
+            .into_iter()
+            .all(|fd| tcgetpgrp(fd) == group)
+    }
+}

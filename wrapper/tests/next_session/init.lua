@@ -10,7 +10,7 @@ assert(argv[1] == "--channel" and argv[2] and argv[2] ~= "", "missing wrapper ch
 local channel, resume = argv[2], argv[4]
 local phase = resume and "second" or "first"
 assert(#argv == 2 or (#argv == 6 and argv[3] == "--resume"
-  and argv[5] == "--permission-mode" and argv[6] == mode), "unexpected wrapper argv")
+  and argv[5] == "--mode" and argv[6] == mode), "unexpected wrapper argv")
 
 local function record(event, fields)
   fields.event = event

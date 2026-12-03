@@ -49,6 +49,9 @@ function M.acquisition_failure(from, body)
 end
 
 function M.supplementary_control(from, body)
+  -- Flush completion is recorder-only even with a missing sender or malformed IDs.
+  -- Reserve the kind at plugin ingress; consumers still correlate the live reply.
+  if type(body) == "table" and body.kind == protocol.flush_done.kind then return body.kind end
   if M.acquisition_failure(from, body) then return body.kind end
   if not session_body(from, body) or not text(body.resume_id) or not M.optional_id(body.request_id) then return end
   if body.kind == protocol.resume_loading.kind or body.kind == protocol.replay_progress.kind then return body.kind end

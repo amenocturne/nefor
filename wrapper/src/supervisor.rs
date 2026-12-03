@@ -1,0 +1,475 @@
+//! Each generation gets its own listener and child.
+use crate::{channel, Handoff, Session};
+use anyhow::{ensure, Context, Result};
+use nefor_plugin_sdk::MAX_FRAME_BYTES;
+use std::{
+    cell::Cell,
+    env,
+    ffi::OsString,
+    fmt,
+    future::Future,
+    path::Path,
+    process::{ExitCode, ExitStatus, Stdio},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::UnixListener,
+    process::{Child, ChildStdin, ChildStdout, Command},
+    signal::unix::{signal, Signal, SignalKind},
+    sync::oneshot,
+    time::{sleep_until, timeout, Instant},
+};
+
+const SESSION_REQUEST_ENV: &str = "NEFOR_PRIVATE_SESSION_REQUEST_ID";
+
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+const REAP_LIMIT: Duration = Duration::from_secs(1);
+
+async fn kill_and_reap(child: &mut Child) -> Result<()> {
+    // Use the owned child handle, never a process group. Tokio knows whether
+    // this child was already reaped and kill-on-drop remains the fallback.
+    child.start_kill().context("killing child")?;
+    timeout(REAP_LIMIT, child.wait())
+        .await
+        .context("timed out reaping killed child")?
+        .context("reaping killed child")?;
+    Ok(())
+}
+
+// One request per generation. Acknowledgment means the wrapper has the
+// request, NOT that the engine has flushed, exited, or been replaced.
+async fn handoff(
+    mut socket: tokio::net::UnixStream,
+    mut start_teardown: impl FnMut(),
+) -> Result<Session> {
+    let mut line = Vec::new();
+    BufReader::new((&mut socket).take(MAX_FRAME_BYTES as u64))
+        .read_until(b'\n', &mut line)
+        .await?;
+    ensure!(
+        line.last() == Some(&b'\n'),
+        "incomplete or oversized handoff"
+    );
+    let req: Handoff = serde_json::from_slice(&line)?;
+    ensure!(
+        !req.next_session.permission_mode.is_empty()
+            && req
+                .next_session
+                .resume
+                .as_ref()
+                .is_none_or(|s| !s.is_empty()),
+        "empty session argument"
+    );
+    start_teardown();
+    socket.write_all(b"{\"accepted\":true}\n").await?;
+    Ok(req.next_session)
+}
+
+#[derive(Debug)]
+struct EngineExit(ExitStatus);
+
+impl fmt::Display for EngineExit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "private engine exited with {}", self.0)
+    }
+}
+
+impl std::error::Error for EngineExit {}
+
+pub fn launch_staging() -> Result<ExitCode> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut parts = args.splitn(2, |arg| arg == "--");
+    let staging = parts.next().unwrap_or_default();
+    let initial_args = parts.next().unwrap_or_default();
+    ensure!(
+        (2..=3).contains(&staging.len()),
+        "expected DATA_ROOT CONFIG_DIR [TUI_SCRIPT] [-- STARTER_ARGS...]"
+    );
+    let root = Path::new(&staging[0]).canonicalize()?;
+    let config = Path::new(&staging[1]).canonicalize()?;
+    let mut engine = std::process::Command::new(root.join("bin/nefor-engine"));
+    engine
+        .arg("--config")
+        .arg(config)
+        .arg("--data-dir")
+        .arg(&root);
+    let frontend = staging
+        .get(2)
+        .map(|script| {
+            let script = Path::new(script);
+            let resolved = script.canonicalize().with_context(|| {
+                format!("resolving terminal frontend script {}", script.display())
+            })?;
+            let mut command = std::process::Command::new(root.join("bin/nefor-tui"));
+            command
+                .args(["--private-channel", "--script"])
+                .arg(resolved);
+            Ok::<_, anyhow::Error>(command)
+        })
+        .transpose()?;
+    supervise(engine, frontend, ChannelArgument::Staging(initial_args))
+}
+
+pub(crate) enum ChannelArgument<'a> {
+    Staging(&'a [OsString]),
+    Installed,
+}
+
+pub(crate) fn supervise(
+    engine: std::process::Command,
+    frontend: Option<std::process::Command>,
+    channel: ChannelArgument<'_>,
+) -> Result<ExitCode> {
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(&engine, frontend, &channel));
+    let Err(error) = result else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    // Only numeric engine exits pass through. Signaled engines and wrapper
+    // errors keep the existing failure status. Report after run's cleanup.
+    if let Some(code) = error
+        .downcast_ref::<EngineExit>()
+        .and_then(|exit| exit.0.code())
+        .and_then(|code| u8::try_from(code).ok())
+    {
+        if matches!(channel, ChannelArgument::Staging(_)) {
+            eprintln!("Error: {error:?}");
+        }
+        return Ok(ExitCode::from(code));
+    }
+    Err(error)
+}
+
+async fn run(
+    engine: &std::process::Command,
+    frontend: Option<std::process::Command>,
+    channel: &ChannelArgument<'_>,
+) -> Result<()> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let socket_root = if matches!(channel, ChannelArgument::Installed) {
+        env::temp_dir()
+    } else {
+        env::var_os("TMPDIR").map_or_else(|| "/tmp".into(), Into::into)
+    };
+    let mut frontend = if let Some(command) = frontend {
+        let mut command = Command::from(command);
+        command
+            .env_remove(SESSION_REQUEST_ENV)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        Frontend::Pending(command)
+    } else {
+        Frontend::Headless
+    };
+
+    let result = run_engines(
+        engine,
+        &socket_root,
+        channel,
+        &mut frontend,
+        &mut terminate,
+        &mut interrupt,
+    )
+    .await;
+    if let Frontend::Running(mut tui, mut input, output, _) = frontend {
+        // EOF lets the TUI unwind its terminal guard. Drain stdout while it
+        // exits so a full pipe cannot prevent it from reaching that guard.
+        drop(output);
+        let cleanup = match timeout(SHUTDOWN_GRACE, async {
+            let mut sink = tokio::io::sink();
+            tokio::join!(tui.wait(), tokio::io::copy(&mut input, &mut sink))
+        })
+        .await
+        {
+            Ok((status, drained)) => (|| {
+                let status = status.context("waiting for terminal frontend")?;
+                ensure!(status.success(), "terminal frontend exited with {status}");
+                drained.context("draining terminal frontend stdout")?;
+                Ok(())
+            })(),
+            Err(error) => {
+                Err(anyhow::Error::from(error).context("timed out closing terminal frontend"))
+            }
+        };
+        if cleanup.is_err() {
+            if let Err(error) = kill_and_reap(&mut tui).await {
+                eprintln!("terminal frontend reap: {error:#}");
+            }
+        }
+        if result.is_ok() {
+            return cleanup;
+        }
+        if let Err(error) = cleanup {
+            eprintln!("terminal cleanup: {error:#}");
+        }
+    }
+    result
+}
+
+enum Frontend {
+    Headless,
+    Pending(Command),
+    Running(Child, BufReader<ChildStdout>, ChildStdin, Vec<u8>),
+}
+
+async fn run_engines(
+    engine: &std::process::Command,
+    socket_root: &Path,
+    channel: &ChannelArgument<'_>,
+    frontend: &mut Frontend,
+    terminate: &mut Signal,
+    interrupt: &mut Signal,
+) -> Result<()> {
+    let mut next: Option<Replacement> = None;
+    loop {
+        // A short path matters on Darwin (sockaddr_un.sun_path is 104 bytes).
+        let directory = tempfile::Builder::new()
+            .prefix("nefor-")
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in(socket_root)?;
+        let path = if socket_root.is_relative() {
+            socket_root.join(
+                directory
+                    .path()
+                    .file_name()
+                    .context("missing socket directory name")?,
+            )
+        } else {
+            directory.path().to_path_buf()
+        }
+        .join("channel");
+        let listener = UnixListener::bind(&path)?;
+        let mut command = Command::new(engine.get_program());
+        command
+            .args(engine.get_args())
+            .env_remove(SESSION_REQUEST_ENV)
+            .args(["run", "--channel"])
+            .arg(path);
+        let replacement_deadline = next.as_ref().map(|next| next.deadline);
+        if let Some(Replacement { session, .. }) = next.take() {
+            if let Some(request_id) = session.request_id {
+                command.env(SESSION_REQUEST_ENV, request_id);
+            }
+            if let Some(id) = session.resume {
+                command.arg("--resume").arg(id);
+            }
+            command.arg("--mode").arg(session.permission_mode);
+        } else if let ChannelArgument::Staging(initial_args) = channel {
+            command.args(*initial_args);
+        }
+        if replacement_deadline.is_some() {
+            // Socket EOF can win the relay select, or the terminal can exit
+            // while we're waiting for the old engine to finish.
+            if let Frontend::Running(tui, _, _, _) = frontend {
+                if let Some(status) = tui
+                    .try_wait()
+                    .context("checking terminal before replacement")?
+                {
+                    ensure!(status.success(), "terminal frontend exited with {status}");
+                    return Ok(());
+                }
+            }
+        }
+        command.stdin(Stdio::null()).kill_on_drop(true);
+        // Listener/argv preparation also consumes the old generation's grace.
+        // This is the last check before committing to a synchronous spawn.
+        check_teardown_deadline(replacement_deadline)?;
+        let mut child = command.spawn().context("launching private engine")?;
+        let result = tokio::select! {
+            biased;
+            _ = terminate.recv() => Err(anyhow::anyhow!("terminated")),
+            _ = interrupt.recv() => Err(anyhow::anyhow!("interrupted")),
+            result = run_bounded_generation(&mut child, &listener, frontend) => result,
+        };
+        // Keep the primary error if cleanup itself fails.
+        if result.is_err() {
+            if let Err(error) = kill_and_reap(&mut child).await {
+                eprintln!("private engine cleanup: {error:#}");
+            }
+        }
+        next = result?;
+        if next.is_none() {
+            return Ok(());
+        }
+    }
+}
+
+struct Replacement {
+    session: Session,
+    deadline: Instant,
+}
+
+const DRAIN_TIMEOUT: &str = "timed out draining private engine generation";
+
+fn check_teardown_deadline(deadline: Option<Instant>) -> Result<()> {
+    ensure!(
+        deadline.is_none_or(|deadline| Instant::now() < deadline),
+        "{DRAIN_TIMEOUT}"
+    );
+    Ok(())
+}
+
+async fn run_bounded_generation(
+    child: &mut Child,
+    listener: &UnixListener,
+    frontend: &mut Frontend,
+) -> Result<Option<Replacement>> {
+    // An idle interactive generation has no deadline. Once teardown begins,
+    // a single non-extending deadline bounds both relay drain and child exit.
+    let (started, deadline) = oneshot::channel();
+    let started = Cell::new(Some(started));
+    let cutoff = Cell::new(None);
+    let start_teardown = || {
+        if let Some(started) = started.take() {
+            let at = Instant::now() + SHUTDOWN_GRACE;
+            cutoff.set(Some(at));
+            let _ = started.send(at);
+        }
+    };
+    await_generation(
+        run_generation(child, listener, frontend, start_teardown),
+        deadline,
+        &cutoff,
+    )
+    .await
+}
+
+async fn await_generation(
+    generation: impl Future<Output = Result<Option<Session>>>,
+    deadline: oneshot::Receiver<Instant>,
+    cutoff: &Cell<Option<Instant>>,
+) -> Result<Option<Replacement>> {
+    tokio::select! {
+        biased;
+        result = generation => {
+            // Preserve a ready primary process error. Readiness is not a
+            // timestamp: a ready success cannot beat an elapsed deadline.
+            let session = result?;
+            let deadline = cutoff.get();
+            check_teardown_deadline(deadline)?;
+            session.map(|session| {
+                Ok(Replacement { session, deadline: deadline.context("missing handoff deadline")? })
+            }).transpose()
+        },
+        Ok(()) = async {
+            sleep_until(deadline.await?).await;
+            Ok::<_, oneshot::error::RecvError>(())
+        } => Err(anyhow::anyhow!(DRAIN_TIMEOUT)),
+    }
+}
+
+async fn run_generation(
+    child: &mut Child,
+    listener: &UnixListener,
+    frontend: &mut Frontend,
+    start_teardown: impl Fn(),
+) -> Result<Option<Session>> {
+    let connected = std::cell::Cell::new(false);
+    let request = async {
+        let (socket, _) = match frontend {
+            Frontend::Headless | Frontend::Pending(_) => listener.accept().await?,
+            Frontend::Running(tui, _, _, _) => tokio::select! {
+                connection = listener.accept() => connection?,
+                result = tui.wait() => {
+                    // The liveness check and replacement spawn can't be atomic.
+                    let status = result?;
+                    anyhow::bail!("terminal frontend exited while opening a replacement engine: {status}");
+                }
+            },
+        };
+        connected.set(true);
+        if matches!(frontend, Frontend::Headless) {
+            return handoff(socket, &start_teardown)
+                .await
+                .map(channel::End::Handoff);
+        }
+        // The first private accept (not the first display frame) is the
+        // startup boundary. Until then, the engine can reject startup without
+        // the frontend taking over the terminal.
+        if let Frontend::Pending(command) = frontend {
+            let mut tui = command.spawn().context("launching the terminal frontend")?;
+            // Both are guaranteed by Stdio::piped() on the pending command.
+            let input = BufReader::new(tui.stdout.take().context("missing piped TUI stdout")?);
+            let output = tui.stdin.take().context("missing piped TUI stdin")?;
+            *frontend = Frontend::Running(tui, input, output, Vec::new());
+        }
+        let Frontend::Running(tui, input, output, partial_input) = frontend else {
+            unreachable!("accepted a terminal connection without a frontend");
+        };
+        channel::relay(
+            socket,
+            input,
+            partial_input,
+            output,
+            async {
+                let status = tui.wait().await?;
+                ensure!(status.success(), "terminal frontend exited with {status}");
+                Ok(())
+            },
+            &start_teardown,
+        )
+        .await
+    };
+    tokio::pin!(request);
+    let end = tokio::select! {
+        biased;
+        status = child.wait() => {
+            let status = status?;
+            ensure!(status.success(), EngineExit(status));
+            if connected.get() {
+                start_teardown();
+                request.await.context("relaying private channel")?
+            } else {
+                channel::End::Closed
+            }
+        }
+        result = &mut request => {
+            let end = result.context("relaying private channel")?;
+            start_teardown();
+            let status = child.wait().await?;
+            ensure!(status.success(), EngineExit(status));
+            end
+        }
+    };
+    match end {
+        channel::End::Closed => Ok(None),
+        channel::End::Handoff(session) => Ok(Some(session)),
+        channel::End::FrontendExitedDuringHandoff(status) => status.map(|()| None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{future::poll_fn, task::Poll};
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_handoff_at_deadline_cannot_reach_replacement() {
+        let (start, timer) = oneshot::channel();
+        let deadline = Instant::now() + SHUTDOWN_GRACE;
+        start.send(deadline).unwrap();
+        let cutoff = Cell::new(Some(deadline));
+        let (finish, ready) = oneshot::channel();
+        let generation = await_generation(async { Ok(Some(ready.await?)) }, timer, &cutoff);
+        tokio::pin!(generation);
+        poll_fn(|cx| {
+            assert!(generation.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+
+        // Neither the generation nor the timer is polled during advance.
+        let session =
+            serde_json::from_str::<Session>(r#"{"resume":"saved","permission_mode":"auto"}"#)
+                .unwrap();
+        assert!(finish.send(session).is_ok());
+        tokio::time::advance(SHUTDOWN_GRACE).await;
+        let result = generation.await;
+        assert!(matches!(result, Err(error) if error.to_string() == DRAIN_TIMEOUT));
+    }
+}

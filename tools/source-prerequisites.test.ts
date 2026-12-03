@@ -86,3 +86,21 @@ test('tool diagnostics reject unusable Rust and unsupported LuaRocks without aut
  const f=fixture();f.exe(`${f.bin}/rustc`,'[ "$RUSTUP_AUTO_INSTALL" = 0 ] && [ -n "$RUSTUP_TOOLCHAIN" ] || exit 99; exit 1');expect(f.preflight().stderr.toString()).toContain('usable installed Rust toolchain required');
  const g=fixture();g.exe(`${g.bin}/luarocks`,'echo "luarocks 2.4.0"');expect(g.preflight().stderr.toString()).toContain('LuaRocks 3.x');
 });
+
+test('only the locked luaposix Luke build gets the staging temp override, after full verification',()=>{
+ const f=fixture();
+ const luke=f.row.replace('example 1-1','luaposix 36.3-1');
+ const next=f.row.replace('example 1-1','luaposix 36.4-1');
+ f.exe(`${f.bin}/luarocks`, `if [ "$1" = --version ]; then echo 'luarocks 3.8.0'; fi
+ if [ -n "$NEFOR_LUKE_TMPDIR" ]; then
+   [[ "$*" = *'install --deps-mode=none '*luaposix-36.3-1.src.rock* && "$NEFOR_LUKE_TMPDIR" = "$TMPDIR" && -d "$TMPDIR" ]] || exit 98
+   printf '%s\n' "$NEFOR_LUKE_TMPDIR" >> '${f.root}/luke.log'
+ fi`);
+ const poisoned={NEFOR_LUKE_TMPDIR:'/not-the-private-stage'};
+ const corrupt=f.row.replace(/[0-9a-f]{64}/,'0'.repeat(64));
+ expect(f.prepare(luke+corrupt,poisoned).stderr.toString()).toContain('checksum mismatch');
+ expect(()=>readFileSync(`${f.root}/luke.log`)).toThrow();
+ expect(f.prepare(luke+f.row,poisoned).exitCode).toBe(0);
+ expect(f.prepare(next,poisoned).exitCode).toBe(0);
+ expect(readFileSync(`${f.root}/luke.log`,'utf8').trim().split('\n')).toEqual([expect.stringMatching(/\/tree\.prepare\.[^/]+\/tmp$/)]);
+});
