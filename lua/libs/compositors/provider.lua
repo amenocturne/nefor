@@ -145,6 +145,10 @@ function M.spawn_spec(name, command, opts)
   local usage_queries = {}
   local usage_subscriptions = {}
   local usage_contributions = {}
+  -- Imported rows are not peer egress. Stage only this provider's saved
+  -- accounting records until the matching live cold opening activates them.
+  local accounting_opening = owned_history and opts.import_opening
+  local imported_accounting = accounting_opening and {}
   local poisoned_usage = {}
   local contribution_rules_by_kind = {}
   local cancelled_requests = {}
@@ -1212,9 +1216,22 @@ function M.spawn_spec(name, command, opts)
           request_usage_versions = {}
           usage_queries = {}
           latest_subscription_snapshot = nil
+          local adopt_accounting = imported_accounting and body.from_resume == true
+            and body.resume_id == accounting_opening
+          -- A subscriber should not observe an empty ledger between reset and
+          -- adoption. No imported row asks the native peer to do work.
+          if adopt_accounting then suppress_usage_notifications = true end
           for _, descriptor in ipairs((usage_config and usage_config.exposures) or {}) do
             set_usage(descriptor.usage_id, descriptor.initial)
           end
+          if adopt_accounting then
+            for _, record in ipairs(imported_accounting) do fold_recorded_contribution(record) end
+            suppress_usage_notifications = false
+            for _, descriptor in ipairs((usage_config and usage_config.exposures) or {}) do
+              notify_usage(descriptor.usage_id)
+            end
+          end
+          accounting_opening, imported_accounting = nil, nil
         end
         if hooks.intercept_to_plugin then
           if hooks.intercept_to_plugin(env) == false then
@@ -1366,6 +1383,17 @@ function M.spawn_spec(name, command, opts)
   end
   if #exposed_ids > 0 then pending_usage_exposure = exposed_ids end
 
+  local function fold_provider_prefix(entry)
+    owned_history.observe(entry)
+    if not imported_accounting or not entry.historical or not replay.broadcast_step(entry)
+        or next(contribution_rules_by_kind) == nil then return end
+    local ok, env = pcall(json_decode.owned, entry.payload or "")
+    if ok and type(env) == "table" and env.type == "event" and env.from == name
+        and type(env.body) == "table" and contribution_rules_by_kind[env.body.kind] then
+      imported_accounting[#imported_accounting + 1] = env.body
+    end
+  end
+
   local history = replay.reader()
   return {
     name        = name,
@@ -1374,7 +1402,7 @@ function M.spawn_spec(name, command, opts)
     from_plugin = from_plugin,
     to_plugin   = to_plugin,
     to_plugin_readonly = true,
-    fold_before_egress = owned_history and owned_history.observe,
+    fold_before_egress = owned_history and fold_provider_prefix,
     -- These diagnostics are not physical egress. The Lua compositor still
     -- owns the pending operations after its provider's pipe is gone.
     receive_msg = function(entry, before_attachment)

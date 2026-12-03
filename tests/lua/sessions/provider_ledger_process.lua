@@ -50,6 +50,7 @@ local function advance()
     local duplicate = { kind = recorded, usage_id = usage_id, contribution_id = 'one', amount = '0.125', currency = 'USD' }
     emit(meter, nil, duplicate)
     emit('other', nil, { kind = recorded, usage_id = usage_id, contribution_id = 'not-owner', amount = '9', currency = 'USD' })
+    emit(meter, 'fixture-target', { kind = recorded, usage_id = usage_id, contribution_id = 'not-broadcast', amount = '9', currency = 'USD' })
   end
   emit('conversation-manager', nil, protocol.usage_query_forwarded {
     owner = meter, request_id = 'meter-probe', usage_ids = { usage_id },
@@ -62,6 +63,7 @@ end
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
 actor.spawn(sessions)
 actor.spawn(provider)
+nefor.plugins.spawn { name = 'fixture-target', command = { '/bin/cat' } }
 actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)
   if not decoded then return end
