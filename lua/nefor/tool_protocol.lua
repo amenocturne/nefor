@@ -11,6 +11,7 @@ local M = {
   result = message("tool.result"),
   stream = message("tool.stream"),
   action_scope_entered = message("tool.action_scope_entered"),
+  instruction_memory_recorded = message("tool.instruction.memory_recorded"),
   set_mode = message("tool-gate.set_mode"),
   mode_changed = message("tool-gate.mode_changed"),
   capability_invoke = message("capability.invoke"),

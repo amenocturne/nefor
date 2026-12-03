@@ -92,6 +92,7 @@ local json_data = require("nefor.json_copy")
 local replay = require("libs.sessions.replay")
 local private_action_marker = require("nefor.action_protocol").pending_result_kind
 local private_tool_marker = require("nefor.tool_protocol").pending_result_kind
+local instruction_memory = require("nefor.tool_protocol").instruction_memory_recorded.kind
 
 local M = {}
 
@@ -386,7 +387,7 @@ end
 local function call_to_plugin_for_batch(target, envs, entry_targets, encoded_cache, current_log, entry_positions)
   local routed, targets, positions = {}, {}, {}
   for i, env in ipairs(envs) do
-    if not (env.body and env.body.kind == ncp_protocol.delivery_failed.kind) then
+    if not (env.body and (env.body.kind == ncp_protocol.delivery_failed.kind or env.body.kind == instruction_memory)) then
       routed[#routed + 1] = env
       targets[#routed] = entry_targets[i]
       positions[#routed] = entry_positions[i]
@@ -589,6 +590,10 @@ local function classify_inbound_payload(source, raw_payload)
     local kind = decoded.body.kind
     if kind == private_action_marker or kind == private_tool_marker then
       deliver_error(source, "reserved_action_control", "private action markers belong to local composition")
+      return { kind = "drop" }
+    end
+    if kind == instruction_memory then
+      deliver_error(source, "reserved_instruction_memory", "instruction observation records belong to local composition")
       return { kind = "drop" }
     end
     if kind == "mag.execute" or kind == "mag.apply"

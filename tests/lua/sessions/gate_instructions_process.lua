@@ -21,8 +21,8 @@ local new_instructions = instructions_lib.new
 local owned_instructions
 -- Capture the exact helper belonging to the gate. Do not construct another
 -- fold to inspect the saved file.
-instructions_lib.new = function()
-  owned_instructions = new_instructions()
+instructions_lib.new = function(...)
+  owned_instructions = new_instructions(...)
   return owned_instructions
 end
 local gate = assert(require('libs.compositors.tools').gate_spec(gate_name, {
@@ -72,6 +72,10 @@ local function advance()
     emit('basic-tools', nil, { kind = gate_name .. '.tools.advertise', source = 'basic-tools',
       tools = {{ name = 'read_file', context = { folders = {{ from = 'file_path', arg = 'path' }} } }} })
     local id = 'probe/read'
+    emit('fixture', nil, { kind = 'tool.instruction.memory_recorded', session_id = sessions.current_id(),
+      observation = 'read', path = '/wrong-sender/AGENTS.md' })
+    emit(gate_name, 'fixture-target', { kind = 'tool.instruction.memory_recorded', session_id = sessions.current_id(),
+      observation = 'read', path = '/targeted/AGENTS.md' })
     emit('mag', nil, { kind = tool_kind, id = id, from = 'lead.run-tool', name = 'read_file',
       invocation = { session_id = sessions.current_id(), run_id = 'lead-run', run_scope = 'probe',
         actor_id = 'lead.run-tool', capability_id = id, principal = 'lead' },
@@ -88,6 +92,7 @@ end
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
 actor.spawn(sessions)
 actor.spawn(gate)
+nefor.plugins.spawn { name = "fixture-target", command = { "/bin/cat" } }
 actor.spawn { name = 'instruction-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)
   if not decoded or history(entry, decoded.decoded) then return end

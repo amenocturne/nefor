@@ -215,7 +215,8 @@ local function resolve_arg_path(args, spec, action_cwd)
   return normalise(to_absolute(raw, base))
 end
 
-function M.new()
+function M.new(opts)
+  local observer = opts and opts.record_memory
   local reminded_scopes = {}
   local read_files = {}
   local tool_contexts = {}
@@ -226,7 +227,22 @@ function M.new()
     local abs = normalise(to_absolute(path, base))
     if not is_instruction_file(abs) then return end
     local reads = bucket(read_files, principal)
-    if reads then reads[abs] = true end
+    if reads and not reads[abs] and (not observer or observer(principal, "read", abs) ~= false) then
+      reads[abs] = true
+    end
+  end
+
+  -- A saved observation restores bookkeeping only. Do not rediscover paths,
+  -- read a file, emit a notice, or invoke the live admission observer.
+  function S.restore_memory(principal, kind, path, scope)
+    if type(path) ~= "string" or path:sub(1, 1) ~= "/" or normalise(path) ~= path then return end
+    if kind == "read" and scope == nil and is_instruction_file(path) then
+      local reads = bucket(read_files, principal)
+      if reads then reads[path] = true end
+    elseif kind == "reminder" and (scope == "nearest_ancestor" or scope == "subfolders") then
+      local reminders = bucket(reminded_scopes, principal)
+      if reminders then reminders[scope .. ":" .. path] = true end
+    end
   end
 
   local function status_for_file(principal, path)
@@ -341,7 +357,9 @@ function M.new()
               path = result.root,
               dir = result.root,
             }) then
-              reminders[key] = true
+              if not observer or observer(principal, "reminder", result.root, result.resolved_scope) ~= false then
+                reminders[key] = true
+              end
               count = count + 1
             end
           end

@@ -7,6 +7,7 @@ local action_protocol = require("nefor.action_protocol")
 local private_replies = require("libs.actions.private-replies")
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
+local session_protocol = require("nefor.session_protocol")
 local engine_protocol = require("nefor.engine_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
 local actor        = require("core.actor")
@@ -54,7 +55,51 @@ function M.gate_spec(gate_name, command, opts)
 
   local instruction_cwd, cwd_err = required_string(opts.instruction_cwd, "tools.gate_spec instruction_cwd")
   if cwd_err then return nil, cwd_err end
-  local instructions = instruction_files.new()
+  local active_session
+  local imported_memory = {}
+  local history = replay.reader()
+  local instructions = instruction_files.new { record_memory = function(principal, kind, path, scope)
+    -- Subagent identity is a live run identity, not a session-wide principal.
+    if not active_session or principal ~= "lead:" .. active_session.session_id then return true end
+    local sent, err = envelope.checked_emit_as(gate_name, nil, tool_protocol.instruction_memory_recorded {
+      session_id = active_session.session_id, observation = kind, path = path, scope = scope,
+    })
+    if not sent then
+      nefor.log.warn("tool-gate: could not record instruction observation", { error = tostring(err) })
+      return false
+    end
+    return true
+  end }
+
+  local function adopt_memory(body)
+    instructions.restore_memory("lead:" .. body.session_id, body.observation, body.path, body.scope)
+  end
+
+  local function receive_memory(entry)
+    local decoded = event.decode(entry)
+    if not decoded then return end
+    local env, body = decoded.decoded, decoded.body
+    local historical = history(entry, env)
+    local control = replay.bus_control(entry, env)
+    if not historical and control == session_protocol.session_start.kind then
+      active_session = body
+      if body.from_resume == true and imported_memory then
+        for _, record in ipairs(imported_memory) do
+          if record.session_id == body.session_id then adopt_memory(record) end
+        end
+      end
+      imported_memory = nil
+    elseif not historical and control == session_protocol.session_end.kind and replay.same_session(active_session, body) then
+      active_session = nil
+    elseif historical and replay.broadcast_step(entry) and env.type == "event" and env.from == gate_name
+        and body.kind == tool_protocol.instruction_memory_recorded.kind and type(body.session_id) == "string" then
+      if entry.historical and imported_memory then
+        imported_memory[#imported_memory + 1] = body
+      elseif not entry.historical and active_session and body.session_id == active_session.session_id then
+        adopt_memory(body)
+      end
+    end
+  end
   local translator = gate_lib.translator(gate_name)
   local run_bindings = mag_run_bindings.new()
 
@@ -175,7 +220,8 @@ function M.gate_spec(gate_name, command, opts)
     observe_action_scope = observe_action_scope,
     to_plugin   = to_plugin,
     to_plugin_readonly = true,
-    receive_msg = function(_) end,
+    read_imported = true,
+    receive_msg = receive_memory,
   }
 end
 
