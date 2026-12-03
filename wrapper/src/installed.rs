@@ -70,19 +70,43 @@ fn stock_tui_tail(argv: &[OsString]) -> Option<&[OsString]> {
     if command != "run" {
         return None;
     }
-    let prompt = match tail {
-        [] => return Some(tail),
-        [frontend, tui] if frontend == "--frontend" && tui == "tui" => return Some(tail),
-        [flag, prompt] if flag == "--prompt" => prompt,
-        [frontend, tui, flag, prompt] | [flag, prompt, frontend, tui]
-            if frontend == "--frontend" && tui == "tui" && flag == "--prompt" =>
-        {
-            prompt
-        }
-        _ => return None,
-    };
-    let prompt = prompt.to_str()?;
-    (!prompt.starts_with("--") && prompt.chars().any(|ch| !ch.is_whitespace())).then_some(tail)
+    // A small allowlist, not the startup parser: one frontend, prompt and
+    // permission mode, in any order. Session selectors stay raw until the
+    // private startup failure/recovery path can keep the screen open.
+    let (mut frontend, mut prompt, mut mode) = (false, false, false);
+    let mut rest = tail;
+    while let Some((flag, args)) = rest.split_first() {
+        rest = match (flag.to_str()?, args) {
+            ("--frontend", [tui, rest @ ..]) if !frontend && tui == "tui" => {
+                frontend = true;
+                rest
+            }
+            ("--prompt", [text, rest @ ..]) if !prompt && stock_prompt(text) => {
+                prompt = true;
+                rest
+            }
+            ("--mode", [value, rest @ ..])
+                if !mode && matches!(value.to_str(), Some("safe" | "auto" | "yolo")) =>
+            {
+                mode = true;
+                rest
+            }
+            ("--yolo", rest) if !mode => {
+                mode = true;
+                rest
+            }
+            _ => return None,
+        };
+    }
+    Some(tail)
+}
+
+fn stock_prompt(text: &OsString) -> bool {
+    // Lua's %S in the stock C locale includes non-ASCII bytes, unlike
+    // char::is_whitespace. The engine requires UTF-8 for this trailing arg.
+    text.to_str().is_some_and(|text| {
+        !text.starts_with("--") && text.bytes().any(|b| !matches!(b, b' ' | b'\t'..=b'\r'))
+    })
 }
 
 fn private_frontend(bin: &Path) -> Option<Command> {

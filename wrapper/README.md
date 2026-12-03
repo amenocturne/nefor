@@ -3,9 +3,10 @@
 ## Installed launcher (fresh source opt-in)
 
 `nefor-launcher` adds a native entry point that reuses the staged supervisor and
-connector. A bare launch, `run`, `run --frontend tui`, or `run --prompt TEXT`
-(with optional `--frontend tui` in either order) can use supervision on the
-controlling foreground terminal. The startup arguments are passed unchanged to
+connector. A bare launch or `run` can use supervision on the controlling
+foreground terminal. With `run`, you can pass `--frontend tui`, `--prompt TEXT`,
+and one of `--mode safe`, `--mode auto`, `--mode yolo`, or `--yolo`. The
+frontend, prompt and mode options can appear in any order, once each. The startup arguments are passed unchanged to
 the first engine only. All other argument shapes, including startup resume,
 headless, help, redirects and subcommands, go directly to the sibling
 `nefor-engine` via `exec`; the engine and example agent still own their diagnostics.

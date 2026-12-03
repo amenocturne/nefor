@@ -270,7 +270,11 @@ os.exit(37)
     for args in (['run'], ['run', '--frontend', 'tui'],
                  ['run', '--prompt', 'one opaque prompt: $; café\nnext line'],
                  ['run', '--frontend', 'tui', '--prompt', 'exact text'],
-                 ['run', '--prompt', 'exact text', '--frontend', 'tui']):
+                 ['run', '--prompt', 'exact text', '--frontend', 'tui'],
+                 ['run', '--prompt', '\u00a0'], ['run', '--prompt', '-h'],
+                 ['run', '--mode', 'safe'], ['run', '--mode', 'yolo'], ['run', '--yolo'],
+                 ['run', '--mode', 'auto', '--prompt', 'exact text', '--frontend', 'tui'],
+                 ['run', '--prompt', 'exact text', '--frontend', 'tui', '--yolo']):
         code, transcript = pty_run([public, *args], root,
                                    {**private_env, 'INITIAL': json.dumps(args[1:])})
         assert (code, transcript) == (0, b''), (args, code, transcript)
@@ -314,7 +318,10 @@ os.exit(37)
                  ['run', '--frontend', 'tui', '--format', 'json'],
                  ['run', '--prompt'], ['run', '--prompt', ' \t'], ['run', '--prompt', '--help'],
                  ['run', '--prompt', b'\xff'], ['run', '--channel', 'ambient'],
-                 ['run', '--resume', 'saved'], ['run', '--session', 'saved']):
+                 ['run', '--mode'], ['run', '--mode', 'AUTO'], ['run', '--mode=auto'],
+                 ['run', '--mode', 'safe', '--yolo'], ['run', '--yolo', '--resume', 'saved'],
+                 ['run', '--resume', 'saved'], ['run', '--session', 'saved'],
+                 ['run', '--frontend', 'tui', '--prompt', 'held', '--session', 'saved']):
         code, transcript = pty_run([public, *args], root, env)
         assert code == 37, (args, code, transcript)
         assert json.loads(transcript)[2] == [os.fsencode(arg).hex() for arg in args]
