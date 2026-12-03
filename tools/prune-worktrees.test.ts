@@ -834,7 +834,6 @@ test.skipIf(!qualifiedHost)("prune a restacked patch-equivalent branch but keep 
     git("worktree", "add", good, "original");
     git("worktree", "add", bad, "unmatched");
     git("worktree", "add", omitted, "has-merge");
-    fixturePids(repo);
     const before = snapshot(scratch);
     const preview = cmd(repo, "just", "prune-worktrees", "--dry-run");
     expect(preview).toContain(`would remove ${JSON.stringify(good)}:`);
