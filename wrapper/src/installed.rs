@@ -71,9 +71,9 @@ fn stock_tui_tail(argv: &[OsString]) -> Option<&[OsString]> {
         return None;
     }
     // A small allowlist, not the startup parser: one frontend, prompt and
-    // permission mode, in any order. Session selectors stay raw until the
-    // private startup failure/recovery path can keep the screen open.
+    // permission mode, and a session selection, in any order.
     let (mut frontend, mut prompt, mut mode) = (false, false, false);
+    let mut session = None;
     let mut rest = tail;
     while let Some((flag, args)) = rest.split_first() {
         rest = match (flag.to_str()?, args) {
@@ -81,8 +81,18 @@ fn stock_tui_tail(argv: &[OsString]) -> Option<&[OsString]> {
                 frontend = true;
                 rest
             }
-            ("--prompt", [text, rest @ ..]) if !prompt && stock_prompt(text) => {
+            ("--prompt", [text, rest @ ..]) if !prompt && stock_value(text) => {
                 prompt = true;
+                rest
+            }
+            ("--resume" | "--session", [id, rest @ ..])
+                if stock_value(id)
+                    && id.to_str().is_some_and(|id| {
+                        !matches!(id, "." | "..") && !id.contains(['/', '\\'])
+                    })
+                    && session.is_none_or(|selected| selected == id) =>
+            {
+                session = Some(id);
                 rest
             }
             ("--mode", [value, rest @ ..])
@@ -101,7 +111,7 @@ fn stock_tui_tail(argv: &[OsString]) -> Option<&[OsString]> {
     Some(tail)
 }
 
-fn stock_prompt(text: &OsString) -> bool {
+fn stock_value(text: &OsString) -> bool {
     // Lua's %S in the stock C locale includes non-ASCII bytes, unlike
     // char::is_whitespace. The engine requires UTF-8 for this trailing arg.
     text.to_str().is_some_and(|text| {

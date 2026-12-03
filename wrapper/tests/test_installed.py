@@ -274,7 +274,11 @@ os.exit(37)
                  ['run', '--prompt', '\u00a0'], ['run', '--prompt', '-h'],
                  ['run', '--mode', 'safe'], ['run', '--mode', 'yolo'], ['run', '--yolo'],
                  ['run', '--mode', 'auto', '--prompt', 'exact text', '--frontend', 'tui'],
-                 ['run', '--prompt', 'exact text', '--frontend', 'tui', '--yolo']):
+                 ['run', '--prompt', 'exact text', '--frontend', 'tui', '--yolo'],
+                 ['run', '--resume', 'saved'], ['run', '--session', 'saved'],
+                 ['run', '--yolo', '--resume', 'saved'],
+                 ['run', '--frontend', 'tui', '--prompt', 'held', '--session', 'saved'],
+                 ['run', '--resume', 'opaque café', '--session', 'opaque café']):
         code, transcript = pty_run([public, *args], root,
                                    {**private_env, 'INITIAL': json.dumps(args[1:])})
         assert (code, transcript) == (0, b''), (args, code, transcript)
@@ -319,13 +323,15 @@ os.exit(37)
                  ['run', '--prompt'], ['run', '--prompt', ' \t'], ['run', '--prompt', '--help'],
                  ['run', '--prompt', b'\xff'], ['run', '--channel', 'ambient'],
                  ['run', '--mode'], ['run', '--mode', 'AUTO'], ['run', '--mode=auto'],
-                 ['run', '--mode', 'safe', '--yolo'], ['run', '--yolo', '--resume', 'saved'],
-                 ['run', '--resume', 'saved'], ['run', '--session', 'saved'],
-                 ['run', '--frontend', 'tui', '--prompt', 'held', '--session', 'saved']):
+                 ['run', '--mode', 'safe', '--yolo'],
+                 ['run', '--resume'], ['run', '--resume', '..'], ['run', '--session', 'a/b'],
+                 ['run', '--session', 'a\\b'], ['run', '--resume', '--bogus'],
+                 ['run', '--resume', 'one', '--session', 'two'], ['run', '--resume', b'\xff'],
+                 ['run', '--frontend', 'cli', '--resume', 'saved', '--prompt', 'headless']):
         code, transcript = pty_run([public, *args], root, env)
         assert code == 37, (args, code, transcript)
         assert json.loads(transcript)[2] == [os.fsencode(arg).hex() for arg in args]
-    for args in (['run'], ['run', '--frontend', 'tui', '--prompt', 'x']):
+    for args in (['run'], ['run', '--frontend', 'tui', '--prompt', 'x'], ['run', '--resume', 'saved']):
         assert pty_run([public, *args], root, env, redirected=True)[0] == 37
         assert pty_run([public, *args], root, {**env, 'NEFOR_CONFIG_DIR': 'lua cfg'})[0] == 37
     assert pty_run([public], root, env, redirected=True)[0] == 37
