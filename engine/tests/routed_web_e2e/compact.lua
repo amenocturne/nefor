@@ -12,10 +12,13 @@ actor.install()
 
 local parity = dofile(ROOT .. "/tests/lua/conversation-manager/compaction_parity_fixture.lua")
 local emit = require("core.envelope").emit_as
-local local_history, record
+local local_history, record, observe_pending
 if LOCAL_HISTORY then
   local_history = dofile(ROOT .. "/engine/tests/provider_history_witness/ordered-history.lua").new()
-  nefor.bus.on_fold(local_history.observe)
+  nefor.bus.on_fold(function(entry)
+    local_history.observe(entry)
+    if observe_pending then observe_pending() end
+  end)
   local session_id = "compaction-parity"
   emit("sessions", nil, { kind = "sessions.session_start", session_id = session_id, producer_id = "native-loopback" })
   record = function(event)
@@ -66,10 +69,29 @@ end
 actor.spawn(spec)
 
 local started = false
+local pending
 local function generate(id)
-  local current = case.live() -- Oracle only: provides the expected watermark, not context or messages.
+  -- This fixture's source actor can append facts and request generation in
+  -- the same pass. NCP egress can run before independent on_fold callbacks.
+  -- Observe the expected accepted position first; this is a test barrier,
+  -- not an implementation of readiness in production.
+  assert(not pending)
+  pending = { id = id, sequence = case.live().watermark }
+  local context, err = local_history:context(case.id)
+  assert(context, err and err.code)
+  io.stderr:write(id .. " scheduled, local=" .. context.watermark .. " target=" .. pending.sequence .. "\n")
+end
+observe_pending = function()
+  if not pending then return end
+  local context, err = local_history:context(case.id)
+  assert(context, err and err.code)
+  if context.watermark < pending.sequence then return end
+  local id, watermark = pending.id, pending.sequence
+  assert(context.watermark == watermark, "history advanced beyond the requested accepted position")
+  pending = nil
+  io.stderr:write(id .. " folded at " .. watermark .. "\n")
   emit("conversation-manager", nil, { kind = "conversation.provider.invoke", request_id = id,
-    provider = provider, model = parity.model, conversation_id = case.id, watermark = current.watermark,
+    provider = provider, model = parity.model, conversation_id = case.id, watermark = watermark,
     approval_policy = "Default", provider_options = { service_tier = "fast" } })
 end
 actor.spawn {
