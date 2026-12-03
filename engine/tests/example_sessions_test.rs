@@ -2266,3 +2266,106 @@ fn cooperative_image_evidence_reconstructs_manager_and_independent_lead() {
     .call::<()>("composed")
     .expect("reconstruct both producers and keep live evidence independent");
 }
+
+#[tokio::test]
+async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
+    use serde_json::{json, Value};
+    use std::{fs, path::Path, process::Stdio, time::Duration};
+
+    async fn observe(root: &Path, phase: &str, seed: Option<(&str, &[u8])>) -> Value {
+        let data = root.join("data");
+        let config = root.join("config");
+        let home = root.join("home");
+        fs::create_dir(&config).unwrap();
+        fs::create_dir(&home).unwrap();
+        fs::create_dir_all(data.join("sessions")).unwrap();
+        fs::write(
+            config.join("init.lua"),
+            include_str!("../../tests/lua/sessions/provider_ledger_process.lua"),
+        )
+        .unwrap();
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"));
+        command
+            .env_clear()
+            .env("HOME", &home)
+            .env("FIXTURE_LUA_ROOT", lua_dir())
+            .env("FIXTURE_PHASE", phase)
+            .env("NEFOR_LOG_STDERR", "1")
+            .current_dir(root)
+            .arg("--config")
+            .arg(config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("run")
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        if let Some((id, bytes)) = seed {
+            command.env("FIXTURE_SESSION_ID", id);
+            fs::write(data.join("sessions").join(format!("{id}.jsonl")), bytes).unwrap();
+        }
+        let output = tokio::time::timeout(Duration::from_secs(8), command.output())
+            .await
+            .unwrap_or_else(|_| panic!("{phase}: fixture timeout"))
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{phase}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(
+            &fs::read(data.join("ledger-observed.json")).unwrap_or_else(|err| {
+                panic!(
+                    "{phase}: {err}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            }),
+        )
+        .unwrap()
+    }
+
+    let live_root = tempfile::tempdir().unwrap();
+    let live = observe(live_root.path(), "live", None).await;
+    let id = live["session_id"].as_str().unwrap();
+    let bytes = fs::read(
+        live_root
+            .path()
+            .join("data/sessions")
+            .join(format!("{id}.jsonl")),
+    )
+    .unwrap();
+    live_root.close().unwrap(); // No first home, cache, sidecar, config copy or native process is left.
+    let expected = json!({"kind":"monetary","amount":"1.175","currency":"USD"});
+    assert_eq!(live["direct"], expected);
+    assert_eq!(
+        live["reported"],
+        json!([{"usage_id":"meter/session-total","usage":expected}])
+    );
+    let framed = tempfile::tempdir().unwrap();
+    let cold = tempfile::tempdir().unwrap();
+    for (phase, root) in [("framed", &framed), ("cold", &cold)] {
+        let actual = observe(root.path(), phase, Some((id, &bytes))).await;
+        assert_eq!(actual["session_id"], id);
+        assert_ne!(actual["producer_id"], live["producer_id"]);
+        assert_eq!(
+            actual["reported"], live["reported"],
+            "{phase}: published ledger"
+        );
+        assert_eq!(
+            actual["direct"], live["direct"],
+            "{phase}: provider-owned ledger"
+        );
+        let after = fs::read(
+            root.path()
+                .join("data/sessions")
+                .join(format!("{id}.jsonl")),
+        )
+        .unwrap();
+        let tail = after
+            .strip_prefix(bytes.as_slice())
+            .expect("opening must preserve the saved prefix");
+        assert!(
+            !String::from_utf8_lossy(tail).contains("usage.cost_contribution.recorded"),
+            "{phase}: historical contributions were emitted again"
+        );
+    }
+}
