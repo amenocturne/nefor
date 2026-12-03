@@ -28,7 +28,7 @@ local function old_projection(conversation, event)
 end
 
 local format = "chatgpt.responses.compaction.v1"
-function M.new(compatible, provider_options)
+function M.new(compatible, provider_options, on_recorded)
   local id = compatible and "restore" or "fallback"
   local fixture = require("libs.conversation-manager.service").new()
   local writer, history_reader = fixture:writer(), fixture:reader()
@@ -39,6 +39,7 @@ function M.new(compatible, provider_options)
     f.kind, f.event_id, f.conversation_id = kind, id .. ":" .. n, id
     local state, err, _, event = writer:append(f)
     assert(state, err and err.code)
+    if on_recorded then on_recorded(event) end
     return event
   end
   local function start(message_id, role, text)

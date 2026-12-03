@@ -374,11 +374,18 @@ fn advertisement_gate_lua_dispatcher_client_and_outer_result_run_cross_process()
 #[test]
 fn accepted_compaction_input_has_native_http_byte_parity() {
     for compatible in [true, false] {
-        assert_native_compaction_parity(compatible);
+        assert_native_compaction_parity(compatible, false);
     }
 }
 
-fn assert_native_compaction_parity(compatible: bool) {
+#[test]
+fn private_provider_history_compacts_the_same_accepted_native_bytes() {
+    for compatible in [true, false] {
+        assert_native_compaction_parity(compatible, true);
+    }
+}
+
+fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
     let scratch = root().join("tmp");
     fs::create_dir_all(&scratch).expect("scratch directory");
     let directory = tempfile::tempdir_in(scratch).expect("tempdir");
@@ -439,7 +446,7 @@ fn assert_native_compaction_parity(compatible: bool) {
     fs::write(
         config.join("init.lua"),
         format!(
-            "ROOT=\"{}\"\nPROVIDER_BINARY=\"{}\"\nENDPOINT=\"http://{address}\"\nCOMPATIBLE={compatible}\n{}",
+            "ROOT=\"{}\"\nPROVIDER_BINARY=\"{}\"\nENDPOINT=\"http://{address}\"\nCOMPATIBLE={compatible}\nLOCAL_HISTORY={local_history}\n{}",
             lua_string(&root()),
             lua_string(&provider),
             include_str!("routed_web_e2e/compact.lua"),

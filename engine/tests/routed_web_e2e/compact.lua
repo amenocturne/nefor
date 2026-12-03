@@ -11,7 +11,19 @@ function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payl
 actor.install()
 
 local parity = dofile(ROOT .. "/tests/lua/conversation-manager/compaction_parity_fixture.lua")
-local case = parity.new(COMPATIBLE, { service_tier = "fast" })
+local emit = require("core.envelope").emit_as
+local local_history, record
+if LOCAL_HISTORY then
+  local_history = dofile(ROOT .. "/engine/tests/provider_history_witness/ordered-history.lua").new()
+  nefor.bus.on_fold(local_history.observe)
+  local session_id = "compaction-parity"
+  emit("sessions", nil, { kind = "sessions.session_start", session_id = session_id, producer_id = "native-loopback" })
+  record = function(event)
+    emit("conversation-manager", nil, { kind = "conversation.fact.recorded",
+      session_id = session_id, duplicate = false, event = event })
+  end
+end
+local case = parity.new(COMPATIBLE, { service_tier = "fast" }, record)
 local provider = parity.provider
 local adapter = require("chatgpt-provider")
 local comparator = adapter.translator(provider, {})
@@ -22,7 +34,7 @@ local spec = require("libs.compositors.provider").spawn_spec(provider, {
   translator = adapter.translator,
   tool_gate = "unused-gate",
   static_token = "synthetic-test-token",
-  conversations = case.reader,
+  conversations = local_history or case.reader,
 })
 
 local function finish(code, reason)
