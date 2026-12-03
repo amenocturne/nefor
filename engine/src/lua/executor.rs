@@ -274,6 +274,7 @@ fn run_owner(
         Arc::new(Mutex::new(StdinPump::empty())),
     )?;
     lua.set_app_data(ReplayCursor::default());
+    lua.set_app_data(OwnAppendFrontier::default());
     let append_budget = config.append_budget;
     let engine = nefor.get::<Table>("engine")?;
     let subscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
@@ -443,9 +444,7 @@ fn run_owner(
             ));
         };
         match outcome {
-            Ok(AppendOutcome::Appended(position)) => usize::try_from(position.get())
-                .map(Ok)
-                .map_err(|_| mlua::Error::runtime("append admission unknown: invalid position")),
+            Ok(AppendOutcome::Appended(position)) => record_append(lua, position).map(Ok),
             Ok(AppendOutcome::RawRejected(error)) => Ok(Err(error)),
             Ok(AppendOutcome::Unknown(reason)) => Err(mlua::Error::runtime(format!(
                 "append admission unknown: {}",
@@ -562,7 +561,10 @@ fn run_owner(
             let event = lua.from_value::<Map<String, Value>>(mlua::Value::Table(event))?;
             let deadline = Instant::now() + append_budget;
             match append.append_blocking(event, deadline) {
-                Ok(AppendOutcome::Appended(position)) => Ok((Some(position.get()), None, None)),
+                Ok(AppendOutcome::Appended(position)) => {
+                    record_append(lua, position)?;
+                    Ok((Some(position.get()), None, None))
+                }
                 Ok(AppendOutcome::Rejected(reason)) => Ok((None, Some("rejected"), Some(reason))),
                 Ok(AppendOutcome::Unknown(reason)) => {
                     Ok((None, Some("unknown"), Some(reason.as_str().into())))
@@ -614,9 +616,6 @@ fn run_owner(
         if deliveries.is_closed() {
             break;
         }
-        // At most one deferred callback before giving inbound work a turn.
-        // The owner never pumps Lua from within a synchronous IPC binding.
-        let ran_task = log_is_live(&lua) && run_one_cooperative_task(&lua, &tasks)?;
         let catch_up = log_is_live(&lua)
             && subscriptions
                 .lock()
@@ -628,13 +627,20 @@ fn run_owner(
                 (&rows[range]).into()
             });
         }
+        // A receipt asserts admission, not that dispatch and the subscribers
+        // folded the row. Like the embedded host, fold our own append cascade
+        // before another deferred turn. Never pump Lua inside a send binding.
+        let ran_task = log_is_live(&lua)
+            && !fold_pending(&lua, &callback, rows.len())
+            && run_one_cooperative_task(&lua, &tasks)?;
+        let callbacks_ready = log_is_live(&lua) && !fold_pending(&lua, &callback, rows.len());
         // Wait for either source without entering Lua from the pipe driver or
         // a native process task. During replay, native callbacks stay queued.
         let input = tokio::runtime::Handle::current().block_on(async {
             tokio::select! {
                 wire = deliveries.recv() => wire.map(OwnerInput::Wire),
-                Some(callback) = callbacks.recv(), if log_is_live(&lua) => Some(OwnerInput::Native(callback)),
-                () = std::future::ready(()), if ran_task || catch_up => Some(OwnerInput::Continue),
+                Some(callback) = callbacks.recv(), if callbacks_ready => Some(OwnerInput::Native(callback)),
+                () = std::future::ready(()), if callbacks_ready && (ran_task || catch_up) => Some(OwnerInput::Continue),
             }
         });
         if deliveries.is_closed() {
@@ -763,6 +769,25 @@ enum SubscriptionPhase {
 enum Dispatch {
     Frame(Function),
     Log { callback: Function, log: Table },
+}
+
+#[derive(Default)]
+struct OwnAppendFrontier(usize);
+
+fn record_append(lua: &Lua, position: NonZeroU64) -> mlua::Result<usize> {
+    let position = usize::try_from(position.get())
+        .map_err(|_| mlua::Error::runtime("append admission unknown: invalid position"))?;
+    if let Some(mut frontier) = lua.app_data_mut::<OwnAppendFrontier>() {
+        frontier.0 = frontier.0.max(position);
+    }
+    Ok(position)
+}
+
+fn fold_pending(lua: &Lua, dispatch: &Dispatch, folded: usize) -> bool {
+    matches!(dispatch, Dispatch::Log { .. })
+        && lua
+            .app_data_ref::<OwnAppendFrontier>()
+            .is_some_and(|frontier| frontier.0 > folded)
 }
 
 fn log_is_live(lua: &Lua) -> bool {
