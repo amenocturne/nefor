@@ -17,19 +17,20 @@
 //! 4. Report every plugin-process termination as one typed lifecycle fact to Lua.
 //!    Reporting carries no shutdown policy; composition explicitly requests shutdown.
 //!
-//! All NCP protocol handling (ready handshake, replay-on-attach, system
-//! message dispatch, error-code classification) has moved to the user's
-//! `examples/nefor-agent/init.lua`. The broker does not parse the body of an inbound
-//! line — raw bytes in, raw bytes out. The broker is session-blind: it
+//! Ordinary NCP ingress is raw and composition handles readiness, replay
+//! and publication. Only the explicitly owned executor has a private append
+//! request and outcome on its managed NCP stdio. The broker is session-blind: it
 //! does not own any session id, does not write any jsonl file, and does
 //! not know what a "session" is. Cross-run resumption / log persistence
 //! / replay are owned by `lua/libs/sessions`.
 
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nefor_protocol::{PluginName, Timestamp};
+use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
+use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::event_log::{LogEntry, Origin};
@@ -193,7 +194,6 @@ impl EngineOps for BrokerOps {
     }
 
     fn send(&self, target: SendTarget, payload: String) -> Result<usize, AdmissionError> {
-        let payload = admit_frame(payload)?;
         // Post-callback-refactor: `send` is pure emission. It appends a
         // canonical Step entry to the bus log; routing is owned entirely by
         // Lua wrappers (their `to_plugin` callbacks call
@@ -205,24 +205,11 @@ impl EngineOps for BrokerOps {
         // tail). Doing the dispatch synchronously inside `send` would
         // deadlock if a dispatch handler in turn called `send` — it would
         // re-enter the lock the broker holds while iterating.
-        let ts = Timestamp::now();
-        let target_name = match &target {
+        let target = match target {
             SendTarget::Broadcast => None,
-            SendTarget::Targeted(name) => Some(name.clone()),
+            SendTarget::Targeted(name) => Some(name),
         };
-        let entry = LogEntry {
-            historical: false,
-            ts: ts.to_iso8601(),
-            origin: Origin::Step,
-            target: target_name,
-            payload,
-        };
-        let mut guard = match self.shared.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.event_log.push(entry);
-        Ok(guard.event_log.len())
+        append_step(&self.shared, target, payload, &Timestamp::now())
     }
 
     fn deliver(&self, target: PluginName, payload: String) -> Result<(), AdmissionError> {
@@ -275,6 +262,25 @@ impl EngineOps for BrokerOps {
         conn.send(ConnectionOutbound::SendLosslessBatch(lines))
             .map_err(|_| AdmissionError::WriterClosed(target.to_string()))
     }
+}
+
+// The in-process send and owned executor append have the same commit point.
+fn append_step(
+    shared: &Mutex<BrokerShared>,
+    target: Option<PluginName>,
+    payload: String,
+    ts: &Timestamp,
+) -> Result<usize, AdmissionError> {
+    let payload = admit_frame(payload)?;
+    let mut guard = lock_shared(shared);
+    guard.event_log.push(LogEntry {
+        historical: false,
+        ts: ts.to_iso8601(),
+        origin: Origin::Step,
+        target,
+        payload,
+    });
+    Ok(guard.event_log.len())
 }
 
 fn with_trailing_newline(mut s: String) -> String {
@@ -356,9 +362,32 @@ pub struct Broker {
     abnormal_exits: Arc<std::sync::Mutex<Vec<(String, &'static str)>>>,
 }
 
+const EXECUTOR_APPEND: &str = "engine.executor.append";
+const EXECUTOR_APPEND_OUTCOME: &str = "engine.executor.append_outcome";
+
+fn decode_executor_event(line: &str) -> Option<serde_json::Map<String, Value>> {
+    let Body::Event(mut request) = PluginOutgoing::parse_line(line).ok()?.body else {
+        return None;
+    };
+    if request.len() != 3 || request.get("kind")?.as_str()? != EXECUTOR_APPEND {
+        return None;
+    }
+    let Value::Object(event) = request.remove("event")? else {
+        return None;
+    };
+    match event.get("kind").and_then(Value::as_str) {
+        Some(EXECUTOR_APPEND | EXECUTOR_APPEND_OUTCOME) => None,
+        _ => Some(event),
+    }
+}
+
 struct OwnedExecutor {
     connection: ConnectionId,
     outcome: Option<ExitOutcome>,
+    // Strictly rising positive IDs on this connection only. No receipt cache
+    // and no re-execution for a repeated ID, including after a lost reply.
+    last_append_id: Option<NonZeroU64>,
+    writer: mpsc::UnboundedSender<ConnectionOutbound>,
 }
 
 /// The executor wait observation and the independent result of draining peers.
@@ -546,6 +575,14 @@ impl Broker {
             self.executor.is_none(),
             "attach ordinary peers before declaring the executor"
         );
+        self.attach_managed_transport(transport, name).0
+    }
+
+    fn attach_managed_transport(
+        &mut self,
+        transport: Transport,
+        name: PluginName,
+    ) -> (ConnectionId, mpsc::UnboundedSender<ConnectionOutbound>) {
         let id = ConnectionId::next();
         let log_label = name.as_str().to_owned();
         let (send_tx, send_rx) = mpsc::unbounded_channel::<ConnectionOutbound>();
@@ -567,7 +604,7 @@ impl Broker {
 
         {
             let mut guard = lock_shared(&self.shared);
-            guard.conns.insert(name.clone(), send_tx);
+            guard.conns.insert(name.clone(), send_tx.clone());
         }
         self.conns_by_id.insert(
             id,
@@ -585,7 +622,7 @@ impl Broker {
                 terminate: transport.terminate,
             },
         );
-        id
+        (id, send_tx)
     }
 
     /// CLI-dispatch entry point. Drives the broker as in [`Broker::run`],
@@ -689,10 +726,12 @@ impl Broker {
             kind: PluginKind::Command(argv),
         };
         let transport = spawn_plugin(&spec)?;
-        let connection = self.attach_transport(transport, spec.name);
+        let (connection, writer) = self.attach_managed_transport(transport, spec.name);
         self.executor = Some(OwnedExecutor {
             connection,
             outcome: None,
+            last_append_id: None,
+            writer,
         });
         Ok(connection)
     }
@@ -921,7 +960,7 @@ impl Broker {
         // within a peer (we push in arrival order); cross-peer ordering
         // does not affect correctness because each peer's wrapper fires
         // independently.
-        let mut batched_lines: Vec<(PluginName, Vec<String>)> = Vec::new();
+        let mut batched_lines: Vec<(ConnectionId, PluginName, Vec<String>)> = Vec::new();
         // Closed messages dispatched after line batches flush. Each
         // connection id appears at most once — it's a teardown notice.
         let mut closed_msgs: Vec<(ConnectionId, ReaderEnd)> = Vec::new();
@@ -929,7 +968,7 @@ impl Broker {
         // Closing outbound delivery does not invalidate lines accepted from the reader.
         let accepted = &mut self.accepted_ingress_remaining;
         let mut sort = |conns: &HashMap<ConnectionId, ConnectionRecord>,
-                        batched: &mut Vec<(PluginName, Vec<String>)>,
+                        batched: &mut Vec<(ConnectionId, PluginName, Vec<String>)>,
                         closed: &mut Vec<(ConnectionId, ReaderEnd)>,
                         id: ConnectionId,
                         msg: ConnectionInbound| {
@@ -947,10 +986,10 @@ impl Broker {
             match msg {
                 ConnectionInbound::Line(line) if admit => {
                     let name = record.name.clone();
-                    if let Some((_, lines)) = batched.iter_mut().find(|(n, _)| n == &name) {
+                    if let Some((_, _, lines)) = batched.iter_mut().find(|(_, n, _)| n == &name) {
                         lines.push(line);
                     } else {
-                        batched.push((name, vec![line]));
+                        batched.push((id, name, vec![line]));
                     }
                 }
                 ConnectionInbound::Line(_) => {}
@@ -989,17 +1028,42 @@ impl Broker {
         // `nefor.engine.send`. Only published emissions land in the
         // event log — symmetric for plugin-emitted and Lua-emitted bus
         // events.
-        for (name, lines) in batched_lines {
-            if lines.is_empty() {
+        for (id, name, lines) in batched_lines {
+            if !self
+                .executor
+                .as_ref()
+                .is_some_and(|exec| exec.connection == id)
+            {
+                self.dispatch_plugin_lines(&name, &lines);
                 continue;
             }
-            if let Err(e) = self.host.invoke_from_plugin_batch(name.as_str(), &lines) {
-                tracing::error!(
-                    error = %e,
-                    peer = %name.as_str(),
-                    "invoke_from_plugin_batch errored at VM level",
-                );
+            // Legacy executor traffic (e.g. ready) keeps its place relative
+            // to private requests, without splitting any ordinary peer batch.
+            let mut raw = Vec::new();
+            for line in lines {
+                let parsed = serde_json::from_str::<Value>(&line).ok();
+                let body = parsed.as_ref().and_then(|env| env.get("body"));
+                match body
+                    .and_then(|body| body.get("kind"))
+                    .and_then(Value::as_str)
+                {
+                    Some(EXECUTOR_APPEND) => {
+                        self.dispatch_plugin_lines(&name, &raw);
+                        raw.clear();
+                        if let Some(request_id) = body
+                            .and_then(|b| b.get("request_id"))
+                            .and_then(Value::as_u64)
+                            .and_then(NonZeroU64::new)
+                        {
+                            self.handle_executor_append(id, request_id, &line);
+                        }
+                    }
+                    // A child never supplies its own append outcome.
+                    Some(EXECUTOR_APPEND_OUTCOME) => {}
+                    _ => raw.push(line),
+                }
             }
+            self.dispatch_plugin_lines(&name, &raw);
         }
 
         // After every peer's batch has fired, drain any new tail entries
@@ -1009,6 +1073,65 @@ impl Broker {
         self.drain_pending_dispatch();
 
         closed_msgs
+    }
+
+    fn dispatch_plugin_lines(&self, name: &PluginName, lines: &[String]) {
+        if lines.is_empty() {
+            return;
+        }
+        if let Err(e) = self.host.invoke_from_plugin_batch(name.as_str(), lines) {
+            tracing::error!(error = %e, peer = %name, "invoke_from_plugin_batch errored at VM level");
+        }
+    }
+
+    /// Private NCP event: {kind: engine.executor.append, request_id, event},
+    /// with `event` the application body, not a peer-stamped envelope.
+    /// The requester waits for the engine's append_outcome on the same
+    /// connection and ID. EOF or deadline without it is unknown: don't
+    /// resubmit or infer success from a delivery or a pipe write.
+    fn handle_executor_append(&mut self, id: ConnectionId, request_id: NonZeroU64, line: &str) {
+        let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
+            return;
+        };
+        let Some(record) = self.conns_by_id.get(&id) else {
+            return;
+        };
+        if self.accepted_ingress_remaining.is_some() || record.closing {
+            return;
+        }
+        // Do not reply to a stale ID: that reply could be mistaken for the
+        // still-pending original. Invalid fresh requests also consume their ID.
+        if Some(request_id) <= executor.last_append_id {
+            return;
+        }
+        executor.last_append_id = Some(request_id);
+        let ts = Timestamp::now();
+        let outcome = match decode_executor_event(line) {
+            Some(event) => {
+                let payload = Envelope::event(record.name.clone(), ts.clone(), event).to_line();
+                match append_step(&self.shared, None, payload, &ts) {
+                    Ok(position) => json!({"kind": "appended", "position": position}),
+                    Err(_) => json!({"kind": "rejected", "reason": "invalid_frame"}),
+                }
+            }
+            None => json!({"kind": "rejected", "reason": "invalid_request"}),
+        };
+        let reply = Envelope::event(
+            PluginName::engine(),
+            ts,
+            serde_json::Map::from_iter([
+                ("kind".into(), EXECUTOR_APPEND_OUTCOME.into()),
+                ("request_id".into(), request_id.get().into()),
+                ("outcome".into(), outcome),
+            ]),
+        );
+        // Reply on this launch's writer, not a name-based route. Failure
+        // never rolls back the append or triggers another send.
+        let _ = executor
+            .writer
+            .send(ConnectionOutbound::Send(with_trailing_newline(
+                reply.to_line(),
+            )));
     }
 
     async fn handle_reader_closes(&mut self, closed_msgs: Vec<(ConnectionId, ReaderEnd)>) {
@@ -1389,7 +1512,7 @@ fn process_fact_body(plugin: String, outcome: ExitOutcome) -> serde_json::Value 
     })
 }
 
-fn lock_shared(m: &Arc<Mutex<BrokerShared>>) -> std::sync::MutexGuard<'_, BrokerShared> {
+fn lock_shared(m: &Mutex<BrokerShared>) -> std::sync::MutexGuard<'_, BrokerShared> {
     match m.lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
@@ -1505,6 +1628,154 @@ mod tests {
     #[cfg(unix)]
     fn shell_argv(script: &str) -> Vec<String> {
         vec!["/bin/sh".into(), "-c".into(), script.into()]
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn owned_executor_append_receipt_names_the_authoritative_row() {
+        let shared = shared_state();
+        let host = build_host(
+            &shared,
+            r#"
+            function dispatch(log) end
+            function invoke_from_plugin(source, payload)
+                if source == 'lua-executor' then
+                    nefor.engine.send('{"body":{"kind":"fixture.prior"}}')
+                    nefor.engine.deliver(source, 'legacy')
+                    nefor.engine.deliver('declared-worker', 'start')
+                end
+            end
+            "#,
+        );
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let (mut peer, transport) = make_transport();
+        broker.attach_transport(transport, pn("lua-executor"));
+        let connection = broker
+            .declare_lua_executor(
+                pn("declared-worker"),
+                shell_argv(
+                    r#"
+            IFS= read -r line && [ "$line" = start ] || exit 91
+            request='{"type":"event","body":{"kind":"engine.executor.append","request_id":7,"event":{"kind":"fixture.effect"}}}'
+            printf '%s\n' "$request"
+            IFS= read -r line || exit 92
+            for field in '"type":"event"' '"from":"engine"' '"kind":"engine.executor.append_outcome"' '"request_id":7' '"kind":"appended"' '"position":2'; do
+                case "$line" in *"$field"*) ;; *) exit 93 ;; esac
+            done
+            # A stale ID is ignored, not resent or answered as if it were new.
+            printf '%s\n' "$request"
+            printf '%s\n' '{"type":"event","from":"other","body":{"kind":"engine.executor.append","request_id":8,"event":{"kind":"fixture.denied"}}}'
+            IFS= read -r line || exit 94
+            for field in '"request_id":8' '"kind":"rejected"' '"reason":"invalid_request"'; do
+                case "$line" in *"$field"*) ;; *) exit 95 ;; esac
+            done
+            case "$line" in *'"position"'*) exit 96 ;; esac
+            exit 0
+            "#,
+                ),
+            )
+            .unwrap();
+        let peer = async {
+            // Same request and ID, but only the declared connection can append.
+            send_line(&mut peer, r#"{"type":"event","body":{"kind":"engine.executor.append","request_id":7,"event":{"kind":"fixture.effect"}}}"#).await;
+            assert_eq!(recv_line(&mut peer).await.as_deref(), Some("legacy"));
+            assert_eq!(recv_line(&mut peer).await, None);
+            peer.writer.shutdown().await.unwrap();
+        };
+        let (stop, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(broker.run(), peer)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            stop,
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                connection,
+                outcome: Some(ExitOutcome::CleanExit),
+                forced: false,
+            })
+        );
+        let state = lock_shared(&shared);
+        let rows: Vec<_> = state
+            .event_log
+            .iter()
+            .filter(|row| row.origin == Origin::Step)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        let row = &state.event_log[1];
+        let envelope = Envelope::parse_line(&row.payload).unwrap();
+        assert_eq!(envelope.from, pn("declared-worker"));
+        assert_eq!(envelope.ts.to_iso8601(), row.ts);
+        assert!(matches!(envelope.body, Body::Event(ref body) if body["kind"] == "fixture.effect"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn owned_executor_append_lost_reply_leaves_one_row_and_unknown() {
+        let shared = shared_state();
+        let host = build_host(
+            &shared,
+            r#"
+            function dispatch(log) end
+            function invoke_from_plugin(source, payload)
+                assert(source == 'worker' and payload == 'fixture.unknown')
+                nefor.engine.deliver('witness', payload)
+            end
+            "#,
+        );
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let (mut witness, transport) = make_transport();
+        broker.attach_transport(transport, pn("witness"));
+        let connection = broker
+            .declare_lua_executor(
+                pn("worker"),
+                shell_argv(
+                    r#"
+            # Lose the reader before submission so the reply cannot arrive.
+            exec 0</dev/null
+            printf '%s\n' '{"type":"event","body":{"kind":"engine.executor.append","request_id":1,"event":{"kind":"fixture.effect"}}}'
+            IFS= read -r line && exit 97
+            printf '%s\n' 'fixture.unknown'
+            # Stay alive until the managed writer failure leads to owned reap.
+            exec /bin/sleep 30
+            "#,
+                ),
+            )
+            .unwrap();
+        let witness = async {
+            assert_eq!(
+                recv_line(&mut witness).await.as_deref(),
+                Some("fixture.unknown")
+            );
+            assert_eq!(recv_line(&mut witness).await, None);
+            witness.writer.shutdown().await.unwrap();
+        };
+        let (stop, ()) = tokio::time::timeout(Duration::from_secs(6), async {
+            tokio::join!(broker.run(), witness)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            stop,
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                connection,
+                outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
+                forced: true,
+            })
+        );
+        let facts = engine_facts(&shared);
+        assert!(facts.iter().any(
+            |fact| fact["kind"] == "engine.plugin_transport_failed" && fact["phase"] == "write"
+        ));
+        let state = lock_shared(&shared);
+        let rows: Vec<_> = state
+            .event_log
+            .iter()
+            .filter(|row| row.origin == Origin::Step)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        let envelope = Envelope::parse_line(&rows[0].payload).unwrap();
+        assert!(matches!(envelope.body, Body::Event(ref body) if body["kind"] == "fixture.effect"));
     }
 
     #[cfg(unix)]
