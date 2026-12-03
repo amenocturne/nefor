@@ -42,6 +42,7 @@ use crate::ncp::connection::{
     DEFAULT_QUEUE_CAPACITY,
 };
 use crate::ncp::transport::{ExitOutcome, Transport};
+use crate::ncp::{spawn_plugin, BrokerError, PluginKind, PluginSpec, TerminalMode};
 
 /// State the broker and the [`BrokerOps`] share: the engine's single source
 /// of truth for the bus-wide event log and the outbound-writer handle for
@@ -311,6 +312,9 @@ pub struct Broker {
     /// synchronously before plugin connections close.
     events_bus: Arc<EventBus>,
     conns_by_id: HashMap<ConnectionId, ConnectionRecord>,
+    executor: Option<OwnedExecutor>,
+    // Once loss is observed, only this fixed FIFO prefix may reach dispatch.
+    accepted_ingress_remaining: Option<usize>,
     /// Shared channel all per-connection readers drop messages onto.
     inbound_tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
     inbound_rx: mpsc::Receiver<(ConnectionId, ConnectionInbound)>,
@@ -352,8 +356,25 @@ pub struct Broker {
     abnormal_exits: Arc<std::sync::Mutex<Vec<(String, &'static str)>>>,
 }
 
+struct OwnedExecutor {
+    connection: ConnectionId,
+    outcome: Option<ExitOutcome>,
+}
+
+/// The executor wait observation and the independent result of draining peers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutorRunOutcome {
+    /// Identity of this launch's stdio connection, assigned by the broker.
+    pub connection: ConnectionId,
+    /// From the owned child's watcher only. `None` means no wait observation
+    /// arrived before the broker stopped; it is not an exit code or signal.
+    pub outcome: Option<ExitOutcome>,
+    /// Whether teardown required deadline escalation.
+    pub forced: bool,
+}
+
 /// Outcome of the broker's run loop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrokerStopReason {
     /// Shutdown completed without deadline escalation.
     Shutdown,
@@ -362,6 +383,8 @@ pub enum BrokerStopReason {
     ForcedShutdown,
     /// All connections exited and no shutdown was requested.
     AllPluginsGone,
+    /// The broker ended an explicitly declared executor run.
+    ExecutorEnded(ExecutorRunOutcome),
 }
 
 impl Broker {
@@ -399,6 +422,8 @@ impl Broker {
             runtime_callbacks,
             events_bus,
             conns_by_id: HashMap::new(),
+            executor: None,
+            accepted_ingress_remaining: None,
             inbound_tx,
             inbound_rx,
             exit_tx,
@@ -514,8 +539,13 @@ impl Broker {
     /// Attach an arbitrary transport to the broker under a pre-assigned
     /// plugin name. Returns the assigned [`ConnectionId`]. The broker
     /// does not wait for a ready handshake — the first inbound line flows
-    /// directly into the `dispatch` hook.
+    /// directly into the `dispatch` hook. Attach ordinary peers before
+    /// declaring the Lua executor.
     pub fn attach_transport(&mut self, transport: Transport, name: PluginName) -> ConnectionId {
+        assert!(
+            self.executor.is_none(),
+            "attach ordinary peers before declaring the executor"
+        );
         let id = ConnectionId::next();
         let log_label = name.as_str().to_owned();
         let (send_tx, send_rx) = mpsc::unbounded_channel::<ConnectionOutbound>();
@@ -626,12 +656,82 @@ impl Broker {
     /// Drive the broker until either all connections have left or a
     /// shutdown completes.
     pub async fn run(mut self) -> BrokerStopReason {
+        let stop = self.run_loop().await;
+        match self.executor.take() {
+            Some(executor) => BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                connection: executor.connection,
+                outcome: executor.outcome,
+                forced: stop == BrokerStopReason::ForcedShutdown,
+            }),
+            None => stop,
+        }
+    }
+
+    /// Launch one explicitly declared, detached Lua executor on managed NCP
+    /// stdio. Declare it after the other peers, then call [`Self::run`].
+    /// Its role is assigned here, never inferred from a name or a frame.
+    /// A failed spawn does not change the broker or declare an executor.
+    pub fn declare_lua_executor(
+        &mut self,
+        name: PluginName,
+        argv: Vec<String>,
+    ) -> Result<ConnectionId, BrokerError> {
+        if self.executor.is_some() || self.conns_by_id.values().any(|record| record.name == name) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("executor already declared or endpoint {name} already attached"),
+            )
+            .into());
+        }
+        let spec = PluginSpec {
+            name,
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(argv),
+        };
+        let transport = spawn_plugin(&spec)?;
+        let connection = self.attach_transport(transport, spec.name);
+        self.executor = Some(OwnedExecutor {
+            connection,
+            outcome: None,
+        });
+        Ok(connection)
+    }
+
+    fn observe_executor_loss(&mut self, id: ConnectionId) -> Option<&mut OwnedExecutor> {
+        let executor = self
+            .executor
+            .as_mut()
+            .filter(|executor| executor.connection == id)?;
+        self.accepted_ingress_remaining
+            .get_or_insert_with(|| self.inbound_rx.len());
+        Some(executor)
+    }
+
+    async fn run_loop(&mut self) -> BrokerStopReason {
         let mut shutdown_grace: Option<u64> = None;
         let mut shutdown_deadline: Option<Instant> = None;
         let mut forced_exit_deadline: Option<Instant> = None;
         let mut escalated = false;
+        let mut executor_drain_started = false;
 
         loop {
+            if let Some(accepted) = self
+                .accepted_ingress_remaining
+                .filter(|_| !executor_drain_started)
+            {
+                // The queue prefix is the transport's accepted input at the
+                // point of loss observation. Finish this prefix, then keep
+                // pumping the pipes for teardown without dispatching new work.
+                let closed = self.dispatch_inbound_batch(None, accepted);
+                executor_drain_started = true;
+                self.handle_reader_closes(closed).await;
+                if shutdown_grace.is_none() {
+                    const GRACE_MS: u64 = 2000;
+                    shutdown_grace = Some(GRACE_MS);
+                    shutdown_deadline = Some(Instant::now() + Duration::from_millis(GRACE_MS));
+                    self.begin_shutdown();
+                }
+            }
             // Synthetic engine envelopes (queued via `queue_engine_envelope`)
             // are flushed at the top of every tick so they route alongside
             // real inbound lines. Doing this before the `tokio::select!`
@@ -674,6 +774,9 @@ impl Broker {
                 forced_exit_deadline = Some(Instant::now() + Duration::from_secs(2));
             }
             if forced_exit_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                while let Ok((id, outcome)) = self.exit_rx.try_recv() {
+                    self.handle_exit(id, outcome).await;
+                }
                 self.account_unreaped_processes().await;
                 return BrokerStopReason::ForcedShutdown;
             }
@@ -824,16 +927,25 @@ impl Broker {
         let mut closed_msgs: Vec<(ConnectionId, ReaderEnd)> = Vec::new();
 
         // Closing outbound delivery does not invalidate lines accepted from the reader.
-        let sort = |conns: &HashMap<ConnectionId, ConnectionRecord>,
-                    batched: &mut Vec<(PluginName, Vec<String>)>,
-                    closed: &mut Vec<(ConnectionId, ReaderEnd)>,
-                    id: ConnectionId,
-                    msg: ConnectionInbound| {
+        let accepted = &mut self.accepted_ingress_remaining;
+        let mut sort = |conns: &HashMap<ConnectionId, ConnectionRecord>,
+                        batched: &mut Vec<(PluginName, Vec<String>)>,
+                        closed: &mut Vec<(ConnectionId, ReaderEnd)>,
+                        id: ConnectionId,
+                        msg: ConnectionInbound| {
+            let admit = match accepted {
+                None => true,
+                Some(0) => false,
+                Some(remaining) => {
+                    *remaining -= 1;
+                    true
+                }
+            };
             let Some(record) = conns.get(&id) else {
                 return;
             };
             match msg {
-                ConnectionInbound::Line(line) => {
+                ConnectionInbound::Line(line) if admit => {
                     let name = record.name.clone();
                     if let Some((_, lines)) = batched.iter_mut().find(|(n, _)| n == &name) {
                         lines.push(line);
@@ -841,6 +953,7 @@ impl Broker {
                         batched.push((name, vec![line]));
                     }
                 }
+                ConnectionInbound::Line(_) => {}
                 ConnectionInbound::Closed { reason } => {
                     closed.push((id, reason));
                 }
@@ -966,6 +1079,7 @@ impl Broker {
     }
 
     async fn handle_reader_closed(&mut self, id: ConnectionId, reason: ReaderEnd) {
+        self.observe_executor_loss(id);
         let kind = match reason {
             ReaderEnd::Eof => {
                 self.force_close(id);
@@ -1014,6 +1128,7 @@ impl Broker {
         let Some(reason) = self.take_writer_failure(id).await else {
             return false;
         };
+        self.observe_executor_loss(id);
         if let Some(record) = self.conns_by_id.get_mut(&id) {
             // Stop the reader before taking the snapshot: an in-progress poll
             // can still enqueue a line after abort is requested.
@@ -1029,6 +1144,7 @@ impl Broker {
     }
 
     fn transport_failed(&mut self, id: ConnectionId, phase: &str, kind: &str) {
+        self.observe_executor_loss(id);
         let Some(record) = self.conns_by_id.get_mut(&id) else {
             return;
         };
@@ -1097,6 +1213,9 @@ impl Broker {
     }
 
     async fn handle_exit(&mut self, id: ConnectionId, outcome: ExitOutcome) {
+        if let Some(executor) = self.observe_executor_loss(id) {
+            executor.outcome = Some(outcome.clone());
+        }
         let Some(record) = self.conns_by_id.get_mut(&id) else {
             return;
         };
@@ -1195,6 +1314,14 @@ impl Broker {
     async fn account_unreaped_processes(&mut self) {
         let ids: Vec<ConnectionId> = self.conns_by_id.keys().copied().collect();
         for id in ids {
+            if self
+                .conns_by_id
+                .get(&id)
+                .is_some_and(|record| record.pending_exit.is_some())
+            {
+                self.account_exit(id).await;
+                continue;
+            }
             self.settle_writer_failure(id).await;
             let Some(record) = self.conns_by_id.remove(&id) else {
                 continue;
@@ -1373,6 +1500,206 @@ mod tests {
 
     fn shared_state() -> Arc<StdMutex<BrokerShared>> {
         Arc::new(StdMutex::new(BrokerShared::new()))
+    }
+
+    #[cfg(unix)]
+    fn shell_argv(script: &str) -> Vec<String> {
+        vec!["/bin/sh".into(), "-c".into(), script.into()]
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn owned_executor_loss_drains_accepted_delivery_but_drops_post_cutoff_input() {
+        let shared = shared_state();
+        let host = build_host(
+            &shared,
+            r#"
+            function dispatch(log) end
+            function invoke_from_plugin(source, payload)
+                local body = nefor.json.decode(payload).body
+                nefor.engine.send(payload)
+                if source == 'executor' and body.kind == 'fixture.accepted' then
+                    nefor.engine.deliver('survivor', payload)
+                elseif source == 'survivor' and body.kind == 'fixture.go' then
+                    nefor.engine.deliver('executor', payload)
+                end
+            end
+        "#,
+        );
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let (mut survivor, transport) = make_transport();
+        let peer_id = broker.attach_transport(transport, pn("survivor"));
+        let connection = broker
+            .declare_lua_executor(
+                pn("executor"),
+                shell_argv(
+                    r#"
+            printf '%s\n' '{"body":{"kind":"fixture.accepted"}}'
+            IFS= read -r line || exit 99
+            kill -KILL "$$"
+        "#,
+                ),
+            )
+            .unwrap();
+        assert_ne!(peer_id, connection);
+        let peer = async {
+            assert_eq!(
+                recv_line(&mut survivor).await.as_deref(),
+                Some(r#"{"body":{"kind":"fixture.accepted"}}"#)
+            );
+            send_line(&mut survivor, r#"{"body":{"kind":"fixture.go"}}"#).await;
+            // EOF marks the cutoff without relying on process/timer scheduling.
+            assert_eq!(recv_line(&mut survivor).await, None);
+            send_line(&mut survivor, r#"{"body":{"kind":"fixture.new_work"}}"#).await;
+            survivor.writer.shutdown().await.unwrap();
+        };
+        let (stop, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(broker.run(), peer)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            stop,
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                connection,
+                outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
+                forced: false,
+            })
+        );
+        let kinds: Vec<_> = lock_shared(&shared)
+            .event_log
+            .iter()
+            .map(|row| {
+                serde_json::from_str::<serde_json::Value>(&row.payload).unwrap()["body"]["kind"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "fixture.accepted",
+                "fixture.go",
+                "engine.plugin_process_terminated"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn owned_executor_keeps_real_exit_code_when_survivor_needs_force() {
+        let shared = shared_state();
+        let host = build_host(&shared, "function dispatch(log) end");
+        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let spec = PluginSpec {
+            name: pn("survivor"),
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(shell_argv("kill -STOP $$")),
+        };
+        let transport = spawn_plugin(&spec).unwrap();
+        broker.attach_transport(transport, spec.name);
+        let connection = broker
+            .declare_lua_executor(pn("executor"), shell_argv("exit 23"))
+            .unwrap();
+        let stop = tokio::time::timeout(Duration::from_secs(5), broker.run())
+            .await
+            .unwrap();
+        assert_eq!(
+            stop,
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                connection,
+                outcome: Some(ExitOutcome::ExitCode(23)),
+                forced: true,
+            })
+        );
+        let facts = engine_facts(&shared);
+        assert_eq!(facts.len(), 2);
+        for (name, outcome) in [
+            (
+                "executor",
+                serde_json::json!({"kind": "exit_code", "code": 23}),
+            ),
+            (
+                "survivor",
+                serde_json::json!({"kind": "signal", "signal": libc::SIGKILL}),
+            ),
+        ] {
+            let fact = facts.iter().find(|fact| fact["plugin"] == name).unwrap();
+            assert_eq!(fact["outcome"], outcome);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn owned_executor_runner_cleans_up_its_own_group() {
+        let shared = shared_state();
+        let host = build_host(&shared, "function dispatch(log) end");
+        let mut broker = Broker::new(shared, host);
+        // The helper inherits stdout. The ordinary runner must close that
+        // pipe by cleaning up the owned group, not by broker grace expiry.
+        let connection = broker
+            .declare_lua_executor(pn("executor"), shell_argv("/bin/sleep 30 & exit 17"))
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), broker.run())
+                .await
+                .unwrap(),
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                connection,
+                outcome: Some(ExitOutcome::ExitCode(17)),
+                forced: false,
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn owned_executor_eof_is_not_an_exit_status() {
+        let shared = shared_state();
+        let host = build_host(&shared, "function dispatch(log) end");
+        let mut broker = Broker::new(shared, host);
+        let connection = broker
+            .declare_lua_executor(
+                pn("executor"),
+                shell_argv("exec 1>&-; while read -r line; do :; done; exit 31"),
+            )
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), broker.run())
+                .await
+                .unwrap(),
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                connection,
+                outcome: Some(ExitOutcome::ExitCode(31)),
+                forced: false,
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn owned_executor_declaration_rejects_reuse_and_failed_spawn_is_not_wait() {
+        let shared = shared_state();
+        let host = build_host(&shared, "function dispatch(log) end");
+        let mut broker = Broker::new(shared, host);
+        let (peer, transport) = make_transport();
+        broker.attach_transport(transport, pn("lua-executor"));
+        assert!(
+            matches!(broker.declare_lua_executor(pn("lua-executor"), shell_argv("exit 9")), Err(BrokerError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        assert!(matches!(
+            broker.declare_lua_executor(pn("other"), vec![]),
+            Err(BrokerError::Spawn { .. })
+        ));
+        // Merely using the executor-like name doesn't give a regular peer the role.
+        drop(peer);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), broker.run())
+                .await
+                .unwrap(),
+            BrokerStopReason::AllPluginsGone
+        );
     }
 
     // --- tests ---------------------------------------------------------
