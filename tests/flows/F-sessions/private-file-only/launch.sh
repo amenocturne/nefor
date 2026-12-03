@@ -24,16 +24,16 @@ end
 PY
 
 launch() {
-  local work=$1; shift
+  local work=$1 boot_model=$2; shift 2
   mkdir -p "$work"/{home,data/bin,sessions,cache,config}
   ln -s "$NEFOR_FLOW_BIN" "$work/data/bin/nefor-engine"
   ln -s "$CARGO_TARGET_DIR/debug/nefor-tui" "$work/data/bin/nefor-tui"
   (cd "$work"; HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
     XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state" NEFOR_DATA_DIR="$work/data" \
-    NEFOR_SESSIONS_DIR="$work/sessions" "$CARGO_TARGET_DIR/debug/nefor-wrapper" \
+    NEFOR_DEFAULT_MODEL="$boot_model" NEFOR_SESSIONS_DIR="$work/sessions" "$CARGO_TARGET_DIR/debug/nefor-wrapper" \
     "$work/data" "$fixture" "$fixture/chat/init.lua" -- "$@")
 }
-NEFOR_DEFAULT_MODEL=file-origin-model launch "$workspace/live"
+launch "$workspace/live" file-origin-model
 shopt -s nullglob
 sessions=("$workspace/live/sessions"/*.jsonl)
 [[ ${#sessions[@]} == 1 ]]
@@ -53,7 +53,7 @@ for ((i=0; i<200; i++)); do
   sleep 0.05
 done
 [[ $ready == 1 ]]
-NEFOR_DEFAULT_MODEL=boot-default-model launch "$workspace/reopened" --resume "${name%.jsonl}"
+launch "$workspace/reopened" boot-default-model --resume "${name%.jsonl}"
 [[ ! -e "$workspace/reopened/provider-requests" ]]
 jq -e --slurpfile before "$local_tmp/before.json" '
   . == $before[0] and .model == "file-origin-model" and
