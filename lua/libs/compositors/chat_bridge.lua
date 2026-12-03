@@ -7,6 +7,7 @@
 -- loaded by the nefor-tui binary itself; the two run in different
 -- processes and share no Lua state.
 
+local ncp = require("core.ncp")
 local replay = require("libs.sessions.replay")
 local session_protocol = require("nefor.session_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
@@ -67,7 +68,7 @@ function M.prepare_wires(route)
     local readers = { step = replay.reader(), attach = replay.reader() }
     return function(payload, target, derived, check)
       local ok, env = pcall(json.decode, payload)
-      if not ok or type(env) ~= "table" or env.type ~= "event" or type(env.body) ~= "table" then return end
+      if not ok or not ncp.step_event(env) then return end
       local row = { origin = "step", target = target }
       local wires = {}
       for _, origin in ipairs({ "step", "attach" }) do

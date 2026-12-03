@@ -93,6 +93,14 @@ local replay = require("libs.sessions.replay")
 local private_action_marker = require("nefor.action_protocol").pending_result_kind
 local private_tool_marker = require("nefor.tool_protocol").pending_result_kind
 
+-- Common eligibility before application routing in either scan. The live
+-- private-tool reply exception is applied separately, only for MAG.
+function M.step_event(env)
+  return type(env) == "table" and env.type == "event" and type(env.body) == "table"
+    and env.body.kind ~= private_action_marker
+end
+
+
 local M = {}
 
 -- Protocol constants.
@@ -450,9 +458,7 @@ replay_prior_events = function(target, current_log)
       -- emissions for other peers are not for this attacher.
       if entry.target == nil or entry.target == target then
         local decoded = select(1, try_decode(entry.payload))
-        if type(decoded) == "table" and decoded.type == "event"
-            and type(decoded.body) == "table" and decoded.body.kind ~= private_action_marker
-            and decoded.body.kind ~= private_tool_marker then
+        if M.step_event(decoded) and decoded.body.kind ~= private_tool_marker then
           local current_replay, frame = history(entry, decoded)
           local session_control = replay.bus_control(entry, decoded)
           if dispatch_route and not call_route(dispatch_route, dispatch_route_with_index, decoded, target, "attach", index) then goto next_entry end
@@ -758,8 +764,7 @@ function M.dispatch(current_log, route, with_index)
       end
     elseif entry.origin == "step" then
       local decoded = select(1, try_decode(entry.payload))
-      if type(decoded) == "table" and decoded.type == "event"
-          and type(decoded.body) == "table" and decoded.body.kind ~= private_action_marker then
+      if M.step_event(decoded) then
         local from = (type(decoded.from) == "string") and decoded.from or "engine"
         local session_control = replay.bus_control(entry, decoded)
         local original_broadcast_step = replay.original_broadcast_step(entry)
