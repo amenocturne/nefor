@@ -9,6 +9,11 @@
 //! `nefor.fs.temp_dir(parent) -> path | nil, err` atomically creates a
 //! unique directory in an existing parent. The caller must move or remove it.
 //!
+//! `nefor.fs.open_verified_append(path, chunks)` returns an append-only handle
+//! (`write`, `flush`, `close`) or nil and an error. It checks the complete byte
+//! sequence through the same file descriptor, without creating or changing it.
+//! It does not lock the file against external edits.
+//!
 //! `nefor.fs.list_dir(path) -> { { name=string, is_dir=bool }, ... } | nil, err`
 //! enumerates a directory non-recursively, skipping `.` / `..`. `is_dir`
 //! follows symlinks (matches the convention `nefor.fs.is_dir` already
@@ -21,12 +26,84 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::io::{self, Read, Write};
 use std::os::unix::fs as unix_fs;
 use std::path::{Path, PathBuf};
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, UserData, UserDataMethods};
 
 use crate::paths::DataDir;
+
+struct AppendFile(Option<fs::File>);
+
+impl UserData for AppendFile {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("write", |_, this, bytes: mlua::String| {
+            Ok(io_status(
+                this.file()
+                    .and_then(|file| file.write_all(&bytes.as_bytes())),
+            ))
+        });
+        methods.add_method_mut("flush", |_, this, ()| {
+            Ok(io_status(this.file().and_then(Write::flush)))
+        });
+        methods.add_method_mut("close", |_, this, ()| Ok(this.0.take().is_some()));
+    }
+}
+
+impl AppendFile {
+    fn file(&mut self) -> io::Result<&mut fs::File> {
+        self.0
+            .as_mut()
+            .ok_or_else(|| io::Error::other("file is closed"))
+    }
+}
+
+fn io_status(result: io::Result<()>) -> (Option<bool>, Option<String>) {
+    match result {
+        Ok(()) => (Some(true), None),
+        Err(err) => (None, Some(err.to_string())),
+    }
+}
+
+// Verify through the append descriptor itself, with no create or truncate.
+// This is an observation at acquisition, not an exclusion of other writers.
+fn open_verified_append(
+    path: &Path,
+    prefix: Table,
+) -> mlua::Result<(Option<AppendFile>, Option<String>)> {
+    let mut file = match fs::OpenOptions::new().read(true).append(true).open(path) {
+        Ok(file) => file,
+        Err(err) => return Ok((None, Some(err.to_string()))),
+    };
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Ok((None, Some("not a regular file".to_owned())));
+    }
+    let changed = || {
+        (
+            None,
+            Some("file bytes changed before append acquisition".to_owned()),
+        )
+    };
+    let mut buffer = [0; 8192];
+    for value in prefix.sequence_values::<mlua::String>() {
+        let bytes = value?;
+        for part in bytes.as_bytes().chunks(buffer.len()) {
+            let actual = &mut buffer[..part.len()];
+            match file.read_exact(actual) {
+                Ok(()) if actual == part => {}
+                Ok(()) => return Ok(changed()),
+                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(changed()),
+                Err(err) => return Ok((None, Some(err.to_string()))),
+            }
+        }
+    }
+    match file.read(&mut buffer[..1]) {
+        Ok(0) => Ok((Some(AppendFile(Some(file))), None)),
+        Ok(_) => Ok(changed()),
+        Err(err) => Ok((None, Some(err.to_string()))),
+    }
+}
 
 /// Install `nefor.fs.*` onto `nefor_tbl`.
 ///
@@ -162,6 +239,13 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
     )?;
 
     fs_tbl.set(
+        "open_verified_append",
+        lua.create_function(|_, (path, contents): (String, Table)| {
+            open_verified_append(Path::new(&path), contents)
+        })?,
+    )?;
+
+    fs_tbl.set(
         "write_file",
         lua.create_function(|lua, (path, content): (String, String)| {
             ok_or_err(lua, fs::write(&path, content))
@@ -255,6 +339,42 @@ mod tests {
         let lua = setup_with_data_dir(PathBuf::from("/some/explicit/data"));
         let got: String = lua.load("return nefor.fs.data_root()").eval().unwrap();
         assert_eq!(got, "/some/explicit/data");
+    }
+
+    #[test]
+    fn verified_append_requires_same_complete_bytes_and_never_creates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("file");
+        let lua = setup();
+        lua.globals().set("path", path.to_str().unwrap()).unwrap();
+        lua.load(r#"assert(not nefor.fs.open_verified_append(path, {}))"#)
+            .exec()
+            .unwrap();
+        assert!(!path.exists());
+        fs::write(&path, b"alpha\nbeta\n").unwrap();
+        lua.load(
+            r#"
+            local open = nefor.fs.open_verified_append
+            assert(not open(path, {"alpha\n"}))
+            assert(not open(path, {"alpha\n", "xxxx\n"}))
+            assert(not open(path, {"alpha\n", "beta\n", "more"}))
+        "#,
+        )
+        .exec()
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"alpha\nbeta\n");
+        lua.load(
+            r#"
+            local f = assert(nefor.fs.open_verified_append(path, {"alpha\n", "beta\n"}))
+            assert(f:write("again\n"))
+            assert(f:flush())
+            assert(f:close())
+            assert(not f:write("too late"))
+        "#,
+        )
+        .exec()
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"alpha\nbeta\nagain\n");
     }
 
     #[test]

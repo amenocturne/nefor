@@ -572,13 +572,15 @@ local function new(options, test_hooks)
     return false
   end
 
-  local function read_import(reader, total, target_session_id, validate_import, encode_replay_start)
+  local function read_import(reader, total, target_session_id, validate_import, encode_replay_start, verify_append)
     local ok, snapshot = pcall(function()
       -- The append-only writer assumes a complete, newline-terminated prefix.
+      local journal = verify_append and {}
       local function read_row(index)
         local line = reader:read("*L")
         if not line then error("cannot read session JSONL line " .. index, 0) end
         if line:sub(-1) ~= "\n" then error("unterminated session JSONL line " .. index, 0) end
+        if journal then journal[index] = line end
         local decoded, row = pcall(json.decode, line)
         if not decoded then error("invalid JSON at session line " .. index, 0) end
         return row
@@ -618,7 +620,7 @@ local function new(options, test_hooks)
       end
       assert(offsets[#rows] == total, "session file changed during import")
       validate_import(rows, null)
-      return { rows = rows, offsets = offsets, operations = operations }
+      return { rows = rows, offsets = offsets, operations = operations, journal = journal }
     end)
     if not ok then return nil, "Session import failed: " .. tostring(snapshot) end
     return snapshot
@@ -699,7 +701,7 @@ local function new(options, test_hooks)
         end
       end
       snapshot, import_error = read_import(reader, total, target_session_id, validate,
-        encode_replay_start)
+        encode_replay_start, true)
       reader:close()
       reader = nil
       if not snapshot then
@@ -707,7 +709,14 @@ local function new(options, test_hooks)
         return nil
       end
     end
-    local fh, err, had_content = open_session_file(acquired.path, target_session_id)
+    local fh, err, had_content
+    if snapshot then
+      fh, err = nefor.fs.open_verified_append(acquired.path, snapshot.journal)
+      snapshot.journal = nil
+      had_content = true
+    else
+      fh, err, had_content = open_session_file(acquired.path, target_session_id)
+    end
     if not fh then
       if reader then reader:close() end
       if nefor.log then nefor.log.error("sessions.resume: failed to open session file", {

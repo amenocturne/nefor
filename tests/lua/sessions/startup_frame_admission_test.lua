@@ -21,6 +21,13 @@ io.open = function(name, mode)
   if mode == "a" then writers = writers + 1 end
   return real_open(name, mode)
 end
+nefor.fs.open_verified_append = function(name, chunks)
+  local reader = assert(real_open(name, "r"))
+  local same = reader:read("*a") == table.concat(chunks)
+  reader:close()
+  if not same then return nil, "file bytes changed before append acquisition" end
+  return io.open(name, "a")
+end
 engine.check_log_entry = function(entry) assert(type(entry.payload) == "string") end
 local deny = "saved"
 engine.check_frame = function(frame, target)
