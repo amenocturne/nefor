@@ -40,6 +40,8 @@ def main(launcher, driver, root):
     sessions.mkdir()
     env = {**os.environ, 'TMPDIR': 's', 'NEFOR_SESSIONS_DIR': str(sessions),
            'NEFOR_TEST_FAST_MOCK': '1', 'NEFOR_LOG_STDERR': '',
+           'NEFOR_DEFAULT_PROVIDER': 'mock-plugin', 'NEFOR_DEFAULT_MODEL': 'mock-model',
+           'NEFOR_ENABLE_CHATGPT': '0', 'NEFOR_ENABLE_OLLAMA': '0', 'NEFOR_ENABLE_OPENROUTER': '0',
            'NEFOR_MOCK_PROVIDER_SCRIPT': str(REPO / 'tests/flows/F-startup/provider.lua')}
 
     def scenario(name, args, steps, *, handoffs=0, raw=False):
