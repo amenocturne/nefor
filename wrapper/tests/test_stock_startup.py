@@ -156,10 +156,10 @@ def main(launcher, driver, root):
         bad_stamp = sessions / 'bad-stamp.jsonl'
         rows = [json.loads(line) for line in prefix.replace(journal.stem.encode(), bad_stamp.stem.encode()).splitlines()]
         for row in rows[1:]:
-            env = json.loads(row['payload'])
-            if env.get('from') == 'conversation-manager' and env['body']['kind'] == 'conversation.fact.recorded':
-                env['ts'] = 'not-a-timestamp'
-                row['payload'] = json.dumps(env)
+            recorded = json.loads(row['payload'])
+            if recorded.get('from') == 'conversation-manager' and recorded['body']['kind'] == 'conversation.fact.recorded':
+                recorded['ts'] = 'not-a-timestamp'
+                row['payload'] = json.dumps(recorded)
                 break
         else:
             raise AssertionError('missing recorded fact in stock journal')
