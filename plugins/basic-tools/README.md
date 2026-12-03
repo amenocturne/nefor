@@ -86,8 +86,11 @@ it with an explicit error when the active model does not support image input.
 
 - `write_file` — with `path` and `new_string`, create or overwrite a complete
   text file; add non-empty `old_string` to replace exactly one match in an
-  existing UTF-8 file. An empty `new_string` is valid in both forms. The tool
-  has no `cwd`, mode, action, or model-controlled policy fields.
+  existing UTF-8 file. An empty `new_string` is valid in both forms. The native
+  capability has no `cwd`, mode, action, or model-controlled policy fields.
+  The model-facing Lua tool accepts an optional absolute `cwd` for relative
+  destinations and passes the resulting path, not `cwd`, to native preparation.
+  Selecting a caller root does not grant write permission.
 
 ### Process capabilities
 
