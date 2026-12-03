@@ -43,8 +43,8 @@ check-test-lanes:
     tools/check-test-lanes.sh
 
 # Remove landed, unused linked worktrees under the primary .worktrees/ (--dry-run previews). Only untracked files under plugins/mag/output-drafts/ and Git-ignored files under root target/ or tmp/ are disposable, even if handwritten; tracked files under root tmp/ and other local changes keep the worktree.
-[positional-arguments]
 # Landed means reachable from local main or all otherwise-missing commits have equivalent patches.
+[positional-arguments]
 prune-worktrees *args:
     @BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun --no-env-file "{{justfile_directory()}}/tools/prune-worktrees.ts" "$@"
 
