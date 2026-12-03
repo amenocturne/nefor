@@ -472,7 +472,7 @@ local function new(options, test_hooks)
           if source_producer_id ~= chunk_producer_id and #replay_entries > 0 then break end
           chunk_producer_id = source_producer_id
         elseif kind == "send" then
-          replay_entries[#replay_entries + 1] = { payload = payload, target = value }
+          replay_entries[#replay_entries + 1] = { payload = payload, target = value, line = snapshot and row_index + 1 }
         end
         if after - chunk_start >= REPLAY_CHUNK_BYTES then break end
       end
@@ -488,7 +488,7 @@ local function new(options, test_hooks)
 
   local function chunk_frames(entries, source, progress, session_id, request_id, resume_id, total, control, emit)
     control(replay_start(session_id, request_id, resume_id, total, source))
-    for _, entry in ipairs(entries) do emit(entry.payload, entry.target) end
+    for _, entry in ipairs(entries) do emit(entry.payload, entry.target, entry.line) end
     control(session_protocol.replay_end {
       session_id = session_id, request_id = request_id, resume_id = resume_id,
     })
@@ -679,8 +679,8 @@ local function new(options, test_hooks)
     repeat
       local entries, source, complete, progress, row_index = next_chunk()
       local chunk = {}
-      local function emit(payload, target)
-        chunk[#chunk + 1] = { payload = payload, target = target, line = line }
+      local function emit(payload, target, saved_line)
+        chunk[#chunk + 1] = { payload = payload, target = target, line = saved_line }
       end
       chunk_frames(entries, source, progress, id, request_id, resume_id, total,
         function(body) chunk[#chunk + 1] = wire(line, body) end, emit)
@@ -839,7 +839,8 @@ end
           if not started then state.current_session_id = nil end
           local message = ("Session reconstruction is incomplete: %s%s rejected%s. Use /resume or /new to recover.")
             :format(stage, line and (" at session line " .. line) or "",
-              failure and (" (" .. failure.code .. ")") or "")
+              failure and (": " .. (type(failure) == "table" and (failure.code .. ": " .. failure.message)
+                or tostring(failure))) or "")
           local body = session_protocol.transition_failed {
             operation = "resume", request_id = request_id, session_id = target_session_id,
             message = message, resume_id = started and resume_id or requested_resume_id,

@@ -46,7 +46,7 @@ function M.new(new_fold, admit_wire)
     plan.receipts[frame] = nil
     emitted[index] = admitted.wire
     if #admitted.outputs > 0 then
-      openings[plan.opening_index].pending[index] = admitted.outputs
+      openings[plan.opening_index].pending[index] = { outputs = admitted.outputs, line = frame.line }
     end
     return true
   end
@@ -73,24 +73,29 @@ function M.new(new_fold, admit_wire)
     local current = openings[opening]
     if not current then return end -- abort retired this opening
     local pending = current.pending
-    local outputs = pending[index] or {}
-    pending[index] = nil
-    local ordinal = 0
-    project(function(body)
-      ordinal = ordinal + 1
-      local output = assert(outputs[ordinal], "unplanned replay projection")
-      local planned = nefor.json.decode(output.payload)
-      assert(encode_at(planned.ts, body) == output.payload, "replay projection changed after admission")
-    end)
-    assert(ordinal == #outputs, "planned replay projection missing")
-    for _, output in ipairs(outputs) do
-      local appended, failure = nefor.engine.try_send_indexed(output.payload)
-      if not appended then
-        current.plan.fail("manager replay projection", failure)
-        return
+    local item = pending[index]
+    local outputs = item and item.outputs or {}
+    local function verify_and_publish()
+      local ordinal = 0
+      project(function(body)
+        ordinal = ordinal + 1
+        local output = assert(outputs[ordinal], "unplanned replay projection")
+        local planned = nefor.json.decode(output.payload)
+        assert(encode_at(planned.ts, body) == output.payload, "replay projection changed after admission")
+      end)
+      assert(ordinal == #outputs, "planned replay projection missing")
+      for _, output in ipairs(outputs) do
+        local appended, failure = nefor.engine.try_send_indexed(output.payload)
+        if not appended then return failure end
+        emitted[appended] = output.wire
       end
-      emitted[appended] = output.wire
     end
+    local ok, failure = pcall(verify_and_publish)
+    if not ok or failure then
+      current.plan.fail("manager replay projection", failure, item and item.line)
+      return
+    end
+    pending[index] = nil
   end
 
   -- Called only after route selection, in either scan. The read-only bridge

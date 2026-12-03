@@ -338,18 +338,17 @@ function M.build(options)
   end
 
   local function handle_recorded(body, lane, imported, occurrence)
-    local event, conversation, err = fold_recorded(store, media, body, lane)
-    if err and not imported then diagnose(body.event, err) end
-    if not event then return end
-    if event.kind == "active_selected" then active_conversation_id = event.conversation_id end
-    if not imported then
-      if receipt_opening and replay_active() then
-        receipts.project(receipt_opening, occurrence, function(publish)
-          project_recorded(event, conversation, true, session_id, publish)
-        end, function(ts, body) return encode_event(json, ts, body) end)
-      else
-        project_recorded(event, conversation, replay_active(), session_id, send)
-      end
+    local function apply(publish)
+      local event, conversation, err = fold_recorded(store, media, body, lane)
+      if err and not imported then diagnose(body.event, err) end
+      if not event then return end
+      if event.kind == "active_selected" then active_conversation_id = event.conversation_id end
+      if not imported then project_recorded(event, conversation, replay_active(), session_id, publish) end
+    end
+    if receipt_opening and replay_active() and not imported then
+      receipts.project(receipt_opening, occurrence, apply, function(ts, body) return encode_event(json, ts, body) end)
+    else
+      apply(send)
     end
   end
 
