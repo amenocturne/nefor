@@ -585,7 +585,13 @@ Some("owned-child-deadline") => {
             send(json!({"kind":"fixture.action_received"}));
             assert!(read().is_empty(), "another dispatch before shutdown EOF");
         }
-        std::fs::write(path, "written").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap()
+            .write_all(b"written")
+            .unwrap();
         send(json!({"kind":"capability.result", "id":id, "output":"written"}));
         if mode == "drain-action-live" {
             assert!(read().is_empty(), "another dispatch before shutdown EOF");
@@ -637,6 +643,29 @@ Some("owned-child-deadline") => {
                     .iter()
                     .filter(|env| env["body"]["kind"] == "action.result")
                     .collect();
+                let journal = std::fs::read_dir(dir.path())
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+                    .expect("a real session journal was opened");
+                let journal_text = std::fs::read_to_string(journal).unwrap();
+                let mut lines = journal_text.lines();
+                let header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+                assert_eq!(header["_session"], true);
+                let journal: Vec<Value> = lines
+                    .map(|line| {
+                        let row: Value = serde_json::from_str(line).unwrap();
+                        serde_json::from_str(row["payload"].as_str().unwrap()).unwrap()
+                    })
+                    .collect();
+                assert!(journal
+                    .iter()
+                    .any(|env| env["body"]["kind"] == "action.request"));
+                let saved: Vec<_> = journal
+                    .iter()
+                    .filter(|env| env["body"]["kind"] == "action.result")
+                    .collect();
+                assert_eq!(saved, results, "the broker log and session journal agree");
                 if mode == "drain-action-live" {
                     assert_eq!(results.len(), 1);
                     assert_eq!(results[0]["body"]["output"], "written");

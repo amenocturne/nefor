@@ -12,6 +12,9 @@ end
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
 function dispatch(log) ncp.dispatch(log, function() return false end) end
 
+local sessions = assert(require('libs.sessions').new {root = dir})
+actor.spawn(sessions)
+
 local ingress = actions.bind_peer('basic-tools')
 actor.spawn {
     name = 'basic-tools', command = {fixture, 'owned-drain-action-peer', dir, mode},
@@ -35,6 +38,7 @@ actor.spawn {
         if historical then return end
         local env = nefor.json.decode(row.payload)
         if env.from == 'basic-tools' and env.body.kind == 'basic-tools.hello' then
+            assert(envelope.checked_emit_as('fixture-caller', nil, {kind = 'chat.input.submit'}))
             assert(envelope.checked_emit_as('fixture-caller', nil, {
                 kind = 'action.request', executor = 'actions', id = 'write-once',
                 operation = 'write_file', args = {path = dir .. '/effect', new_string = 'written'},
@@ -47,3 +51,4 @@ actor.spawn {
     end,
 }
 actor.install()
+assert(sessions.init())
