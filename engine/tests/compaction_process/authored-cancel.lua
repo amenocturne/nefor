@@ -4,6 +4,7 @@ local emit = require('core.envelope').emit_as
 local mag = require('nefor.graph_protocol')
 local events, request = {}, nil
 local booted, started = false, false
+local fresh_answer, fresh_settled
 local function absent() return { present = false, value = '' } end
 local function host(outer, occurrence, tag, value)
   emit('test-driver', nil, mag.host_input { id = outer, run_id = 'authored-host', session_id = 'authored-session',
@@ -21,6 +22,11 @@ local function save(reason, answer)
   assert(f:write(nefor.json.encode { cancelled_request = request, events = events, reason = reason, answer = answer })); assert(f:close())
   if answer then print(answer) end
   nefor.engine.shutdown { code = 0, reason = reason, grace_ms = 1000 }
+end
+local function maybe_save_fresh()
+  -- Host outcome and manager acceptance travel on separate paths. Keep the
+  -- native fixture alive until both have arrived, in either order.
+  if fresh_settled and fresh_answer then save('fresh answer', fresh_answer) end
 end
 actor.spawn { name = 'test-driver', receive_msg = function(entry)
   local env = nefor.json.decode(entry.payload)
@@ -53,11 +59,13 @@ actor.spawn { name = 'test-driver', receive_msg = function(entry)
       begin('held-turn', 2, 'Hold the automatic hard compaction')
     elseif event.kind == 'turn_interrupted' and event.turn_id == 'held-turn' then
       begin('fresh-turn', 4, 'Human input after cancelling automatic compaction')
+    elseif event.kind == 'turn_completed' and event.turn_id == 'fresh-turn' then
+      fresh_settled = true; maybe_save_fresh()
     elseif event.kind == 'turn_failed' then save(event.kind) end
   elseif b.kind == 'mag.host.outcome' and b.packet.occurrence == 4 then
     local outcome = b.packet.value
     if outcome.constructor == 'Settled' and outcome.value.constructor == 'Ok' then
-      save('fresh answer', outcome.value.value)
+      fresh_answer = outcome.value.value; maybe_save_fresh()
     else save('unexpected fresh outcome') end
   elseif b.kind == 'mag.error' or b.kind == 'mag.run_result' then save(b.kind) end
 end }
