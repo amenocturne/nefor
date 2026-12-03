@@ -2,6 +2,8 @@ local factory = require("libs.sessions")
 local root = os.getenv("NEFOR_DATA_DIR")
 local json, engine = nefor.json, nefor.engine
 local real_open = io.open
+local clock = 0
+engine.now = function() clock = clock + 1; return clock end
 local path = root .. "/saved.jsonl"
 local function wire(from, body)
   return json.encode { type = "event", from = from, ts = engine.now(), body = body }
@@ -49,11 +51,15 @@ engine.defer = function(step) defers = defers + 1; step() end
 local validate = require("libs.conversation-manager.runtime").validate_import
 local raw = assert(factory.new { root = root, validate_resume = validate })
 local private = assert(factory.new { root = root })
-local function rejected(actor, line)
+local function rejected(actor, line, reason)
   assert(not actor.current_id() and not actor.ready())
   assert(#emitted == 1 and emitted[1].body.kind == "sessions.transition_failed")
   assert(emitted[1].body.before_activation == true)
-  assert(emitted[1].body.message:find("session line " .. line .. ": injected frame rejection", 1, true))
+  if reason then
+    assert(emitted[1].body.message:find(reason, 1, true))
+  else
+    assert(emitted[1].body.message:find("session line " .. line .. ": injected frame rejection", 1, true))
+  end
   assert(writers == 0 and seeds == 0 and defers == 0)
   local reader = assert(real_open(path, "r"))
   assert(reader:read("*a") == bytes); assert(reader:close())
@@ -70,11 +76,37 @@ rejected(raw, 4)
 
 deny = "control"
 assert(not raw.init("saved", "req", "raw"))
-rejected(raw, 2)
+rejected(raw, 1)
 deny = nil
+local verified_append = nefor.fs.open_verified_append
+nefor.fs.open_verified_append = function(name, chunks)
+  -- Replace a byte after control admission but before append revalidation.
+  local changed = bytes:gsub("ordinary", "modified", 1)
+  local writer = assert(real_open(name, "w"))
+  assert(writer:write(changed)); assert(writer:close())
+  local handle, reason = verified_append(name, chunks)
+  assert(not handle)
+  local observed = assert(real_open(name, "r"))
+  assert(observed:read("*a") == changed); assert(observed:close())
+  writer = assert(real_open(name, "w"))
+  assert(writer:write(bytes)); assert(writer:close())
+  return nil, reason
+end
+assert(not raw.init("saved", "req", "changed"))
+assert(emitted[1].body.resume_id == "changed")
+rejected(raw, nil, "file bytes changed before append acquisition")
+nefor.fs.open_verified_append = verified_append
 assert(raw.init("saved", "req", "raw") == "saved" and raw.ready())
 assert(writers == 1 and seeds == 0 and defers == 1)
-assert(checks[2].frame == emitted[2].frame and emitted[2].body.source_producer_id == "old")
+assert(emitted[2].body.source_producer_id == "old")
+assert(#emitted == 5)
+for _, published in ipairs(emitted) do
+  local found = false
+  for _, admitted in ipairs(checks) do
+    if admitted.frame == published.frame and admitted.target == published.target then found = true; break end
+  end
+  assert(found, "strict recorder emitted a frame it had not admitted: " .. published.body.kind)
+end
 assert(emitted[3].frame == payload and emitted[3].target == "fixture")
 raw.handle_shutdown()
 

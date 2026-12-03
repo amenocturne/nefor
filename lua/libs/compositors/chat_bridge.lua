@@ -49,6 +49,15 @@ local function admits_lifecycle(env, kind)
     or (env.original_broadcast_step and replay.supplementary_control(env.from, env.body) == kind)
 end
 
+-- Input is already routed and classified by NCP. Preparation may check the
+-- resulting wire, but cannot confer provenance or choose its recipients.
+function M.routed_frame(env)
+  local kind = type(env.body) == "table" and env.body.kind
+  if kind == conversation.inspector_reply_pending.kind or kind == conversation.inspector_request_pending.kind
+      or env.from == "nefor-tui" or (lifecycle[kind] and not admits_lifecycle(env, kind)) then return end
+  return M.encode_event(env), env.replay == true or lifecycle[kind] == true, lifecycle[kind] and kind
+end
+
 function M.spawn_spec(command, inspector)
   if type(command) ~= "table" then
     error("chat_bridge.spawn_spec: command must be a table, got " .. type(command))
@@ -76,12 +85,12 @@ function M.spawn_spec(command, inspector)
       if kind == conversation.inspector_reply_pending.kind then
         local reply = inspector and inspector.take_reply(env)
         if reply then payloads[#payloads + 1] = reply end
-      elseif kind ~= conversation.inspector_request_pending.kind
-          and env.from ~= name and (not lifecycle[kind] or admits_lifecycle(env, kind)) then
-        if inspector and lifecycle[kind] then inspector.lifecycle(kind, env.body) end
-        payloads[#payloads + 1] = M.encode_event(env)
-        if env.replay == true or lifecycle[kind] then
-          needs_protected_delivery = true
+else
+        local payload, protected, control = M.routed_frame(env)
+        if payload then
+          if inspector and control then inspector.lifecycle(control, env.body) end
+          payloads[#payloads + 1] = payload
+          needs_protected_delivery = needs_protected_delivery or protected
         end
       end
     end

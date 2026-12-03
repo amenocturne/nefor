@@ -81,9 +81,11 @@ fn setup() -> (Lua, Arc<Deliveries>) {
 #[test]
 fn replay_bearing_tui_batch_protects_complete_frame() {
     let (lua, deliveries) = setup();
-    lua.load(
-        r#"
-        local spec = require("libs.compositors.chat_bridge").spawn_spec({ "nefor-tui" })
+    let prepared = lua
+        .load(
+            r#"
+        local bridge = require("libs.compositors.chat_bridge")
+        local spec = bridge.spawn_spec({ "nefor-tui" })
         -- Calling the bridge directly bypasses NCP's per-row provenance.
         local function control(kind, frame, is_replay)
           return {
@@ -116,16 +118,26 @@ fn replay_bearing_tui_batch_protects_complete_frame() {
         end
         envs[#envs + 1] = control("sessions.replay.end", "end", false)
         envs[#envs + 1] = control("sessions.resume_done", nil, false)
+        -- A lifecycle lookalike is not admitted on envelope shape alone.
+        envs[#envs + 1] = control("sessions.replay.start", nil, true)
+        assert(bridge.routed_frame(envs[#envs]) == nil)
+        local prepared = {}
+        for _, env in ipairs(envs) do
+          local wire = bridge.routed_frame(env)
+          if wire then prepared[#prepared + 1] = wire end
+        end
         spec.to_plugin(envs)
+        return prepared
         "#,
-    )
-    .exec()
-    .unwrap();
+        )
+        .eval::<Vec<String>>()
+        .unwrap();
 
     assert!(deliveries.singles.lock().unwrap().is_empty());
     let batches = deliveries.batches.lock().unwrap();
     assert_eq!(batches.len(), 1);
     assert_eq!(batches[0].len(), 1_304);
+    assert_eq!(batches[0], prepared);
     let first: serde_json::Value = serde_json::from_str(&batches[0][0]).unwrap();
     let middle: serde_json::Value = serde_json::from_str(&batches[0][652]).unwrap();
     let last: serde_json::Value = serde_json::from_str(&batches[0][1_303]).unwrap();
