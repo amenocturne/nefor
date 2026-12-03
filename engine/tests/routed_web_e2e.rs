@@ -525,3 +525,126 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
         );
     }
 }
+
+#[test]
+fn private_histories_keep_same_model_provider_alias_invocations_distinct() {
+    let (shared, shared_events) = native_ordered_provider_aliases(false);
+    let (owned, owned_events) = native_ordered_provider_aliases(true);
+    assert_eq!(
+        owned, shared,
+        "two native request bodies and physical recipients"
+    );
+    assert_eq!(owned_events, shared_events, "identity and terminal deltas");
+    assert_eq!(
+        owned.len(),
+        2,
+        "no physical request for historical invocation"
+    );
+    for (index, (authorization, raw)) in owned.iter().enumerate() {
+        let alias = if index == 0 { "alias-a" } else { "alias-b" };
+        assert_eq!(authorization, &format!("Bearer witness-{alias}"));
+        let request: Value = serde_json::from_str(raw).expect("native request");
+        assert_eq!(request["model"], "gpt-test");
+        let text: Vec<_> = request["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|item| item["content"].as_array().into_iter().flatten())
+            .filter_map(|part| part["text"].as_str())
+            .collect();
+        assert_eq!(
+            text,
+            if index == 0 {
+                vec!["before first request"]
+            } else {
+                vec!["before first request", "after first request"]
+            }
+        );
+    }
+    assert_eq!(
+        owned_events,
+        vec![
+            json!({"provider":"alias-a","request_id":"first","event":"text_delta","text":"reply from alias-a"}),
+            json!({"provider":"alias-a","request_id":"first","event":"completed"}),
+            json!({"provider":"alias-b","request_id":"second","event":"text_delta","text":"reply from alias-b"}),
+            json!({"provider":"alias-b","request_id":"second","event":"completed"}),
+        ]
+    );
+}
+
+fn native_ordered_provider_aliases(owned: bool) -> (Vec<(String, String)>, Vec<Value>) {
+    let scratch = root().join("tmp");
+    fs::create_dir_all(&scratch).expect("scratch directory");
+    let directory = tempfile::tempdir_in(scratch).expect("tempdir");
+    let config = directory.path();
+    let home = config.join("home");
+    fs::create_dir(&home).expect("isolated home");
+    let trace = config.join("trace.jsonl");
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("bind mock endpoint");
+    let address = server.server_addr().to_ip().expect("server address");
+    let (done, stop) = mpsc::channel::<()>();
+    let server_thread = thread::spawn(move || {
+        let mut captured = Vec::new();
+        while stop.try_recv().is_err() {
+            let Some(mut req) = server
+                .recv_timeout(Duration::from_millis(100))
+                .expect("local request")
+            else {
+                continue;
+            };
+            let (body, content_type) = if req.url().starts_with("/models?") {
+                (r#"{"models":[]}"#.to_owned(), "application/json")
+            } else if req.url() == "/usage" {
+                ("{}".to_owned(), "application/json")
+            } else {
+                assert_eq!(req.url(), "/responses");
+                assert_eq!(req.method(), &tiny_http::Method::Post);
+                let mut raw = String::new();
+                req.as_reader()
+                    .read_to_string(&mut raw)
+                    .expect("request body");
+                let token = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("authorization"))
+                    .expect("authorization header")
+                    .value
+                    .as_str()
+                    .to_owned();
+                let alias = token
+                    .strip_prefix("Bearer witness-")
+                    .expect("synthetic alias identity")
+                    .to_owned();
+                captured.push((token, raw));
+                let delta = json!({"type":"response.output_text.delta","delta":format!("reply from {alias}")});
+                (format!("data: {delta}\\n\\ndata: {{\\\"type\\\":\\\"response.completed\\\",\\\"response\\\":{{\\\"id\\\":\\\"wire-test\\\"}}}}\\n\\ndata: [DONE]\\n\\n"), "text/event-stream")
+            };
+            req.respond(tiny_http::Response::from_string(body).with_header(
+                tiny_http::Header::from_bytes("content-type", content_type).expect("content type"),
+            ))
+            .expect("respond to loopback fixture");
+        }
+        captured
+    });
+    let engine = binaries().join("nefor");
+    let provider = binaries().join("chatgpt-provider");
+    fs::write(config.join("init.lua"), format!(
+        "ROOT=\\\"{}\\\"\\nPROVIDER_BINARY=\\\"{}\\\"\\nENDPOINT=\\\"http://{address}\\\"\\nTRACE=\\\"{}\\\"\\nOWNED={owned}\\n{}",
+        lua_string(&root()), lua_string(&provider), lua_string(&trace), include_str!("routed_web_e2e/ordered_aliases.lua"),
+    )).expect("write isolated composition");
+    let output = run_engine(config, config, &home, &engine, &trace);
+    done.send(()).expect("stop loopback server");
+    let captured = server_thread.join().expect("loopback fixture thread");
+    assert!(
+        output.status.success(),
+        "alias fixture engine failed (owned={owned}):\\n{}\\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events = fs::read_to_string(trace)
+        .expect("terminal delta trace")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("provider event JSON"))
+        .collect();
+    (captured, events)
+}
