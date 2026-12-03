@@ -121,6 +121,8 @@ Some("owned-child-deadline") => {
                     std::fs::write(dir.join("native-received-term"), []).unwrap();
                     std::process::exit(42);
                 }
+                Some("drain-action-witness") => action_drain_witness().await,
+                Some("owned-drain-action-peer") => action_drain_peer().await,
                 Some("owned-shutdown-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
                     std::fs::write(dir.join("peer-started"), []).unwrap();
@@ -220,6 +222,7 @@ Some("owned-child-deadline") => {
                         timeout(TEST_LIMIT, unconfirmed_live_subscription(mode)).await.expect("live attachment outcome did not settle");
                         println!("ok: {mode} did not install a handler or retry");
                     }
+                    action_drain_witness().await;
                     timeout(TEST_LIMIT, real_shutdown()).await.expect("detached shutdown did not settle");
                     println!("ok: owned Lua requested shutdown and reaped its native child; receipt, OS waits and drain are separate");
                     timeout(TEST_LIMIT, native_cleanup_after_eof()).await.expect("detached native cleanup on EOF did not settle");
@@ -307,6 +310,8 @@ Some("owned-child-deadline") => {
                 "live_subscription.lua"
             } else if mode.starts_with("shutdown-") {
                 "shutdown.lua"
+            } else if mode.starts_with("drain-action-") {
+                "drain_action.lua"
             } else if mode == "actor-turn" {
                 "actor_turn.lua"
             } else if mode == "ingress" {
@@ -362,7 +367,8 @@ Some("owned-child-deadline") => {
         match end {
             Ok(LuaExecutorEnd::Transport(StdioEnd::BootRequestDeadline))
                 if mode == "tail-timeout" => {}
-            Ok(LuaExecutorEnd::ShutdownFinished) if mode == "shutdown-real" => {}
+            Ok(LuaExecutorEnd::ShutdownFinished)
+                if mode == "shutdown-real" || mode.starts_with("drain-action-") => {}
             Ok(LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof)))
                 if mode != "shutdown-real" => {}
             Err(error) => {
@@ -544,6 +550,115 @@ Some("owned-child-deadline") => {
         assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
         assert!(dir.path().join("settled").exists());
         assert!(!dir.path().join("unexpected-handler").exists());
+    }
+
+    async fn action_drain_peer() {
+        let mut args = std::env::args().skip(2);
+        let dir = std::path::PathBuf::from(args.next().unwrap());
+        let mode = args.next().unwrap();
+        let stdin = io::stdin();
+        let read = || {
+            let mut line = String::new();
+            stdin.read_line(&mut line).unwrap();
+            line
+        };
+        let send = |body: Value| {
+            println!("{}", json!({"type":"event", "body":body}));
+            io::stdout().flush().unwrap();
+        };
+        println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
+        io::stdout().flush().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&read()).unwrap()["body"]["kind"],
+            "ready_ok"
+        );
+        send(json!({"kind":"basic-tools.hello"}));
+        let request: Value = serde_json::from_str(&read()).unwrap();
+        let body = &request["body"];
+        assert_eq!(body["kind"], "basic-tools.capability.invoke");
+        assert_eq!(body["capability"], "write_file");
+        let id = body["id"].as_str().filter(|id| !id.is_empty()).unwrap();
+        let path = dir.join("effect");
+        assert_eq!(body["args"]["path"], path.to_str().unwrap());
+        assert_eq!(body["args"]["new_string"], "written");
+        if mode == "drain-action-cutoff" {
+            send(json!({"kind":"fixture.action_received"}));
+            assert!(read().is_empty(), "another dispatch before shutdown EOF");
+        }
+        std::fs::write(path, "written").unwrap();
+        send(json!({"kind":"capability.result", "id":id, "output":"written"}));
+        if mode == "drain-action-live" {
+            assert!(read().is_empty(), "another dispatch before shutdown EOF");
+        }
+        std::fs::write(dir.join("reply-written"), id).unwrap();
+        // Exit is deliberately separate from final stdout.
+        wait_for_marker(&dir, "peer-exit").await;
+        std::process::exit(19);
+    }
+
+    async fn action_drain_witness() {
+        for mode in ["drain-action-live", "drain-action-cutoff"] {
+            timeout(TEST_LIMIT, async {
+                let shared = Arc::new(Mutex::new(BrokerShared::new()));
+                let broker = Broker::new_detached(Arc::clone(&shared));
+                let dir = tempfile::tempdir().unwrap();
+                let run = broker.run_with_config_boot(
+                    name("config-lua"),
+                    delivery_config(dir.path(), mode),
+                    vec![],
+                    Duration::from_secs(2),
+                );
+                tokio::pin!(run);
+                tokio::select! {
+                    result = &mut run => panic!("run stopped before mock peer release: {result:?}"),
+                    () = wait_for_marker(dir.path(), "reply-written") => {}
+                }
+                assert_eq!(
+                    std::fs::read_to_string(dir.path().join("effect")).unwrap(),
+                    "written"
+                );
+                std::fs::write(dir.path().join("peer-exit"), []).unwrap();
+                assert!(matches!(
+                    run.await.unwrap(),
+                    BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                        outcome: Some(ExitOutcome::CleanExit),
+                        host_finished: true,
+                        forced: false,
+                        ..
+                    })
+                ));
+                let state = shared.lock().unwrap();
+                let events: Vec<Value> = state
+                    .event_log
+                    .iter()
+                    .map(|row| serde_json::from_str(&row.payload).unwrap())
+                    .collect();
+                let results: Vec<_> = events
+                    .iter()
+                    .filter(|env| env["body"]["kind"] == "action.result")
+                    .collect();
+                if mode == "drain-action-live" {
+                    assert_eq!(results.len(), 1);
+                    assert_eq!(results[0]["body"]["output"], "written");
+                } else {
+                    assert!(
+                        results.is_empty(),
+                        "an unconfirmed action must not acquire a result from shutdown or OS wait"
+                    );
+                }
+                assert!(events.iter().any(|env| {
+                    env["body"]["kind"] == "engine.plugin_process_terminated"
+                        && env["body"]["plugin"] == "basic-tools"
+                        && env["body"]["outcome"] == json!({"kind":"exit_code", "code":19})
+                }));
+                println!(
+                    "ok: {mode}: write observed, {} action results, actual peer exit 19",
+                    results.len()
+                );
+            })
+            .await
+            .unwrap();
+        }
     }
 
     async fn real_shutdown() {
