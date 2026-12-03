@@ -9,8 +9,9 @@
 //! - **Broker** (`broker`) — stamps inbound lines, appends published entries to
 //!   its in-memory dispatch log, invokes the Lua `dispatch` function, and routes
 //!   outbound deliveries to connection writers. It owns no session ID or
-//!   persistent session log and performs no envelope parsing, system-message
-//!   dispatch, or replay-on-attach; those behaviors live in Lua composition.
+//!   persistent session log and leaves ordinary envelope parsing, system-message
+//!   dispatch, and replay-on-attach to Lua composition. Owned executor append
+//!   correlation is the private exception.
 //!
 //! # Submodules
 //!
@@ -26,6 +27,7 @@
 pub mod broker;
 pub mod connection;
 pub mod error;
+pub mod executor_append;
 pub mod runner;
 pub mod spawn;
 pub mod transport;

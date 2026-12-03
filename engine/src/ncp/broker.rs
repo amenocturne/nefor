@@ -33,6 +33,7 @@ use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
+use super::executor_append::{EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME};
 use crate::event_log::{LogEntry, Origin};
 use crate::events::{EventBus, EventName, EventPayload, SHUTDOWN};
 use crate::lua::bindings::{EngineOps, SendTarget};
@@ -361,9 +362,6 @@ pub struct Broker {
     /// TUI plugin's alternate-screen teardown.
     abnormal_exits: Arc<std::sync::Mutex<Vec<(String, &'static str)>>>,
 }
-
-const EXECUTOR_APPEND: &str = "engine.executor.append";
-const EXECUTOR_APPEND_OUTCOME: &str = "engine.executor.append_outcome";
 
 fn decode_executor_event(line: &str) -> Option<serde_json::Map<String, Value>> {
     let Body::Event(mut request) = PluginOutgoing::parse_line(line).ok()?.body else {
@@ -1713,19 +1711,8 @@ mod tests {
     #[tokio::test]
     async fn owned_executor_append_lost_reply_leaves_one_row_and_unknown() {
         let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            function dispatch(log) end
-            function invoke_from_plugin(source, payload)
-                assert(source == 'worker' and payload == 'fixture.unknown')
-                nefor.engine.deliver('witness', payload)
-            end
-            "#,
-        );
+        let host = build_host(&shared, "function dispatch(log) end");
         let mut broker = Broker::new(Arc::clone(&shared), host);
-        let (mut witness, transport) = make_transport();
-        broker.attach_transport(transport, pn("witness"));
         let connection = broker
             .declare_lua_executor(
                 pn("worker"),
@@ -1735,26 +1722,17 @@ mod tests {
             exec 0</dev/null
             printf '%s\n' '{"type":"event","body":{"kind":"engine.executor.append","request_id":1,"event":{"kind":"fixture.effect"}}}'
             IFS= read -r line && exit 97
-            printf '%s\n' 'fixture.unknown'
             # Stay alive until the managed writer failure leads to owned reap.
+            # Do not send a witness frame: writer failure can cut off later
+            # ingress before that frame is read.
             exec /bin/sleep 30
             "#,
                 ),
             )
             .unwrap();
-        let witness = async {
-            assert_eq!(
-                recv_line(&mut witness).await.as_deref(),
-                Some("fixture.unknown")
-            );
-            assert_eq!(recv_line(&mut witness).await, None);
-            witness.writer.shutdown().await.unwrap();
-        };
-        let (stop, ()) = tokio::time::timeout(Duration::from_secs(6), async {
-            tokio::join!(broker.run(), witness)
-        })
-        .await
-        .unwrap();
+        let stop = tokio::time::timeout(Duration::from_secs(6), broker.run())
+            .await
+            .unwrap();
         assert_eq!(
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
