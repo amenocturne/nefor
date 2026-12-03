@@ -1,0 +1,51 @@
+local mock = require('libs.mock-provider')
+local program = [[
+import nefor.{ShellScriptParams, Timeout, compile_graph, script}
+compile_graph(script("produce", ShellScriptParams {
+  script: "printf 'terminal-witness-body'",
+  cwd: ".",
+  timeout: Timeout.Seconds(3),
+}))
+]]
+
+local function save(name, value)
+  local f = assert(io.open(name .. '.json', 'w'))
+  assert(f:write(nefor.json.encode(value)))
+  assert(f:close())
+end
+
+local function respond(request)
+  local prompt, results, earlier_answer = nil, {}, false
+  for _, message in ipairs(request.messages) do
+    if message.role == 'user' then prompt, results = message.content, {} end
+    if message.role == 'assistant' and message.content == 'terminal witness queried' then earlier_answer = true end
+    if message.role == 'tool' then results[#results + 1] = message end
+  end
+  assert(type(prompt) == 'string')
+  local run_id = prompt:match('^Inspect terminal witness (mag%-run%-%S+)$')
+  if run_id then
+    assert(earlier_answer, 'conversation did not restore before new tool call')
+  else
+    assert(prompt == 'Run terminal witness')
+    if #results == 0 then return mock.tool_call('mag-apply', {file = 'terminal-witness.mag', content = program}) end
+    assert(results[1].name == 'mag-apply')
+    local applied = nefor.json.decode(results[1].content)
+    save('apply', applied)
+    run_id = assert(applied.run_id)
+    table.remove(results, 1)
+  end
+  local prefix = prompt == 'Run terminal witness' and 'live' or 'reopened'
+  if #results == 0 then
+    return mock.tool_calls {{id = prefix .. '-handle', name = 'mag-status', arguments = {run_id = run_id}}}
+  end
+  assert(results[1].name == 'mag-status')
+  save('handle', nefor.json.decode(results[1].content))
+  if #results == 1 then
+    return mock.tool_calls {{id = prefix .. '-listing', name = 'mag-status', arguments = {}}}
+  end
+  assert(#results == 2 and results[2].name == 'mag-status')
+  save('listing', nefor.json.decode(results[2].content))
+  return mock.text('terminal witness queried')
+end
+
+mock.serve {respond = respond}

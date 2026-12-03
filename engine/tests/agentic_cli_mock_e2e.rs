@@ -7365,3 +7365,181 @@ end }
         assert_eq!(messages, expected);
     }
 }
+
+#[test]
+#[ignore = "red checkpoint: no terminal MAG projection on file-only reopen"]
+fn terminal_mag_status_compares_after_file_only_reopen() {
+    let differences = terminal_mag_file_only_witness();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
+fn terminal_mag_file_only_readiness_and_no_reexecution() {
+    let _ = terminal_mag_file_only_witness();
+}
+
+fn terminal_mag_file_only_witness() -> Vec<String> {
+    use serde_json::Value;
+    use std::fs;
+
+    fn stage() -> PathBuf {
+        let dir = isolated_example("tm-");
+        fs::write(
+            dir.join("fixture-config/mock-provider/acceptance.lua"),
+            include_str!("agentic_cli_mock_e2e/terminal_mag_provider.lua"),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn sample(dir: &Path, file: &str) -> Value {
+        let path = dir.join(file);
+        serde_json::from_slice(&fs::read(&path).unwrap_or_else(|err| panic!("{path:?}: {err}")))
+            .unwrap()
+    }
+
+    let live_dir = stage();
+    let live = run(
+        &live_dir,
+        &[
+            "--frontend",
+            "cli",
+            "--mode",
+            "auto",
+            "--prompt",
+            "Run terminal witness",
+        ],
+    );
+    assert_eq!(success(&live).trim(), "terminal witness queried");
+    let apply = sample(&live_dir, "apply.json");
+    let handle = sample(&live_dir, "handle.json");
+    let listing = sample(&live_dir, "listing.json");
+    let run_id = apply["run_id"].as_str().unwrap();
+    assert_eq!(handle["run_id"], run_id);
+    assert_eq!(handle["active"], false, "live handle: {handle}");
+    let expected = &handle["run"];
+    assert_eq!(expected["status"], "completed", "live handle: {handle}");
+    assert_eq!(
+        expected["run_name"], "terminal-witness",
+        "live handle: {handle}"
+    );
+    let nodes = expected["nodes"].as_array().expect("live node inventory");
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node["id"] == "produce" && node["status"] == "done"),
+        "{nodes:?}"
+    );
+    assert_eq!(
+        apply["result"]["value"]["stdout"], "terminal-witness-body",
+        "live handle: {handle}"
+    );
+    assert_eq!(listing["recent"], serde_json::json!([expected]));
+
+    let metadata = |run: &Value| {
+        serde_json::json!({"run_id": run["run_id"], "run_name": run["run_name"],
+            "status": run["status"], "terminal": run["terminal"],
+            "node_outcomes": run["nodes"].as_array().map(|nodes| nodes.iter().map(|n|
+                serde_json::json!([n["id"], n["status"]])).collect::<Vec<_>>())})
+    };
+    let expected_metadata = metadata(expected);
+
+    let logs: Vec<_> = fs::read_dir(live_dir.join("data/nefor/sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect();
+    assert_eq!(logs.len(), 1);
+    let log = &logs[0];
+    let session_id = log.file_stem().unwrap().to_str().unwrap();
+    let relative_log = log.strip_prefix(&live_dir).unwrap();
+    let bytes = fs::read(log).unwrap();
+    fs::remove_dir_all(&live_dir).unwrap();
+
+    let prompt = format!("Inspect terminal witness {run_id}");
+    let mut differences = Vec::new();
+    for phase in ["framed", "cold"] {
+        let dir = stage();
+        if phase == "cold" {
+            stage_provider_history_cold_import(&dir, true);
+        }
+        let log = dir.join(relative_log);
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, &bytes).unwrap();
+        let reopened = run(
+            &dir,
+            &[
+                "--frontend",
+                "cli",
+                "--resume",
+                session_id,
+                "--prompt",
+                &prompt,
+            ],
+        );
+        assert_eq!(
+            success(&reopened).trim(),
+            "terminal witness queried",
+            "{phase} readiness or continuation"
+        );
+        let actual = sample(&dir, "handle.json");
+        let listing = sample(&dir, "listing.json");
+        assert_eq!(actual["run_id"], run_id, "{phase}: fresh targeted response");
+        assert_eq!(actual["active"], false, "{phase}: old run became active");
+        assert!(
+            listing["active"] == serde_json::json!({})
+                || listing["active"] == serde_json::json!([]),
+            "{phase}: {listing}"
+        );
+        let current = fs::read(&log).unwrap();
+        let appended = std::str::from_utf8(
+            current
+                .strip_prefix(bytes.as_slice())
+                .expect("recorder preserves input prefix"),
+        )
+        .unwrap();
+        let mut fresh_calls = 0;
+        for row in appended.lines() {
+            let row: Value = serde_json::from_str(row).unwrap();
+            let event: Value = serde_json::from_str(row["payload"].as_str().unwrap()).unwrap();
+            let body = &event["body"];
+            let kind = body["kind"].as_str().unwrap_or_default();
+            if kind == "lead-workflow.tool.invoke" {
+                assert_eq!(body["name"], "mag-status", "{phase}: {body}");
+                fresh_calls += 1;
+            }
+            assert_ne!(body["run_id"], run_id, "{phase}: old run traffic: {event}");
+            assert!(
+                !matches!(
+                    kind,
+                    "action.request" | "conversation.nudge" | "tool.capability.invoke"
+                ) && !kind.ends_with(".capability.invoke"),
+                "{phase}: replayed effect: {event}"
+            );
+            assert!(
+                !(kind == "mag.execute" && event["from"] == "lead-workflow"),
+                "{phase}: reissued workflow: {event}"
+            );
+        }
+        assert_eq!(fresh_calls, 2, "{phase}: fresh gate-authorized calls");
+        let recent = listing["recent"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| {
+                assert_eq!(listing["recent"], serde_json::json!({}));
+                &[]
+            })
+            .iter()
+            .map(metadata)
+            .collect::<Vec<_>>();
+        if metadata(&actual["run"]) != expected_metadata
+            || recent.as_slice() != std::slice::from_ref(&expected_metadata)
+        {
+            differences.push(format!(
+                "{phase}: terminal projection differs: handle={actual}, list={listing}"
+            ));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    differences
+}
