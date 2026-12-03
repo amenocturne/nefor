@@ -41,16 +41,21 @@ providers.spawn_spec = function(name, ...)
     history[name] = assert(latest_history, 'provider did not create its own fold')
     local to_plugin = spec.to_plugin
     spec.to_plugin = function(envs)
+      if mode == 'live' then return to_plugin(envs) end
+      local forwarded, saw_probe = {}, false
       for _, env in ipairs(envs) do
-        if mode ~= 'live' and not env.replay and env.from == 'fixture' and env.body.kind == 'fixture.observe_provider_prefix' then
-          -- Positioned invocation of this test-only callback proves the real
-          -- NCP cursor has folded the prefix; it never reaches the binary.
-          provider_at_probe[name] = true
-          for peer in pairs(history) do if not provider_at_probe[peer] then return end end
-          nefor.engine.defer(finish_observation)
+        if probe_sent and not env.replay and env.from == 'fixture'
+            and type(env.body) == 'table' and env.body.kind == 'fixture.observe_provider_prefix' then
+          saw_probe = true
         else
-          to_plugin({ env })
+          forwarded[#forwarded + 1] = env
         end
+      end
+      if #forwarded > 0 then to_plugin(forwarded) end
+      if saw_probe and not provider_at_probe[name] then
+        provider_at_probe[name] = true
+        for peer in pairs(history) do if not provider_at_probe[peer] then return end end
+        nefor.engine.defer(finish_observation)
       end
     end
   end

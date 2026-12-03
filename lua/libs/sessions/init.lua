@@ -872,6 +872,7 @@ end
     end
     send_control(session_protocol.session_start {
       session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
+      from_import = originals ~= nil and true or nil,
     })
     if show_loading then
       send_control(session_protocol.resume_loading { session_id = target_session_id, request_id = request_id, resume_id = resume_id })

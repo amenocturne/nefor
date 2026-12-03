@@ -9,12 +9,18 @@ local event = require('core.event')
 local session_protocol = require('nefor.session_protocol')
 local session_module = require('libs.sessions')
 local manager = require('libs.conversation-manager.runtime')
-local history = require('libs.sessions.replay').reader()
+local replay = require('libs.sessions.replay')
+local history = replay.reader()
 local data = nefor.fs.data_root()
 local root = nefor.engine.cwd()
 local sessions = assert(session_module.new { root = data .. '/sessions' })
 local ready, opened, asked = false, false, false
-local opening = restored and session_module.new_resume_id()
+local opening = { session_id = restored, producer_id = sessions.producer_id(), request_id = 'probe-open',
+  resume_id = restored and session_module.new_resume_id() }
+local retry = { session_id = restored, producer_id = opening.producer_id, request_id = 'probe-retry',
+  resume_id = restored and session_module.new_resume_id() }
+local wrong_request = 'not-this-opening'
+local checkpoints = {}
 local gate_name = 'tool-gate'
 local instructions_lib = require('libs.instruction-files')
 local new_instructions = instructions_lib.new
@@ -36,6 +42,96 @@ local gate = assert(require('libs.compositors.tools').gate_spec(gate_name, {
 instructions_lib.new = new_instructions
 assert(owned_instructions)
 
+local function assert_empty(label)
+  local state = owned_instructions._state('lead:' .. restored)
+  assert(next(state.read_files) == nil and next(state.reminded_scopes) == nil, label)
+  checkpoints[label] = true
+end
+
+local function wrong_control(make, activation)
+  emit('sessions', nil, make { session_id = restored, producer_id = opening.producer_id,
+    request_id = wrong_request, resume_id = activation.resume_id, from_resume = true,
+    operation = 'resume', message = 'wrong opening', replayed = 0 })
+end
+
+if phase == 'cold' then
+  local seed_log = nefor.engine.seed_log
+  nefor.engine.seed_log = function(rows)
+    seed_log(rows)
+    -- This same-session, same-producer start did not seed the prefix.
+    wrong_control(session_protocol.session_start, opening)
+    wrong_control(session_protocol.resume_ended, opening)
+  end
+elseif phase == 'retry' then
+  local raw_send, raw_open = nefor.engine.send, io.open
+  local path = data .. '/sessions/' .. restored .. '.jsonl'
+  local fail_seek, reject_acquisition = false, false
+  io.open = function(name, mode)
+    if name == path and mode == 'r' and reject_acquisition then return nil, 'fixture reader unavailable' end
+    local file, err = raw_open(name, mode)
+    if not file or name ~= path or mode ~= 'r' then return file, err end
+    return {
+      seek = function(_, ...)
+        if fail_seek then return nil, 'fixture replay seek failed after a chunk' end
+        return file:seek(...)
+      end,
+      read = function(_, ...) return file:read(...) end,
+      close = function() return file:close() end,
+    }
+  end
+  local first_chunk = {}
+  nefor.engine.send = function(payload, target)
+    local env = nefor.json.decode(payload)
+    local body = env.body
+    if env.from == 'sessions' and body.kind == session_protocol.replay_end.kind
+        and not first_chunk[body.resume_id] then
+      first_chunk[body.resume_id] = true
+      if replay.same_opening(opening, body) then
+        -- This row is in the failed frame only, never in the saved prefix.
+        emit(gate_name, nil, { kind = 'tool.instruction.memory_recorded', session_id = restored,
+          observation = 'read', path = '/failed-frame/AGENTS.md' })
+        raw_send(payload, target)
+        wrong_control(session_protocol.resume_ended, opening)
+        fail_seek = true
+        return
+      elseif replay.same_opening(retry, body) then
+        raw_send(payload, target)
+        wrong_control(session_protocol.transition_failed, retry)
+        reject_acquisition = true
+        assert(not sessions.resume(restored, false, wrong_request, retry.resume_id))
+        -- Even a rejected acquisition with identical IDs did not activate.
+        assert(not sessions.resume(restored, false, retry.request_id, retry.resume_id))
+        reject_acquisition = false
+        return
+      end
+    end
+    return raw_send(payload, target)
+  end
+  local resume = sessions.resume
+  local function retry_open()
+    fail_seek = false
+    assert(resume(restored, false, retry.request_id, retry.resume_id) == restored)
+  end
+  -- React only after the actual recorder failure has reached the gate.
+  local receive = gate.receive_msg
+  gate.receive_msg = function(entry, ...)
+    receive(entry, ...)
+    local decoded = event.decode(entry)
+    if not decoded or replay.bus_control(entry, decoded.decoded) ~= session_protocol.transition_failed.kind then return end
+    local body = decoded.body
+    if replay.retires_opening(opening, body) then
+      assert(body.message:find('fixture replay seek failed', 1, true) and sessions.current_id() == restored)
+      assert_empty('post_activation_failure')
+      nefor.engine.defer(retry_open)
+    elseif body.before_activation == true and body.resume_id == retry.resume_id then
+      assert(sessions.current_id() == restored and body.message:find('fixture reader unavailable', 1, true))
+      assert_empty(body.request_id == retry.request_id and 'same_id_acquisition_failure' or 'other_acquisition_failure')
+    elseif body.request_id == wrong_request and body.resume_id == retry.resume_id then
+      assert_empty('wrong_failure')
+    end
+  end
+end
+
 local tool_kind = gate_name .. '.tool.invoke'
 local native_calls, notices = 0, 0
 local native_deliver = nefor.engine.deliver
@@ -53,7 +149,7 @@ local function inspect(log)
       local state = owned_instructions._state('lead:' .. sessions.current_id())
       local out = assert(io.open(data .. '/observed.json', 'w'))
       out:write(nefor.json.encode({ session_id = sessions.current_id(), producer_id = sessions.producer_id(),
-        reminders = state.reminded_scopes, reads = state.read_files, native_calls = native_calls, notices = notices }))
+        reminders = state.reminded_scopes, reads = state.read_files, native_calls = native_calls, notices = notices, checkpoints = checkpoints }))
       out:close()
       asked = false
       nefor.engine.shutdown { code = 0, reason = 'instruction observation complete', grace_ms = 100 }
@@ -100,18 +196,26 @@ actor.spawn { name = 'instruction-witness', receive_msg = function(entry)
   if body.kind == 'fixture.gate_ready' and decoded.decoded.from == gate_name then
     ready = true
     advance()
-  elseif decoded.decoded.from == 'sessions' and (body.kind == session_protocol.resume_ended.kind
-      or (phase == 'live' and body.kind == session_protocol.session_start.kind)) then
+  elseif replay.bus_control(entry, decoded.decoded) == session_protocol.resume_ended.kind
+      and body.request_id == wrong_request and body.producer_id == opening.producer_id then
+    assert_empty('wrong_completion')
+  elseif (replay.bus_control(entry, decoded.decoded) == session_protocol.resume_ended.kind
+      and replay.same_opening(phase == 'retry' and retry or opening, body))
+      or (phase == 'live' and replay.bus_control(entry, decoded.decoded) == session_protocol.session_start.kind) then
     opened = true
     advance()
   elseif body.kind == 'chat.instruction.notice' then
     notices = notices + 1
-    if phase == 'live' then emit('fixture', nil, { kind = 'fixture.inspect_instructions', phase = phase }) end
+    if phase == 'live' then
+      -- Keep the first frame nonterminal so the recorder can really fail in a continuation.
+      for i = 1, 70 do emit('fixture', nil, { kind = 'fixture.padding', index = i }) end
+      emit('fixture', nil, { kind = 'fixture.inspect_instructions', phase = phase })
+    end
   end
 end }
 actor.install()
 if phase == 'cold' then
-  assert(sessions.init_import(restored, 'probe-open', opening, manager.validate_import))
+  assert(sessions.init_import(restored, opening.request_id, opening.resume_id, manager.validate_import))
 else
-  assert(sessions.init(restored, 'probe-open', opening))
+  assert(sessions.init(restored, opening.request_id, opening.resume_id))
 end

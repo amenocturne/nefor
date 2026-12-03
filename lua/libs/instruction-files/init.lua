@@ -239,7 +239,7 @@ function M.new(opts)
     if kind == "read" and scope == nil and is_instruction_file(path) then
       local reads = bucket(read_files, principal)
       if reads then reads[path] = true end
-    elseif kind == "reminder" and (scope == "nearest_ancestor" or scope == "subfolders") then
+    elseif kind == "reminder" and (scope == "git_repo" or scope == "nearest_ancestor" or scope == "subfolders") then
       local reminders = bucket(reminded_scopes, principal)
       if reminders then reminders[scope .. ":" .. path] = true end
     end

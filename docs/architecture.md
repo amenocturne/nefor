@@ -328,6 +328,14 @@ Live rows between chunks are still live, and the frontend remains in resume
 mode until the matching `sessions.resume_done`. The session writer appends
 live bus rows, not copies of reconstructed rows.
 
+For cold import, the recorder emits `session_start` with `from_import`
+only after `seed_log` succeeds. The gate uses that activation to associate
+seeded lead instruction observations with the opening. It stages those
+observations (or the observations from cooperative chunks) until the matching
+`resume_done`. A post-activation failure or session end discards the pending
+marks; a failed acquisition does not retire an open replay. Restoring marks
+never rediscovers instruction files or emits notices.
+
 Cooperative `sessions.replay.start` may carry `source_producer_id` for
 image evidence. This identifies the original producer, not the live
 opening's `producer_id`. The session actor derives it from validated saved

@@ -1,7 +1,8 @@
 -- The existing session replay frames and final resume marker are distinct.
 -- In particular, replay_end closes only a chunk of the matching opening. Only resume_ended
 -- with the actor's current resume_id finishes reconstruction. session_start
--- carries that same id for the temporary in-process switch path.
+-- carries that same id. Its from_import flag binds a successfully seeded
+-- historical prefix to this opening, rather than to an ordinary framed resume.
 local message = require("nefor.message_type").new
 
 return {

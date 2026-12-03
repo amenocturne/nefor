@@ -2286,6 +2286,10 @@ async fn observe_session_file_actor(
     command
         .env_clear()
         .env("HOME", &home)
+        .env(
+            "PATH",
+            std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+        )
         .env("FIXTURE_LUA_ROOT", lua_dir())
         .env("FIXTURE_PHASE", phase)
         .env("NEFOR_LOG_STDERR", "1")
@@ -2342,6 +2346,14 @@ async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
         live["reported"],
         json!([{"usage_id":"meter/session-total","usage":expected}])
     );
+    let mut query_ids = std::collections::BTreeSet::new();
+    let live_query = live["query_id"].as_str().unwrap();
+    assert!(query_ids.insert(live_query.to_owned()));
+    // Cold import sees the old reply too; it cannot satisfy the new probe.
+    assert!(String::from_utf8_lossy(&bytes)
+        .lines()
+        .any(|line| line.contains("conversation.usage.snapshot.reported")
+            && line.contains(live_query)));
     let framed = tempfile::tempdir().unwrap();
     let cold = tempfile::tempdir().unwrap();
     for (phase, root) in [("framed", &framed), ("cold", &cold)] {
@@ -2350,6 +2362,7 @@ async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
                 .await;
         assert_eq!(actual["session_id"], id);
         assert_ne!(actual["producer_id"], live["producer_id"]);
+        assert!(query_ids.insert(actual["query_id"].as_str().unwrap().to_owned()));
         assert_eq!(
             actual["reported"], live["reported"],
             "{phase}: published ledger"
@@ -2379,7 +2392,14 @@ async fn gate_instruction_memory_reopens_without_old_instruction_files() {
     use std::fs;
     let fixture = include_str!("../../tests/lua/sessions/gate_instructions_process.lua");
     let live_root = tempfile::tempdir().unwrap();
-    let instruction_file = live_root.path().join("AGENTS.md");
+    let git_root = live_root.path().canonicalize().unwrap();
+    assert!(std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&git_root)
+        .status()
+        .unwrap()
+        .success());
+    let instruction_file = git_root.join("AGENTS.md");
     fs::write(&instruction_file, "session-file witness instruction\n").unwrap();
     let report = "observed.json";
     let live = observe_session_file_actor(live_root.path(), "live", None, fixture, report).await;
@@ -2393,7 +2413,9 @@ async fn gate_instruction_memory_reopens_without_old_instruction_files() {
     assert!(reads
         .iter()
         .all(|(path, read)| path.ends_with("/AGENTS.md") && read == true));
-    assert_eq!(live["reminders"].as_object().unwrap().len(), 1);
+    let reminders = live["reminders"].as_object().unwrap();
+    assert_eq!(reminders.len(), 1);
+    assert_eq!(reminders[&format!("git_repo:{}", git_root.display())], true);
     let id = live["session_id"].as_str().unwrap();
     let bytes = fs::read(
         live_root
@@ -2405,7 +2427,7 @@ async fn gate_instruction_memory_reopens_without_old_instruction_files() {
     live_root.close().unwrap();
     assert!(!instruction_file.exists());
     let mut differences = Vec::new();
-    for phase in ["framed", "cold"] {
+    for phase in ["framed", "cold", "retry"] {
         let root = tempfile::tempdir().unwrap();
         let actual =
             observe_session_file_actor(root.path(), phase, Some((id, &bytes)), fixture, report)
@@ -2420,6 +2442,19 @@ async fn gate_instruction_memory_reopens_without_old_instruction_files() {
             actual["notices"], 0,
             "{phase}: reconstruction must not emit a fresh reminder"
         );
+        if phase != "framed" {
+            assert_eq!(actual["checkpoints"]["wrong_completion"], true);
+        }
+        if phase == "retry" {
+            for checkpoint in [
+                "post_activation_failure",
+                "wrong_failure",
+                "same_id_acquisition_failure",
+                "other_acquisition_failure",
+            ] {
+                assert_eq!(actual["checkpoints"][checkpoint], true, "{checkpoint}");
+            }
+        }
         for field in ["reads", "reminders"] {
             if actual[field] != live[field] {
                 differences.push(format!(

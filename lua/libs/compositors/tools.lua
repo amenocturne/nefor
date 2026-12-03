@@ -56,7 +56,8 @@ function M.gate_spec(gate_name, command, opts)
   local instruction_cwd, cwd_err = required_string(opts.instruction_cwd, "tools.gate_spec instruction_cwd")
   if cwd_err then return nil, cwd_err end
   local active_session
-  local imported_memory = {}
+  local seeded_memory = {}
+  local pending_memory
   local history = replay.reader()
   local instructions = instruction_files.new { record_memory = function(principal, kind, path, scope)
     -- Subagent identity is a live run identity, not a session-wide principal.
@@ -83,21 +84,28 @@ function M.gate_spec(gate_name, command, opts)
     local control = replay.bus_control(entry, env)
     if not historical and control == session_protocol.session_start.kind then
       active_session = body
-      if body.from_resume == true and imported_memory then
-        for _, record in ipairs(imported_memory) do
-          if record.session_id == body.session_id then adopt_memory(record) end
-        end
+      pending_memory = nil
+      if body.from_resume == true then
+        -- Only the recorder's successful import activation claims the seed.
+        local records = body.from_import == true and seeded_memory or {}
+        pending_memory = { opening = body, records = records }
+        if body.from_import == true then seeded_memory = {} end
       end
-      imported_memory = nil
     elseif not historical and control == session_protocol.session_end.kind and replay.same_session(active_session, body) then
-      active_session = nil
+      active_session, pending_memory = nil, nil
+    elseif not historical and pending_memory and control == session_protocol.resume_ended.kind
+        and replay.same_opening(pending_memory.opening, body) then
+      for _, record in ipairs(pending_memory.records) do
+        if record.session_id == body.session_id then adopt_memory(record) end
+      end
+      pending_memory = nil
+    elseif not historical and pending_memory and control == session_protocol.transition_failed.kind
+        and replay.retires_opening(pending_memory.opening, body) then
+      pending_memory = nil
     elseif historical and replay.broadcast_step(entry) and env.type == "event" and env.from == gate_name
         and body.kind == tool_protocol.instruction_memory_recorded.kind and type(body.session_id) == "string" then
-      if entry.historical and imported_memory then
-        imported_memory[#imported_memory + 1] = body
-      elseif not entry.historical and active_session and body.session_id == active_session.session_id then
-        adopt_memory(body)
-      end
+      local records = entry.historical and seeded_memory or (pending_memory and pending_memory.records)
+      if records then records[#records + 1] = body end
     end
   end
   local translator = gate_lib.translator(gate_name)

@@ -8,10 +8,16 @@ local event = require('core.event')
 local protocol = require('nefor.conversation_protocol')
 local sessions_protocol = require('nefor.session_protocol')
 local session_module = require('libs.sessions')
+local replay = require('libs.sessions.replay')
+local history = replay.reader()
 local session_root = nefor.fs.data_root() .. '/sessions'
 local sessions = assert(session_module.new { root = session_root })
 local ready, opened, asked = false, false, false
-local opening = restored and session_module.new_resume_id()
+local request_id = 'probe-open'
+local opening = { session_id = restored, producer_id = sessions.producer_id(), request_id = request_id,
+  resume_id = restored and session_module.new_resume_id() }
+local query_id = 'meter-probe/' .. sessions.producer_id()
+local query_seen = false
 local meter, usage_id, recorded = 'meter', 'meter/session-total', 'meter.usage.cost_contribution.recorded'
 local manager = require('libs.conversation-manager.runtime')
 local provider = assert(require('libs.compositors.provider').spawn_spec(meter, {
@@ -22,7 +28,7 @@ local provider = assert(require('libs.compositors.provider').spawn_spec(meter, {
     exec /bin/cat >/dev/null
   ]=],
 }, {
-  own_history = true, import_opening = phase == 'cold' and opening or nil,
+  own_history = true, import_opening = phase == 'cold' and opening.resume_id or nil,
   selected_provider = function() return meter end,
   translator = function()
     return { kinds = { ready = 'ready' }, maybe_inject_static_token = function() end,
@@ -53,7 +59,7 @@ local function advance()
     emit(meter, 'fixture-target', { kind = recorded, usage_id = usage_id, contribution_id = 'not-broadcast', amount = '9', currency = 'USD' })
   end
   emit('conversation-manager', nil, protocol.usage_query_forwarded {
-    owner = meter, request_id = 'meter-probe', usage_ids = { usage_id },
+    owner = meter, request_id = query_id, usage_ids = { usage_id },
   })
 end
 
@@ -66,27 +72,33 @@ actor.spawn(provider)
 nefor.plugins.spawn { name = 'fixture-target', command = { '/bin/cat' } }
 actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)
-  if not decoded then return end
+  if not decoded or history(entry, decoded.decoded) or not replay.original_broadcast_step(entry) then return end
   local body = decoded.body
+  local control = replay.bus_control(entry, decoded.decoded)
   if body.kind == 'fixture.meter_ready' and decoded.decoded.from == meter then
     ready = true
     advance()
-  elseif decoded.decoded.from == 'sessions' and (body.kind == sessions_protocol.resume_ended.kind
-      or (phase == 'live' and body.kind == sessions_protocol.session_start.kind)) then
+  elseif (control == sessions_protocol.resume_ended.kind and replay.same_opening(opening, body))
+      or (phase == 'live' and control == sessions_protocol.session_start.kind
+        and body.producer_id == opening.producer_id and body.request_id == request_id) then
     opened = true
     advance()
-  elseif decoded.decoded.from == meter and body.kind == protocol.usage_snapshot_reported.kind
-      and body.request_id == 'meter-probe' then
+  elseif asked and decoded.decoded.from == 'conversation-manager' and body.kind == protocol.usage_query_forwarded.kind
+      and body.request_id == query_id then
+    assert(opened and ready)
+    query_seen = true
+  elseif query_seen and decoded.decoded.from == meter and body.kind == protocol.usage_snapshot_reported.kind
+      and body.request_id == query_id then
     local out = assert(io.open(nefor.fs.data_root() .. '/ledger-observed.json', 'w'))
     out:write(nefor.json.encode({ session_id = sessions.current_id(), producer_id = sessions.producer_id(),
-      direct = provider._internals.usage_value(usage_id), reported = body.values }))
+      query_id = query_id, direct = provider._internals.usage_value(usage_id), reported = body.values }))
     out:close()
     nefor.engine.shutdown { code = 0, reason = 'ledger observation complete', grace_ms = 100 }
   end
 end }
 actor.install()
 if phase == 'cold' then
-  assert(sessions.init_import(restored, 'probe-open', opening, manager.validate_import))
+  assert(sessions.init_import(restored, request_id, opening.resume_id, manager.validate_import))
 else
-  assert(sessions.init(restored, 'probe-open', opening))
+  assert(sessions.init(restored, request_id, opening.resume_id))
 end
