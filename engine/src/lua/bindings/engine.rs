@@ -181,26 +181,69 @@ fn parse_send_args(
     Ok((target, payload))
 }
 
-/// Install `nefor.engine` onto `nefor_tbl`.
-pub fn install_engine(
+pub(crate) fn install_local_engine(
     lua: &Lua,
-    nefor_tbl: &Table,
-    ops: Arc<dyn EngineOps>,
-    cooperative_tasks: CooperativeTasks,
+    engine: &Table,
+    engine_executable: impl Fn() -> std::io::Result<std::path::PathBuf> + Send + Sync + 'static,
 ) -> mlua::Result<()> {
-    let engine = lua.create_table()?;
     super::exec::install_exec(lua, &engine)?;
     let version = lua.create_function(|_, _: ()| Ok(env!("NEFOR_FULL_VERSION")))?;
     engine.set("version", version)?;
     engine.set(
         "executable",
-        lua.create_function(|_, _: ()| {
-            match std::env::current_exe().and_then(std::fs::canonicalize) {
-                Ok(path) => Ok((path.into_os_string().into_string().ok(), None)),
-                Err(err) => Ok((None, Some(err.to_string()))),
-            }
+        lua.create_function(move |_, _: ()| match engine_executable() {
+            Ok(path) => Ok((path.into_os_string().into_string().ok(), None)),
+            Err(err) => Ok((None, Some(err.to_string()))),
         })?,
     )?;
+    // nefor.engine.now() returns an ISO-8601 timestamp with millisecond
+    // precision — the wire format spec §3 requires for the `ts` field.
+    // Example agent's NCP module uses this to stamp outbound envelopes with the
+    // engine's authoritative clock. Exposed from here rather than leaving
+    // Lua to build its own timestamp because Lua's stdlib has no millisecond
+    // precision and no UTC helper.
+    let now_fn = lua.create_function(|_, _: ()| Ok(Timestamp::now().to_iso8601()))?;
+    engine.set("now", now_fn)?;
+
+    engine.set(
+        "cwd",
+        lua.create_function(|_, _: ()| {
+            Ok(std::env::current_dir()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned()))
+        })?,
+    )?;
+
+    Ok(())
+}
+
+pub(crate) fn install_defer(
+    lua: &Lua,
+    engine: &Table,
+    cooperative_tasks: CooperativeTasks,
+) -> mlua::Result<()> {
+    let task_lua = lua.clone();
+    let defer_fn = lua.create_function(move |_, callback: Value| {
+        let Value::Function(callback) = callback else {
+            return Err(mlua::Error::runtime(
+                "nefor.engine.defer: callback must be a function",
+            ));
+        };
+        let key = task_lua.create_registry_value(callback)?;
+        let mut tasks = cooperative_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tasks.push_back(key);
+        Ok(())
+    })?;
+    engine.set("defer", defer_fn)
+}
+
+pub(crate) fn install_engine_ops(
+    lua: &Lua,
+    engine: &Table,
+    ops: Arc<dyn EngineOps>,
+) -> mlua::Result<()> {
     engine.set(
         "error_kind",
         lua.create_function(|_, value: Value| {
@@ -219,22 +262,6 @@ pub fn install_engine(
             })
         })?,
     )?;
-
-    let task_lua = lua.clone();
-    let defer_fn = lua.create_function(move |_, callback: Value| {
-        let Value::Function(callback) = callback else {
-            return Err(mlua::Error::runtime(
-                "nefor.engine.defer: callback must be a function",
-            ));
-        };
-        let key = task_lua.create_registry_value(callback)?;
-        let mut tasks = cooperative_tasks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        tasks.push_back(key);
-        Ok(())
-    })?;
-    engine.set("defer", defer_fn)?;
 
     engine.set(
         "check_log_entry",
@@ -411,15 +438,6 @@ pub fn install_engine(
     })?;
     engine.set("deliver_batch", deliver_batch_fn)?;
 
-    // nefor.engine.now() returns an ISO-8601 timestamp with millisecond
-    // precision — the wire format spec §3 requires for the `ts` field.
-    // Example agent's NCP module uses this to stamp outbound envelopes with the
-    // engine's authoritative clock. Exposed from here rather than leaving
-    // Lua to build its own timestamp because Lua's stdlib has no millisecond
-    // precision and no UTC helper.
-    let now_fn = lua.create_function(|_, _: ()| Ok(Timestamp::now().to_iso8601()))?;
-    engine.set("now", now_fn)?;
-
     let ops_for_plugins = Arc::clone(&ops);
     let plugins_fn = lua.create_function(move |lua, _: ()| {
         let names = ops_for_plugins.plugins();
@@ -464,16 +482,6 @@ pub fn install_engine(
     })?;
     engine.set("shutdown", shutdown_fn)?;
 
-    engine.set(
-        "cwd",
-        lua.create_function(|_, _: ()| {
-            Ok(std::env::current_dir()
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned()))
-        })?,
-    )?;
-
-    nefor_tbl.set("engine", engine)?;
     Ok(())
 }
 
@@ -549,13 +557,11 @@ mod tests {
         let lua = Lua::new();
         let ops = RecordOps::new();
         let nefor = lua.create_table().unwrap();
-        install_engine(
-            &lua,
-            &nefor,
-            Arc::clone(&ops) as Arc<dyn EngineOps>,
-            Arc::new(Mutex::new(VecDeque::new())),
-        )
-        .unwrap();
+        let engine = lua.create_table().unwrap();
+        install_local_engine(&lua, &engine, std::env::current_exe).unwrap();
+        install_defer(&lua, &engine, Arc::new(Mutex::new(VecDeque::new()))).unwrap();
+        install_engine_ops(&lua, &engine, ops.clone()).unwrap();
+        nefor.set("engine", engine).unwrap();
         lua.globals().set("nefor", nefor).unwrap();
         (lua, ops)
     }

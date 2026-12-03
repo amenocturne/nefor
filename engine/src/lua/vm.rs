@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, LuaOptions, RegistryKey, StdLib, Table};
@@ -21,6 +21,7 @@ use crate::lua::error::LuaError;
 use crate::lua::log::log_entry_to_lua_table;
 use crate::lua::mode::EngineMode;
 use crate::ncp::SharedPluginRegistry;
+use crate::paths::DataDir;
 
 /// Owns a Lua 5.4 VM with the `nefor.*` API installed.
 ///
@@ -91,7 +92,7 @@ impl LuaHost {
         bus: Arc<EventBus>,
         plugins: SharedPluginRegistry,
         engine_ops: Arc<dyn EngineOps>,
-        data_dir: crate::paths::DataDir,
+        data_dir: DataDir,
     ) -> Result<Self, LuaError> {
         // Configs and their native Lua modules are part of the trusted host.
         // Ordinary modules may use standard introspection as well as native C loaders.
@@ -101,20 +102,30 @@ impl LuaHost {
         let cooperative_tasks = Arc::new(Mutex::new(VecDeque::new()));
         let (runtime_callback_tx, runtime_callback_rx) = tokio::sync::mpsc::unbounded_channel();
         let runtime_processes = Arc::new(std::sync::Mutex::new(Vec::new()));
-        install_nefor_surface(
-            &lua,
-            Arc::clone(&bus),
-            plugins,
-            Arc::clone(&engine_ops),
-            Arc::clone(&subscriptions),
-            EngineMode::Serve,
-            Arc::clone(&stdin_pump),
-            data_dir,
-            Arc::clone(&cooperative_tasks),
-            runtime_callback_tx,
-            Arc::clone(&runtime_processes),
-        )
-        .map_err(LuaError::VmInit)?;
+        let install = || {
+            let nefor = install_nefor_surface(
+                &lua,
+                data_dir,
+                || std::env::current_exe().and_then(fs::canonicalize),
+                Arc::clone(&bus),
+                Arc::clone(&stdin_pump),
+            )?;
+            let engine: Table = nefor.get("engine")?;
+            bindings::engine::install_engine_ops(&lua, &engine, Arc::clone(&engine_ops))?;
+            bindings::engine::install_defer(&lua, &engine, Arc::clone(&cooperative_tasks))?;
+            bindings::install_process(
+                &lua,
+                &nefor,
+                runtime_callback_tx,
+                Arc::clone(&runtime_processes),
+            )?;
+            bindings::install_plugins(&lua, &nefor, Arc::clone(&plugins))?;
+            bindings::install_bus(&lua, &nefor, Arc::clone(&subscriptions), move || {
+                engine_ops.bus_log_len()
+            })?;
+            lua.globals().set("nefor", nefor)
+        };
+        install().map_err(LuaError::VmInit)?;
         Ok(Self {
             lua,
             bus,
@@ -575,34 +586,27 @@ fn extract_body_kind(payload: &str) -> Option<String> {
     kind.as_str().map(|s| s.to_owned())
 }
 
-/// Install every `nefor.*` sub-table.
-#[allow(clippy::too_many_arguments)]
-fn install_nefor_surface(
+/// Build the process-local bindings, without exposing a partial global to config.
+/// The caller adds broker operations, process registration and callback bindings
+/// before publishing this table. In particular, serve-mode IO never reads NCP stdin.
+pub(super) fn install_nefor_surface(
     lua: &Lua,
+    data_dir: DataDir,
+    engine_executable: impl Fn() -> std::io::Result<PathBuf> + Send + Sync + 'static,
     bus: Arc<EventBus>,
-    plugins: SharedPluginRegistry,
-    engine_ops: Arc<dyn EngineOps>,
-    subscriptions: SharedSubscriptions,
-    mode: EngineMode,
     stdin_pump: SharedStdinPump,
-    data_dir: crate::paths::DataDir,
-    cooperative_tasks: bindings::CooperativeTasks,
-    runtime_callbacks: bindings::process::RuntimeCallbackSender,
-    runtime_processes: bindings::process::RuntimeProcessRegistry,
-) -> mlua::Result<()> {
+) -> mlua::Result<Table> {
     let nefor = lua.create_table()?;
     nefor.set("version", env!("NEFOR_VERSION"))?;
-    bindings::install_engine(lua, &nefor, Arc::clone(&engine_ops), cooperative_tasks)?;
-    bindings::install_events(lua, &nefor, Arc::clone(&bus))?;
-    bindings::install_fs(lua, &nefor, data_dir)?;
+    let engine = lua.create_table()?;
+    bindings::engine::install_local_engine(lua, &engine, engine_executable)?;
+    nefor.set("engine", engine)?;
+    bindings::install_events(lua, &nefor, bus)?;
+    bindings::fs::install_fs(lua, &nefor, data_dir)?;
     bindings::install_json(lua, &nefor)?;
     bindings::install_log(lua, &nefor)?;
-    bindings::install_process(lua, &nefor, runtime_callbacks, runtime_processes)?;
-    bindings::install_plugins(lua, &nefor, plugins)?;
-    bindings::install_bus(lua, &nefor, subscriptions, move || engine_ops.bus_log_len())?;
-    bindings::install_io(lua, &nefor, mode, stdin_pump)?;
-    lua.globals().set("nefor", nefor)?;
-    Ok(())
+    bindings::install_io(lua, &nefor, EngineMode::Serve, stdin_pump)?;
+    Ok(nefor)
 }
 
 #[cfg(test)]
@@ -788,6 +792,90 @@ mod tests {
             .await
             .expect_err("missing file should error");
         assert!(matches!(err, LuaError::InitLuaRead(_)));
+    }
+
+    #[tokio::test]
+    async fn config_registers_actor_before_dispatch_and_defers_callbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("init.lua");
+        let plugins = Arc::new(Mutex::new(PluginRegistry::new()));
+        let mut host = LuaHost::new(
+            Arc::new(EventBus::new()),
+            Arc::clone(&plugins),
+            Arc::new(NullOps),
+            DataDir::new(dir.path().into()),
+        )
+        .unwrap();
+        host.set_mode(EngineMode::Serve);
+        host.set_runtime_options(&["--literal".into(), "a b".into()]);
+        host.lua()
+            .globals()
+            .set(
+                "fixture_lua",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../lua"),
+            )
+            .unwrap();
+        fs::write(
+            &config,
+            concat!(
+                include_str!("../../tests/owned_lua_executor/local_surface.lua"),
+                r#"
+                assert(nefor.fs.is_dir(NEFOR_CONFIG_DIR))
+                assert(nefor.runtime.argv[1] == "--literal" and nefor.runtime.argv[2] == "a b")
+                package.path = fixture_lua .. "/?.lua;" .. fixture_lua .. "/?/init.lua;" .. package.path
+                local actor = require("core.actor")
+                order = { "init" }
+                local spec = {
+                    name = "witness",
+                    command = { "/bin/sh", "-c", "exit 0" },
+                    receive_msg = function(row, before_attachment)
+                        assert(not before_attachment)
+                        assert(nefor.json.decode(row.payload).body.kind == "witness.event")
+                        assert(table.concat(order, ",") == "init,dispatch")
+                        order[#order + 1] = "actor"
+                    end,
+                }
+                actor.spawn(spec)
+                assert(not pcall(actor.spawn, spec))
+                actor.install()
+                function dispatch(log)
+                    assert(#log == 1 and table.concat(order, ",") == "init")
+                    order[#order + 1] = "dispatch"
+                    nefor.engine.defer(function()
+                        assert(table.concat(order, ",") == "init,dispatch,actor")
+                        order[#order + 1] = "deferred"
+                    end)
+                end
+                "#
+            ),
+        )
+        .unwrap();
+
+        host.load_init(&config).await.unwrap();
+        assert_eq!(plugins.lock().unwrap().list().len(), 1);
+        assert_eq!(
+            host.lua()
+                .globals()
+                .get::<String>("NEFOR_CONFIG_DIR")
+                .unwrap(),
+            dir.path().canonicalize().unwrap().to_string_lossy()
+        );
+        host.cache_dispatch().unwrap();
+        let rows = [entry(r#"{"body":{"kind":"witness.event"}}"#)];
+        host.invoke_dispatch(&rows).unwrap();
+        host.dispatch_subscriptions(rows.len(), |range| (&rows[range]).into());
+        host.exec_str(
+            "order",
+            r#"assert(table.concat(order, ",") == "init,dispatch,actor")"#,
+        )
+        .unwrap();
+        assert!(host.run_one_cooperative_task().unwrap());
+        host.exec_str(
+            "order",
+            r#"assert(table.concat(order, ",") == "init,dispatch,actor,deferred")"#,
+        )
+        .unwrap();
+        assert!(!host.run_one_cooperative_task().unwrap());
     }
 
     #[test]

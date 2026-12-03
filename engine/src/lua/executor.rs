@@ -4,6 +4,7 @@
 
 use std::{
     num::NonZeroUsize,
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -14,6 +15,10 @@ use std::{
 use mlua::{Lua, LuaSerdeExt, Table};
 use serde_json::{Map, Value};
 use tokio::{sync::Mutex, time::Instant};
+
+use crate::{events::EventBus, paths::DataDir};
+
+use super::{bindings::StdinPump, vm::install_nefor_surface};
 
 use crate::ncp::{
     executor_append::{AppendOutcome, UnknownReason},
@@ -28,6 +33,13 @@ pub enum LuaExecutorEnd {
     Transport(StdioEnd),
 }
 
+pub struct ExecutorConfig {
+    pub data_dir: DataDir,
+    pub engine_executable: PathBuf,
+    pub append_budget: Duration,
+    pub delivery_capacity: NonZeroUsize,
+}
+
 /// Run a Lua chunk against an explicitly declared log-stream connection.
 /// Historical rows can be folded but cannot append. The snapshot marker
 /// enables appends only once the chunk has consumed the complete prefix.
@@ -38,13 +50,18 @@ pub async fn run(
     writer: BoxedWriter,
     name: &str,
     source: &str,
-    append_budget: Duration,
-    delivery_capacity: NonZeroUsize,
+    config: ExecutorConfig,
 ) -> mlua::Result<LuaExecutorEnd> {
-    let (driver, append, deliveries) = ExecutorStdio::new(reader, writer, delivery_capacity);
+    let (driver, append, deliveries) = ExecutorStdio::new(reader, writer, config.delivery_capacity);
     let lua = Lua::new();
-    let nefor = lua.create_table()?;
-    super::bindings::install_json(&lua, &nefor)?;
+    let nefor = install_nefor_surface(
+        &lua,
+        config.data_dir,
+        move || config.engine_executable.canonicalize(),
+        Arc::new(EventBus::new()),
+        Arc::new(std::sync::Mutex::new(StdinPump::empty())),
+    )?;
+    let append_budget = config.append_budget;
     let executor = lua.create_table()?;
     let append = Arc::new(append);
     let cursor = Arc::new(std::sync::Mutex::new(ReplayCursor::default()));

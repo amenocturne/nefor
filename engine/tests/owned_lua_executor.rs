@@ -23,7 +23,7 @@ mod unix {
         events::EventBus,
         lua::{
             bindings::EngineOps,
-            executor::{self, LuaExecutorEnd},
+            executor::{self, ExecutorConfig, LuaExecutorEnd},
             LuaHost,
         },
         ncp::{
@@ -87,13 +87,23 @@ Some("owned-child-deadline") => {
         let writer =
             pipe::Sender::from_owned_fd(io::stdout().as_fd().try_clone_to_owned().unwrap())
                 .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let source = format!(
+            "{}\n{source}",
+            include_str!("owned_lua_executor/local_surface.lua")
+        );
         executor::run(
             Box::pin(reader),
             Box::pin(writer),
             "owned-executor.lua",
-            source,
-            budget,
-            NonZeroUsize::new(8).unwrap(),
+            &source,
+            ExecutorConfig {
+                data_dir: DataDir::new(dir.path().into()),
+                // A fixture identity deliberately distinct from the Lua child's executable.
+                engine_executable: "/bin/sh".into(),
+                append_budget: budget,
+                delivery_capacity: NonZeroUsize::new(8).unwrap(),
+            },
         )
         .await
         .unwrap()
