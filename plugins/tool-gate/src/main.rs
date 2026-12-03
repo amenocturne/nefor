@@ -471,14 +471,7 @@ async fn dispatch_from(
                 state.pending.remove(&inner);
                 state.preparing.remove(&inner);
                 if popup.is_some() {
-                    send_event(
-                        out_tx,
-                        Map::from_iter([
-                            ("kind".into(), "chat.tool.permission_closed".into()),
-                            ("id".into(), id.into()),
-                        ]),
-                    )
-                    .await?;
+                    send_event(out_tx, permission_closed_body(&id)).await?;
                 }
             }
             return Ok(());
@@ -1370,6 +1363,9 @@ async fn handle_tool_cancel(
         tracing::info!(outer_id = %outer_id, inner_id = %inner_id, source = %source, "tool.cancel forwarded");
         send_event(out_tx, forward_cancel_body(&source, &inner_id)).await?;
     }
+    if canceled_approval {
+        send_event(out_tx, permission_closed_body(&outer_id)).await?;
+    }
     send_event(out_tx, tool_canceled_body(&outer_id)).await?;
     Ok(())
 }
@@ -1645,6 +1641,13 @@ fn forward_cancel_body(source: &str, inner_id: &str) -> Map<String, Value> {
     );
     m.insert("id".into(), Value::String(inner_id.to_owned()));
     m
+}
+
+fn permission_closed_body(id: &str) -> Map<String, Value> {
+    Map::from_iter([
+        ("kind".into(), "chat.tool.permission_closed".into()),
+        ("id".into(), id.into()),
+    ])
 }
 
 fn tool_canceled_body(outer_id: &str) -> Map<String, Value> {
@@ -4754,6 +4757,49 @@ mod tests {
         // A late answer to the prepare request is inert.
         answer_prepared(&tx, &mut state, &prepare, json!({"decision": "safe"})).await;
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_pending_approval_closes_only_its_popup_and_never_executes() {
+        let (mut state, tx, mut rx) = gate_with_tool(GateMode::Safe, false).await;
+        let prepare = invoke_assessed(
+            &mut state,
+            &tx,
+            &mut rx,
+            Some("Default"),
+            json!({"decision": "unsure", "reason": "fixture review"}),
+        )
+        .await;
+        assert_eq!(next(&mut rx)["kind"], "chat.tool.permission_request");
+        let cancel = json!({"kind": "tool-gate.tool.cancel", "id": "outer-1"});
+        handle_tool_cancel(&tx, cancel.as_object().unwrap(), &mut state)
+            .await
+            .unwrap();
+        let dropped = next(&mut rx);
+        assert_eq!(dropped["kind"], "tools.tool.cancel");
+        assert_eq!(dropped["id"], prepare["id"]);
+        let closed = next(&mut rx);
+        assert_eq!(
+            closed,
+            json!({"kind":"chat.tool.permission_closed", "id":"outer-1"})
+        );
+        assert_eq!(next(&mut rx)["error"], "tool invocation canceled");
+        let response =
+            json!({"kind":"tool.permission_response", "id":"outer-1", "decision":"approve"});
+        assert!(
+            settle_permission_response(&tx, response.as_object().unwrap(), &mut state)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        handle_tool_cancel(&tx, cancel.as_object().unwrap(), &mut state)
+            .await
+            .unwrap();
+        assert!(state.pending.is_empty() && state.awaiting_approval.is_empty());
+        assert!(
+            rx.try_recv().is_err(),
+            "late approval and duplicate cancel must be inert"
+        );
     }
 
     #[tokio::test]
