@@ -21,6 +21,25 @@ override. This is an install-time opt-in, not a launch-time switch. Ordinary
 source installs, retained configs, release bundles, and Homebrew installs
 remain unmarked and use the engine directly.
 
+## Stock startup PTY witness
+
+In the existing no-IP PTY sandbox, use a disposable, prepared stock source
+layout under checkout `tmp/`, with its matching descriptor, starter and warm
+runtime. Point `HOME` and the XDG roots at that layout; do not use a personal
+install. Run:
+
+```sh
+uv run --offline --no-project wrapper/tests/test_stock_startup.py \
+  "$HOME/.local/share/nefor/bin/nefor-launcher" /path/to/tui-driver "$PWD/tmp/stock-startup"
+```
+
+The output directory must not already exist. The script runs only the stock
+mock provider. It checks private fresh/replacement behavior and uses the raw
+startup selectors and CLI as controls. An unavailable session shows the
+startup popup; the raw reader can instead skip malformed JSONL. The latter
+control documents why a readable damaged journal is not equivalent to a
+missing file. This witness doesn't run or qualify the installer.
+
 ## Staging fixture
 
 From the checkout, build `cargo build --locked -p nefor -p nefor-wrapper` and run
