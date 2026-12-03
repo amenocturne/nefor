@@ -6888,7 +6888,6 @@ mock.serve { respond = function() return mock.text('nonempty durable actor witne
             // submitter so observation cannot mutate a resumed conversation.
             let marker = "startup_request_id, cli_err = require(\"libs.cli\").start {";
             assert_eq!(source.matches(marker).count(), 1);
-            source = source.replace(marker, &format!("{marker}\n"));
             let start = source.find(marker).unwrap();
             let end = source[start..]
                 .find("  if cli_err then return stop_startup(cli_err) end")
@@ -6959,6 +6958,15 @@ mock.serve { respond = function() return mock.text('nonempty durable actor witne
         let actual = report(&dir);
         assert_eq!(actual["session_id"], id);
         assert_ne!(actual["producer_id"], live["producer_id"]);
+        let new_hosts = actual["lead_hosts"].as_object().unwrap();
+        assert_eq!(new_hosts.len(), 1, "{phase}: one fresh idle lead host");
+        for id in new_hosts.keys() {
+            assert!(
+                live["lead_hosts"].get(id).is_none(),
+                "{phase}: old lead host was executed again"
+            );
+        }
+
         assert!(
             actual["effects"].as_object().unwrap().is_empty(),
             "{phase}: reissued work: {actual}"
