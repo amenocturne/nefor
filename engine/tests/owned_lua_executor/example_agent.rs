@@ -1,15 +1,14 @@
 use super::*;
-use std::{path::{Path, PathBuf}, sync::atomic::Ordering};
+use std::path::PathBuf;
 
 pub(super) async fn example_agent_child() {
     let mut args = std::env::args().skip(2);
     let init = PathBuf::from(args.next().unwrap());
     let data_dir = DataDir::new(args.next().unwrap().into());
     let engine_executable = args.next().unwrap().into();
-    let (reader, writer) = application_protocol();
     tracing_subscriber::fmt().with_writer(io::stderr).with_ansi(false).with_max_level(tracing::Level::WARN).init();
-    let result = executor::run_config(
-        Box::pin(reader), Box::pin(writer), init, args.collect(),
+    let result = nefor::private_executor::run_child(
+        init, args.collect(),
         ExecutorConfig {
             data_dir,
             engine_executable,
@@ -26,34 +25,16 @@ pub(super) async fn example_agent_child() {
 
 pub(super) async fn example_agent() {
     tracing_subscriber::fmt().with_writer(io::stderr).with_ansi(false).with_max_level(tracing::Level::WARN).init();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let target = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
-    let data = PathBuf::from(std::env::var_os("NEFOR_DATA_DIR").unwrap());
+    let mut args = std::env::args().skip(2);
+    let init = args.next().unwrap();
+    let engine = args.next().unwrap();
+    let data = std::env::var("NEFOR_DATA_DIR").unwrap();
     let shared = Arc::new(Mutex::new(BrokerShared::new()));
-    let broker = Broker::new_detached(Arc::clone(&shared));
-    let (code, accepted) = broker.requested_exit_code_handle();
-    let shutdown = broker.shutdown_handle();
     let mut command = argv("example-agent-child");
-    command.extend([
-        root.join("examples/nefor-agent/init.lua").display().to_string(),
-        data.display().to_string(),
-        target.join("debug/nefor").display().to_string(),
-    ]);
-    command.extend(std::env::args().skip(2));
-    let run = broker.run_with_config_boot_inheriting_output(name("config-lua"), command, vec![], TEST_LIMIT);
-    tokio::pin!(run);
-    let end = match timeout(Duration::from_secs(40), &mut run).await {
-        Ok(result) => result.unwrap(),
-        Err(_) => {
-            shutdown.shutdown(2000).await;
-            panic!("example agent timed out: {:?}", run.await);
-        }
-    };
-    assert!(matches!(end, BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-        outcome: Some(ExitOutcome::CleanExit), forced: false, ..
-    })), "{end:?}");
-    assert!(accepted.load(Ordering::SeqCst));
-    let requested = code.load(Ordering::SeqCst);
+    command.extend([init, data, engine]);
+    command.extend(args);
+    let report = nefor::private_executor::run(Arc::clone(&shared), name("config-lua"), command, TEST_LIMIT).await;
+    let requested = fixture_status(&report).unwrap_or_else(|| panic!("{report:?}"));
 
     let state = shared.lock().unwrap();
     let bodies: Vec<_> = state.event_log.iter()
@@ -80,37 +61,83 @@ pub(super) async fn example_agent() {
     std::process::exit(requested);
 }
 
-pub(super) fn application_protocol() -> (tokio::net::unix::OwnedReadHalf, tokio::net::unix::OwnedWriteHalf) {
-    use std::{os::fd::AsRawFd, os::unix::net::UnixStream};
-
-    let endpoint = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
-    endpoint.peer_addr().expect("expected private connected Unix socket on stdin");
-    let null = std::fs::File::open("/dev/null").unwrap();
-    // SAFETY: this explicit entry takes the socket before Lua or any native
-    // child runs. The cloned endpoint is close-on-exec; fd 0 becomes EOF.
-    assert_eq!(unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) }, libc::STDIN_FILENO);
-    endpoint.set_nonblocking(true).unwrap();
-    tokio::net::UnixStream::from_std(endpoint).unwrap().into_split()
+// Fixture-only projection; no production process-status policy here.
+fn fixture_status(report: &nefor::private_executor::RunReport) -> Option<i32> {
+    match &report.stop {
+        Ok(BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+            outcome: Some(ExitOutcome::CleanExit), forced: false, ..
+        })) => report.requested_status,
+        _ => None,
+    }
 }
 
 pub(super) async fn output_fixture() {
     let dir = tempfile::tempdir().unwrap();
     let shared = Arc::new(Mutex::new(BrokerShared::new()));
-    let broker = Broker::new_detached(Arc::clone(&shared));
-    let (code, accepted) = broker.requested_exit_code_handle();
     let mut command = argv("example-agent-child");
     command.extend([
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/owned_lua_executor/config/output.lua").into(),
         dir.path().display().to_string(),
         "/bin/sh".into(),
     ]);
-    let end = broker.run_with_config_boot_inheriting_output(name("config-lua"), command, vec![], Duration::from_secs(3)).await.unwrap();
-    assert!(matches!(end, BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-        outcome: Some(ExitOutcome::CleanExit), forced: false, ..
-    })), "{end:?}");
-    assert!(accepted.load(Ordering::SeqCst));
-    assert_eq!(code.load(Ordering::SeqCst), 17);
+    command.extend(["".into(), "--literal=空 白".into(), "line\nnext".into()]);
+    let report = nefor::private_executor::run(Arc::clone(&shared), name("config-lua"), command, Duration::from_secs(3)).await;
+    assert_eq!(fixture_status(&report), Some(17), "{report:?}");
     assert!(!shared.lock().unwrap().event_log.iter().any(|row| row.payload.contains("boot_ready")));
     drop(dir);
     std::process::exit(17);
+}
+
+pub(super) async fn private_status_cases() {
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let init = dir.path().join("init.lua");
+    let marker = dir.path().join("entries");
+    std::fs::write(&init, r#"
+local argv = nefor.runtime.argv
+local marker = assert(io.open(argv[1], 'a'))
+marker:write('entry\n')
+marker:close()
+local mode = argv[2]
+function dispatch() end
+local peer = mode == 'forced' and 'printf "begin\\n"; exec sleep 60' or 'printf "begin\\n"; cat >/dev/null'
+nefor.plugins.spawn { name = 'status-peer', command = { '/bin/sh', '-c', peer } }
+function invoke_from_plugin_batch()
+  if mode == 'loss' then os.exit(0) end
+  nefor.engine.shutdown { code = 0, reason = 'status fixture', grace_ms = mode == 'forced' and 250 or 1000 }
+  if mode == 'abnormal' then os.exit(29) end
+end
+"#).unwrap();
+    let command = |mode: &str| {
+        let mut command = argv("example-agent-child");
+        command.extend([
+            init.display().to_string(), dir.path().display().to_string(),
+            "/bin/sh".into(), marker.display().to_string(), mode.into(),
+        ]);
+        command
+    };
+    let argv = command("loss");
+    let output = timeout(TEST_LIMIT, tokio::process::Command::new(&argv[0]).args(&argv[1..])
+        .stdin(Stdio::null()).kill_on_drop(true).output()).await.unwrap().unwrap();
+    assert_eq!(output.status.code(), Some(25), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Protocol"));
+    assert!(!marker.exists(), "invalid stdin ran init.lua");
+
+    for (mode, requested, expected_wait, forced) in [
+        ("loss", None, ExitOutcome::CleanExit, false),
+        ("abnormal", Some(0), ExitOutcome::ExitCode(29), false),
+        ("forced", Some(0), ExitOutcome::CleanExit, true),
+    ] {
+        let report = timeout(TEST_LIMIT, nefor::private_executor::run(
+            Arc::new(Mutex::new(BrokerShared::new())), name("config-lua"), command(mode), TEST_LIMIT,
+        )).await.unwrap();
+        assert_eq!(report.requested_status, requested, "{report:?}");
+        assert!(matches!(&report.stop, Ok(BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+            outcome: Some(wait), forced: observed, ..
+        })) if *observed == forced && *wait == expected_wait), "{report:?}");
+        assert_eq!(fixture_status(&report), None, "{report:?}");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "entry\n");
+        std::fs::remove_file(&marker).unwrap();
+        println!("ok: one config launch, with independent requested status, OS wait and drain ({mode})");
+    }
 }

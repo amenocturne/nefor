@@ -201,6 +201,7 @@ Some("owned-child-deadline") => {
                     assert_eq!(output.stdout, b"{\"type\":\"event\",\"body\":{\"kind\":\"engine.executor.boot_ready\"}}\n lua\0\xffnative-tail");
                     assert_eq!(output.stderr, b"lua diagnostic\r\nnative diagnostic\0");
                     println!("ok: protocol-shaped Lua stdout and raw native output stayed byte-exact and outside NCP");
+                    example_agent::private_status_cases().await;
                     for mode in ["fresh", "seeded", "attachment", "seed-error", "register-refused", "error", "missing", "stall", "wrong-phase"] {
                         timeout(TEST_LIMIT, config_boot(mode)).await.expect("config boot did not settle");
                         println!("ok: owned config boot ({mode})");

@@ -1,7 +1,7 @@
 #!/bin/sh
-# macOS-only private fixture; no installed/default activation.
-# Pass the absolute owned_lua_executor full-test executable, the matching
-# Cargo target directory (with all listed debug binaries), and local da 0.3.0.
+# macOS release-mode composition fixture, not an installer or public route.
+# Pass absolute paths to the release owned_lua_executor test executable,
+# matching Cargo target directory, and the locally pinned da 0.3.0 binary.
 set -eu
 test "$#" -eq 3
 fixture=$1
@@ -11,10 +11,19 @@ root=$(cd "$(dirname "$0")/../../.." && pwd -P)
 mkdir -p "$root/tmp"
 stage=$(mktemp -d "$root/tmp/owned-example-agent.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/bin/debug"
-for bin in nefor mock-plugin mag-plugin basic-tools git-worktree tool-gate; do
-    cp "$build/debug/$bin" "$stage/bin/debug/$bin"
+revision=$(git -C "$root" rev-parse --verify HEAD)
+prefix="$stage/prefix"
+example="$prefix/share/nefor/examples/nefor-agent"
+engine="$prefix/bin/nefor"
+mkdir -p "$prefix/bin" "$prefix/share/nefor/plugins" "$prefix/share/nefor/examples"
+cp "$build/release/nefor" "$engine"
+for bin in mock-plugin mag-plugin basic-tools git-worktree tool-gate; do
+    cp "$build/release/$bin" "$prefix/share/nefor/plugins/$bin"
 done
+git -C "$root" archive "$revision" examples/nefor-agent | tar -xf - -C "$prefix/share/nefor"
+"$root/tools/stamp-example-packages.sh" "$example/config/packages.lua" "$revision"
+"$root/tools/stamp-example-packages.sh" --check "$example/config/packages.lua" "$engine"
+test "$("$classifier" --version)" = 'da 0.3.0'
 cat > "$stage/no-ip.sb" <<'SANDBOX'
 (version 1)
 (allow default)
@@ -28,11 +37,16 @@ run() (
     dir="$stage/$side"
     mkdir -p "$dir/data/packages/da/tag-v0%2e3%2e0/bin" "$dir/home" "$dir/cwd" "$dir/config" "$dir/cache"
     cp "$classifier" "$dir/data/packages/da/tag-v0%2e3%2e0/bin/da"
+    loader="$dir/data/package-loader/commit-$revision"
+    runtime="$dir/data/packages/nefor/commit-$revision"
+    mkdir -p "$loader" "$runtime"
+    git -C "$root" archive "$revision" package-loader/load.lua | tar -xf - -C "$loader"
+    git -C "$root" archive "$revision" lua mag plugins | tar -xf - -C "$runtime"
     cd "$dir/cwd"
     rc=0
     /usr/bin/sandbox-exec -f "$stage/no-ip.sb" env -i HOME="$dir/home" PATH=/usr/bin:/bin \
         XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data" XDG_CACHE_HOME="$dir/cache" \
-        NEFOR_DATA_DIR="$dir/data" NEFOR_DEV_DIR="$root" CARGO_TARGET_DIR="$stage/bin" \
+        NEFOR_DATA_DIR="$dir/data" \
         GIT_ALLOW_PROTOCOL=file "$@" --frontend cli --format "$format" --prompt "$prompt" \
         >"$dir/stdout" 2>"$dir/stderr" || rc=$?
     test "$rc" -eq "$expected" || {
@@ -42,9 +56,9 @@ run() (
     }
 )
 for format in text json; do
-    run "detached-$format" "$format" 'translate hello to japanese' 0 "$fixture" example-agent
+    run "detached-$format" "$format" 'translate hello to japanese' 0 "$fixture" example-agent "$example/init.lua" "$engine"
     run "embedded-$format" "$format" 'translate hello to japanese' 0 \
-        "$stage/bin/debug/nefor" --config "$root/examples/nefor-agent" run
+        "$engine" --config "$example" run
     for side in detached embedded; do
         dir="$stage/$side-$format"
         session=$(sed -n 's/^session_id: \([[:alnum:]_-][[:alnum:]_-]*\)$/\1/p' "$dir/stderr")
@@ -65,4 +79,4 @@ for format in text json; do
     done
     cmp "$stage/detached-$format/answer" "$stage/embedded-$format/answer"
 done
-printf '%s\n' 'ok: unchanged example agent text/JSON stdout, session stderr and exit 0 agree'
+printf '%s\n' 'ok: commit-pinned example agent release-mode text/JSON stdout, session stderr and exit 0 agree'

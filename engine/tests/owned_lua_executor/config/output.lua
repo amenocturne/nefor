@@ -1,3 +1,5 @@
+local argv = nefor.runtime.argv
+assert(#argv == 3 and argv[1] == "" and argv[2] == "--literal=空 白" and argv[3] == "line\nnext")
 assert(io.stdin:read(1) == nil)
 assert(io.stdout:write('{"type":"event","body":{"kind":"engine.executor.boot_ready"}}\n lua\0\255'))
 assert(io.stdout:flush())
