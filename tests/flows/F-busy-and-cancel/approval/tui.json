@@ -1,0 +1,18 @@
+{
+  "name": "M6: a turn cancel settles pending approval",
+  "command": {"argv": ["bash", "-c", "exec bash \"$NEFOR_FLOW_DIR/launch.sh\""], "cwd": ".", "cols": 160, "rows": 45},
+  "steps": [
+    {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
+    {"kind":"paste","text":"Stop pending approval"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"[interrupted by user]","timeout_ms":20000},
+    {"kind":"wait_not_text","text":"permission requested · mag-apply","timeout_ms":5000},
+    {"kind":"paste","text":"Fresh input after approval cancellation"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Fresh input answered after approval cancellation","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":0}
+  ]
+}
