@@ -9,6 +9,7 @@ awk '
   /if p.kind == "mock" then/ {mock=1}
   mock && /translator = require\("openai-provider"\).translator,/ && !replaced {
     sub(/openai-provider/, "chatgpt-provider"); replaced++
+    print; print "        tool_gate = tool_settings.gate,"; next
   }
   {print}
   END {if(replaced!=1) exit 1}' "$init" > "$init.fixture"
