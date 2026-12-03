@@ -6485,3 +6485,128 @@ fn starter_containment_uses_actual_cwd_and_never_replays_native_writes() {
         assert_eq!(fs::read(outside_file).unwrap(), b"after live run");
     }
 }
+
+#[test]
+fn starter_explicit_caller_roots_select_writes_without_expanding_containment() {
+    let dir = isolated_starter("caller-root-");
+    let outside = tempfile::tempdir().unwrap();
+    let outside = outside.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(args)
+            .output()
+            .expect("run local fixture git");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    };
+    git(&["init", "-q", "repository"]);
+    git(&[
+        "-C",
+        "repository",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ]);
+    let canonical = dir.canonicalize().unwrap();
+    let (a, b) = (canonical.join("worktree-a"), canonical.join("worktree-b"));
+    for (branch, path) in [("a", &a), ("b", &b)] {
+        git(&[
+            "-C",
+            "repository",
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            path.to_str().unwrap(),
+        ]);
+    }
+    std::fs::write(dir.join("marker.txt"), b"launch cwd sentinel").unwrap();
+    std::fs::write(outside.join("marker.txt"), b"outside sentinel").unwrap();
+    stage_native_write_trace(&dir);
+    let config = dir.join("fixture-config");
+    std::fs::write(
+        dir.join("file-containment.mag"),
+        include_str!("file_approval_order/program.mag"),
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("containment-driver.lua"),
+        include_str!("file_approval_order/containment_driver.lua"),
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("mock-provider/acceptance.lua"),
+        include_str!("file_approval_order/caller_root_provider.lua"),
+    )
+    .unwrap();
+    let init = config.join("init.lua");
+    let original = std::fs::read_to_string(&init).unwrap();
+    let interface = "require(\"libs.cli\").start {";
+    assert_eq!(original.matches(interface).count(), 1);
+    let custom = original.replace(interface, "(function() return 'fixture-frontend' end) {");
+    std::fs::write(&init, format!("{custom}\nassert(loadfile(STARTER_ROOT .. '/containment-driver.lua'))()(active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(STARTER_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
+    let output = run_with_env(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--mode",
+            "auto",
+            "--prompt",
+            "explicit caller roots",
+        ],
+        &[
+            ("PWD", outside.to_str().unwrap()),
+            ("NEFOR_CALLER_A", a.to_str().unwrap()),
+            ("NEFOR_CALLER_B", b.to_str().unwrap()),
+            ("NEFOR_CALLER_OUTSIDE", outside.to_str().unwrap()),
+        ],
+    );
+    let trace = std::fs::read_to_string(dir.join("containment-trace.jsonl")).unwrap_or_default();
+    assert!(output.status.success(), "{trace}\n{output:?}");
+    let rows: Vec<serde_json::Value> = trace
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let executions: Vec<_> = rows
+        .iter()
+        .filter(|row| row["kind"] == "basic-tools.write.execute")
+        .collect();
+    assert_eq!(executions.len(), 2, "{trace}");
+    for (path, expected) in [(a, b"worktree A".as_slice()), (b, b"worktree B".as_slice())] {
+        let path = path.join("marker.txt");
+        assert_eq!(std::fs::read(&path).unwrap(), expected);
+        assert!(
+            executions
+                .iter()
+                .any(|row| row["path"] == path.to_str().unwrap()),
+            "{trace}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(dir.join("marker.txt")).unwrap(),
+        b"launch cwd sentinel"
+    );
+    assert_eq!(
+        std::fs::read(outside.join("marker.txt")).unwrap(),
+        b"outside sentinel"
+    );
+    let feedback = std::fs::read_to_string(dir.join("caller-root-feedback.json")).unwrap();
+    assert!(
+        feedback.contains("outside the configured write folders"),
+        "{feedback}"
+    );
+    assert!(
+        feedback.contains("cwd must be an absolute directory path"),
+        "{feedback}"
+    );
+}
