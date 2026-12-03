@@ -17,18 +17,17 @@ export NEFOR_COLD_FLOW_STAGE=reopened
 jq -es --slurpfile old old-session.jsonl '
   def wire: [.[] | select(.payload) | .payload | fromjson | objects | select(.body | type == "object")];
   ($old | wire) as $before | (wire) as $all |
+  [ $before[] | select(.from == "mag" and .body.kind == "mag.run_started") | .body ] as $oldruns |
+  [ $oldruns[] | select(.principal == "lead") | .run_id ] as $oldlead |
+  ($all[($before|length):] | map(.body)) as $fresh |
+  [ $fresh[] | select(.kind == "mag.run_started") ] as $newruns |
   ($all[:($before|length)] == $before) and
-  ([ $before[] | select(.from == "mag") | .body |
-    select(.kind == "mag.run_started") ] as $oldruns |
-    [ $oldruns[] | select(.principal == "lead") | .run_id ] as $oldlead |
-    ($oldlead|length) == 1 and ($oldruns|length) == 2 and
-    any($before[]; .from == "conversation-manager" and
-      .body.event.kind == "turn_interrupted" and .body.event.run_id == $oldlead[0]) and
-    ($all[($before|length):] | map(.body)) as $fresh |
-    [ $fresh[] | select(.kind == "mag.run_started") ] as $newruns |
-    ($newruns|length) == 1 and $newruns[0].principal == "lead" and
-    $newruns[0].run_id != $oldlead[0] and
-    [ $fresh[] | select(.kind == "mag.host.input" and .packet.value.constructor == "Begin") |
-      [.run_id, .packet.value.value.messages[0].content] ] ==
-      [[$newruns[0].run_id, "Human input after cold reopen"]])
+  ($oldlead|length) == 1 and ($oldruns|length) == 2 and
+  any($before[] | select(.from == "conversation-manager" and .body.kind == "conversation.fact.recorded") |
+    .body.event | objects; .kind == "turn_interrupted" and .run_id == $oldlead[0]) and
+  ($newruns|length) == 1 and $newruns[0].principal == "lead" and
+  $newruns[0].run_id != $oldlead[0] and
+  [ $fresh[] | select(.kind == "mag.host.input" and .packet.value.constructor == "Begin") |
+    [.run_id, .packet.value.value.messages[0].content] ] ==
+    [[$newruns[0].run_id, "Human input after cold reopen"]]
 ' "${sessions[0]}"
