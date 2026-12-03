@@ -6,7 +6,6 @@ return function(original, root, import_opening, is_resume)
   local history = dofile(root .. '/provider-ordered-history.lua')
   local function spawn_spec(name, command, opts)
     local local_history = history.new { import_opening = import_opening }
-    nefor.bus.on_fold(local_history.observe)
     local make = opts.translator
     opts.translator = function(...)
       local translator = make(...)
@@ -27,7 +26,9 @@ return function(original, root, import_opening, is_resume)
       end
       return translator
     end
-    return original.spawn_spec(name, command, opts)
+    local spec, err = original.spawn_spec(name, command, opts)
+    if spec then spec.fold_before_egress = local_history.observe end
+    return spec, err
   end
   return { spawn_spec = spawn_spec }
 end

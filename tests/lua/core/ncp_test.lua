@@ -1520,8 +1520,59 @@ local function test_route_can_observe_original_log_positions()
   end
 end
 
+local function test_fold_at_each_original_egress_position()
+  for _, attaching in ipairs({ false, true }) do
+    reset()
+    local folded, seen, ordinary = {}, {}, {}
+    local peer = "ordered"
+    ncp.spawn { name = peer, command = { "unused" },
+      fold_before_egress = function(entry)
+        local body = json.decode(entry.payload).body
+        if body.kind == "unit.fact" then
+          folded[#folded + 1] = (entry.historical and "saved:" or "") .. body.label
+        end
+      end,
+      to_plugin = function(envs)
+        assert_eq(#envs, 1, "only the opting-in callback takes ordered singletons")
+        seen[#seen + 1] = envs[1].body.label .. ":" .. table.concat(folded, ",")
+      end,
+    }
+    ncp._test_set_transforms("ordinary", { to_plugin = function(envs) ordinary[#ordinary + 1] = #envs end })
+    _test.set_plugins({ peer, "ordinary" })
+    ready("ordinary")
+    if not attaching then ready(peer) end
+    local log = _test.bus_log()
+    local function row(kind, label, old, target)
+      log[#log + 1] = { origin = "step", historical = old, target = target,
+        payload = json.encode { type = "event", from = "driver", body = { kind = kind, label = label } } }
+    end
+    local function route(env, _, _phase) return env.body.kind == "unit.invoke" end
+    row("unit.fact", "A", true)
+    row("unit.invoke", "must-not-deliver", true)
+    row("unit.fact", "B")
+    row("unit.fact", "foreign-target", nil, "private-peer")
+    row("unit.invoke", "first")
+    row("unit.fact", "C")
+    row("unit.invoke", "second")
+    row("unit.fact", "not-yet-visible")
+    ncp.dispatch(log, route)
+    if attaching then
+      assert_eq(#seen, 0, "no work before ready")
+      ncp.invoke_from_plugin(peer, make_ready("0.1"))
+    end
+    assert_eq(table.concat(seen, ";"), "first:saved:A,B;second:saved:A,B,C")
+    assert_eq(#ordinary, 1)
+    assert_eq(ordinary[1], 2, "ordinary peer is still batched")
+    ncp.dispatch(log, route)
+    assert_eq(#seen, 2, "same log does not refire callbacks")
+    row("unit.invoke", "third")
+    ncp.dispatch(log, route)
+    assert_eq(seen[3], "third:saved:A,B,C,not-yet-visible")
+  end
+end
 
 local tests = {
+  { name = "fold_at_each_original_egress_position", fn = test_fold_at_each_original_egress_position },
   { name = "route_can_observe_original_log_positions", fn = test_route_can_observe_original_log_positions },
   { name = "workflow_control_is_local_to_composition", fn = test_workflow_control_is_local_to_composition },
   { name = "gate_invocation_is_bound_to_call_and_session", fn = test_gate_invocation_is_bound_to_call_and_session },
