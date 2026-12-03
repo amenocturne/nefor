@@ -336,6 +336,7 @@ function M.capability_tools_spec(opts)
           or (entry.origin == "step" and body.kind == ncp_protocol.delivery_failed.kind
             and body.peer == "mag" and body.error_kind ~= "writer_closed") then
         result_transport.disconnect()
+        if writes then writes.loss("mag", gate) end
         return
       end
     end

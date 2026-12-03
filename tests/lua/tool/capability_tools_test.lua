@@ -849,7 +849,8 @@ do
   local function loss() losses = losses + 1 end
   local actions = require("libs.actions.actor").new { name = "actions", on_loss = loss }
   local source = tools.basic_actor_spec { binary = "/bin/basic-tools", actions = actions,
-    gate = "gate", max_read_bytes = 1024, decide_write = "safe", ordered_file_approval = true,
+    gate = "gate", max_read_bytes = 1024, ordered_file_approval = true,
+    prepared_writes = { cwd = "/fixture", decide = function() return "safe" end },
     private_ordered_read_replies = true, private_file_result_transport = stage, on_capability_lost = loss }
   source.from_plugin { { body = { kind = "basic-tools.hello" } } }
   source.receive_msg(raw("mag", { kind = "basic-tools.file.execute", sequence = 1, id = "private",
@@ -857,6 +858,11 @@ do
     invocation = { actor_id = "read-node", capability_id = "private" } }))
   actions.receive_msg(frames[#frames])
   eq(#invokes, 1, "exactly one native read before MAG loss")
+  source.receive_msg(raw("gate", { kind = "basic-tools.tool.prepare", id = "write-assess",
+    file_approval_id = "write-outer", name = "write_file", approval_policy = "Default",
+    args = { path = "pending.txt", new_string = "must not execute" } }))
+  eq(#invokes, 2, "private read and pending native write preparation")
+  eq(invokes[2].kind, "basic-tools.write.prepare", "write was retained before loss")
   local before = #frames
   stage.close_wire()
   local engine_loss = raw("engine", { kind = "engine.plugin_process_terminated", plugin = "mag" })
@@ -864,7 +870,11 @@ do
   source.receive_msg(engine_loss)
   source.receive_msg(engine_loss)
   source.from_plugin { { body = { kind = "capability.result", id = invokes[1].id, output = "late-result" } } }
-  eq(#invokes, 1, "no native cancellation")
+  source.from_plugin { { body = { kind = "basic-tools.write.prepared", id = "write-assess",
+    output = { handle = "late", resolved = "/fixture/pending.txt" } } } }
+  eq(#invokes, 3, "only one discard, no read cancellation or write execution")
+  eq(invokes[3].kind, "basic-tools.write.discard", "MAG loss retires pending write")
+  eq(invokes[3].id, "write-assess", "discard addresses the pending write")
   eq(#frames, before, "no post-loss result or marker")
   eq(losses, 0, "already known MAG loss does not manufacture another loss")
   nefor.engine.send, nefor.engine.deliver = send, deliver
