@@ -24,7 +24,7 @@
 //! not know what a "session" is. Cross-run resumption / log persistence
 //! / replay are owned by `lua/libs/sessions`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -47,7 +47,7 @@ use super::executor_delivery::{
     DELIVERY_OUTCOME,
 };
 use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
-use super::executor_replay::{LogFrame, EXECUTOR_LOG};
+use super::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG, PEER_INPUT};
 use crate::event_log::{LogEntry, Origin};
 use crate::events::{EventBus, EventName, EventPayload, SHUTDOWN};
 use crate::lua::bindings::{EngineOps, SendTarget};
@@ -467,6 +467,8 @@ struct ExecutorReplay {
     sent: usize,
     marker_sent: bool,
     in_flight: Option<ReplayWrite>,
+    input: VecDeque<(usize, PeerInput)>,
+    input_bytes: usize,
 }
 
 struct ReplayWrite {
@@ -1131,6 +1133,8 @@ impl Broker {
                 sent: 0,
                 marker_sent: false,
                 in_flight: None,
+                input: VecDeque::new(),
+                input_bytes: 0,
             }
         });
         self.executor = Some(OwnedExecutor {
@@ -1180,32 +1184,46 @@ impl Broker {
             }
             return;
         }
-        let frame = if replay.sent == replay.through && !replay.marker_sent {
-            LogFrame::SnapshotEnd {
-                through: replay.through,
-            }
+        // Interleave with the canonical log without logging raw ingress.
+        // A pipe flush frees the writer slot; it does not mean Lua ran a callback.
+        let input = replay.marker_sent
+            && replay
+                .input
+                .front()
+                .is_some_and(|(_, input)| input.through == replay.sent);
+        let (line, frame) = if input {
+            let (bytes, input) = replay.input.pop_front().expect("checked front");
+            replay.input_bytes -= bytes;
+            (input.encode(), None)
         } else {
-            let Some(row) = lock_shared(&self.shared)
-                .event_log
-                .get(replay.sent)
-                .cloned()
-            else {
-                return;
-            };
-            let Some(position) = replay.sent.checked_add(1).and_then(NonZeroUsize::new) else {
-                return;
-            };
-            if replay.marker_sent {
-                LogFrame::Live { position, row }
-            } else {
-                LogFrame::Historical {
-                    position,
-                    seeded: row.historical,
-                    row,
+            let frame = if replay.sent == replay.through && !replay.marker_sent {
+                LogFrame::SnapshotEnd {
+                    through: replay.through,
                 }
-            }
+            } else {
+                let Some(row) = lock_shared(&self.shared)
+                    .event_log
+                    .get(replay.sent)
+                    .cloned()
+                else {
+                    return;
+                };
+                let Some(position) = replay.sent.checked_add(1).and_then(NonZeroUsize::new) else {
+                    return;
+                };
+                if replay.marker_sent {
+                    LogFrame::Live { position, row }
+                } else {
+                    LogFrame::Historical {
+                        position,
+                        seeded: row.historical,
+                        row,
+                    }
+                }
+            };
+            (frame.encode(), Some(frame))
         };
-        let line = match frame.encode() {
+        let line = match line {
             Ok(line) => line,
             Err(error) => {
                 self.stop_replay(error.kind());
@@ -1228,10 +1246,11 @@ impl Broker {
             flushed,
         });
         match frame {
-            LogFrame::SnapshotEnd { .. } => replay.marker_sent = true,
-            LogFrame::Historical { position, .. } | LogFrame::Live { position, .. } => {
+            Some(LogFrame::SnapshotEnd { .. }) => replay.marker_sent = true,
+            Some(LogFrame::Historical { position, .. } | LogFrame::Live { position, .. }) => {
                 replay.sent = position.get()
             }
+            None => {}
         }
     }
 
@@ -1508,6 +1527,7 @@ impl Broker {
         let mut closed_msgs: Vec<(ConnectionId, ReaderEnd)> = Vec::new();
 
         // Closing outbound delivery does not invalidate lines accepted from the reader.
+        let detached = self.host.is_none();
         let accepted = &mut self.accepted_ingress_remaining;
         let mut sort = |conns: &HashMap<ConnectionId, ConnectionRecord>,
                         batched: &mut Vec<(ConnectionId, PluginName, Vec<String>)>,
@@ -1528,7 +1548,11 @@ impl Broker {
             match msg {
                 ConnectionInbound::Line(line) if admit => {
                     let name = record.name.clone();
-                    if let Some((_, _, lines)) = batched.iter_mut().find(|(_, n, _)| n == &name) {
+                    if let Some((_, _, lines)) =
+                        batched
+                            .iter_mut()
+                            .find(|(peer, n, _)| if detached { *peer == id } else { n == &name })
+                    {
                         lines.push(line);
                     } else {
                         batched.push((id, name, vec![line]));
@@ -1576,7 +1600,11 @@ impl Broker {
                 .as_ref()
                 .is_some_and(|exec| exec.connection == id)
             {
-                self.dispatch_plugin_lines(&name, &lines);
+                if self.host.is_some() {
+                    self.dispatch_plugin_lines(&name, &lines);
+                } else {
+                    self.queue_executor_input(name, lines);
+                }
                 continue;
             }
             // Legacy executor traffic (e.g. ready) keeps its place relative
@@ -1630,6 +1658,7 @@ impl Broker {
                     Some(
                         EXECUTOR_APPEND_OUTCOME
                         | EXECUTOR_LOG
+                        | PEER_INPUT
                         | BOOT_READY
                         | BOOT_ACCEPTED
                         | SEED_LOG
@@ -1656,6 +1685,42 @@ impl Broker {
         self.drain_pending_dispatch();
 
         closed_msgs
+    }
+
+    fn queue_executor_input(&mut self, source: PluginName, lines: Vec<String>) {
+        if self.accepted_ingress_remaining.is_some() {
+            return;
+        }
+        let Some(replay) = self
+            .executor
+            .as_mut()
+            .filter(|exec| exec.config_runtime.is_some())
+            .and_then(|exec| exec.replay.as_mut())
+        else {
+            return;
+        };
+        const MAX_BATCHES: usize = 32;
+        const MAX_BYTES: usize = crate::ncp::connection::MAX_LINE_BYTES;
+        let bytes = lines.iter().fold(0usize, |total, line| {
+            total
+                .saturating_add(line.len())
+                .saturating_add(std::mem::size_of::<String>())
+        });
+        if replay.input.len() >= MAX_BATCHES || replay.input_bytes.saturating_add(bytes) > MAX_BYTES
+        {
+            self.stop_replay("peer_input_overflow");
+            return;
+        }
+        let through = lock_shared(&self.shared).event_log.len();
+        replay.input_bytes += bytes;
+        replay.input.push_back((
+            bytes,
+            PeerInput {
+                source,
+                through,
+                lines,
+            },
+        ));
     }
 
     fn dispatch_plugin_lines(&self, name: &PluginName, lines: &[String]) {

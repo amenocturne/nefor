@@ -23,6 +23,27 @@ use crate::lua::mode::EngineMode;
 use crate::ncp::SharedPluginRegistry;
 use crate::paths::DataDir;
 
+pub(crate) fn run_one_cooperative_task(
+    lua: &Lua,
+    tasks: &bindings::CooperativeTasks,
+) -> mlua::Result<bool> {
+    let task = tasks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .pop_front();
+    let Some(task) = task else {
+        return Ok(false);
+    };
+    let callback_result = lua.registry_value::<mlua::Function>(&task);
+    let cleanup_result = lua.remove_registry_value(task);
+    let callback = callback_result?;
+    cleanup_result?;
+    if let Err(error) = callback.call::<()>(()) {
+        tracing::error!(error = %error, "cooperative Lua task failed");
+    }
+    Ok(true)
+}
+
 /// Owns a Lua 5.4 VM with the `nefor.*` API installed.
 ///
 /// `LuaHost` is intentionally not `Clone` — a process has one VM. The
@@ -186,22 +207,10 @@ impl LuaHost {
     }
 
     pub fn run_one_cooperative_task(&self) -> Result<bool, LuaError> {
-        let task = self
-            .cooperative_tasks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .pop_front();
-        let Some(task) = task else {
-            return Ok(false);
-        };
-        let callback_result = self.lua.registry_value::<mlua::Function>(&task);
-        let cleanup_result = self.lua.remove_registry_value(task);
-        let callback = callback_result?;
-        cleanup_result?;
-        if let Err(error) = callback.call::<()>(()) {
-            tracing::error!(error = %error, "cooperative Lua task failed");
-        }
-        Ok(true)
+        Ok(run_one_cooperative_task(
+            &self.lua,
+            &self.cooperative_tasks,
+        )?)
     }
 
     pub fn take_runtime_callbacks(&mut self) -> bindings::process::RuntimeCallbackReceiver {

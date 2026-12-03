@@ -2,6 +2,7 @@
 //! broker's owned stdio halves and the Lua source. No installed launch route.
 
 use std::{
+    collections::VecDeque,
     num::{NonZeroU64, NonZeroUsize},
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
@@ -22,13 +23,18 @@ use crate::{event_log::LogEntry, events::EventBus, paths::DataDir};
 use super::{
     bindings::{
         bus::{dispatch_subscriptions, EventSubscriptions},
-        engine::{install_delivery, install_plugin_list, install_seed, install_send},
+        engine::{
+            install_defer, install_delivery, install_plugin_list, install_seed, install_send,
+        },
         install_bus,
         plugins::install_boot_plugins,
         SendTarget, StdinPump,
     },
     log::log_entry_to_lua_table,
-    vm::{config_dispatch, install_nefor_surface, install_runtime_options, load_init_chunk},
+    vm::{
+        config_dispatch, install_nefor_surface, install_runtime_options, load_init_chunk,
+        run_one_cooperative_task,
+    },
 };
 
 use crate::ncp::{
@@ -39,7 +45,7 @@ use crate::ncp::{
         SEED_UNAVAILABLE,
     },
     executor_delivery::{DeliveryAdmission, DeliveryOutcome, DirectedDelivery},
-    executor_replay::{LogFrame, ReplayCursor},
+    executor_replay::{LogFrame, PeerInput, ReplayCursor},
     executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd},
     transport::{BoxedReader, BoxedWriter},
 };
@@ -223,6 +229,10 @@ fn run_owner(
     let append_budget = config.append_budget;
     let engine = nefor.get::<Table>("engine")?;
     let subscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
+    let tasks = Arc::new(Mutex::new(VecDeque::new()));
+    if matches!(&source, Source::Config { .. }) {
+        install_defer(&lua, &engine, Arc::clone(&tasks))?;
+    }
     let ready = if let Some((ready, boot_requests)) = boot {
         let next = Arc::new(AtomicU64::new(0));
         let seed_next = Arc::clone(&next);
@@ -423,18 +433,27 @@ fn run_owner(
     nefor.set("executor", executor)?;
     lua.globals().set("nefor", nefor.clone())?;
 
-    let callback = match source {
-        Source::Callback { name, source } => {
-            Dispatch::Frame(lua.load(source).set_name(name).eval()?)
-        }
+    let (callback, ingress) = match source {
+        Source::Callback { name, source } => (
+            Dispatch::Frame(lua.load(source).set_name(name).eval()?),
+            None,
+        ),
         Source::Config { init, runtime_argv } => {
             install_runtime_options(&lua, &nefor, &runtime_argv)?;
             load_init_chunk(&lua, &init).map_err(mlua::Error::external)?;
             let callback = config_dispatch(&lua).map_err(mlua::Error::external)?;
-            Dispatch::Log {
-                callback,
-                log: lua.create_table()?,
-            }
+            let globals = lua.globals();
+            let ingress = PluginHooks {
+                batch: globals.get::<Function>("invoke_from_plugin_batch").ok(),
+                single: globals.get::<Function>("invoke_from_plugin").ok(),
+            };
+            (
+                Dispatch::Log {
+                    callback,
+                    log: lua.create_table()?,
+                },
+                Some(ingress),
+            )
         }
     };
     if let Some(ready) = ready {
@@ -445,11 +464,43 @@ fn run_owner(
     // Only the pending snapshot/turn is retained for subscribers. Do not
     // read from the mutable dispatch table or keep another history after delivery.
     let mut pending_rows = Vec::<LogEntry>::new();
-    while let Some(wire) = deliveries.blocking_recv() {
-        let frame = LogFrame::decode(&wire);
+    loop {
         if deliveries.is_closed() {
             break;
         }
+        // At most one deferred callback before giving inbound work a turn.
+        // The owner never pumps Lua from within a synchronous IPC binding.
+        let ran_task = log_is_live(&lua) && run_one_cooperative_task(&lua, &tasks)?;
+        let wire = match deliveries.try_recv() {
+            Ok(wire) => wire,
+            Err(mpsc::error::TryRecvError::Disconnected) => break,
+            Err(mpsc::error::TryRecvError::Empty) if ran_task => continue,
+            Err(mpsc::error::TryRecvError::Empty) => {
+                let Some(wire) = deliveries.blocking_recv() else {
+                    break;
+                };
+                wire
+            }
+        };
+        if deliveries.is_closed() {
+            break;
+        }
+        if let Some((hooks, input)) = ingress
+            .as_ref()
+            .and_then(|hooks| PeerInput::decode(&wire).map(|input| (hooks, input)))
+        {
+            if !lua
+                .app_data_ref::<ReplayCursor>()
+                .is_some_and(|cursor| cursor.at_live_tail(input.through))
+            {
+                return Err(mlua::Error::runtime(
+                    "peer input does not match the live log tail",
+                ));
+            }
+            hooks.invoke(&lua, input)?;
+            continue;
+        }
+        let frame = LogFrame::decode(&wire);
         let valid = lua
             .app_data_mut::<ReplayCursor>()
             .is_some_and(|mut cursor| cursor.observe(frame.as_ref()));
@@ -511,6 +562,30 @@ fn run_owner(
         }
     }
     Ok(())
+}
+
+struct PluginHooks {
+    batch: Option<Function>,
+    single: Option<Function>,
+}
+
+impl PluginHooks {
+    fn invoke(&self, lua: &Lua, input: PeerInput) -> mlua::Result<()> {
+        let source = input.source.as_str();
+        if let Some(batch) = &self.batch {
+            let lines = lua.create_sequence_from(input.lines)?;
+            if let Err(error) = batch.call::<()>((source, lines)) {
+                tracing::error!(%error, peer = source, "invoke_from_plugin_batch handler raised");
+            }
+        } else if let Some(single) = &self.single {
+            for line in input.lines {
+                if let Err(error) = single.call::<()>((source, line)) {
+                    tracing::error!(%error, peer = source, "invoke_from_plugin handler raised");
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 enum Dispatch {

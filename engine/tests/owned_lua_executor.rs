@@ -100,6 +100,24 @@ Some("owned-child-deadline") => {
                     assert_eq!(bytes, " Ж\0raw \nfirst\nsecond\n".as_bytes());
                     std::fs::write(dir.join("received"), bytes).unwrap();
                 }
+                Some("owned-ingress-peer") => {
+                    println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
+                    io::stdout().flush().unwrap();
+                    let mut line = String::new();
+                    let stdin = io::stdin();
+                    stdin.read_line(&mut line).unwrap();
+                    let ready: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(ready["body"]["kind"], "ready_ok");
+                    let mut out = io::stdout().lock();
+                    for seq in [1, 2] {
+                        writeln!(out, "{}", json!({"type":"event", "body":{"kind":"fixture.input", "seq":seq}})).unwrap();
+                    }
+                    out.flush().unwrap();
+                    line.clear();
+                    stdin.read_line(&mut line).unwrap();
+                    assert_eq!(line.trim_end(), "finish");
+                    std::process::exit(19);
+                }
                 Some("owned-membership-peer") => {
                     let mut line = String::new();
                     io::stdin().read_line(&mut line).unwrap();
@@ -136,6 +154,8 @@ Some("owned-child-deadline") => {
                         timeout(TEST_LIMIT, missing_tail_receipt(mode)).await.expect("attachment did not settle");
                         println!("ok: {mode} leaves attachment unknown, with no retry or readiness");
                     }
+                    timeout(TEST_LIMIT, real_peer_ingress()).await.expect("detached ingress did not settle");
+                    println!("ok: owned peer stdout reaches the original NCP wrapper in detached Lua");
                     timeout(TEST_LIMIT, real_membership()).await.expect("detached membership did not settle");
                     println!("ok: real detached Lua sees live membership and OS exit without an embedded host");
                     timeout(TEST_LIMIT, real_directed_delivery()).await.expect("directed admission did not settle");
@@ -185,6 +205,8 @@ Some("owned-child-deadline") => {
             .join("tests/owned_lua_executor/config")
             .join(if mode.starts_with("delivery-") {
                 "delivery.lua"
+            } else if mode == "ingress" {
+                "ingress.lua"
             } else if mode == "membership" {
                 "membership.lua"
             } else {
@@ -265,6 +287,74 @@ Some("owned-child-deadline") => {
                 .to_string(),
         ]);
         command
+    }
+
+    async fn real_peer_ingress() {
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        shared.lock().unwrap().event_log.push(LogEntry {
+            origin: Origin::Step,
+            ts: Timestamp::now().to_iso8601(),
+            payload: json!({"type":"event", "from":"ingress-peer", "body":{"kind":"fixture.input", "seq":0}}).to_string(),
+            historical: true,
+            target: None,
+        });
+        let broker = Broker::new_detached(Arc::clone(&shared));
+        let dir = tempfile::tempdir().unwrap();
+        let shutdown = broker.shutdown_handle();
+        let run = broker.run_with_config_boot(
+            name("config-lua"),
+            delivery_config(dir.path(), "ingress"),
+            vec![],
+            Duration::from_secs(2),
+        );
+        tokio::pin!(run);
+        let peer_exit = async {
+            loop {
+                let observed = shared.lock().unwrap().event_log.iter().any(|row| {
+                    row.origin == Origin::Plugin(PluginName::engine())
+                        && serde_json::from_str::<Value>(&row.payload)
+                            .is_ok_and(|env| env["body"]["plugin"] == "ingress-peer")
+                });
+                if observed {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            shutdown.shutdown(1000).await;
+        };
+        tokio::select! {
+            end = &mut run => panic!("broker stopped before witness: {end:?}"),
+            () = peer_exit => {}
+        }
+        assert!(matches!(
+            run.await.unwrap(),
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                outcome: Some(ExitOutcome::CleanExit),
+                forced: false,
+                ..
+            })
+        ));
+        let state = shared.lock().unwrap();
+        let rows = &state.event_log;
+        assert_eq!(
+            rows.len(),
+            6,
+            "raw ingress and directed replies are not logged: {rows:?}"
+        );
+        assert_eq!(
+            rows[1..4]
+                .iter()
+                .map(|row| row.payload.as_str())
+                .collect::<Vec<_>>(),
+            ["effect-1", "effect-2", "deferred"]
+        );
+        let exit: Value = serde_json::from_str(&rows[4].payload).unwrap();
+        assert_eq!(exit["body"]["kind"], "engine.plugin_process_terminated");
+        assert_eq!(exit["body"]["plugin"], "ingress-peer");
+        assert_eq!(
+            exit["body"]["outcome"],
+            json!({"kind":"exit_code", "code":19})
+        );
     }
 
     async fn real_membership() {

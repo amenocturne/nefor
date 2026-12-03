@@ -1,0 +1,35 @@
+local _, _, fixture, config_dir = table.unpack(nefor.runtime.argv)
+local lua_root = config_dir .. '/../../../../lua/'
+package.path = lua_root .. '?.lua;' .. lua_root .. '?/init.lua;' .. package.path
+local ncp = require('core.ncp')
+invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
+
+local next_seq, historic, in_callback = 1, false, false
+function dispatch(log)
+    historic = log[1] and log[1].historical
+    assert(not in_callback, 'owner reentered Lua during synchronous admission')
+    ncp.dispatch(log, function() return false end)
+end
+
+ncp.spawn({
+    name = 'ingress-peer',
+    command = {fixture, 'owned-ingress-peer'},
+    from_plugin = function(envs)
+        assert(historic and not in_callback)
+        in_callback = true
+        for _, env in ipairs(envs) do
+            assert(env.from == 'ingress-peer' and env.body.kind == 'fixture.input')
+            assert(env.body.seq == next_seq)
+            assert(nefor.engine.try_send_indexed('effect-' .. next_seq) == next_seq + 1)
+            next_seq = next_seq + 1
+        end
+        if next_seq == 3 then
+            nefor.engine.defer(function()
+                assert(not in_callback, 'defer ran inline')
+                assert(nefor.engine.try_send_indexed('deferred') == 4)
+                nefor.engine.deliver('ingress-peer', 'finish')
+            end)
+        end
+        in_callback = false
+    end,
+})

@@ -12,6 +12,47 @@ use crate::event_log::LogEntry;
 use super::{connection::AdmissionError, executor_append::executor_line};
 
 pub(crate) const EXECUTOR_LOG: &str = "engine.executor.log";
+pub(super) const PEER_INPUT: &str = "engine.executor.peer_input";
+
+/// Live ingress, not a row. `through` is the canonical log tail at admission.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PeerInput {
+    pub(crate) source: PluginName,
+    pub(crate) through: usize,
+    pub(crate) lines: Vec<String>,
+}
+
+impl PeerInput {
+    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+        executor_line(
+            Envelope::event(
+                PluginName::engine(),
+                Timestamp::now(),
+                Map::from_iter([
+                    ("kind".into(), PEER_INPUT.into()),
+                    ("input".into(), serde_json::json!(self)),
+                ]),
+            )
+            .to_line(),
+        )
+    }
+
+    pub(crate) fn decode(line: &str) -> Option<Self> {
+        let env = Envelope::parse_line(line).ok()?;
+        let Body::Event(mut body) = env.body else {
+            return None;
+        };
+        if env.from != PluginName::engine()
+            || body.len() != 2
+            || body.get("kind")?.as_str()? != PEER_INPUT
+        {
+            return None;
+        }
+        let input: Self = serde_json::from_value(body.remove("input")?).ok()?;
+        (!input.lines.is_empty()).then_some(input)
+    }
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
@@ -101,6 +142,10 @@ impl ReplayCursor {
         };
         *self = next;
         !matches!(self, Self::Failed)
+    }
+
+    pub(crate) fn at_live_tail(&self, through: usize) -> bool {
+        matches!(self, Self::Live(last) if *last == through)
     }
 
     pub(crate) fn is_live(&self) -> bool {
