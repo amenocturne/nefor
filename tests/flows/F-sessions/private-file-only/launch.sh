@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Use the real native supervisor, connector and TUI. A disposable config
-# adds only a read-only observation to the actual terminal view.
+# instruments the real frontend and redelivers the engine’s own restore event.
 fixture=$NEFOR_CONFIG_DIR
 workspace=$NEFOR_FLOW_WORKSPACE
 tty_path=$(tty)
@@ -10,17 +10,28 @@ local_tmp=$(mktemp -d /tmp/nefor-file.XXXXXX)
 trap 'rm -rf "$local_tmp"' EXIT
 export TMPDIR=$local_tmp NEFOR_RUNTIME_ROOT=$NEFOR_DEV_DIR
 export NEFOR_MOCK_PROVIDER_SCRIPT=$NEFOR_FLOW_DIR/provider.lua
-python3 - "$fixture/chat/init.lua" <<'PY'
+python3 - "$fixture/chat/init.lua" "$fixture/init.lua" <<'PY'
 from pathlib import Path
 import sys
 p=Path(sys.argv[1]);s=p.read_text();q='tui.start {\n';assert s.count(q)==1
 s=s.replace(q,'''local observe = dofile(os.getenv("NEFOR_FLOW_DIR") .. "/observe.lua")
+if os.getenv("NEFOR_FLOW_REOPEN") == "1" then
+  update = dofile(os.getenv("NEFOR_FLOW_DIR") .. "/selection-tui.lua")(update)
+end
 local render = view
 view = function(state, ...)
   observe(state)
   return render(state, ...)
 end
 ''' + q);p.write_text(s)
+p=Path(sys.argv[2]);s=p.read_text()
+q='dispatch = require("config.file-approval-route").new(file_gate, file_backend, dispatch_lifecycle)'
+assert s.count(q)==1
+s=s.replace(q,q+'''
+if os.getenv("NEFOR_FLOW_REOPEN") == "1" then
+  dispatch = dofile(os.getenv("NEFOR_FLOW_DIR") .. "/selection-engine.lua")(dispatch)
+end
+''');p.write_text(s)
 PY
 
 launch() {
@@ -53,10 +64,44 @@ for ((i=0; i<200; i++)); do
   sleep 0.05
 done
 [[ $ready == 1 ]]
+export NEFOR_FLOW_REOPEN=1
 launch "$workspace/reopened" boot-default-model --resume "${name%.jsonl}"
 [[ ! -e "$workspace/reopened/provider-requests" ]]
 jq -e --slurpfile before "$local_tmp/before.json" '
   . == $before[0] and .model == "file-origin-model" and
   ([.entries[].role] == ["user", "assistant"]) and
   ([.entries[].text] == ["Original portable question", "Private file-only answer"])
+' "$workspace/reopened/restored-state.json"
+
+[[ $(cat "$workspace/reopened/native-selection") == explicit-user-model ]]
+jq -e --slurpfile before "$local_tmp/before.json" '
+  .model == "explicit-user-model" and del(.model, .reasoning_effort) == ($before[0] | del(.model, .reasoning_effort))
 ' "$workspace/reopened/frontend-state.json"
+jq -es '
+  map([.source, .origin, .ack_model, .model]) == [
+    ["engine", "session_history", "file-origin-model", "file-origin-model"],
+    ["mock-plugin", "session_history", "provider-history-lookalike", "file-origin-model"],
+    ["mock-plugin", null, "explicit-user-model", "explicit-user-model"],
+    ["mock-plugin", "provider_boot", "boot-default-model", "explicit-user-model"],
+    ["engine", "session_history", "file-origin-model", "explicit-user-model"]
+  ] and all(.[]; .ack_provider == "mock-plugin" and .provider == "mock-plugin" and .settled) and
+  .[0].before_model == "boot-default-model" and
+  (.[0].session | type == "string" and length > 0) and
+  (.[0].session as $session | all(.[]; .session == $session and (.origin != "session_history" or .ack_session == $session))) and
+  .[2].pending_model == "explicit-user-model" and .[2].pending_provider == "mock-plugin"
+' "$workspace/reopened/selection-deliveries.jsonl"
+
+# Confirm the canonical UI request and provider reply, then the engine's
+# acceptance via the manager's recorded provenance for this conversation.
+jq -es --slurpfile before "$local_tmp/before.json" '
+  $before[0] as $prior |
+  [ .[] | select(.origin == "step" and .target == null) | (.payload | fromjson)
+    | select(
+      (.from == "nefor-tui" and .body.kind == "chat.model.set" and .body.provider == "mock-plugin" and .body.model == "explicit-user-model") or
+      (.from == "mock-plugin" and .body.kind == "chat.model.set_ack" and .body.provider == "mock-plugin" and .body.model == "explicit-user-model") or
+      (.from == "conversation-manager" and .body.kind == "conversation.fact.recorded" and .body.duplicate == false and
+        .body.session_id == $prior.session_id and .body.event.conversation_id == $prior.conversation_id and
+        .body.event.kind == "provenance_updated" and .body.event.provenance.provider == "mock-plugin" and
+        .body.event.provenance.model == "explicit-user-model"))
+    | .body.kind ] == ["chat.model.set", "chat.model.set_ack", "conversation.fact.recorded"]
+' "$workspace/reopened/sessions/$name"

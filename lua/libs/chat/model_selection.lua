@@ -172,11 +172,8 @@ local function adopt(state, provider, model, effort, lookups)
   return shallow_merge(state, patch)
 end
 
--- Correlate an acknowledgement.
---   pending selection  → adopt only the acknowledged pending pair; anything
---                        else is a stale ack and changes nothing.
---   no pending         → an unsolicited ack (provider hello, restored session)
---                        is adopted only for the already-active provider.
+-- History and boot are initialization sources. Only an acknowledgement of
+-- the pending pair makes an explicit choice authoritative for this opening.
 function M.acknowledge(state, msg, lookups)
   local pending = state.pending_model_selection
   local ack_provider = nonempty(msg.provider) and msg.provider or nil
@@ -185,12 +182,13 @@ function M.acknowledge(state, msg, lookups)
 
   if msg.selection_origin == "session_history" then
     if msg._event_source ~= "engine" or not nonempty(state.session_id) or msg.session_id ~= state.session_id
-        or not ack_provider or not ack_model or type(pending) == "table" then return state end
+        or not ack_provider or not ack_model or state.model_selected_by_user
+        or type(pending) == "table" then return state end
     return shallow_merge(adopt(state, ack_provider, ack_model, effort, lookups), { model_from_history = true })
   end
   -- A provider hello remains useful for a fresh surface. It cannot settle an
-  -- explicit selection or overwrite an already-restored session selection.
-  if msg.selection_origin == "provider_boot" and (state.model_from_history or type(pending) == "table") then
+  -- explicit selection or overwrite a restored or explicitly selected pair.
+  if msg.selection_origin == "provider_boot" and (state.model_from_history or state.model_selected_by_user or type(pending) == "table") then
     return state
   end
 
@@ -198,9 +196,11 @@ function M.acknowledge(state, msg, lookups)
     if ack_provider ~= nil and ack_provider ~= pending.provider then return state end
     if ack_model ~= nil and ack_model ~= pending.model then return state end
     if ack_provider == nil and ack_model == nil then return state end
-    return adopt(state, pending.provider, pending.model, effort, lookups)
+    return shallow_merge(adopt(state, pending.provider, pending.model, effort, lookups),
+      { model_selected_by_user = true })
   end
 
+  if state.model_selected_by_user then return state end
   if ack_provider ~= nil and nonempty(state.provider) and ack_provider ~= state.provider then
     return state
   end
@@ -209,8 +209,8 @@ function M.acknowledge(state, msg, lookups)
 end
 
 -- A provider rejected the pending pair. Restore exactly what the request
--- captured and clear the pending record; an ack that arrives afterwards no
--- longer correlates and is ignored.
+-- captured and clear the pending record without creating or releasing
+-- explicit selection precedence.
 function M.reject(state, msg)
   local pending = state.pending_model_selection
   if type(pending) ~= "table" then return state, false end

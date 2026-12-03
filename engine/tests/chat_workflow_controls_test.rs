@@ -14,6 +14,10 @@ fn repo_root() -> PathBuf {
 
 fn run_pure_chat_fixture(filename: &str) {
     let lua = Lua::new();
+    // The controller loads the inspector, which uses the host envelope helpers.
+    let nefor = lua.create_table().expect("create nefor table");
+    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    lua.globals().set("nefor", nefor).expect("set nefor global");
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
     lua.load(format!(

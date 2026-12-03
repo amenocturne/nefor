@@ -34,3 +34,11 @@ request fits. The mock checks that all three prior pages arrive in order.
 `host-teardown` (F-sessions-14) starts a new session after an answered
 turn. The provider observes the first host's killed result and the second
 host's distinct start before it accepts the fresh prompt.
+
+`private-file-only` copies only the session JSONL into a new workspace and
+reopens it with the native wrapper, connector and TUI. It compares transcript
+text and message/turn identities and checks that reopening causes no generation.
+A real qualified `/model` request is acknowledged by the mock provider and
+recorded by the conversation manager. The TUI records each acknowledgement's
+source and resulting selection, including a provider-origin history lookalike
+before the pick and a late provider hello and repeated engine restore afterward.

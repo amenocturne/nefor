@@ -189,6 +189,50 @@ eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model",
 eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model" }, lookups).model,
   "new-model", "a real matching acknowledgment still applies")
 
+local history_ack = { provider = "openrouter", model = "saved-model", selection_origin = "session_history",
+  session_id = "resumed", _event_source = "engine" }
+local boot_ack = { provider = "openrouter", model = "boot-model", selection_origin = "provider_boot" }
+local user_ack = { provider = "openrouter", model = "new-model" }
+eq(selection.acknowledge(choose, history_ack, lookups), choose, "history cannot settle a pending pick")
+local accepted = selection.acknowledge(choose, user_ack, lookups)
+eq(selection.acknowledge(accepted, history_ack, lookups), accepted, "stale same-session history cannot undo an accepted pick")
+eq(selection.acknowledge(accepted, { provider = "openrouter", model = "old-model" }, lookups), accepted,
+  "an unsolicited old choice cannot undo an accepted pick")
+local failed = selection.reject(choose, user_ack)
+eq(failed.model, "saved-model", "a failed pick leaves the restored pair active")
+local rejected_first = selection.reject(selection.request(opening, "openrouter", "new-model"), user_ack)
+eq(selection.acknowledge(rejected_first, history_ack, lookups).model, "saved-model",
+  "failure before any accepted pick does not preempt history")
+local retry = select(1, selection.request(accepted, "openrouter", "another-model"))
+local failed_retry = selection.reject(retry, { provider = "openrouter", model = "another-model" })
+eq(selection.acknowledge(failed_retry, history_ack, lookups), failed_retry,
+  "failure does not release an earlier accepted choice")
+local picked_without_history = selection.acknowledge(selection.request(opening, "openrouter", "new-model"),
+  user_ack, lookups)
+eq(selection.acknowledge(picked_without_history, boot_ack, lookups), picked_without_history,
+  "a confirmed pick is protected from boot even without an earlier restore")
+
+-- Run the real lifecycle handlers, reopening the same session rather than
+-- using a different session ID to bypass the stale-history check.
+local handlers = require("libs.chat.controller").default_handlers()
+local protocol = require("nefor.session_protocol")
+local start = { session_id = "resumed", producer_id = "recorder-1", resume_id = "resume-1", from_resume = true }
+local active_opening = handlers[protocol.session_start.kind](start, {})
+local function completed(start, state)
+  return handlers[protocol.resume_ended.kind](start, state)
+end
+active_opening = completed(start, active_opening)
+local still_open = selection.acknowledge(selection.request(active_opening, "openrouter", "new-model"), user_ack, lookups)
+local next_opening = { session_id = "resumed", producer_id = "recorder-2", resume_id = "resume-2", from_resume = true }
+eq(handlers[protocol.session_start.kind](next_opening, still_open), still_open,
+  "a start rejected by lifecycle does not release the explicit choice")
+local pending_at_close = selection.request(still_open, "openrouter", "never-acknowledged")
+local closed = handlers[protocol.session_end.kind](start, pending_at_close)
+local reopened = completed(next_opening, handlers[protocol.session_start.kind](next_opening, closed))
+eq(reopened.pending_model_selection, nil, "a pending pick does not cross an accepted opening")
+eq(handlers[protocol.model_selection_ack.kind](history_ack, reopened).model, "saved-model",
+  "a legitimate later opening of the same session restores again")
+
 -- ── overlay parity ────────────────────────────────────────────────────
 
 local active = selection.active(requested)
