@@ -10,13 +10,15 @@ use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore, TryAcquireErro
 use tokio::time::{sleep_until, Instant};
 
 use super::connection::{run_framed_reader, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd};
-use super::executor_append::{AppendMatcher, AppendOutcome, BeginError, UnknownReason};
+use super::executor_append::{
+    AppendMatcher, AppendOperation, AppendOutcome, BeginError, RawAppend, UnknownReason,
+};
 use super::transport::{BoxedReader, BoxedWriter};
 
 type Reply = Result<AppendOutcome, BeginError>;
 
 struct Request {
-    event: Map<String, Value>,
+    operation: AppendOperation,
     deadline: Instant,
     reply: oneshot::Sender<Reply>,
     slot: OwnedSemaphorePermit,
@@ -33,7 +35,7 @@ impl AppendClient {
     /// A busy or closed connection never enqueues a second submission. The
     /// absolute deadline includes time between enqueue and the first write.
     pub async fn append(&self, event: Map<String, Value>, deadline: Instant) -> Reply {
-        self.submit(event, deadline)?
+        self.submit(AppendOperation::Event(event), deadline)?
             .await
             .unwrap_or(Ok(AppendOutcome::Unknown(UnknownReason::Disconnected)))
     }
@@ -41,14 +43,30 @@ impl AppendClient {
     /// Only for a synchronous owner thread, never the driver's runtime.
     /// The driver settles the one-shot on receipt, deadline or disconnect.
     pub(crate) fn append_blocking(&self, event: Map<String, Value>, deadline: Instant) -> Reply {
-        self.submit(event, deadline)?
+        self.submit_blocking(AppendOperation::Event(event), deadline)
+    }
+
+    pub(crate) fn raw_append_blocking(
+        &self,
+        payload: String,
+        target: Option<String>,
+        deadline: Instant,
+    ) -> Reply {
+        self.submit_blocking(
+            AppendOperation::Raw(RawAppend { payload, target }),
+            deadline,
+        )
+    }
+
+    fn submit_blocking(&self, operation: AppendOperation, deadline: Instant) -> Reply {
+        self.submit(operation, deadline)?
             .blocking_recv()
             .unwrap_or(Ok(AppendOutcome::Unknown(UnknownReason::Disconnected)))
     }
 
     fn submit(
         &self,
-        event: Map<String, Value>,
+        operation: AppendOperation,
         deadline: Instant,
     ) -> Result<oneshot::Receiver<Reply>, BeginError> {
         if self.requests.is_closed() {
@@ -63,7 +81,7 @@ impl AppendClient {
         let (reply, result) = oneshot::channel();
         self.requests
             .try_send(Request {
-                event,
+                operation,
                 deadline,
                 reply,
                 slot,
@@ -237,13 +255,13 @@ async fn drive(
                 None => break StdioEnd::Read(ReaderEnd::Eof),
             },
             request = requests.recv(), if accepting => {
-                let Some(Request { event, deadline, reply, slot }) = request else {
+                let Some(Request { operation, deadline, reply, slot }) = request else {
                     // Close only the write half. Trailing ordinary deliveries
                     // still arrive in order until the peer closes stdout.
                     writer = None;
                     continue;
                 };
-                match matcher.begin(event, Instant::now().into_std(), deadline.into_std()) {
+                match matcher.begin_operation(operation, Instant::now().into_std(), deadline.into_std()) {
                     Ok(line) => pending = Some(Pending {
                         reply, slot, deadline, outcome: None,
                         write: Some(WriteFrame { line, offset: 0 }),

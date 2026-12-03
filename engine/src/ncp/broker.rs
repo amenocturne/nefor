@@ -33,7 +33,10 @@ use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
-use super::executor_append::{EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME};
+use super::connection::run_framed_reader;
+use super::executor_append::{
+    AppendOperation, RawAppend, EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME,
+};
 use super::executor_replay::{LogFrame, EXECUTOR_LOG};
 use crate::event_log::{LogEntry, Origin};
 use crate::events::{EventBus, EventName, EventPayload, SHUTDOWN};
@@ -366,19 +369,22 @@ pub struct Broker {
     abnormal_exits: Arc<std::sync::Mutex<Vec<(String, &'static str)>>>,
 }
 
-fn decode_executor_event(line: &str) -> Option<serde_json::Map<String, Value>> {
+fn decode_executor_append(line: &str) -> Option<AppendOperation> {
     let Body::Event(mut request) = PluginOutgoing::parse_line(line).ok()?.body else {
         return None;
     };
     if request.len() != 3 || request.get("kind")?.as_str()? != EXECUTOR_APPEND {
         return None;
     }
+    if let Some(raw) = request.remove("raw") {
+        return serde_json::from_value(raw).ok().map(AppendOperation::Raw);
+    }
     let Value::Object(event) = request.remove("event")? else {
         return None;
     };
     match event.get("kind").and_then(Value::as_str) {
         Some(EXECUTOR_APPEND | EXECUTOR_APPEND_OUTCOME | EXECUTOR_LOG) => None,
-        _ => Some(event),
+        _ => Some(AppendOperation::Event(event)),
     }
 }
 
@@ -589,13 +595,14 @@ impl Broker {
             self.executor.is_none(),
             "attach ordinary peers before declaring the executor"
         );
-        self.attach_managed_transport(transport, name).0
+        self.attach_managed_transport(transport, name, false).0
     }
 
     fn attach_managed_transport(
         &mut self,
         transport: Transport,
         name: PluginName,
+        typed_stdio: bool,
     ) -> (ConnectionId, mpsc::UnboundedSender<ConnectionOutbound>) {
         let id = ConnectionId::next();
         let log_label = name.as_str().to_owned();
@@ -609,7 +616,15 @@ impl Broker {
             failure_tx,
             self.writer_tx.clone(),
         ));
-        let reader = tokio::spawn(run_reader(id, transport.reader, self.inbound_tx.clone()));
+        let reader = if typed_stdio {
+            tokio::spawn(run_framed_reader(
+                id,
+                transport.reader,
+                self.inbound_tx.clone(),
+            ))
+        } else {
+            tokio::spawn(run_reader(id, transport.reader, self.inbound_tx.clone()))
+        };
         let stderr = transport
             .stderr
             .map(|stderr| tokio::spawn(run_stderr_pump(log_label, stderr)));
@@ -760,7 +775,8 @@ impl Broker {
             kind: PluginKind::Command(argv),
         };
         let transport = spawn_plugin(&spec)?;
-        let (connection, writer) = self.attach_managed_transport(transport, spec.name.clone());
+        let (connection, writer) =
+            self.attach_managed_transport(transport, spec.name.clone(), with_replay);
         let replay = with_replay.then(|| {
             let mut guard = lock_shared(&self.shared);
             guard.replay_declared = true;
@@ -1270,7 +1286,7 @@ impl Broker {
         }
         executor.last_append_id = Some(request_id);
         let ts = Timestamp::now();
-        let outcome = match decode_executor_event(line) {
+        let outcome = match decode_executor_append(line) {
             _ if executor
                 .replay
                 .as_ref()
@@ -1278,14 +1294,25 @@ impl Broker {
             {
                 json!({"kind": "rejected", "reason": "replay_incomplete"})
             }
-            Some(event) => {
+            Some(AppendOperation::Event(event)) => {
                 let payload = Envelope::event(record.name.clone(), ts.clone(), event).to_line();
                 match append_step(&self.shared, None, payload, &ts) {
                     Ok(position) => json!({"kind": "appended", "position": position}),
                     Err(_) => json!({"kind": "rejected", "reason": "invalid_frame"}),
                 }
             }
-            None => json!({"kind": "rejected", "reason": "invalid_request"}),
+            Some(AppendOperation::Raw(RawAppend { payload, target }))
+                if executor.replay.is_some() =>
+            {
+                match target.map(PluginName::new).transpose() {
+                    Ok(target) => match append_step(&self.shared, target, payload, &ts) {
+                        Ok(position) => json!({"kind": "appended", "position": position}),
+                        Err(error) => json!({"kind": "raw_rejected", "error": error}),
+                    },
+                    Err(_) => json!({"kind": "rejected", "reason": "invalid_request"}),
+                }
+            }
+            _ => json!({"kind": "rejected", "reason": "invalid_request"}),
         };
         let reply = Envelope::event(
             PluginName::engine(),

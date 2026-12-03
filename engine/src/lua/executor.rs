@@ -18,10 +18,14 @@ use tokio::{
 
 use crate::{events::EventBus, paths::DataDir};
 
-use super::{bindings::StdinPump, vm::install_nefor_surface};
+use super::{
+    bindings::{engine::install_send, SendTarget, StdinPump},
+    vm::install_nefor_surface,
+};
 
 use crate::ncp::{
-    executor_append::{AppendOutcome, UnknownReason},
+    connection::admit_frame,
+    executor_append::AppendOutcome,
     executor_replay::{LogFrame, ReplayCursor},
     executor_stdio::{AppendClient, ExecutorStdio, StdioEnd},
     transport::{BoxedReader, BoxedWriter},
@@ -109,14 +113,47 @@ fn run_owner(
     )?;
     lua.set_app_data(ReplayCursor::default());
     let append_budget = config.append_budget;
+    let engine = nefor.get::<Table>("engine")?;
+    let append = Arc::new(append);
+    let raw = Arc::clone(&append);
+    install_send(&lua, &engine, move |lua, target, payload| {
+        if !log_is_live(lua) {
+            return Err(mlua::Error::runtime(
+                "append not submitted: ordered log is not live",
+            ));
+        }
+        // Preflight native limits before JSON encoding; the broker still
+        // validates and commits at the same point as embedded send.
+        let payload = match admit_frame(payload) {
+            Ok(payload) => payload,
+            Err(error) => return Ok(Err(error)),
+        };
+        let target = match target {
+            SendTarget::Broadcast => None,
+            SendTarget::Targeted(name) => Some(name.as_str().to_owned()),
+        };
+        match raw.raw_append_blocking(payload, target, Instant::now() + append_budget) {
+            Ok(AppendOutcome::Appended(position)) => usize::try_from(position.get())
+                .map(Ok)
+                .map_err(|_| mlua::Error::runtime("append admission unknown: invalid position")),
+            Ok(AppendOutcome::RawRejected(error)) => Ok(Err(error)),
+            Ok(AppendOutcome::Unknown(reason)) => Err(mlua::Error::runtime(format!(
+                "append admission unknown: {}",
+                reason.as_str()
+            ))),
+            Ok(AppendOutcome::Rejected(reason)) => {
+                Err(mlua::Error::runtime(format!("append rejected: {reason}")))
+            }
+            Err(error) => Err(mlua::Error::runtime(format!(
+                "append not submitted: {error}"
+            ))),
+        }
+    })?;
     let executor = lua.create_table()?;
     executor.set(
         "append",
         lua.create_function(move |lua, event: Table| {
-            if !lua
-                .app_data_ref::<ReplayCursor>()
-                .is_some_and(|cursor| cursor.is_live())
-            {
+            if !log_is_live(lua) {
                 return Ok((
                     None,
                     Some("not_submitted"),
@@ -128,17 +165,12 @@ fn run_owner(
             match append.append_blocking(event, deadline) {
                 Ok(AppendOutcome::Appended(position)) => Ok((Some(position.get()), None, None)),
                 Ok(AppendOutcome::Rejected(reason)) => Ok((None, Some("rejected"), Some(reason))),
-                Ok(AppendOutcome::Unknown(reason)) => Ok((
-                    None,
-                    Some("unknown"),
-                    Some(
-                        match reason {
-                            UnknownReason::Deadline => "deadline",
-                            UnknownReason::Disconnected => "disconnected",
-                        }
-                        .into(),
-                    ),
-                )),
+                Ok(AppendOutcome::Unknown(reason)) => {
+                    Ok((None, Some("unknown"), Some(reason.as_str().into())))
+                }
+                Ok(AppendOutcome::RawRejected(error)) => {
+                    Ok((None, Some("rejected"), Some(error.to_string())))
+                }
                 Err(error) => Ok((None, Some("not_submitted"), Some(error.to_string()))),
             }
         })?,
@@ -163,4 +195,9 @@ fn run_owner(
         }
     }
     Ok(())
+}
+
+fn log_is_live(lua: &Lua) -> bool {
+    lua.app_data_ref::<ReplayCursor>()
+        .is_some_and(|cursor| cursor.is_live())
 }

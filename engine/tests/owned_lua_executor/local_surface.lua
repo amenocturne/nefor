@@ -7,6 +7,6 @@ assert(run.code == 7 and run.stdout == "sample" and run.stderr == "failure" and 
 assert(nefor.json.decode(nefor.json.encode({ value = run.stdout })).value == "sample")
 if nefor.executor then
   assert(nefor.engine.executable() == "/bin/sh")
-  assert(nefor.engine.send == nil and nefor.engine.defer == nil)
+  assert(type(nefor.engine.send) == "function" and nefor.engine.defer == nil)
   assert(nefor.bus == nil and nefor.plugins == nil and nefor.process == nil)
 end

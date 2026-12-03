@@ -9,7 +9,7 @@ use serde_json::Map;
 
 use crate::event_log::LogEntry;
 
-use super::connection::{admit_frame, AdmissionError};
+use super::{connection::AdmissionError, executor_append::executor_line};
 
 pub(crate) const EXECUTOR_LOG: &str = "engine.executor.log";
 
@@ -31,7 +31,7 @@ pub(crate) enum LogFrame {
 
 impl LogFrame {
     pub(super) fn encode(&self) -> Result<String, AdmissionError> {
-        let mut line = admit_frame(
+        executor_line(
             Envelope::event(
                 PluginName::engine(),
                 Timestamp::now(),
@@ -42,9 +42,7 @@ impl LogFrame {
                 ]),
             )
             .to_line(),
-        )?;
-        line.push('\n');
-        Ok(line)
+        )
     }
 
     pub(crate) fn decode(line: &str) -> Option<Self> {

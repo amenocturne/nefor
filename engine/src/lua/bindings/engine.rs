@@ -239,11 +239,41 @@ pub(crate) fn install_defer(
     engine.set("defer", defer_fn)
 }
 
-pub(crate) fn install_engine_ops(
+// The inner Result is native admission. The outer error must not be
+// rendered as a legacy rejection (e.g. a submitted send without a receipt).
+pub(crate) fn install_send(
     lua: &Lua,
     engine: &Table,
-    ops: Arc<dyn EngineOps>,
+    send: impl Fn(&Lua, SendTarget, String) -> mlua::Result<Result<usize, AdmissionError>>
+        + Send
+        + Sync
+        + 'static,
 ) -> mlua::Result<()> {
+    let send = Arc::new(send);
+    let plain = Arc::clone(&send);
+    engine.set(
+        "send",
+        lua.create_function(move |lua, args: mlua::Variadic<Value>| {
+            let (target, payload) = parse_send_args("send", args)?;
+            plain(lua, target, payload)?.map_err(mlua::Error::external)?;
+            Ok(())
+        })?,
+    )?;
+    let boolean = Arc::clone(&send);
+    engine.set(
+        "try_send",
+        lua.create_function(move |lua, args: mlua::Variadic<Value>| {
+            let (target, payload) = parse_send_args("try_send", args)?;
+            admission_result(lua, boolean(lua, target, payload)?.map(|_| true))
+        })?,
+    )?;
+    engine.set(
+        "try_send_indexed",
+        lua.create_function(move |lua, args: mlua::Variadic<Value>| {
+            let (target, payload) = parse_send_args("try_send_indexed", args)?;
+            admission_result(lua, send(lua, target, payload)?)
+        })?,
+    )?;
     engine.set(
         "error_kind",
         lua.create_function(|_, value: Value| {
@@ -261,8 +291,14 @@ pub(crate) fn install_engine_ops(
                 _ => None,
             })
         })?,
-    )?;
+    )
+}
 
+pub(crate) fn install_engine_ops(
+    lua: &Lua,
+    engine: &Table,
+    ops: Arc<dyn EngineOps>,
+) -> mlua::Result<()> {
     engine.set(
         "check_log_entry",
         lua.create_function(|lua, row: Value| {
@@ -286,30 +322,9 @@ pub(crate) fn install_engine_ops(
     )?;
 
     let ops_for_send = Arc::clone(&ops);
-    let send_fn = lua.create_function(move |_, args: mlua::Variadic<Value>| {
-        let (target, payload) = parse_send_args("send", args)?;
-        ops_for_send
-            .send(target, payload)
-            .map_err(mlua::Error::external)?;
-        Ok(())
+    install_send(lua, engine, move |_, target, payload| {
+        Ok(ops_for_send.send(target, payload))
     })?;
-    engine.set("send", send_fn)?;
-
-    let ops_for_try_send = Arc::clone(&ops);
-    let try_send_fn = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
-        let (target, payload) = parse_send_args("try_send", args)?;
-        admission_result(lua, ops_for_try_send.send(target, payload).map(|_| true))
-    })?;
-    engine.set("try_send", try_send_fn)?;
-
-    let ops_for_indexed_send = Arc::clone(&ops);
-    engine.set(
-        "try_send_indexed",
-        lua.create_function(move |lua, args: mlua::Variadic<Value>| {
-            let (target, payload) = parse_send_args("try_send_indexed", args)?;
-            admission_result(lua, ops_for_indexed_send.send(target, payload))
-        })?,
-    )?;
 
     // Same argument and wire admission as send, without calling EngineOps.
     engine.set(

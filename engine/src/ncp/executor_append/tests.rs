@@ -72,3 +72,56 @@ fn expired_attempt_does_not_settle_the_next_one() {
         Err(BeginError::Closed)
     ));
 }
+
+#[test]
+fn typed_raw_rejection_settles_only_a_matching_raw_request() {
+    let conn = ConnectionId::next();
+    let mut matcher = AppendMatcher::new(conn);
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(1);
+    let rejected = |from, id| {
+        receipt(
+            from,
+            id,
+            json!({
+                "kind": "raw_rejected", "error": "invalid_framing"
+            }),
+        )
+    };
+    matcher.begin(effect(), now, deadline).unwrap();
+    assert_eq!(
+        matcher
+            .observe(conn, &rejected("engine", 1), now)
+            .settlement,
+        None
+    );
+    matcher.expire(deadline).unwrap();
+    matcher
+        .begin_operation(
+            AppendOperation::Raw(RawAppend {
+                payload: "a\\nb".into(),
+                target: None,
+            }),
+            deadline,
+            deadline + Duration::from_secs(1),
+        )
+        .unwrap();
+    assert_eq!(
+        matcher
+            .observe(conn, &rejected("other", 2), deadline)
+            .settlement,
+        None
+    );
+    assert_eq!(
+        matcher
+            .observe(conn, &rejected("engine", 1), deadline)
+            .settlement,
+        None
+    );
+    assert_eq!(
+        matcher
+            .observe(conn, &rejected("engine", 2), deadline)
+            .settlement,
+        Some(AppendOutcome::RawRejected(AdmissionError::InvalidFraming))
+    );
+}

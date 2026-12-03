@@ -46,6 +46,8 @@ mod unix {
 
     const TEST_LIMIT: Duration = Duration::from_secs(10);
 
+    const RAW_API: &str = include_str!("owned_lua_executor/raw_api.lua");
+
     pub fn run() {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             match std::env::args().nth(1).as_deref() {
@@ -74,7 +76,28 @@ Some("owned-child-deadline") => {
                     }
                     assert!(matches!(end, LuaExecutorEnd::CallbackStopped));
                 }
+                Some("owned-child-raw") => {
+                    let source = format!("{RAW_API}\n{}", include_str!("owned_lua_executor/raw_child.lua"));
+                    assert!(matches!(child(&source, Duration::from_secs(8)).await, LuaExecutorEnd::CallbackStopped));
+                }
+                Some(mode @ ("owned-child-raw-deadline" | "owned-child-raw-eof")) => {
+                    let eof = mode.ends_with("eof");
+                    let reason = if eof { "disconnected" } else { "deadline" };
+                    let source = format!("local expected_reason = {reason:?}\n{}", include_str!("owned_lua_executor/raw_unknown.lua"));
+                    let end = child(&source, if eof { Duration::from_secs(4) } else { Duration::from_millis(500) }).await;
+                    if eof {
+                        assert!(matches!(end, LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof))));
+                    } else {
+                        assert!(matches!(end, LuaExecutorEnd::CallbackStopped));
+                    }
+                }
                 _ => {
+                    timeout(TEST_LIMIT, raw_send_parity()).await.expect("raw send parity did not finish");
+                    println!("ok: same embedded and detached Lua send contract, ordered rows and exact targeted bytes");
+                    for eof in [false, true] {
+                        timeout(TEST_LIMIT, raw_unknown(eof)).await.expect("unconfirmed raw send did not finish");
+                        println!("ok: missing raw receipt (eof={eof}) raises unknown after one submission");
+                    }
                     timeout(TEST_LIMIT, blocked_callback(false)).await.expect("blocked Lua prevented pipe progress");
                     println!("ok: real stdio advanced while synchronous Lua exec was blocked; callbacks ran in order after settlement");
                     timeout(TEST_LIMIT, blocked_callback(true)).await.expect("blocked Lua prevented EOF shutdown");
@@ -158,6 +181,127 @@ Some("owned-child-deadline") => {
         host.cache_dispatch().unwrap();
         let broker = Broker::new(Arc::clone(&shared), host);
         (shared, ops, broker)
+    }
+
+    async fn raw_send_parity() {
+        let routing = r#"
+            local next_row = 1
+            function dispatch(log)
+                for i = next_row, #log do
+                    local row = log[i]
+                    if row.target then nefor.engine.deliver(row.target, row.payload) end
+                end
+                next_row = #log + 1
+            end
+        "#;
+        let (embedded, _, _) = fixture_broker(&format!(
+            "{RAW_API}\n{routing}\nnefor.engine.send('replay')\nsends()"
+        ))
+        .await;
+        let (detached, ops, mut broker) = fixture_broker(routing).await;
+        ops.seed_log(vec![LogEntry {
+            ts: Timestamp::now().to_iso8601(),
+            historical: true,
+            origin: Origin::Step,
+            target: None,
+            payload: "replay".into(),
+        }])
+        .unwrap();
+        let (peer, engine) = duplex(4096);
+        let (reader, writer) = split(engine);
+        broker.attach_transport(
+            nefor::ncp::transport::Transport {
+                reader: Box::pin(reader),
+                writer: Box::pin(writer),
+                stderr: None,
+                exit: None,
+                terminate: None,
+            },
+            name("peer"),
+        );
+        let connection = broker
+            .declare_lua_executor_with_replay(name("raw-worker"), argv("owned-child-raw"))
+            .unwrap();
+        let (reader, mut writer) = split(peer);
+        let witness = async {
+            let mut reader = BufReader::new(reader).lines();
+            assert_eq!(
+                reader.next_line().await.unwrap().as_deref(),
+                Some("  {\"raw\": \"ø\"}  \0tail")
+            );
+            assert_eq!(
+                reader.next_line().await.unwrap(),
+                None,
+                "no second delivery"
+            );
+            writer.shutdown().await.unwrap();
+        };
+        let (end, ()) = tokio::join!(broker.run(), witness);
+        assert_eq!(
+            end,
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                connection,
+                outcome: Some(ExitOutcome::CleanExit),
+                forced: false,
+            })
+        );
+        let embedded = embedded.lock().unwrap();
+        let detached = detached.lock().unwrap();
+        assert_eq!(embedded.event_log.len(), 5);
+        let appends: Vec<_> = detached
+            .event_log
+            .iter()
+            .filter(|row| row.origin == Origin::Step)
+            .collect();
+        assert_eq!(
+            appends.len(),
+            5,
+            "no rejected, historical or receipt duplicates"
+        );
+        for (index, (detached, embedded)) in
+            appends.into_iter().zip(&embedded.event_log).enumerate()
+        {
+            assert_eq!(detached.payload, embedded.payload);
+            assert_eq!(detached.target, embedded.target);
+            assert_eq!(detached.historical, index == 0);
+        }
+    }
+
+    async fn raw_unknown(eof: bool) {
+        let spec = PluginSpec {
+            name: name("controlled-raw"),
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(argv(if eof {
+                "owned-child-raw-eof"
+            } else {
+                "owned-child-raw-deadline"
+            })),
+        };
+        let transport = spawn_plugin(&spec).unwrap();
+        let _terminate = transport.terminate;
+        let mut reads = BufReader::new(transport.reader).lines();
+        let mut writer = Some(transport.writer);
+        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
+        writer
+            .as_mut()
+            .unwrap()
+            .write_all(format!("{marker}\n").as_bytes())
+            .await
+            .unwrap();
+        let request: Value =
+            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            request["body"],
+            json!({
+                "kind": "engine.executor.append", "request_id": 1,
+                "raw": {"payload": "exact  bytes", "target": "peer"}
+            })
+        );
+        if eof {
+            drop(writer.take());
+        }
+        assert_eq!(reads.next_line().await.unwrap(), None, "no retry");
+        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
     }
 
     async fn real_broker() {
@@ -380,7 +524,7 @@ Some("owned-child-deadline") => {
             assert_eq!(
                 request["body"],
                 json!({"kind": "engine.executor.append", "request_id": 1,
-                "event": {"kind": "fixture.after_block"}})
+                "raw": {"payload": "fixture.after_block", "target": null}})
             );
             let receipt = envelope(
                 PluginName::engine(),

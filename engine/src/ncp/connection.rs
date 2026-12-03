@@ -92,7 +92,8 @@ pub enum ReaderEnd {
 pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Admission is checked before publication or channel enqueue.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum AdmissionError {
     #[error("frame_too_large: {bytes} wire bytes exceeds {limit_bytes}")]
     FrameTooLarge { bytes: usize, limit_bytes: usize },
@@ -144,7 +145,7 @@ pub async fn run_reader(
     reader: Pin<Box<dyn AsyncRead + Send + Unpin>>,
     tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
 ) {
-    run_reader_with_framing(id, reader, tx, false).await;
+    run_reader_with_framing(id, reader, tx, false, MAX_LINE_BYTES).await;
 }
 
 pub(super) async fn run_framed_reader(
@@ -152,7 +153,14 @@ pub(super) async fn run_framed_reader(
     reader: super::transport::BoxedReader,
     tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
 ) {
-    run_reader_with_framing(id, reader, tx, true).await;
+    run_reader_with_framing(
+        id,
+        reader,
+        tx,
+        true,
+        super::executor_append::MAX_EXECUTOR_LINE_BYTES,
+    )
+    .await;
 }
 
 async fn run_reader_with_framing(
@@ -160,6 +168,7 @@ async fn run_reader_with_framing(
     reader: super::transport::BoxedReader,
     tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
     require_lf: bool,
+    limit: usize,
 ) {
     let mut buf = BufReader::with_capacity(64 * 1024, reader);
     let mut line = String::new();
@@ -167,7 +176,7 @@ async fn run_reader_with_framing(
         line.clear();
         // Use a manual read-line with a byte cap so a pathological giant
         // line doesn't balloon memory. read_line() has no built-in cap.
-        let end = match read_line_capped(&mut buf, &mut line, MAX_LINE_BYTES).await {
+        let end = match read_line_capped(&mut buf, &mut line, limit).await {
             Ok(ReadLine::Ok(n)) => {
                 if n == 0 || (require_lf && !line.ends_with('\n')) {
                     ReaderEnd::Eof

@@ -9,10 +9,37 @@ use std::time::Instant;
 use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing};
 use serde_json::{Map, Value};
 
-use super::connection::{admit_frame, AdmissionError, ConnectionId};
+use super::connection::{admit_frame, AdmissionError, ConnectionId, MAX_LINE_BYTES};
 
 pub(super) const EXECUTOR_APPEND: &str = "engine.executor.append";
 pub(super) const EXECUTOR_APPEND_OUTCOME: &str = "engine.executor.append_outcome";
+
+// A native frame may expand to six JSON bytes per payload byte. Keep the
+// wrapper budget private to typed executor stdio, not ordinary peer frames.
+pub(super) const MAX_EXECUTOR_LINE_BYTES: usize = 6 * MAX_LINE_BYTES + 4096;
+
+pub(super) fn executor_line(mut line: String) -> Result<String, AdmissionError> {
+    line.push('\n');
+    if line.len() > MAX_EXECUTOR_LINE_BYTES {
+        return Err(AdmissionError::FrameTooLarge {
+            bytes: line.len(),
+            limit_bytes: MAX_EXECUTOR_LINE_BYTES,
+        });
+    }
+    Ok(line)
+}
+
+pub(super) enum AppendOperation {
+    Event(Map<String, Value>),
+    Raw(RawAppend),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawAppend {
+    pub payload: String,
+    pub target: Option<String>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AppendOutcome {
@@ -20,6 +47,7 @@ pub enum AppendOutcome {
     /// persistence acknowledgement.
     Appended(NonZeroU64),
     Rejected(String),
+    RawRejected(AdmissionError),
     Unknown(UnknownReason),
 }
 
@@ -27,6 +55,15 @@ pub enum AppendOutcome {
 pub enum UnknownReason {
     Deadline,
     Disconnected,
+}
+
+impl UnknownReason {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Deadline => "deadline",
+            Self::Disconnected => "disconnected",
+        }
+    }
 }
 
 /// These errors are local: no frame was produced and nothing was submitted.
@@ -55,6 +92,7 @@ pub struct Observation<'a> {
 
 struct Pending {
     id: u64,
+    raw: bool,
     deadline: Instant,
 }
 
@@ -88,6 +126,15 @@ impl AppendMatcher {
         now: Instant,
         deadline: Instant,
     ) -> Result<String, BeginError> {
+        self.begin_operation(AppendOperation::Event(event), now, deadline)
+    }
+
+    pub(super) fn begin_operation(
+        &mut self,
+        operation: AppendOperation,
+        now: Instant,
+        deadline: Instant,
+    ) -> Result<String, BeginError> {
         if self.closed {
             return Err(BeginError::Closed);
         }
@@ -98,15 +145,30 @@ impl AppendMatcher {
             return Err(BeginError::Expired);
         }
         let id = self.last_id.checked_add(1).ok_or(BeginError::Exhausted)?;
-        let frame = PluginOutgoing::event(Map::from_iter([
+        let mut body = Map::from_iter([
             ("kind".into(), EXECUTOR_APPEND.into()),
             ("request_id".into(), id.into()),
-            ("event".into(), Value::Object(event)),
-        ]));
-        let mut line = admit_frame(frame.to_line())?;
-        line.push('\n');
+        ]);
+        let raw = match operation {
+            AppendOperation::Event(event) => {
+                body.insert("event".into(), Value::Object(event));
+                false
+            }
+            AppendOperation::Raw(send) => {
+                body.insert("raw".into(), serde_json::json!(send));
+                true
+            }
+        };
+        let encoded = PluginOutgoing::event(body).to_line();
+        let line = if raw {
+            executor_line(encoded)?
+        } else {
+            let mut line = admit_frame(encoded)?;
+            line.push('\n');
+            line
+        };
         self.last_id = id;
-        self.pending = Some(Pending { id, deadline });
+        self.pending = Some(Pending { id, raw, deadline });
         Ok(line)
     }
 
@@ -191,6 +253,15 @@ impl AppendMatcher {
         match outcome.get("kind")?.as_str()? {
             "appended" => {
                 NonZeroU64::new(outcome.get("position")?.as_u64()?).map(AppendOutcome::Appended)
+            }
+            "raw_rejected" if pending.raw => {
+                let error = serde_json::from_value(outcome.get("error")?.clone()).ok()?;
+                match error {
+                    AdmissionError::InvalidFraming | AdmissionError::FrameTooLarge { .. } => {
+                        Some(AppendOutcome::RawRejected(error))
+                    }
+                    _ => None,
+                }
             }
             "rejected" => Some(AppendOutcome::Rejected(
                 outcome.get("reason")?.as_str()?.to_owned(),

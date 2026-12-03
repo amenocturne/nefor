@@ -9,8 +9,8 @@ return function(frame)
         ]], "sh", gate_dir }
         assert(result.code == 0 and result.stdout == "release" and turn == 0)
         turn = 1
-        local position, kind, reason = nefor.executor.append({kind = "fixture.after_block"})
-        assert(position == 3, tostring(kind) .. ": " .. tostring(reason))
+        local position, err = nefor.engine.try_send_indexed("fixture.after_block")
+        assert(position == 3 and err == nil)
         assert(turn == 1)
     else
         assert(frame.phase == "live" and frame.position == turn)
