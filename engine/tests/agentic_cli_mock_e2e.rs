@@ -6317,12 +6317,23 @@ fn starter_containment_uses_actual_cwd_and_never_replays_native_writes() {
     use serde_json::Value;
     use std::{fs, os::unix::fs::symlink};
 
-    for mode in ["safe", "auto", "yolo"] {
+    for (mode, alias) in [
+        ("safe", false),
+        ("auto", false),
+        ("yolo", false),
+        ("auto", true),
+    ] {
+        let allow_outside = mode == "yolo" || alias;
         let dir = isolated_starter("contain-");
         let outside = tempfile::tempdir().unwrap();
         let outside_file = outside.path().join("target.txt");
         fs::write(&outside_file, b"seed outside").unwrap();
         symlink(outside.path(), dir.join("escape")).unwrap();
+        if alias {
+            let child = outside.path().join("child");
+            fs::create_dir(&child).unwrap();
+            symlink(child, dir.join("home/allowed-root-alias")).unwrap();
+        }
         stage_native_write_trace(&dir);
         let config = dir.join("fixture-config");
         fs::write(
@@ -6345,6 +6356,13 @@ fn starter_containment_uses_actual_cwd_and_never_replays_native_writes() {
         let interface = "require(\"libs.cli\").start {";
         assert_eq!(original.matches(interface).count(), 1);
         let custom = original.replace(interface, "(function() return 'fixture-frontend' end) {");
+        let custom = if alias {
+            let folders = "require('config.write-folders').new(nefor.engine.cwd(), {})";
+            assert_eq!(custom.matches(folders).count(), 1);
+            custom.replace(folders, "require('config.write-folders').new(nefor.engine.cwd(), {'~/allowed-root-alias/..'})")
+        } else {
+            custom
+        };
         fs::write(&init, format!("{custom}\nassert(loadfile(STARTER_ROOT .. '/containment-driver.lua'))()(active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(STARTER_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
         let output = run_with_env(
             &dir,
@@ -6395,7 +6413,7 @@ fn starter_containment_uses_actual_cwd_and_never_replays_native_writes() {
         assert_eq!(prepares.len(), 3, "{mode}: {trace}");
         assert_eq!(
             executes.len(),
-            if mode == "yolo" { 2 } else { 1 },
+            if allow_outside { 2 } else { 1 },
             "{mode}: {trace}"
         );
         for p in &prepares {
@@ -6418,7 +6436,7 @@ fn starter_containment_uses_actual_cwd_and_never_replays_native_writes() {
         assert!(!outside.path().join("inside.txt").exists());
         assert_eq!(
             fs::read(&outside_file).unwrap(),
-            if mode == "yolo" {
+            if allow_outside {
                 b"outside bytes".as_slice()
             } else {
                 b"seed outside".as_slice()
@@ -6430,7 +6448,7 @@ fn starter_containment_uses_actual_cwd_and_never_replays_native_writes() {
         assert!(feedback.contains("invalid.txt"), "{mode}: {feedback}");
         assert_eq!(
             feedback.contains("outside the configured write folders"),
-            mode != "yolo",
+            !allow_outside,
             "{mode}: {feedback}"
         );
         let sessions = dir.join("data/nefor/sessions");

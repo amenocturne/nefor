@@ -311,6 +311,28 @@ mod tests {
     }
 
     #[test]
+    fn canonical_dir_follows_symlinks_before_dotdot_and_rejects_non_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        fs::create_dir_all(real.join("child")).unwrap();
+        fs::write(real.join("file"), "not a directory").unwrap();
+        unix_fs::symlink(real.join("child"), tmp.path().join("alias")).unwrap();
+        let lua = setup();
+        let resolver: mlua::Function = lua.load("return nefor.fs.canonical_dir").eval().unwrap();
+        let (resolved, err): (Option<String>, Option<String>) = resolver
+            .call(tmp.path().join("alias/..").to_str().unwrap())
+            .unwrap();
+        assert_eq!(resolved.as_deref(), real.canonicalize().unwrap().to_str());
+        assert!(err.is_none());
+        for path in [real.join("file"), real.join("missing")] {
+            let (resolved, err): (Option<String>, Option<String>) =
+                resolver.call(path.to_str().unwrap()).unwrap();
+            assert!(resolved.is_none());
+            assert!(err.is_some());
+        }
+    }
+
+    #[test]
     fn exists_and_is_dir() {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("file.txt");
