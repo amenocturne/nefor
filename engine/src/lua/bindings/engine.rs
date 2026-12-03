@@ -444,6 +444,17 @@ pub(crate) fn install_seed(
     )
 }
 
+// A local framing check only: the broker still owns publication.
+pub(crate) fn install_check_frame(lua: &Lua, engine: &Table) -> mlua::Result<()> {
+    engine.set(
+        "check_frame",
+        lua.create_function(|lua, args: mlua::Variadic<Value>| {
+            let (_, payload) = parse_send_args("check_frame", args)?;
+            admission_result(lua, admit_frame(payload).map(|_| true))
+        })?,
+    )
+}
+
 pub(crate) fn install_engine_ops(
     lua: &Lua,
     engine: &Table,
@@ -459,14 +470,7 @@ pub(crate) fn install_engine_ops(
         Ok(ops_for_send.send(target, payload))
     })?;
 
-    // Same argument and wire admission as send, without calling EngineOps.
-    engine.set(
-        "check_frame",
-        lua.create_function(|lua, args: mlua::Variadic<Value>| {
-            let (_, payload) = parse_send_args("check_frame", args)?;
-            admission_result(lua, admit_frame(payload).map(|_| true))
-        })?,
-    )?;
+    install_check_frame(lua, engine)?;
 
     // Opt-in check for Lua compositions that prepare stamped NCP output.
     // The string bus itself deliberately does not require NCP envelopes.

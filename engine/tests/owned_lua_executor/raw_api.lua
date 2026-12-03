@@ -7,6 +7,14 @@ local function raised(fn, message, ...)
     return result[2]
 end
 local function sends()
+    -- Publication preflight must check native framing without appending or delivering.
+    local checked = table.pack(engine.check_frame(payload .. '\n'))
+    assert(checked.n == 2 and checked[1] == true and checked[2] == nil)
+    local refused = table.pack(engine.check_frame('a\nb'))
+    assert(refused.n == 2 and refused[1] == nil)
+    assert(refused[2].code == 'invalid_framing' and refused[2].message == 'invalid_framing: embedded LF')
+    local oversized = table.pack(engine.check_frame(string.rep('x', 16777216)))
+    assert(oversized.n == 2 and oversized[1] == nil and oversized[2].code == 'frame_too_large')
     raised(engine.send, 'nefor.engine.send: payload required')
     raised(engine.try_send, 'payload must be a string (got integer)', 12)
     raised(engine.try_send_indexed, 'target must be a string or nil (got boolean)', payload, false)
