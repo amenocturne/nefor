@@ -79,3 +79,27 @@ interrupted and B as completed, and neither turn ended the host.
 
 `slash-stop` (F-busy-and-cancel-20) repeats the same prefix and host checks
 using the prompt command `/stop`, without sidebar focus or Escape timing.
+
+## Authored cancellation and session reopen contract
+
+Cancel is a turn-scoped input, not a built-in halt rule for arbitrary
+looping graphs. The stock lead handles it as follows:
+
+| Stage | Required outcome |
+| --- | --- |
+| Model request | Stop the addressed request, retain any accepted prefix, settle the turn as interrupted and wait for input; do not generate again to explain the stop. |
+| Tool in flight | Release the cancelled turn's outstanding calls without feeding cancellation results into another model call. Ignore late replies; do not promise to undo native work already handed off. |
+| Approval pending | Close the addressed approval and unblock the turn without granting or dispatching it. A late answer must not start the cancelled call. |
+| Waiting on a workflow | Cancel the lead's wait without adopting its late result or generating again; a separately detached workflow is not part of an ordinary lead-only stop. Explicit workflow-stop and interrupt-all controls remain distinct. |
+| Compaction on behalf of the turn | Abandon the addressed turn's pending work and do not continue the cancelled turn from a late completion. This does not turn the lead control into a global compaction kill. |
+| Cold reopen | Start a fresh lead execution with accepted session context, not restored execution state. An interrupted turn remains history; no workflow is restarted and no provider request is made until the person supplies new input. |
+
+Existing coverage includes model interruption, continued use of the same host
+on the next human turn, and survival of an independently detached workflow
+in the still-open session. The cold CLI integration test
+\`cold_resume_of_interrupted_lead_does_not_readmit_old_turn\` proves a new lead
+run and a single fresh admission with interrupted history **when an explicit
+prompt is supplied on launch**. It is not proof of an idle cold TUI opening
+or of non-restart of a workflow that was active when the old session closed.
+Keep those and stage-specific tool, approval, wait, and compaction assertions
+separate from the already-covered Esc gesture assertions.
