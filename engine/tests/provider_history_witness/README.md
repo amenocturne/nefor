@@ -1,25 +1,23 @@
-# Provider-owned history witness (WIP, does not change stock behavior)
+# Provider-owned history witnesses
 
-Starting evidence: `experiment/lib-provider-own-history` (`c996dad9`), then
-`experiment/provider-own-history-rich-facts` (`e8fe251e`). The old witness included
-one synthetic completed turn and a first fresh native wire request for text,
-linked tool output, and linked PNG. Bring the observation to a disposable copy
-of the real starter before changing provider delivery or startup wiring.
+Starting experiments: `c996dad9` and `e8fe251e` tested the first native request
+for text, linked tool output, and a linked PNG on synthetic accepted history.
+The private fold now lives in `lua/libs/provider-history.lua`. It reads canonical
+facts and image receipts at an invocation's original bus position. It does not
+hold a manager service object or publish effects.
 
-This test-only fold has no manager service object or effectful handler. It
-observes ordered entries before activation, uses canonical recorded facts and
-image evidence (not projection deltas), and distinguishes cold seed adoption,
-cooperative chunks, and fresh/reset boundaries. A fault blocks projection.
+The disposable example agent tests real image settlement, framed and cold
+resume after deleting the source PNG, and a senderless legacy accepted text
+fact. The physical mock sees one request per invocation and the full context.
+The lead Begin sees only the new prompt, and the generation envelope carries
+no conversation body. The shadow variant compares lowered requests and
+watermarks against the shared-reader control without a second physical send.
 
-Still to do: attach it to the copied starter's ordered fold before session load;
-compare at each live lowering against the stock native request without sending
-any second request. Send distinct turns with linked file text and image, remove
-the input PNG before resume, and test cold seed and framed replay separately.
-Compare request IDs, full lowered bodies and both observed watermarks at the
-invoke position; require one physical delivery and no replayed side effects.
-Compare compaction at the accepted sequence, not current head, against the
-existing native ChatGPT loopback HTTP witness and test rewind; check the
-project-skill context path and verify prior markers are absent from next Begin
-and generate phases (native adapter lowering still necessarily has history).
+The routed loopback cases cover native checkpoint compatibility and fallback,
+follow-up generation and rewind. The separate alias case compares two
+same-model peers with different names and checks per-invocation prefix and
+recipient against the shared-reader control. The cold native checkpoint and
+interleaved worker deltas are not established by the image and lead tests.
 
-Nothing here edits the production starter or changes wrapper/restart behavior.
+The witnesses do not change the production example config, engine restart, or
+session-switch implementation.

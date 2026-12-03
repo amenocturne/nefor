@@ -28,7 +28,7 @@ local function fact(kind, fields)
     fields.sequence = seq
     event = fields
   else
-    local state, err
+    local state, err, _
     state, err, _, event = shared:writer():append(fields)
     assert(state, err and err.code)
   end

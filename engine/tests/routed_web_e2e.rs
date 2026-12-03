@@ -617,7 +617,7 @@ fn native_ordered_provider_aliases(owned: bool) -> (Vec<(String, String)>, Vec<V
                     .to_owned();
                 captured.push((token, raw));
                 let delta = json!({"type":"response.output_text.delta","delta":format!("reply from {alias}")});
-                (format!("data: {delta}\\n\\ndata: {{\\\"type\\\":\\\"response.completed\\\",\\\"response\\\":{{\\\"id\\\":\\\"wire-test\\\"}}}}\\n\\ndata: [DONE]\\n\\n"), "text/event-stream")
+                (format!("data: {delta}\n\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"wire-test\"}}}}\n\ndata: [DONE]\n\n"), "text/event-stream")
             };
             req.respond(tiny_http::Response::from_string(body).with_header(
                 tiny_http::Header::from_bytes("content-type", content_type).expect("content type"),
@@ -629,7 +629,7 @@ fn native_ordered_provider_aliases(owned: bool) -> (Vec<(String, String)>, Vec<V
     let engine = binaries().join("nefor");
     let provider = binaries().join("chatgpt-provider");
     fs::write(config.join("init.lua"), format!(
-        "ROOT=\\\"{}\\\"\\nPROVIDER_BINARY=\\\"{}\\\"\\nENDPOINT=\\\"http://{address}\\\"\\nTRACE=\\\"{}\\\"\\nOWNED={owned}\\n{}",
+        "ROOT=\"{}\"\nPROVIDER_BINARY=\"{}\"\nENDPOINT=\"http://{address}\"\nTRACE=\"{}\"\nOWNED={owned}\n{}",
         lua_string(&root()), lua_string(&provider), lua_string(&trace), include_str!("routed_web_e2e/ordered_aliases.lua"),
     )).expect("write isolated composition");
     let output = run_engine(config, config, &home, &engine, &trace);
@@ -637,7 +637,7 @@ fn native_ordered_provider_aliases(owned: bool) -> (Vec<(String, String)>, Vec<V
     let captured = server_thread.join().expect("loopback fixture thread");
     assert!(
         output.status.success(),
-        "alias fixture engine failed (owned={owned}):\\n{}\\n{}",
+        "alias fixture engine failed (owned={owned}):\n{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
