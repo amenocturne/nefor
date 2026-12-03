@@ -3944,6 +3944,9 @@ mod tests {
         // The source prepared the call, so it is told to drop it.
         let dropped: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
         assert_eq!(dropped["body"]["kind"], "basic-tools.tool.cancel");
+        let closed: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
+        assert_eq!(closed["body"]["kind"], "chat.tool.permission_closed");
+        assert_eq!(closed["body"]["id"], "r20/cap-1");
         let settlement: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
         assert_eq!(settlement["body"]["id"], "r20/cap-1");
         assert_eq!(settlement["body"]["error"], "tool invocation canceled");
