@@ -105,6 +105,17 @@ Some("owned-child-deadline") => {
                     io::stdout().flush().unwrap();
                     assert_eq!(io::stdin().read_line(&mut String::new()).unwrap(), 0);
                 }
+                Some("owned-native-term-child") => {
+                    use tokio::signal::unix::{signal, SignalKind};
+                    let mut term = signal(SignalKind::terminate()).unwrap();
+                    let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
+                    println!("{}", std::process::id());
+                    io::stdout().flush().unwrap();
+                    // Self-expire if the parent fails the test without signaling us.
+                    assert_eq!(timeout(TEST_LIMIT, term.recv()).await.unwrap(), Some(()));
+                    std::fs::write(dir.join("native-received-term"), []).unwrap();
+                    std::process::exit(42);
+                }
                 Some("owned-shutdown-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
                     std::fs::write(dir.join("peer-started"), []).unwrap();
@@ -191,7 +202,9 @@ Some("owned-child-deadline") => {
                         println!("ok: {mode} did not install a handler or retry");
                     }
                     timeout(TEST_LIMIT, real_shutdown()).await.expect("detached shutdown did not settle");
-                    println!("ok: owned Lua requested cooperative shutdown; receipt, OS waits and drain are separate");
+                    println!("ok: owned Lua requested shutdown and reaped its native child; receipt, OS waits and drain are separate");
+                    timeout(TEST_LIMIT, native_cleanup_after_eof()).await.expect("detached native cleanup on EOF did not settle");
+                    println!("ok: detached Lua cooperatively stops and reaps its owned native child on EOF");
                     for mode in ["shutdown-timeout", "shutdown-eof"] {
                         timeout(TEST_LIMIT, missing_shutdown_reply(mode)).await.expect("unconfirmed shutdown did not settle");
                         println!("ok: {mode} leaves shutdown unknown, with no retry");
@@ -300,7 +313,7 @@ Some("owned-child-deadline") => {
                     .to_string(),
             ],
             ExecutorConfig {
-                data_dir: DataDir::new(dir),
+                data_dir: DataDir::new(dir.clone()),
                 engine_executable: "/bin/sh".into(),
                 append_budget: if matches!(
                     mode.as_str(),
@@ -314,7 +327,11 @@ Some("owned-child-deadline") => {
                     Duration::from_secs(2)
                 },
                 delivery_capacity: NonZeroUsize::new(8).unwrap(),
-                shutdown_grace: Duration::from_millis(250),
+                shutdown_grace: if mode == "shutdown-real" || mode == "shutdown-native-eof" {
+                    Duration::from_secs(1)
+                } else {
+                    Duration::from_millis(250)
+                },
             },
         )
         .await;
@@ -327,6 +344,26 @@ Some("owned-child-deadline") => {
                 std::process::exit(25);
             }
             other => panic!("unexpected config executor end: {other:?}"),
+        }
+        if matches!(mode.as_str(), "shutdown-real" | "shutdown-native-eof") {
+            assert!(dir.join("native-received-term").exists());
+            assert!(!dir.join("native-exit-callback").exists());
+            let pid: libc::pid_t = std::fs::read_to_string(dir.join("native-pid"))
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(pid > 0);
+            let mut status = 0;
+            // We are the parent. A live child returns 0; a zombie returns
+            // its PID and is reaped here, which would also fail the assertion.
+            assert_eq!(
+                unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) },
+                -1
+            );
+            assert_eq!(
+                io::Error::last_os_error().raw_os_error(),
+                Some(libc::ECHILD)
+            );
         }
     }
 
@@ -498,6 +535,7 @@ Some("owned-child-deadline") => {
         tokio::pin!(run);
         let while_peer_is_alive = async {
             wait_for_marker(dir.path(), "peer-started").await;
+            wait_for_marker(dir.path(), "native-pid").await;
             assert!(!accepted.load(Ordering::SeqCst));
             assert!(shared.lock().unwrap().event_log.is_empty());
             std::fs::write(dir.path().join("request-close"), []).unwrap();
@@ -541,6 +579,38 @@ Some("owned-child-deadline") => {
             peer["body"]["outcome"],
             json!({"kind": "exit_code", "code": 19})
         );
+    }
+
+    async fn native_cleanup_after_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let transport = spawn_plugin(&PluginSpec {
+            name: name("controlled-native-cleanup"),
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(delivery_config(dir.path(), "shutdown-native-eof")),
+        })
+        .unwrap();
+        let _terminate = transport.terminate;
+        let mut reads = BufReader::new(transport.reader).lines();
+        let mut writer = transport.writer;
+        let ready: Value =
+            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
+        let acceptance = envelope(
+            PluginName::engine(),
+            json!({"kind": "engine.executor.boot_accepted"}),
+        );
+        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
+        writer
+            .write_all(format!("{acceptance}\n{marker}\n").as_bytes())
+            .await
+            .unwrap();
+        // Lua only writes the PID after the exact child has installed its
+        // SIGTERM handler and emitted readiness through its own stdout.
+        wait_for_marker(dir.path(), "native-pid").await;
+        assert!(!dir.path().join("native-received-term").exists());
+        drop(writer);
+        assert_eq!(reads.next_line().await.unwrap(), None);
+        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
     }
 
     async fn missing_shutdown_reply(mode: &str) {

@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex as SyncMutex};
 use mlua::{Function, Lua, RegistryKey, Table, UserData, UserDataMethods};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 /// Lua work produced by an asynchronous runtime source. The broker is the
 /// only consumer and therefore the only task which invokes these handlers.
@@ -52,22 +52,53 @@ pub enum RuntimeCallback {
 
 pub type RuntimeCallbackSender = mpsc::UnboundedSender<RuntimeCallback>;
 pub type RuntimeCallbackReceiver = mpsc::UnboundedReceiver<RuntimeCallback>;
-pub type RuntimeProcessRegistry = Arc<SyncMutex<Vec<watch::Sender<bool>>>>;
+pub type RuntimeProcessRegistry = Arc<SyncMutex<Vec<RuntimeProcessControl>>>;
+
+pub struct RuntimeProcessControl {
+    stop: watch::Sender<Option<ProcessStop>>,
+    reaped: oneshot::Receiver<()>,
+}
+
+#[derive(Clone, Copy)]
+enum ProcessStop {
+    Kill,
+    Shutdown,
+}
+
+/// Called after the detached owner stops, so no more registrations can race
+/// this snapshot. Signal every child before waiting for any of them.
+pub(crate) async fn shutdown_runtime_processes(registry: &RuntimeProcessRegistry) -> bool {
+    let mut controls = std::mem::take(&mut *lock_runtime_processes(registry));
+    for control in &controls {
+        control.stop.send_if_modified(|stop| {
+            if stop.is_some() {
+                return false; // Preserve an already-requested Lua kill.
+            }
+            *stop = Some(ProcessStop::Shutdown);
+            true
+        });
+    }
+    let mut all_reaped = true;
+    for control in &mut controls {
+        all_reaped &= (&mut control.reaped).await.is_ok();
+    }
+    all_reaped
+}
 
 pub fn terminate_runtime_processes(registry: &RuntimeProcessRegistry) {
     let mut controls = lock_runtime_processes(registry);
-    controls.retain(|control| control.send(true).is_ok());
+    controls.retain(|control| control.stop.send(Some(ProcessStop::Kill)).is_ok());
 }
 
 pub fn active_runtime_processes(registry: &RuntimeProcessRegistry) -> usize {
     let mut controls = lock_runtime_processes(registry);
-    controls.retain(|control| !control.is_closed());
+    controls.retain(|control| !control.stop.is_closed());
     controls.len()
 }
 
 fn lock_runtime_processes(
     registry: &RuntimeProcessRegistry,
-) -> std::sync::MutexGuard<'_, Vec<watch::Sender<bool>>> {
+) -> std::sync::MutexGuard<'_, Vec<RuntimeProcessControl>> {
     match registry.lock() {
         Ok(controls) => controls,
         Err(poisoned) => poisoned.into_inner(),
@@ -231,11 +262,12 @@ pub fn install_process(
             (None, _) => (None, None),
         };
 
-        let (terminate_tx, mut terminate_rx) = watch::channel(false);
-        match runtime_processes.lock() {
-            Ok(mut controls) => controls.push(terminate_tx.clone()),
-            Err(poisoned) => poisoned.into_inner().push(terminate_tx.clone()),
-        }
+        let (terminate_tx, mut terminate_rx) = watch::channel(None);
+        let (reap_tx, reaped) = oneshot::channel();
+        lock_runtime_processes(&runtime_processes).push(RuntimeProcessControl {
+            stop: terminate_tx.clone(),
+            reaped,
+        });
         let process_group = child.id();
         let tx_exit = tx.clone();
         tokio::spawn(async move {
@@ -255,9 +287,17 @@ pub fn install_process(
                 biased;
                 changed = terminate_rx.changed() => {
                     if changed.is_ok() {
-                        terminate_process_tree(&mut child, process_group);
-                    }
-                    if let Some(writer) = &stdin_writer {
+                        match *terminate_rx.borrow_and_update() {
+                            Some(ProcessStop::Kill) => {
+                                terminate_process_tree(&mut child, process_group);
+                                if let Some(writer) = &stdin_writer {
+                                    writer.abort();
+                                }
+                            }
+                            Some(ProcessStop::Shutdown) => request_child_shutdown(&child),
+                            None => {}
+                        }
+                    } else if let Some(writer) = &stdin_writer {
                         writer.abort();
                     }
                     drain.await;
@@ -270,7 +310,11 @@ pub fn install_process(
                 biased;
                 changed = terminate_rx.changed() => {
                     if changed.is_ok() {
-                        terminate_process_tree(&mut child, process_group);
+                        match *terminate_rx.borrow_and_update() {
+                            Some(ProcessStop::Kill) => terminate_process_tree(&mut child, process_group),
+                            Some(ProcessStop::Shutdown) => request_child_shutdown(&child),
+                            None => {}
+                        }
                     }
                     child.wait().await
                 }
@@ -281,7 +325,10 @@ pub fn install_process(
                 let _ = writer.await;
             }
             let code = match status {
-                Ok(status) => status.code().unwrap_or(-1),
+                Ok(status) => {
+                    let _ = reap_tx.send(());
+                    status.code().unwrap_or(-1)
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "process wait failed");
                     -1
@@ -339,6 +386,23 @@ pub fn install_process(
 
     nefor_tbl.set("process", process)?;
     Ok(())
+}
+
+fn request_child_shutdown(child: &tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // This task alone owns and waits on the child. Its PID cannot be
+        // recycled before that wait, including if it has already exited.
+        let result = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        if result != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                tracing::warn!(%error, "could not signal owned Lua child");
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = child;
 }
 
 fn terminate_process_tree(child: &mut tokio::process::Child, process_group: Option<u32>) {
@@ -438,19 +502,21 @@ fn invoke_exit_handler(lua: &Lua, key: &RegistryKey, code: i32) {
 /// Neither operation waits for I/O or exit.
 pub struct ProcessHandle {
     stdin: Option<mpsc::UnboundedSender<Vec<u8>>>,
-    terminate: watch::Sender<bool>,
+    terminate: watch::Sender<Option<ProcessStop>>,
 }
 
 impl UserData for ProcessHandle {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("write_stdin", |_, this, data: mlua::String| {
-            Ok(!*this.terminate.borrow()
+            Ok(this.terminate.borrow().is_none()
                 && this
                     .stdin
                     .as_ref()
                     .is_some_and(|stdin| stdin.send(data.as_bytes().to_vec()).is_ok()))
         });
-        methods.add_method("kill", |_, this, ()| Ok(this.terminate.send(true).is_ok()));
+        methods.add_method("kill", |_, this, ()| {
+            Ok(this.terminate.send(Some(ProcessStop::Kill)).is_ok())
+        });
     }
 }
 

@@ -13,6 +13,23 @@ fails({code = 1, reason = '', grace_ms = 1}, 'must not be empty')
 fails({code = 1, reason = 'x', grace_ms = -1}, 'non-negative integer')
 fails(request, 'shutdown not submitted: ordered log is not live')
 
+if mode == 'shutdown-real' or mode == 'shutdown-native-eof' then
+    nefor.process.spawn({
+        cmd = fixture,
+        args = {'owned-native-term-child', dir},
+        on_stdout = function(pid)
+            local path = dir .. '/native-pid'
+            local file = assert(io.open(path .. '.tmp', 'w'))
+            assert(file:write(assert(tonumber(pid))))
+            assert(file:close())
+            assert(os.rename(path .. '.tmp', path))
+        end,
+        on_exit = function()
+            assert(assert(io.open(dir .. '/native-exit-callback', 'w')):close())
+        end,
+    })
+end
+
 if mode == 'shutdown-real' then
     nefor.plugins.spawn({name = 'shutdown-peer', command = {fixture, 'owned-shutdown-peer', dir}})
     function invoke_from_plugin_batch(source, lines)
@@ -24,7 +41,8 @@ if mode == 'shutdown-real' then
 end
 
 function dispatch(log)
-    if mode ~= 'shutdown-real' and log[#log].payload == 'request-close' then
+    local last = log[#log]
+    if (mode == 'shutdown-eof' or mode == 'shutdown-timeout') and last and last.payload == 'request-close' then
         local reason = mode == 'shutdown-eof' and 'disconnected' or 'deadline'
         fails(request, 'shutdown admission unknown: ' .. reason)
         mark('unknown')

@@ -15,7 +15,7 @@ use mlua::{Function, Lua, LuaSerdeExt, Table};
 use serde_json::{Map, Value};
 use tokio::{
     sync::{mpsc, oneshot},
-    time::{timeout, Instant},
+    time::{timeout_at, Instant},
 };
 
 use crate::{event_log::LogEntry, events::EventBus, paths::DataDir};
@@ -59,6 +59,17 @@ pub enum LuaExecutorEnd {
     /// A native Lua binding need not be interruptible. The explicit child
     /// entry must exit in this case; do not reuse the process or claim a join.
     OwnerUnresponsive(StdioEnd),
+    /// Lua stopped, but not every registered native child was confirmed reaped.
+    ProcessCleanupIncomplete {
+        transport: Option<StdioEnd>,
+        reason: ProcessCleanupFailure,
+    },
+}
+
+#[derive(Debug)]
+pub enum ProcessCleanupFailure {
+    Deadline,
+    WaitUnconfirmed,
 }
 
 pub struct ExecutorConfig {
@@ -76,8 +87,9 @@ pub struct ExecutorConfig {
 ///
 /// On transport loss a pending append can unwind with its outcome, but no
 /// more queued frames are admitted. The grace period bounds waiting for the
-/// owner, not native execution. The caller must own child exit/reap (also on
-/// cancellation); this function reports neither OS wait nor broker drain.
+/// owner and its registered native children, not native execution. The caller
+/// must own executor exit/reap (also on cancellation); this function reports
+/// neither the executor's OS wait nor broker drain.
 pub async fn run(
     reader: BoxedReader,
     writer: BoxedWriter,
@@ -168,25 +180,45 @@ async fn run_source(
                 boot_owner,
                 &processes,
             );
-            process::terminate_runtime_processes(&processes);
             // Keep the receiver alive until the supervisor sees owner completion;
             // normal callback stop is not a DeliveryClosed transport failure.
-            let _ = done_tx.send((result, deliveries));
+            if let Err((_, _, processes)) = done_tx.send((result, deliveries, processes)) {
+                // The caller stopped waiting. Retain the existing best-effort
+                // stop request if the owner later manages to return.
+                process::terminate_runtime_processes(&processes);
+            }
         })
         .map_err(mlua::Error::external)?;
 
-    let (done, end) = tokio::select! {
+    let (done, end, deadline) = tokio::select! {
         biased;
-        end = drive => match timeout(shutdown_grace, &mut done_rx).await {
-            Ok(done) => (done, Some(end)),
-            Err(_) => return Ok(LuaExecutorEnd::OwnerUnresponsive(end)),
+        end = drive => {
+            let deadline = Instant::now() + shutdown_grace;
+            match timeout_at(deadline, &mut done_rx).await {
+                Ok(done) => (done, Some(end), deadline),
+                Err(_) => return Ok(LuaExecutorEnd::OwnerUnresponsive(end)),
+            }
         },
-        done = &mut done_rx => (done, None),
+        done = &mut done_rx => (done, None, Instant::now() + shutdown_grace),
     };
     owner
         .join()
         .map_err(|_| mlua::Error::runtime("Lua executor owner panicked"))?;
-    let (result, _deliveries) = done.map_err(mlua::Error::external)?;
+    let (result, _deliveries, processes) = done.map_err(mlua::Error::external)?;
+    let failure = match timeout_at(deadline, process::shutdown_runtime_processes(&processes)).await
+    {
+        Ok(true) => None,
+        Ok(false) => Some(ProcessCleanupFailure::WaitUnconfirmed),
+        Err(_) => Some(ProcessCleanupFailure::Deadline),
+    };
+    if let Some(reason) = failure {
+        tracing::warn!(?reason, transport = ?end, "Lua executor native child cleanup incomplete");
+        result?;
+        return Ok(LuaExecutorEnd::ProcessCleanupIncomplete {
+            transport: end,
+            reason,
+        });
+    }
     result?;
     Ok(end.map_or(LuaExecutorEnd::CallbackStopped, LuaExecutorEnd::Transport))
 }
