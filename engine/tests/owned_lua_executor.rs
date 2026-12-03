@@ -100,6 +100,12 @@ Some("owned-child-deadline") => {
                     assert_eq!(bytes, " Ж\0raw \nfirst\nsecond\n".as_bytes());
                     std::fs::write(dir.join("received"), bytes).unwrap();
                 }
+                Some("owned-membership-peer") => {
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line).unwrap();
+                    assert_eq!(line, "finish\n");
+                    std::process::exit(19);
+                }
                 Some("owned-config-child") => config_child().await,
                 Some("owned-config-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
@@ -130,6 +136,8 @@ Some("owned-child-deadline") => {
                         timeout(TEST_LIMIT, missing_tail_receipt(mode)).await.expect("attachment did not settle");
                         println!("ok: {mode} leaves attachment unknown, with no retry or readiness");
                     }
+                    timeout(TEST_LIMIT, real_membership()).await.expect("detached membership did not settle");
+                    println!("ok: real detached Lua sees live membership and OS exit without an embedded host");
                     timeout(TEST_LIMIT, real_directed_delivery()).await.expect("directed admission did not settle");
                     println!("ok: real Lua directed single/batch, typed refusals, exact peer bytes and no delivery rows");
                     for mode in ["delivery-controlled", "delivery-eof", "delivery-timeout"] {
@@ -177,6 +185,8 @@ Some("owned-child-deadline") => {
             .join("tests/owned_lua_executor/config")
             .join(if mode.starts_with("delivery-") {
                 "delivery.lua"
+            } else if mode == "membership" {
+                "membership.lua"
             } else {
                 "init.lua"
             });
@@ -255,6 +265,53 @@ Some("owned-child-deadline") => {
                 .to_string(),
         ]);
         command
+    }
+
+    async fn real_membership() {
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
+        let ops = BrokerOps::new(Arc::clone(&shared));
+        ops.send(SendTarget::Broadcast, "membership-start".into())
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let shutdown = broker.shutdown_handle();
+        let run = broker.run_with_config_boot(
+            name("config-lua"),
+            delivery_config(dir.path(), "membership"),
+            vec![],
+            Duration::from_secs(2),
+        );
+        tokio::pin!(run);
+        tokio::select! {
+            end = &mut run => panic!("broker stopped before witness: {end:?}"),
+            done = timeout(Duration::from_secs(5), async {
+                loop {
+                    if shared
+                        .lock()
+                        .unwrap()
+                        .event_log
+                        .iter()
+                        .any(|row| row.payload == "membership-done")
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                shutdown.shutdown(1000).await;
+            }) => assert!(done.is_ok(), "membership stalled with {:?}", shared.lock().unwrap().event_log)
+        }
+        let end = run.await;
+        assert!(matches!(
+            end.unwrap(),
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                outcome: Some(ExitOutcome::CleanExit),
+                forced: false,
+                ..
+            })
+        ));
+        let state = shared.lock().unwrap();
+        assert_eq!(state.event_log.len(), 5);
+        assert_eq!(state.event_log[3].payload, "membership-done");
     }
 
     async fn real_directed_delivery() {

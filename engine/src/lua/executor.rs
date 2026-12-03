@@ -22,7 +22,7 @@ use crate::{event_log::LogEntry, events::EventBus, paths::DataDir};
 use super::{
     bindings::{
         bus::{dispatch_subscriptions, EventSubscriptions},
-        engine::{install_delivery, install_seed, install_send},
+        engine::{install_delivery, install_plugin_list, install_seed, install_send},
         install_bus,
         plugins::install_boot_plugins,
         SendTarget, StdinPump,
@@ -335,6 +335,24 @@ fn run_owner(
         }
     })?;
     if ready.is_some() {
+        let membership = Arc::clone(&append);
+        install_plugin_list(&lua, &engine, move |lua| {
+            if !log_is_live(lua) {
+                // The boot exchange runs before participating transports attach.
+                return Ok(Vec::new());
+            }
+            membership
+                .plugins_blocking(Instant::now() + append_budget)
+                .map_err(|error| {
+                    mlua::Error::runtime(format!("plugin list not submitted: {error}"))
+                })?
+                .map_err(|reason| {
+                    mlua::Error::runtime(format!(
+                        "plugin list outcome unknown: {}",
+                        reason.as_str()
+                    ))
+                })
+        })?;
         let client = Arc::clone(&append);
         let submit =
             move |lua: &Lua, target: nefor_protocol::PluginName, mut delivery: DirectedDelivery| {

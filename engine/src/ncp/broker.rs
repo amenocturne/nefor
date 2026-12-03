@@ -46,6 +46,7 @@ use super::executor_delivery::{
     DeliveryAdmission, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER,
     DELIVERY_OUTCOME,
 };
+use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
 use super::executor_replay::{LogFrame, EXECUTOR_LOG};
 use crate::event_log::{LogEntry, Origin};
 use crate::events::{EventBus, EventName, EventPayload, SHUTDOWN};
@@ -361,7 +362,7 @@ struct ConnectionRecord {
 /// The broker's single event loop.
 pub struct Broker {
     shared: Arc<Mutex<BrokerShared>>,
-    host: LuaHost,
+    host: Option<LuaHost>,
     /// Detached runtime work is received here and executed only by this loop.
     runtime_callbacks: crate::lua::bindings::process::RuntimeCallbackReceiver,
     /// Handle to the engine-internal lifecycle bus. The broker emits
@@ -451,13 +452,13 @@ struct OwnedExecutor {
     // Strictly rising positive IDs on this connection only. No receipt cache
     // and no re-execution for a repeated ID, including after a lost reply.
     last_append_id: Option<NonZeroU64>,
-    config_delivery: Option<ConfigDelivery>,
+    config_runtime: Option<ConfigRuntime>,
     writer: mpsc::UnboundedSender<ConnectionOutbound>,
     replay: Option<ExecutorReplay>,
 }
 
 #[derive(Default)]
-struct ConfigDelivery {
+struct ConfigRuntime {
     last_id: Option<NonZeroU64>,
 }
 
@@ -530,6 +531,16 @@ impl Broker {
     /// Construct a new broker with default capacities. `host` must have its
     /// dispatch function cached (see [`LuaHost::cache_dispatch`]).
     pub fn new(shared: Arc<Mutex<BrokerShared>>, host: LuaHost) -> Self {
+        Self::with_host(shared, Some(host))
+    }
+
+    /// Broker-only construction for the explicitly declared config executor.
+    /// Use `run_with_config_boot` to launch it.
+    pub fn new_detached(shared: Arc<Mutex<BrokerShared>>) -> Self {
+        Self::with_host(shared, None)
+    }
+
+    fn with_host(shared: Arc<Mutex<BrokerShared>>, mut host: Option<LuaHost>) -> Self {
         // Shared inbound/exit channels sized to tolerate brief bursts from
         // many plugins. 1024 each matches §6's per-connection default.
         let (inbound_tx, inbound_rx) = mpsc::channel(1024);
@@ -552,9 +563,13 @@ impl Broker {
             });
         }
 
-        let events_bus = host.events_bus();
-        let mut host = host;
-        let runtime_callbacks = host.take_runtime_callbacks();
+        let events_bus = host
+            .as_ref()
+            .map_or_else(|| Arc::new(EventBus::new()), LuaHost::events_bus);
+        let runtime_callbacks = host.as_mut().map_or_else(
+            || mpsc::unbounded_channel().1,
+            LuaHost::take_runtime_callbacks,
+        );
         Self {
             shared,
             host,
@@ -765,7 +780,11 @@ impl Broker {
         // mutex. This is fine because the broker hasn't entered its run
         // loop yet — plugin lines queue in inbound_rx and are processed
         // once we drop into `run`.
-        let cli_rc = self.host.invoke_cli(name, args);
+        let Some(host) = &self.host else {
+            tracing::error!("embedded CLI dispatch requires a Lua host");
+            return 1;
+        };
+        let cli_rc = host.invoke_cli(name, args);
         let exit_fired_already = self.exit_fired.load(std::sync::atomic::Ordering::SeqCst);
         match cli_rc {
             Ok(rc) => {
@@ -885,7 +904,7 @@ impl Broker {
             .into());
         }
         if let Some(executor) = &mut self.executor {
-            executor.config_delivery = Some(ConfigDelivery::default());
+            executor.config_runtime = Some(ConfigRuntime::default());
         }
         for spec in registry.drain() {
             // Match embedded serve: a participating spawn failure is logged,
@@ -1118,7 +1137,7 @@ impl Broker {
             connection,
             outcome: None,
             last_append_id: None,
-            config_delivery: None,
+            config_runtime: None,
             writer,
             replay,
         });
@@ -1285,7 +1304,12 @@ impl Broker {
             // terminate every still-owned process tree and keep consuming exit
             // watchers so teardown cannot turn children into unaccounted work.
             if shutdown_deadline.is_some_and(|deadline| Instant::now() >= deadline)
-                && (!self.conns_by_id.is_empty() || self.host.active_runtime_processes() != 0)
+                && (!self.conns_by_id.is_empty()
+                    || self
+                        .host
+                        .as_ref()
+                        .map_or(0, LuaHost::active_runtime_processes)
+                        != 0)
             {
                 escalated = true;
                 self.force_terminate_all().await;
@@ -1304,8 +1328,12 @@ impl Broker {
             // Each continuation may publish one bounded replay chunk;
             // draining its tail now makes progress visible before the next
             // chunk runs.
-            if shutdown_grace.is_none() && self.host.has_cooperative_tasks() {
-                if let Err(error) = self.host.run_one_cooperative_task() {
+            if let Some(host) = self
+                .host
+                .as_ref()
+                .filter(|host| shutdown_grace.is_none() && host.has_cooperative_tasks())
+            {
+                if let Err(error) = host.run_one_cooperative_task() {
                     tracing::error!(error = %error, "cooperative Lua task errored at VM level");
                 }
                 self.drain_pending_dispatch();
@@ -1319,7 +1347,11 @@ impl Broker {
             // only pending log delivery can defer this early return.
             if shutdown_grace.is_some()
                 && self.conns_by_id.is_empty()
-                && self.host.active_runtime_processes() == 0
+                && self
+                    .host
+                    .as_ref()
+                    .map_or(0, LuaHost::active_runtime_processes)
+                    == 0
                 && !dispatch_pending
             {
                 return if escalated {
@@ -1337,7 +1369,11 @@ impl Broker {
             }
 
             let mut sleep_dur = if dispatch_pending
-                || (shutdown_grace.is_none() && self.host.has_cooperative_tasks())
+                || (shutdown_grace.is_none()
+                    && self
+                        .host
+                        .as_ref()
+                        .is_some_and(LuaHost::has_cooperative_tasks))
             {
                 Duration::ZERO
             } else if forced_exit_deadline.is_some() {
@@ -1414,13 +1450,14 @@ impl Broker {
     }
 
     fn handle_runtime_callbacks(&mut self, first: crate::lua::bindings::process::RuntimeCallback) {
-        self.host.invoke_runtime_callback(first);
+        let Some(host) = &self.host else { return };
+        host.invoke_runtime_callback(first);
         const MAX_CALLBACKS_PER_TURN: usize = 256;
         for _ in 1..MAX_CALLBACKS_PER_TURN {
             let Ok(callback) = self.runtime_callbacks.try_recv() else {
                 break;
             };
-            self.host.invoke_runtime_callback(callback);
+            host.invoke_runtime_callback(callback);
         }
         self.drain_pending_dispatch();
     }
@@ -1563,25 +1600,32 @@ impl Broker {
                             self.handle_executor_append(id, request_id, &line);
                         }
                     }
-                    Some(DELIVER)
+                    Some(DELIVER | PLUGINS)
                         if self
                             .executor
                             .as_ref()
-                            .is_some_and(|exec| exec.config_delivery.is_some()) =>
+                            .is_some_and(|exec| exec.config_runtime.is_some()) =>
                     {
                         if let Some(request_id) = body
                             .and_then(|b| b.get("request_id"))
                             .and_then(Value::as_u64)
                             .and_then(NonZeroU64::new)
                         {
-                            self.handle_executor_delivery(id, request_id, &line);
+                            self.handle_executor_runtime(
+                                id,
+                                request_id,
+                                &line,
+                                body.and_then(|body| body.get("kind"))
+                                    .and_then(Value::as_str)
+                                    == Some(PLUGINS),
+                            );
                         }
                     }
-                    Some(DELIVERY_OUTCOME)
+                    Some(DELIVERY_OUTCOME | PLUGINS_OUTCOME)
                         if self
                             .executor
                             .as_ref()
-                            .is_some_and(|exec| exec.config_delivery.is_some()) => {}
+                            .is_some_and(|exec| exec.config_runtime.is_some()) => {}
                     // A child never supplies its own append outcome.
                     Some(
                         EXECUTOR_APPEND_OUTCOME
@@ -1618,12 +1662,19 @@ impl Broker {
         if lines.is_empty() {
             return;
         }
-        if let Err(e) = self.host.invoke_from_plugin_batch(name.as_str(), lines) {
+        let Some(host) = &self.host else { return };
+        if let Err(e) = host.invoke_from_plugin_batch(name.as_str(), lines) {
             tracing::error!(error = %e, peer = %name, "invoke_from_plugin_batch errored at VM level");
         }
     }
 
-    fn handle_executor_delivery(&mut self, id: ConnectionId, request_id: NonZeroU64, line: &str) {
+    fn handle_executor_runtime(
+        &mut self,
+        id: ConnectionId,
+        request_id: NonZeroU64,
+        line: &str,
+        plugins: bool,
+    ) {
         let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
             return;
         };
@@ -1635,18 +1686,29 @@ impl Broker {
         {
             return;
         }
-        let Some(state) = executor.config_delivery.as_mut() else {
+        let Some(state) = executor.config_runtime.as_mut() else {
             return;
         };
         if Some(request_id) <= state.last_id {
             return;
         }
         state.last_id = Some(request_id);
-        let admission = if !executor
+        let live = executor
             .replay
             .as_ref()
-            .is_some_and(|replay| replay.marker_sent)
-        {
+            .is_some_and(|replay| replay.marker_sent);
+        if plugins {
+            if live && PluginsRequest::decode(line).is_some() {
+                let names = BrokerOps::new(Arc::clone(&self.shared)).plugins();
+                if let Ok(line) = (PluginsResponse { request_id, names }).encode() {
+                    let _ = executor
+                        .writer
+                        .send(ConnectionOutbound::SendLosslessBatch(vec![line]));
+                }
+            }
+            return;
+        }
+        let admission = if !live {
             DeliveryAdmission::ReplayIncomplete
         } else if let Some((target, delivery)) = DeliveryRequest::decode(line)
             .and_then(|request| Some((PluginName::new(request.target).ok()?, request.delivery)))
@@ -1762,7 +1824,9 @@ impl Broker {
     }
 
     fn has_pending_dispatch(&self) -> bool {
-        self.pending_log_entries() > 0 || self.host.subscriptions_pending(self.mirrored_count)
+        self.host.as_ref().is_some_and(|host| {
+            self.pending_log_entries() > 0 || host.subscriptions_pending(self.mirrored_count)
+        })
     }
 
     /// Route new entries to `dispatch`, then let subscribers catch up through
@@ -1774,6 +1838,7 @@ impl Broker {
     /// registering more handlers. The run loop resumes pending dispatch
     /// even when the inbound channel is quiet.
     fn drain_pending_dispatch(&mut self) {
+        let Some(host) = &mut self.host else { return };
         for _ in 0..8 {
             let start = self.mirrored_count;
             let new_entries = {
@@ -1783,14 +1848,14 @@ impl Broker {
             let end = start + new_entries.len();
             if !new_entries.is_empty() {
                 self.mirrored_count = end;
-                if let Err(e) = self.host.invoke_dispatch(&new_entries) {
+                if let Err(e) = host.invoke_dispatch(&new_entries) {
                     tracing::error!(error = %e, "dispatch invocation errored at VM level");
                 }
-            } else if !self.host.subscriptions_pending(end) {
+            } else if !host.subscriptions_pending(end) {
                 return;
             }
 
-            self.host.dispatch_subscriptions(end, |range| {
+            host.dispatch_subscriptions(end, |range| {
                 if range.start >= start {
                     (&new_entries[range.start - start..range.end - start]).into()
                 } else {
@@ -1801,8 +1866,8 @@ impl Broker {
         }
         // Drop a breadcrumb if we hit the cascade cap so the operator
         // notices a runaway dispatch rather than silently masking it.
+        let subscriptions_pending = host.subscriptions_pending(self.mirrored_count);
         let pending = self.pending_log_entries();
-        let subscriptions_pending = self.host.subscriptions_pending(self.mirrored_count);
         if pending > 0 || subscriptions_pending {
             tracing::warn!(
                 pending,
@@ -2011,7 +2076,9 @@ impl Broker {
         // only appends to the bus log. Route that tail before queuing Close
         // so peers observe final session events before EOF.
         self.drain_pending_dispatch();
-        self.host.terminate_runtime_processes();
+        if let Some(host) = &self.host {
+            host.terminate_runtime_processes();
+        }
 
         // Close every connection's writer channel. Writer tasks drain their
         // queues, flush, and exit. The shutdown-grace deadline in the run
@@ -2023,7 +2090,9 @@ impl Broker {
     }
 
     async fn force_terminate_all(&mut self) {
-        self.host.terminate_runtime_processes();
+        if let Some(host) = &self.host {
+            host.terminate_runtime_processes();
+        }
         let ids: Vec<_> = self.conns_by_id.keys().copied().collect();
         for id in ids {
             self.settle_writer_failure(id).await;
@@ -2647,10 +2716,14 @@ mod tests {
         broker.drain_pending_dispatch();
         broker
             .host
+            .as_ref()
+            .unwrap()
             .exec_str("check.lua", "check(10, 0, 1)")
             .unwrap();
         broker
             .host
+            .as_ref()
+            .unwrap()
             .exec_str(
                 "register.lua",
                 r#"
@@ -2662,12 +2735,16 @@ mod tests {
         broker.drain_pending_dispatch();
         broker
             .host
+            .as_ref()
+            .unwrap()
             .exec_str("check.lua", "check(10, 10, 1); publish(11)")
             .unwrap();
         broker.drain_pending_dispatch();
         broker.drain_pending_dispatch();
         broker
             .host
+            .as_ref()
+            .unwrap()
             .exec_str("check.lua", "check(11, 11, 2)")
             .unwrap();
     }
@@ -2727,9 +2804,19 @@ mod tests {
         );
         let mut broker = Broker::new(Arc::clone(&shared), host);
         broker.drain_pending_dispatch();
-        broker.host.exec_str("attach.lua", "attach()").unwrap();
+        broker
+            .host
+            .as_ref()
+            .unwrap()
+            .exec_str("attach.lua", "attach()")
+            .unwrap();
         broker.drain_pending_dispatch();
-        broker.host.exec_str("check.lua", "check()").unwrap();
+        broker
+            .host
+            .as_ref()
+            .unwrap()
+            .exec_str("check.lua", "check()")
+            .unwrap();
 
         let log = &lock_shared(&shared).event_log;
         for (offset, row) in log.iter().enumerate() {
@@ -2793,7 +2880,12 @@ mod tests {
         );
         let mut broker = Broker::new(Arc::clone(&shared), host);
         broker.drain_pending_dispatch();
-        broker.host.exec_str("check.lua", "check()").unwrap();
+        broker
+            .host
+            .as_ref()
+            .unwrap()
+            .exec_str("check.lua", "check()")
+            .unwrap();
         let log = &lock_shared(&shared).event_log;
         assert_eq!(log.len(), 3);
         assert!(log[0].historical);
@@ -2831,12 +2923,16 @@ mod tests {
         broker.drain_pending_dispatch();
         broker
             .host
+            .as_ref()
+            .unwrap()
             .exec_str("publish.lua", "publish(2); publish(3)")
             .unwrap();
         broker.drain_pending_dispatch();
         broker.drain_pending_dispatch();
         broker
             .host
+            .as_ref()
+            .unwrap()
             .exec_str(
                 "check.lua",
                 r#"
@@ -2848,6 +2944,8 @@ mod tests {
         broker.drain_pending_dispatch();
         broker
             .host
+            .as_ref()
+            .unwrap()
             .exec_str(
                 "check.lua",
                 r#"
@@ -3064,6 +3162,8 @@ mod tests {
         broker.drain_pending_dispatch();
         broker
             .host
+            .as_ref()
+            .unwrap()
             .exec_str(
                 "check.lua",
                 r#"
@@ -3477,12 +3577,12 @@ mod tests {
             }
             assert!(broker.inbound_rx.is_empty());
             assert!(engine_facts(&shared).is_empty());
-            broker.host.exec_str("release terminal", "release_terminal()").unwrap();
+            broker.host.as_ref().unwrap().exec_str("release terminal", "release_terminal()").unwrap();
             assert_eq!(broker.pending_log_entries(), 1);
             // account_exit is the next broker operation, and on this clean
             // path it dispatches the buffered terminal and exit together.
             broker.account_exit(id).await;
-            broker.host.exec_str("verify exit tail", "verify_exit_tail()").unwrap();
+            broker.host.as_ref().unwrap().exec_str("verify exit tail", "verify_exit_tail()").unwrap();
         })
         .await
         .expect("broker did not finish the stepped MAG clean exit");

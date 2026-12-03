@@ -217,6 +217,23 @@ pub(crate) fn install_local_engine(
     Ok(())
 }
 
+pub(crate) fn install_plugin_list(
+    lua: &Lua,
+    engine: &Table,
+    names: impl Fn(&Lua) -> mlua::Result<Vec<PluginName>> + Send + 'static,
+) -> mlua::Result<()> {
+    let plugins_fn = lua.create_function(move |lua, _: ()| {
+        let names = names(lua)?;
+        let arr = lua.create_table()?;
+        for (i, name) in names.into_iter().enumerate() {
+            // Lua arrays are 1-indexed; the Lua caller iterates with ipairs.
+            arr.set(i + 1, lua.create_string(name.as_str())?)?;
+        }
+        Ok(arr)
+    })?;
+    engine.set("plugins", plugins_fn)
+}
+
 pub(crate) fn install_defer(
     lua: &Lua,
     engine: &Table,
@@ -482,16 +499,7 @@ pub(crate) fn install_engine_ops(
     )?;
 
     let ops_for_plugins = Arc::clone(&ops);
-    let plugins_fn = lua.create_function(move |lua, _: ()| {
-        let names = ops_for_plugins.plugins();
-        let arr = lua.create_table()?;
-        for (i, name) in names.into_iter().enumerate() {
-            // Lua arrays are 1-indexed; the Lua caller iterates with ipairs.
-            arr.set(i + 1, lua.create_string(name.as_str())?)?;
-        }
-        Ok(arr)
-    })?;
-    engine.set("plugins", plugins_fn)?;
+    install_plugin_list(lua, &engine, move |_| Ok(ops_for_plugins.plugins()))?;
 
     // nefor.engine.shutdown { code, reason, grace_ms } — composition-owned
     // shutdown policy. All fields are explicit; the broker applies first-request
