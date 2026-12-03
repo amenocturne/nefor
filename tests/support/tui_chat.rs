@@ -43,8 +43,8 @@ pub(crate) fn chat_lua_source() -> String {
         local real_getenv = os.getenv
         local overrides = {{
           NEFOR_DATA_DIR = {data:?},
-          NEFOR_STARTER_CONFIG_DIR = {config:?},
-          NEFOR_STARTER_CHAT_DIR = {chat:?},
+          NEFOR_EXAMPLE_CONFIG_DIR = {config:?},
+          NEFOR_EXAMPLE_CHAT_DIR = {chat:?},
           NEFOR_TUI_LUA_DIR = {tui:?},
           NEFOR_DEFAULT_PROVIDER = "mock-plugin",
           NEFOR_DEFAULT_MODEL = "mock-model",
@@ -77,8 +77,8 @@ pub(crate) fn canonical_chat_lua_source_for_config(config_dir: &Path) -> String 
         local overrides = {{
           NEFOR_DATA_DIR = {data:?},
           NEFOR_CONFIG_DIR = {config:?},
-          NEFOR_STARTER_CONFIG_DIR = {config:?},
-          NEFOR_STARTER_CHAT_DIR = {chat:?},
+          NEFOR_EXAMPLE_CONFIG_DIR = {config:?},
+          NEFOR_EXAMPLE_CHAT_DIR = {chat:?},
           NEFOR_LOCAL_DIR = {repo:?},
           NEFOR_TUI_LUA_DIR = {tui:?},
           NEFOR_LUA_DIR = {lua:?},

@@ -20,7 +20,7 @@ in
       description = "The nefor package to use.";
     };
 
-    starter = {
+    example = {
       enable = lib.mkOption {
         type = lib.types.bool;
         default = true;
@@ -40,10 +40,10 @@ in
       NEFOR_EXECUTABLE_ROOT = "${cfg.package}/share/nefor/plugins";
     };
 
-    xdg.configFile."nefor" = lib.mkIf cfg.starter.enable {
+    xdg.configFile."nefor" = lib.mkIf cfg.example.enable {
       source =
         if cfg.package.outPath == neforPkgs.nefor.outPath then neforPkgs.nefor-agent
-        else throw "The bundled Nefor example agent requires this flake's engine. Use the default programs.nefor.package or disable programs.nefor.starter.enable and provide a matching config.";
+        else throw "The bundled Nefor example agent requires this flake's engine. Use the default programs.nefor.package or disable programs.nefor.example.enable and provide a matching config.";
       recursive = true;
     };
   };

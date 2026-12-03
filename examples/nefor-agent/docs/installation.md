@@ -35,7 +35,7 @@ installation checks. Build `.#nefor` and `.#nefor-agent` from the same clean
 Git flake revision. A dirty or revision-less flake cannot build the installed
 example agent; use a clean Git checkout or use `just run-example` for development.
 Home Manager pairs the bundled example agent with its default engine. To use a
-different engine, disable `programs.nefor.starter.enable` and supply a matching
+different engine, disable `programs.nefor.example.enable` and supply a matching
 config yourself.
 
 ## Source checkout

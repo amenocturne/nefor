@@ -30,7 +30,7 @@ def run(binary, chat, data, private, inherited):
     if private:
         command.append("--private-channel")
     env = {"TERM": "xterm-256color", "NEFOR_DEV_DIR": str(ROOT),
-           "NEFOR_STARTER_CHAT_DIR": str(CHAT.parent), "NEFOR_DATA_DIR": str(data), "HOME": str(data)}
+           "NEFOR_EXAMPLE_CHAT_DIR": str(CHAT.parent), "NEFOR_DATA_DIR": str(data), "HOME": str(data)}
     if inherited:
         env["NEFOR_PRIVATE_TUI"] = "1"
     with subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.PIPE,

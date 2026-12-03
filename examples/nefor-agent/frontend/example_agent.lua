@@ -186,7 +186,7 @@ function M.install(options)
     -- Keep the FIFO barrier on the bus, but make this request recorder-only.
     -- A plugin can claim the sender name, not the entry's runtime target.
     body.session_id, body.producer_id = id, producer
-    local sent, err = envelope.checked_emit_as("starter", "sessions", body)
+    local sent, err = envelope.checked_emit_as("example-agent", "sessions", body)
     if not sent then
       failed(err)
       close(1, "Cannot request session flush")

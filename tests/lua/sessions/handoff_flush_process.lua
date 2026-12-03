@@ -43,7 +43,7 @@ nefor.bus.on_event(protocol.flush_done.kind, function(entry)
 end)
 if targeted then
   nefor.plugins.spawn { name = "idle", command = { "/bin/cat" } }
-  assert(envelope.checked_emit_as("starter", "sessions", request))
+  assert(envelope.checked_emit_as("example-agent", "sessions", request))
 else
   ncp.spawn {
     name = "publisher",
@@ -52,6 +52,6 @@ else
       IFS= read -r line || exit 1
       printf '%s\n' "$1"
       exec /bin/cat >/dev/null
-    ]=], "publisher", nefor.json.encode { type = "event", from = "starter", target = "sessions", body = request } },
+    ]=], "publisher", nefor.json.encode { type = "event", from = "example-agent", target = "sessions", body = request } },
   }
 end

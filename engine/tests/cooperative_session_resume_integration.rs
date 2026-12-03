@@ -178,8 +178,8 @@ fn tui_source(root: &Path, data_dir: &Path) -> String {
     let overrides = format!(
         r#"{{
           NEFOR_CONFIG_DIR = {},
-          NEFOR_STARTER_CONFIG_DIR = {},
-          NEFOR_STARTER_CHAT_DIR = {},
+          NEFOR_EXAMPLE_CONFIG_DIR = {},
+          NEFOR_EXAMPLE_CHAT_DIR = {},
           NEFOR_TUI_LUA_DIR = {},
           NEFOR_LUA_DIR = {},
           NEFOR_DATA_DIR = {},

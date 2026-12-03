@@ -54,7 +54,7 @@ function M.live_routes(providers, gate)
   allow(engine_or_provider, session.model_selection_ack, session.model_selection_failed,
     session.reasoning_selection_ack, chat.toast)
   allow(from("startup"), chat.submitted)
-  allow(function(source) return source == "engine" or source == "startup" or source == "starter" end,
+  allow(function(source) return source == "engine" or source == "startup" or source == "example-agent" end,
     chat.popup, chat.error_appended)
   return sources, display
 end

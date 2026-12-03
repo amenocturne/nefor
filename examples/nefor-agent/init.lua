@@ -248,7 +248,7 @@ local function dispatch_lifecycle(current_log)
           if startup.frontend == "tui" and body.plugin == "mag" then
             -- Lead-workflow settles requests from the same Engine fact via
             -- its bus subscription. This is presentation, not a run terminal.
-            nefor.engine.send(nefor.json.encode({ type = "event", from = "starter",
+            nefor.engine.send(nefor.json.encode({ type = "event", from = "example-agent",
               ts = nefor.engine.now(), body = chat_protocol.error_appended {
                 code = "mag_queue_overflow",
                 title = "MAG delivery queue overflowed",

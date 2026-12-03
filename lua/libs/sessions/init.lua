@@ -778,7 +778,7 @@ local function new(options, test_hooks)
       local body = decoded.body
       local empty_handoff = allow_empty_handoff and body.allow_empty_handoff == true
         and entry.origin == "step" and entry.target == "sessions" and not entry.historical
-        and decoded.type == "event" and decoded.from == "starter"
+        and decoded.type == "event" and decoded.from == "example-agent"
         and body.request_id ~= nil and replay.optional_id(body.request_id)
         and body.session_id == state.current_session_id and body.producer_id == producer_id
         and not state.shutting_down and state.current_session_id ~= nil

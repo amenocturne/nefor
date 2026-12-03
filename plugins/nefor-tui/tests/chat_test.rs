@@ -2092,7 +2092,7 @@ fn mag_overflow_discards_the_queued_row_and_leaves_turn_controls_idle() {
 
     chat_harness::dispatch_event_from(
         &mut engine,
-        "starter",
+        "example-agent",
         json!({
             "kind": "chat.error.append", "code": "mag_queue_overflow",
             "title": "MAG delivery queue overflowed", "message": "Its outcome is unknown."

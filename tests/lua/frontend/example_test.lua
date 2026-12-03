@@ -126,7 +126,7 @@ assert(#preflights == 2 and #outputs == 8 and outputs[8].next_session.request_id
 input { input = sessions.model_selected { model = "too late" } }
 assert(#bus == 1, "ordinary input admitted before connector ACK")
 input { accepted = true }
-assert(bus[2].target == 'sessions' and bus[2].envelope.from == 'starter')
+assert(bus[2].target == 'sessions' and bus[2].envelope.from == 'example-agent')
 local request = bus[2].envelope.body
 assert(request.kind == sessions.flush_requested.kind and request.allow_empty_handoff == true
   and request.session_id == 'current' and request.producer_id == 'recorder' and request.request_id)
@@ -159,7 +159,7 @@ input { frontend_quit = true }
 input { input = chat.submitted { text = 'after quit' } }
 assert(#outputs == 1 and #bus == 2 and #shutdowns == 0)
 assert(bus[1].envelope.from == 'nefor-tui' and bus[1].envelope.body.kind == chat.interrupt_all.kind)
-assert(bus[2].target == 'sessions' and bus[2].envelope.from == 'starter')
+assert(bus[2].target == 'sessions' and bus[2].envelope.from == 'example-agent')
 request = bus[2].envelope.body
 assert(request.kind == sessions.flush_requested.kind and request.allow_empty_handoff == true
   and request.session_id == 'current' and request.producer_id == 'recorder' and request.request_id)

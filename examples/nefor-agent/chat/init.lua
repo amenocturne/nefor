@@ -89,8 +89,8 @@ do
 
   -- The entry script and its sibling modules belong together. The config
   -- directory supplies settings, not replacements for the example agent's chat
-  -- modules. nefor-tui exports the --script parent as NEFOR_STARTER_CHAT_DIR.
-  local chat_dir = pick_dir("NEFOR_STARTER_CHAT_DIR", "/commands.lua", table.pack(
+  -- modules. nefor-tui exports the --script parent as NEFOR_EXAMPLE_CHAT_DIR.
+  local chat_dir = pick_dir("NEFOR_EXAMPLE_CHAT_DIR", "/commands.lua", table.pack(
     dev_dir    and (dev_dir    .. "/examples/nefor-agent/chat") or nil,
     runtime_dir and (runtime_dir .. "/examples/nefor-agent/chat") or nil,
     pm_root    and (pm_root    .. "/examples/nefor-agent/chat") or nil,
@@ -102,7 +102,7 @@ do
   end
 
   local chat_parent = chat_dir:match("^(.*)/chat$")
-  local config_lua_dir = pick_dir("NEFOR_STARTER_CONFIG_DIR", "/config/init.lua", table.pack(
+  local config_lua_dir = pick_dir("NEFOR_EXAMPLE_CONFIG_DIR", "/config/init.lua", table.pack(
     config_dir,
     dev_dir    and (dev_dir    .. "/examples/nefor-agent") or nil,
     runtime_dir and (runtime_dir .. "/examples/nefor-agent") or nil,

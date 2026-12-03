@@ -135,9 +135,9 @@ fn export_script_dir(script: &std::path::Path) {
     // SAFETY: called from the synchronous main before the tokio runtime
     // (and any other thread) starts.
     unsafe {
-        if std::env::var_os("NEFOR_STARTER_CHAT_DIR").is_none_or(|v| v.is_empty()) {
+        if std::env::var_os("NEFOR_EXAMPLE_CHAT_DIR").is_none_or(|v| v.is_empty()) {
             if let Some(dir) = script.parent() {
-                std::env::set_var("NEFOR_STARTER_CHAT_DIR", dir);
+                std::env::set_var("NEFOR_EXAMPLE_CHAT_DIR", dir);
             }
         }
     }

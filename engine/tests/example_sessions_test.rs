@@ -204,7 +204,7 @@ fn empty_handoff_flush_requires_an_active_session_and_preserves_errors() {
       local function flush(id, allow_empty_handoff, change)
         local entry = {
           origin = "step", target = "sessions",
-          payload = nefor.json.encode { type = "event", from = "starter", body =
+          payload = nefor.json.encode { type = "event", from = "example-agent", body =
             protocol.flush_requested { request_id = id, allow_empty_handoff = allow_empty_handoff,
               session_id = change == "wrong-session" and "old" or recorder.current_id(),
               producer_id = change == "wrong-producer" and "old" or recorder.producer_id() } },
