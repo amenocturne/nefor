@@ -205,8 +205,11 @@ function landed(root: string, main: string, head: string) {
   if (gitLine(root, "rev-parse", "--is-shallow-repository") !== "false") return false;
   // Patch-equivalence is not identity. Without a local branch retaining this
   // exact history, removing a detached checkout could delete its last name.
-  if (!git(root, ["for-each-ref", "--count=1", "--format=%(refname)",
-    "--contains", head, "refs/heads/"]).stdout.length) return false;
+  const branches = text(git(root, ["for-each-ref", "--format=%(refname)%09%(symref)",
+    "--contains", head, "refs/heads/"]).stdout);
+  // An alias into worktrees/<id>/HEAD goes dangling when Git removes that
+  // registration. Only a direct branch is a durable recovery name here.
+  if (!branches.split("\n").some((line) => /^refs\/heads\/[^\t]+\t$/.test(line))) return false;
   // `git cherry` reports patch equivalence, but elides e.g. merge commits.
   // Require exact coverage of HEAD's missing commits, not just no '+' lines.
   const missing = new Set(gitLine(root, "rev-list", head, `^${main}`).split("\n"));
