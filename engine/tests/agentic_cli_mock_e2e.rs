@@ -4604,6 +4604,26 @@ fn use_ordinary_file_gate(dir: &Path) {
     std::fs::write(init, source).unwrap();
 }
 
+// Opt the disposable headless starter into the shipped cold-seed entry point,
+// without installing a connector or moving the real CLI readiness ordering.
+fn stage_provider_shadow_cold_import(dir: &Path) {
+    let init = dir.join("fixture-config/init.lua");
+    let mut source = std::fs::read_to_string(&init).unwrap();
+    for (from, to, count) in [
+        ("read_imported = private_channel ~= nil,", "read_imported = true,", 2),
+        ("STARTER_ROOT, private_channel and resume_id, resume_id ~= nil)",
+            "STARTER_ROOT, resume_id, resume_id ~= nil)", 1),
+        ("local import_before_declarations = private_channel and startup.session_id ~= nil",
+            "local import_before_declarations = startup.session_id ~= nil", 1),
+        ("active_session = sessions.init(startup.session_id, startup_request_id, resume_id)",
+            "active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id, conversation_manager.validate_import)", 1),
+    ] {
+        assert_eq!(source.matches(from).count(), count, "{from}");
+        source = source.replace(from, to);
+    }
+    std::fs::write(init, source).unwrap();
+}
+
 fn assert_starter_file_image(direct: bool, shadow: bool) {
     use serde_json::Value;
     use std::fs;
@@ -4741,17 +4761,16 @@ fn assert_starter_file_image(direct: bool, shadow: bool) {
         );
     };
     assert_resume("legacy chunk replay");
+    assert_shadow(3, "framed");
     fs::write(&path, &before).unwrap();
-    stage_starter_cold_import(&dir);
+    if shadow {
+        stage_provider_shadow_cold_import(&dir);
+    } else {
+        stage_starter_cold_import(&dir);
+    }
     assert_resume("cold import");
     assert_shadow(4, "cold");
     if shadow {
-        let wire = fs::read_to_string(&trace).unwrap();
-        let phases: Vec<Value> = wire
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(phases[2]["phase"], "framed");
         return;
     }
 
