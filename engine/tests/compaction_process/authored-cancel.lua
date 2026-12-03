@@ -20,7 +20,6 @@ end
 local function save(reason, answer)
   local f = assert(io.open(DIR .. '/result.json', 'w'))
   assert(f:write(nefor.json.encode { cancelled_request = request, events = events, reason = reason, answer = answer })); assert(f:close())
-  if answer then print(answer) end
   nefor.engine.shutdown { code = 0, reason = reason, grace_ms = 1000 }
 end
 local function maybe_save_fresh()

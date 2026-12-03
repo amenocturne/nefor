@@ -1,0 +1,88 @@
+{
+  "name": "M6: a cancelled hard compaction leaves the TUI ready for fresh human input",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "exec bash \"$NEFOR_FLOW_DIR/launch.sh\""
+    ],
+    "cwd": ".",
+    "cols": 180,
+    "rows": 60
+  },
+  "steps": [
+    {
+      "kind": "wait_text",
+      "text": "gpt-test",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "Seed measured occupancy"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "seed answer",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "Hold the automatic hard compaction"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "context compacting...",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "/stop"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "[interrupted by user]",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "Human input after cancelling automatic compaction"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Fresh answer after hard-compaction cancellation",
+      "timeout_ms": 30000
+    },
+    {
+      "kind": "paste",
+      "text": "/quit"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_exit",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "assert_exit_code",
+      "expected": 0
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-local name = "gpt"
+local name = PROVIDER_NAME or "gpt"
 local count = 0
 local model = "gpt-test"
 local fresh_prompt = "Human input after cancelling automatic compaction"
@@ -13,15 +13,15 @@ local function event(id, event, fields)
   fields.request_id=id; fields.event=event; fields.provider=name; fields.model=model
   nefor.emit_raw(name..".completion.event",fields)
 end
-nefor.on_ready_ok(function() nefor.emit_raw("gpt.hello",{}) end)
-nefor.on("gpt.models.list_requested",function()
+nefor.on_ready_ok(function() nefor.emit_raw(name..".hello",{}) end)
+nefor.on(name..".models.list_requested",function()
   local models, windows, limits = {"gpt-test"}, { ["gpt-test"]=100 }, { ["gpt-test"]=1000 }
   if CASE == "tool-batch" then
     models[2], windows["gpt-changed"], limits["gpt-changed"] = "gpt-changed", 100, 1000
   end
-  nefor.emit_raw("gpt.models.listed", {models=models,context_windows=CASE=="missing" and {} or windows,max_context_windows=limits})
+  nefor.emit_raw(name..".models.listed", {models=models,context_windows=CASE=="missing" and {} or windows,max_context_windows=limits})
 end)
-nefor.on("gpt.completion.request",function(body)
+nefor.on(name..".completion.request",function(body)
 count=count+1
   witness("request",{count=count,request=body})
   local id=body.request_id
@@ -46,6 +46,7 @@ count=count+1
     if count == 1 then
       event(id, "usage", {latest_response_usage={kind="completed_response",total_tokens=95,response_id="seed"}})
       event(id, "response_completed", {response_id="seed"})
+      event(id, "text_delta", {text="seed answer"})
       event(id, "completed", {result={text="seed answer",finish_reason="stop"}})
     elseif count == 2 then
       local context = body.conversation_context or {}
@@ -56,6 +57,7 @@ count=count+1
         event(id, "error", {message="fresh human prompt did not reach the native provider via its new checkpoint"})
         return
       end
+      event(id, "text_delta", {text="Fresh answer after hard-compaction cancellation"})
       event(id, "completed", {result={text="Fresh answer after hard-compaction cancellation",finish_reason="stop"}})
     else
       event(id, "error", {message="cancelled compaction unexpectedly restarted an old generation"})
@@ -98,23 +100,23 @@ count=count+1
     event(id,"completed",{result={text="done",finish_reason="stop"}})
   end
 end)
-nefor.on("gpt.chat.append",function(body)
+nefor.on(name..".chat.append",function(body)
   witness("frozen_message",body)
   if CASE == "authored-cancel" and body.message.role == "user" then
     latest_frozen_user[body.chat_id] = body.message.content
   end
 end)
 local compact_count = 0
-nefor.on("gpt.chat.compact",function(body)
+nefor.on(name..".chat.compact",function(body)
   witness("compact",body)
   compact_count=compact_count+1
   if CASE=="cancel" or (CASE=="authored-cancel" and compact_count==1) then return end
   local checkpoint = "opaque-native-test"
   if CASE == "authored-cancel" and latest_frozen_user[body.chat_id] == fresh_prompt then checkpoint = fresh_checkpoint end
-  nefor.emit_raw("gpt.chat.compaction.commit",{chat_id=body.chat_id,model="gpt-test",model_context_artifact={items={{type="compaction",encrypted_content=checkpoint}}}})
+  nefor.emit_raw(name..".chat.compaction.commit",{chat_id=body.chat_id,model="gpt-test",model_context_artifact={items={{type="compaction",encrypted_content=checkpoint}}}})
 end)
 
-nefor.on("gpt.chat.cancel",function(body)
+nefor.on(name..".chat.cancel",function(body)
   witness("cancel",body)
-  nefor.emit_raw("gpt.chat.compaction.commit",{chat_id=body.chat_id,model="gpt-test",model_context_artifact={items={{type="compaction",encrypted_content="late"}}}})
+  nefor.emit_raw(name..".chat.compaction.commit",{chat_id=body.chat_id,model="gpt-test",model_context_artifact={items={{type="compaction",encrypted_content="late"}}}})
 end)
