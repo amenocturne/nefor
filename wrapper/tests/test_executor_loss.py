@@ -106,14 +106,22 @@ def test(wrapper, fixture, root):
                 reaped = True
                 assert status == 0, (status, received)
                 break
-            time.sleep(0.01)
+            if select.select([fd], [], [], 0.05)[0]:
+                try:
+                    received.extend(os.read(fd, 4096))
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
         assert reaped, received
         print("real executor exit 29 (broker exit 19); original terminal PID; explicit recovery only")
     finally:
-        if not reaped:
-            os.kill(pid, signal.SIGTERM)
-            os.waitpid(pid, 0)
         os.close(fd)
+        if not reaped:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(pid, 0)
 
 
 if __name__ == "__main__":
