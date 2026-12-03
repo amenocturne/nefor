@@ -1,9 +1,11 @@
 local mock = require('libs.mock-provider')
 local function root(name) return assert(os.getenv(name)) end
+local armed = false
 mock.serve { model = 'mock-model', respond = function(request)
   local last = request.messages[#request.messages]
-  if last.role == 'user' and last.content == 'containment session seed' then return mock.text('seeded') end
-  if last.role == 'user' and last.content == 'begin' then
+  if nefor.json.encode(request.messages):find('containment session seed', 1, true) then return mock.text('seeded') end
+  if not armed then
+    armed = true
     local function write(id, cwd, text)
       return {id = id, name = 'write_file', arguments = {path = 'marker.txt', cwd = cwd, new_string = text}}
     end
