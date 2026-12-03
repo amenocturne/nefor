@@ -71,6 +71,8 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
         fs::create_dir(&sibling).unwrap();
         fs::write(sibling.join("program.mag"), &source).unwrap();
         fs::write(sibling.join("mag.toml"), "version = 1\n").unwrap();
+    } else if case == "authored-cancel" {
+        source = include_str!("../../examples/nefor-agent/agentic-loop/lead.mag").to_owned();
     } else if case == "tool-batch" {
         source = include_str!("compaction_process/tool-batch.mag").to_owned();
     } else if case == "structured" {
@@ -152,6 +154,56 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
 
 fn run_case(case: &str) -> (PathBuf, Value, Vec<Value>) {
     run_case_with_resume(case, false)
+}
+
+#[test]
+fn addressed_cancel_during_hard_compaction_does_not_commit_or_strand_next_turn() {
+    let (_, witness, native) = run_case("authored-cancel");
+    let requested = witness["cancelled_request"]
+        .as_str()
+        .expect("held actual request ID");
+    assert_eq!(
+        native.iter().filter(|row| row["kind"] == "cancel").count(),
+        1
+    );
+    let provider_requests: Vec<_> = native
+        .iter()
+        .filter(|row| row["kind"] == "request")
+        .collect();
+    assert_eq!(
+        provider_requests.len(),
+        2,
+        "seed and fresh only: {native:?}"
+    );
+    let facts: Vec<_> = witness["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "conversation.fact.recorded")
+        .map(|row| &row["event"])
+        .collect();
+    assert!(facts
+        .iter()
+        .any(|e| e["kind"] == "context_compaction_requested"
+            && e["trigger"] == "hard"
+            && e["request_id"] == requested));
+    assert!(facts
+        .iter()
+        .any(|e| e["kind"] == "context_compaction_failed" && e["request_id"] == requested));
+    assert!(!facts
+        .iter()
+        .any(|e| e["kind"] == "context_compaction_committed" && e["request_id"] == requested));
+    assert_eq!(
+        facts
+            .iter()
+            .filter(|e| e["kind"] == "turn_interrupted" && e["turn_id"] == "held-turn")
+            .count(),
+        1
+    );
+    assert!(facts
+        .iter()
+        .any(|e| e["kind"] == "turn_completed" && e["turn_id"] == "fresh-turn"));
+    assert!(!facts.iter().any(|e| e["kind"] == "turn_failed"));
 }
 
 #[test]

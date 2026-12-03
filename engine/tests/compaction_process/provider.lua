@@ -38,6 +38,14 @@ count=count+1
     event(id, "completed", {result={text=table.concat(answer),finish_reason="stop"}})
     return
   end
+  if CASE == "authored-cancel" then
+    if count == 1 then
+      event(id, "usage", {latest_response_usage={kind="completed_response",total_tokens=95,response_id="seed"}})
+      event(id, "response_completed", {response_id="seed"})
+    end
+    event(id, "completed", {result={text=count==1 and "seed answer" or "fresh answer",finish_reason="stop"}})
+    return
+  end
   if CASE == "tool-batch" then
     model = body.model
     if count == 2 then
@@ -75,9 +83,11 @@ count=count+1
   end
 end)
 nefor.on("gpt.chat.append",function(body) witness("frozen_message",body) end)
+local compact_count = 0
 nefor.on("gpt.chat.compact",function(body)
   witness("compact",body)
-  if CASE=="cancel" then return end
+  compact_count=compact_count+1
+  if CASE=="cancel" or (CASE=="authored-cancel" and compact_count==1) then return end
   nefor.emit_raw("gpt.chat.compaction.commit",{chat_id=body.chat_id,model="gpt-test",model_context_artifact={items={{type="compaction",encrypted_content="opaque-native-test"}}}})
 end)
 

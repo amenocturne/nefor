@@ -103,3 +103,11 @@ prompt is supplied on launch**. It is not proof of an idle cold TUI opening
 or of non-restart of a workflow that was active when the old session closed.
 Keep those and stage-specific tool, approval, wait, and compaction assertions
 separate from the already-covered Esc gesture assertions.
+
+Authored-input witnesses beyond the gesture flows:
+
+- **21**: after closing with detached work and a partially answered interrupted turn, a cold reopen has a new idle lead. No old workflow restarts. The first new human turn receives precisely the accepted answer prefix.
+- **22**: an addressed stop while the safe gate has a pending approval closes its popup without granting it. A stale approval cannot dispatch; the next human prompt makes one new generation. Escape is still the separate denial action.
+- **23**: in a disposable lead toolset with \`mag-await\` enabled, cancel releases the wait without killing the held child. A new human turn runs while it is held; its later completion is a separate internal turn, not an await reply.
+- **24**: a real native read response withheld before cancel arrives ahead of the next native read response. The old bytes cannot settle the fresh turn, reach its provider, or appear in the session.
+- Automatic hard compaction: \`addressed_cancel_during_hard_compaction_does_not_commit_or_strand_next_turn\` runs the real hosted lead and manager with a native mock that attempts a late commit after cancellation; no old checkpoint is installed and the subsequent human turn reaches the provider. The narrower typed factory case also verifies exact turn addressing.
