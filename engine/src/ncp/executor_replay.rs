@@ -18,6 +18,10 @@ pub(crate) const EXECUTOR_LOG: &str = "engine.executor.log";
 pub(crate) enum LogFrame {
     Historical {
         position: NonZeroUsize,
+        // Pre-launch position alone does not imply a seeded row. LogEntry
+        // deliberately omits this transient bit from its persisted shape.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        seeded: bool,
         row: LogEntry,
     },
     SnapshotEnd {
@@ -122,6 +126,7 @@ mod tests {
     #[test]
     fn skipped_history_or_a_false_marker_poison_the_cursor() {
         let history = LogFrame::Historical {
+            seeded: false,
             position: NonZeroUsize::MIN,
             row: row(),
         };

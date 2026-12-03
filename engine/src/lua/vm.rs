@@ -165,36 +165,13 @@ impl LuaHost {
     /// interpret these fields after parsing; composition code owns their
     /// semantics.
     pub fn set_runtime_options(&self, lua_args: &[String]) {
-        let nefor: Table = match self.lua.globals().get("nefor") {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::error!(error = %e, "set_runtime_options: nefor table missing");
-                return;
-            }
-        };
-        let runtime = match self.lua.create_table() {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::error!(error = %e, "set_runtime_options: failed to create runtime table");
-                return;
-            }
-        };
-        let argv = match self
+        let result = self
             .lua
-            .create_sequence_from(lua_args.iter().map(String::as_str))
-        {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::error!(error = %e, "set_runtime_options: failed to create argv table");
-                return;
-            }
-        };
-        if let Err(e) = runtime.set("argv", argv) {
-            tracing::error!(error = %e, "set_runtime_options: failed to set argv");
-            return;
-        }
-        if let Err(e) = nefor.set("runtime", runtime) {
-            tracing::error!(error = %e, "set_runtime_options: failed to install runtime table");
+            .globals()
+            .get::<Table>("nefor")
+            .and_then(|nefor| install_runtime_options(&self.lua, &nefor, lua_args));
+        if let Err(error) = result {
+            tracing::error!(%error, "failed to install runtime options");
         }
     }
 
@@ -280,35 +257,7 @@ impl LuaHost {
     /// fresh-boot path uses the sync `nefor.engine.exec` / `nefor.fs.*`
     /// bindings so no async-Lua surface is exposed.
     pub async fn load_init(&self, path: &Path) -> Result<(), LuaError> {
-        let src = fs::read_to_string(path).map_err(LuaError::InitLuaRead)?;
-        let path_buf = path.to_path_buf();
-        let chunk_name = path.display().to_string();
-
-        // Expose the directory containing init.lua as `NEFOR_CONFIG_DIR` so
-        // user code can resolve sibling files (e.g. `package.path` extension
-        // for bundled Lua modules) without `debug.getinfo`. mlua's safe
-        // stdlib subset omits `debug`.
-        //
-        // Canonicalize so user code can build absolute paths (e.g. plugin
-        // commands that need to survive a cwd change in the spawned
-        // process). Fall back to the literal display string if canonicalize
-        // fails — better a relative path than no path.
-        if let Some(parent) = path.parent() {
-            let resolved = fs::canonicalize(parent)
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| parent.display().to_string());
-            if let Err(e) = self.lua.globals().set("NEFOR_CONFIG_DIR", resolved) {
-                tracing::warn!("failed to set NEFOR_CONFIG_DIR: {e}");
-            }
-        }
-
-        match self.lua.load(&src).set_name(chunk_name).exec() {
-            Ok(()) => Ok(()),
-            Err(source) => {
-                let location = LuaError::location_from_mlua(&source, &path_buf);
-                Err(LuaError::InitLuaExec { source, location })
-            }
-        }
+        load_init_chunk(&self.lua, path)
     }
 
     /// Load and execute an in-memory Lua source string under a synthetic name.
@@ -332,14 +281,10 @@ impl LuaHost {
     /// it.
     pub fn cache_dispatch(&mut self) -> Result<(), LuaError> {
         let globals = self.lua.globals();
-        let val: mlua::Value = globals
-            .get("dispatch")
-            .map_err(|_| LuaError::DispatchMissing)?;
-        let func = match val {
-            mlua::Value::Function(f) => f,
-            _ => return Err(LuaError::DispatchMissing),
-        };
-        self.dispatch = Some(self.lua.create_registry_value(func)?);
+        self.dispatch = Some(
+            self.lua
+                .create_registry_value(config_dispatch(&self.lua)?)?,
+        );
 
         // Optional: cache `invoke_from_plugin` if `init.lua` defines one.
         // Production example agent wires this to `ncp.invoke_from_plugin`; test
@@ -584,6 +529,58 @@ fn extract_body_kind(payload: &str) -> Option<String> {
     let body = v.get("body")?;
     let kind = body.get("kind")?;
     kind.as_str().map(|s| s.to_owned())
+}
+
+pub(super) fn install_runtime_options(
+    lua: &Lua,
+    nefor: &Table,
+    args: &[String],
+) -> mlua::Result<()> {
+    let runtime = lua.create_table()?;
+    runtime.set(
+        "argv",
+        lua.create_sequence_from(args.iter().map(String::as_str))?,
+    )?;
+    nefor.set("runtime", runtime)
+}
+
+pub(super) fn config_dispatch(lua: &Lua) -> Result<mlua::Function, LuaError> {
+    match lua.globals().get::<mlua::Value>("dispatch") {
+        Ok(mlua::Value::Function(f)) => Ok(f),
+        _ => Err(LuaError::DispatchMissing),
+    }
+}
+
+pub(super) fn load_init_chunk(lua: &Lua, path: &Path) -> Result<(), LuaError> {
+    let src = fs::read_to_string(path).map_err(LuaError::InitLuaRead)?;
+    let path_buf = path.to_path_buf();
+    let chunk_name = path.display().to_string();
+
+    // Expose the directory containing init.lua as `NEFOR_CONFIG_DIR` so
+    // user code can resolve sibling files (e.g. `package.path` extension
+    // for bundled Lua modules) without `debug.getinfo`. mlua's safe
+    // stdlib subset omits `debug`.
+    //
+    // Canonicalize so user code can build absolute paths (e.g. plugin
+    // commands that need to survive a cwd change in the spawned
+    // process). Fall back to the literal display string if canonicalize
+    // fails — better a relative path than no path.
+    if let Some(parent) = path.parent() {
+        let resolved = fs::canonicalize(parent)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| parent.display().to_string());
+        if let Err(e) = lua.globals().set("NEFOR_CONFIG_DIR", resolved) {
+            tracing::warn!("failed to set NEFOR_CONFIG_DIR: {e}");
+        }
+    }
+
+    match lua.load(&src).set_name(chunk_name).exec() {
+        Ok(()) => Ok(()),
+        Err(source) => {
+            let location = LuaError::location_from_mlua(&source, &path_buf);
+            Err(LuaError::InitLuaExec { source, location })
+        }
+    }
 }
 
 /// Build the process-local bindings, without exposing a partial global to config.

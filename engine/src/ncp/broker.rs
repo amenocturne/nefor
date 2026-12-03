@@ -37,6 +37,7 @@ use super::connection::run_framed_reader;
 use super::executor_append::{
     AppendOperation, RawAppend, EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME,
 };
+use super::executor_boot::{self, BOOT_ACCEPTED, BOOT_READY};
 use super::executor_replay::{LogFrame, EXECUTOR_LOG};
 use crate::event_log::{LogEntry, Origin};
 use crate::events::{EventBus, EventName, EventPayload, SHUTDOWN};
@@ -383,7 +384,9 @@ fn decode_executor_append(line: &str) -> Option<AppendOperation> {
         return None;
     };
     match event.get("kind").and_then(Value::as_str) {
-        Some(EXECUTOR_APPEND | EXECUTOR_APPEND_OUTCOME | EXECUTOR_LOG) => None,
+        Some(
+            EXECUTOR_APPEND | EXECUTOR_APPEND_OUTCOME | EXECUTOR_LOG | BOOT_READY | BOOT_ACCEPTED,
+        ) => None,
         _ => Some(AppendOperation::Event(event)),
     }
 }
@@ -408,6 +411,33 @@ struct ExecutorReplay {
 struct ReplayWrite {
     deadline: Instant,
     flushed: oneshot::Receiver<()>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConfigBootFailure {
+    Deadline,
+    WrongFrame,
+    Disconnected,
+    AcceptanceWrite,
+    Shutdown,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("executor {connection:?} config boot failed: {reason:?} (OS wait: {outcome:?})")]
+pub struct ConfigBootError {
+    pub connection: ConnectionId,
+    pub reason: ConfigBootFailure,
+    pub outcome: Option<ExitOutcome>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigBootRunError {
+    #[error("config boot requires an unattached broker and distinct detached command peers")]
+    InvalidPlan,
+    #[error(transparent)]
+    Spawn(#[from] BrokerError),
+    #[error(transparent)]
+    Boot(#[from] ConfigBootError),
 }
 
 /// The executor wait observation and the independent result of draining peers.
@@ -733,6 +763,132 @@ impl Broker {
         }
     }
 
+    /// One-shot private config boot. The caller stages history before entry and
+    /// supplies the participating commands; the child gets no pre-start RPC.
+    /// Nothing runs the normal broker loop until the boot exchange completes.
+    pub async fn run_with_config_boot(
+        mut self,
+        name: PluginName,
+        argv: Vec<String>,
+        peers: Vec<PluginSpec>,
+        budget: Duration,
+    ) -> Result<BrokerStopReason, ConfigBootRunError> {
+        let mut names = std::collections::HashSet::from([name.clone()]);
+        if self.executor.is_some()
+            || !self.conns_by_id.is_empty()
+            || peers.iter().any(|spec| {
+                spec.terminal != TerminalMode::Detached
+                    || spec.command().is_none_or(|cmd| cmd.is_empty())
+                    || !names.insert(spec.name.clone())
+            })
+        {
+            return Err(ConfigBootRunError::InvalidPlan);
+        }
+        let deadline = tokio::time::Instant::now() + budget;
+        let connection = self.declare_executor(name, argv, true)?;
+        let ready = tokio::time::timeout_at(deadline, self.config_boot_exchange(connection))
+            .await
+            .unwrap_or(Err(ConfigBootFailure::Deadline));
+        let ready = ready.and_then(|()| {
+            if tokio::time::Instant::now() >= deadline {
+                Err(ConfigBootFailure::Deadline)
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(reason) = ready {
+            // EOF can precede a natural nonzero wait. Give that status a
+            // bounded chance to arrive before asking the runner to kill.
+            let mut outcome = if reason == ConfigBootFailure::Disconnected {
+                self.wait_for_boot_exit(connection, Duration::from_millis(250))
+                    .await
+            } else {
+                None
+            };
+            if outcome.is_none() {
+                self.force_terminate_all().await;
+                outcome = self
+                    .wait_for_boot_exit(connection, Duration::from_secs(2))
+                    .await;
+            }
+            return Err(ConfigBootError {
+                connection,
+                reason,
+                outcome,
+            }
+            .into());
+        }
+        for spec in peers {
+            // Match embedded serve: a participating spawn failure is logged,
+            // and does not undo a successful boot or retry the command.
+            match spawn_plugin(&spec) {
+                Ok(transport) => {
+                    self.attach_managed_transport(transport, spec.name, false);
+                }
+                Err(error) => {
+                    tracing::error!(plugin = %spec.name, %error, "failed to spawn plugin")
+                }
+            }
+        }
+        Ok(self.run().await)
+    }
+
+    async fn config_boot_exchange(
+        &mut self,
+        connection: ConnectionId,
+    ) -> Result<(), ConfigBootFailure> {
+        tokio::select! {
+            biased;
+            _ = self.shutdown_rx.recv() => return Err(ConfigBootFailure::Shutdown),
+            frame = self.inbound_rx.recv() => match frame {
+                Some((id, ConnectionInbound::Line(line))) if id == connection && executor_boot::is_ready(&line) => {}
+                Some((_, ConnectionInbound::Closed { reason: ReaderEnd::Eof })) | None => return Err(ConfigBootFailure::Disconnected),
+                _ => return Err(ConfigBootFailure::WrongFrame),
+            },
+        }
+        let executor = self
+            .executor
+            .as_ref()
+            .filter(|exec| exec.connection == connection)
+            .ok_or(ConfigBootFailure::Disconnected)?;
+        let (credit, flushed) = oneshot::channel();
+        executor
+            .writer
+            .send(ConnectionOutbound::SendTracked(
+                with_trailing_newline(executor_boot::accepted_line()),
+                credit,
+            ))
+            .map_err(|_| ConfigBootFailure::AcceptanceWrite)?;
+        tokio::select! {
+            biased;
+            _ = self.shutdown_rx.recv() => Err(ConfigBootFailure::Shutdown),
+            // The compliant child cannot send another frame before replay.
+            frame = self.inbound_rx.recv() => match frame {
+                Some((_, ConnectionInbound::Closed { reason: ReaderEnd::Eof })) | None => Err(ConfigBootFailure::Disconnected),
+                _ => Err(ConfigBootFailure::WrongFrame),
+            },
+            result = flushed => result.map_err(|_| ConfigBootFailure::AcceptanceWrite),
+        }
+    }
+
+    async fn wait_for_boot_exit(
+        &mut self,
+        connection: ConnectionId,
+        budget: Duration,
+    ) -> Option<ExitOutcome> {
+        tokio::time::timeout(budget, async {
+            while let Some((id, outcome)) = self.exit_rx.recv().await {
+                if id == connection {
+                    return Some(outcome);
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// Launch one explicitly declared, detached Lua executor on managed NCP
     /// stdio. Declare it after the other peers, then call [`Self::run`].
     /// Its role is assigned here, never inferred from a name or a frame.
@@ -854,7 +1010,11 @@ impl Broker {
             if replay.marker_sent {
                 LogFrame::Live { position, row }
             } else {
-                LogFrame::Historical { position, row }
+                LogFrame::Historical {
+                    position,
+                    seeded: row.historical,
+                    row,
+                }
             }
         };
         let line = match frame.encode() {
@@ -1235,7 +1395,7 @@ impl Broker {
                         }
                     }
                     // A child never supplies its own append outcome.
-                    Some(EXECUTOR_APPEND_OUTCOME | EXECUTOR_LOG) => {}
+                    Some(EXECUTOR_APPEND_OUTCOME | EXECUTOR_LOG | BOOT_READY | BOOT_ACCEPTED) => {}
                     _ if self
                         .executor
                         .as_ref()

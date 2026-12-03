@@ -102,6 +102,7 @@ pub enum StdioEnd {
     WriteDeadline,
     DeliveryClosed,
     DeliveryOverflow,
+    BootProtocol,
 }
 
 pub struct ExecutorStdio {
@@ -141,21 +142,61 @@ impl ExecutorStdio {
 
     /// Run once. Both pipe halves are dropped on return or cancellation.
     pub async fn run(self) -> StdioEnd {
+        self.run_inner(None).await
+    }
+
+    pub(crate) async fn run_config(self, ready: oneshot::Receiver<()>) -> StdioEnd {
+        self.run_inner(Some(ready)).await
+    }
+
+    async fn run_inner(self, ready: Option<oneshot::Receiver<()>>) -> StdioEnd {
         let Self {
             reader,
-            writer,
+            mut writer,
             requests,
             deliveries,
         } = self;
         let connection = ConnectionId::next();
         let (tx, rx) = mpsc::channel(1);
         let read = run_framed_reader(connection, reader, tx);
-        let drive = drive(connection, writer, requests, deliveries, rx);
+        let drive = async {
+            let mut rx = rx;
+            if let Some(ready) = ready {
+                // An early inbound frame (including snapshot-end) cannot
+                // stand in for acceptance or be delivered to Lua.
+                tokio::select! {
+                    biased;
+                    frame = rx.recv() => return boot_read_end(frame),
+                    result = ready => if result.is_err() { return StdioEnd::BootProtocol; },
+                }
+                let mut frame = WriteFrame {
+                    line: super::executor_boot::ready_line() + "\n",
+                    offset: 0,
+                };
+                if let Err(error) = frame.send(&mut writer).await {
+                    return StdioEnd::Write(error);
+                }
+                match rx.recv().await {
+                    Some((id, ConnectionInbound::Line(line)))
+                        if id == connection && super::executor_boot::is_accepted(&line) => {}
+                    other => return boot_read_end(other),
+                }
+            }
+            drive(connection, writer, requests, deliveries, rx).await
+        };
         tokio::pin!(drive);
         tokio::select! {
             () = read => drive.await,
             end = &mut drive => end,
         }
+    }
+}
+
+fn boot_read_end(frame: Option<(ConnectionId, ConnectionInbound)>) -> StdioEnd {
+    match frame {
+        Some((_, ConnectionInbound::Closed { reason })) => StdioEnd::Read(reason),
+        None => StdioEnd::Read(ReaderEnd::Eof),
+        Some((_, ConnectionInbound::Line(_))) => StdioEnd::BootProtocol,
     }
 }
 

@@ -20,7 +20,8 @@ use crate::{events::EventBus, paths::DataDir};
 
 use super::{
     bindings::{engine::install_send, SendTarget, StdinPump},
-    vm::install_nefor_surface,
+    log::log_entry_to_lua_table,
+    vm::{config_dispatch, install_nefor_surface, install_runtime_options, load_init_chunk},
 };
 
 use crate::ncp::{
@@ -64,16 +65,76 @@ pub async fn run(
     source: &str,
     config: ExecutorConfig,
 ) -> mlua::Result<LuaExecutorEnd> {
+    run_source(
+        reader,
+        writer,
+        Source::Callback {
+            name: name.into(),
+            source: source.into(),
+        },
+        config,
+    )
+    .await
+}
+
+/// Private serve-mode entry for a real configuration file. The child entry
+/// owns argv, cwd and stdio setup; config-relative paths resolve in the child.
+/// The parent broker owns the startup deadline and the OS wait observation.
+/// The entry must reserve the passed pipe halves for NCP and separate them
+/// from the process's ordinary stdin/stdout before starting the VM.
+pub async fn run_config(
+    reader: BoxedReader,
+    writer: BoxedWriter,
+    init: PathBuf,
+    runtime_argv: Vec<String>,
+    config: ExecutorConfig,
+) -> mlua::Result<LuaExecutorEnd> {
+    run_source(
+        reader,
+        writer,
+        Source::Config { init, runtime_argv },
+        config,
+    )
+    .await
+}
+
+enum Source {
+    Callback {
+        name: String,
+        source: String,
+    },
+    Config {
+        init: PathBuf,
+        runtime_argv: Vec<String>,
+    },
+}
+
+async fn run_source(
+    reader: BoxedReader,
+    writer: BoxedWriter,
+    source: Source,
+    config: ExecutorConfig,
+) -> mlua::Result<LuaExecutorEnd> {
     let (driver, append, mut deliveries) =
         ExecutorStdio::new(reader, writer, config.delivery_capacity);
     let (done_tx, mut done_rx) = oneshot::channel();
-    let name = name.to_owned();
-    let source = source.to_owned();
+    let (ready_tx, ready_rx) = if matches!(source, Source::Config { .. }) {
+        let (tx, rx) = oneshot::channel();
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    let drive = async {
+        match ready_rx {
+            Some(ready) => driver.run_config(ready).await,
+            None => driver.run().await,
+        }
+    };
     let shutdown_grace = config.shutdown_grace;
     let owner = thread::Builder::new()
         .name("lua-executor".into())
         .spawn(move || {
-            let result = run_owner(&name, &source, config, append, &mut deliveries);
+            let result = run_owner(source, config, append, &mut deliveries, ready_tx);
             // Keep the receiver alive until the supervisor sees owner completion;
             // normal callback stop is not a DeliveryClosed transport failure.
             let _ = done_tx.send((result, deliveries));
@@ -82,7 +143,7 @@ pub async fn run(
 
     let (done, end) = tokio::select! {
         biased;
-        end = driver.run() => match timeout(shutdown_grace, &mut done_rx).await {
+        end = drive => match timeout(shutdown_grace, &mut done_rx).await {
             Ok(done) => (done, Some(end)),
             Err(_) => return Ok(LuaExecutorEnd::OwnerUnresponsive(end)),
         },
@@ -97,11 +158,11 @@ pub async fn run(
 }
 
 fn run_owner(
-    name: &str,
-    source: &str,
+    source: Source,
     config: ExecutorConfig,
     append: AppendClient,
     deliveries: &mut mpsc::Receiver<String>,
+    ready: Option<oneshot::Sender<()>>,
 ) -> mlua::Result<()> {
     let lua = Lua::new();
     let nefor = install_nefor_surface(
@@ -176,9 +237,27 @@ fn run_owner(
         })?,
     )?;
     nefor.set("executor", executor)?;
-    lua.globals().set("nefor", nefor)?;
+    lua.globals().set("nefor", nefor.clone())?;
 
-    let callback: Function = lua.load(source).set_name(name).eval()?;
+    let callback = match source {
+        Source::Callback { name, source } => {
+            Dispatch::Frame(lua.load(source).set_name(name).eval()?)
+        }
+        Source::Config { init, runtime_argv } => {
+            install_runtime_options(&lua, &nefor, &runtime_argv)?;
+            load_init_chunk(&lua, &init).map_err(mlua::Error::external)?;
+            let callback = config_dispatch(&lua).map_err(mlua::Error::external)?;
+            Dispatch::Log {
+                callback,
+                log: lua.create_table()?,
+            }
+        }
+    };
+    if let Some(ready) = ready {
+        if ready.send(()).is_err() {
+            return Ok(());
+        }
+    }
     while let Some(wire) = deliveries.blocking_recv() {
         let frame = LogFrame::decode(&wire);
         if deliveries.is_closed() {
@@ -190,11 +269,44 @@ fn run_owner(
         if !valid {
             return Err(mlua::Error::runtime("ordered executor log is invalid"));
         }
-        if callback.call::<bool>(lua.to_value(&frame)?)? {
-            break;
+        match (&callback, frame) {
+            (Dispatch::Frame(callback), frame) => {
+                if callback.call::<bool>(lua.to_value(&frame)?)? {
+                    break;
+                }
+            }
+            (Dispatch::Log { callback, log }, Some(frame)) => {
+                let invoke = match frame {
+                    LogFrame::Historical {
+                        position,
+                        seeded,
+                        mut row,
+                    } => {
+                        row.historical = seeded;
+                        log.set(position.get(), log_entry_to_lua_table(&lua, &row)?)?;
+                        false
+                    }
+                    LogFrame::SnapshotEnd { through } => through != 0,
+                    LogFrame::Live { position, row } => {
+                        log.set(position.get(), log_entry_to_lua_table(&lua, &row)?)?;
+                        true
+                    }
+                };
+                if invoke {
+                    if let Err(error) = callback.call::<()>(log.clone()) {
+                        tracing::error!(%error, "detached dispatch invocation failed");
+                    }
+                }
+            }
+            (Dispatch::Log { .. }, None) => {}
         }
     }
     Ok(())
+}
+
+enum Dispatch {
+    Frame(Function),
+    Log { callback: Function, log: Table },
 }
 
 fn log_is_live(lua: &Lua) -> bool {

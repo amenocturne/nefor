@@ -27,7 +27,7 @@ mod unix {
             LuaHost,
         },
         ncp::{
-            broker::{BrokerStopReason, ExecutorRunOutcome},
+            broker::{BrokerStopReason, ConfigBootFailure, ConfigBootRunError, ExecutorRunOutcome},
             connection::ReaderEnd,
             executor_stdio::StdioEnd,
             runner::spawn_plugin,
@@ -91,7 +91,28 @@ Some("owned-child-deadline") => {
                         assert!(matches!(end, LuaExecutorEnd::CallbackStopped));
                     }
                 }
+                Some("owned-config-child") => config_child().await,
+                Some("owned-config-peer") => {
+                    let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
+                    std::fs::write(dir.join("launched"), b"yes").unwrap();
+                    assert_eq!(std::fs::read_to_string(dir.join("configured")).unwrap(), "configured\n");
+                    println!("live-input");
+                    io::stdout().flush().unwrap();
+                    std::io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
+                }
+                Some("owned-config-wrong-phase") => {
+                    println!("{}", nefor_protocol::PluginOutgoing::event(
+                        json!({"kind": "engine.executor.append", "request_id": 1,
+                               "event": {"kind": "fixture.not-live"}}).as_object().unwrap().clone()
+                    ).to_line());
+                    io::stdout().flush().unwrap();
+                    std::future::pending::<()>().await;
+                }
                 _ => {
+                    for mode in ["fresh", "seeded", "error", "missing", "stall", "wrong-phase"] {
+                        timeout(TEST_LIMIT, config_boot(mode)).await.expect("config boot did not settle");
+                        println!("ok: owned config boot ({mode})");
+                    }
                     timeout(TEST_LIMIT, raw_send_parity()).await.expect("raw send parity did not finish");
                     println!("ok: same embedded and detached Lua send contract, ordered rows and exact targeted bytes");
                     for eof in [false, true] {
@@ -113,6 +134,197 @@ Some("owned-child-deadline") => {
                 }
             }
         });
+    }
+
+    async fn config_child() {
+        let mut args = std::env::args().skip(2);
+        let dir = std::path::PathBuf::from(args.next().unwrap());
+        let mode = args.next().unwrap();
+        let expected_cwd = args.next().unwrap();
+        assert_eq!(
+            std::env::current_dir()
+                .unwrap()
+                .canonicalize()
+                .unwrap()
+                .display()
+                .to_string(),
+            expected_cwd
+        );
+        let init = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/owned_lua_executor/config/init.lua");
+        let input = io::stdin().as_fd().try_clone_to_owned().unwrap();
+        let output = io::stdout().as_fd().try_clone_to_owned().unwrap();
+        let null = std::fs::File::open("/dev/null").unwrap();
+        use std::os::fd::AsRawFd;
+        // SAFETY: the explicit child is still single-threaded; retain the
+        // private pipe handles and reserve ordinary stdio for Lua diagnostics.
+        unsafe {
+            assert_eq!(
+                libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO),
+                libc::STDIN_FILENO
+            );
+            assert_eq!(
+                libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO),
+                libc::STDOUT_FILENO
+            );
+        }
+        let reader = pipe::Receiver::from_owned_fd(input).unwrap();
+        let writer = pipe::Sender::from_owned_fd(output).unwrap();
+        let end = executor::run_config(
+            Box::pin(reader),
+            Box::pin(writer),
+            init.clone(),
+            vec![
+                mode,
+                dir.display().to_string(),
+                init.parent()
+                    .unwrap()
+                    .canonicalize()
+                    .unwrap()
+                    .display()
+                    .to_string(),
+            ],
+            ExecutorConfig {
+                data_dir: DataDir::new(dir),
+                engine_executable: "/bin/sh".into(),
+                append_budget: Duration::from_secs(2),
+                delivery_capacity: NonZeroUsize::new(8).unwrap(),
+                shutdown_grace: Duration::from_millis(250),
+            },
+        )
+        .await;
+        match end {
+            Ok(LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof))) => {}
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(25);
+            }
+            other => panic!("unexpected config executor end: {other:?}"),
+        }
+    }
+
+    async fn config_boot(mode: &str) {
+        let (shared, ops, broker) = fixture_broker(
+            r#"
+            function dispatch(log) end
+            function invoke_from_plugin(source, line)
+                assert(source == 'config-input')
+                nefor.engine.send(line)
+            end
+        "#,
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().display().to_string();
+        let mut executor = argv(if mode == "wrong-phase" {
+            "owned-config-wrong-phase"
+        } else {
+            "owned-config-child"
+        });
+        executor.extend([
+            directory.clone(),
+            mode.into(),
+            std::env::current_dir()
+                .unwrap()
+                .canonicalize()
+                .unwrap()
+                .display()
+                .to_string(),
+        ]);
+        let mut peer = argv("owned-config-peer");
+        peer.push(directory);
+        let peers = vec![PluginSpec {
+            name: name("config-input"),
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(peer),
+        }];
+        if mode == "seeded" {
+            ops.seed_log(vec![LogEntry {
+                ts: Timestamp::now().to_iso8601(),
+                historical: true,
+                origin: Origin::Plugin(name("config-input")),
+                target: Some(name("saved-peer")),
+                payload: "saved".into(),
+            }])
+            .unwrap();
+        }
+        let shutdown = broker.shutdown_handle();
+        let run = broker.run_with_config_boot(
+            name("config-lua"),
+            executor,
+            peers,
+            Duration::from_secs(2),
+        );
+        if matches!(mode, "fresh" | "seeded") {
+            let witness = async {
+                loop {
+                    if shared
+                        .lock()
+                        .unwrap()
+                        .event_log
+                        .iter()
+                        .any(|r| r.payload == "live-effect")
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                shutdown.shutdown(1000).await;
+            };
+            let (end, ()) = tokio::try_join!(run, async {
+                witness.await;
+                Ok(())
+            })
+            .unwrap();
+            assert!(matches!(
+                end,
+                BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                    outcome: Some(ExitOutcome::CleanExit),
+                    forced: false,
+                    ..
+                })
+            ));
+            assert!(dir.path().join("launched").exists());
+            let state = shared.lock().unwrap();
+            let payloads: Vec<_> = state
+                .event_log
+                .iter()
+                .take_while(|r| !r.payload.contains("engine.plugin_process_terminated"))
+                .map(|r| r.payload.as_str())
+                .collect();
+            let expected = if mode == "seeded" {
+                vec!["saved", "live-input", "live-effect"]
+            } else {
+                vec!["live-input", "live-effect"]
+            };
+            assert_eq!(payloads, expected);
+        } else {
+            let Err(ConfigBootRunError::Boot(error)) = run.await else {
+                panic!("expected boot failure");
+            };
+            match mode {
+                "stall" => {
+                    assert_eq!(error.reason, ConfigBootFailure::Deadline);
+                    assert_eq!(error.outcome, Some(ExitOutcome::Signal(libc::SIGKILL)));
+                }
+                "wrong-phase" => {
+                    assert_eq!(error.reason, ConfigBootFailure::WrongFrame);
+                    assert_eq!(error.outcome, Some(ExitOutcome::Signal(libc::SIGKILL)));
+                }
+                _ => {
+                    assert_eq!(error.reason, ConfigBootFailure::Disconnected);
+                    assert_eq!(error.outcome, Some(ExitOutcome::ExitCode(25)));
+                }
+            }
+            assert!(!dir.path().join("launched").exists());
+            assert!(shared.lock().unwrap().event_log.is_empty());
+        }
+        if mode != "wrong-phase" {
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("configured")).unwrap(),
+                "configured\n"
+            );
+        }
     }
 
     async fn child(source: &str, budget: Duration) -> LuaExecutorEnd {
