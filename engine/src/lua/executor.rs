@@ -24,8 +24,8 @@ use super::{
     bindings::{
         bus::{dispatch_subscriptions, install_bus_with_attachment, EventSubscriptions},
         engine::{
-            install_check_frame, install_defer, install_delivery, install_plugin_list,
-            install_seed, install_send, install_shutdown,
+            install_check_frame, install_check_ncp_envelope, install_defer, install_delivery,
+            install_plugin_list, install_seed, install_send, install_shutdown,
         },
         plugins::install_boot_plugins,
         process::{self, RuntimeProcessRegistry},
@@ -401,6 +401,7 @@ fn run_owner(
         None
     };
     install_check_frame(&lua, &engine)?;
+    install_check_ncp_envelope(&lua, &engine)?;
     let raw = Arc::clone(&append);
     install_send(&lua, &engine, move |lua, target, payload| {
         // Preflight native limits before JSON encoding; the broker still
