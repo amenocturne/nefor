@@ -9,6 +9,17 @@ sessions=("$NEFOR_SESSIONS_DIR"/*.jsonl)
 [[ ${#sessions[@]} == 1 ]]
 session=${sessions[0]##*/}
 cp "${sessions[0]}" old-session.jsonl
+# Between processes the old screen can still match restored history. Clear
+# it and hold this fixture-only marker until the driver acknowledges it via
+# resize. It will then wait for the real reopened transcript before typing.
+printf '\033[2J\033[HCold reopen fixture boundary\n'
+ready=0
+for ((i=0; i<200; i++)); do
+  read -r rows cols < <(stty size < "$NEFOR_BUSY_TTY")
+  if [[ $cols == 181 ]]; then ready=1; break; fi
+  sleep 0.05
+done
+[[ $ready == 1 ]]
 export NEFOR_COLD_FLOW_STAGE=reopened
 "$NEFOR_FLOW_BIN" run --mode yolo --resume "${session%.jsonl}"
 # Capture every native mock request in the reopened process, not merely the

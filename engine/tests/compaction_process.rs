@@ -159,6 +159,10 @@ fn run_case(case: &str) -> (PathBuf, Value, Vec<Value>) {
 #[test]
 fn addressed_cancel_during_hard_compaction_does_not_commit_or_strand_next_turn() {
     let (_, witness, native) = run_case("authored-cancel");
+    assert_eq!(
+        witness["answer"],
+        "Fresh answer after hard-compaction cancellation"
+    );
     let requested = witness["cancelled_request"]
         .as_str()
         .expect("held actual request ID");

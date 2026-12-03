@@ -16,9 +16,10 @@ local function begin(turn, occurrence, text)
       delivery_id = absent(), authored_prompt = { present = true, value = text } }},
     selection = { provider = 'gpt', model = 'gpt-test', reasoning_effort = absent(), provider_options = {} } })
 end
-local function save(reason)
+local function save(reason, answer)
   local f = assert(io.open(DIR .. '/result.json', 'w'))
-  assert(f:write(nefor.json.encode { cancelled_request = request, events = events, reason = reason })); assert(f:close())
+  assert(f:write(nefor.json.encode { cancelled_request = request, events = events, reason = reason, answer = answer })); assert(f:close())
+  if answer then print(answer) end
   nefor.engine.shutdown { code = 0, reason = reason, grace_ms = 1000 }
 end
 actor.spawn { name = 'test-driver', receive_msg = function(entry)
@@ -52,8 +53,11 @@ actor.spawn { name = 'test-driver', receive_msg = function(entry)
       begin('held-turn', 2, 'Hold the automatic hard compaction')
     elseif event.kind == 'turn_interrupted' and event.turn_id == 'held-turn' then
       begin('fresh-turn', 4, 'Human input after cancelling automatic compaction')
-    elseif (event.kind == 'turn_completed' and event.turn_id == 'fresh-turn') or event.kind == 'turn_failed' then
-      save(event.kind)
-    end
+    elseif event.kind == 'turn_failed' then save(event.kind) end
+  elseif b.kind == 'mag.host.outcome' and b.packet.occurrence == 4 then
+    local outcome = b.packet.value
+    if outcome.constructor == 'Settled' and outcome.value.constructor == 'Ok' then
+      save('fresh answer', outcome.value.value)
+    else save('unexpected fresh outcome') end
   elseif b.kind == 'mag.error' or b.kind == 'mag.run_result' then save(b.kind) end
 end }
