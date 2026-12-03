@@ -43,6 +43,18 @@ local function file_path_context(cwd_arg)
   return { folders = { { from = "file_path", arg = "path", cwd_arg = cwd_arg } } }
 end
 
+-- Select the caller's root without resolving or authorizing the target. Native
+-- preparation still owns symlink/parent resolution and pins the same target
+-- it judged. Use this same spelling during assessment and execution.
+local function rooted_write(args)
+  local cwd, path = args.cwd, args.path
+  if cwd == nil then return args end
+  if path ~= "" and path:sub(1, 1) ~= "/" and path ~= "~" and path:sub(1, 2) ~= "~/" then
+    path = (cwd:gsub("/+$", "")) .. "/" .. path
+  end
+  return { path = path, old_string = args.old_string, new_string = args.new_string }
+end
+
 function M.tools(opts)
   if type(opts) ~= "table" then error("basic-tools.tools: options must be a table", 2) end
   local max_read_bytes = opts.max_read_bytes
@@ -135,9 +147,16 @@ function M.tools(opts)
     },
     define_action {
       name = "write_file",
+      validate = function(args)
+        if args.cwd ~= nil and (type(args.cwd) ~= "string" or args.cwd:sub(1, 1) ~= "/"
+            or args.cwd:find("%z")) then
+          return "cwd must be an absolute directory path"
+        end
+      end,
       request = function(args)
+        local target = rooted_write(args)
         return { capability = "write_file", args = {
-          path = args.path, old_string = args.old_string, new_string = args.new_string,
+          path = target.path, old_string = target.old_string, new_string = target.new_string,
         } }
       end,
       description = "Write a complete text file, or edit an existing text file by replacing one exact unique string. Without old_string, new_string becomes the complete file contents and existing content is overwritten. With old_string, exactly one match is replaced. Empty new_string is allowed.",
@@ -145,6 +164,7 @@ function M.tools(opts)
         type = "object",
         properties = {
           path = { type = "string", description = "Absolute or relative path to the destination file." },
+          cwd = { type = "string", description = "Optional absolute caller worktree root for a relative path. Does not grant write permission." },
           new_string = {
             type = "string",
             description = "New UTF-8 text. Without old_string this is the complete file content; with old_string this is the replacement text. May be empty.",
@@ -159,9 +179,9 @@ function M.tools(opts)
       },
       display = display("write file", field("path", "args", "path", "path"), {},
         { kind = "receipt", text = "file written", fields = tool_display.fields({}) }),
-      context = file_path_context(nil),
+      context = file_path_context("cwd"),
       permission = approval.Default,
-      decide = write_decision,
+      decide = function(args, call) return write_decision(rooted_write(args), call) end,
       read_only_rejection = "it writes a file",
     },
   }

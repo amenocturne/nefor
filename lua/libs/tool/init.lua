@@ -356,7 +356,7 @@ function M.define_action(spec, invoke)
     read_only = { decide = { approval.denied, reason }, describe = approval.read_only_rejection(reason) }
   end
   return M.define {
-    name = name, description = spec.description, parameters = spec.parameters,
+    name = name, description = spec.description, parameters = spec.parameters, validate = spec.validate,
     display = spec.display, context = spec.context,
     permission = permission, workflow_only = spec.workflow_only,
     approval = { ReadOnly = read_only, Default = { decide = decide, describe = M.nothing } },
