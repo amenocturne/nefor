@@ -4735,6 +4735,55 @@ fn assert_starter_file_image(direct: bool, history_mode: &str) {
             })
             .collect()
     };
+    let assert_transit_delta = |log: &str, prompt: &str, invocations: usize| {
+        let events = bodies(log);
+        let phases: Vec<_> = events
+            .iter()
+            .filter(|b| b["kind"] == "mag.host.input")
+            .map(|b| &b["packet"]["value"])
+            .collect();
+        assert_eq!(phases.len(), 1, "one lead input group: {phases:?}");
+        assert_eq!(phases[0]["constructor"], "Begin");
+        let messages = phases[0]["value"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1, "Begin carries only the new user message");
+        assert_eq!(messages[0]["content"], prompt);
+        let requests: Vec<_> = events
+            .iter()
+            .filter(|b| b["kind"] == "conversation.provider.invoke")
+            .collect();
+        assert_eq!(requests.len(), invocations);
+        for request in requests {
+            let keys: std::collections::BTreeSet<_> = request
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                keys,
+                [
+                    "approval_policy",
+                    "conversation_id",
+                    "invocation",
+                    "kind",
+                    "model",
+                    "provider",
+                    "provider_options",
+                    "reasoning_effort",
+                    "request_id",
+                    "tool_specs",
+                    "tools",
+                    "watermark"
+                ]
+                .into_iter()
+                .collect(),
+                "generate conveys identity and configuration, not conversation history"
+            );
+        }
+    };
+    if shadow || owned {
+        assert_transit_delta(&before, "open image witness", 2);
+    }
     let source = bodies(&before)
         .into_iter()
         .find(|b| b["output"]["data"] == PNG)
@@ -4770,14 +4819,17 @@ fn assert_starter_file_image(direct: bool, history_mode: &str) {
         "--prompt",
         "fresh image witness",
     ];
-    let assert_resume = |phase: &str| {
+    let assert_resume = |phase: &str, seed: &str| {
         let resumed = run(&dir, &resume_args);
         assert_eq!(success(&resumed).trim(), "resumed image", "{phase}");
         let after = fs::read_to_string(&path).unwrap();
         let tail = after
-            .strip_prefix(&before)
+            .strip_prefix(seed)
             .expect("import preserved the original prefix");
         assert_eq!(after.matches(PNG).count(), 1, "{phase}");
+        if shadow || owned {
+            assert_transit_delta(tail, "fresh image witness", 1);
+        }
         assert!(
             !bodies(tail).iter().any(|b| matches!(
                 b["kind"].as_str(),
@@ -4786,7 +4838,7 @@ fn assert_starter_file_image(direct: bool, history_mode: &str) {
             "{phase}"
         );
     };
-    assert_resume("legacy chunk replay");
+    assert_resume("legacy chunk replay", &before);
     assert_shadow(3, "framed");
     fs::write(&path, &before).unwrap();
     if shadow || owned {
@@ -4794,9 +4846,79 @@ fn assert_starter_file_image(direct: bool, history_mode: &str) {
     } else {
         stage_starter_cold_import(&dir);
     }
-    assert_resume("cold import");
+    let cold_seed = if shadow || owned {
+        // This was an accepted text fact before the sender became mandatory
+        // for live canon. Delete only the sender, not its auth-free text.
+        let mut changed = 0;
+        let mut legacy = String::new();
+        for line in before.lines() {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            let change = row["payload"].as_str().and_then(|payload| {
+                let mut env: Value = serde_json::from_str(payload).ok()?;
+                let body = &env["body"];
+                if body["kind"] != "conversation.fact.recorded"
+                    || body["event"]["kind"] != "content_chunk_appended"
+                    || body["event"]["chunk"]["data"] != "open image witness"
+                {
+                    return None;
+                }
+                assert!(body.get("image_acceptance").is_none());
+                assert_eq!(
+                    env.as_object_mut().unwrap().remove("from"),
+                    Some("conversation-manager".into())
+                );
+                Some(env.to_string())
+            });
+            if let Some(payload) = change {
+                changed += 1;
+                row["payload"] = Value::String(payload);
+                legacy.push_str(&row.to_string());
+            } else {
+                legacy.push_str(line);
+            }
+            legacy.push('\n');
+        }
+        assert_eq!(changed, 1);
+        fs::write(&path, &legacy).unwrap();
+        legacy
+    } else {
+        before.clone()
+    };
+    assert_resume("cold import", &cold_seed);
     assert_shadow(4, "cold");
     if shadow || owned {
+        let observed: Vec<Value> = fs::read_to_string(dir.join("image-provider.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            observed
+                .iter()
+                .map(|o| o["phase"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["initial", "live", "resume", "resume"],
+            "one physical request per invocation"
+        );
+        for row in &observed[1..] {
+            let messages = row["messages"].as_array().unwrap();
+            let tool: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
+            assert_eq!(tool.len(), 1);
+            assert_eq!(tool[0]["content"]["data"], PNG);
+            let user: Vec<_> = messages
+                .iter()
+                .filter_map(|m| (m["role"] == "user").then(|| m["content"].as_str().unwrap()))
+                .collect();
+            let expected = if row["phase"] == "resume" {
+                vec!["open image witness", "fresh image witness"]
+            } else {
+                vec!["open image witness"]
+            };
+            assert_eq!(
+                user, expected,
+                "native lowering includes prior canonical text"
+            );
+        }
         return;
     }
 
