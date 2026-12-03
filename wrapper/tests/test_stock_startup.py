@@ -27,6 +27,37 @@ def submit(text):
     return [{'kind': 'paste', 'text': text}, key('Enter')]
 
 
+def events(data):
+    for line in data.splitlines():
+        row = json.loads(line)
+        if 'payload' in row:
+            yield json.loads(row['payload'])['body']
+
+
+def fresh_events(journal, before):
+    data = journal.read_bytes()
+    assert data.startswith(before), journal
+    return list(events(data[len(before):]))
+
+
+def completed(journal, before, prompt, answer):
+    appended = fresh_events(journal, before)
+    (done,) = [row for row in appended if row['kind'] == 'agentic_loop.request_completed']
+    assert done['status'] == 'success' and done['answer'] == answer, done
+    request = done['request_id']
+    assert request and all(row.get('request_id') != request for row in events(before)), done
+    assert done.get('session_id', journal.stem) == journal.stem, done
+    facts = [row['event'] for row in appended if row['kind'] == 'conversation.fact.recorded'
+             and row.get('duplicate') is False and row.get('session_id') == journal.stem]
+    (authored,) = [fact for fact in facts if fact['kind'] == 'message_started'
+                   and fact.get('authored_prompt') == prompt and fact.get('submission_ids') == [request]]
+    (terminal,) = [fact for fact in facts if fact['kind'] == 'turn_completed'
+                   and fact['turn_id'] == authored['turn_id']
+                   and fact['conversation_id'] == authored['conversation_id']]
+    assert terminal['detail']['result']['text'] == answer, terminal
+    print(f'Durable completion: {journal.stem} / {request} / {prompt}', flush=True)
+
+
 def main(launcher, driver, root):
     home = Path(os.environ['HOME']).resolve()
     assert root.is_relative_to(REPO / 'tmp'), 'use a disposable checkout-local fixture'
@@ -56,7 +87,7 @@ def main(launcher, driver, root):
         }))
         artifacts = root / name
         subprocess.run([driver, 'run-script', spec, '--artifacts-dir', artifacts],
-                       env={**env, 'NEFOR_LOG_FILE': str(log)}, check=True, timeout=55)
+                       env={**env, 'NEFOR_SESSIONS_DIR': str(sessions), 'NEFOR_LOG_FILE': str(log)}, check=True, timeout=55)
         transcript = log.read_text()
         assert transcript.count('reason=Session handoff') == handoffs, name
         assert ('plugin spawned plugin=nefor-tui' in transcript) == raw, name
@@ -75,6 +106,8 @@ def main(launcher, driver, root):
     assert log.count('lead turn completed') == 1
     (journal,) = sessions.glob('*.jsonl')
     prefix = journal.read_bytes()
+    seed_name = journal.name
+    completed(journal, b'', START, ANSWER)
     assert sum(ANSWER in line and 'conversation.fact.recorded' in line for line in prefix.decode().splitlines()) == 1
 
     for raw in (False, True):
@@ -82,12 +115,19 @@ def main(launcher, driver, root):
         # wrapper eligibility. Keep the same checkout and real raw actors.
         prefix_args = ['run', '--frontend', 'tui', '--frontend', 'tui'] if raw else ['run']
         suffix = 'raw' if raw else 'private'
+        sessions = root / f'sessions-{suffix}'
+        sessions.mkdir()
+        journal = sessions / seed_name
+        journal.write_bytes(prefix)
         log = scenario(f'cold-session-{suffix}', [*prefix_args, '--session', journal.stem],
                        [wait(ANSWER)], raw=raw)
         assert 'lead turn completed' not in log and journal.read_bytes().startswith(prefix)
+        before = journal.read_bytes()
+        assert RECALLED.encode() not in before, suffix
         log = scenario(f'cold-resume-prompt-{suffix}', [*prefix_args, '--prompt', RESUME, '--resume', journal.stem],
                        [wait(RECALLED)], raw=raw)
-        assert log.count('lead turn completed') == 1 and journal.read_bytes().startswith(prefix)
+        completed(journal, before, RESUME, RECALLED)
+        assert log.count('lead turn completed') == 1
 
         malformed = sessions / 'malformed.jsonl'
         corrupt = prefix.replace(journal.stem.encode(), b'malformed', 1) + b'not a JSON row\n'
@@ -126,6 +166,7 @@ def main(launcher, driver, root):
     outcome = json.loads(result.stdout)
     assert outcome['status'] == 'success' and outcome['answer'] == ANSWER
     persisted = sessions / (outcome['session_id'] + '.jsonl')
+    completed(persisted, b'', START, ANSWER)
     assert outcome['request_id'] in persisted.read_text()
     assert 'plugin spawned plugin=nefor-tui' not in (root / 'direct-cli.log').read_text()
     print('PASS: stock private and raw cold selectors, journal rejection and recovery, direct CLI')
