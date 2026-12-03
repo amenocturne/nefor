@@ -7508,12 +7508,19 @@ fn terminal_mag_file_only_witness() -> Vec<String> {
                 assert_eq!(body["name"], "mag-status", "{phase}: {body}");
                 fresh_calls += 1;
             }
-            assert_ne!(body["run_id"], run_id, "{phase}: old run traffic: {event}");
+            if kind.starts_with("mag.") {
+                assert_ne!(
+                    body["run_id"], run_id,
+                    "{phase}: old kernel traffic: {event}"
+                );
+            }
             assert!(
                 !matches!(
                     kind,
-                    "action.request" | "conversation.nudge" | "tool.capability.invoke"
-                ) && !kind.ends_with(".capability.invoke"),
+                    "action.request" | "mag.resume_actor" | "mag.deferred_reply"
+                ) && !kind.ends_with(".capability.invoke")
+                    && body["input_cause"] != "internal_async_completion"
+                    && body["message"]["input_cause"] != "internal_async_completion",
                 "{phase}: replayed effect: {event}"
             );
             assert!(
