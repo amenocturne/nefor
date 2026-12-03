@@ -8,7 +8,7 @@ use nefor::lua::LuaHost;
 use nefor::ncp::transport::Transport;
 use nefor::ncp::{Broker, BrokerOps, BrokerShared, PluginRegistry};
 use nefor::paths::DataDir;
-use nefor_protocol::PluginName;
+use nefor_protocol::{Envelope, PluginName};
 use nefor_tui::engine::Engine as TuiEngine;
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 use tempfile::TempDir;
@@ -820,6 +820,8 @@ async fn replay_receipts_deliver_admitted_bytes_and_retire_partial_openings() {
         (false, "sessions.replay.end"),
         (true, "sessions.replay.end"),
         (false, "conversation.projection.delta"),
+        (false, "projection-bytes"),
+        (false, "projection-error"),
     ] {
         witness_receipts(late, reject_kind).await;
     }
@@ -928,6 +930,7 @@ async fn witness_receipts(late: bool, reject_kind: &str) {
     let mut saw_projection = false;
     loop {
         let line = read_wire(&mut peer_read).await;
+        Envelope::parse_line(line.trim()).expect("actual TUI input parser accepts published bytes");
         let env: JsonValue = serde_json::from_str(&line).unwrap();
         let event_kind = kind(&env);
         dispatch_to_tui(&mut tui, &env);
@@ -949,7 +952,11 @@ async fn witness_receipts(late: bool, reject_kind: &str) {
                 assert!(env["body"]["message"]
                     .as_str()
                     .unwrap()
-                    .contains("fixture_rejected"));
+                    .contains(match reject_kind {
+                        "projection-bytes" => "replay projection changed after admission",
+                        "projection-error" => "fixture projection encoder failed",
+                        _ => "fixture_rejected",
+                    }));
                 saw_failure = true;
             }
             "action.result.pending" => panic!("private action marker reached TUI"),
@@ -1063,4 +1070,77 @@ async fn witness_receipts(late: bool, reject_kind: &str) {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[test]
+fn replay_admission_rejects_a_stamp_the_tui_cannot_decode_before_activation() {
+    let root = repo_root();
+    let data = TempDir::new().unwrap();
+    write_session_fixture(data.path());
+    let path = data
+        .path()
+        .join("sessions")
+        .join(format!("{SESSION_ID}.jsonl"));
+    let bytes = std::fs::read_to_string(&path).unwrap();
+    let mut rows: Vec<_> = bytes.lines().map(str::to_owned).collect();
+    let mut first: JsonValue = serde_json::from_str(&rows[1]).unwrap();
+    let mut payload: JsonValue = serde_json::from_str(first["payload"].as_str().unwrap()).unwrap();
+    payload["ts"] = json!("not-a-timestamp");
+    let payload = payload.to_string();
+    let parse_error = Envelope::parse_line(&payload).unwrap_err().to_string();
+    first["payload"] = json!(payload);
+    rows[1] = first.to_string();
+    let bytes = rows.join("\n") + "\n";
+    std::fs::write(&path, &bytes).unwrap();
+    for private in [false, true] {
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let host = LuaHost::new(
+            Arc::new(EventBus::new()),
+            Arc::new(Mutex::new(PluginRegistry::new())),
+            Arc::new(BrokerOps::new(shared)),
+            DataDir::new(data.path().to_path_buf()),
+        )
+        .unwrap();
+        host.exec_str("receiver-admission", &format!(r#"
+          local lua, example = {}, {}
+          package.path = lua .. "/?.lua;" .. lua .. "/?/init.lua;" .. example .. "/?.lua;" .. package.path
+          local sessions, manager = require("libs.sessions"), require("libs.conversation-manager.runtime")
+          local route = require("config.file-approval-route").predicate("tool-gate", "basic-tools")
+          local bridge = require("libs.compositors.chat_bridge")
+          local collector = require("libs.sessions.replay-receipts").new(function(admit)
+            return manager.prepare_cooperative_step(require("libs.conversation-manager.service").new():writer(),
+              nefor.engine.now, admit)
+          end, bridge.prepare_wires(route))
+          local private = {private}
+          local recorder = assert(sessions.new {{ root = nefor.fs.data_root() .. "/sessions",
+            validate_resume = not private and manager.validate_import or nil,
+            replay_receipts = not private and collector or nil,
+          }})
+          local forbidden = function() error("activation happened before peer admission") end
+          local emitted = {{}}
+          nefor.engine.send = function(line) emitted[#emitted + 1] = nefor.json.decode(line).body end
+          local state_changes = 0
+          local function activation() state_changes = state_changes + 1; forbidden() end
+          nefor.engine.try_send_indexed, nefor.engine.seed_log = activation, activation
+          nefor.fs.open_verified_append, nefor.engine.defer = activation, activation
+          local id = "cooperative-resume"
+          local function prepare(rows, start, done, null)
+            local send, err = require("frontend.cold_open").prepare(rows, start, done, null)
+            if not send then error(err, 0) end
+          end
+          if private then
+            assert(not recorder.init_import(id, "request", "resume", manager.validate_import, prepare))
+          else
+            assert(not recorder.init(id, "request", "resume"))
+          end
+          assert(state_changes == 0 and not recorder.ready() and not recorder.current_id())
+          assert(#emitted == 1)
+          local failure = emitted[1]
+          assert(failure.kind == "sessions.transition_failed" and failure.before_activation)
+          assert(failure.session_id == id and failure.request_id == "request" and failure.resume_id == "resume")
+          assert(failure.message:find("session line 2:", 1, true), failure.message)
+          assert(failure.message:find({parse_error:?}, 1, true), failure.message)
+        "#, lua_string(&root.join("lua")), lua_string(&root.join("examples/nefor-agent")))).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+    }
 }

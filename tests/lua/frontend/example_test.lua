@@ -11,7 +11,7 @@ local function decode(payload) return assert(payloads[tonumber(payload)], payloa
 nefor = {
   json = { encode = encode, decode = decode },
   log = { error = function(message) errors[#errors + 1] = message end },
-  engine = { check_frame = function() return true end, now = function() return 'now' end, send = function(payload, target)
+  engine = { check_frame = function() return true end, check_ncp_envelope = function() return true end, now = function() return 'now' end, send = function(payload, target)
     bus[#bus + 1] = { envelope = decode(payload), target = target }
   end },
   bus = {

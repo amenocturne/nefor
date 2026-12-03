@@ -19,6 +19,18 @@ end, function()
     return wire
   end
 end)
+local projection = require("libs.conversation-manager.projection")
+local wire_change = projection.wire_change
+local projecting_live = false
+projection.wire_change = function(...)
+  local change = wire_change(...)
+  if projecting_live and reject_kind == "projection-bytes" then
+    change.fixture_different = true
+  elseif projecting_live and reject_kind == "projection-error" then
+    error("fixture projection encoder failed")
+  end
+  return change
+end
 local indexed = nefor.engine.try_send_indexed
 local encode = bridge.encode_event
 local admitted = {}
@@ -37,6 +49,7 @@ nefor.engine.try_send_indexed = function(payload, target)
     return nil, { code = "fixture_rejected", message = "synthetic post-admission rejection" }
   end
   local index, failure = indexed(payload, target)
+  if index and body.kind == "sessions.session_start" and body.from_resume then projecting_live = true end
   local wire = wires[payload]
   if index and wire then
     for _, value in pairs(wire) do if value then admitted[value] = true end end
@@ -85,7 +98,12 @@ actor.spawn(tool.actor {
 local function send(kind)
   envelope.emit_as("fixture", nil, { kind = kind })
 end
-nefor.bus.on_event("fixture.begin", function() sessions.resume(session_id) end)
+local prompts = 0
+require("frontend.resume_prompt").install({ session_id = session_id, producer_id = sessions.producer_id(),
+  request_id = "startup-request", resume_id = "startup-opening" }, sessions.ready, function()
+  prompts = prompts + 1
+end)
+nefor.bus.on_event("fixture.begin", function() sessions.resume(session_id, true, "startup-request", "startup-opening") end)
 local failed = false
 nefor.bus.on_event("sessions.session_start", function(entry)
   local body = nefor.json.decode(entry.payload).body
@@ -95,6 +113,7 @@ nefor.bus.on_event("sessions.session_start", function(entry)
   end
 end)
 local function checkpoint()
+  assert(prompts == (failed and 0 or 1), "startup prompt only follows matching replay success")
   local file = assert(io.open(journal, "w"))
   for _, wire in ipairs(ordered) do assert(file:write(nefor.json.encode(wire), "\n")) end
   assert(file:close())
