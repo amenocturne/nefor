@@ -170,27 +170,27 @@ local intruder = selection.acknowledge(base, { provider = "openrouter", model = 
 eq(intruder.model, "gpt-5",
   "an unsolicited ack from a non-active provider cannot take the surface over")
 
-local opening = { session_id = "resumed" }
+local opening = { session_id = "resumed", completed_resume_id = "resume-1" }
 for k, v in pairs(base) do opening[k] = v end
 local restored = selection.acknowledge(opening, { provider = "openrouter", model = "saved-model",
-  reasoning_effort = "medium", selection_origin = "session_history", session_id = "resumed", _event_source = "engine" }, lookups)
+  reasoning_effort = "medium", selection_origin = "session_history", session_id = "resumed", resume_id = "resume-1", _event_source = "engine" }, lookups)
 eq(restored.provider, "openrouter", "canonical resume can restore a non-default provider")
 eq(restored.model, "saved-model")
 eq(restored.reasoning_effort, "medium")
 eq(selection.acknowledge(restored, { provider = "openrouter", model = "boot-model", selection_origin = "provider_boot" }, lookups).model,
   "saved-model", "late provider hello is not a new selection")
 eq(selection.acknowledge(opening, { provider = "openrouter", model = "not-saved", selection_origin = "session_history",
-  session_id = "resumed", _event_source = "openrouter" }, lookups).model, "gpt-5", "providers cannot impersonate history")
+  session_id = "resumed", resume_id = "resume-1", _event_source = "openrouter" }, lookups).model, "gpt-5", "providers cannot impersonate history")
 eq(selection.acknowledge(opening, { provider = "openrouter", model = "not-saved", selection_origin = "session_history",
-  session_id = "different", _event_source = "engine" }, lookups).model, "gpt-5", "old session selection is inert")
+  session_id = "different", resume_id = "resume-1", _event_source = "engine" }, lookups).model, "gpt-5", "old session selection is inert")
 local choose = select(1, selection.request(restored, "openrouter", "new-model"))
 eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model", selection_origin = "provider_boot" }, lookups).model,
   "saved-model", "hello cannot acknowledge a pending user pick")
 eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model" }, lookups).model,
   "new-model", "a real matching acknowledgment still applies")
 
-local history_ack = { provider = "openrouter", model = "saved-model", selection_origin = "session_history",
-  session_id = "resumed", _event_source = "engine" }
+local history_ack = { provider = "openrouter", model = "saved-model", reasoning_effort = "high", selection_origin = "session_history",
+  session_id = "resumed", resume_id = "resume-1", _event_source = "engine" }
 local boot_ack = { provider = "openrouter", model = "boot-model", selection_origin = "provider_boot" }
 local user_ack = { provider = "openrouter", model = "new-model" }
 eq(selection.acknowledge(choose, history_ack, lookups), choose, "history cannot settle a pending pick")
@@ -228,10 +228,27 @@ eq(handlers[protocol.session_start.kind](next_opening, still_open), still_open,
   "a start rejected by lifecycle does not release the explicit choice")
 local pending_at_close = selection.request(still_open, "openrouter", "never-acknowledged")
 local closed = handlers[protocol.session_end.kind](start, pending_at_close)
-local reopened = completed(next_opening, handlers[protocol.session_start.kind](next_opening, closed))
+local loading = handlers[protocol.session_start.kind](next_opening, closed)
+local reopened = completed(next_opening, loading)
 eq(reopened.pending_model_selection, nil, "a pending pick does not cross an accepted opening")
-eq(handlers[protocol.model_selection_ack.kind](history_ack, reopened).model, "saved-model",
-  "a legitimate later opening of the same session restores again")
+local next_ack = { provider = "openrouter", model = "saved-model", reasoning_effort = "high",
+  selection_origin = "session_history", session_id = "resumed", resume_id = "resume-2", _event_source = "engine" }
+local model_ack = handlers[protocol.model_selection_ack.kind]
+eq(model_ack(history_ack, reopened), reopened, "an older opening of the same session has no authority")
+eq(model_ack(next_ack, loading), loading, "history waits for its opening to complete")
+local failed_opening = handlers[protocol.transition_failed.kind]({ operation = "resume", message = "replay failed",
+  session_id = "resumed", producer_id = "recorder-2", resume_id = "resume-2" }, loading)
+eq(model_ack(next_ack, failed_opening), failed_opening, "a failed opening does not admit history")
+local next_restored = model_ack(next_ack, reopened)
+eq(next_restored.provider, "openrouter", "later opening restores provider")
+eq(next_restored.model, "saved-model", "later opening restores model")
+eq(next_restored.reasoning_effort, "high", "later opening restores effort")
+local reasoning_ack = handlers[protocol.reasoning_selection_ack.kind]
+local live_reasoning = reasoning_ack({ provider = still_open.provider, effort = "low" }, still_open)
+eq(live_reasoning.model, still_open.model, "live reasoning does not change the confirmed model")
+eq(live_reasoning.reasoning_effort, "low", "explicit model precedence does not block live reasoning")
+next_ack.reasoning_effort = nil
+eq(model_ack(next_ack, next_restored).reasoning_effort, "high", "omitted effort retains same-pair effort without a default")
 
 -- ── overlay parity ────────────────────────────────────────────────────
 

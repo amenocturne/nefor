@@ -1501,6 +1501,7 @@ local function new(opts, test_hooks)
   end
 
   local function restore_generation(provenance)
+    if not active_session or not active_session.resume_id then return end
     if type(provenance) ~= "table" or type(provenance.provider) ~= "string" or provenance.provider == ""
         or type(provenance.model) ~= "string" or provenance.model == "" then return end
     local changed = false
@@ -1518,22 +1519,15 @@ local function new(opts, test_hooks)
         reasoning_effort = state.config.reasoning_effort,
       })
     end
-    if type(state.config.model) == "string" and state.config.model ~= "" then
-      emit(nil, session_protocol.model_selection_ack {
-        provider = state.config.provider,
-        model = state.config.model,
-        reasoning_effort = state.config.reasoning_effort,
-        selection_origin = "session_history",
-        session_id = current_session_id(),
-      })
-    end
-    if type(state.config.reasoning_effort) == "string"
-        and state.config.reasoning_effort ~= "" then
-      emit(nil, session_protocol.reasoning_selection_ack {
-        provider = state.config.provider,
-        effort = state.config.reasoning_effort,
-      })
-    end
+    local effort = state.config.reasoning_effort
+    emit(nil, session_protocol.model_selection_ack {
+      provider = state.config.provider,
+      model = state.config.model,
+      reasoning_effort = type(effort) == "string" and effort ~= "" and effort or nil,
+      selection_origin = "session_history",
+      session_id = active_session.session_id,
+      resume_id = active_session.resume_id,
+    })
   end
 
   local function handle_conversation_context_snapshot(body)

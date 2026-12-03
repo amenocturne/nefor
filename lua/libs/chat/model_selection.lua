@@ -182,6 +182,7 @@ function M.acknowledge(state, msg, lookups)
 
   if msg.selection_origin == "session_history" then
     if msg._event_source ~= "engine" or not nonempty(state.session_id) or msg.session_id ~= state.session_id
+        or not nonempty(state.completed_resume_id) or msg.resume_id ~= state.completed_resume_id
         or not ack_provider or not ack_model or state.model_selected_by_user
         or type(pending) == "table" then return state end
     return shallow_merge(adopt(state, ack_provider, ack_model, effort, lookups), { model_from_history = true })

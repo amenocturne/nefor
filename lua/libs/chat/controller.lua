@@ -229,6 +229,7 @@ local function reset_session_state(state)
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
+    completed_resume_id = NIL_SENTINEL,
     model_from_history = NIL_SENTINEL,
     model_selected_by_user = NIL_SENTINEL,
     pending_model_selection = NIL_SENTINEL,
@@ -580,6 +581,7 @@ local function handle_session_end(msg, state, account_ids)
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
+    completed_resume_id = NIL_SENTINEL,
     model_from_history = NIL_SENTINEL,
     model_selected_by_user = NIL_SENTINEL,
     pending_model_selection = NIL_SENTINEL,
@@ -639,6 +641,7 @@ local function handle_session_start(msg, state, account_ids)
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
+    completed_resume_id = NIL_SENTINEL,
     model_from_history = NIL_SENTINEL,
     model_selected_by_user = NIL_SENTINEL,
     pending_model_selection = NIL_SENTINEL,
@@ -709,7 +712,10 @@ end
 
 local function handle_resume_done(msg, state)
   if state.replay_chunk_active or not matches_opening(msg, state) then return state, {} end
-  return shallow_merge(state, clear_opening()), {}
+  -- The loop publishes restored generation after the recorder finishes replay.
+  local patch = clear_opening()
+  patch.completed_resume_id = msg.resume_id
+  return shallow_merge(state, patch), {}
 end
 
 -- ── inbound chat-contract events ──────────────────────────────────────

@@ -19,13 +19,6 @@ if reopening then
   end
   nefor.on_ready_ok(function()
     nefor.emit('auth.status', { state = 'connected' })
-    local file = await_file('restore-received')
-    local session_id = assert(file:read('*l'))
-    assert(file:close())
-    nefor.emit_raw('chat.model.set_ack', { selection_origin = 'session_history',
-      session_id = session_id, provider = 'mock-plugin', model = 'provider-history-lookalike' })
-    nefor.emit_raw('chat.toast', { id = 'history-lookalike', level = 'info',
-      text = 'Provider history lookalike delivered', ttl_ms = 10000 })
   end)
   -- The stock mock handler runs first and publishes its native acknowledgement.
   nefor.on_any(function(body)
@@ -34,6 +27,12 @@ if reopening then
     assert(out:write(body.model, '\n'))
     assert(out:close())
     assert(await_file('selection-received'):close())
+    local file = await_file('restore-received')
+    local session_id = assert(file:read('*l'))
+    local resume_id = assert(file:read('*l'))
+    assert(file:close())
+    nefor.emit_raw('chat.model.set_ack', { selection_origin = 'session_history',
+      session_id = session_id, resume_id = resume_id, provider = 'lookalike-provider', model = 'provider-history-lookalike', reasoning_effort = 'high' })
     nefor.emit('hello', { model = model })
   end)
 end

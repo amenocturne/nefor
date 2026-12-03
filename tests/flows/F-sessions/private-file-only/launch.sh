@@ -75,20 +75,26 @@ jq -e --slurpfile before "$local_tmp/before.json" '
 
 [[ $(cat "$workspace/reopened/native-selection") == explicit-user-model ]]
 jq -e --slurpfile before "$local_tmp/before.json" '
-  .model == "explicit-user-model" and del(.model, .reasoning_effort) == ($before[0] | del(.model, .reasoning_effort))
+  del(.provider, .model, .reasoning_effort) == ($before[0] | del(.provider, .model, .reasoning_effort))
 ' "$workspace/reopened/frontend-state.json"
 jq -es '
-  map([.source, .origin, .ack_model, .model]) == [
-    ["engine", "session_history", "file-origin-model", "file-origin-model"],
-    ["mock-plugin", "session_history", "provider-history-lookalike", "file-origin-model"],
-    ["mock-plugin", null, "explicit-user-model", "explicit-user-model"],
-    ["mock-plugin", "provider_boot", "boot-default-model", "explicit-user-model"],
-    ["engine", "session_history", "file-origin-model", "explicit-user-model"]
-  ] and all(.[]; .ack_provider == "mock-plugin" and .provider == "mock-plugin" and .settled) and
+  map([.source, .origin, .ack_model]) == [
+    ["engine", "session_history", "file-origin-model"],
+    ["mock-plugin", null, "explicit-user-model"],
+    ["mock-plugin", "session_history", "provider-history-lookalike"],
+    ["mock-plugin", "provider_boot", "boot-default-model"],
+    ["engine", "session_history", "file-origin-model"]
+  ] and all(.[]; .settled) and
   .[0].before_model == "boot-default-model" and
   (.[0].session | type == "string" and length > 0) and
   (.[0].session as $session | all(.[]; .session == $session and (.origin != "session_history" or .ack_session == $session))) and
-  .[2].pending_model == "explicit-user-model" and .[2].pending_provider == "mock-plugin"
+  (.[0].ack_resume | type == "string" and length > 0) and
+  (.[0].ack_resume as $opening | all(.[]; .origin != "session_history" or .ack_resume == $opening)) and
+  .[1].pending_model == "explicit-user-model" and .[1].pending_provider == "mock-plugin" and
+  .[1].provider == "mock-plugin" and .[1].model == "explicit-user-model" and .[1].effort != "high" and
+  .[2].ack_provider == "lookalike-provider" and .[2].ack_effort == "high" and
+  .[4].ack_provider == "stale-provider" and .[4].ack_effort == "high" and
+  (.[1] as $chosen | all(.[2:][]; [.provider, .model, .effort] == [$chosen.provider, $chosen.model, $chosen.effort]))
 ' "$workspace/reopened/selection-deliveries.jsonl"
 
 # Confirm the canonical UI request and provider reply, then the engine's

@@ -78,11 +78,6 @@
       "timeout_ms": 10000
     },
     {
-      "kind": "wait_text",
-      "text": "Provider history lookalike delivered",
-      "timeout_ms": 15000
-    },
-    {
       "kind": "paste",
       "text": "/model mock-plugin explicit-user-model"
     },

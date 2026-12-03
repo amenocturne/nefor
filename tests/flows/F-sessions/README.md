@@ -40,5 +40,6 @@ reopens it with the native wrapper, connector and TUI. It compares transcript
 text and message/turn identities and checks that reopening causes no generation.
 A real qualified `/model` request is acknowledged by the mock provider and
 recorded by the conversation manager. The TUI records each acknowledgement's
-source and resulting selection, including a provider-origin history lookalike
-before the pick and a late provider hello and repeated engine restore afterward.
+source and the resulting provider, model, and reasoning effort immediately
+after each delivery. A provider-origin lookalike, late provider hello, and
+stale same-opening engine restore all arrive after the confirmed choice.
