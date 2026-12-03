@@ -1579,7 +1579,50 @@ local function test_fold_at_each_original_egress_position()
   end
 end
 
+local function test_rejected_spawn_leaves_original_peer_and_cursor()
+  reset()
+  local actor = require("core.actor")
+  actor._reset()
+  local names, fold, sent, subscriptions = {}, {}, {}, 0
+  local plugins, bus = nefor.plugins, nefor.bus
+  nefor.plugins = { spawn = function(spec)
+    assert(not names[spec.name], "duplicate native peer")
+    names[spec.name] = true
+  end }
+  nefor.bus = { on_event = function() subscriptions = subscriptions + 1 end }
+  actor.install()
+  local function spawn(name, wrapper)
+    actor.spawn { name = name, command = { "unused" }, receive_msg = function() end,
+      fold_before_egress = wrapper and function(entry) fold[#fold + 1] = entry.payload end or nil,
+      to_plugin = wrapper and function(envs) sent[#sent + 1] = envs[1].body.label end or nil }
+  end
+  spawn("stock", false)
+  spawn("p", true)
+  _test.set_plugins({ "p" })
+  ready("p")
+  local function request(label)
+    local log = _test.bus_log()
+    log[#log + 1] = { origin = "step", payload = make_event({ kind = "unit.invoke", label = label }) }
+    ncp.dispatch(log, function(env) return env.body.kind == "unit.invoke" end)
+  end
+  request("first")
+  local before = #fold
+  for _, name in ipairs({ "stock", "p" }) do
+    local ok, err = pcall(spawn, name, true)
+    assert_eq(ok, false)
+    assert_true(tostring(err):find("duplicate native peer", 1, true) ~= nil)
+  end
+  assert_eq(#actor.actors, 2)
+  assert_eq(subscriptions, 2)
+  request("next")
+  assert_eq(#fold, before + 1, "rejected duplicate must not rebuild the original fold")
+  assert_eq(table.concat(sent, ","), "first,next")
+  actor._reset()
+  nefor.plugins, nefor.bus = plugins, bus
+end
+
 local tests = {
+  { name = "rejected_spawn_leaves_original_peer_and_cursor", fn = test_rejected_spawn_leaves_original_peer_and_cursor },
   { name = "fold_at_each_original_egress_position", fn = test_fold_at_each_original_egress_position },
   { name = "route_can_observe_original_log_positions", fn = test_route_can_observe_original_log_positions },
   { name = "workflow_control_is_local_to_composition", fn = test_workflow_control_is_local_to_composition },

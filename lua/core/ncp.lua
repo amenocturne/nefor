@@ -878,6 +878,14 @@ function M.spawn(cfg)
     end
   end
 
+  nefor.plugins.spawn({
+    name     = cfg.name,
+    command  = cfg.command,
+    terminal = cfg.terminal,
+  })
+
+  -- Native registration validates the name first. A rejected spawn must
+  -- not replace a live peer's transforms or reset its ordered fold cursor.
   -- Always register the wrapper (even with nil callbacks) so dispatch
   -- knows the peer is "owned" by a wrapper. A nil callback = framework
   -- default applies.
@@ -887,12 +895,6 @@ function M.spawn(cfg)
     to_plugin_readonly = to_plugin_readonly == true,
     fold_before_egress = fold_before_egress, fold_hwm = 0,
   }
-
-  nefor.plugins.spawn({
-    name     = cfg.name,
-    command  = cfg.command,
-    terminal = cfg.terminal,
-  })
 end
 
 -- ------------------------------------------------------------------

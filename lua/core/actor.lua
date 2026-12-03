@@ -109,9 +109,6 @@ function M.spawn(spec)
     error("actor.spawn: spec.read_imported must be a boolean or nil", 2)
   end
 
-  M.actors[#M.actors + 1] = spec
-  if M.installed then subscribe(spec) end
-
   if spec.command then
     if spec.from_plugin or spec.to_plugin then
       -- Route through ncp.spawn so plugin_transforms picks up the
@@ -136,6 +133,10 @@ function M.spawn(spec)
       }
     end
   end
+
+  -- Only attach after native registration has accepted a command actor.
+  M.actors[#M.actors + 1] = spec
+  if M.installed then subscribe(spec) end
 end
 
 local function is_report_feedback(event)
