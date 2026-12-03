@@ -196,6 +196,24 @@ function registrationDir(path: string, root: string) {
   return admin;
 }
 
+function landed(root: string, main: string, head: string) {
+  if (git(root, ["merge-base", "--is-ancestor", head, main], { allowed: [0, 1] }).exitCode === 0) {
+    return true;
+  }
+  if (gitLine(root, "rev-parse", "--is-shallow-repository") !== "false") return false;
+  // `git cherry` reports patch equivalence, but elides e.g. merge commits.
+  // Require exact coverage of HEAD's missing commits, not just no '+' lines.
+  const missing = new Set(gitLine(root, "rev-list", head, `^${main}`).split("\n"));
+  const oid = new RegExp(`^[0-9a-f]{${head.length}}$`);
+  if (missing.size === 0 || [...missing].some((id) => !oid.test(id))) return false;
+  const result = text(git(root, ["cherry", main, head]).stdout);
+  if (!result.endsWith("\n")) return false;
+  for (const line of result.slice(0, -1).split("\n")) {
+    if (!line.startsWith("- ") || !missing.delete(line.slice(2))) return false;
+  }
+  return missing.size === 0;
+}
+
 function eligible(primary: string, root: string, original: Worktree, trees: Worktree[]) {
   const { path } = original;
   const matches = trees.filter((tree) => tree.path === path);
@@ -260,8 +278,8 @@ function eligible(primary: string, root: string, original: Worktree, trees: Work
   const head = gitLine(path, "rev-parse", "--verify", "HEAD^{commit}");
   if (head !== current.head) return keep("checkout HEAD changed");
   const main = gitLine(primary, "show-ref", "--verify", "--hash", "refs/heads/main");
-  if (git(primary, ["merge-base", "--is-ancestor", head, main], { allowed: [0, 1] }).exitCode === 1) {
-    return keep("HEAD is not reachable from local main");
+  if (!landed(primary, main, head)) {
+    return keep("HEAD is not reachable from local main or fully patch-equivalent");
   }
   // The registration also owns detached HEAD recovery history. Never remove
   // the last local recovery name merely because the current HEAD is landed.

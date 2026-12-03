@@ -762,3 +762,59 @@ test("Linux refuses destructive cleanup and keeps preview read-only", () => {
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test.skipIf(!qualifiedHost)("prune a restacked patch-equivalent branch but keep unmatched and omitted commits", () => {
+  const { scratch, repo, root, git, cmd } = fixture();
+  try {
+    const base = git("rev-parse", "HEAD").trim();
+    const commit = (name: string) => {
+      put(join(repo, `${name}.txt`), `${name}\n`);
+      git("add", `${name}.txt`);
+      git("commit", "-m", name);
+      return git("rev-parse", "HEAD").trim();
+    };
+    git("switch", "-c", "original");
+    const first = commit("one");
+    const second = commit("two");
+    git("switch", "-c", "unmatched");
+    const unmatched = commit("unique");
+    git("switch", "-c", "has-merge", "original");
+    git("switch", "-c", "side", base);
+    const side = commit("side");
+    git("switch", "has-merge");
+    git("merge", "--no-ff", "side", "-m", "branch-only merge");
+    const merge = git("rev-parse", "HEAD").trim();
+    git("switch", "main");
+    commit("main-only");
+    git("cherry-pick", first, second, side);
+    const tip = git("rev-parse", "HEAD").trim();
+    expect(tip).not.toBe(second);
+    expect(git("cherry", "main", "original").trim().split("\n")).toEqual([`- ${first}`, `- ${second}`]);
+    expect(git("cherry", "main", "unmatched")).toContain(`+ ${unmatched}`);
+    expect(git("cherry", "main", "has-merge")).not.toContain(merge);
+    expect(git("rev-list", "has-merge", "^main")).toContain(merge);
+    const good = join(root, "restacked");
+    const bad = join(root, "unmatched");
+    const omitted = join(root, "has-merge");
+    git("worktree", "add", good, "original");
+    git("worktree", "add", bad, "unmatched");
+    git("worktree", "add", omitted, "has-merge");
+    fixturePids(repo);
+    const before = snapshot(scratch);
+    const preview = cmd(repo, "just", "prune-worktrees", "--dry-run");
+    expect(preview).toContain(`would remove ${JSON.stringify(good)}:`);
+    expect(preview).toContain(`keep ${JSON.stringify(bad)}: HEAD is not reachable from local main or fully patch-equivalent`);
+    expect(preview).toContain(`keep ${JSON.stringify(omitted)}: HEAD is not reachable from local main or fully patch-equivalent`);
+    expect(preview).toContain("removed=0 would-remove=1 kept=2 failed=0");
+    expect(snapshot(scratch)).toEqual(before);
+    const live = cmd(repo, "just", "prune-worktrees");
+    expect(live).toContain(`removed ${JSON.stringify(good)}:`);
+    expect(live).toContain("removed=1 would-remove=0 kept=2 failed=0");
+    expect(existsSync(good)).toBe(false);
+    expect(existsSync(bad)).toBe(true);
+    expect(existsSync(omitted)).toBe(true);
+    expect(git("rev-parse", "original").trim()).toBe(second);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
