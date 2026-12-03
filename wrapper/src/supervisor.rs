@@ -1,5 +1,5 @@
 //! Each generation gets its own listener and child.
-use crate::{channel, Handoff, Session};
+use crate::{channel, recovery, Handoff, Session};
 use anyhow::{ensure, Context, Result};
 use nefor_plugin_sdk::MAX_FRAME_BYTES;
 use std::{
@@ -81,10 +81,14 @@ pub fn launch_staging() -> Result<ExitCode> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let mut parts = args.splitn(2, |arg| arg == "--");
     let staging = parts.next().unwrap_or_default();
+    let (detached, staging) = match staging {
+        [flag, rest @ ..] if flag == "--detached" => (true, rest),
+        _ => (false, staging),
+    };
     let initial_args = parts.next().unwrap_or_default();
     ensure!(
         (2..=3).contains(&staging.len()),
-        "expected DATA_ROOT CONFIG_DIR [TUI_SCRIPT] [-- EXAMPLE_ARGS...]"
+        "expected [--detached] DATA_ROOT CONFIG_DIR [TUI_SCRIPT] [-- EXAMPLE_ARGS...]"
     );
     let root = Path::new(&staging[0]).canonicalize()?;
     let config = Path::new(&staging[1]).canonicalize()?;
@@ -108,12 +112,22 @@ pub fn launch_staging() -> Result<ExitCode> {
             Ok::<_, anyhow::Error>(command)
         })
         .transpose()?;
-    supervise(engine, frontend, ChannelArgument::Staging(initial_args))
+    let channel = if detached {
+        ensure!(
+            frontend.is_some(),
+            "detached staging requires a recovery-capable terminal frontend"
+        );
+        ChannelArgument::DetachedStaging(initial_args)
+    } else {
+        ChannelArgument::Staging(initial_args)
+    };
+    supervise(engine, frontend, channel)
 }
 
 pub(crate) enum ChannelArgument<'a> {
     Staging(&'a [OsString]),
     Installed(&'a [OsString]),
+    DetachedStaging(&'a [OsString]),
 }
 
 pub(crate) fn supervise(
@@ -135,7 +149,10 @@ pub(crate) fn supervise(
         .and_then(|exit| exit.0.code())
         .and_then(|code| u8::try_from(code).ok())
     {
-        if matches!(channel, ChannelArgument::Staging(_)) {
+        if matches!(
+            channel,
+            ChannelArgument::Staging(_) | ChannelArgument::DetachedStaging(_)
+        ) {
             eprintln!("Error: {error:?}");
         }
         return Ok(ExitCode::from(code));
@@ -219,6 +236,7 @@ async fn run_engines(
     signals: &mut ShutdownSignals,
 ) -> Result<()> {
     let mut next: Option<Replacement> = None;
+    let detached = matches!(channel, ChannelArgument::DetachedStaging(_));
     loop {
         // A short path matters on Darwin (sockaddr_un.sun_path is 104 bytes).
         let directory = tempfile::Builder::new()
@@ -238,11 +256,15 @@ async fn run_engines(
         .join("channel");
         let listener = UnixListener::bind(&path)?;
         let mut command = Command::new(engine.get_program());
+        let report_path = directory.path().join("executor-status");
         command
             .args(engine.get_args())
             .env_remove(SESSION_REQUEST_ENV)
             .args(["run", "--channel"])
             .arg(path);
+        if detached {
+            command.env(recovery::REPORT_ENV, &report_path);
+        }
         let replacement_deadline = next.as_ref().map(|next| next.deadline);
         if let Some(Replacement { session, .. }) = next.take() {
             if let Some(request_id) = session.request_id {
@@ -253,8 +275,9 @@ async fn run_engines(
             }
             command.arg("--mode").arg(session.permission_mode);
         } else {
-            let (ChannelArgument::Staging(initial_args) | ChannelArgument::Installed(initial_args)) =
-                channel;
+            let (ChannelArgument::Staging(initial_args)
+            | ChannelArgument::Installed(initial_args)
+            | ChannelArgument::DetachedStaging(initial_args)) = channel;
             command.args(*initial_args);
         }
         if replacement_deadline.is_some() {
@@ -280,14 +303,59 @@ async fn run_engines(
             () = ready(()) => {},
         }
         let mut child = command.spawn().context("launching private engine")?;
-        let result = run_bounded_generation(&mut child, &listener, frontend, signals).await;
+        let result =
+            run_bounded_generation(&mut child, &listener, frontend, signals, detached).await;
         // Keep the primary error if cleanup itself fails.
         if result.is_err() {
             if let Err(error) = kill_and_reap(&mut child).await {
                 eprintln!("private engine cleanup: {error:#}");
             }
         }
-        next = result?;
+        let generation = result?;
+        let status = detached
+            .then(|| recovery::read_status(&report_path))
+            .flatten();
+        next = match generation {
+            Some(replacement) => {
+                ensure!(
+                    !detached || status.and_then(|status| status.confirmed_shutdown()) == Some(0),
+                    "detached engine did not confirm the requested handoff shutdown"
+                );
+                Some(replacement)
+            }
+            None if detached
+                && status
+                    .and_then(|status| status.confirmed_shutdown())
+                    .is_none() =>
+            {
+                let Frontend::Running(tui, input, output, partial) = frontend else {
+                    return Ok(());
+                };
+                let token = directory
+                    .path()
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .context("missing recovery generation token")?;
+                let session = tokio::select! {
+                    biased;
+                    reason = signals.recv() => anyhow::bail!("{reason}"),
+                    result = recovery::park(tui, input, output, partial, token, status) => result?,
+                };
+                // The old engine has already been waited. Recovery is a new
+                // request, not completion of old-generation teardown.
+                session.map(|session| Replacement {
+                    session,
+                    deadline: Instant::now() + SHUTDOWN_GRACE,
+                })
+            }
+            None => {
+                if detached {
+                    let wait = child.try_wait()?.context("missing broker wait")?;
+                    ensure!(wait.success(), EngineExit(wait));
+                }
+                None
+            }
+        };
         if next.is_none() {
             return Ok(());
         }
@@ -348,6 +416,7 @@ async fn run_bounded_generation(
     listener: &UnixListener,
     frontend: &mut Frontend,
     signals: &mut ShutdownSignals,
+    detached: bool,
 ) -> Result<Option<Replacement>> {
     // An idle interactive generation has no deadline. Once teardown begins,
     // a single non-extending deadline bounds both relay drain and child exit.
@@ -364,7 +433,14 @@ async fn run_bounded_generation(
     let owned_pid = Cell::new(child.id());
     let (result, shutdown) = {
         let generation = await_generation(
-            run_generation(child, listener, frontend, &start_teardown, &owned_pid),
+            run_generation(
+                child,
+                listener,
+                frontend,
+                &start_teardown,
+                &owned_pid,
+                detached,
+            ),
             deadline,
             &cutoff,
         );
@@ -428,6 +504,7 @@ async fn run_generation(
     frontend: &mut Frontend,
     start_teardown: impl Fn(),
     owned_pid: &Cell<Option<u32>>,
+    detached: bool,
 ) -> Result<Option<Session>> {
     let connected = std::cell::Cell::new(false);
     let request = async {
@@ -482,26 +559,30 @@ async fn run_generation(
         Ok::<_, std::io::Error>(status)
     };
     tokio::pin!(exit);
-    let end = tokio::select! {
+    let (end, status) = tokio::select! {
         biased;
         status = &mut exit => {
             let status = status?;
-            ensure!(status.success(), EngineExit(status));
-            if connected.get() {
+            ensure!(status.success() || (detached && connected.get()), EngineExit(status));
+            let end = if connected.get() {
                 start_teardown();
                 request.await.context("relaying private channel")?
             } else {
                 channel::End::Closed
-            }
+            };
+            (end, status)
         }
         result = &mut request => {
             let end = result.context("relaying private channel")?;
             start_teardown();
             let status = exit.await?;
-            ensure!(status.success(), EngineExit(status));
-            end
+            (end, status)
         }
     };
+    ensure!(
+        status.success() || (detached && matches!(end, channel::End::Closed)),
+        EngineExit(status)
+    );
     match end {
         channel::End::Closed => Ok(None),
         channel::End::Handoff(session) => Ok(Some(session)),

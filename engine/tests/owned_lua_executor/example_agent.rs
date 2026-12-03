@@ -188,3 +188,35 @@ end
         println!("ok: one config launch, with independent requested status, OS wait and drain ({mode})");
     }
 }
+
+pub(super) async fn wrapper_status_fixture() {
+    use std::io::Write;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let args: Vec<_> = std::env::args().skip(2).collect();
+    assert_eq!(&args[..6], &["--config", &args[1], "--data-dir", &args[3], "run", "--channel"]);
+    let data = PathBuf::from(&args[3]);
+    let report_path = std::env::var_os("NEFOR_PRIVATE_EXECUTOR_REPORT").unwrap();
+    let mut launches = std::fs::OpenOptions::new().create(true).append(true)
+        .open(data.join("launches")).unwrap();
+    writeln!(launches, "{}", json!(&args[7..])).unwrap();
+    let mut display = BufReader::new(tokio::net::UnixStream::connect(&args[6]).await.unwrap());
+    let (text, expected) = if args[7..].starts_with(&["--resume".into(), "saved".into()]) {
+        ("replacement", "quit")
+    } else {
+        ("original", "lose")
+    };
+    display.write_all(format!("{}\n", json!({"screen": text})).as_bytes()).await.unwrap();
+    let mut input = String::new();
+    display.read_line(&mut input).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&input).unwrap(), json!({"input": expected}));
+    let init = PathBuf::from(&args[1]).join("init.lua");
+    let mut command = argv("example-agent-child");
+    command.extend([init.display().to_string(), args[3].clone(), "/bin/sh".into(), expected.into()]);
+    let report = nefor::private_executor::run(
+        Arc::new(Mutex::new(BrokerShared::new())), name("config-lua"), command, TEST_LIMIT,
+    ).await;
+    let mut output = std::fs::File::create_new(report_path).unwrap();
+    writeln!(output, "{}", serde_json::to_string(&report.status()).unwrap()).unwrap();
+    // Deliberately different from the first executor's exit 29.
+    std::process::exit(if expected == "lose" { 19 } else { 0 });
+}

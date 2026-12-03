@@ -10,12 +10,16 @@ use std::{
     time::Duration,
 };
 
-use nefor_protocol::PluginName;
+use nefor_protocol::{
+    private_executor::{Drain, ExecutorWait, Status},
+    PluginName,
+};
 
 use crate::{
     lua::executor::{self, ExecutorConfig, LuaExecutorEnd},
     ncp::{
         broker::{BrokerStopReason, ConfigBootRunError},
+        transport::ExitOutcome,
         Broker, BrokerShared,
     },
 };
@@ -25,6 +29,38 @@ pub struct RunReport {
     /// A shutdown selected by the broker, not a child wait or a completion claim.
     pub requested_status: Option<i32>,
     pub stop: Result<BrokerStopReason, ConfigBootRunError>,
+}
+
+impl RunReport {
+    /// Preserve the independent observations when forwarding across the
+    /// private broker-to-wrapper boundary. A boot error may still have a wait.
+    pub fn status(&self) -> Status {
+        let (host_finished, wait, drain) = match &self.stop {
+            Ok(BrokerStopReason::ExecutorEnded(end)) => (
+                end.host_finished,
+                end.outcome.as_ref(),
+                if end.forced {
+                    Drain::Forced
+                } else {
+                    Drain::Completed
+                },
+            ),
+            Err(ConfigBootRunError::Boot(error)) => (false, error.outcome.as_ref(), Drain::Unknown),
+            _ => (false, None, Drain::Unknown),
+        };
+        let wait = match wait {
+            Some(ExitOutcome::CleanExit) => ExecutorWait::Exit(0),
+            Some(ExitOutcome::ExitCode(code)) => ExecutorWait::Exit(*code),
+            Some(ExitOutcome::Signal(signal)) => ExecutorWait::Signal(*signal),
+            _ => ExecutorWait::Unknown,
+        };
+        Status {
+            selected_status: self.requested_status,
+            host_finished,
+            wait,
+            drain,
+        }
+    }
 }
 
 /// Start exactly one owned config child. The caller supplies its complete

@@ -143,3 +143,29 @@ set `read_imported` on the conversation manager and the lead, and start the
 CLI and call `sessions.init_import` with its request ID and the conversation
 validator before the first boot publication. The existing context
 query and lead projection then supply the first fresh provider turn. Unmarked installs still use the legacy startup/switch path.
+
+## Detached executor recovery staging
+
+The staging-only `--detached` switch expects a broker adapter that owns a
+separate Lua process and writes one newline-terminated status record to
+`NEFOR_PRIVATE_EXECUTOR_REPORT`. This file is below the generation's private
+directory and is consumed only after the wrapper waits for the broker. The
+record keeps the executor's actual wait, selected shutdown, host completion,
+and forced drain separate. A missing executor wait cannot authorize opening a
+new writer; a broker exit, channel EOF, or a requested shutdown isn't a wait
+for Lua. Relay failures and in-progress handoffs keep their fail-closed paths.
+
+The recovery-aware frontend stays alive across a drained connection and gets
+an `executor_lost` control frame. While parked, only a `recover_session` request
+with the supplied generation token is accepted. Ordinary input and stale
+handoffs are not forwarded, and the original startup prompt is not carried
+into the replacement. This does not invent a flush or change session import.
+
+The focused PTY witness uses an actual detached Lua child and broker but a
+protocol fixture as the frontend. The installed launcher still invokes the
+ordinary engine; the stock private TUI doesn't yet consume this control or
+emit a recovery request. An installed composition needs an explicitly
+qualified detached broker/child entrypoint and a frontend implementation that
+uses the current generation token only for a new explicit `/new` or `/resume`.
+The real stock TUI, exact journal replay, and absence of replay provider/tool
+work are not qualified by the staging witness.

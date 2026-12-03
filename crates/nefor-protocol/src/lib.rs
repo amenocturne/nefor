@@ -36,3 +36,6 @@ pub use envelope::{Body, Envelope, MessageKind, PluginOutgoing};
 pub use newtypes::{PluginName, PluginNameError, Timestamp, TimestampParseError};
 pub use parse::{InvalidBodyReason, InvalidReadyReason, ParseError, SystemBodyKind};
 pub use system::{ErrorCode, Offending, SystemBody};
+
+#[doc(hidden)]
+pub mod private_executor;
