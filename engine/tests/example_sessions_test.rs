@@ -2435,8 +2435,9 @@ async fn gate_instruction_memory_reopens_without_old_instruction_files() {
         assert_eq!(actual["session_id"], id);
         assert_ne!(actual["producer_id"], live["producer_id"]);
         assert_eq!(
-            actual["native_calls"], 0,
-            "{phase}: historical invoke must be inert"
+            actual["native_calls"],
+            if phase == "retry" { 2 } else { 0 },
+            "{phase}: only explicit live probes may reach the gate: {actual}"
         );
         assert_eq!(
             actual["notices"], 0,
@@ -2446,8 +2447,45 @@ async fn gate_instruction_memory_reopens_without_old_instruction_files() {
             assert_eq!(actual["checkpoints"]["wrong_completion"], true);
         }
         if phase == "retry" {
+            let log =
+                fs::read_to_string(root.path().join(format!("data/sessions/{id}.jsonl"))).unwrap();
+            let new_path = root.path().canonicalize().unwrap().join("AGENTS.md");
+            let mut retry_completed = false;
+            let mut observed_reads = 0;
+            for line in log.lines() {
+                let row: serde_json::Value = serde_json::from_str(line).unwrap();
+                if row["origin"] != "step" {
+                    continue;
+                }
+                let env: serde_json::Value =
+                    serde_json::from_str(row["payload"].as_str().unwrap()).unwrap();
+                let body = &env["body"];
+                if env["from"] == "sessions"
+                    && body["kind"] == "sessions.resume_done"
+                    && body["request_id"] == "probe-retry"
+                {
+                    retry_completed = true;
+                }
+                if env["from"] == "tool-gate"
+                    && body["kind"] == "tool.instruction.memory_recorded"
+                    && body["path"] == new_path.to_str().unwrap()
+                {
+                    assert!(
+                        retry_completed,
+                        "failed opening recorded a new lead observation: {env}"
+                    );
+                    assert_eq!(body["observation"], "read");
+                    observed_reads += 1;
+                }
+            }
+            assert_eq!(
+                observed_reads, 1,
+                "same-session retry must restore recording authority"
+            );
             for checkpoint in [
                 "post_activation_failure",
+                "failed_probe_unmarked",
+                "retry_probe_marked",
                 "wrong_failure",
                 "same_id_acquisition_failure",
                 "other_acquisition_failure",

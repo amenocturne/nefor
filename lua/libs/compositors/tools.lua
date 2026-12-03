@@ -55,12 +55,15 @@ function M.gate_spec(gate_name, command, opts)
 
   local instruction_cwd, cwd_err = required_string(opts.instruction_cwd, "tools.gate_spec instruction_cwd")
   if cwd_err then return nil, cwd_err end
-  local active_session
+  local active_session, retired_session_id
   local seeded_memory = {}
   local pending_memory
   local history = replay.reader()
   local instructions = instruction_files.new { record_memory = function(principal, kind, path, scope)
     -- Subagent identity is a live run identity, not a session-wide principal.
+    -- Do not let a failed opening leave even a local mark that would suppress
+    -- the durable observation on a later successful retry of the same session.
+    if retired_session_id and principal == "lead:" .. retired_session_id then return false end
     if not active_session or principal ~= "lead:" .. active_session.session_id then return true end
     local sent, err = envelope.checked_emit_as(gate_name, nil, tool_protocol.instruction_memory_recorded {
       session_id = active_session.session_id, observation = kind, path = path, scope = scope,
@@ -83,7 +86,7 @@ function M.gate_spec(gate_name, command, opts)
     local historical = history(entry, env)
     local control = replay.bus_control(entry, env)
     if not historical and control == session_protocol.session_start.kind then
-      active_session = body
+      active_session, retired_session_id = body, nil
       pending_memory = nil
       if body.from_resume == true then
         -- Only the recorder's successful import activation claims the seed.
@@ -101,7 +104,7 @@ function M.gate_spec(gate_name, command, opts)
       pending_memory = nil
     elseif not historical and pending_memory and control == session_protocol.transition_failed.kind
         and replay.retires_opening(pending_memory.opening, body) then
-      pending_memory = nil
+      active_session, pending_memory, retired_session_id = nil, nil, body.session_id
     elseif historical and replay.broadcast_step(entry) and env.type == "event" and env.from == gate_name
         and body.kind == tool_protocol.instruction_memory_recorded.kind and type(body.session_id) == "string" then
       local records = entry.historical and seeded_memory or (pending_memory and pending_memory.records)

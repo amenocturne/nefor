@@ -332,9 +332,11 @@ For cold import, the recorder emits `session_start` with `from_import`
 only after `seed_log` succeeds. The gate uses that activation to associate
 seeded lead instruction observations with the opening. It stages those
 observations (or the observations from cooperative chunks) until the matching
-`resume_done`. A post-activation failure or session end discards the pending
-marks; a failed acquisition does not retire an open replay. Restoring marks
-never rediscovers instruction files or emits notices.
+`resume_done`. A matching post-activation failure drops those marks and
+retires the gate's authority to record new lead observations for that session
+until another activation, including a retry of the same session. A session
+end discards pending marks; a failed acquisition does not retire an open
+replay. Restoring marks never rediscovers instruction files or emits notices.
 
 Cooperative `sessions.replay.start` may carry `source_producer_id` for
 image evidence. This identifies the original producer, not the live
