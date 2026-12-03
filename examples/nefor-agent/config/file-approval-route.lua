@@ -4,8 +4,8 @@ local conversation = require("nefor.conversation_protocol")
 local tool = require("nefor.tool_protocol")
 local M = {}
 
-function M.new(gate, source, after_dispatch)
-  local function route(env, peer, origin)
+function M.predicate(gate, source)
+  return function(env, peer, origin)
     local body = env.body
     local loss = body.kind == engine.plugin_transport_failed.kind
         or body.kind == engine.plugin_process_terminated.kind
@@ -39,11 +39,28 @@ function M.new(gate, source, after_dispatch)
     end
     return true
   end
+end
+
+function M.dispatch(route, after_dispatch, receipts)
   local ncp = require("core.ncp")
+  local selected = route
+  if receipts then
+    selected = function(env, peer, origin, index)
+      local allowed, scope = route(env, peer, origin)
+      if allowed and peer == "nefor-tui" and (origin == "step" or origin == "attach") then
+        receipts.select(env, origin, index)
+      end
+      return allowed, scope
+    end
+  end
   return function(log)
-    ncp.dispatch(log, route)
+    ncp.dispatch(log, selected, receipts ~= nil)
     if after_dispatch then after_dispatch(log) end
   end
+end
+
+function M.new(gate, source, after_dispatch)
+  return M.dispatch(M.predicate(gate, source), after_dispatch)
 end
 
 return M

@@ -191,6 +191,16 @@ if sessions_root == nil or sessions_root == "" then
 end
 local sessions_factory = require("libs.sessions")
 local conversation_manager = require("libs.conversation-manager.runtime")
+local direct_tui = startup.frontend == "tui" and not private_channel
+local tui_bridge = direct_tui and require("libs.compositors.chat_bridge")
+local route
+local receipts
+if direct_tui then
+  receipts = require("libs.sessions.replay-receipts").new(function(admit)
+    local writer = require("libs.conversation-manager.service").new():writer()
+    return conversation_manager.prepare_cooperative_step(writer, nefor.engine.now, admit)
+  end, tui_bridge.prepare_wires(function(...) return route(...) end))
+end
 local observe_mag_writer_row
 -- Stock writer evidence is enabled unless explicitly disabled. Only an
 -- authenticated current writer opening lets MAG defer eligible feedback.
@@ -199,7 +209,8 @@ local mag_writer_deferral = sidecar_setting == nil or sidecar_setting == "1"
 local sessions, sessions_err = sessions_factory.new {
   root = sessions_root,
   allow_empty_handoff = private_channel ~= nil,
-  validate_resume = startup.frontend == "tui" and not private_channel and conversation_manager.validate_import or nil,
+  validate_resume = direct_tui and conversation_manager.validate_import or nil,
+  replay_receipts = receipts,
   observe_flushed_tool_row = mag_writer_deferral and function(receipt)
     if observe_mag_writer_row then observe_mag_writer_row(receipt) end
   end or nil,
@@ -468,7 +479,9 @@ file_backend = basic_tools.name
 file_gate = tool_settings.gate
 tool_gate_argv[#tool_gate_argv + 1] = "--file-tool-source"
 tool_gate_argv[#tool_gate_argv + 1] = file_backend
-dispatch = require("config.file-approval-route").new(file_gate, file_backend, dispatch_lifecycle)
+local file_route = require("config.file-approval-route")
+route = file_route.predicate(file_gate, file_backend)
+dispatch = file_route.dispatch(route, dispatch_lifecycle, receipts)
 
 -- Build the approval decision before spawning; the gate's first hello can
 -- trigger workflow tool advertisement immediately.
@@ -763,6 +776,7 @@ actor.install()
 actor.spawn(sessions)
 actor.spawn(conversation_manager.build({
   service = conversation_service,
+  replay_receipts = receipts,
   read_imported = private_channel ~= nil,
   resume_id = resume_id,
   settlement_ingress = settlement_ingress,
@@ -795,15 +809,15 @@ actor.spawn(gate_spec)
 actor.spawn(actions)
 actor.spawn(git_worktree_tools)
 actor.spawn(basic_tools)
-if startup.frontend == "tui" and not private_channel then
-actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({
+if direct_tui then
+actor.spawn(tui_bridge.spawn_spec({
   executables["nefor-tui"],
   "--script", EXAMPLE_ROOT .. "/chat/init.lua",
   -- Thread the composition's resolved lua/ tree explicitly (same contract
   -- as mag's --lua-root). The chat script's env-based fallbacks can
   -- otherwise resolve a different tree than the one this init picked.
   "--lua-root", NEFOR_ROOT .. "/lua",
-}, inspector_transport))
+}, inspector_transport, receipts))
 
 end
 

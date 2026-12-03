@@ -26,7 +26,7 @@ remain unmarked and use the engine directly.
 ## Stock startup PTY witness
 
 In the existing no-IP PTY sandbox, use a disposable, prepared stock source
-layout under checkout `tmp/`, with its matching descriptor, starter and warm
+layout under checkout `tmp/`, with its matching descriptor, example config and warm
 runtime. Point `HOME` and the XDG roots at that layout; do not use a personal
 install. Run:
 

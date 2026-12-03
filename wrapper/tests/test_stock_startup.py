@@ -12,7 +12,7 @@ ANSWER = 'Startup turn answered.'
 RESUME = 'Resume the example'
 RECALLED = 'Startup follow-up recalled the prior answer.'
 POPUP = 'Startup resume failed'
-WELCOME = 'Welcome to the starter config!'
+WELCOME = 'Welcome to the example config!'
 
 
 def wait(text, present=True):
