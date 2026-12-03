@@ -1525,6 +1525,12 @@ local function test_fold_at_each_original_egress_position()
     reset()
     local folded, seen, ordinary = {}, {}, {}
     local peer = "ordered"
+    local plugins, spawned = nefor.plugins, false
+    nefor.plugins = { spawn = function(spec)
+      assert_eq(spec.name, peer)
+      assert_eq(spec.fold_before_egress, nil, "local fold configuration stays in NCP")
+      spawned = true
+    end }
     ncp.spawn { name = peer, command = { "unused" },
       fold_before_egress = function(entry)
         local body = json.decode(entry.payload).body
@@ -1537,6 +1543,8 @@ local function test_fold_at_each_original_egress_position()
         seen[#seen + 1] = envs[1].body.label .. ":" .. table.concat(folded, ",")
       end,
     }
+    nefor.plugins = plugins
+    assert_true(spawned)
     ncp._test_set_transforms("ordinary", { to_plugin = function(envs) ordinary[#ordinary + 1] = #envs end })
     _test.set_plugins({ peer, "ordinary" })
     ready("ordinary")
