@@ -2267,64 +2267,66 @@ fn cooperative_image_evidence_reconstructs_manager_and_independent_lead() {
     .expect("reconstruct both producers and keep live evidence independent");
 }
 
+async fn observe_session_file_actor(
+    root: &std::path::Path,
+    phase: &str,
+    seed: Option<(&str, &[u8])>,
+    fixture: &str,
+    report: &str,
+) -> serde_json::Value {
+    use std::{fs, process::Stdio, time::Duration};
+    let data = root.join("data");
+    let config = root.join("config");
+    let home = root.join("home");
+    fs::create_dir(&config).unwrap();
+    fs::create_dir(&home).unwrap();
+    fs::create_dir_all(data.join("sessions")).unwrap();
+    fs::write(config.join("init.lua"), fixture).unwrap();
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"));
+    command
+        .env_clear()
+        .env("HOME", &home)
+        .env("FIXTURE_LUA_ROOT", lua_dir())
+        .env("FIXTURE_PHASE", phase)
+        .env("NEFOR_LOG_STDERR", "1")
+        .current_dir(root)
+        .arg("--config")
+        .arg(config)
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("run")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    if let Some((id, bytes)) = seed {
+        command.env("FIXTURE_SESSION_ID", id);
+        fs::write(data.join("sessions").join(format!("{id}.jsonl")), bytes).unwrap();
+    }
+    let output = tokio::time::timeout(Duration::from_secs(8), command.output())
+        .await
+        .unwrap_or_else(|_| panic!("{phase}: fixture timeout"))
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{phase}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&fs::read(data.join(report)).unwrap_or_else(|err| {
+        panic!(
+            "{phase}: {err}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }))
+    .unwrap()
+}
+
 #[tokio::test]
 async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
-    use serde_json::{json, Value};
-    use std::{fs, path::Path, process::Stdio, time::Duration};
-
-    async fn observe(root: &Path, phase: &str, seed: Option<(&str, &[u8])>) -> Value {
-        let data = root.join("data");
-        let config = root.join("config");
-        let home = root.join("home");
-        fs::create_dir(&config).unwrap();
-        fs::create_dir(&home).unwrap();
-        fs::create_dir_all(data.join("sessions")).unwrap();
-        fs::write(
-            config.join("init.lua"),
-            include_str!("../../tests/lua/sessions/provider_ledger_process.lua"),
-        )
-        .unwrap();
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"));
-        command
-            .env_clear()
-            .env("HOME", &home)
-            .env("FIXTURE_LUA_ROOT", lua_dir())
-            .env("FIXTURE_PHASE", phase)
-            .env("NEFOR_LOG_STDERR", "1")
-            .current_dir(root)
-            .arg("--config")
-            .arg(config)
-            .arg("--data-dir")
-            .arg(&data)
-            .arg("run")
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
-        if let Some((id, bytes)) = seed {
-            command.env("FIXTURE_SESSION_ID", id);
-            fs::write(data.join("sessions").join(format!("{id}.jsonl")), bytes).unwrap();
-        }
-        let output = tokio::time::timeout(Duration::from_secs(8), command.output())
-            .await
-            .unwrap_or_else(|_| panic!("{phase}: fixture timeout"))
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{phase}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(
-            &fs::read(data.join("ledger-observed.json")).unwrap_or_else(|err| {
-                panic!(
-                    "{phase}: {err}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                )
-            }),
-        )
-        .unwrap()
-    }
-
+    use serde_json::json;
+    use std::fs;
+    let fixture = include_str!("../../tests/lua/sessions/provider_ledger_process.lua");
+    let report = "ledger-observed.json";
     let live_root = tempfile::tempdir().unwrap();
-    let live = observe(live_root.path(), "live", None).await;
+    let live = observe_session_file_actor(live_root.path(), "live", None, fixture, report).await;
     let id = live["session_id"].as_str().unwrap();
     let bytes = fs::read(
         live_root
@@ -2343,7 +2345,9 @@ async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
     let framed = tempfile::tempdir().unwrap();
     let cold = tempfile::tempdir().unwrap();
     for (phase, root) in [("framed", &framed), ("cold", &cold)] {
-        let actual = observe(root.path(), phase, Some((id, &bytes))).await;
+        let actual =
+            observe_session_file_actor(root.path(), phase, Some((id, &bytes)), fixture, report)
+                .await;
         assert_eq!(actual["session_id"], id);
         assert_ne!(actual["producer_id"], live["producer_id"]);
         assert_eq!(
@@ -2368,4 +2372,62 @@ async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
             "{phase}: historical contributions were emitted again"
         );
     }
+}
+
+#[tokio::test]
+async fn gate_instruction_memory_reopens_without_old_instruction_files() {
+    use std::fs;
+    let fixture = include_str!("../../tests/lua/sessions/gate_instructions_process.lua");
+    let live_root = tempfile::tempdir().unwrap();
+    let instruction_file = live_root.path().join("AGENTS.md");
+    fs::write(&instruction_file, "session-file witness instruction\n").unwrap();
+    let report = "observed.json";
+    let live = observe_session_file_actor(live_root.path(), "live", None, fixture, report).await;
+    assert_eq!(
+        live["native_calls"], 1,
+        "positive control: live gate egress"
+    );
+    assert_eq!(live["notices"], 1, "positive control: actual live reminder");
+    let reads = live["reads"].as_object().unwrap();
+    assert_eq!(reads.len(), 1);
+    assert!(reads
+        .iter()
+        .all(|(path, read)| path.ends_with("/AGENTS.md") && read == true));
+    assert_eq!(live["reminders"].as_object().unwrap().len(), 1);
+    let id = live["session_id"].as_str().unwrap();
+    let bytes = fs::read(
+        live_root
+            .path()
+            .join("data/sessions")
+            .join(format!("{id}.jsonl")),
+    )
+    .unwrap();
+    live_root.close().unwrap();
+    assert!(!instruction_file.exists());
+    let mut differences = Vec::new();
+    for phase in ["framed", "cold"] {
+        let root = tempfile::tempdir().unwrap();
+        let actual =
+            observe_session_file_actor(root.path(), phase, Some((id, &bytes)), fixture, report)
+                .await;
+        assert_eq!(actual["session_id"], id);
+        assert_ne!(actual["producer_id"], live["producer_id"]);
+        assert_eq!(
+            actual["native_calls"], 0,
+            "{phase}: historical invoke must be inert"
+        );
+        assert_eq!(
+            actual["notices"], 0,
+            "{phase}: reconstruction must not emit a fresh reminder"
+        );
+        for field in ["reads", "reminders"] {
+            if actual[field] != live[field] {
+                differences.push(format!(
+                    "{phase}: {field}: expected {}, observed {}",
+                    live[field], actual[field]
+                ));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
