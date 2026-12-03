@@ -509,7 +509,6 @@ if gate_err then return stop_startup(gate_err) end
 observe_action_scope = gate_spec.observe_action_scope
 
 local conversation_service = require("libs.conversation-manager.service").new()
-local conversation_reader = conversation_service:reader()
 local provider_specs = {}
 local provider = require("libs.compositors.provider")
 local function selected_provider()
@@ -533,7 +532,7 @@ for _, p in ipairs(cfg.providers or {}) do
       {
         translator = require("openai-provider").translator,
         selected_provider = selected_provider,
-        conversations = conversation_reader,
+        own_history = true, import_opening = private_channel and resume_id,
         project_skill_notice = project_skills,
       }
     )
@@ -549,7 +548,7 @@ for _, p in ipairs(cfg.providers or {}) do
         translator = require("openai-provider").translator,
         static_token = p.static_token,
         selected_provider = selected_provider,
-        conversations = conversation_reader,
+        own_history = true, import_opening = private_channel and resume_id,
         project_skill_notice = project_skills,
         request_additions = p.request_additions,
         usage = p.usage,
@@ -569,7 +568,7 @@ for _, p in ipairs(cfg.providers or {}) do
         translator = require("chatgpt-provider").translator,
         tool_gate = tool_settings.gate,
         selected_provider = selected_provider,
-        conversations = conversation_reader,
+        own_history = true, import_opening = private_channel and resume_id,
         project_skill_notice = project_skills,
         usage = p.usage,
       }
