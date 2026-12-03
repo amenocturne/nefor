@@ -100,6 +100,11 @@ Some("owned-child-deadline") => {
                     assert_eq!(bytes, " Ж\0raw \nfirst\nsecond\n".as_bytes());
                     std::fs::write(dir.join("received"), bytes).unwrap();
                 }
+                Some("owned-subscription-peer") => {
+                    println!("begin");
+                    io::stdout().flush().unwrap();
+                    assert_eq!(io::stdin().read_line(&mut String::new()).unwrap(), 0);
+                }
                 Some("owned-shutdown-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
                     std::fs::write(dir.join("peer-started"), []).unwrap();
@@ -165,6 +170,12 @@ Some("owned-child-deadline") => {
                         timeout(TEST_LIMIT, missing_tail_receipt(mode)).await.expect("attachment did not settle");
                         println!("ok: {mode} leaves attachment unknown, with no retry or readiness");
                     }
+                    timeout(TEST_LIMIT, real_live_subscription()).await.expect("live subscription did not settle");
+                    println!("ok: live attachment catches up identical occurrences at their canonical cutoffs");
+                    for mode in ["subscription-refused", "subscription-timeout", "subscription-eof"] {
+                        timeout(TEST_LIMIT, unconfirmed_live_subscription(mode)).await.expect("live attachment outcome did not settle");
+                        println!("ok: {mode} did not install a handler or retry");
+                    }
                     timeout(TEST_LIMIT, real_shutdown()).await.expect("detached shutdown did not settle");
                     println!("ok: owned Lua requested cooperative shutdown; receipt, OS waits and drain are separate");
                     for mode in ["shutdown-timeout", "shutdown-eof"] {
@@ -222,6 +233,8 @@ Some("owned-child-deadline") => {
             .join("tests/owned_lua_executor/config")
             .join(if mode.starts_with("delivery-") {
                 "delivery.lua"
+            } else if mode.starts_with("subscription-") {
+                "live_subscription.lua"
             } else if mode.starts_with("shutdown-") {
                 "shutdown.lua"
             } else if mode == "ingress" {
@@ -273,7 +286,10 @@ Some("owned-child-deadline") => {
                 engine_executable: "/bin/sh".into(),
                 append_budget: if matches!(
                     mode.as_str(),
-                    "tail-timeout" | "delivery-timeout" | "shutdown-timeout"
+                    "tail-timeout"
+                        | "delivery-timeout"
+                        | "shutdown-timeout"
+                        | "subscription-timeout"
                 ) {
                     Duration::from_millis(500)
                 } else {
@@ -319,6 +335,134 @@ Some("owned-child-deadline") => {
         })
         .await
         .unwrap_or_else(|_| panic!("missing marker {marker}"));
+    }
+
+    async fn real_live_subscription() {
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
+        let shutdown = broker.shutdown_handle();
+        let dir = tempfile::tempdir().unwrap();
+        let run = broker.run_with_config_boot(
+            name("config-lua"),
+            delivery_config(dir.path(), "subscription-real"),
+            vec![],
+            Duration::from_secs(2),
+        );
+        tokio::pin!(run);
+        tokio::select! {
+            end = &mut run => panic!("broker stopped before catch-up: {end:?}"),
+            () = wait_for_marker(dir.path(), "caught-up-without-append") => {}
+        }
+        assert!(dir.path().join("snapshot-observed").exists());
+        assert!(!dir.path().join("unexpected-handler").exists());
+        {
+            let state = shared.lock().unwrap();
+            let rows = &state.event_log;
+            assert_eq!(rows.len(), 4, "attachment appends no row");
+            assert!(rows[0].historical);
+            assert_eq!(rows[0].payload, rows[1].payload);
+            assert_eq!(rows[1].payload, rows[3].payload);
+            assert_eq!(rows[2].payload, "fence");
+        }
+        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
+        assert!(matches!(
+            end.unwrap(),
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                outcome: Some(ExitOutcome::CleanExit),
+                forced: false,
+                ..
+            })
+        ));
+    }
+
+    async fn unconfirmed_live_subscription(mode: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let transport = spawn_plugin(&PluginSpec {
+            name: name("controlled-subscription"),
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(delivery_config(dir.path(), mode)),
+        })
+        .unwrap();
+        let _terminate = transport.terminate;
+        let mut reads = BufReader::new(transport.reader).lines();
+        let mut writer = transport.writer;
+        let ready: Value =
+            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
+        let acceptance = envelope(
+            PluginName::engine(),
+            json!({"kind": "engine.executor.boot_accepted"}),
+        );
+        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
+        let live = |position, payload| {
+            log_delivery(json!({"phase": "live", "position": position,
+            "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": payload}}))
+        };
+        let trigger = live(1, "register");
+        writer
+            .write_all(format!("{acceptance}\n{marker}\n{trigger}\n").as_bytes())
+            .await
+            .unwrap();
+        let request: Value =
+            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            request["body"],
+            json!({"kind": "engine.executor.log_tail", "request_id": 1})
+        );
+        let response = |origin, request_id, admission| {
+            envelope(
+                origin,
+                json!({
+                    "kind": "engine.executor.log_tail_outcome", "request_id": request_id, "admission": admission
+                }),
+            )
+        };
+        for (origin, request_id) in [(PluginName::engine(), 2), (name("ordinary-peer"), 1)] {
+            let wrong = response(
+                origin,
+                request_id,
+                json!({"status": "attached", "through": 1}),
+            );
+            writer
+                .write_all(format!("{wrong}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        if mode == "subscription-refused" {
+            let refused = response(
+                PluginName::engine(),
+                1,
+                json!({"status": "invalid_request"}),
+            );
+            writer
+                .write_all(format!("{refused}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        if mode != "subscription-eof" {
+            wait_for_marker(dir.path(), "settled").await;
+            // Even a matching success after settlement must not install a handler.
+            let late = response(
+                PluginName::engine(),
+                1,
+                json!({"status": "attached", "through": 1}),
+            );
+            let later = live(2, "later");
+            writer
+                .write_all(format!("{late}\n{later}\n").as_bytes())
+                .await
+                .unwrap();
+            wait_for_marker(dir.path(), "later-dispatched").await;
+        }
+        drop(writer);
+        assert_eq!(
+            reads.next_line().await.unwrap(),
+            None,
+            "no retry or fallback append"
+        );
+        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
+        assert!(dir.path().join("settled").exists());
+        assert!(!dir.path().join("unexpected-handler").exists());
     }
 
     async fn real_shutdown() {

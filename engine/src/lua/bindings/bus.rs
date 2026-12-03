@@ -134,6 +134,15 @@ pub fn install_bus(
     subscriptions: SharedSubscriptions,
     log_len: impl Fn() -> mlua::Result<usize> + Send + Clone + 'static,
 ) -> mlua::Result<()> {
+    install_bus_with_attachment(lua, nefor_tbl, subscriptions, move |_, _| log_len())
+}
+
+pub(crate) fn install_bus_with_attachment(
+    lua: &Lua,
+    nefor_tbl: &Table,
+    subscriptions: SharedSubscriptions,
+    attachment: impl Fn(&Lua, bool) -> mlua::Result<usize> + Send + Clone + 'static,
+) -> mlua::Result<()> {
     let bus = lua.create_table()?;
 
     let register = move |lua: &Lua, pattern, handler, historical, with_index| {
@@ -143,7 +152,7 @@ pub fn install_bus(
             pattern,
             handler: Arc::new(lua.create_registry_value(handler)?),
             next_entry: 0,
-            attached_at: log_len()?,
+            attached_at: attachment(lua, historical)?,
         };
         let mut guard = match subscriptions.lock() {
             Ok(g) => g,

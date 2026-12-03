@@ -455,7 +455,8 @@ fn decode_executor_append(line: &str) -> Option<AppendOperation> {
             | REGISTER_PEER
             | REGISTER_OUTCOME
             | executor_boot::LOG_TAIL
-            | executor_boot::LOG_TAIL_RECEIPT,
+            | executor_boot::LOG_TAIL_RECEIPT
+            | executor_boot::LOG_TAIL_OUTCOME,
         ) => None,
         _ => Some(AppendOperation::Event(event)),
     }
@@ -1645,11 +1646,15 @@ impl Broker {
                             self.handle_executor_append(id, request_id, &line);
                         }
                     }
-                    Some(kind @ (DELIVER | PLUGINS | executor_shutdown::SHUTDOWN))
-                        if self
-                            .executor
-                            .as_ref()
-                            .is_some_and(|exec| exec.config_runtime.is_some()) =>
+                    Some(
+                        kind @ (DELIVER
+                        | PLUGINS
+                        | executor_shutdown::SHUTDOWN
+                        | executor_boot::LOG_TAIL),
+                    ) if self
+                        .executor
+                        .as_ref()
+                        .is_some_and(|exec| exec.config_runtime.is_some()) =>
                     {
                         if let Some(request_id) = body
                             .and_then(|b| b.get("request_id"))
@@ -1677,7 +1682,8 @@ impl Broker {
                         | REGISTER_PEER
                         | REGISTER_OUTCOME
                         | executor_boot::LOG_TAIL
-                        | executor_boot::LOG_TAIL_RECEIPT,
+                        | executor_boot::LOG_TAIL_RECEIPT
+                        | executor_boot::LOG_TAIL_OUTCOME,
                     ) => {}
                     _ if self
                         .executor
@@ -1802,6 +1808,29 @@ impl Broker {
                 ShutdownAdmission::InvalidRequest
             };
             self.reply_executor_shutdown(id, request_id, admission);
+            return;
+        }
+        if kind == executor_boot::LOG_TAIL {
+            use executor_boot::{LogTailAdmission, LogTailOutcome};
+            let admission = if !live {
+                LogTailAdmission::ReplayIncomplete
+            } else if LogTailRequest::decode(line).is_some() {
+                LogTailAdmission::Attached {
+                    through: lock_shared(&self.shared).event_log.len(),
+                }
+            } else {
+                LogTailAdmission::InvalidRequest
+            };
+            if let Ok(line) = (LogTailOutcome {
+                request_id,
+                admission,
+            })
+            .encode()
+            {
+                let _ = executor
+                    .writer
+                    .send(ConnectionOutbound::SendLosslessBatch(vec![line]));
+            }
             return;
         }
         if kind == PLUGINS {

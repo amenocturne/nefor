@@ -94,8 +94,6 @@ function dispatch(log)
         elseif row.payload == 'live-input' then
             assert(i == (fence and 4 or (mode == 'seeded' and 2 or 1)) and not row.historical)
             if fence then
-                local attached, why = pcall(nefor.bus.on_entry, function() mark('unexpected-handler') end)
-                assert(not attached and tostring(why):find('config boot is not open', 1, true))
                 observe('dispatch:live-input')
             end
             local ok, err = pcall(nefor.engine.seed_log, {})

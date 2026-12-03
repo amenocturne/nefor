@@ -202,6 +202,46 @@ impl LogTailReceipt {
     }
 }
 
+pub(super) const LOG_TAIL_OUTCOME: &str = "engine.executor.log_tail_outcome";
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum LogTailAdmission {
+    Attached { through: usize },
+    ReplayIncomplete,
+    InvalidRequest,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LogTailOutcome {
+    pub request_id: NonZeroU64,
+    pub admission: LogTailAdmission,
+}
+
+impl LogTailOutcome {
+    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+        let mut frame = body(LOG_TAIL_OUTCOME);
+        frame.insert("request_id".into(), self.request_id.get().into());
+        frame.insert("admission".into(), serde_json::json!(&self.admission));
+        executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line())
+    }
+
+    pub(super) fn decode(line: &str) -> Option<Self> {
+        let envelope = Envelope::parse_line(line).ok()?;
+        if envelope.from != PluginName::engine() {
+            return None;
+        }
+        let Body::Event(mut frame) = envelope.body else {
+            return None;
+        };
+        if frame.remove("kind")?.as_str()? != LOG_TAIL_OUTCOME {
+            return None;
+        }
+        serde_json::from_value(Value::Object(frame)).ok()
+    }
+}
+
 pub(crate) const BOOT_READY: &str = "engine.executor.boot_ready";
 pub(crate) const BOOT_ACCEPTED: &str = "engine.executor.boot_accepted";
 

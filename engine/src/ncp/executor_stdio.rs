@@ -15,7 +15,8 @@ use super::executor_append::{
     AppendMatcher, AppendOperation, AppendOutcome, BeginError, RawAppend, UnknownReason,
 };
 use super::executor_boot::{
-    LogTailReceipt, RegisterOutcome, RegisterReceipt, SeedOutcome, SeedReceipt,
+    LogTailAdmission, LogTailOutcome, LogTailReceipt, LogTailRequest, RegisterOutcome,
+    RegisterReceipt, SeedOutcome, SeedReceipt, LOG_TAIL, LOG_TAIL_OUTCOME,
 };
 use super::executor_delivery::{
     DeliveryOutcome, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER, DELIVERY_OUTCOME,
@@ -47,9 +48,11 @@ type Reply = Result<AppendOutcome, BeginError>;
 type DeliveryReply = Result<DeliveryOutcome, BeginError>;
 type PluginsReply = Result<Result<Vec<PluginName>, UnknownReason>, BeginError>;
 
+type LogTailReply = Result<Result<LogTailAdmission, UnknownReason>, BeginError>;
 type ShutdownReply = Result<Result<ShutdownAdmission, UnknownReason>, BeginError>;
 
 enum Operation {
+    LogTail(oneshot::Sender<LogTailReply>),
     Shutdown(i32, String, u64, oneshot::Sender<ShutdownReply>),
     Append(AppendOperation, oneshot::Sender<Reply>),
     Deliver(String, DirectedDelivery, oneshot::Sender<DeliveryReply>),
@@ -128,6 +131,14 @@ impl AppendClient {
     pub(crate) fn plugins_blocking(&self, deadline: Instant) -> PluginsReply {
         let (reply, result) = oneshot::channel();
         self.enqueue(Operation::Plugins(reply), deadline)?;
+        result
+            .blocking_recv()
+            .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
+    }
+
+    pub(crate) fn log_tail_blocking(&self, deadline: Instant) -> LogTailReply {
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Operation::LogTail(reply), deadline)?;
         result
             .blocking_recv()
             .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
@@ -356,6 +367,11 @@ fn boot_read_end(frame: Option<(ConnectionId, ConnectionInbound)>) -> StdioEnd {
 }
 
 enum PendingReply {
+    LogTail(
+        NonZeroU64,
+        oneshot::Sender<LogTailReply>,
+        Option<Result<LogTailAdmission, UnknownReason>>,
+    ),
     Shutdown(
         NonZeroU64,
         oneshot::Sender<ShutdownReply>,
@@ -388,6 +404,7 @@ impl Pending {
                 PendingReply::Append(_, outcome) => outcome.is_some(),
                 PendingReply::Deliver(_, _, outcome) => outcome.is_some(),
                 PendingReply::Plugins(_, _, outcome) => outcome.is_some(),
+                PendingReply::LogTail(_, _, outcome) => outcome.is_some(),
                 PendingReply::Shutdown(_, _, outcome) => outcome.is_some(),
             }
     }
@@ -404,6 +421,9 @@ impl Pending {
                 let _ = reply.send(Ok(outcome.unwrap_or(Err(UnknownReason::Disconnected))));
             }
             PendingReply::Plugins(_, reply, outcome) => {
+                let _ = reply.send(Ok(outcome.unwrap_or(Err(UnknownReason::Disconnected))));
+            }
+            PendingReply::LogTail(_, reply, outcome) => {
                 let _ = reply.send(Ok(outcome.unwrap_or(Err(UnknownReason::Disconnected))));
             }
             PendingReply::Deliver(_, reply, outcome) => {
@@ -426,6 +446,8 @@ fn is_runtime_control(line: &str) -> bool {
                     | PLUGINS_OUTCOME
                     | SHUTDOWN
                     | SHUTDOWN_OUTCOME
+                    | LOG_TAIL
+                    | LOG_TAIL_OUTCOME
             )
         )
     })
@@ -503,6 +525,7 @@ async fn drive(
                         PendingReply::Append(_, outcome) => *outcome = matcher.expire(Instant::now().into_std()),
                         PendingReply::Deliver(_, _, outcome) => *outcome = Some(DeliveryOutcome::Unknown(UnknownReason::Deadline)),
                         PendingReply::Plugins(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
+                        PendingReply::LogTail(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
                         PendingReply::Shutdown(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
                     }
                 }
@@ -536,6 +559,13 @@ async fn drive(
                             if id == connection && outcome.is_none() && Instant::now() < *deadline {
                                 if let Some(response) = PluginsResponse::decode(&line).filter(|response| response.request_id == *request_id) {
                                     *outcome = Some(Ok(response.names));
+                                }
+                            }
+                        }
+                        if let Some(Pending { deadline, reply: PendingReply::LogTail(request_id, _, outcome), .. }) = &mut pending {
+                            if id == connection && outcome.is_none() && Instant::now() < *deadline {
+                                if let Some(response) = LogTailOutcome::decode(&line).filter(|response| response.request_id == *request_id) {
+                                    *outcome = Some(Ok(response.admission));
                                 }
                             }
                         }
@@ -576,6 +606,10 @@ async fn drive(
                         Ok((id, line)) => (line, PendingReply::Plugins(id, reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },
+                    Operation::LogTail(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| LogTailRequest { request_id }.encode()) {
+                        Ok((id, line)) => (line, PendingReply::LogTail(id, reply, None)),
+                        Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
+                    },
                     Operation::Deliver(target, delivery, reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| DeliveryRequest { request_id, target, delivery }.encode()) {
                         Ok((id, line)) => (line, PendingReply::Deliver(id, reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
@@ -603,6 +637,9 @@ async fn drive(
                 let _ = reply.send(Err(BeginError::Closed));
             }
             Operation::Shutdown(_, _, _, reply) => {
+                let _ = reply.send(Err(BeginError::Closed));
+            }
+            Operation::LogTail(reply) => {
                 let _ = reply.send(Err(BeginError::Closed));
             }
             Operation::Plugins(reply) => {
