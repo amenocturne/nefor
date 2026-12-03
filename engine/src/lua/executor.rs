@@ -40,7 +40,7 @@ use super::{
 
 use crate::ncp::{
     connection::admit_frame,
-    executor_append::AppendOutcome,
+    executor_append::{encode_request, AppendOperation, AppendOutcome, RawAppend},
     executor_boot::{
         LogTailAdmission, LogTailRequest, RegisterOutcome, RegisterRequest, SeedOutcome,
         SeedRequest, SEED_UNAVAILABLE,
@@ -284,8 +284,10 @@ fn run_owner(
         install_defer(&lua, &engine, Arc::clone(&tasks))?;
     }
     let append = Arc::new(append);
+    let mut boot_append = None;
     let ready = if let Some((ready, boot_requests)) = boot {
         let next = Arc::new(AtomicU64::new(0));
+        boot_append = Some((boot_requests.clone(), Arc::clone(&next)));
         let seed_next = Arc::clone(&next);
         let seed = boot_requests.clone();
         install_seed(&lua, &engine, move |rows| {
@@ -399,11 +401,6 @@ fn run_owner(
     };
     let raw = Arc::clone(&append);
     install_send(&lua, &engine, move |lua, target, payload| {
-        if !log_is_live(lua) {
-            return Err(mlua::Error::runtime(
-                "append not submitted: ordered log is not live",
-            ));
-        }
         // Preflight native limits before JSON encoding; the broker still
         // validates and commits at the same point as embedded send.
         let payload = match admit_frame(payload) {
@@ -414,7 +411,35 @@ fn run_owner(
             SendTarget::Broadcast => None,
             SendTarget::Targeted(name) => Some(name.as_str().to_owned()),
         };
-        match raw.raw_append_blocking(payload, target, Instant::now() + append_budget) {
+        let outcome = if log_is_live(lua) {
+            raw.raw_append_blocking(payload, target, Instant::now() + append_budget)
+        } else if let Some((requests, next)) = boot_append
+            .as_ref()
+            .filter(|_| lua.app_data_ref::<SubscriptionPhase>().is_none())
+        {
+            let (reply, result) = oneshot::channel();
+            submit_boot(
+                requests,
+                next,
+                append_budget,
+                "append",
+                BootReply::RawAppend(reply),
+                |id| {
+                    encode_request(
+                        id.get(),
+                        AppendOperation::Raw(RawAppend { payload, target }),
+                    )
+                },
+            )?;
+            Ok(result.blocking_recv().map_err(|_| {
+                mlua::Error::runtime("append admission unknown: no matching boot receipt")
+            })?)
+        } else {
+            return Err(mlua::Error::runtime(
+                "append not submitted: ordered log is not live",
+            ));
+        };
+        match outcome {
             Ok(AppendOutcome::Appended(position)) => usize::try_from(position.get())
                 .map(Ok)
                 .map_err(|_| mlua::Error::runtime("append admission unknown: invalid position")),

@@ -74,7 +74,11 @@ end
 for _, marker in ipairs({'launched', 'second-launched', 'caller-launched'}) do
     assert(io.open(dir .. '/' .. marker, 'r') == nil)
 end
-assert(not pcall(nefor.engine.try_send, 'not a boot operation'))
+if mode == 'fresh' or mode == 'error' then
+    local position = assert(nefor.engine.try_send_indexed('boot-effect', 'fixture-target'))
+    assert(position == 1)
+    assert(not pcall(nefor.engine.seed_log, {saved}))
+end
 print('config diagnostics are not NCP')
 local actions = dofile(NEFOR_CONFIG_DIR .. '/setup.lua')
 for _, run in ipairs(actions) do run(dir) end
@@ -91,8 +95,11 @@ function dispatch(log)
             assert(i == 1 and (mode == 'seeded' or fence))
             assert(row.ts == saved.ts)
             assert(row.historical and row.origin == 'config-input' and row.target == 'saved-peer')
+        elseif row.payload == 'boot-effect' then
+            assert(mode == 'fresh' and i == 1 and not row.historical)
+            assert(row.origin == 'step' and row.target == 'fixture-target')
         elseif row.payload == 'live-input' then
-            assert(i == (fence and 4 or (mode == 'seeded' and 2 or 1)) and not row.historical)
+            assert(i == (fence and 4 or ((mode == 'seeded' or mode == 'fresh') and 2 or 1)) and not row.historical)
             if fence then
                 observe('dispatch:live-input')
             end

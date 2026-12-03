@@ -41,6 +41,7 @@ pub(crate) enum BootReply {
     },
     Register(oneshot::Sender<RegisterOutcome>),
     LogTail(oneshot::Sender<usize>),
+    RawAppend(oneshot::Sender<AppendOutcome>),
 }
 
 type Reply = Result<AppendOutcome, BeginError>;
@@ -331,6 +332,11 @@ async fn drive_boot_request(
         return Err(StdioEnd::BootRequestDeadline);
     }
     match reply {
+        BootReply::RawAppend(reply) => {
+            let outcome = super::executor_append::decode_receipt(&line, id.get(), true)
+                .ok_or(StdioEnd::BootProtocol)?;
+            let _ = reply.send(outcome);
+        }
         BootReply::Seed { through, reply } => {
             let receipt = SeedReceipt::decode(&line)
                 .filter(|receipt| receipt.request_id == id)

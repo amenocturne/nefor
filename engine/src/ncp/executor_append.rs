@@ -29,14 +29,14 @@ pub(super) fn executor_line(mut line: String) -> Result<String, AdmissionError> 
     Ok(line)
 }
 
-pub(super) enum AppendOperation {
+pub(crate) enum AppendOperation {
     Event(Map<String, Value>),
     Raw(RawAppend),
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RawAppend {
+pub(crate) struct RawAppend {
     pub payload: String,
     pub target: Option<String>,
 }
@@ -145,28 +145,8 @@ impl AppendMatcher {
             return Err(BeginError::Expired);
         }
         let id = self.last_id.checked_add(1).ok_or(BeginError::Exhausted)?;
-        let mut body = Map::from_iter([
-            ("kind".into(), EXECUTOR_APPEND.into()),
-            ("request_id".into(), id.into()),
-        ]);
-        let raw = match operation {
-            AppendOperation::Event(event) => {
-                body.insert("event".into(), Value::Object(event));
-                false
-            }
-            AppendOperation::Raw(send) => {
-                body.insert("raw".into(), serde_json::json!(send));
-                true
-            }
-        };
-        let encoded = PluginOutgoing::event(body).to_line();
-        let line = if raw {
-            executor_line(encoded)?
-        } else {
-            let mut line = admit_frame(encoded)?;
-            line.push('\n');
-            line
-        };
+        let raw = matches!(&operation, AppendOperation::Raw(_));
+        let line = encode_request(id, operation)?;
         self.last_id = id;
         self.pending = Some(Pending { id, raw, deadline });
         Ok(line)
@@ -236,38 +216,71 @@ impl AppendMatcher {
 
     fn receipt(&self, line: &str) -> Option<AppendOutcome> {
         let pending = self.pending.as_ref()?;
-        let envelope = Envelope::parse_line(line).ok()?;
-        let Body::Event(body) = envelope.body else {
-            return None;
-        };
-        if envelope.from != PluginName::engine()
-            || body.get("request_id")?.as_u64()? != pending.id
-            || body.len() != 3
-        {
-            return None;
+        decode_receipt(line, pending.id, pending.raw)
+    }
+}
+
+pub(crate) fn encode_request(
+    id: u64,
+    operation: AppendOperation,
+) -> Result<String, AdmissionError> {
+    let mut body = Map::from_iter([
+        ("kind".into(), EXECUTOR_APPEND.into()),
+        ("request_id".into(), id.into()),
+    ]);
+    let raw = match operation {
+        AppendOperation::Event(event) => {
+            body.insert("event".into(), Value::Object(event));
+            false
         }
-        let outcome = body.get("outcome")?.as_object()?;
-        if outcome.len() != 2 {
-            return None;
+        AppendOperation::Raw(send) => {
+            body.insert("raw".into(), serde_json::json!(send));
+            true
         }
-        match outcome.get("kind")?.as_str()? {
-            "appended" => {
-                NonZeroU64::new(outcome.get("position")?.as_u64()?).map(AppendOutcome::Appended)
-            }
-            "raw_rejected" if pending.raw => {
-                let error = serde_json::from_value(outcome.get("error")?.clone()).ok()?;
-                match error {
-                    AdmissionError::InvalidFraming | AdmissionError::FrameTooLarge { .. } => {
-                        Some(AppendOutcome::RawRejected(error))
-                    }
-                    _ => None,
+    };
+    let encoded = PluginOutgoing::event(body).to_line();
+    if raw {
+        executor_line(encoded)
+    } else {
+        let mut line = admit_frame(encoded)?;
+        line.push('\n');
+        Ok(line)
+    }
+}
+
+pub(super) fn decode_receipt(line: &str, id: u64, raw: bool) -> Option<AppendOutcome> {
+    let envelope = Envelope::parse_line(line).ok()?;
+    let Body::Event(body) = envelope.body else {
+        return None;
+    };
+    if envelope.from != PluginName::engine()
+        || body.get("request_id")?.as_u64()? != id
+        || body.len() != 3
+        || body.get("kind")?.as_str()? != EXECUTOR_APPEND_OUTCOME
+    {
+        return None;
+    }
+    let outcome = body.get("outcome")?.as_object()?;
+    if outcome.len() != 2 {
+        return None;
+    }
+    match outcome.get("kind")?.as_str()? {
+        "appended" => {
+            NonZeroU64::new(outcome.get("position")?.as_u64()?).map(AppendOutcome::Appended)
+        }
+        "raw_rejected" if raw => {
+            let error = serde_json::from_value(outcome.get("error")?.clone()).ok()?;
+            match error {
+                AdmissionError::InvalidFraming | AdmissionError::FrameTooLarge { .. } => {
+                    Some(AppendOutcome::RawRejected(error))
                 }
+                _ => None,
             }
-            "rejected" => Some(AppendOutcome::Rejected(
-                outcome.get("reason")?.as_str()?.to_owned(),
-            )),
-            _ => None,
         }
+        "rejected" => Some(AppendOutcome::Rejected(
+            outcome.get("reason")?.as_str()?.to_owned(),
+        )),
+        _ => None,
     }
 }
 

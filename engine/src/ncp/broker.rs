@@ -430,15 +430,39 @@ pub struct Broker {
     abnormal_exits: Arc<std::sync::Mutex<Vec<(String, &'static str)>>>,
 }
 
-fn decode_executor_append(line: &str) -> Option<AppendOperation> {
+fn raw_append_outcome(shared: &Mutex<BrokerShared>, raw: RawAppend, ts: &Timestamp) -> Value {
+    match raw.target.map(PluginName::new).transpose() {
+        Ok(target) => match append_step(shared, target, raw.payload, ts) {
+            Ok(position) => json!({"kind": "appended", "position": position}),
+            Err(error) => json!({"kind": "raw_rejected", "error": error}),
+        },
+        Err(_) => json!({"kind": "rejected", "reason": "invalid_request"}),
+    }
+}
+
+fn append_receipt(id: NonZeroU64, ts: Timestamp, outcome: Value) -> String {
+    Envelope::event(
+        PluginName::engine(),
+        ts,
+        serde_json::Map::from_iter([
+            ("kind".into(), EXECUTOR_APPEND_OUTCOME.into()),
+            ("request_id".into(), id.get().into()),
+            ("outcome".into(), outcome),
+        ]),
+    )
+    .to_line()
+}
+
+fn decode_executor_append(line: &str) -> Option<(NonZeroU64, AppendOperation)> {
     let Body::Event(mut request) = PluginOutgoing::parse_line(line).ok()?.body else {
         return None;
     };
     if request.len() != 3 || request.get("kind")?.as_str()? != EXECUTOR_APPEND {
         return None;
     }
+    let id = NonZeroU64::new(request.get("request_id")?.as_u64()?)?;
     if let Some(raw) = request.remove("raw") {
-        return serde_json::from_value(raw).ok().map(AppendOperation::Raw);
+        return Some((id, AppendOperation::Raw(serde_json::from_value(raw).ok()?)));
     }
     let Value::Object(event) = request.remove("event")? else {
         return None;
@@ -458,7 +482,7 @@ fn decode_executor_append(line: &str) -> Option<AppendOperation> {
             | executor_boot::LOG_TAIL_RECEIPT
             | executor_boot::LOG_TAIL_OUTCOME,
         ) => None,
-        _ => Some(AppendOperation::Event(event)),
+        _ => Some((id, AppendOperation::Event(event))),
     }
 }
 
@@ -972,11 +996,20 @@ impl Broker {
             } else {
                 None
             };
+            let append = if seed.is_none() && registration.is_none() && log_tail.is_none() {
+                match decode_executor_append(&line) {
+                    Some((id, AppendOperation::Raw(raw))) => Some((id, raw)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let id = seed
                 .as_ref()
                 .map(|request| request.request_id)
                 .or_else(|| registration.as_ref().map(|request| request.request_id))
                 .or_else(|| log_tail.as_ref().map(|request| request.request_id))
+                .or_else(|| append.as_ref().map(|(id, _)| *id))
                 .ok_or(ConfigBootFailure::WrongFrame)?;
             if last_request.is_some_and(|last| id <= last) {
                 return Err(ConfigBootFailure::WrongFrame);
@@ -985,7 +1018,11 @@ impl Broker {
             if tokio::time::Instant::now() >= deadline {
                 return Err(ConfigBootFailure::Deadline);
             }
-            let receipt = if let Some(mut request) = seed {
+            let receipt = if let Some((_, raw)) = append {
+                let ts = Timestamp::now();
+                let outcome = raw_append_outcome(&self.shared, raw, &ts);
+                append_receipt(id, ts, outcome)
+            } else if let Some(mut request) = seed {
                 for row in &mut request.rows {
                     row.historical = true;
                 }
@@ -1891,7 +1928,7 @@ impl Broker {
         }
         executor.last_append_id = Some(request_id);
         let ts = Timestamp::now();
-        let outcome = match decode_executor_append(line) {
+        let outcome = match decode_executor_append(line).map(|(_, operation)| operation) {
             _ if executor
                 .replay
                 .as_ref()
@@ -1906,35 +1943,17 @@ impl Broker {
                     Err(_) => json!({"kind": "rejected", "reason": "invalid_frame"}),
                 }
             }
-            Some(AppendOperation::Raw(RawAppend { payload, target }))
-                if executor.replay.is_some() =>
-            {
-                match target.map(PluginName::new).transpose() {
-                    Ok(target) => match append_step(&self.shared, target, payload, &ts) {
-                        Ok(position) => json!({"kind": "appended", "position": position}),
-                        Err(error) => json!({"kind": "raw_rejected", "error": error}),
-                    },
-                    Err(_) => json!({"kind": "rejected", "reason": "invalid_request"}),
-                }
+            Some(AppendOperation::Raw(raw)) if executor.replay.is_some() => {
+                raw_append_outcome(&self.shared, raw, &ts)
             }
             _ => json!({"kind": "rejected", "reason": "invalid_request"}),
         };
-        let reply = Envelope::event(
-            PluginName::engine(),
-            ts,
-            serde_json::Map::from_iter([
-                ("kind".into(), EXECUTOR_APPEND_OUTCOME.into()),
-                ("request_id".into(), request_id.get().into()),
-                ("outcome".into(), outcome),
-            ]),
-        );
+        let reply = append_receipt(request_id, ts, outcome);
         // Reply on this launch's writer, not a name-based route. Failure
         // never rolls back the append or triggers another send.
         let _ = executor
             .writer
-            .send(ConnectionOutbound::Send(with_trailing_newline(
-                reply.to_line(),
-            )));
+            .send(ConnectionOutbound::Send(with_trailing_newline(reply)));
     }
 
     async fn handle_reader_closes(&mut self, closed_msgs: Vec<(ConnectionId, ReaderEnd)>) {

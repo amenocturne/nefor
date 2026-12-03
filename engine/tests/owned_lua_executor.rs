@@ -44,6 +44,11 @@ mod unix {
         time::timeout,
     };
 
+    mod example_agent {
+        include!("owned_lua_executor/example_agent.rs");
+    }
+    use example_agent::{example_agent, example_agent_child};
+
     const TEST_LIMIT: Duration = Duration::from_secs(10);
 
     const RAW_API: &str = include_str!("owned_lua_executor/raw_api.lua");
@@ -165,6 +170,8 @@ Some("owned-child-deadline") => {
                     assert_eq!(line, "finish\n");
                     std::process::exit(19);
                 }
+                Some("example-agent-child") => example_agent_child().await,
+                Some("example-agent") => example_agent().await,
                 Some("owned-config-child") => config_child().await,
                 Some("owned-config-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
@@ -244,6 +251,28 @@ Some("owned-child-deadline") => {
         });
     }
 
+    fn protocol_pipes() -> (pipe::Receiver, pipe::Sender) {
+        let input = io::stdin().as_fd().try_clone_to_owned().unwrap();
+        let output = io::stdout().as_fd().try_clone_to_owned().unwrap();
+        let null = std::fs::File::open("/dev/null").unwrap();
+        use std::os::fd::AsRawFd;
+        // SAFETY: the explicit child is still single-threaded; retain the
+        // private pipe handles and reserve ordinary stdio for Lua diagnostics.
+        unsafe {
+            assert_eq!(
+                libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO),
+                libc::STDIN_FILENO
+            );
+            assert_eq!(
+                libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO),
+                libc::STDOUT_FILENO
+            );
+        }
+        let reader = pipe::Receiver::from_owned_fd(input).unwrap();
+        let writer = pipe::Sender::from_owned_fd(output).unwrap();
+        (reader, writer)
+    }
+
     async fn config_child() {
         let mut args = std::env::args().skip(2);
         let dir = std::path::PathBuf::from(args.next().unwrap());
@@ -275,24 +304,7 @@ Some("owned-child-deadline") => {
             } else {
                 "init.lua"
             });
-        let input = io::stdin().as_fd().try_clone_to_owned().unwrap();
-        let output = io::stdout().as_fd().try_clone_to_owned().unwrap();
-        let null = std::fs::File::open("/dev/null").unwrap();
-        use std::os::fd::AsRawFd;
-        // SAFETY: the explicit child is still single-threaded; retain the
-        // private pipe handles and reserve ordinary stdio for Lua diagnostics.
-        unsafe {
-            assert_eq!(
-                libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO),
-                libc::STDIN_FILENO
-            );
-            assert_eq!(
-                libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO),
-                libc::STDOUT_FILENO
-            );
-        }
-        let reader = pipe::Receiver::from_owned_fd(input).unwrap();
-        let writer = pipe::Sender::from_owned_fd(output).unwrap();
+        let (reader, writer) = protocol_pipes();
         let end = executor::run_config(
             Box::pin(reader),
             Box::pin(writer),
@@ -1210,7 +1222,7 @@ Some("owned-child-deadline") => {
             } else if mode == "seeded" {
                 vec!["saved", "live-input", "live-effect"]
             } else {
-                vec!["live-input", "live-effect"]
+                vec!["boot-effect", "live-input", "live-effect"]
             };
             assert_eq!(payloads, expected);
         } else {
@@ -1243,6 +1255,13 @@ Some("owned-child-deadline") => {
                 };
                 assert_eq!(row.payload, "saved");
                 assert!(row.historical);
+            } else if mode == "error" {
+                let [row] = state.event_log.as_slice() else {
+                    panic!("expected one confirmed boot append");
+                };
+                assert_eq!(row.payload, "boot-effect");
+                assert_eq!(row.target.as_ref().unwrap().as_str(), "fixture-target");
+                assert!(!row.historical);
             } else {
                 assert!(state.event_log.is_empty());
             }
