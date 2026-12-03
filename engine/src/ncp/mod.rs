@@ -29,6 +29,7 @@ pub mod connection;
 pub mod error;
 pub mod executor_append;
 pub(crate) mod executor_boot;
+pub(crate) mod executor_delivery;
 pub(crate) mod executor_replay;
 pub mod executor_stdio;
 pub mod runner;

@@ -16,6 +16,9 @@ use super::executor_append::{
 use super::executor_boot::{
     LogTailReceipt, RegisterOutcome, RegisterReceipt, SeedOutcome, SeedReceipt,
 };
+use super::executor_delivery::{
+    DeliveryOutcome, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER, DELIVERY_OUTCOME,
+};
 use super::transport::{BoxedReader, BoxedWriter};
 
 pub(crate) struct BootRequest {
@@ -36,14 +39,20 @@ pub(crate) enum BootReply {
 
 type Reply = Result<AppendOutcome, BeginError>;
 
+type DeliveryReply = Result<DeliveryOutcome, BeginError>;
+
+enum Operation {
+    Append(AppendOperation, oneshot::Sender<Reply>),
+    Deliver(String, DirectedDelivery, oneshot::Sender<DeliveryReply>),
+}
+
 struct Request {
-    operation: AppendOperation,
+    operation: Operation,
     deadline: Instant,
-    reply: oneshot::Sender<Reply>,
     slot: OwnedSemaphorePermit,
 }
 
-/// The append handle can be used while the driver and delivery consumer run
+/// This request handle can be used while the driver and delivery consumer run
 /// independently. Dropping a reply receiver does not cancel its submission.
 pub struct AppendClient {
     requests: mpsc::Sender<Request>,
@@ -88,6 +97,25 @@ impl AppendClient {
         operation: AppendOperation,
         deadline: Instant,
     ) -> Result<oneshot::Receiver<Reply>, BeginError> {
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Operation::Append(operation, reply), deadline)?;
+        Ok(result)
+    }
+
+    pub(crate) fn deliver_blocking(
+        &self,
+        target: String,
+        delivery: DirectedDelivery,
+        deadline: Instant,
+    ) -> DeliveryReply {
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Operation::Deliver(target, delivery, reply), deadline)?;
+        result
+            .blocking_recv()
+            .unwrap_or(Ok(DeliveryOutcome::Unknown(UnknownReason::Disconnected)))
+    }
+
+    fn enqueue(&self, operation: Operation, deadline: Instant) -> Result<(), BeginError> {
         if self.requests.is_closed() {
             return Err(BeginError::Closed);
         }
@@ -97,19 +125,16 @@ impl AppendClient {
                 TryAcquireError::Closed => BeginError::Closed,
                 TryAcquireError::NoPermits => BeginError::Pending,
             })?;
-        let (reply, result) = oneshot::channel();
         self.requests
             .try_send(Request {
                 operation,
                 deadline,
-                reply,
                 slot,
             })
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Closed(_) => BeginError::Closed,
                 mpsc::error::TrySendError::Full(_) => BeginError::Pending,
-            })?;
-        Ok(result)
+            })
     }
 }
 
@@ -183,6 +208,7 @@ impl ExecutorStdio {
             requests,
             deliveries,
         } = self;
+        let config = boot.is_some();
         let connection = ConnectionId::next();
         let (tx, rx) = mpsc::channel(1);
         let read = run_framed_reader(connection, reader, tx);
@@ -219,7 +245,7 @@ impl ExecutorStdio {
                     other => return boot_read_end(other),
                 }
             }
-            drive(connection, writer, requests, deliveries, rx).await
+            drive(connection, writer, requests, deliveries, rx, config).await
         };
         tokio::pin!(drive);
         tokio::select! {
@@ -297,19 +323,78 @@ fn boot_read_end(frame: Option<(ConnectionId, ConnectionInbound)>) -> StdioEnd {
     }
 }
 
+enum PendingReply {
+    Append(oneshot::Sender<Reply>, Option<AppendOutcome>),
+    Deliver(
+        NonZeroU64,
+        oneshot::Sender<DeliveryReply>,
+        Option<DeliveryOutcome>,
+    ),
+}
+
 struct Pending {
     deadline: Instant,
-    reply: oneshot::Sender<Reply>,
+    reply: PendingReply,
     slot: OwnedSemaphorePermit,
     write: Option<WriteFrame>,
-    outcome: Option<AppendOutcome>,
 }
 
 impl Pending {
-    fn complete(self, outcome: AppendOutcome) {
-        drop(self.slot);
-        let _ = self.reply.send(Ok(outcome));
+    fn settled(&self) -> bool {
+        self.write.is_none()
+            && match &self.reply {
+                PendingReply::Append(_, outcome) => outcome.is_some(),
+                PendingReply::Deliver(_, _, outcome) => outcome.is_some(),
+            }
     }
+
+    fn complete(self) {
+        drop(self.slot);
+        match self.reply {
+            PendingReply::Append(reply, outcome) => {
+                let _ = reply.send(Ok(
+                    outcome.unwrap_or(AppendOutcome::Unknown(UnknownReason::Disconnected))
+                ));
+            }
+            PendingReply::Deliver(_, reply, outcome) => {
+                let _ = reply.send(Ok(
+                    outcome.unwrap_or(DeliveryOutcome::Unknown(UnknownReason::Disconnected))
+                ));
+            }
+        }
+    }
+}
+
+fn is_delivery_control(line: &str) -> bool {
+    serde_json::from_str::<Value>(line).ok().is_some_and(|env| {
+        matches!(
+            env["body"]["kind"].as_str(),
+            Some(DELIVER | DELIVERY_OUTCOME)
+        )
+    })
+}
+
+fn begin_delivery(
+    last_id: &mut u64,
+    target: String,
+    delivery: DirectedDelivery,
+    deadline: Instant,
+) -> Result<(NonZeroU64, String), BeginError> {
+    if Instant::now() >= deadline {
+        return Err(BeginError::Expired);
+    }
+    let request_id = last_id
+        .checked_add(1)
+        .and_then(NonZeroU64::new)
+        .ok_or(BeginError::Exhausted)?;
+    let line = DeliveryRequest {
+        request_id,
+        target,
+        delivery,
+    }
+    .encode()?;
+    *last_id = request_id.get();
+    Ok((request_id, line))
 }
 
 struct WriteFrame {
@@ -341,19 +426,18 @@ async fn drive(
     mut requests: mpsc::Receiver<Request>,
     deliveries: mpsc::Sender<String>,
     mut frames: mpsc::Receiver<(ConnectionId, ConnectionInbound)>,
+    config: bool,
 ) -> StdioEnd {
     let mut writer = Some(writer);
     let mut matcher = AppendMatcher::new(connection);
     let mut pending: Option<Pending> = None;
+    let mut last_delivery_id = 0;
     let end = loop {
-        if let Some(mut active) = pending.take() {
-            if active.write.is_none() {
-                if let Some(outcome) = active.outcome.take() {
-                    active.complete(outcome);
-                    continue;
-                }
+        if pending.as_ref().is_some_and(Pending::settled) {
+            if let Some(active) = pending.take() {
+                active.complete();
             }
-            pending = Some(active);
+            continue;
         }
         let deadline = pending.as_ref().map(|p| p.deadline);
         let accepting = pending.is_none() && writer.is_some();
@@ -364,7 +448,10 @@ async fn drive(
             () = async { if let Some(at) = deadline { sleep_until(at).await; } }, if deadline.is_some() => {
                 if let Some(active) = pending.as_mut() {
                     if active.write.is_some() { break StdioEnd::WriteDeadline; }
-                    active.outcome = matcher.expire(Instant::now().into_std());
+                    match &mut active.reply {
+                        PendingReply::Append(_, outcome) => *outcome = matcher.expire(Instant::now().into_std()),
+                        PendingReply::Deliver(_, _, outcome) => *outcome = Some(DeliveryOutcome::Unknown(UnknownReason::Deadline)),
+                    }
                 }
             }
             result = async { match (write, writer.as_mut()) {
@@ -377,9 +464,19 @@ async fn drive(
             () = deliveries.closed() => break StdioEnd::DeliveryClosed,
             frame = frames.recv() => match frame {
                 Some((id, ConnectionInbound::Line(line))) => {
+                    if config && is_delivery_control(&line) {
+                        if let Some(Pending { deadline, reply: PendingReply::Deliver(request_id, _, outcome), .. }) = &mut pending {
+                            if id == connection && outcome.is_none() && Instant::now() < *deadline {
+                                if let Some(response) = DeliveryResponse::decode(&line).filter(|response| response.request_id == *request_id) {
+                                    *outcome = Some(DeliveryOutcome::Admission(response.admission));
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let observed = matcher.observe(id, &line, Instant::now().into_std());
                     if let Some(outcome) = observed.settlement {
-                        if let Some(active) = &mut pending { active.outcome = Some(outcome); }
+                        if let Some(Pending { reply: PendingReply::Append(_, result), .. }) = &mut pending { *result = Some(outcome); }
                     }
                     if observed.delivery.is_some() {
                         match deliveries.try_send(line) {
@@ -393,22 +490,25 @@ async fn drive(
                 None => break StdioEnd::Read(ReaderEnd::Eof),
             },
             request = requests.recv(), if accepting => {
-                let Some(Request { operation, deadline, reply, slot }) = request else {
+                let Some(Request { operation, deadline, slot }) = request else {
                     // Close only the write half. Trailing ordinary deliveries
                     // still arrive in order until the peer closes stdout.
                     writer = None;
                     continue;
                 };
-                match matcher.begin_operation(operation, Instant::now().into_std(), deadline.into_std()) {
-                    Ok(line) => pending = Some(Pending {
-                        reply, slot, deadline, outcome: None,
-                        write: Some(WriteFrame { line, offset: 0 }),
-                    }),
-                    Err(error) => {
-                        drop(slot);
-                        let _ = reply.send(Err(error));
-                    }
-                }
+                let (line, reply) = match operation {
+                    Operation::Append(operation, reply) => match matcher.begin_operation(operation, Instant::now().into_std(), deadline.into_std()) {
+                        Ok(line) => (line, PendingReply::Append(reply, None)),
+                        Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
+                    },
+                    Operation::Deliver(target, delivery, reply) => match begin_delivery(&mut last_delivery_id, target, delivery, deadline) {
+                        Ok((id, line)) => (line, PendingReply::Deliver(id, reply, None)),
+                        Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
+                    },
+                };
+                pending = Some(Pending {
+                    reply, slot, deadline, write: Some(WriteFrame { line, offset: 0 }),
+                });
             }
         }
     };
@@ -417,15 +517,20 @@ async fn drive(
     // A buffered prefix is not a usable continuation after transport loss.
     drop(deliveries);
     if let Some(mut active) = pending {
-        let outcome = active
-            .outcome
-            .take()
-            .or_else(|| matcher.disconnect(connection, Instant::now().into_std()))
-            .unwrap_or(AppendOutcome::Unknown(UnknownReason::Disconnected));
-        active.complete(outcome);
+        if let PendingReply::Append(_, outcome @ None) = &mut active.reply {
+            *outcome = matcher.disconnect(connection, Instant::now().into_std());
+        }
+        active.complete();
     }
     while let Ok(request) = requests.try_recv() {
-        let _ = request.reply.send(Err(BeginError::Closed));
+        match request.operation {
+            Operation::Append(_, reply) => {
+                let _ = reply.send(Err(BeginError::Closed));
+            }
+            Operation::Deliver(_, _, reply) => {
+                let _ = reply.send(Err(BeginError::Closed));
+            }
+        }
     }
     end
 }

@@ -91,6 +91,15 @@ Some("owned-child-deadline") => {
                         assert!(matches!(end, LuaExecutorEnd::CallbackStopped));
                     }
                 }
+                Some("owned-delivery-peer") => {
+                    let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
+                    println!("route");
+                    io::stdout().flush().unwrap();
+                    let mut bytes = Vec::new();
+                    io::Read::read_to_end(&mut io::stdin(), &mut bytes).unwrap();
+                    assert_eq!(bytes, " Ж\0raw \nfirst\nsecond\n".as_bytes());
+                    std::fs::write(dir.join("received"), bytes).unwrap();
+                }
                 Some("owned-config-child") => config_child().await,
                 Some("owned-config-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
@@ -120,6 +129,12 @@ Some("owned-child-deadline") => {
                     for mode in ["tail-eof", "tail-timeout"] {
                         timeout(TEST_LIMIT, missing_tail_receipt(mode)).await.expect("attachment did not settle");
                         println!("ok: {mode} leaves attachment unknown, with no retry or readiness");
+                    }
+                    timeout(TEST_LIMIT, real_directed_delivery()).await.expect("directed admission did not settle");
+                    println!("ok: real Lua directed single/batch, typed refusals, exact peer bytes and no delivery rows");
+                    for mode in ["delivery-controlled", "delivery-eof", "delivery-timeout"] {
+                        timeout(TEST_LIMIT, controlled_directed_delivery(mode)).await.expect("controlled delivery did not settle");
+                        println!("ok: {mode} correlates only actual outcomes, without retry or callback reentry");
                     }
                     timeout(TEST_LIMIT, raw_send_parity()).await.expect("raw send parity did not finish");
                     println!("ok: same embedded and detached Lua send contract, ordered rows and exact targeted bytes");
@@ -159,7 +174,12 @@ Some("owned-child-deadline") => {
             expected_cwd
         );
         let init = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/owned_lua_executor/config/init.lua");
+            .join("tests/owned_lua_executor/config")
+            .join(if mode.starts_with("delivery-") {
+                "delivery.lua"
+            } else {
+                "init.lua"
+            });
         let input = io::stdin().as_fd().try_clone_to_owned().unwrap();
         let output = io::stdout().as_fd().try_clone_to_owned().unwrap();
         let null = std::fs::File::open("/dev/null").unwrap();
@@ -200,7 +220,7 @@ Some("owned-child-deadline") => {
             ExecutorConfig {
                 data_dir: DataDir::new(dir),
                 engine_executable: "/bin/sh".into(),
-                append_budget: if mode == "tail-timeout" {
+                append_budget: if matches!(mode.as_str(), "tail-timeout" | "delivery-timeout") {
                     Duration::from_millis(500)
                 } else {
                     Duration::from_secs(2)
@@ -220,6 +240,167 @@ Some("owned-child-deadline") => {
             }
             other => panic!("unexpected config executor end: {other:?}"),
         }
+    }
+
+    fn delivery_config(dir: &std::path::Path, mode: &str) -> Vec<String> {
+        let mut command = argv("owned-config-child");
+        command.extend([
+            dir.display().to_string(),
+            mode.into(),
+            std::env::current_dir()
+                .unwrap()
+                .canonicalize()
+                .unwrap()
+                .display()
+                .to_string(),
+        ]);
+        command
+    }
+
+    async fn real_directed_delivery() {
+        let (shared, _, broker) = fixture_broker(
+            r#"
+            function dispatch(log) end
+            function invoke_from_plugin(source, line)
+                assert(source == 'delivery-peer')
+                assert(line == 'route')
+                nefor.engine.send(line)
+            end
+        "#,
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let shutdown = broker.shutdown_handle();
+        let (end, ()) = tokio::join!(
+            broker.run_with_config_boot(
+                name("config-lua"),
+                delivery_config(dir.path(), "delivery-real"),
+                vec![],
+                Duration::from_secs(2)
+            ),
+            async {
+                loop {
+                    if shared
+                        .lock()
+                        .unwrap()
+                        .event_log
+                        .iter()
+                        .any(|row| row.payload == "delivery-done")
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                shutdown.shutdown(1000).await;
+            }
+        );
+        assert!(matches!(
+            end.unwrap(),
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                outcome: Some(ExitOutcome::CleanExit),
+                forced: false,
+                ..
+            })
+        ));
+        assert_eq!(
+            std::fs::read(dir.path().join("received")).unwrap(),
+            " Ж\0raw \nfirst\nsecond\n".as_bytes()
+        );
+        let state = shared.lock().unwrap();
+        let payloads: Vec<_> = state
+            .event_log
+            .iter()
+            .filter(|row| !row.payload.contains("engine.plugin_process_terminated"))
+            .map(|row| row.payload.as_str())
+            .collect();
+        assert_eq!(payloads, ["route", "delivery-done"]);
+    }
+
+    async fn controlled_directed_delivery(mode: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let transport = spawn_plugin(&PluginSpec {
+            name: name("controlled-delivery"),
+            terminal: TerminalMode::Detached,
+            kind: PluginKind::Command(delivery_config(dir.path(), mode)),
+        })
+        .unwrap();
+        let _terminate = transport.terminate;
+        let mut reads = BufReader::new(transport.reader).lines();
+        let mut writer = transport.writer;
+        let ready: Value =
+            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
+        let acceptance = envelope(
+            PluginName::engine(),
+            json!({"kind": "engine.executor.boot_accepted"}),
+        );
+        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
+        let row = |position, payload| {
+            log_delivery(json!({"phase": "live", "position": position,
+            "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": payload}}))
+        };
+        writer
+            .write_all(format!("{acceptance}\n{marker}\n{}\n", row(1, "route")).as_bytes())
+            .await
+            .unwrap();
+        let request: Value =
+            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            request["body"],
+            json!({"kind": "engine.executor.deliver", "request_id": 1,
+            "target": "delivery-peer", "delivery": {"mode": "single", "payload": "one"}})
+        );
+        if mode != "delivery-eof" {
+            let response = |from, request_id| {
+                envelope(
+                    from,
+                    json!({"kind": "engine.executor.delivery_outcome",
+                "request_id": request_id, "admission": {"status": "delivered"}}),
+                )
+            };
+            let wrong_id = response(PluginName::engine(), 2);
+            let wrong_origin = response(name("ordinary-peer"), 1);
+            writer
+                .write_all(format!("{wrong_id}\n{wrong_origin}\n").as_bytes())
+                .await
+                .unwrap();
+            if mode == "delivery-controlled" {
+                writer
+                    .write_all(
+                        format!(
+                            "{}\n{}\n",
+                            row(2, "queued"),
+                            response(PluginName::engine(), 1)
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            let expected = if mode == "delivery-controlled" {
+                "ordered"
+            } else {
+                "unknown"
+            };
+            while !dir.path().join(expected).exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        drop(writer);
+        assert_eq!(
+            reads.next_line().await.unwrap(),
+            None,
+            "no second submission"
+        );
+        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
+        assert!(dir
+            .path()
+            .join(if mode == "delivery-controlled" {
+                "ordered"
+            } else {
+                "unknown"
+            })
+            .exists());
     }
 
     async fn missing_tail_receipt(mode: &str) {

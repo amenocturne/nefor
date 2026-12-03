@@ -239,6 +239,112 @@ pub(crate) fn install_defer(
     engine.set("defer", defer_fn)
 }
 
+pub(crate) fn install_delivery(
+    lua: &Lua,
+    engine: &Table,
+    single: impl Fn(&Lua, PluginName, String) -> mlua::Result<()> + mlua::MaybeSend + 'static,
+    batch: impl Fn(&Lua, PluginName, Vec<String>) -> mlua::Result<()> + mlua::MaybeSend + 'static,
+) -> mlua::Result<()> {
+    // nefor.engine.deliver(peer, payload) — write `payload` to one peer's
+    // stdin without appending a log entry. Used by the dispatch hook's
+    // per-peer fan-out (the original emission already produced its
+    // canonical Plugin entry at ingress). Targeted only — there is no
+    // broadcast variant because a fan-out call site always names one
+    // peer at a time. See module-level docstring for the send vs deliver
+    // split.
+    let deliver_fn = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
+        let peer = match args.first() {
+            Some(Value::String(s)) => {
+                let raw = s.to_str()?.to_owned();
+                PluginName::new(raw)
+                    .map_err(|e| mlua::Error::runtime(format!("nefor.engine.deliver: {e}")))?
+            }
+            Some(other) => {
+                return Err(mlua::Error::runtime(format!(
+                    "nefor.engine.deliver: peer must be a string (got {})",
+                    other.type_name(),
+                )));
+            }
+            None => {
+                return Err(mlua::Error::runtime(
+                    "nefor.engine.deliver: peer required (first argument must be a string)",
+                ));
+            }
+        };
+        let payload = match args.get(1) {
+            Some(Value::String(s)) => s.to_str()?.to_owned(),
+            Some(other) => {
+                return Err(mlua::Error::runtime(format!(
+                    "nefor.engine.deliver: payload must be a string (got {})",
+                    other.type_name(),
+                )));
+            }
+            None => {
+                return Err(mlua::Error::runtime(
+                    "nefor.engine.deliver: payload required (second argument must be a string)",
+                ));
+            }
+        };
+        single(lua, peer, payload)
+    })?;
+    engine.set("deliver", deliver_fn)?;
+
+    // nefor.engine.deliver_batch(peer, payloads) — ordered, lossless
+    // delivery for finite replay bursts. This is deliberately separate
+    // from `deliver`: ordinary live traffic retains its bounded
+    // drop-oldest queue semantics.
+    let deliver_batch_fn = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
+        let peer = match args.first() {
+            Some(Value::String(s)) => {
+                let raw = s.to_str()?.to_owned();
+                PluginName::new(raw)
+                    .map_err(|e| mlua::Error::runtime(format!("nefor.engine.deliver_batch: {e}")))?
+            }
+            Some(other) => {
+                return Err(mlua::Error::runtime(format!(
+                    "nefor.engine.deliver_batch: peer must be a string (got {})",
+                    other.type_name(),
+                )));
+            }
+            None => {
+                return Err(mlua::Error::runtime(
+                    "nefor.engine.deliver_batch: peer required (first argument must be a string)",
+                ));
+            }
+        };
+        let payload_table = match args.get(1) {
+            Some(Value::Table(table)) => table,
+            Some(other) => {
+                return Err(mlua::Error::runtime(format!(
+                    "nefor.engine.deliver_batch: payloads must be a table (got {})",
+                    other.type_name(),
+                )));
+            }
+            None => {
+                return Err(mlua::Error::runtime(
+                    "nefor.engine.deliver_batch: payloads required (second argument must be a table)",
+                ));
+            }
+        };
+        let mut payloads = Vec::with_capacity(payload_table.raw_len());
+        for index in 1..=payload_table.raw_len() {
+            match payload_table.raw_get::<Value>(index)? {
+                Value::String(s) => payloads.push(s.to_str()?.to_owned()),
+                other => {
+                    return Err(mlua::Error::runtime(format!(
+                        "nefor.engine.deliver_batch: payload at index {index} must be a string (got {})",
+                        other.type_name(),
+                    )));
+                }
+            }
+        }
+        batch(lua, peer, payloads)
+    })?;
+    engine.set("deliver_batch", deliver_batch_fn)?;
+
+    Ok(())
+}
+
 // The inner Result is native admission. The outer error must not be
 // rendered as a legacy rejection (e.g. a submitted send without a receipt).
 pub(crate) fn install_send(
@@ -358,110 +464,22 @@ pub(crate) fn install_engine_ops(
         })?,
     )?;
 
-    // nefor.engine.deliver(peer, payload) — write `payload` to one peer's
-    // stdin without appending a log entry. Used by the dispatch hook's
-    // per-peer fan-out (the original emission already produced its
-    // canonical Plugin entry at ingress). Targeted only — there is no
-    // broadcast variant because a fan-out call site always names one
-    // peer at a time. See module-level docstring for the send vs deliver
-    // split.
-    let ops_for_deliver = Arc::clone(&ops);
-    let deliver_fn = lua.create_function(move |_, args: mlua::Variadic<Value>| {
-        let peer = match args.first() {
-            Some(Value::String(s)) => {
-                let raw = s.to_str()?.to_owned();
-                PluginName::new(raw)
-                    .map_err(|e| mlua::Error::runtime(format!("nefor.engine.deliver: {e}")))?
-            }
-            Some(other) => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.engine.deliver: peer must be a string (got {})",
-                    other.type_name(),
-                )));
-            }
-            None => {
-                return Err(mlua::Error::runtime(
-                    "nefor.engine.deliver: peer required (first argument must be a string)",
-                ));
-            }
-        };
-        let payload = match args.get(1) {
-            Some(Value::String(s)) => s.to_str()?.to_owned(),
-            Some(other) => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.engine.deliver: payload must be a string (got {})",
-                    other.type_name(),
-                )));
-            }
-            None => {
-                return Err(mlua::Error::runtime(
-                    "nefor.engine.deliver: payload required (second argument must be a string)",
-                ));
-            }
-        };
-        if let Err(e) = ops_for_deliver.deliver(peer, payload) {
-            return Err(mlua::Error::external(e));
-        }
-        Ok(())
-    })?;
-    engine.set("deliver", deliver_fn)?;
-
-    // nefor.engine.deliver_batch(peer, payloads) — ordered, lossless
-    // delivery for finite replay bursts. This is deliberately separate
-    // from `deliver`: ordinary live traffic retains its bounded
-    // drop-oldest queue semantics.
-    let ops_for_deliver_batch = Arc::clone(&ops);
-    let deliver_batch_fn = lua.create_function(move |_, args: mlua::Variadic<Value>| {
-        let peer = match args.first() {
-            Some(Value::String(s)) => {
-                let raw = s.to_str()?.to_owned();
-                PluginName::new(raw)
-                    .map_err(|e| mlua::Error::runtime(format!("nefor.engine.deliver_batch: {e}")))?
-            }
-            Some(other) => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.engine.deliver_batch: peer must be a string (got {})",
-                    other.type_name(),
-                )));
-            }
-            None => {
-                return Err(mlua::Error::runtime(
-                    "nefor.engine.deliver_batch: peer required (first argument must be a string)",
-                ));
-            }
-        };
-        let payload_table = match args.get(1) {
-            Some(Value::Table(table)) => table,
-            Some(other) => {
-                return Err(mlua::Error::runtime(format!(
-                    "nefor.engine.deliver_batch: payloads must be a table (got {})",
-                    other.type_name(),
-                )));
-            }
-            None => {
-                return Err(mlua::Error::runtime(
-                    "nefor.engine.deliver_batch: payloads required (second argument must be a table)",
-                ));
-            }
-        };
-        let mut payloads = Vec::with_capacity(payload_table.raw_len());
-        for index in 1..=payload_table.raw_len() {
-            match payload_table.raw_get::<Value>(index)? {
-                Value::String(s) => payloads.push(s.to_str()?.to_owned()),
-                other => {
-                    return Err(mlua::Error::runtime(format!(
-                        "nefor.engine.deliver_batch: payload at index {index} must be a string (got {})",
-                        other.type_name(),
-                    )));
-                }
-            }
-        }
-        if let Err(e) = ops_for_deliver_batch.deliver_batch(peer, payloads) {
-            return Err(mlua::Error::external(e));
-        }
-        Ok(())
-    })?;
-    engine.set("deliver_batch", deliver_batch_fn)?;
+    let single_ops = Arc::clone(&ops);
+    let batch_ops = Arc::clone(&ops);
+    install_delivery(
+        lua,
+        engine,
+        move |_, peer, payload| {
+            single_ops
+                .deliver(peer, payload)
+                .map_err(mlua::Error::external)
+        },
+        move |_, peer, payloads| {
+            batch_ops
+                .deliver_batch(peer, payloads)
+                .map_err(mlua::Error::external)
+        },
+    )?;
 
     let ops_for_plugins = Arc::clone(&ops);
     let plugins_fn = lua.create_function(move |lua, _: ()| {

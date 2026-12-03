@@ -22,7 +22,7 @@ use crate::{event_log::LogEntry, events::EventBus, paths::DataDir};
 use super::{
     bindings::{
         bus::{dispatch_subscriptions, EventSubscriptions},
-        engine::{install_seed, install_send},
+        engine::{install_delivery, install_seed, install_send},
         install_bus,
         plugins::install_boot_plugins,
         SendTarget, StdinPump,
@@ -38,6 +38,7 @@ use crate::ncp::{
         LogTailRequest, RegisterOutcome, RegisterRequest, SeedOutcome, SeedRequest,
         SEED_UNAVAILABLE,
     },
+    executor_delivery::{DeliveryAdmission, DeliveryOutcome, DirectedDelivery},
     executor_replay::{LogFrame, ReplayCursor},
     executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd},
     transport::{BoxedReader, BoxedWriter},
@@ -333,6 +334,48 @@ fn run_owner(
             ))),
         }
     })?;
+    if ready.is_some() {
+        let client = Arc::clone(&append);
+        let submit =
+            move |lua: &Lua, target: nefor_protocol::PluginName, mut delivery: DirectedDelivery| {
+                if !log_is_live(lua) {
+                    return Err(mlua::Error::runtime(
+                        "delivery not submitted: ordered log is not live",
+                    ));
+                }
+                delivery.normalize().map_err(mlua::Error::external)?;
+                match client.deliver_blocking(
+                    target.to_string(),
+                    delivery,
+                    Instant::now() + append_budget,
+                ) {
+                    Ok(DeliveryOutcome::Admission(DeliveryAdmission::Delivered)) => Ok(()),
+                    Ok(DeliveryOutcome::Admission(DeliveryAdmission::NotAdmitted { error })) => {
+                        Err(mlua::Error::external(error))
+                    }
+                    Ok(DeliveryOutcome::Admission(DeliveryAdmission::InvalidRequest)) => Err(
+                        mlua::Error::runtime("delivery not admitted: invalid request"),
+                    ),
+                    Ok(DeliveryOutcome::Admission(DeliveryAdmission::ReplayIncomplete)) => Err(
+                        mlua::Error::runtime("delivery not admitted: replay incomplete"),
+                    ),
+                    Ok(DeliveryOutcome::Unknown(reason)) => Err(mlua::Error::runtime(format!(
+                        "delivery admission unknown: {}",
+                        reason.as_str()
+                    ))),
+                    Err(error) => Err(mlua::Error::runtime(format!(
+                        "delivery not submitted: {error}"
+                    ))),
+                }
+            };
+        let single = submit.clone();
+        install_delivery(
+            &lua,
+            &engine,
+            move |lua, target, payload| single(lua, target, DirectedDelivery::Single { payload }),
+            move |lua, target, payloads| submit(lua, target, DirectedDelivery::Batch { payloads }),
+        )?;
+    }
     let executor = lua.create_table()?;
     executor.set(
         "append",

@@ -42,6 +42,10 @@ use super::executor_boot::{
     SeedOutcome, SeedReceipt, SeedRequest, BOOT_ACCEPTED, BOOT_READY, REGISTER_OUTCOME,
     REGISTER_PEER, SEED_LOG, SEED_OUTCOME, SEED_UNAVAILABLE,
 };
+use super::executor_delivery::{
+    DeliveryAdmission, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER,
+    DELIVERY_OUTCOME,
+};
 use super::executor_replay::{LogFrame, EXECUTOR_LOG};
 use crate::event_log::{LogEntry, Origin};
 use crate::events::{EventBus, EventName, EventPayload, SHUTDOWN};
@@ -447,8 +451,14 @@ struct OwnedExecutor {
     // Strictly rising positive IDs on this connection only. No receipt cache
     // and no re-execution for a repeated ID, including after a lost reply.
     last_append_id: Option<NonZeroU64>,
+    config_delivery: Option<ConfigDelivery>,
     writer: mpsc::UnboundedSender<ConnectionOutbound>,
     replay: Option<ExecutorReplay>,
+}
+
+#[derive(Default)]
+struct ConfigDelivery {
+    last_id: Option<NonZeroU64>,
 }
 
 struct ExecutorReplay {
@@ -874,6 +884,9 @@ impl Broker {
             }
             .into());
         }
+        if let Some(executor) = &mut self.executor {
+            executor.config_delivery = Some(ConfigDelivery::default());
+        }
         for spec in registry.drain() {
             // Match embedded serve: a participating spawn failure is logged,
             // and does not undo a successful boot or retry the command.
@@ -1105,6 +1118,7 @@ impl Broker {
             connection,
             outcome: None,
             last_append_id: None,
+            config_delivery: None,
             writer,
             replay,
         });
@@ -1549,6 +1563,25 @@ impl Broker {
                             self.handle_executor_append(id, request_id, &line);
                         }
                     }
+                    Some(DELIVER)
+                        if self
+                            .executor
+                            .as_ref()
+                            .is_some_and(|exec| exec.config_delivery.is_some()) =>
+                    {
+                        if let Some(request_id) = body
+                            .and_then(|b| b.get("request_id"))
+                            .and_then(Value::as_u64)
+                            .and_then(NonZeroU64::new)
+                        {
+                            self.handle_executor_delivery(id, request_id, &line);
+                        }
+                    }
+                    Some(DELIVERY_OUTCOME)
+                        if self
+                            .executor
+                            .as_ref()
+                            .is_some_and(|exec| exec.config_delivery.is_some()) => {}
                     // A child never supplies its own append outcome.
                     Some(
                         EXECUTOR_APPEND_OUTCOME
@@ -1587,6 +1620,61 @@ impl Broker {
         }
         if let Err(e) = self.host.invoke_from_plugin_batch(name.as_str(), lines) {
             tracing::error!(error = %e, peer = %name, "invoke_from_plugin_batch errored at VM level");
+        }
+    }
+
+    fn handle_executor_delivery(&mut self, id: ConnectionId, request_id: NonZeroU64, line: &str) {
+        let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
+            return;
+        };
+        if self.accepted_ingress_remaining.is_some()
+            || !self
+                .conns_by_id
+                .get(&id)
+                .is_some_and(|record| !record.closing)
+        {
+            return;
+        }
+        let Some(state) = executor.config_delivery.as_mut() else {
+            return;
+        };
+        if Some(request_id) <= state.last_id {
+            return;
+        }
+        state.last_id = Some(request_id);
+        let admission = if !executor
+            .replay
+            .as_ref()
+            .is_some_and(|replay| replay.marker_sent)
+        {
+            DeliveryAdmission::ReplayIncomplete
+        } else if let Some((target, delivery)) = DeliveryRequest::decode(line)
+            .and_then(|request| Some((PluginName::new(request.target).ok()?, request.delivery)))
+        {
+            // Same target map, native frame limits and writer operations as embedded Lua.
+            let ops = BrokerOps::new(Arc::clone(&self.shared));
+            let result = match delivery {
+                DirectedDelivery::Single { payload } => ops.deliver(target, payload),
+                DirectedDelivery::Batch { payloads } => ops.deliver_batch(target, payloads),
+            };
+            match result {
+                Ok(()) => DeliveryAdmission::Delivered,
+                Err(error) => DeliveryAdmission::NotAdmitted { error },
+            }
+        } else {
+            DeliveryAdmission::InvalidRequest
+        };
+        if let Ok(line) = (DeliveryResponse {
+            request_id,
+            admission,
+        })
+        .encode()
+        {
+            // This response reports local admission only. A lost response
+            // never retracts the enqueue or causes another delivery.
+            let _ = executor
+                .writer
+                .send(ConnectionOutbound::SendLosslessBatch(vec![line]));
         }
     }
 
