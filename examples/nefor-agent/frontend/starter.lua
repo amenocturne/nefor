@@ -5,6 +5,8 @@ local envelope = require("core.envelope")
 local replay = require("libs.sessions.replay")
 local session = require("nefor.session_protocol")
 local chat = require("nefor.chat_protocol")
+local conversation = require("nefor.conversation_protocol")
+local decode_owned = require("core.json_decode").owned
 local cold_open = require("frontend.cold_open")
 local routes = require("frontend.routes")
 local live_preview = require("frontend.live_preview")
@@ -21,6 +23,7 @@ function M.install(options)
   local peers, gate = assert(options.provider_peers), assert(options.tool_gate)
   local sources, projections = routes.live_routes(peers, gate)
   local preview = live_preview.new(peers, gate)
+  local inspector = options.inspector
   local expected = options.expected_opening or {}
   local producer = api.producer_id()
   -- Replacement is explicit: initial cold resumes can also carry a request ID.
@@ -35,6 +38,7 @@ function M.install(options)
   local function close(code, reason)
     if closed then return end
     closed, stopped = true, true
+    if inspector then inspector.disconnect() end
     shutdown { code = code, reason = reason, grace_ms = 2000 }
   end
 
@@ -78,6 +82,7 @@ function M.install(options)
 
   local function ready(identity, deliver)
     active = identity
+    if inspector then inspector.lifecycle(session.session_start.kind, identity) end
     for _, item in ipairs(deferred) do display(item.entry, item.message, deliver) end
     deferred = {}
   end
@@ -128,6 +133,7 @@ function M.install(options)
         local current = active or (opening and opening.body)
         if control ~= kind or not replay.same_session(current, body) then return end
         deliver(entry)
+        if inspector then inspector.lifecycle(kind, body) end
         stopped, active, opening, imported, deferred = true, nil, nil, {}, {}
       elseif kind == session.transition_failed.kind then
         if active or not replay.original_broadcast_step(entry) or from ~= "sessions"
@@ -145,6 +151,15 @@ function M.install(options)
           report_replacement_failure(body, send)
         else
           imported, opening, deferred, stopped = {}, nil, {}, true
+        end
+      elseif kind == conversation.inspector_reply_pending.kind then
+        -- Carry the private result at its ordered marker, not as a bus row.
+        if inspector and active and replay.original_broadcast_step(entry) then
+          local wire = inspector.take_reply { from = from, body = body, original_broadcast_step = true }
+          if wire then
+            local ok, err = send(decode_owned(wire))
+            if not ok then failed(err) end
+          end
         end
       elseif not body._restore then
         local projected = active and preview(entry, msg, active.session_id)
@@ -201,7 +216,11 @@ function M.install(options)
       if body.kind == session.flush_requested.kind then
         request_flush(body, "handoff")
       elseif not retiring and not flush and (active or body.kind == chat.surface_ready.kind) and not stopped then
-        envelope.emit_as(screen, nil, body)
+        if body.kind == conversation.tool_result_request.kind then
+          if inspector then inspector.publish_request { from = screen, body = body } end
+        else
+          envelope.emit_as(screen, nil, body)
+        end
       end
     end,
     check_resume = function(id)
@@ -233,7 +252,10 @@ function M.install(options)
     shutdown = function() close(0, "Session handoff") end,
     -- The ACK authorizes the flush, not retirement. The connector may still
     -- deliver old input already in its FIFO while the ACK is in flight.
-    retire = function() retiring = true end,
+    retire = function()
+      retiring = true
+      if inspector then inspector.disconnect() end
+    end,
     can_switch = function(request)
       return active ~= nil and not stopped and not retiring and not flush and type(request) == "table"
         and type(request.permission_mode) == "string" and request.permission_mode ~= ""

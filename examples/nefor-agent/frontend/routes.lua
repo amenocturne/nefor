@@ -40,7 +40,7 @@ function M.live_routes(providers, gate)
   local function from_provider(source) return providers[source] == true end
   local function engine_or_provider(source) return source == "engine" or from_provider(source) end
   allow(from("conversation-manager"), conversation.active_changed, conversation.fact_recorded,
-    conversation.projection_delta, conversation.snapshot, conversation.tool_result_reply,
+    conversation.projection_delta, conversation.snapshot,
     conversation.rewind_rejected, conversation.usage_snapshot, conversation.usage_update,
     conversation.usage_query_unavailable, conversation.usage_query_rejected, conversation.usage_publish_rejected)
   allow(from("mag"), graph.run_started, graph.nodes_declared, graph.arrival, graph.firing,

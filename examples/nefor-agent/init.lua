@@ -868,7 +868,7 @@ local active_session
 if private_channel then
   require("frontend.starter").install {
     command = executables["nefor-connector"], channel = private_channel, sessions = sessions,
-    provider_peers = provider_peers, tool_gate = tool_settings.gate,
+    provider_peers = provider_peers, tool_gate = tool_settings.gate, inspector = inspector_transport,
     validate_import = conversation_manager.validate_import,
     replacement = replacement_request_id ~= nil,
     expected_opening = { session_id = startup.session_id, producer_id = sessions.producer_id(),
