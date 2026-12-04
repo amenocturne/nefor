@@ -401,6 +401,10 @@ async fn run_dispatch_loop(
                             tracing::warn!(?env, "unexpected system envelope after handshake");
                         }
                         Body::Event(map) => {
+                            if map.get("kind").and_then(Value::as_str) == Some(nefor_protocol::prepared_write_drain::TERMINAL) {
+                                record_draining_write(out_tx, host, &mut bridge, env.from.as_str(), map).await?;
+                                continue;
+                            }
                             if let Some(kind @ (LOAD_KIND | BUILD_KIND)) = map.get("kind").and_then(Value::as_str) {
                                 compiler.admit(out_tx, in_rx, host, kind, map).await?;
                                 continue;
@@ -446,6 +450,34 @@ async fn run_dispatch_loop(
     }
     bridge.clear();
     result
+}
+
+async fn record_draining_write(
+    out: &mpsc::Sender<PluginOutgoing>,
+    host: &LuaHost,
+    bridge: &mut CapabilityBridge,
+    source: &str,
+    body: &Map<String, Value>,
+) -> Result<(), MagError> {
+    use nefor_protocol::prepared_write_drain::{self as wire, Recorded, Terminal};
+    let Some(terminal) = Terminal::decode(source, body) else { return Ok(()) };
+    let invocation = Value::Object(terminal.invocation.clone());
+    let completion = bridge::PreparedWriteCompletion::from_drain(&invocation, &terminal);
+    let diagnostic = match host.record_prepared_write(bridge, completion) {
+        Ok(Some(event)) => event,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            tracing::warn!(%error, "prepared write owner recording failed; not acknowledging");
+            return Ok(());
+        }
+    };
+    if !terminal.deadline.open() { return Ok(()) }
+    let Some(ack) = wire::body(wire::RECORDED, Recorded {
+        sequence: terminal.sequence, assessment: terminal.assessment, diagnostic,
+    }) else { return Ok(()) };
+    // This ACK carries the run-stamped diagnostic, not a graph completion.
+    checked_send(out, PluginOutgoing::event(ack)).await?;
+    Ok(())
 }
 
 /// Forward everything the kernel emitted since the last drain (capability

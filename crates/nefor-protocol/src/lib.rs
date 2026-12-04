@@ -39,3 +39,6 @@ pub use system::{ErrorCode, Offending, SystemBody};
 
 #[doc(hidden)]
 pub mod private_executor;
+
+#[doc(hidden)]
+pub mod prepared_write_drain;

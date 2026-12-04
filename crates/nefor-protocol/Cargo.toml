@@ -14,5 +14,5 @@ thiserror = { workspace = true }
 time = { workspace = true }
 semver = { workspace = true }
 
-[lints]
-workspace = true
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rustix = { version = "1", features = ["time"] }

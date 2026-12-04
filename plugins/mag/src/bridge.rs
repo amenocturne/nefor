@@ -41,7 +41,6 @@ enum FilePhase {
         selection: Option<FileAssessmentId>,
     },
     Dispatched {
-        #[allow(dead_code, reason = "private cutoff transport is not wired yet")]
         assessment: FileAssessmentId,
     },
 }
@@ -51,15 +50,25 @@ struct FileAssessmentId(String);
 /// Private owner input, not an NCP message. The cutoff transport must bind
 /// the expected native connection before enqueueing execute, and only pass
 /// an authenticated terminal from that connection here inside cutoff.
-#[allow(dead_code, reason = "private cutoff transport is not wired yet")]
 pub(crate) struct PreparedWriteCompletion<'a> {
     invocation: &'a Value,
     assessment: FileAssessmentId,
     output: &'a str,
 }
 
-#[allow(dead_code, reason = "private cutoff transport is not wired yet")]
 impl<'a> PreparedWriteCompletion<'a> {
+    pub(crate) fn from_drain(
+        invocation: &'a Value,
+        terminal: &'a nefor_protocol::prepared_write_drain::Terminal,
+    ) -> Self {
+        Self {
+            invocation,
+            assessment: FileAssessmentId(terminal.assessment.clone()),
+            output: &terminal.output,
+        }
+    }
+
+    #[allow(dead_code, reason = "fixture for the native terminal correlation")]
     pub(crate) fn from_native_success(
         invocation: &'a Value,
         body: &'a Map<String, Value>,
@@ -302,7 +311,6 @@ impl CapabilityBridge {
         Some(command)
     }
 
-    #[allow(dead_code, reason = "private cutoff transport is not wired yet")]
     pub(crate) fn record_prepared_write<T, E>(
         &mut self,
         completion: PreparedWriteCompletion<'_>,

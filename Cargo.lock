@@ -1601,6 +1601,7 @@ dependencies = [
 name = "nefor-protocol"
 version = "0.4.0"
 dependencies = [
+ "rustix",
  "semver",
  "serde",
  "serde_json",

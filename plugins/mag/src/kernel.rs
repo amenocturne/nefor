@@ -546,7 +546,6 @@ impl LuaHost {
     /// Persist the slot and return its one MAG diagnostic for the private
     /// caller to append through the existing event recorder. Do not flush the
     /// bus queue: it may contain work that cannot leave MAG during cutoff.
-    #[allow(dead_code, reason = "private cutoff transport is not wired yet")]
     pub(crate) fn record_prepared_write(
         &self,
         bridge: &mut crate::bridge::CapabilityBridge,
