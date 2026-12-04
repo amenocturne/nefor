@@ -34,6 +34,16 @@ def assert_gone(pids):
         raise AssertionError(f'PID {pid} survived retirement')
 
 
+def committed_prefix(journal):
+    data = journal.read_bytes()
+    return data[:data.rfind(b'\n') + 1]
+
+
+def has_completion(journal, before):
+    data = committed_prefix(journal)
+    assert data.startswith(before), journal
+    return any(row['kind'] == 'agentic_loop.request_completed' for row in events(data[len(before):]))
+
 def check(launcher, root, profile):
     home = Path(os.environ['HOME']).resolve()
     assert home.is_relative_to(REPO / 'tmp'), 'use a disposable stock installation'
@@ -118,11 +128,10 @@ def check(launcher, root, profile):
         text('AUTO')
         text(DEPARTURE_ANSWER)
         departed = one_file_except(target)
-        until(lambda: any(row['kind'] == 'agentic_loop.request_completed'
-                          for row in events(departed.read_bytes())), 'startup completion not recorded')
+        until(lambda: has_completion(departed, b''), 'startup completion not recorded')
         observe()
         assert departed.stat().st_mtime_ns > target.stat().st_mtime_ns, 'active session must sort first'
-        departed_prefix = departed.read_bytes()
+        departed_prefix = committed_prefix(departed)
 
         start = submit('/resume')
         text('resume a session', start)
@@ -136,8 +145,9 @@ def check(launcher, root, profile):
         matched_flush(list(events(departed_final)), departed.stem)
         assert not any(row['kind'] == 'sessions.resume_done' for row in events(departed_final))
 
-        adopted = target.read_bytes()
-        restored = fresh_events(target, target_prefix)
+        adopted = committed_prefix(target)
+        assert adopted.startswith(target_prefix)
+        restored = list(events(adopted[len(target_prefix):]))
         (opened,) = [row for row in restored if row['kind'] == 'sessions.session_start']
         (resumed,) = [row for row in restored if row['kind'] == 'sessions.resume_done']
         for field in ('session_id', 'producer_id', 'request_id', 'resume_id'):
@@ -146,9 +156,10 @@ def check(launcher, root, profile):
         assert not any(row['kind'] in ('conversation.provider.invoke', 'agentic_loop.request_completed')
                        for row in restored), restored
         text(RECALLED, submit(RESUME))
-        until(lambda: any(row['kind'] == 'agentic_loop.request_completed'
-                          for row in fresh_events(target, adopted)), 'resumed completion not recorded')
-        text(WELCOME, submit('/clear'))
+        until(lambda: has_completion(target, adopted), 'resumed completion not recorded')
+        start = submit('/clear')
+        text(WELCOME, start)
+        text('AUTO', start)
         observe()
         completed(target, target_prefix, RESUME, RECALLED)
         suffix = fresh_events(target, target_prefix)
@@ -191,7 +202,9 @@ def check(launcher, root, profile):
         assert output.count(b'\x1b[?1049h') == output.count(b'\x1b[?1049l') == 1
         print('PASS: installed picker resume and /clear; one TUI, three reaped engines, two matched flushes')
     finally:
+        owned = {child: cmd for _, _, _, children in census for child, cmd in children.items()}
         if not reaped:
+            owned.update(descendants(pid))
             try:
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
@@ -204,6 +217,16 @@ def check(launcher, root, profile):
             else:
                 os.kill(pid, signal.SIGKILL)
                 os.waitpid(pid, 0)
+        # After cooperative teardown (or forced launcher reap), only touch
+        # observed processes whose full command still identifies this fixture.
+        for child, cmd in owned.items():
+            current = subprocess.run(['/bin/ps', '-ww', '-p', str(child), '-o', 'command='],
+                                     capture_output=True, text=True, check=False)
+            if current.returncode == 0 and current.stdout.strip() == cmd:
+                try:
+                    os.kill(child, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
         os.close(master)
         (root / 'terminal.log').write_bytes(output)
         (root / 'census.json').write_text(json.dumps(census, indent=2))
