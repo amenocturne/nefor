@@ -60,6 +60,28 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
 
     let root = repo_root();
     let scratch = tempfile::tempdir().expect("startup scratch");
+    let example = scratch.path().join("example");
+    assert!(std::process::Command::new("/bin/cp")
+        .arg("-R")
+        .arg(root.join("examples/nefor-agent"))
+        .arg(&example)
+        .status()
+        .unwrap()
+        .success());
+    let local_options = match fixture {
+        "prepare" | "bad-config" => Some("error('fixture: malformed config', 0)"),
+        "unknown-provider" => {
+            Some("return { extra_providers = {{name='witness', kind='fixture-unknown'}} }")
+        }
+        _ => None,
+    };
+    if let Some(options) = local_options {
+        std::fs::write(example.join("config/local.lua"), options).unwrap();
+    }
+    if fixture == "shared-model-default" {
+        std::fs::write(example.join("config/defaults.lua"),
+            "return { provider='mock-plugin', model='fixture-stock-model', reasoning_effort='xhigh', provider_models={}, usage_ids={} }").unwrap();
+    }
     let data = scratch.path().join("data");
     std::fs::create_dir_all(data.join("sessions")).expect("session fixture directory");
     let target = scratch.path().join("fixture-target");
@@ -67,6 +89,7 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
     std::fs::create_dir_all(target.join("debug")).expect("plugin layout");
     for plugin in [
         "tool-gate",
+        "mock-plugin",
         "git-worktree",
         "basic-tools",
         "mag-plugin",
@@ -91,6 +114,7 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_ALLOW_PROTOCOL", "file")
         .env("NEFOR_STARTUP_FIXTURE", fixture)
+        .env("NEFOR_STARTUP_EXAMPLE", &example)
         .arg("--config")
         .arg(root.join("engine/tests/example_startup"))
         .arg("--data-dir")
@@ -159,6 +183,20 @@ async fn prepare_packages_exits_without_loading_local_config_or_composing_actors
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[tokio::test]
+async fn engine_selects_model_from_authored_shared_defaults() {
+    let output = run_example(
+        "shared-model-default",
+        &["--frontend", "cli", "--prompt", "fixture prompt"],
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"fixture: engine selected authored stock model\n"
+    );
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@
 -- or starting any peers.
 local root = assert(os.getenv("NEFOR_DEV_DIR"))
 local fixture = assert(os.getenv("NEFOR_STARTUP_FIXTURE"))
-NEFOR_CONFIG_DIR = root .. "/examples/nefor-agent"
+NEFOR_CONFIG_DIR = assert(os.getenv("NEFOR_STARTUP_EXAMPLE"))
 local read = dofile
 function dofile(path)
   local value = read(path)
@@ -11,12 +11,14 @@ function dofile(path)
   end
   return value
 end
-package.preload.config = function()
-  assert(fixture ~= "prepare", "preparation must not compose actors")
-  if fixture == "bad-config" then error("fixture: malformed config", 0) end
-  local no_peers = fixture == "mag-clean-exit" or fixture == "capability-loss" or fixture == "resume-prompt"
-    or fixture == "missing-cli-resume"
-  return { active = { providers = no_peers and {} or { { kind = "fixture-unknown" } } } }
+if fixture == "shared-model-default" then
+  package.preload["libs.agentic-loop"] = function()
+    return { new = function(options)
+      assert(options.model == "fixture-stock-model", options.model)
+      print("fixture: engine selected authored stock model")
+      os.exit(0)
+    end }
+  end
 end
 if fixture == "mag-clean-exit" or fixture == "capability-loss" then
   local session_id = "fixture-session"

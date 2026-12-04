@@ -82,10 +82,9 @@ pub(crate) fn canonical_chat_lua_source_for_config(config_dir: &Path) -> String 
           NEFOR_LOCAL_DIR = {repo:?},
           NEFOR_TUI_LUA_DIR = {tui:?},
           NEFOR_LUA_DIR = {lua:?},
-          NEFOR_DEFAULT_PROVIDER = "mock-plugin",
-          NEFOR_DEFAULT_MODEL = "mock-model",
         }}
         os.getenv = function(name)
+          if name == "NEFOR_DEFAULT_PROVIDER" or name == "NEFOR_DEFAULT_MODEL" then return nil end
           if overrides[name] ~= nil then return overrides[name] end
           return real_getenv(name)
         end

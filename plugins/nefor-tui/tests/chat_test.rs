@@ -11155,7 +11155,7 @@ fn example_chat_uses_config_settings_without_shadowing_its_modules() {
     std::fs::write(
         config.join("config/defaults.lua"),
         r#"return {
-            provider = 'fallback-provider', model = 'fallback-model',
+            provider = 'mock-plugin', model = 'fixture-stock-model',
             reasoning_effort = 'low', provider_models = {},
             usage_ids = { chatgpt = 'fixture/account', openrouter = 'fixture/session' },
         }"#,
@@ -11166,7 +11166,10 @@ fn example_chat_uses_config_settings_without_shadowing_its_modules() {
         .load_scenario(&canonical_chat_lua_source_for_config(&config))
         .expect("load example agent chat with config settings");
     let initial = render_snapshot(&mut engine);
-    assert!(initial.contains("SAFE │ mock-model · medium"), "{initial}");
+    assert!(
+        initial.contains("SAFE │ fixture-stock-model · medium"),
+        "{initial}"
+    );
     dispatch_event(
         &mut engine,
         json!({ "kind": "input.changed", "value": "/aut" }),
@@ -11194,7 +11197,10 @@ fn example_chat_uses_config_settings_without_shadowing_its_modules() {
         json!({ "kind": "tool-gate.mode_changed", "mode": "auto" }),
     );
     let updated = render_snapshot(&mut engine);
-    assert!(updated.contains("AUTO │ mock-model · medium"), "{updated}");
+    assert!(
+        updated.contains("AUTO │ fixture-stock-model · medium"),
+        "{updated}"
+    );
 
     fixture_assistant_delta(&mut engine, "CANONICAL ANSWER");
     fixture_assistant_completed(
@@ -11249,6 +11255,21 @@ fn example_chat_uses_config_settings_without_shadowing_its_modules() {
         query.1["usage_ids"],
         json!(["fixture/account", "fixture/session"])
     );
+
+    std::fs::write(
+        config.join("config/local.lua"),
+        "return setmetatable({}, { __index = function() error('fixture option lookup failed') end })",
+    )
+    .unwrap();
+    let mut fallback = Engine::new(120, 40).expect("engine");
+    fallback
+        .load_scenario(&canonical_chat_lua_source_for_config(&config))
+        .expect("option lookup errors must leave the TUI available");
+    let fallback_state = fallback.state_table().expect("fallback state");
+    assert!(matches!(
+        fallback_state.get::<mlua::Value>("model").unwrap(),
+        mlua::Value::Nil
+    ));
 }
 
 #[test]

@@ -177,7 +177,9 @@ end
 -- Select the same stock model defaults and local preference resolver as the
 -- engine entry point, without running it. Only this root owns presentation.
 local defaults = require("config.defaults")
-local cfg = require("config.preferences").resolve(defaults)
+local preferences = require("config.preferences")
+local resolved, cfg = pcall(preferences.resolve, defaults)
+if not resolved then cfg = nil end
 local usage_ids = defaults.usage_ids
 local presentation = {
   inspector_result_timeout_ms = 5000,
