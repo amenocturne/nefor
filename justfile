@@ -126,6 +126,10 @@ test-example:
 build-headless:
     cargo build -p nefor -p mag-plugin -p mock-plugin -p tool-gate-plugin -p basic-tools-plugin -p git-worktree-plugin -p chatgpt-provider
 
+# Physical no-IP mock startup and live Git Actions check (Apple Silicon only).
+test-stock-instruction-git binaries classifier lua_deps:
+    uv run --offline --no-project tests/stock-instruction-git/witness.py '{{binaries}}' '{{classifier}}' '{{lua_deps}}'
+
 # Headless startup, persistence, and non-TTY process acceptance (mock provider only).
 test-headless: build-headless
     just test-engine example_startup_test
