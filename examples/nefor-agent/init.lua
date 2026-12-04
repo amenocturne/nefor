@@ -616,11 +616,10 @@ private_tool_transport = private_tool_replies.new {
 local function prepared_write_policy(additions)
   return require("config.write-folders").new(nefor.engine.cwd(), additions)
 end
-local prepared_ok, prepared_writes = pcall(prepared_write_policy, approval_settings.additional_write_folders)
-if not prepared_ok then
-  return stop_startup { code = "invalid_write_folders", message = tostring(prepared_writes) }
-end
-local write_policy = { prepared_writes = prepared_writes, prepare = prepared_write_policy }
+local write_policy = {
+  prepared_writes = prepared_write_policy(approval_settings.additional_write_folders),
+  prepare = prepared_write_policy,
+}
 local write_fixture_ok, write_fixture_err = pcall(require("config.fixture").run, "file-write-policy", write_policy)
 if not write_fixture_ok then
   return stop_startup { code = "example_fixture_failed", message = tostring(write_fixture_err) }
