@@ -113,6 +113,17 @@ session; a delegated agent can await or control only runs it started itself.
 Recent terminal outcomes are retained for a bounded window, so an old handle
 can expire.
 
+After a JSONL-only reopen, `mag-status` exposes recorded terminal runs with
+`logical_nodes` (ordered authored paths and fixed statuses), not live actor
+inventory or result bodies. The private sidebar uses the same outcomes but
+omits the result boundary. Neither path restores control of the recorded run.
+A run with missing, malformed, or oversized declarations reopens with its
+terminal header only: runtime actor IDs are not authoritative display labels.
+The projection retains at most 64 runs, 64 paths and 256 actor IDs per run,
+32 children per parent (including roots), eight path segments, 256 bytes per
+segment and 8 KiB of total path text per run. It does not restore timings,
+previews, active runs, or conversation facts.
+
 - `mag-status {run_id?}` returns the current state of active and recently
   completed runs, or of one run, without waiting.
 - `mag-await {run_id}` waits for one run's result. A run finishes only when all

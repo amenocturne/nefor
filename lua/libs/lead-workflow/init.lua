@@ -387,16 +387,10 @@ local function new(opts, test_hooks)
     return compose_context(authored, workspace)
   end
 
-  local terminal_history = TerminalHistory.new(run_registry.terminal_limit, RunRegistry.valid_handle, function(artifact)
+  local terminal_history = TerminalHistory.new(run_registry.terminal_limit, function(artifact)
     local decoded = mag.decode_artifact(artifact)
     if not decoded or decoded.kind ~= "program" then return end
-    local terminal = result_boundary(decoded.modification)
-    if not terminal then return end
-    local nodes = {}
-    for _, entry in ipairs(mag.actor_inventory(decoded)) do
-      if entry.kind == "initial" then nodes[#nodes + 1] = { id = entry.actor.id, status = "pending" } end
-    end
-    return nodes, terminal
+    return result_boundary(decoded.modification)
   end)
 
   local function is_llm_actor(actor)

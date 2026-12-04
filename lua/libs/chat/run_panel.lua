@@ -208,12 +208,17 @@ end
 
 -- Counts GROUPS (not raw actors). Duration is total workflow wall time,
 -- independent of the activity-only timers on group and actor rows.
-local function run_header_widget(run, nodes, now_ms, selected, active_turn_id)
-  local style = selected and CURSOR_ROW_STYLE or STYLE.footer
+local function count_terminal(nodes)
   local done = 0
   for _, node in ipairs(nodes) do
     if TERMINAL_STATUS[node.status] then done = done + 1 end
   end
+  return done
+end
+
+local function run_header_widget(row, now_ms, selected, active_turn_id)
+  local run = row.run
+  local style = selected and CURSOR_ROW_STYLE or STYLE.footer
   local extra = {}
   if (run.rejected or 0) > 0 then extra[#extra + 1] = " ✗" .. run.rejected .. " rej" end
   if (run.noops or 0) > 0 then extra[#extra + 1] = " ⊘" .. run.noops end
@@ -223,7 +228,7 @@ local function run_header_widget(run, nodes, now_ms, selected, active_turn_id)
       and text("idle", style) or duration_widget(run_elapsed_ms(run, now_ms), style),
     text(" ", style),
     name_widget(run_ident(run), style),
-    text(string.format(" (%d/%d)", done, #nodes), style),
+    text(string.format(" (%d/%d)", row.done, row.total), style),
     text(table.concat(extra), style),
   } }
 end
@@ -288,7 +293,8 @@ function M.row_model(state, now_ms)
       if not first_run then visual_y = visual_y + 1 end
       first_run = false
       local nodes = build_nodes(run)
-      append({ kind = "run_header", run_id = run_id, run = run, nodes = nodes }, 1)
+      append({ kind = "run_header", run_id = run_id, run = run, nodes = nodes,
+        done = count_terminal(nodes), total = #nodes }, 1)
       local run_streams = streams[run_id] or {}
       local run_folds = folds[run_id] or {}
       local function append_logical_node(group, depth)
@@ -346,7 +352,7 @@ local function panel_children(state, now_ms)
         children[#children + 1] = tui.text { content = "", wrap = "none" }
       end
       first_run = false
-      children[#children + 1] = run_header_widget(row.run, row.nodes, now_ms, on_cursor, state.active_turn_id)
+      children[#children + 1] = run_header_widget(row, now_ms, on_cursor, state.active_turn_id)
     elseif row.kind == "logical_node" then
       children[#children + 1] = group_row_widget(row.logical_node, row.depth, now_ms, on_cursor)
       if row.stale_text ~= nil then
@@ -433,13 +439,9 @@ function M.restore_terminal(state, rows, now_ms)
   local runs = shallow_merge(state.runs or {}, {})
   for _, row in ipairs(rows) do
     if not runs[row.run_id] then
-      local nodes = {}
-      for seq, node in ipairs(row.nodes) do
-        nodes[node.id] = { status = node.status, seq = seq }
-      end
       runs[row.run_id] = { run_id = row.run_id, run_name = row.run_name, principal = "subagent",
-        completed_at_ms = now_ms, started_at_ms = now_ms, status = row.status, nodes = nodes,
-        total_nodes = #row.nodes, actor_seq = #row.nodes }
+        completed_at_ms = now_ms, started_at_ms = now_ms, status = row.status, nodes = {},
+        terminal_logical_nodes = row.nodes }
     end
   end
   return shallow_merge(state, { runs = runs })

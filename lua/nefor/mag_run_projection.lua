@@ -5,9 +5,12 @@ local M = {}
 local LIVE = { running = true, working = true }
 local TERMINAL = { done = true, error = true, skipped = true, killed = true, failed = true }
 
-local function path_key(path)
+local function path_key(path, length)
   local parts = {}
-  for _, name in ipairs(path or {}) do parts[#parts + 1] = tostring(#name) .. ":" .. name end
+  for index = 1, length or #(path or {}) do
+    local name = path[index]
+    parts[index] = tostring(#name) .. ":" .. name
+  end
   return table.concat(parts, "/")
 end
 M.path_key = path_key
@@ -167,10 +170,10 @@ end
 
 function M.build_nodes(run)
   local by_key, roots = {}, {}
-  for index, descriptor in ipairs(descriptors_for(run)) do
+  for index, descriptor in ipairs(run.terminal_logical_nodes or descriptors_for(run)) do
     local path = descriptor.path or {}
     by_key[path_key(path)] = { name = path[#path], path = path, key = path_key(path),
-      own_actors = descriptor.members or {}, children = {}, declaration_index = index }
+      own_actors = descriptor.members or {}, terminal_outcome = run.terminal_logical_nodes and descriptor.status, children = {}, declaration_index = index }
   end
   for _, logical in pairs(by_key) do
     if #logical.path == 1 then roots[#roots + 1] = logical
@@ -189,7 +192,8 @@ function M.build_nodes(run)
       for _, member in ipairs(child.members) do if not seen[member.id] then members[#members + 1], seen[member.id] = member, true end end
     end
     logical.members, logical.children = members, logical.children
-    logical.status = #logical.children == 0 and leaf_status(members, run) or composite_status(logical.children)
+    logical.status = #logical.children == 0 and (logical.terminal_outcome or leaf_status(members, run))
+      or composite_status(logical.children)
     local activity = (run.group_activity or {})[logical.key] or {}
     logical.active_ms, logical.active_since_ms = activity.active_ms or 0, activity.active_since_ms
     for _, member in ipairs(members) do
@@ -202,6 +206,20 @@ function M.build_nodes(run)
   table.sort(roots, order)
   for _, root in ipairs(roots) do finish(root) end
   return roots
+end
+
+-- Materialize only the authored tree and outcomes, never actor membership.
+function M.terminal_outcomes(logical_nodes, actors, status)
+  local out = {}
+  if not logical_nodes or #logical_nodes == 0 then return out end
+  local function append(nodes)
+    for _, node in ipairs(nodes) do
+      out[#out + 1] = { path = node.path, status = node.status }
+      append(node.children)
+    end
+  end
+  append(M.build_nodes { logical_nodes = logical_nodes, nodes = actors, status = status, completed_at_ms = 0 })
+  return out
 end
 
 function M.group_elapsed_ms(group, now_ms)

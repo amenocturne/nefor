@@ -39,7 +39,11 @@ mkdir -p "$workspace/reopened/sessions"
 bun "$NEFOR_FLOW_DIR/recorded-prefix.ts" "${sessions[0]}" "$workspace/reopened/sessions/$name"
 jq -e --slurpfile handle "$workspace/live/handle.json" '
   .label == "terminal-witness" and .status == "success" and
-  .id == $handle[0].run_id and .nodes == [["7:produce", "done"]]
+  .id == $handle[0].run_id and .count == [1, 1] and .nodes == [
+    [["workflow-label"], "workflow-label", 0, "done"],
+    [["workflow-label", "prepare-label"], "prepare-label", 1, "done"],
+    [["workflow-label", "publish-label"], "publish-label", 1, "done"]
+  ]
 ' "$workspace/live/terminal-sidebar.json" > /dev/null
 NEFOR_WITNESS_RUN=$(jq -er .run_id "$workspace/live/handle.json")
 NEFOR_WITNESS_SIBLING=$(jq -rs '[.[] | select(.payload | type == "string") | .payload | fromjson | select(.body | type == "object") | select(.from == "mag" and .body.kind == "mag.run_started" and .body.run_name == "unfinished-witness") | .body.run_id] | unique | if length == 1 then .[0] else error("missing or ambiguous sibling") end' "$workspace/reopened/sessions/$name")
@@ -63,10 +67,14 @@ if [[ ! -s "$workspace/reopened/terminal-sidebar.json" ]]; then
   echo 'Missing terminal-witness row after private JSONL-only reopen' >&2
   exit 1
 fi
-jq -e --slurpfile expected "$workspace/expected-sidebar.json" '. == $expected[0]' \
-  "$workspace/reopened/terminal-sidebar.json" > /dev/null
+if ! jq -e --slurpfile expected "$workspace/expected-sidebar.json" '. == $expected[0]' \
+  "$workspace/reopened/terminal-sidebar.json" > /dev/null; then
+  echo 'Reopened terminal MAG row model differs from live' >&2
+  diff -u "$workspace/expected-sidebar.json" "$workspace/reopened/terminal-sidebar.json" >&2 || true
+  exit 1
+fi
 
-[[ -f "$workspace/reopened/fresh-status-checked" ]]
+[[ -f "$workspace/reopened/fresh-status-checked" && -f "$workspace/reopened/terminal-receipt-observed" ]]
 tail -n "+$((prefix_lines + 1))" "$workspace/reopened/sessions/$name" | jq -es \
   --arg run "$NEFOR_WITNESS_RUN" --arg sibling "$NEFOR_WITNESS_SIBLING" '
   map(select(.payload | type == "string") | .payload | fromjson | select(.body | type == "object")) as $events |

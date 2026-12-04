@@ -7427,7 +7427,7 @@ fn terminal_mag_file_only_witness() {
     assert!(
         nodes
             .iter()
-            .any(|node| node["id"] == "produce" && node["status"] == "done"),
+            .any(|node| node["id"] == "runtime-output" && node["status"] == "done"),
         "{nodes:?}"
     );
     assert_eq!(
@@ -7438,11 +7438,15 @@ fn terminal_mag_file_only_witness() {
 
     let metadata = |run: &Value| {
         serde_json::json!({"run_id": run["run_id"], "run_name": run["run_name"],
-            "status": run["status"], "terminal": run["terminal"],
-            "node_outcomes": run["nodes"].as_array().map(|nodes| nodes.iter().map(|n|
-                serde_json::json!([n["id"], n["status"]])).collect::<Vec<_>>())})
+        "status": run["status"], "terminal": run["terminal"]
+        })
     };
     let expected_metadata = metadata(expected);
+    let expected_logical = serde_json::json!([
+        {"path": ["workflow-label"], "status": "done"},
+        {"path": ["workflow-label", "prepare-label"], "status": "done"},
+        {"path": ["workflow-label", "publish-label"], "status": "done"},
+    ]);
 
     let logs: Vec<_> = fs::read_dir(live_dir.join("data/nefor/sessions"))
         .unwrap()
@@ -7648,14 +7652,16 @@ fn terminal_mag_file_only_witness() {
                 summary["terminal_status"], "completed",
                 "{phase}: disposition"
             );
-            assert!(
-                summary["nodes"].as_array().unwrap().iter().all(|node| {
-                    node.as_object().is_some_and(|fields| fields.len() == 2)
-                        && node["id"].is_string()
-                        && node["status"].is_string()
-                }),
-                "{phase}: only node identity and outcome"
+            assert_eq!(
+                summary["logical_nodes"], expected_logical,
+                "{phase}: authored path and outcome"
             );
+            for private in ["nodes", "result", "error", "cancel_reason", "output_path"] {
+                assert!(
+                    summary.get(private).is_none(),
+                    "{phase}: unexpected {private}"
+                );
+            }
         }
         fs::remove_dir_all(dir).unwrap();
     }

@@ -1,11 +1,13 @@
 local mock = require('libs.mock-provider')
 local program = [[
-import nefor.{ShellScriptParams, Timeout, compile_graph, script}
-compile_graph(script("produce", ShellScriptParams {
+import nefor.{ShellScriptParams, Timeout, compile_graph, node_named, rename, script, *>}
+let warmup = rename("prepare-label", script("runtime-warmup", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(3)}))
+let produce = rename("publish-label", script("runtime-output", ShellScriptParams {
   script: "printf 'terminal-witness-body'",
   cwd: ".",
   timeout: Timeout.Seconds(3),
 }))
+compile_graph(node_named("workflow-label", warmup *> produce))
 ]]
 
 local unfinished = [[

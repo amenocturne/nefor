@@ -4276,8 +4276,7 @@ do
   local replay = require("libs.sessions.replay")
   local history = replay.reader()
   local fold = require("libs.lead-workflow.terminal-history").new(2,
-    require("libs.lead-workflow.run-registry").valid_handle,
-    function() return { { id = "produce", status = "pending" } }, "result" end)
+    function() return "result" end)
   local function event(from, kind, body, target, origin)
     body.kind = kind
     local entry = { origin = origin or "step", target = target }
@@ -4289,10 +4288,23 @@ do
       resume_id = resume_id, request_id = request_id, source_producer_id = source,
       operation = "resume", message = "rejected" })
   end
-  local function dispatch(id, from, session_id)
+  local function issue(id, from, session_id)
     event(from or "lead-workflow", "mag.execute", { id = id, run_id = id, run_name = id,
       principal = "subagent", session_id = session_id or "session" }, "mag")
-    event("mag", "mag.run_started", { run_id = id, run_name = id, principal = "subagent", session_id = "session" })
+  end
+  local function start(id)
+    event("mag", "mag.run_started", { run_id = id, run_name = id, principal = "subagent", session_id = "session",
+      scope = "scope-" .. id, observation_seq = 1 })
+  end
+  local function dispatch(id, from, session_id)
+    issue(id, from, session_id)
+    start(id)
+  end
+  local function declare(id, seq, nodes, from, target, scope)
+    event(from or "mag", "mag.nodes_declared", { run_id = id, observation_seq = seq, nodes = nodes, scope = scope }, target)
+  end
+  local function spawn(id, seq, actor)
+    event("mag", "mag.actor_spawned", { run_id = id, observation_seq = seq, id = actor })
   end
   local function terminal(id, status, from, target, origin, reply)
     event(from or "mag", "mag.run_result", { run_id = id, in_reply_to = reply or id, status = status,
@@ -4314,8 +4326,23 @@ do
 
   frame("sessions.session_start", "resume", "r")
   frame("sessions.replay.start", "resume", "r", "old")
-  dispatch("mag-run-first")
-  dispatch("mag-run-second")
+  local first, second = "mag-run-first", "mag-run-second"
+  local impostor = { { path = { "not-admitted" }, members = {} } }
+  issue(first)
+  declare(first, 2, impostor) -- a dispatch alone does not open observer scope
+  start(first)
+  declare(first, 2, impostor, "foreign")
+  declare(first, 2, impostor, nil, "frontend")
+  declare(first, 2, impostor, nil, nil, "scope-elsewhere")
+  declare(first, 2, { { path = { "authored" }, members = {} } })
+  declare(first, 2, impostor) -- duplicate sequence
+  declare(first, 3, { { path = { "authored", "child" }, members = { "internal-runtime" } } })
+  spawn(first, 4, "internal-runtime")
+  event("mag", "mag.actor_killed", { run_id = first, observation_seq = 5, id = "internal-runtime", reason = "modification" })
+  event("mag", "mag.run_complete", { run_id = first, observation_seq = 6 })
+  declare(first, 7, impostor) -- no declaration after settlement
+  dispatch(second)
+  spawn(second, 2, "legacy-runtime") -- no labels: do not infer them from an actor ID
   dispatch("mag-run-third")
   dispatch("mag-run-foreign", "mag")
   terminal("mag-run-foreign", "completed")
@@ -4344,10 +4371,17 @@ do
   assert_eq(#rows, 2, "bound counts distinct terminal runs only")
   assert_eq(rows[1].run_id, "mag-run-first", "display follows dispatch order")
   assert_eq(rows[1].terminal_status, "completed", "first valid terminal wins")
-  assert_eq(rows[1].nodes[1].status, "done")
+  local nodes = rows[1].logical_nodes
+  assert_eq(#nodes, 2, "only the started run's ordered broadcast declarations are admitted")
+  assert_eq(table.concat(nodes[1].path, "/"), "authored")
+  assert_eq(table.concat(nodes[2].path, "/"), "authored/child")
+  assert_eq(nodes[1].status, "killed")
+  assert_eq(nodes[2].status, "killed")
+  assert_eq(nodes[2].members, nil)
+  assert_eq(rows[1].nodes, nil)
   assert_eq(rows[1].result, nil)
   assert_eq(rows[2].run_id, "mag-run-second", "eviction follows settlement order")
-  assert_eq(rows[2].nodes[1].status, "error")
+  assert_eq(#rows[2].logical_nodes, 0, "without a declaration, restore only the terminal header")
   assert_eq(#fold.recent("other", 0), 0)
   assert_eq(recent(1)[1].run_id, "mag-run-first", "live terminals consume the same bound")
   assert_eq(#recent(2), 0)

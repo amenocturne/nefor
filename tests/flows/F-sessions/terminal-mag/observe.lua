@@ -1,6 +1,7 @@
 -- Observe the exact row model consumed by the real frontend, without changing it.
 local panel = require('libs.chat.run_panel')
 local restore = require('chat.restore_contract')
+local terminal = require('nefor.terminal_mag')
 local reopening = os.getenv('NEFOR_FLOW_REOPEN') == '1'
 local function observe(state)
   if state.replay_mode or state.resume_loading then return end
@@ -18,11 +19,15 @@ local function observe(state)
       local run = row.run
       if run.run_name == 'terminal-witness' and run.completed_at_ms then
         local nodes = {}
-        for _, node in ipairs(row.nodes) do
-          nodes[#nodes + 1] = {node.key, node.status}
+        local function collect(groups, depth)
+          for _, node in ipairs(groups) do
+            nodes[#nodes + 1] = {node.path, node.name, depth, node.status}
+            collect(node.children, depth + 1)
+          end
         end
+        collect(row.nodes, 0)
         local out = assert(io.open('terminal-sidebar.json', 'w'))
-        assert(out:write(nefor.json.encode({id = row.run_id, label = run.run_name, status = run.status, nodes = nodes})))
+        assert(out:write(nefor.json.encode({id = row.run_id, label = run.run_name, status = run.status, count = {row.done, row.total}, nodes = nodes})))
         assert(out:close())
       end
     end
@@ -35,6 +40,12 @@ local function observe_message(message)
   local is_result_fact = message.kind == 'conversation.fact.recorded' and type(message.event) == 'table' and message.event.kind == 'tool_result_recorded'
   if not (is_terminal_receipt or is_result_fact) then return end
   local wire = nefor.json.encode(message)
+  if is_terminal_receipt then
+    assert(message._event_source == 'frontend' and terminal.valid_rows(message.runs))
+    assert(#message.runs == 1 and message.runs[1].run_name == 'terminal-witness')
+    assert(not wire:find('runtime-warmup', 1, true) and not wire:find('runtime-output', 1, true))
+    assert(io.open('terminal-receipt-observed', 'w')):close()
+  end
   if wire:find('terminal-witness-body', 1, true) or wire:find('unfinished-witness-body', 1, true) then
     -- Keep evidence of the separate transcript path without weakening the receipt assertion.
     local marker = is_terminal_receipt and 'unexpected-private-body' or 'existing-transcript-result-body'

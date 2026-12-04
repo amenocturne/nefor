@@ -31,7 +31,7 @@
     },
     {
       "kind": "wait_text",
-      "text": "produce",
+      "text": "workflow-label",
       "timeout_ms": 12000
     },
     {
