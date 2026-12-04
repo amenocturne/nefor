@@ -63,7 +63,8 @@ function M.new(name, options, lost)
 
   function continuation.execute(call, args)
     local entry = outer[call.id]
-    if not entry or entry.phase ~= 'allowed' or not backend_live then
+    if not entry or entry.phase ~= 'allowed' or not backend_live
+        or call.request.preparation_id ~= entry.id then
       call.err('Approved write preparation unavailable')
       return
     end

@@ -36,9 +36,14 @@ struct FileContinuation {
 }
 
 enum FilePhase {
-    Deciding { subscribed: bool, selected: bool },
+    Deciding {
+        subscribed: bool,
+        selection: Option<FileAssessmentId>,
+    },
     Dispatched,
 }
+
+struct FileAssessmentId(String);
 
 struct PendingProvider {
     provider: String,
@@ -173,7 +178,7 @@ impl CapabilityBridge {
                 invocation: invocation.clone(),
                 phase: FilePhase::Deciding {
                     subscribed: true,
-                    selected: false,
+                    selection: None,
                 },
             },
         );
@@ -194,18 +199,22 @@ impl CapabilityBridge {
             return None;
         }
         let id = body.get("file_approval_id")?.as_str()?;
+        let assessment_id = body
+            .get("id")?
+            .as_str()
+            .filter(|value| !value.is_empty() && *value != id)?;
         let file = self.files.get_mut(id)?;
         let FilePhase::Deciding {
             subscribed,
-            selected,
+            selection,
         } = &mut file.phase
         else {
             return None;
         };
-        if *selected {
+        if selection.is_some() {
             return None;
         }
-        *selected = true;
+        *selection = Some(FileAssessmentId(assessment_id.to_owned()));
         if self.file_source_lost {
             let subscribed = *subscribed;
             self.files.remove(id);
@@ -227,13 +236,13 @@ impl CapabilityBridge {
         let continuation = self.files.get_mut(id)?;
         let FilePhase::Deciding {
             subscribed,
-            selected: true,
-        } = continuation.phase
+            selection: Some(assessment),
+        } = &continuation.phase
         else {
             return None;
         };
         self.file_dispatch_sequence += 1;
-        let command = Map::from_iter([
+        let mut command = Map::from_iter([
             (
                 "kind".into(),
                 format!("{}.file.execute", self.file_source.as_deref()?).into(),
@@ -244,9 +253,12 @@ impl CapabilityBridge {
             ("invocation".into(), continuation.invocation.clone()),
             ("args".into(), args.clone()),
             ("sequence".into(), self.file_dispatch_sequence.into()),
-            ("subscribed".into(), subscribed.into()),
+            ("subscribed".into(), (*subscribed).into()),
         ]);
-        if subscribed {
+        if continuation.name == "write_file" {
+            command.insert("preparation_id".into(), assessment.0.clone().into());
+        }
+        if *subscribed {
             continuation.phase = FilePhase::Dispatched;
         } else {
             self.files.remove(id);
@@ -287,8 +299,8 @@ impl CapabilityBridge {
         self.files.retain(|id, file| match file.phase {
             FilePhase::Deciding {
                 subscribed,
-                selected,
-            } if peer == self.gate || (source_lost && selected) => {
+                ref selection,
+            } if peer == self.gate || (source_lost && selection.is_some()) => {
                 settle.push((id.clone(), subscribed, peer == self.gate));
                 false
             }
@@ -633,7 +645,7 @@ mod file_continuation_tests {
         bridge.file_source = Some("files".into());
         let invocation = json!({"run_id":"run-1", "actor_id":"worker", "capability_id":"cap-1"});
         let invoke = json!({
-            "kind":"tool.invoke", "id":"cap-1", "name":"read_file", "from":"worker",
+            "kind":"tool.invoke", "id":"cap-1", "name":"write_file", "from":"worker",
             "invocation":invocation,
             "args":{"args":{"path":"fixture.txt"}, "approval_policy":"ReadOnly"}
         });
@@ -663,21 +675,32 @@ mod file_continuation_tests {
         assert_eq!(outgoing[0]["approval_policy"], "ReadOnly");
         assert_eq!(outgoing[0]["invocation"], invocation);
 
-        let selection = object(json!({"file_approval_id":"cap-1"}));
+        let selection = object(json!({"file_approval_id":"cap-1", "id":"assessment-1"}));
         let allowed = object(json!({"id":"cap-1", "args":{"path":"prepared.txt"}}));
         assert!(!bridge.accept_tool_result("files", "cap-1"));
         assert!(bridge
             .select_file("other", "files.tool.prepare", &selection)
             .is_none());
         assert!(bridge.file_allowed("gate", &allowed).is_none());
+        bridge.select_file(
+            "gate",
+            "files.tool.prepare",
+            &object(json!({"file_approval_id":"cap-1", "id":"cap-1"})),
+        );
+        assert!(bridge.file_allowed("gate", &allowed).is_none());
         bridge.select_file("gate", "files.tool.prepare", &selection);
+        bridge.select_file(
+            "gate",
+            "files.tool.prepare",
+            &object(json!({"file_approval_id":"cap-1", "id":"different"})),
+        );
         assert!(bridge.file_allowed("other", &allowed).is_none());
         assert_eq!(
             bridge.file_allowed("gate", &allowed),
             Some(object(json!({
-                "kind":"files.file.execute", "id":"cap-1", "name":"read_file", "from":"worker",
+                "kind":"files.file.execute", "id":"cap-1", "name":"write_file", "from":"worker",
                 "invocation":invocation, "args":{"path":"prepared.txt"}, "sequence":1,
-                "subscribed":true
+                "subscribed":true, "preparation_id":"assessment-1"
             })))
         );
         assert!(bridge.file_allowed("gate", &allowed).is_none());

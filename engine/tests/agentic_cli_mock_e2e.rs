@@ -4698,6 +4698,7 @@ end
             );
             assert_eq!(rows[prepared]["id"], rows[execute]["id"]);
             assert_eq!(rows[native]["id"], rows[execute]["id"]);
+            assert_eq!(rows[dispatch]["preparation_id"], rows[execute]["id"]);
             assert_eq!(
                 rows[dispatch]["id"],
                 rows[dispatch]["invocation"]["capability_id"]

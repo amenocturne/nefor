@@ -520,10 +520,10 @@ do
   local function allow(id)
     routed(ordered, { kind = "tool.file_allowed", id = id .. "-outer" })
   end
-  local function execute(id, sequence, subscribed)
+  local function execute(id, sequence, subscribed, preparation_id)
     local outer = id .. "-outer"
     ordered.receive_msg(raw("mag", { kind = "basic-tools.file.execute", id = outer, sequence = sequence,
-      subscribed = subscribed, name = "write_file", from = "node",
+      subscribed = subscribed, name = "write_file", from = "node", preparation_id = preparation_id or id,
       invocation = { actor_id = "node", capability_id = outer },
       args = { path = "ordered.txt", new_string = "approved edit" } }))
   end
@@ -586,6 +586,19 @@ do
   emitted = #sent
   ingress { kind = "basic-tools.write.result", id = "allow-first", output = "written" }
   eq(#sent, emitted, "detached write does not publish a result to the former subscriber")
+
+  before = #delivered
+  prepare("mismatched", "Default")
+  prepared("mismatched")
+  allow("mismatched")
+  execute("mismatched", 3, true, "allow-first")
+  eq(last_sent("tool.result", "mismatched-outer").error, "Approved write preparation unavailable",
+    "a MAG dispatch cannot substitute another assessment")
+  eq(#delivered, before + 2, "mismatch only prepares and discards")
+  native("discard", "mismatched", "mismatch releases the unconsumed preparation")
+  emitted = #sent
+  ingress { kind = "basic-tools.write.result", id = "mismatched", output = "stale" }
+  eq(#sent, emitted, "a result without execution is inert")
 end
 
 -- Other binary events are republished verbatim.
