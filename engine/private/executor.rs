@@ -40,6 +40,7 @@ fn run() -> anyhow::Result<i32> {
         .enable_all()
         .build()?;
     child::run(
+        nefor::lua::executor_child::run_composition,
         &runtime,
         engine.to_path_buf(),
         inputs.config,

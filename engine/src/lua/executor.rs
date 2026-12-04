@@ -130,10 +130,25 @@ pub async fn run_config(
     runtime_argv: Vec<String>,
     config: ExecutorConfig,
 ) -> mlua::Result<LuaExecutorEnd> {
+    run_config_with_lua(reader, writer, init, runtime_argv, config, Lua::new).await
+}
+
+pub(super) async fn run_config_with_lua(
+    reader: BoxedReader,
+    writer: BoxedWriter,
+    init: PathBuf,
+    runtime_argv: Vec<String>,
+    config: ExecutorConfig,
+    new_lua: fn() -> Lua,
+) -> mlua::Result<LuaExecutorEnd> {
     run_source(
         reader,
         writer,
-        Source::Config { init, runtime_argv },
+        Source::Config {
+            init,
+            runtime_argv,
+            new_lua,
+        },
         config,
     )
     .await
@@ -147,6 +162,7 @@ enum Source {
     Config {
         init: PathBuf,
         runtime_argv: Vec<String>,
+        new_lua: fn() -> Lua,
     },
 }
 
@@ -296,7 +312,10 @@ fn run_owner(
     boot: Option<(oneshot::Sender<()>, mpsc::Sender<BootRequest>)>,
     processes: &RuntimeProcessRegistry,
 ) -> mlua::Result<Option<NonZeroU64>> {
-    let lua = Lua::new();
+    let lua = match &source {
+        Source::Callback { .. } => Lua::new(),
+        Source::Config { new_lua, .. } => new_lua(),
+    };
     let events = Arc::new(EventBus::new());
     let nefor = install_nefor_surface(
         &lua,
@@ -690,7 +709,9 @@ fn run_owner(
             Dispatch::Frame(lua.load(source).set_name(name).eval()?),
             None,
         ),
-        Source::Config { init, runtime_argv } => {
+        Source::Config {
+            init, runtime_argv, ..
+        } => {
             install_runtime_options(&lua, &nefor, &runtime_argv)?;
             load_init_chunk(&lua, &init).map_err(mlua::Error::external)?;
             let callback = config_dispatch(&lua).map_err(mlua::Error::external)?;

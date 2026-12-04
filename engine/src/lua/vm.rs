@@ -115,9 +115,7 @@ impl LuaHost {
         engine_ops: Arc<dyn EngineOps>,
         data_dir: DataDir,
     ) -> Result<Self, LuaError> {
-        // Configs and their native Lua modules are part of the trusted host.
-        // Ordinary modules may use standard introspection as well as native C loaders.
-        let lua = unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) };
+        let lua = new_composition_lua();
         let subscriptions: SharedSubscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
         let stdin_pump: SharedStdinPump = Arc::new(Mutex::new(StdinPump::empty()));
         let cooperative_tasks = Arc::new(Mutex::new(VecDeque::new()));
@@ -1034,4 +1032,10 @@ mod tests {
         let tally: i64 = h.lua.globals().get("tally").unwrap();
         assert_eq!(tally, 1, "second handler must still run after first errors");
     }
+}
+
+/// Configs and their native Lua modules are part of the trusted host.
+pub(super) fn new_composition_lua() -> Lua {
+    // SAFETY: this is the trusted composition VM, including C module loaders.
+    unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) }
 }

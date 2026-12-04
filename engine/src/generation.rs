@@ -71,7 +71,14 @@ impl Entry {
         if let Some(output) = report {
             broker::run(&runtime, &engine_executable, self.args, output)
         } else {
-            child::run(&runtime, engine_executable, inputs.config, data_dir, argv)
+            child::run(
+                nefor::lua::executor_child::run,
+                &runtime,
+                engine_executable,
+                inputs.config,
+                data_dir,
+                argv,
+            )
         }
     }
 }

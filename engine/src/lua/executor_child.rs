@@ -26,6 +26,25 @@ pub async fn run(
     argv: Vec<String>,
     config: ExecutorConfig,
 ) -> Result<LuaExecutorEnd, ChildError> {
+    run_with_lua(init, argv, config, mlua::Lua::new).await
+}
+
+/// Standalone composition entry with the same standard libraries as the public host.
+#[cfg(feature = "private-executor")]
+pub async fn run_composition(
+    init: PathBuf,
+    argv: Vec<String>,
+    config: ExecutorConfig,
+) -> Result<LuaExecutorEnd, ChildError> {
+    run_with_lua(init, argv, config, super::vm::new_composition_lua).await
+}
+
+async fn run_with_lua(
+    init: PathBuf,
+    argv: Vec<String>,
+    config: ExecutorConfig,
+    new_lua: fn() -> mlua::Lua,
+) -> Result<LuaExecutorEnd, ChildError> {
     let stdin = io::stdin();
     let endpoint = UnixStream::from(stdin.as_fd().try_clone_to_owned()?);
     if !endpoint.peer_addr()?.is_unnamed() || !endpoint.local_addr()?.is_unnamed() {
@@ -61,5 +80,13 @@ pub async fn run(
     if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } == -1 {
         return Err(io::Error::last_os_error().into());
     }
-    Ok(executor::run_config(Box::pin(reader), Box::pin(writer), init, argv, config).await?)
+    Ok(executor::run_config_with_lua(
+        Box::pin(reader),
+        Box::pin(writer),
+        init,
+        argv,
+        config,
+        new_lua,
+    )
+    .await?)
 }
