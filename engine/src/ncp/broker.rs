@@ -568,10 +568,18 @@ struct ConfigRuntime {
     last_id: Option<NonZeroU64>,
     actions: ActionRegistrations,
     prepared_writes: PreparedWrites,
+    settlement_incomplete: bool,
+}
+
+impl ConfigRuntime {
+    fn drain_incomplete(&self) -> bool {
+        self.settlement_incomplete || self.actions.incomplete || self.prepared_writes.incomplete
+    }
 }
 
 #[derive(Default)]
 struct PreparedWrites {
+    incomplete: bool,
     last_dispatched: Option<NonZeroU64>,
     pending: HashMap<AssessmentId, RegisteredWrite>,
     preparing: HashMap<AssessmentId, WriteRoute>,
@@ -776,12 +784,13 @@ impl PreparedWrites {
         let Some((mut entry, terminal)) = self.take_terminal(peer, line) else {
             return;
         };
-        if let PreparedTerminal::Success(output) = terminal {
-            // Native writes return a short path summary, never file contents.
-            if output.len() <= 16 * 1024 {
+        // Native writes return a short path summary, never file contents.
+        match terminal {
+            PreparedTerminal::Success(output) if output.len() <= 16 * 1024 => {
                 entry.ready = Some(output);
                 self.pending.insert(entry.scope.assessment.clone(), entry);
             }
+            _ => self.incomplete = true,
         }
     }
 
@@ -801,6 +810,9 @@ impl PreparedWrites {
         };
         self.pending.retain(|_, entry| {
             entry.route.owner != peer
+                || entry.ready.as_deref() != body.get("output").and_then(Value::as_str)
+                || entry.ready.is_none()
+                || body.contains_key("error")
                 || entry
                     .scope
                     .invocation
@@ -835,25 +847,32 @@ impl PreparedWrites {
             return;
         };
         let guard = lock_shared(shared);
-        self.offered
-            .retain(|_, entry| Self::current_route(&guard, prepared::OWNER, entry.route.owner));
+        let incomplete = &mut self.incomplete;
+        self.offered.retain(|_, entry| {
+            let keep = Self::current_route(&guard, prepared::OWNER, entry.route.owner);
+            *incomplete |= !keep;
+            keep
+        });
         self.pending.retain(|_, entry| {
-            if !Self::current_route(&guard, prepared::BACKEND, entry.route.backend)
-                || !Self::current_route(&guard, prepared::OWNER, entry.route.owner)
-            {
+            let owner = guard.conns.iter().find_map(|(name, writer)| {
+                (name.as_str() == prepared::OWNER
+                    && writer.connection == entry.route.owner
+                    && !writer.sender.is_closed())
+                .then_some(writer)
+            });
+            let Some(owner) = owner else {
+                *incomplete = true;
                 return false;
-            }
+            };
             let Some(output) = entry.ready.take() else {
-                return true;
+                let keep = Self::current_route(&guard, prepared::BACKEND, entry.route.backend);
+                *incomplete |= !keep;
+                return keep;
             };
-            let Some(owner) = guard.conns.iter().find_map(|(name, writer)| {
-                (name.as_str() == prepared::OWNER && writer.connection == entry.route.owner)
-                    .then_some(writer)
-            }) else {
-                return false;
-            };
+            // A captured native success no longer needs its native writer;
+            // only the pinned MAG owner can finish recording it.
             let assessment = entry.scope.assessment.as_str().to_owned();
-            let Some(body) = write_drain::body(
+            let queued = write_drain::body(
                 write_drain::TERMINAL,
                 write_drain::Terminal {
                     sequence: entry.scope.sequence,
@@ -862,20 +881,21 @@ impl PreparedWrites {
                     output,
                     deadline,
                 },
-            ) else {
-                return false;
-            };
-            let Ok(line) = super::executor_append::executor_line(
-                Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line(),
-            ) else {
-                return false;
-            };
-            if deadline.open()
-                && owner
-                    .sender
-                    .send(ConnectionOutbound::SendLosslessBatch(vec![line]))
-                    .is_ok()
-            {
+            )
+            .and_then(|body| {
+                super::executor_append::executor_line(
+                    Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line(),
+                )
+                .ok()
+            })
+            .is_some_and(|line| {
+                deadline.open()
+                    && owner
+                        .sender
+                        .send(ConnectionOutbound::SendLosslessBatch(vec![line]))
+                        .is_ok()
+            });
+            if queued {
                 self.offered.insert(
                     assessment,
                     RegisteredWrite {
@@ -884,6 +904,8 @@ impl PreparedWrites {
                         ready: None,
                     },
                 );
+            } else {
+                *incomplete = true;
             }
             false
         });
@@ -924,21 +946,35 @@ impl PreparedWrites {
                     session_id: session_id.to_owned(),
                     diagnostic: ack.diagnostic,
                 });
+            } else if entry.scope.invocation.contains_key("session_id") {
+                // Acknowledging a session-scoped write without its usable
+                // artifact does not prove a recordable settlement.
+                self.incomplete = true;
             }
         }
     }
 
     fn forget_peer(&mut self, peer: ConnectionId) {
-        self.pending
-            .retain(|_, entry| entry.route.backend != peer && entry.route.owner != peer);
+        let incomplete = &mut self.incomplete;
+        self.pending.retain(|_, entry| {
+            let keep =
+                entry.route.owner != peer && (entry.route.backend != peer || entry.ready.is_some());
+            *incomplete |= !keep;
+            keep
+        });
         self.preparing
             .retain(|_, route| route.backend != peer && route.owner != peer);
-        self.offered.retain(|_, entry| entry.route.owner != peer);
+        self.offered.retain(|_, entry| {
+            let keep = entry.route.owner != peer;
+            *incomplete |= !keep;
+            keep
+        });
     }
 }
 
 #[derive(Default)]
 struct ActionRegistrations {
+    incomplete: bool,
     last_dispatched: Option<NonZeroU64>,
     pending: HashMap<NonZeroU64, RegisteredAction>,
     ready: VecDeque<(NonZeroU64, String, VerifiedTerminal)>,
@@ -1013,7 +1049,9 @@ impl ActionRegistrations {
             .get(&sequence)
             .is_some_and(|entry| &entry.scope == scope && &entry.name == target)
         {
-            self.pending.remove(&sequence);
+            if let Some(entry) = self.pending.remove(&sequence) {
+                self.incomplete |= entry.scope.drain_terminal && !entry.captured;
+            }
             if let Some(index) = self.ready.iter().position(|(id, _, _)| *id == sequence) {
                 if let Some((_, line, _)) = self.ready.remove(index) {
                     self.ready_bytes -= line.len();
@@ -1023,9 +1061,14 @@ impl ActionRegistrations {
     }
 
     fn forget_peer(&mut self, connection: ConnectionId) {
-        // EOF settles the source, not a result already taken from its FIFO.
-        self.pending
-            .retain(|_, entry| entry.peer != connection || entry.captured);
+        // Closing a peer cannot prove an accepted operation finished. Leave
+        // captured results available, and retain only the fact of any loss.
+        let incomplete = &mut self.incomplete;
+        self.pending.retain(|_, entry| {
+            let keep = entry.peer != connection || entry.captured;
+            *incomplete |= !keep && entry.scope.drain_terminal;
+            keep
+        });
     }
 
     fn observe(&mut self, connection: ConnectionId, line: &str) {
@@ -1055,6 +1098,7 @@ impl ActionRegistrations {
             _ => {
                 // The first valid terminal exhausted our bounded buffer. It
                 // stays unknown; a smaller later duplicate cannot replace it.
+                self.incomplete = true;
                 self.pending.remove(&id);
                 return;
             }
@@ -1848,7 +1892,11 @@ impl Broker {
                 }
                 None => match state.actions.take_terminal() {
                     Some(line) => Ok(line),
-                    None if state.actions.pending.is_empty() && !state.prepared_writes.active() => {
+                    None if !state.drain_incomplete()
+                        && state.actions.pending.is_empty()
+                        && state.prepared_writes.pending.is_empty()
+                        && state.prepared_writes.offered.is_empty() =>
+                    {
                         if finalize_session {
                             *actions = ActionDrain::FinalizeOffered {
                                 after: receipt_through,
@@ -2743,12 +2791,12 @@ impl Broker {
             return;
         };
         let ts = Timestamp::now();
-        let payload = match decision.subject {
+        let payload = match &decision.subject {
             DrainSubject::Action(id) => {
                 let offered = &mut state.actions.offered;
                 if !offered
                     .as_ref()
-                    .is_some_and(|terminal| terminal.scope.native_id == id)
+                    .is_some_and(|terminal| &terminal.scope.native_id == id)
                 {
                     return;
                 }
@@ -2758,7 +2806,7 @@ impl Broker {
                 let offered = &mut state.prepared_writes.recording;
                 if !offered
                     .as_ref()
-                    .is_some_and(|authored| authored.sequence == sequence)
+                    .is_some_and(|authored| authored.sequence == *sequence)
                 {
                     return;
                 }
@@ -2769,7 +2817,15 @@ impl Broker {
             }
             DrainSubject::SessionEnd { .. } | DrainSubject::ReceiptConsumed(_) => return,
         };
-        let Some(payload) = payload else { return };
+        let Some(payload) = payload else {
+            state.settlement_incomplete = true;
+            return;
+        };
+        if finalize_session && !decision.record {
+            // A missing waiter/writer is not confirmation that the known
+            // terminal was settled. Let other terminals use the same prefix.
+            state.settlement_incomplete = true;
+        }
         executor.last_append_id = Some(request_id);
         let outcome = if decision.record {
             if Instant::now() >= deadline {
@@ -2784,6 +2840,7 @@ impl Broker {
                         position,
                     ) else {
                         // Append already happened. Withhold confirmation; the owner must not retry.
+                        state.settlement_incomplete = true;
                         return;
                     };
                     *actions = if finalize_session {
@@ -2795,17 +2852,24 @@ impl Broker {
                     };
                     json!({"kind": "action_recorded", "range": range})
                 }
-                Err(_) => json!({"kind": "rejected", "reason": "invalid_frame"}),
+                Err(_) => {
+                    state.settlement_incomplete = true;
+                    json!({"kind": "rejected", "reason": "invalid_frame"})
+                }
             }
         } else {
             json!({"kind": "rejected", "reason": "declined"})
         };
-        if let Ok(receipt) =
-            super::executor_append::executor_line(append_receipt(request_id, ts, outcome))
+        if !super::executor_append::executor_line(append_receipt(request_id, ts, outcome))
+            .ok()
+            .is_some_and(|receipt| {
+                executor
+                    .writer
+                    .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]))
+                    .is_ok()
+            })
         {
-            let _ = executor
-                .writer
-                .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]));
+            state.settlement_incomplete = true;
         }
     }
 
@@ -3282,7 +3346,9 @@ impl Broker {
                     if !state.prepared_writes.pending.is_empty() {
                         state.prepared_writes.draining_until = wire_deadline;
                     }
-                    !state.actions.pending.is_empty() || state.prepared_writes.active()
+                    state.drain_incomplete()
+                        || !state.actions.pending.is_empty()
+                        || !state.prepared_writes.pending.is_empty()
                 });
                 let draining_actions = draining_actions || finalize_session;
                 executor.shutdown = VoluntaryShutdown::Awaiting {
@@ -4434,7 +4500,16 @@ mod tests {
     #[tokio::test]
     async fn prepared_write_drain_closes_only_after_the_pinned_terminal_and_ack() {
         tokio::time::timeout(Duration::from_secs(5), async {
-            for terminal_before_cutoff in [true, false] {
+            enum End {
+                Ack,
+                NativeEof,
+                MagEof,
+                Ambiguous,
+            }
+            for (terminal_before_cutoff, end) in [
+                (true, End::Ack), (false, End::Ack), (false, End::NativeEof),
+                (false, End::MagEof), (true, End::Ambiguous),
+            ] {
                 let shared = shared_state();
                 let mut broker = Broker::new_detached(Arc::clone(&shared));
                 let (mut executor_peer, transport) = make_transport();
@@ -4465,7 +4540,11 @@ mod tests {
                 });
                 let inbound = |body: Value| ConnectionInbound::Line(PluginOutgoing::event(body.as_object().unwrap().clone()).to_line());
                 let terminal = || inbound(json!({"kind":"basic-tools.write.result","id":"file-assessment/one","output":"wrote file"}));
-                if terminal_before_cutoff {
+                if matches!(end, End::Ambiguous) {
+                    let failure = inbound(json!({"kind":"basic-tools.write.result",
+                        "id":"file-assessment/one","error":"sync failed"}));
+                    broker.dispatch_inbound_batch(Some((backend, failure)), 0);
+                } else if terminal_before_cutoff {
                     broker.dispatch_inbound_batch(Some((backend, terminal())), 0);
                 }
                 assert!(broker.accept_shutdown(ShutdownSignal::Executor {
@@ -4476,6 +4555,25 @@ mod tests {
                 assert!(matches!(ShutdownResponse::decode(&recv_line(&mut executor_peer).await.unwrap()).unwrap().admission, ShutdownAdmission::AcceptedDrainingActions));
                 broker.begin_shutdown();
                 assert_eq!(recv_line(&mut other).await, None);
+                let assert_incomplete = |broker: &mut Broker| {
+                    broker.pump_replay();
+                    let owned = broker.executor.as_ref().unwrap();
+                    assert!(owned.config_runtime.as_ref().unwrap().drain_incomplete());
+                    assert!(matches!(owned.shutdown, VoluntaryShutdown::Awaiting {
+                        actions:ActionDrain::Waiting { .. }, ..
+                    }));
+                    assert!(owned.replay.as_ref().unwrap().in_flight.is_none());
+                    assert!(lock_shared(&broker.shared).event_log.is_empty());
+                };
+                if matches!(end, End::Ambiguous) {
+                    assert_incomplete(&mut broker);
+                    continue;
+                }
+                if matches!(end, End::NativeEof) {
+                    broker.handle_reader_closed(backend, ReaderEnd::Eof).await;
+                    assert_incomplete(&mut broker);
+                    continue;
+                }
                 assert!(!broker.conns_by_id[&owner].closing);
                 assert_eq!(broker.conns_by_id[&backend].closing, terminal_before_cutoff);
                 broker.dispatch_inbound_batch(Some((other_id, terminal())), 0);
@@ -4491,6 +4589,15 @@ mod tests {
                 let receipt = write_drain::Terminal::decode(env.from.as_str(), &body).unwrap();
                 assert_eq!(receipt.output, "wrote file");
                 assert_eq!(receipt.invocation["run_id"], "run");
+                if matches!(end, End::MagEof) {
+                    // Without recording acknowledgement this slot remains
+                    // unresolved, even if the native terminal was received.
+                    broker.pump_replay();
+                    assert!(broker.executor.as_ref().unwrap().replay.as_ref().unwrap().in_flight.is_none());
+                    broker.handle_reader_closed(owner, ReaderEnd::Eof).await;
+                    assert_incomplete(&mut broker);
+                    continue;
+                }
                 let ack = |seq| inbound(json!({"kind":write_drain::RECORDED,"sequence":seq,"assessment":"file-assessment/one",
                     "diagnostic":{"kind":"mag.diagnostic","run_id":"run","from":"actor","diagnostic":{"reason":"prepared_write_cutoff"}}}));
                 broker.dispatch_inbound_batch(Some((backend, terminal())), 0);
@@ -4512,6 +4619,15 @@ mod tests {
 
     #[tokio::test]
     async fn registered_action_dispatch_binds_the_writer_connection() {
+        registered_action_dispatch(false).await;
+    }
+
+    #[tokio::test]
+    async fn registered_action_dispatch_keeps_confirmed_results_when_another_is_lost() {
+        registered_action_dispatch(true).await;
+    }
+
+    async fn registered_action_dispatch(lose_third: bool) {
         let shared = shared_state();
         let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (mut owner, transport) = make_transport();
@@ -4707,6 +4823,21 @@ mod tests {
             .await
             .unwrap()
             .contains("native-action-5"));
+        if lose_third {
+            let mut third = request(11, 6, 6);
+            if let DirectedDelivery::Action { scope, .. } = &mut third.delivery {
+                scope.drain_terminal = true;
+            }
+            submit(&mut broker, third);
+            assert!(matches!(
+                receipt(&mut owner).await,
+                DeliveryAdmission::Delivered
+            ));
+            assert!(recv_line(&mut original_peer)
+                .await
+                .unwrap()
+                .contains("native-action-6"));
+        }
         let (_replacement_peer, transport) = make_transport();
         let (replacement, _) = broker.attach_managed_transport(transport, pn("peer"), false);
         assert_ne!(original, replacement);
@@ -4733,7 +4864,7 @@ mod tests {
         submit(&mut broker, request(11, 6, 6));
         assert_eq!(
             slots(&broker).len(),
-            2,
+            2 + usize::from(lose_third),
             "cutoff must refuse fresh invocations"
         );
         let terminal = |id: &str, output: &str| {
@@ -4752,7 +4883,7 @@ mod tests {
             0,
         );
         broker.pump_replay();
-        assert_eq!(slots(&broker).len(), 2);
+        assert_eq!(slots(&broker).len(), 2 + usize::from(lose_third));
         broker.dispatch_inbound_batch(Some((original, terminal("native-action-4", "actual"))), 0);
         broker.pump_replay();
         let line = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
@@ -4774,7 +4905,7 @@ mod tests {
             }
             _ => panic!("expected a terminal"),
         }
-        assert_eq!(slots(&broker).len(), 1);
+        assert_eq!(slots(&broker).len(), 1 + usize::from(lose_third));
         // This fixture drives the broker without its select loop. Retire the
         // tracked write as that loop would before pumping the next terminal.
         let replay = broker.executor.as_mut().unwrap().replay.as_mut().unwrap();
@@ -4899,16 +5030,53 @@ mod tests {
             serde_json::from_value(env["body"]["outcome"]["range"].clone()).unwrap();
         assert!(range.follows(1));
         assert_eq!(range.through.get(), 3);
-        let shared = lock_shared(&shared);
-        assert_eq!(range.rows[0].entry, shared.event_log[1]);
+        let guard = lock_shared(&shared);
+        assert_eq!(range.rows[0].entry, guard.event_log[1]);
         assert!(range.rows[0]
             .entry
             .payload
             .contains("engine.plugin_process_terminated"));
-        assert_eq!(range.rows[1].entry, shared.event_log[2]);
+        assert_eq!(range.rows[1].entry, guard.event_log[2]);
         assert!(range.rows[1].entry.payload.contains("second"));
         range.rows.remove(0);
         assert!(!range.follows(1), "a receipt cannot skip the exit fact");
+        drop(guard);
+        let replay = broker.executor.as_mut().unwrap().replay.as_mut().unwrap();
+        replay.in_flight.take().unwrap().flushed.await.unwrap();
+        broker.confirm_drain_receipt_consumed(
+            connection,
+            NonZeroU64::new(4).unwrap(),
+            NonZeroU64::new(10).unwrap(),
+            range.through,
+        );
+        let consumed: Value = serde_json::from_str(&recv_line(&mut owner).await.unwrap()).unwrap();
+        assert_eq!(
+            consumed["body"]["outcome"]["kind"],
+            "drain_receipt_consumed"
+        );
+        broker.pump_replay();
+        if lose_third {
+            let owned = broker.executor.as_ref().unwrap();
+            assert!(owned.config_runtime.as_ref().unwrap().drain_incomplete());
+            assert!(owned.replay.as_ref().unwrap().in_flight.is_none());
+            assert!(matches!(
+                owned.shutdown,
+                VoluntaryShutdown::Awaiting {
+                    actions: ActionDrain::Waiting { receipt_through: 3 },
+                    ..
+                }
+            ));
+        } else {
+            let frame = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                ActionDrainFrame::decode(&frame),
+                Some(ActionDrainFrame::FinalizeSession { after: 3, .. })
+            ));
+        }
+        assert_eq!(lock_shared(&shared).event_log.len(), 3);
     }
 
     #[test]

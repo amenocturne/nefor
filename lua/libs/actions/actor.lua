@@ -22,12 +22,20 @@ function M.new(opts)
     return envelope.checked_emit_as(name, nil, message(fields))
   end
 
-  local function remove(entry, drain_claim)
+  local function remove(entry)
     entry.backend.pending[entry.native_id] = nil
     local active = callers[entry.caller]
     active[entry.id] = nil
     if not next(active) then callers[entry.caller] = nil end
-    if entry.registration and not drain_claim then entry.backend.client.retire(entry.registration) end
+  end
+
+  local function retire(entry)
+    if entry.registration then entry.backend.client.retire(entry.registration) end
+  end
+
+  local function retire_unresolved(entry)
+    -- Cancellation/detachment removes a waiter, not an accepted native effect.
+    if entry.registration and not entry.registration.drain_terminal then retire(entry) end
   end
 
   local function reply(entry, fields)
@@ -42,23 +50,26 @@ function M.new(opts)
       entry.private.fail(entry.slot)
       return false
     end
-    return publish(entry, action.result, fields) or publish(entry, action.result, {
+    if publish(entry, action.result, fields) then return true, true end
+    return publish(entry, action.result, {
       error = "Capability response publication failed; prior effects are unknown",
       error_code = "output_rejected",
     })
   end
 
-  local function terminal(entry, fields)
+  local function terminal(entry, fields, native_terminal)
     if entry.native_id then remove(entry) end
-    return reply(entry, fields)
+    local published, primary = reply(entry, fields)
+    if native_terminal and primary then retire(entry) else retire_unresolved(entry) end
+    return published
   end
 
   local function response_lost(entry)
     on_loss(entry.peer, "Capability response authority unavailable; accepted outcomes are unknown")
   end
 
-  local function settle(entry, fields)
-    if not terminal(entry, fields) then response_lost(entry) end
+  local function settle(entry, fields, native_terminal)
+    if not terminal(entry, fields, native_terminal) then response_lost(entry) end
   end
 
   local function lose(peer, backend, message)
@@ -67,6 +78,7 @@ function M.new(opts)
     local unpublished = false
     for _, entry in pairs(backend.pending) do
       remove(entry)
+      retire_unresolved(entry)
       if not reply(entry, { error = message }) then unpublished = true end
     end
     if unpublished or not (opts.settle_loss and opts.settle_loss(peer)) then
@@ -96,6 +108,7 @@ function M.new(opts)
     local detached = {}
     for _, entry in pairs(active) do
       remove(entry)
+      retire_unresolved(entry)
       detached[#detached + 1] = entry
     end
     for _, entry in ipairs(detached) do
@@ -170,6 +183,7 @@ function M.new(opts)
       -- Dropping the waiter neither rolls back file/Git effects nor confirms
       -- that a running process stopped. Late replies have no waiter.
       remove(existing)
+      retire_unresolved(existing)
       cancel_native(existing)
     end
   end
@@ -189,7 +203,7 @@ function M.new(opts)
               if entry.image_reference and not native.has_error(body) and model_context.is_image_media(body.output) then
                 fields.image_occurrence = envelope.uuid_lite()
               end
-              settle(entry, fields)
+              settle(entry, fields, true)
             end
           elseif body.kind == native.capability_stream.kind then
             if entry and entry.private then
@@ -229,7 +243,7 @@ function M.new(opts)
         or registration.caller ~= scope.caller or registration.action_id ~= scope.action_id then return end
       -- This waiter is consumed without native retirement, ordinary reply,
       -- or loss handling. The scoped append is a separate authority.
-      remove(entry, true)
+      remove(entry)
       if drain_handler(scope, outcome) == true then
         return function(position)
           if opts.on_drain_receipt then opts.on_drain_receipt(position) end
