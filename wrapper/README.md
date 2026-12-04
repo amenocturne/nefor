@@ -161,39 +161,44 @@ with the supplied generation token is accepted. Ordinary input and stale
 handoffs are not forwarded, and the original startup prompt is not carried
 into the replacement. This does not invent a flush or change session import.
 
-The focused PTY witness uses an actual detached Lua child and broker but a
-protocol fixture as the frontend. The installed launcher still invokes the
-ordinary engine; the stock private TUI doesn't yet consume this control or
-emit a recovery request. An installed composition needs an explicitly
-qualified detached broker/child entrypoint and a frontend implementation that
-uses the current generation token only for a new explicit `/new` or `/resume`.
-The real stock TUI, exact journal replay, and absence of replay provider/tool
-work are not qualified by the staging witness.
+The staging switch still uses its existing adapter. The installed launcher
+still invokes the ordinary engine. Neither selects the split artifacts.
 
-## Installed-detached supervisor fixture (not an installed launch)
+## Matched-artifact supervisor fixtures (not an installed launch)
 
-The installed-detached plan is not selected by any launcher. The fixture
-calls the production supervisor directly with a release engine, a disposable
-Lua composition, and a mock frontend. On macOS, with a warm Cargo cache and
-jq, run from the checkout root:
+The private supervisor can take already-vetted absolute broker, executor,
+legacy engine, config and data paths, a qualified terminal command, and the
+full build revision. It launches the supplied broker with the supplied Lua
+executor, passing the legacy engine only as composition identity. There is no
+binary search or fallback. A future authorized installed launcher must verify
+provenance and select this plan before calling it.
+
+For local macOS release fixtures, use one release directory containing the
+matched `nefor-private-broker` (built without default features),
+`nefor-private-executor`, `nefor`, and the matching mock plugin, MAG, basic
+tools, tool gate, and Git worktree binaries. Add the wrapper fixture, connector,
+watchdog, and TUI from a checkout with the supervisor change:
 
 ```sh
-export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$PWD/target"
-revision=$(git rev-parse HEAD)
-cargo build --locked --release -p nefor --bin nefor -p nefor-wrapper --bin nefor-connector -p nefor-test-watchdog
+export CARGO_NET_OFFLINE=true
+cargo build --locked --release -p nefor-wrapper -p nefor-tui -p nefor-test-watchdog
 cargo build --locked --release -p nefor-wrapper --example installed-detached-supervisor-fixture
-sh wrapper/tests/installed_detached/run.sh "$CARGO_TARGET_DIR/release" "$revision"
+sh wrapper/tests/installed_detached/run.sh target/release "$revision"
+sh wrapper/tests/installed_detached/stock.sh target/release "$revision" "$(command -v da)"
 ```
 
-The fixture checks confirmed handoff and explicit recovery after a known
-executor exit in separate no-IP runs. Both keep the same mock frontend and
-boot the replacement with a new channel and correlated arguments. It does
-not exercise the installer, stock config, stock frontend, or session writes.
+Set `revision` to the exact Git revision of the three engine artifacts (not
+necessarily the wrapper checkout's HEAD). Both fixtures require `jq`; the
+stock PTY fixture also requires `tui-driver` and `da` 0.3.0. Neither installs
+anything or permits IP networking. The first uses disposable Lua and a mock
+frontend to check confirmed handoff and explicit recovery. The second uses
+stock chat and the stock mock provider, kills the real Lua child, and checks
+that the same TUI waits for a typed `/resume`, restores the old journal and
+its correlation, and does not replay provider/tool work.
 
 The supervisor reads the private report only after broker wait. A completed
 drain and known executor wait are necessary for recovery; a selected zero
 status also needs host completion and a clean executor wait to confirm a
-handoff. The report does not attest session persistence or settle any broader
-question about drain authority. Forced or unconfirmed teardown cannot
-start a replacement; the wrapper does not substitute its own broker wait
-for the missing executor evidence.
+handoff. The report does not attest session persistence. Normal stock handoff
+still requires the active writer's matching flush; after loss, explicit recovery
+uses the existing strict session import rather than claiming the writer flushed.

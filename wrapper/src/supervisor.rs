@@ -131,15 +131,54 @@ pub(crate) enum ChannelArgument<'a> {
     Staging(&'a [OsString]),
     Installed(&'a [OsString]),
     DetachedStaging(&'a [OsString]),
-    // The future selector supplies a qualified frontend, a matching engine
-    // path/revision, and resolved paths. This plan does not select them.
-    #[allow(dead_code)]
-    InstalledDetached {
-        revision: &'a str,
-        config: &'a Path,
-        data: &'a Path,
-        initial_args: &'a [OsString],
-    },
+}
+
+/// Inputs already vetted as one installation by the caller. The legacy
+/// executable is composition identity only, never a fallback command.
+pub(crate) struct MatchedArtifacts<'a> {
+    pub(crate) broker: &'a Path,
+    pub(crate) executor: &'a Path,
+    pub(crate) legacy: &'a Path,
+    pub(crate) revision: &'a str,
+    pub(crate) config: &'a Path,
+    pub(crate) data: &'a Path,
+}
+
+// No installed caller is authorized to select this plan yet.
+#[allow(dead_code)]
+pub(crate) fn supervise_matched(
+    artifacts: MatchedArtifacts<'_>,
+    frontend: std::process::Command,
+    initial_args: &[OsString],
+) -> Result<ExitCode> {
+    for path in [
+        artifacts.broker,
+        artifacts.executor,
+        artifacts.legacy,
+        artifacts.config,
+        artifacts.data,
+        Path::new(frontend.get_program()),
+    ] {
+        ensure!(
+            path.is_absolute(),
+            "matched launch requires absolute paths: {}",
+            path.display()
+        );
+    }
+    let revision = artifacts.revision;
+    ensure!(
+        matches!(revision.len(), 40 | 64)
+            && revision
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "matched launch requires a full build revision"
+    );
+    supervise_plan(Plan::Matched(artifacts, initial_args), Some(frontend))
+}
+
+enum Plan<'a> {
+    Existing(std::process::Command, ChannelArgument<'a>),
+    Matched(MatchedArtifacts<'a>, &'a [OsString]),
 }
 
 pub(crate) fn supervise(
@@ -147,20 +186,14 @@ pub(crate) fn supervise(
     frontend: Option<std::process::Command>,
     channel: ChannelArgument<'_>,
 ) -> Result<ExitCode> {
-    if matches!(channel, ChannelArgument::InstalledDetached { .. }) {
-        ensure!(
-            frontend.is_some(),
-            "installed detached requires a qualified frontend"
-        );
-        ensure!(
-            engine.get_args().len() == 0,
-            "installed detached takes an engine path, not engine flags"
-        );
-    }
+    supervise_plan(Plan::Existing(engine, channel), frontend)
+}
+
+fn supervise_plan(plan: Plan<'_>, frontend: Option<std::process::Command>) -> Result<ExitCode> {
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(run(&engine, frontend, &channel));
+        .block_on(run(frontend, &plan));
     let Err(error) = result else {
         return Ok(ExitCode::SUCCESS);
     };
@@ -172,8 +205,11 @@ pub(crate) fn supervise(
         .and_then(|code| u8::try_from(code).ok())
     {
         if matches!(
-            channel,
-            ChannelArgument::Staging(_) | ChannelArgument::DetachedStaging(_)
+            plan,
+            Plan::Existing(
+                _,
+                ChannelArgument::Staging(_) | ChannelArgument::DetachedStaging(_)
+            )
         ) {
             eprintln!("Error: {error:?}");
         }
@@ -182,18 +218,14 @@ pub(crate) fn supervise(
     Err(error)
 }
 
-async fn run(
-    engine: &std::process::Command,
-    frontend: Option<std::process::Command>,
-    channel: &ChannelArgument<'_>,
-) -> Result<()> {
+async fn run(frontend: Option<std::process::Command>, plan: &Plan<'_>) -> Result<()> {
     let mut signals = ShutdownSignals {
         terminate: signal(SignalKind::terminate())?,
         interrupt: signal(SignalKind::interrupt())?,
     };
     let socket_root = if matches!(
-        channel,
-        ChannelArgument::Installed(_) | ChannelArgument::InstalledDetached { .. }
+        plan,
+        Plan::Existing(_, ChannelArgument::Installed(_)) | Plan::Matched(..)
     ) {
         env::temp_dir()
     } else {
@@ -211,7 +243,7 @@ async fn run(
         Frontend::Headless
     };
 
-    let result = run_engines(engine, &socket_root, channel, &mut frontend, &mut signals).await;
+    let result = run_engines(&socket_root, plan, &mut frontend, &mut signals).await;
     if let Frontend::Running(mut tui, mut input, output, _) = frontend {
         // EOF lets the TUI unwind its terminal guard. Drain stdout while it
         // exits so a full pipe cannot prevent it from reaching that guard.
@@ -253,7 +285,7 @@ enum Frontend {
     Running(Child, BufReader<ChildStdout>, ChildStdin, Vec<u8>),
 }
 
-fn installed_report(path: &Path) -> Result<Stdio> {
+fn matched_report(path: &Path) -> Result<Stdio> {
     Ok(OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -263,7 +295,7 @@ fn installed_report(path: &Path) -> Result<Stdio> {
         .into())
 }
 
-fn installed_status(path: &Path) -> Option<Status> {
+fn matched_status(path: &Path) -> Option<Status> {
     recovery::read_status(path).filter(|status| {
         // A broker wait is not evidence that the executor or its peers were
         // accounted for. The private entry only publishes completed reports.
@@ -277,16 +309,15 @@ fn installed_status(path: &Path) -> Option<Status> {
 }
 
 async fn run_engines(
-    engine: &std::process::Command,
     socket_root: &Path,
-    channel: &ChannelArgument<'_>,
+    plan: &Plan<'_>,
     frontend: &mut Frontend,
     signals: &mut ShutdownSignals,
 ) -> Result<()> {
     let mut next: Option<Replacement> = None;
     let detached = matches!(
-        channel,
-        ChannelArgument::DetachedStaging(_) | ChannelArgument::InstalledDetached { .. }
+        plan,
+        Plan::Existing(_, ChannelArgument::DetachedStaging(_)) | Plan::Matched(..)
     );
     loop {
         // A short path matters on Darwin (sockaddr_un.sun_path is 104 bytes).
@@ -306,25 +337,23 @@ async fn run_engines(
         }
         .join("channel");
         let listener = UnixListener::bind(&path)?;
-        let mut command = Command::new(engine.get_program());
         let report_path = directory.path().join("executor-status");
-        command.env_remove(SESSION_REQUEST_ENV).kill_on_drop(true);
-        match channel {
-            ChannelArgument::InstalledDetached {
-                revision,
-                config,
-                data,
-                ..
-            } => {
+        let (mut command, initial_args) = match plan {
+            Plan::Matched(artifacts, initial_args) => {
+                let mut command = Command::new(artifacts.broker);
                 command
-                    .args(["--private-generation-v1", revision])
-                    .arg(config)
-                    .arg(data)
+                    .arg(artifacts.executor)
+                    .args(["--private-executor-child-v1", artifacts.revision])
+                    .arg(artifacts.legacy)
+                    .arg(artifacts.config)
+                    .arg(artifacts.data)
                     .arg("--")
                     .env_remove(recovery::REPORT_ENV)
-                    .stdin(installed_report(&report_path)?);
+                    .stdin(matched_report(&report_path)?);
+                (command, initial_args)
             }
-            _ => {
+            Plan::Existing(engine, channel) => {
+                let mut command = Command::new(engine.get_program());
                 command
                     .args(engine.get_args())
                     .arg("run")
@@ -332,8 +361,13 @@ async fn run_engines(
                 if detached {
                     command.env(recovery::REPORT_ENV, &report_path);
                 }
+                let (ChannelArgument::Staging(initial_args)
+                | ChannelArgument::Installed(initial_args)
+                | ChannelArgument::DetachedStaging(initial_args)) = channel;
+                (command, initial_args)
             }
-        }
+        };
+        command.env_remove(SESSION_REQUEST_ENV).kill_on_drop(true);
         command.arg("--channel").arg(path);
         let replacement_deadline = next.as_ref().map(|next| next.deadline);
         if let Some(Replacement { session, .. }) = next.take() {
@@ -345,10 +379,6 @@ async fn run_engines(
             }
             command.arg("--mode").arg(session.permission_mode);
         } else {
-            let (ChannelArgument::Staging(initial_args)
-            | ChannelArgument::Installed(initial_args)
-            | ChannelArgument::DetachedStaging(initial_args)
-            | ChannelArgument::InstalledDetached { initial_args, .. }) = channel;
             command.args(*initial_args);
         }
         if replacement_deadline.is_some() {
@@ -382,9 +412,11 @@ async fn run_engines(
             }
         }
         let generation = result?;
-        let status = match channel {
-            ChannelArgument::InstalledDetached { .. } => installed_status(&report_path),
-            ChannelArgument::DetachedStaging(_) => recovery::read_status(&report_path),
+        let status = match plan {
+            Plan::Matched(..) => matched_status(&report_path),
+            Plan::Existing(_, ChannelArgument::DetachedStaging(_)) => {
+                recovery::read_status(&report_path)
+            }
             _ => None,
         };
         next = match generation {
@@ -695,13 +727,13 @@ mod tests {
     fn report_is_exclusive_and_unknown_status_has_no_authority() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("report");
-        let _writer = installed_report(&path).unwrap();
+        let _writer = matched_report(&path).unwrap();
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        assert!(installed_report(&path).is_err());
-        assert!(installed_status(&path).is_none());
+        assert!(matched_report(&path).is_err());
+        assert!(matched_status(&path).is_none());
         for (wait, drain) in [
             (ExecutorWait::Exit(29), Drain::Forced),
             (ExecutorWait::Exit(29), Drain::Unknown),
@@ -718,16 +750,13 @@ mod tests {
                 format!("{}\n", serde_json::to_string(&status).unwrap()),
             )
             .unwrap();
-            assert!(installed_status(&path).is_none());
+            assert!(matched_status(&path).is_none());
         }
         fs::write(
             &path,
             r#"{"selected_status":0,"host_finished":true,"wait":{"exit":0},"drain":"completed"}"#,
         )
         .unwrap();
-        assert!(
-            installed_status(&path).is_none(),
-            "missing frame terminator"
-        );
+        assert!(matched_status(&path).is_none(), "missing frame terminator");
     }
 }

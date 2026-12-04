@@ -9,15 +9,41 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-use supervisor::{supervise, ChannelArgument};
+use supervisor::{supervise_matched, MatchedArtifacts};
 
 fn main() -> anyhow::Result<()> {
-    let engine =
-        std::process::Command::new(env::var_os("FIXTURE_ENGINE").context("FIXTURE_ENGINE")?);
+    let broker = path("FIXTURE_BROKER")?;
+    let executor = path("FIXTURE_EXECUTOR")?;
+    let legacy = path("FIXTURE_ENGINE")?;
     let revision = env::var("FIXTURE_REVISION")?;
-    let data = PathBuf::from(env::var_os("FIXTURE_DATA").context("FIXTURE_DATA")?);
-    let case = env::var("FIXTURE_CASE")?;
+    let data = path("FIXTURE_DATA")?;
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/installed_detached");
+    let stock_config = env::var_os("FIXTURE_STOCK_CONFIG").map(PathBuf::from);
+    let artifacts = MatchedArtifacts {
+        broker: &broker,
+        executor: &executor,
+        legacy: &legacy,
+        revision: &revision,
+        config: stock_config.as_deref().unwrap_or(&config),
+        data: &data,
+    };
+    if let Some(config) = &stock_config {
+        let mut frontend = std::process::Command::new(path("FIXTURE_TUI")?);
+        frontend
+            .args(["--private-channel", "--script"])
+            .arg(config.join("chat/init.lua"))
+            .arg("--lua-root")
+            .arg(path("FIXTURE_RUNTIME")?.join("lua"))
+            .env("NEFOR_RUNTIME_ROOT", path("FIXTURE_RUNTIME")?)
+            .env("NEFOR_CONFIG_DIR", config)
+            .env("NEFOR_DATA_DIR", &data);
+        assert_eq!(
+            supervise_matched(artifacts, frontend, &[])?,
+            ExitCode::SUCCESS
+        );
+        return Ok(());
+    }
+    let case = env::var("FIXTURE_CASE")?;
     let mut frontend = std::process::Command::new("/bin/sh");
     frontend
         .arg(config.join("frontend.sh"))
@@ -25,16 +51,7 @@ fn main() -> anyhow::Result<()> {
         .arg(env::var_os("FIXTURE_JQ").context("FIXTURE_JQ")?);
     let args = ["--mode", "ask", "--", "opaque arg"].map(OsString::from);
     assert_eq!(
-        supervise(
-            engine,
-            Some(frontend),
-            ChannelArgument::InstalledDetached {
-                revision: &revision,
-                config: &config,
-                data: &data,
-                initial_args: &args,
-            }
-        )?,
+        supervise_matched(artifacts, frontend, &args)?,
         ExitCode::SUCCESS
     );
     let boots = fs::read_to_string(data.join("boots"))?;
@@ -84,4 +101,10 @@ fn main() -> anyhow::Result<()> {
     );
     assert!(!data.join("ambient-report").exists());
     Ok(())
+}
+
+fn path(key: &str) -> anyhow::Result<PathBuf> {
+    Ok(PathBuf::from(
+        env::var_os(key).with_context(|| key.to_owned())?,
+    ))
 }
