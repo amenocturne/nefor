@@ -1,6 +1,14 @@
+-- Example agent: a local mock by default, with optional live providers.
+-- The lead runs a persistent MAG workflow; tools go through the permission
+-- gate. The same lead and session journal serve the TUI and headless CLI.
+--
+-- Startup: resolve packages and binaries -> build actors -> register observers
+--          -> open or restore the session -> admit the first prompt.
+-- Change provider and model defaults in config/init.lua, or override them in
+-- config/local.lua. See the settings below for this composition’s tool and MAG wiring.
+
 local startup
 local lead_workflow
--- init.lua — example agent composition.
 local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 
 local function stop_startup(err, status)
@@ -16,6 +24,7 @@ local function stop_startup(err, status)
   os.exit(status or 2)
 end
 
+-- Resolve the pinned Nefor runtime and command classifier.
 local host = dofile(EXAMPLE_ROOT .. "/config/package_host.lua")
 local specs = dofile(EXAMPLE_ROOT .. "/config/packages.lua")
 local dev = os.getenv("NEFOR_DEV_DIR")
@@ -158,6 +167,8 @@ for _, name in ipairs(required) do
   if err then return stop_startup(err) end
   executables[name] = path
 end
+
+-- Composition settings shared by more than one actor.
 local tool_settings = {
   gate = "tool-gate",
   basic_tools = "basic-tools",
@@ -180,15 +191,27 @@ local MAG_MODULE_ROOTS = {
   EXAMPLE_ROOT .. "/mag/lib",
 }
 
+local MAG_PROJECT_BUILD = { cache_dir = nefor.fs.data_root() .. "/mag/cache" }
+
+local sessions_root = os.getenv("NEFOR_SESSIONS_DIR")
+if sessions_root == nil or sessions_root == "" then
+  sessions_root = nefor.fs.data_root() .. "/sessions"
+end
+local instruction_cwd = os.getenv("PWD")
+if instruction_cwd == nil or instruction_cwd == "" then instruction_cwd = "." end
+local startup_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000
+
+-- Stock writer evidence is enabled unless explicitly disabled. Only an
+-- authenticated current writer opening lets MAG defer eligible feedback.
+local sidecar_setting = os.getenv("NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS")
+local mag_writer_deferral = sidecar_setting == nil or sidecar_setting == "1"
+
+-- Build the session actors and their replay dependencies.
 local engine_protocol = require("nefor.engine_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local ncp            = require("core.ncp")
 local actor          = require("core.actor")
-local sessions_root = os.getenv("NEFOR_SESSIONS_DIR")
-if sessions_root == nil or sessions_root == "" then
-  sessions_root = nefor.fs.data_root() .. "/sessions"
-end
 local sessions_factory = require("libs.sessions")
 local conversation_manager = require("libs.conversation-manager.runtime")
 local direct_tui = startup.frontend == "tui" and not private_channel
@@ -202,10 +225,6 @@ if direct_tui then
   end, tui_bridge.prepare_wires(function(...) return route(...) end))
 end
 local observe_mag_writer_row
--- Stock writer evidence is enabled unless explicitly disabled. Only an
--- authenticated current writer opening lets MAG defer eligible feedback.
-local sidecar_setting = os.getenv("NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS")
-local mag_writer_deferral = sidecar_setting == nil or sidecar_setting == "1"
 local sessions, sessions_err = sessions_factory.new {
   root = sessions_root,
   allow_empty_handoff = private_channel ~= nil,
@@ -219,8 +238,6 @@ local resume_id = startup.session_id and sessions_factory.new_resume_id()
 if sessions_err then return stop_startup(sessions_err) end
 local skills_folders = tool_settings.skills_folders
 local skill_tools    = require("read-only-tools")
-local instruction_cwd = os.getenv("PWD")
-if instruction_cwd == nil or instruction_cwd == "" then instruction_cwd = "." end
 local project_skills = skill_tools.project_notice(skills_folders, nefor.engine.cwd())
 local prompts        = require("config.prompts").load(EXAMPLE_ROOT)
 
@@ -298,8 +315,6 @@ function plugin_process_terminated(fact)
     grace_ms = 2000,
   }
 end
-
-local MAG_PROJECT_BUILD = { cache_dir = nefor.fs.data_root() .. "/mag/cache" }
 
 function interrupt_requested(_fact)
   if startup and startup.frontend == "cli" then return end
@@ -772,6 +787,7 @@ end
 local tool_readiness, membership_err = require("libs.tool").validate_toolsets(mag_docs.selected_toolsets, sources)
 if membership_err then return stop_startup(membership_err) end
 
+-- Register session readers before starting any producers.
 actor.install()
 actor.spawn(sessions)
 actor.spawn(conversation_manager.build({
@@ -810,17 +826,17 @@ actor.spawn(actions)
 actor.spawn(git_worktree_tools)
 actor.spawn(basic_tools)
 if direct_tui then
-actor.spawn(tui_bridge.spawn_spec({
-  executables["nefor-tui"],
-  "--script", EXAMPLE_ROOT .. "/chat/init.lua",
-  -- Thread the composition's resolved lua/ tree explicitly (same contract
-  -- as mag's --lua-root). The chat script's env-based fallbacks can
-  -- otherwise resolve a different tree than the one this init picked.
-  "--lua-root", NEFOR_ROOT .. "/lua",
-}, inspector_transport, receipts))
-
+  actor.spawn(tui_bridge.spawn_spec({
+    executables["nefor-tui"],
+    "--script", EXAMPLE_ROOT .. "/chat/init.lua",
+    -- Thread the composition's resolved lua/ tree explicitly (same contract
+    -- as mag's --lua-root). The chat script's env-based fallbacks can
+    -- otherwise resolve a different tree than the one this init picked.
+    "--lua-root", NEFOR_ROOT .. "/lua",
+  }, inspector_transport, receipts))
 end
 
+-- Register the frontend before session activation.
 local startup_request_id = replacement_request_id
 if startup.frontend == "cli" then
   local readiness = {
@@ -831,7 +847,7 @@ if startup.frontend == "cli" then
     required_tools = tool_readiness.required_tools,
     tool_gate = tool_settings.gate,
     tool_sources = tool_readiness.tool_sources,
-    timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
+    timeout_ms = startup_timeout_ms,
   }
   local cli_err
   startup_request_id, cli_err = require("libs.cli").start {
