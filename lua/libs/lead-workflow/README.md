@@ -122,7 +122,10 @@ terminal header only: runtime actor IDs are not authoritative display labels.
 The projection retains at most 64 runs, 64 paths and 256 actor IDs per run,
 32 children per parent (including roots), eight path segments, 256 bytes per
 segment and 8 KiB of total path text per run. It does not restore timings,
-previews, active runs, or conversation facts.
+previews, active runs, or conversation facts. The private frontend requests this
+projection only after writing the accepted conversation completion frame.
+The owner supplies it after adopting the same opening, including when its fold
+catches up later. An empty projection sends no sidebar receipt.
 
 - `mag-status {run_id?}` returns the current state of active and recently
   completed runs, or of one run, without waiting.

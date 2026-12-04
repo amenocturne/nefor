@@ -887,7 +887,7 @@ if private_channel then
     command = executables["nefor-connector"], channel = private_channel, sessions = sessions,
     provider_peers = provider_peers, tool_gate = tool_settings.gate, inspector = inspector_transport,
     validate_import = conversation_manager.validate_import,
-    restored_terminal_runs = lead_workflow.restored_terminal_runs,
+    when_terminal_projection_ready = lead_workflow.when_terminal_projection_ready,
     replacement = replacement_request_id ~= nil,
     startup_mode = startup.mode or "safe",
     expected_opening = { session_id = startup.session_id, producer_id = sessions.producer_id(),

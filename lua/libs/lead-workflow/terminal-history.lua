@@ -1,5 +1,5 @@
--- Reconstruct only display metadata. This fold has no output channel or
--- connection to the run registry, and never saves an execution artifact.
+-- Reconstruct only display metadata, without owning transport, controlling
+-- the live run registry or saving an execution artifact.
 local graph = require("nefor.graph_protocol")
 local session = require("nefor.session_protocol")
 local replay = require("libs.sessions.replay")
@@ -29,6 +29,7 @@ function M.new(limit, dispatch_boundary)
   local saved, staged = nil, nil
   local opening, active, adopted, accepted
   local saved_start, chunk_producer
+  local waiting
 
   local function fold(image, session_id, producer, entry, env)
     if entry.origin ~= "step" or env.type ~= "event" or not producer then return end
@@ -112,6 +113,24 @@ function M.new(limit, dispatch_boundary)
     end
   end
 
+  -- Retention is in terminal arrival order; display is in dispatch order.
+  -- New live terminal runs displace the oldest restored rows first.
+  local function recent(session_id, live_count)
+    local out = {}
+    if not adopted or active.session_id ~= session_id then return out end
+    for i = math.max(1, #adopted - limit + live_count + 1), #adopted do out[#out + 1] = adopted[i] end
+    table.sort(out, function(a, b) return a.sequence < b.sequence end)
+    for i, item in ipairs(out) do out[i] = item.summary end
+    return out
+  end
+
+  local function notify_ready()
+    if not waiting or not replay.same_opening(accepted, waiting.identity) then return end
+    local listener = waiting
+    waiting = nil
+    listener.receive(accepted, terminal_mag.project(recent(accepted.session_id, 0)))
+  end
+
   local function observe(entry, env, historical, delimiter)
     local b = env.body
     if entry.historical then
@@ -137,6 +156,7 @@ function M.new(limit, dispatch_boundary)
     end
     local control = replay.bus_control(entry, env)
     if control == session.session_start.kind then
+      if waiting and replay.same_opening(active, waiting.identity) then waiting = nil end
       active, adopted, accepted = b, nil, nil
       opening = b.from_resume and b or nil
       staged = opening and batch() or nil
@@ -145,33 +165,31 @@ function M.new(limit, dispatch_boundary)
       end
       saved, saved_start, chunk_producer = nil, nil, nil
     elseif control == session.session_end.kind and replay.same_session(active, b) then
+      if waiting and replay.same_session(waiting.identity, b) then waiting = nil end
       active, opening, staged, adopted, accepted, chunk_producer = nil, nil, nil, nil, nil, nil
     elseif control == session.transition_failed.kind and replay.aborts_opening(opening, b) then
+      if waiting and replay.same_opening(waiting.identity, b) then waiting = nil end
       opening, staged, chunk_producer = nil, nil, nil
     elseif control == session.resume_ended.kind and replay.retires_opening(opening, b) then
       adopted, accepted = staged.recent, opening
       opening, staged, chunk_producer = nil, nil, nil
+      notify_ready()
     end
   end
 
-  -- Retention is in terminal arrival order; display is in dispatch order.
-  -- New live terminal runs displace the oldest restored rows first.
-  local function recent(session_id, live_count)
-    local out = {}
-    if not adopted or active.session_id ~= session_id then return out end
-    for i = math.max(1, #adopted - limit + live_count + 1), #adopted do out[#out + 1] = adopted[i] end
-    table.sort(out, function(a, b) return a.sequence < b.sequence end)
-    for i, item in ipairs(out) do out[i] = item.summary end
-    return out
-  end
-
-  local function for_opening(identity)
-    if replay.same_opening(accepted, identity) then
-      return terminal_mag.project(recent(identity.session_id, 0))
+  -- One private opening can await adoption. An empty projection is ready too.
+  local function when_ready(identity, receive)
+    local listener = { identity = identity, receive = receive }
+    waiting = listener
+    notify_ready()
+    if waiting == listener then
+      return function()
+        if waiting == listener then waiting = nil end
+      end
     end
   end
 
-  return { observe = observe, recent = recent, for_opening = for_opening }
+  return { observe = observe, recent = recent, when_ready = when_ready }
 end
 
 return M

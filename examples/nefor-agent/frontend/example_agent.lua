@@ -37,9 +37,17 @@ function M.install(options)
   local read_replay = replay.reader()
   local opening, active, stopped, retiring, flush, closed, send_private, terminal_failure, rejected_startup
 
+  local terminal_receipt
+  local function retire_terminal_receipt()
+    local pending = terminal_receipt
+    terminal_receipt = nil
+    if pending and pending.cancel then pending.cancel() end
+  end
+
   local function close(code, reason)
     if closed then return end
     closed, stopped = true, true
+    retire_terminal_receipt()
     if inspector then inspector.disconnect() end
     shutdown { code = code, reason = reason, grace_ms = 2000 }
   end
@@ -89,6 +97,21 @@ function M.install(options)
     deferred = {}
   end
 
+  local function await_terminal_projection(identity, ts, send)
+    if not options.when_terminal_projection_ready then return end
+    local pending = {}
+    terminal_receipt = pending
+    pending.cancel = options.when_terminal_projection_ready(identity, function(adopted, rows)
+      if terminal_receipt ~= pending or not replay.same_opening(identity, adopted) then return end
+      retire_terminal_receipt()
+      if #rows == 0 then return end
+      local receipt = restore.identity(identity)
+      receipt.kind, receipt.runs = restore.terminal_mag, rows
+      local sent, failure = send { type = "event", from = "frontend", ts = ts, body = receipt }
+      if not sent then failed(failure) end
+    end)
+  end
+
   local function fold(deliver, send, send_prepared)
     send_private = send
     nefor.bus.on_fold(function(entry)
@@ -120,7 +143,7 @@ function M.install(options)
           ready(body, deliver)
         end
       elseif kind == session.resume_ended.kind then
-        if control ~= kind or not opening or not replay.same_opening(opening.body, body) then return end
+        if control ~= kind or not opening or not replay.retires_opening(opening.body, body) then return end
         local ok, err, reported
         if prepared and body.replayed == imported_count and body.replayed == prepared.count then
           ok, err, reported = prepared.send(send_prepared, send)
@@ -135,19 +158,13 @@ function M.install(options)
           if not reported then close(1, err) end
           return
         end
-        -- Both the owner fold and the private import have accepted this opening.
-        -- Keep display metadata off the bus and behind the completion frame.
-        local rows = options.restored_terminal_runs and options.restored_terminal_runs(identity)
-        if rows and #rows > 0 then
-          local receipt = restore.identity(identity)
-          receipt.kind, receipt.runs = restore.terminal_mag, rows
-          local sent, failure = send { type = "event", from = "frontend", ts = msg.decoded.ts, body = receipt }
-          if not sent then failed(failure) end
-        end
+        -- Transport can finish before the owner has folded this completion.
+        await_terminal_projection(restore.identity(identity), msg.decoded.ts, send)
         ready(identity, deliver)
       elseif kind == session.session_end.kind then
         local current = active or (opening and opening.body)
         if control ~= kind or not replay.same_session(current, body) then return end
+        retire_terminal_receipt()
         deliver(entry)
         if inspector then inspector.lifecycle(kind, body) end
         stopped, active, opening, prepared, imported_count, deferred = true, nil, nil, nil, 0, {}
@@ -203,6 +220,7 @@ function M.install(options)
   end
 
   local function request_flush(body, operation)
+    retire_terminal_receipt()
     local id = api.current_id()
     if not id then
       close(operation == "quit" and 0 or 1, "Private frontend closed without an active session")
@@ -260,6 +278,7 @@ function M.install(options)
       if not ok then failed(err) end
     end,
     failed = function(message)
+      retire_terminal_receipt()
       failed(message)
       if terminal_failure then finish_failure()
       elseif (flush or rejected_startup) and not closed and not retiring then close(1, tostring(message)) end
@@ -280,6 +299,7 @@ function M.install(options)
     -- deliver old input already in its FIFO while the ACK is in flight.
     retire = function()
       retiring = true
+      retire_terminal_receipt()
       if inspector then inspector.disconnect() end
     end,
     admit_switch = function(request)

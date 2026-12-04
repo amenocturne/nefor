@@ -111,6 +111,14 @@
       "timeout_ms": 5000
     },
     {
+      "kind": "wait_text",
+      "text": "workflow-label",
+      "timeout_ms": 5000
+    },
+    {
+      "kind": "capture"
+    },
+    {
       "kind": "paste",
       "text": "Query reopened workflow status"
     },

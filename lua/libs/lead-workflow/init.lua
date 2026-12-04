@@ -2545,7 +2545,7 @@ local function new(opts, test_hooks)
     name        = "lead-workflow",
     receive_msg = receive_msg,
     read_imported = true,
-    restored_terminal_runs = terminal_history.for_opening,
+    when_terminal_projection_ready = terminal_history.when_ready,
     send_msg    = function(_) end,
 
     install = install,
