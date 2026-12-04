@@ -4377,6 +4377,8 @@ do
   assert_eq(table.concat(nodes[2].path, "/"), "authored/child")
   assert_eq(nodes[1].status, "killed")
   assert_eq(nodes[2].status, "killed")
+  assert_eq(nodes[1].display_count, 1, "composite counts its direct logical child")
+  assert_eq(nodes[2].display_count, 1, "leaf counts its one runtime member")
   assert_eq(nodes[2].members, nil)
   assert_eq(rows[1].nodes, nil)
   assert_eq(rows[1].result, nil)

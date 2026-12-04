@@ -53,7 +53,7 @@ local function valid_paths(nodes)
   for parent in pairs(children) do
     if parent ~= '' and not paths[parent] then return false end
   end
-  return true
+  return children
 end
 
 local declaration_fields = { path = true, members = true }
@@ -78,8 +78,8 @@ function M.declare(existing, declared, spawned)
   if valid_paths(nodes) then return nodes end
 end
 
--- Only authored paths and fixed outcomes cross the connector. Actor IDs and
--- membership exist solely to compute outcomes, not as substitute labels.
+-- Only authored paths, fixed outcomes and presentation counts cross the connector.
+-- Actor IDs and membership never leave the projection.
 function M.project(summaries)
   local rows = {}
   for _, summary in ipairs(summaries) do
@@ -90,10 +90,10 @@ function M.project(summaries)
 end
 
 local run_fields = { run_id = true, run_name = true, status = true, nodes = true }
-local node_fields = { path = true, status = true }
+local node_fields = { path = true, status = true, display_count = true }
 
 function M.valid_rows(rows)
-  if not array(rows, M.limit) then return false end
+  if not array(rows, M.limit) or #rows == 0 then return false end
   local seen = {}
   for _, run in ipairs(rows) do
     if not fields(run, run_fields) or not M.valid_handle(run.run_id) or seen[run.run_id]
@@ -102,7 +102,20 @@ function M.valid_rows(rows)
     for _, node in ipairs(run.nodes) do
       if not fields(node, node_fields) or not node_status[node.status] then return false end
     end
-    if not valid_paths(run.nodes) then return false end
+    local children = valid_paths(run.nodes)
+    if not children then return false end
+    local leaf_total = 0
+    for _, node in ipairs(run.nodes) do
+      local count = node.display_count
+      if type(count) ~= 'number' or count % 1 ~= 0 or count < 0 or count > M.actor_limit then return false end
+      local child_count = children[projection.path_key(node.path)]
+      if child_count then
+        if count ~= child_count then return false end
+      else
+        leaf_total = leaf_total + count
+        if leaf_total > M.actor_limit then return false end
+      end
+    end
   end
   return true
 end

@@ -165,7 +165,7 @@ end
 local receipt = restore.identity(opening.body)
 receipt.kind = restore.terminal_mag
 receipt.runs = { { run_id = 'mag-run-restored', run_name = 'verified run', status = 'success',
-  nodes = { { path = { 'group' }, status = 'done' }, { path = { 'group', 'produce' }, status = 'done' } } } }
+  nodes = { { path = { 'group' }, status = 'done', display_count = 1 }, { path = { 'group', 'produce' }, status = 'done', display_count = 256 } } } }
 apply(receipt, 'frontend')
 assert(state == initial)
 apply(frames[2].body, frames[2].from) -- data before start is stale
@@ -233,6 +233,7 @@ reject({}, 'mag')
 for _, key in ipairs({ 'session_id', 'producer_id', 'request_id', 'resume_id' }) do
   reject({ [key] = 'stale' })
 end
+reject({ runs = {} }) -- a matching empty receipt must not consume this opening
 local witness = receipt.runs[1]
 reject({ runs = { witness, witness } })
 reject({ runs = { [2] = witness } })
@@ -240,31 +241,37 @@ local overflow = {}
 for i = 1, 65 do overflow[i] = { run_id = 'mag-run-' .. i, run_name = 'run', status = 'success', nodes = {} } end
 reject({ runs = overflow })
 local nodes = {}
-for i = 1, 65 do nodes[i] = { path = { 'node-' .. i }, status = 'done' } end
+for i = 1, 65 do nodes[i] = { path = { 'node-' .. i }, status = 'done', display_count = 0 } end
 reject({ runs = { { run_id = witness.run_id, run_name = witness.run_name, status = 'success', nodes = nodes } } })
 reject({ runs = { { run_id = witness.run_id, run_name = ('x'):rep(257), status = 'success', nodes = {} } } })
 reject({ runs = { { run_id = witness.run_id, run_name = witness.run_name, status = 'success', nodes = {}, output = 'private' } } })
 local function reject_nodes(logical)
   reject({ runs = { { run_id = witness.run_id, run_name = witness.run_name, status = 'success', nodes = logical } } })
 end
-reject_nodes({ { id = 'runtime-secret', status = 'done' } })
-reject_nodes({ { path = { 'missing', 'parent' }, status = 'done' } })
+reject_nodes({ { id = 'runtime-secret', status = 'done', display_count = 0 } })
+reject_nodes({ { path = { 'missing', 'parent' }, status = 'done', display_count = 0 } })
 reject_nodes({ witness.nodes[1], witness.nodes[1] })
 reject_nodes({ { path = { "escaped" .. string.char(27) }, status = "done" } })
-reject_nodes({ { path = { 'visible' }, status = 'done', members = { 'private' } } })
+reject_nodes({ { path = { 'visible' }, status = 'done', display_count = 0, members = { 'private' } } })
 reject_nodes({ { path = { 'visible' }, status = 'running' } })
 local wide, large, deep = {}, {}, {}
 for i = 1, 33 do
-  wide[i] = { path = { 'node-' .. i }, status = 'done' }
-  large[i] = { path = { ('x'):rep(252) .. tostring(i) }, status = 'done' }
+  wide[i] = { path = { 'node-' .. i }, status = 'done', display_count = 0 }
+  large[i] = { path = { ('x'):rep(252) .. tostring(i) }, status = 'done', display_count = 0 }
 end
 -- Avoid tripping the sibling bound in the aggregate-size probe.
 large[33].path = { large[1].path[1], large[33].path[1] }
 for i = 1, 9 do
   local path = {}
   for j = 1, i do path[j] = 'node' end
-  deep[i] = { path = path, status = 'done' }
+  deep[i] = { path = path, status = 'done', display_count = 0 }
 end
+for _, count in ipairs({ -1, 257, 1.5, '2' }) do
+  reject_nodes({ { path = { 'visible' }, status = 'done', display_count = count } })
+end
+reject_nodes({ { path = { 'visible' }, status = 'done' } })
+reject_nodes({ { path = { 'group' }, status = 'done', display_count = 2 }, witness.nodes[2] })
+reject_nodes({ witness.nodes[2], witness.nodes[1], { path = { 'another' }, status = 'done', display_count = 1 } })
 reject_nodes(wide)
 reject_nodes(large)
 reject_nodes(deep)
@@ -274,6 +281,7 @@ assert(restored.completed_at_ms == 0 and restored.status == 'success' and next(r
 local groups = require('nefor.mag_run_projection').build_nodes(restored)
 assert(#groups == 1 and groups[1].name == 'group' and groups[1].status == 'done')
 assert(groups[1].children[1].name == 'produce' and groups[1].children[1].status == 'done')
+assert(groups[1].display_count == 1 and groups[1].children[1].display_count == 256)
 assert(next(state.scope_to_run) == nil and next(state.node_previews) == nil)
 unmodified = state
 reject({ runs = { overflow[1] } }) -- valid but duplicate receipt

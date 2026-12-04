@@ -40,9 +40,9 @@ bun "$NEFOR_FLOW_DIR/recorded-prefix.ts" "${sessions[0]}" "$workspace/reopened/s
 jq -e --slurpfile handle "$workspace/live/handle.json" '
   .label == "terminal-witness" and .status == "success" and
   .id == $handle[0].run_id and .count == [1, 1] and .nodes == [
-    [["workflow-label"], "workflow-label", 0, "done"],
-    [["workflow-label", "prepare-label"], "prepare-label", 1, "done"],
-    [["workflow-label", "publish-label"], "publish-label", 1, "done"]
+    [["workflow-label"], "workflow-label", 0, "done", " (2)"],
+    [["workflow-label", "prepare-label"], "prepare-label", 1, "done", " (2)"],
+    [["workflow-label", "publish-label"], "publish-label", 1, "done", ""]
   ]
 ' "$workspace/live/terminal-sidebar.json" > /dev/null
 NEFOR_WITNESS_RUN=$(jq -er .run_id "$workspace/live/handle.json")

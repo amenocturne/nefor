@@ -114,7 +114,7 @@ Recent terminal outcomes are retained for a bounded window, so an old handle
 can expire.
 
 After a JSONL-only reopen, `mag-status` exposes recorded terminal runs with
-`logical_nodes` (ordered authored paths and fixed statuses), not live actor
+`logical_nodes` (ordered authored paths, fixed statuses and bounded display counts), not live actor
 inventory or result bodies. The private sidebar uses the same outcomes but
 omits the result boundary. Neither path restores control of the recorded run.
 A run with missing, malformed, or oversized declarations reopens with its

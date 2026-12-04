@@ -1,13 +1,19 @@
 local mock = require('libs.mock-provider')
 local program = [[
 import nefor.{ShellScriptParams, Timeout, compile_graph, node_named, rename, script, *>}
-let warmup = rename("prepare-label", script("runtime-warmup", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(3)}))
+import nefor.graph.{}
+let first_step = script("runtime-warmup", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(3)})
+let second = script("runtime-warmup-check", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(3)})
+let pair = first_step *> second
+// Declare the two actual shell actors as one authored leaf, with no logical children.
+let warmup = assoc(pair, "nodes", [nefor.graph.logical_node(["setup"], nefor.graph.actor_ids(get(pair, "actors")))])
+let prepare = rename("prepare-label", warmup)
 let produce = rename("publish-label", script("runtime-output", ShellScriptParams {
   script: "printf 'terminal-witness-body'",
   cwd: ".",
   timeout: Timeout.Seconds(3),
 }))
-compile_graph(node_named("workflow-label", warmup *> produce))
+compile_graph(node_named("workflow-label", prepare *> produce))
 ]]
 
 local unfinished = [[

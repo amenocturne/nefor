@@ -20,9 +20,9 @@ if os.getenv('NEFOR_FLOW_REOPEN') == '1' then
     assert(done.run.run_name == 'terminal-witness' and done.run.terminal_status == 'completed')
     local logical = done.run.logical_nodes
     assert(#logical == 3 and not done.run.nodes and not done.run.result and not done.run.error)
-    assert(table.concat(logical[1].path, '/') == 'workflow-label' and logical[1].status == 'done')
-    assert(table.concat(logical[2].path, '/') == 'workflow-label/prepare-label' and logical[2].status == 'done')
-    assert(table.concat(logical[3].path, '/') == 'workflow-label/publish-label' and logical[3].status == 'done')
+    assert(table.concat(logical[1].path, '/') == 'workflow-label' and logical[1].status == 'done' and logical[1].display_count == 2)
+    assert(table.concat(logical[2].path, '/') == 'workflow-label/prepare-label' and logical[2].status == 'done' and logical[2].display_count == 2)
+    assert(table.concat(logical[3].path, '/') == 'workflow-label/publish-label' and logical[3].status == 'done' and logical[3].display_count == 1)
     if #results == 1 then return mock.tool_calls {{ id = 'private-sibling-status', name = 'mag-status', arguments = { run_id = sibling } }} end
     local absent = nefor.json.decode(results[2].content)
     assert(#results == 2 and results[2].name == 'mag-status' and absent.run_id == sibling)

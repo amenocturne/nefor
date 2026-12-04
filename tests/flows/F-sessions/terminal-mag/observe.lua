@@ -18,14 +18,28 @@ local function observe(state)
     if row.kind == 'run_header' then
       local run = row.run
       if run.run_name == 'terminal-witness' and run.completed_at_ms then
-        local nodes = {}
-        local function collect(groups, depth)
+        -- Expand a disposable copy so the production panel builds widgets for
+        -- every group, without changing focus/folds in the running frontend.
+        local folds = {}
+        local function expand(groups)
           for _, node in ipairs(groups) do
-            nodes[#nodes + 1] = {node.path, node.name, depth, node.status}
-            collect(node.children, depth + 1)
+            folds[node.key] = true
+            expand(node.children)
           end
         end
-        collect(row.nodes, 0)
+        expand(row.nodes)
+        local probe = { runs = { [row.run_id] = run }, sidebar_folds = { [row.run_id] = folds } }
+        local widgets = panel.panel(probe).child.child.child.children
+        local nodes = {}
+        for _, group in ipairs(panel.row_model(probe, tui.now_ms())) do
+          if group.kind == 'logical_node' then
+            local node = group.logical_node
+            local parts = widgets[group.visual_start].children
+            assert(parts[4].child.content == node.name)
+            nodes[#nodes + 1] = {node.path, node.name, group.depth, node.status, parts[5].content}
+          end
+        end
+        if #nodes == 0 then return end -- the run can expire between samples
         local out = assert(io.open('terminal-sidebar.json', 'w'))
         assert(out:write(nefor.json.encode({id = row.run_id, label = run.run_name, status = run.status, count = {row.done, row.total}, nodes = nodes})))
         assert(out:close())

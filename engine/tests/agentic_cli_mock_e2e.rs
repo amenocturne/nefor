@@ -7443,9 +7443,9 @@ fn terminal_mag_file_only_witness() {
     };
     let expected_metadata = metadata(expected);
     let expected_logical = serde_json::json!([
-        {"path": ["workflow-label"], "status": "done"},
-        {"path": ["workflow-label", "prepare-label"], "status": "done"},
-        {"path": ["workflow-label", "publish-label"], "status": "done"},
+        {"path": ["workflow-label"], "status": "done", "display_count": 2},
+        {"path": ["workflow-label", "prepare-label"], "status": "done", "display_count": 2},
+        {"path": ["workflow-label", "publish-label"], "status": "done", "display_count": 1},
     ]);
 
     let logs: Vec<_> = fs::read_dir(live_dir.join("data/nefor/sessions"))
@@ -7654,7 +7654,7 @@ fn terminal_mag_file_only_witness() {
             );
             assert_eq!(
                 summary["logical_nodes"], expected_logical,
-                "{phase}: authored path and outcome"
+                "{phase}: authored paths, outcomes and display counts"
             );
             for private in ["nodes", "result", "error", "cancel_reason", "output_path"] {
                 assert!(

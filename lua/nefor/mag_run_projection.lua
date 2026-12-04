@@ -173,7 +173,8 @@ function M.build_nodes(run)
   for index, descriptor in ipairs(run.terminal_logical_nodes or descriptors_for(run)) do
     local path = descriptor.path or {}
     by_key[path_key(path)] = { name = path[#path], path = path, key = path_key(path),
-      own_actors = descriptor.members or {}, terminal_outcome = run.terminal_logical_nodes and descriptor.status, children = {}, declaration_index = index }
+      own_actors = descriptor.members or {}, display_count = run.terminal_logical_nodes and descriptor.display_count,
+      terminal_outcome = run.terminal_logical_nodes and descriptor.status, children = {}, declaration_index = index }
   end
   for _, logical in pairs(by_key) do
     if #logical.path == 1 then roots[#roots + 1] = logical
@@ -191,7 +192,9 @@ function M.build_nodes(run)
       finish(child)
       for _, member in ipairs(child.members) do if not seen[member.id] then members[#members + 1], seen[member.id] = member, true end end
     end
-    logical.members, logical.children = members, logical.children
+    logical.members = members
+    -- Composites count direct logical children, not flattened actors.
+    logical.display_count = logical.display_count or (#logical.children > 0 and #logical.children or #members)
     logical.status = #logical.children == 0 and (logical.terminal_outcome or leaf_status(members, run))
       or composite_status(logical.children)
     local activity = (run.group_activity or {})[logical.key] or {}
@@ -208,13 +211,13 @@ function M.build_nodes(run)
   return roots
 end
 
--- Materialize only the authored tree and outcomes, never actor membership.
+-- Materialize authored paths, outcomes and counts, never actor membership.
 function M.terminal_outcomes(logical_nodes, actors, status)
   local out = {}
   if not logical_nodes or #logical_nodes == 0 then return out end
   local function append(nodes)
     for _, node in ipairs(nodes) do
-      out[#out + 1] = { path = node.path, status = node.status }
+      out[#out + 1] = { path = node.path, status = node.status, display_count = node.display_count }
       append(node.children)
     end
   end
