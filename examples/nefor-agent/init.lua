@@ -307,13 +307,63 @@ local lead_settings = {
 }
 local SHELL_CLASSIFIER = classifier.roots.bin .. "/da"
 
+-- MAG authoring settings shared by the lead and its workflow workers.
 local MAG_PACKAGE_ROOT = runtime.roots.mag
-local MAG_MODULE_ROOTS = {
-  MAG_PACKAGE_ROOT .. "/lib",
-  EXAMPLE_ROOT .. "/mag/lib",
+local mag_module_roots = {
+  { name = "nefor-mag", path = MAG_PACKAGE_ROOT .. "/lib" },
+  { name = "config", path = EXAMPLE_ROOT .. "/mag/lib" },
 }
-
+-- The compiler and the authoring prompt use the same ordered roots.
+local MAG_MODULE_ROOTS = {}
+for i, root in ipairs(mag_module_roots) do MAG_MODULE_ROOTS[i] = root.path end
 local MAG_PROJECT_BUILD = { cache_dir = nefor.fs.data_root() .. "/mag/cache" }
+local mag_authoring = {
+  reasoner_intro = [[# Reasoner mental model
+
+A reasoner has the typed shape `Context -> Context`. Agents, deterministic
+commands, human decisions, and complete workflows can all be reasoners. A graph
+of reasoners is itself a reasoner: package a complicated subgraph behind typed
+inputs and outputs, bind it once, and compose it as a node in a larger graph. In
+Nefor, nodes can represent reasoners; MAG itself only manipulates values defined
+by libraries and knows neither concept.]],
+  guides = {
+    {
+      title = "MAG in Five Minutes",
+      path = MAG_PACKAGE_ROOT .. "/book/01. core/00. MAG in Five Minutes.md",
+    },
+    {
+      title = "Nefor MAG in Five Minutes",
+      path = MAG_PACKAGE_ROOT .. "/book/02. nefor/00. Nefor MAG in Five Minutes.md",
+    },
+  },
+  book_path = MAG_PACKAGE_ROOT .. "/book/README.md",
+  module_roots = mag_module_roots,
+  -- Embedded: what every workflow is written against (this configuration's
+  -- agent module, the data types agents and commands exchange, and the shell
+  -- script step). Listed with
+  -- their path only: the modules a task may or may not need.
+  public_modules = {
+    EXAMPLE_ROOT .. "/mag/lib/agents.mag",
+    MAG_PACKAGE_ROOT .. "/lib/nefor/contracts.mag",
+    MAG_PACKAGE_ROOT .. "/lib/nefor/shell.mag",
+    { path = MAG_PACKAGE_ROOT .. "/lib/nefor.mag", embed = false },
+    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/workflow.mag", embed = false },
+    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/process.mag", embed = false },
+    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/path.mag", embed = false },
+    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/worktree.mag", embed = false },
+    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/collections.mag", embed = false },
+    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/retry.mag", embed = false },
+    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/actors.mag", embed = false },
+  },
+  toolsets = {
+    manifest = EXAMPLE_ROOT .. "/mag/lib/nefor/toolsets.json",
+    names = {
+      { key = "read_only", name = "nefor.read_only_tools" },
+      { key = "general", name = "nefor.general_tools" },
+      { key = "lead", name = "lead", ambient = false },
+    },
+  },
+}
 
 local sessions_root = os.getenv("NEFOR_SESSIONS_DIR")
 if sessions_root == nil or sessions_root == "" then
@@ -453,57 +503,8 @@ local function build_runtime_context()
   return "\n\n# Runtime Context\n\n" .. table.concat(parts, "\n\n")
 end
 
-local mag_docs, mag_docs_err = require("libs.mag-context").new {
-  reasoner_intro = [[# Reasoner mental model
-
-A reasoner has the typed shape `Context -> Context`. Agents, deterministic
-commands, human decisions, and complete workflows can all be reasoners. A graph
-of reasoners is itself a reasoner: package a complicated subgraph behind typed
-inputs and outputs, bind it once, and compose it as a node in a larger graph. In
-Nefor, nodes can represent reasoners; MAG itself only manipulates values defined
-by libraries and knows neither concept.]],
-  guides = {
-    {
-      title = "MAG in Five Minutes",
-      path = MAG_PACKAGE_ROOT .. "/book/01. core/00. MAG in Five Minutes.md",
-    },
-    {
-      title = "Nefor MAG in Five Minutes",
-      path = MAG_PACKAGE_ROOT .. "/book/02. nefor/00. Nefor MAG in Five Minutes.md",
-    },
-  },
-  book_path = MAG_PACKAGE_ROOT .. "/book/README.md",
-  module_roots = {
-    { name = "nefor-mag", path = MAG_PACKAGE_ROOT .. "/lib" },
-    { name = "config", path = EXAMPLE_ROOT .. "/mag/lib" },
-  },
-  -- Embedded: what every workflow is written against (this configuration's
-  -- agent module, the data types agents and commands exchange, and the shell
-  -- script step). Listed with
-  -- their path only: the modules a task may or may not need.
-  public_modules = {
-    EXAMPLE_ROOT .. "/mag/lib/agents.mag",
-    MAG_PACKAGE_ROOT .. "/lib/nefor/contracts.mag",
-    MAG_PACKAGE_ROOT .. "/lib/nefor/shell.mag",
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/workflow.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/process.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/path.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/worktree.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/collections.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/retry.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/actors.mag", embed = false },
-  },
-  toolsets = {
-    manifest = EXAMPLE_ROOT .. "/mag/lib/nefor/toolsets.json",
-    names = {
-      { key = "read_only", name = "nefor.read_only_tools" },
-      { key = "general", name = "nefor.general_tools" },
-      { key = "lead", name = "lead", ambient = false },
-    },
-  },
-  trailing_sections = { build_runtime_context() },
-}
+mag_authoring.trailing_sections = { build_runtime_context() }
+local mag_docs, mag_docs_err = require("libs.mag-context").new(mag_authoring)
 if mag_docs_err then return stop_startup(mag_docs_err) end
 
 local function compose_context(base, opts)
