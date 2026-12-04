@@ -37,6 +37,7 @@ fn composition_loads_independent_native_module_through_standard_lua_loaders() {
         r#"
             assert(type(debug) == "table" and type(debug.getinfo) == "function")
             assert(_VERSION == "Lua 5.4")
+            assert(nefor.engine.refuse_sync_processes == nil)
             local root = assert(os.getenv("NATIVE_FIXTURE_ROOT"))
             package.cpath = root .. "/?.so"
             package.path = ""
@@ -69,4 +70,71 @@ fn composition_loads_independent_native_module_through_standard_lua_loaders() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("native module contract passed"));
+}
+
+#[cfg(feature = "private-executor")]
+#[tokio::test]
+async fn standalone_sync_process_refusal_is_opt_in_and_pre_effect() {
+    use nefor::ncp::{private_broker, BrokerShared};
+    use nefor_protocol::{
+        private_executor::{Drain, ExecutorWait},
+        PluginName,
+    };
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    let executor = Path::new(env!("CARGO_BIN_EXE_nefor-private-executor"))
+        .canonicalize()
+        .unwrap();
+    let engine = Path::new(env!("CARGO_BIN_EXE_nefor"))
+        .canonicalize()
+        .unwrap();
+    for mode in ["guarded", "compatibility"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        if mode == "guarded" {
+            compile_module(&root.join("external_fixture.so"));
+        }
+        std::fs::write(
+            root.join("init.lua"),
+            include_str!("fixtures/sync_process_refusal.lua"),
+        )
+        .unwrap();
+        let command = vec![
+            executor.to_str().unwrap().into(),
+            "--private-executor-child-v1".into(),
+            env!("NEFOR_PRIVATE_REVISION").into(),
+            engine.to_str().unwrap().into(),
+            root.to_str().unwrap().into(),
+            root.to_str().unwrap().into(),
+            "--".into(),
+            mode.into(),
+            root.to_str().unwrap().into(),
+        ];
+        let report = tokio::time::timeout(
+            Duration::from_secs(8),
+            private_broker::run(
+                Arc::new(Mutex::new(BrokerShared::new())),
+                PluginName::new("config-lua").unwrap(),
+                command,
+                Duration::from_secs(3),
+            ),
+        )
+        .await
+        .unwrap();
+        let status = report.status();
+        assert_eq!(status.confirmed_shutdown(), Some(0), "{mode}: {report:?}");
+        assert_eq!(status.wait, ExecutorWait::Exit(0));
+        if mode == "guarded" {
+            assert_eq!(status.drain, Drain::Completed);
+            assert!(status.allows_replacement());
+            for phase in ["boot", "live"] {
+                for binding in ["exec", "execute", "popen"] {
+                    assert!(!root.join(format!("{phase}-{binding}")).exists());
+                }
+            }
+        }
+    }
 }

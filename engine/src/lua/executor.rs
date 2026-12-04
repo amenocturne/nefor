@@ -592,6 +592,7 @@ fn run_owner(
         if private_sessions_role {
             // Identifies the standalone host, not how its caller selected it.
             engine.set("standalone_session_finalization", true)?;
+            install_sync_process_refusal(&lua, &engine)?;
             install_classifier(&lua, &engine, Arc::clone(&append), classification_tx)?;
             let recorder = action_recorder.clone();
             engine.set(
@@ -1451,6 +1452,65 @@ impl PluginHooks {
 enum SubscriptionPhase {
     Snapshot,
     Live,
+}
+
+#[derive(Clone, Copy)]
+enum SyncProcessPolicy {
+    Eligible,
+    CompatibilityUsed,
+    Refuse,
+}
+
+fn install_sync_process_refusal(lua: &Lua, engine: &Table) -> mlua::Result<()> {
+    lua.set_app_data(SyncProcessPolicy::Eligible);
+    let globals = lua.globals();
+    let os = globals.get::<Table>("os")?;
+    let io = globals.get::<Table>("io")?;
+    // Install before init so aliases captured before opt-in see the same policy.
+    for (table, key, name) in [
+        (engine, "exec", "nefor.engine.exec"),
+        (&os, "execute", "os.execute"),
+        (&io, "popen", "io.popen"),
+    ] {
+        let original = table.raw_get::<Function>(key)?;
+        let guarded = lua.create_function(move |lua, args: mlua::MultiValue| {
+            let policy = lua.app_data_ref::<SyncProcessPolicy>().map(|policy| *policy);
+            match policy {
+                Some(SyncProcessPolicy::Eligible) => {
+                    lua.set_app_data(SyncProcessPolicy::CompatibilityUsed);
+                }
+                Some(SyncProcessPolicy::CompatibilityUsed) => {}
+                Some(SyncProcessPolicy::Refuse) | None => {
+                    return Err(mlua::Error::runtime(format!(
+                        "{name}: synchronous subprocess calls are disabled by this standalone composition"
+                    )));
+                }
+            }
+            original.call::<mlua::MultiValue>(args)
+        })?;
+        table.raw_set(key, guarded)?;
+    }
+    engine.raw_set(
+        "refuse_sync_processes",
+        lua.create_function(|lua, ()| {
+            if lua.app_data_ref::<SubscriptionPhase>().is_some() {
+                return Err(mlua::Error::runtime(
+                    "nefor.engine.refuse_sync_processes: must opt in during config boot",
+                ));
+            }
+            let policy = lua.app_data_ref::<SyncProcessPolicy>().map(|policy| *policy);
+            match policy {
+                Some(SyncProcessPolicy::Eligible) => {
+                    lua.set_app_data(SyncProcessPolicy::Refuse);
+                    Ok(())
+                }
+                Some(SyncProcessPolicy::Refuse) => Ok(()),
+                Some(SyncProcessPolicy::CompatibilityUsed) | None => Err(mlua::Error::runtime(
+                    "nefor.engine.refuse_sync_processes: must opt in before using synchronous subprocess bindings",
+                )),
+            }
+        })?,
+    )
 }
 
 enum Dispatch {

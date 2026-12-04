@@ -693,6 +693,26 @@ deadlines use the in-process `nefor.process.after(delay_ms, callback)` timer
 (returning a cancel function), not shell processes. The callback runs on
 the Lua owner just like a process callback.
 
+A standalone composition that uses only owned process operations can call
+`nefor.engine.refuse_sync_processes()` at the start of `init.lua`, before
+loading packages or running composition helpers. The opt-in is permanent for
+that VM. The host refuses `nefor.engine.exec`, `os.execute`, and `io.popen`
+before they can launch, including through aliases saved before opt-in. The
+opt-in itself raises after any call to those bindings or after config boot;
+a late opt-in cannot establish a history without untracked launches. The
+embedded and direct hosts do not expose this opt-in.
+
+This policy is not a sandbox: trusted native Lua loading remains available, and
+processes created by trusted native modules themselves are outside tracked
+recovery accounting. Standalone compositions that do not opt in retain the
+legacy synchronous calls; a completed report in that mode does not establish
+coverage of those calls. Stock must not claim installed recovery eligibility or
+select refusal until its normal recoverable paths, including instruction Git
+queries, use actual owned operations. Select it in the standalone branch at
+composition boot, not in the launcher or by treating the standalone role marker
+as proof. Verify the combined composition with refusal enabled before relying on
+its teardown reports.
+
 The stock supervised config selects finalization and the prepared-write recorder
 on this role, with Actions draining limited to registered basic-tools and
 Git-worktree waiters that use canonical replies, not private read replies.
