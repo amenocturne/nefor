@@ -778,6 +778,7 @@ impl PreparedWrites {
         let Body::Event(body) = env.body else { return };
         if env.from.as_str() != prepared::BACKEND
             || body.get("kind").and_then(Value::as_str) != Some("tool.result")
+            || body.get("name").and_then(Value::as_str) != Some("write_file")
         {
             return;
         }
@@ -809,12 +810,25 @@ impl PreparedWrites {
                 || self.offered.values().any(|entry| entry.route.owner == id))
     }
 
+    fn current_route(guard: &BrokerShared, role: &str, peer: ConnectionId) -> bool {
+        guard.conns.iter().any(|(name, writer)| {
+            name.as_str() == role && writer.connection == peer && !writer.sender.is_closed()
+        })
+    }
+
     fn forward_ready(&mut self, shared: &Mutex<BrokerShared>) {
         let Some(deadline) = self.draining_until.filter(|deadline| deadline.open()) else {
             return;
         };
         let guard = lock_shared(shared);
+        self.offered
+            .retain(|_, entry| Self::current_route(&guard, prepared::OWNER, entry.route.owner));
         self.pending.retain(|_, entry| {
+            if !Self::current_route(&guard, prepared::BACKEND, entry.route.backend)
+                || !Self::current_route(&guard, prepared::OWNER, entry.route.owner)
+            {
+                return false;
+            }
             let Some(output) = entry.ready.take() else {
                 return true;
             };
@@ -861,7 +875,12 @@ impl PreparedWrites {
         });
     }
 
-    fn acknowledge(&mut self, peer: ConnectionId, ack: write_drain::Recorded) {
+    fn acknowledge(
+        &mut self,
+        shared: &Mutex<BrokerShared>,
+        peer: ConnectionId,
+        ack: write_drain::Recorded,
+    ) {
         if !self.active() {
             return;
         }
@@ -870,6 +889,7 @@ impl PreparedWrites {
         };
         let event = &ack.diagnostic;
         if entry.route.owner == peer
+            && Self::current_route(&lock_shared(shared), prepared::OWNER, peer)
             && entry.scope.sequence == ack.sequence
             && event.get("kind").and_then(Value::as_str) == Some("mag.diagnostic")
             && event.get("run_id") == entry.scope.invocation.get("run_id")
@@ -2172,7 +2192,7 @@ impl Broker {
                                 state.actions.observe(id, line);
                             }
                             if let Some(ack) = prepared::recorded(line) {
-                                state.prepared_writes.acknowledge(id, ack);
+                                state.prepared_writes.acknowledge(&self.shared, id, ack);
                                 return;
                             }
                             state.prepared_writes.observe(id, line);
@@ -2517,8 +2537,25 @@ impl Broker {
                     }
                 }
                 DirectedDelivery::Batch { payloads } => {
-                    admission(ordinary.deliver_batch(target, payloads))
+                    if target.as_str() == prepared::OWNER
+                        && !state.prepared_writes.pending.is_empty()
+                    {
+                        let peer = lock_shared(&self.shared)
+                            .conns
+                            .get(&target)
+                            .map(|writer| writer.connection);
+                        let result = ordinary.deliver_batch(target, payloads.clone());
+                        if let (Ok(()), Some(peer)) = (&result, peer) {
+                            for payload in &payloads {
+                                state.prepared_writes.retire_live_delivery(peer, payload);
+                            }
+                        }
+                        admission(result)
+                    } else {
+                        admission(ordinary.deliver_batch(target, payloads))
+                    }
                 }
+
                 DirectedDelivery::Action { scope, payload } => {
                     state.actions.deliver(&self.shared, target, scope, payload)
                 }
