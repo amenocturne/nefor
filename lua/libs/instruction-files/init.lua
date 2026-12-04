@@ -59,6 +59,11 @@ local shell_quote = require("nefor.shell").quote
 
 local function is_directory(p)
   if type(p) ~= "string" or p == "" then return false end
+  -- Keep the old probe for hosts without the binding and paths it cannot represent.
+  local fs = nefor and nefor.fs
+  if fs and type(fs.is_dir) == "function" and utf8.len(p) and not p:find("\0", 1, true) then
+    return fs.is_dir(p)
+  end
   local ok = os.execute(string.format("[ -d %s ] 2>/dev/null", shell_quote(p)))
   return ok == true
 end

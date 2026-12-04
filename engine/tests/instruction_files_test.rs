@@ -1,7 +1,7 @@
 //! Unit tests for `lua/libs/instruction-files` — the generic instruction-file
 //! discovery / reminder mechanism. The assertions live in
-//! `tests/lua/instruction-files/discover_test.lua`; this harness stubs the
-//! `nefor` global, wires `package.path` to the shared Lua tree, and runs it.
+//! `tests/lua/instruction-files/discover_test.lua`; this harness installs the
+//! host filesystem bindings and wires `package.path` to the shared Lua tree.
 
 use std::path::PathBuf;
 
@@ -18,7 +18,9 @@ fn repo_root() -> PathBuf {
 #[test]
 fn instruction_files_discovery() {
     let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
+    let data = tempfile::tempdir().expect("data directory");
+    install_test_nefor(&lua, nefor::paths::DataDir::new(data.path().into()))
+        .expect("install nefor fixture");
     set_package_path(&lua).expect("set package.path");
 
     let test_path = repo_root().join("tests/lua/instruction-files/discover_test.lua");
@@ -34,9 +36,10 @@ fn instruction_files_discovery() {
     }
 }
 
-fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
+fn install_test_nefor(lua: &Lua, data_dir: nefor::paths::DataDir) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
     nefor::lua::bindings::install_json(lua, &nefor)?;
+    nefor::lua::bindings::install_fs(lua, &nefor, data_dir)?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;

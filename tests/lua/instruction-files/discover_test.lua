@@ -63,12 +63,40 @@ write_file(ROOT .. "/node_modules/pkg/AGENTS.md", "# should be pruned\n")
 
 do
   local S = IF.new()
+  local execute = os.execute
+  if nefor and nefor.fs then
+    os.execute = function() error("directory probe should use the host filesystem binding") end
+  end
   local result = S.discover("sub", { scope = "subfolders", cwd = ROOT })
+  os.execute = execute
   assert_eq(result.root, ROOT .. "/sub", "relative discovery uses caller cwd")
   assert_eq(result.files[1].relative_path, "CLAUDE.md", "relative scope finds the nested file")
   S.mark_read_for_tool_call("lead:fixture", "read_file", { path = "CLAUDE.md", cwd = "sub" }, ROOT)
   local after_read = S.discover("sub", { scope = "subfolders", cwd = ROOT, principal = "lead:fixture" })
   assert_eq(after_read.files[1].status, "read", "relative tool cwd and discovery agree")
+end
+
+-- Scope selection follows directory links; the find traversal does not.
+do
+  local quote = require("nefor.shell").quote
+  assert(os.execute("ln -s sub " .. quote(ROOT .. "/linked dir")))
+  assert(os.execute("ln -s missing " .. quote(ROOT .. "/dangling")))
+  local S = IF.new()
+  local linked = S.discover("linked dir", { scope = "subfolders", cwd = ROOT })
+  assert_eq(linked.root, ROOT .. "/linked dir", "directory link retains its lexical path")
+  assert_eq(linked.total, 0, "find does not descend into the directory link")
+  for _, path in ipairs({ "sub/CLAUDE.md", "sub/not yet created" }) do
+    local result = S.discover(path, { cwd = ROOT })
+    assert_eq(result.root, ROOT .. "/sub", "non-directory path falls back to its parent: " .. path)
+    assert_eq(result.resolved_scope, "nearest_ancestor", "non-Git ancestor scope")
+    assert_eq(result.files[1].relative_path, "CLAUDE.md", "ancestor scan finds the nested file")
+  end
+  local dangling = S.discover("dangling", { cwd = ROOT })
+  assert_eq(dangling.root, ROOT, "dangling link falls back to its parent")
+  assert_eq(dangling.resolved_scope, "nearest_ancestor", "non-Git ancestor scope")
+  assert_eq(dangling.total, 2, "ancestor scan counts real files only")
+  assert_eq(dangling.files[1].relative_path, "AGENTS.md", "root instruction sorts first")
+  assert_eq(dangling.files[2].relative_path, "sub/CLAUDE.md", "nested instruction sorts second")
 end
 
 -- ── discover: subfolders scope ────────────────────────────────────────
