@@ -183,6 +183,17 @@ local specs = dofile(EXAMPLE_ROOT .. "/config/packages.lua")
 local dev = os.getenv("NEFOR_DEV_DIR")
 if dev == "" then dev = nil end
 specs.nefor.dev = dev
+local argv = nefor.runtime.argv
+local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
+-- The executor's role is authoritative, not the presence of a frontend socket.
+local private_executor = nefor.engine.standalone_session_finalization == true
+local function prepared_error(message)
+  return stop_startup { code = "prepared_packages",
+    message = message .. ". Prepare a fresh matching installation outside the private executor." }
+end
+if private_executor and (dev or prepare_packages) then
+  return prepared_error("The private example executor only consumes prepared installed packages")
+end
 
 local commit = specs.nefor.pin.value
 if not dev and not commit then
@@ -210,34 +221,64 @@ if built_at ~= commit then
 end
 
 local data = nefor.fs.data_root()
-local loader
-if dev then
-  local path = dev .. "/package-loader/load.lua"
-  local chunk, err = loadfile(path)
-  if not chunk then return stop_startup { code = "package_bootstrap", message = err } end
-  loader = chunk()
-  if type(loader) ~= "function" then
-    return stop_startup { code = "package_bootstrap", message = path .. ": expected the loader function" }
-  end
+local prepared, selection
+if private_executor or (prepare_packages and not dev) then
+  prepared = dofile(EXAMPLE_ROOT .. "/config/prepared_packages.lua")
+  selection = prepared.select(data, specs)
+end
+local runtime, classifier
+if private_executor then
+  local ok, err = prepared.verify(selection, specs)
+  if not ok then return prepared_error(err) end
+  runtime, classifier = selection.runtime, selection.classifier
 else
-  local err
-  loader, err = host.bootstrap(data .. "/package-loader", specs.nefor.repo, commit)
-  if not loader then return stop_startup { code = "package_bootstrap", message = err } end
+  if selection then
+    if nefor.fs.exists(selection.lock) or nefor.fs.is_symlink(selection.lock) then
+      local ok, err = prepared.verify(selection, specs)
+      if not ok then return prepared_error(err) end
+      os.exit(0)
+    end
+    -- The ordinary loader reuses directories without verifying them. Never
+    -- turn such an unrecorded cache hit into trusted prepared material.
+    if nefor.fs.is_dir(selection.runtime.path) or nefor.fs.is_dir(selection.classifier.path) then
+      return prepared_error("Existing packages have no prepared lock")
+    end
+  end
+  local loader
+  if dev then
+    local path = dev .. "/package-loader/load.lua"
+    local chunk, err = loadfile(path)
+    if not chunk then return stop_startup { code = "package_bootstrap", message = err } end
+    loader = chunk()
+    if type(loader) ~= "function" then
+      return stop_startup { code = "package_bootstrap", message = path .. ": expected the loader function" }
+    end
+  else
+    local err
+    loader, err = host.bootstrap(data .. "/package-loader", specs.nefor.repo, commit)
+    if not loader then return stop_startup { code = "package_bootstrap", message = err } end
+  end
+  local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da }, host)
+  if package_err then return stop_startup(package_err) end
+  if not packages then
+    return stop_startup { code = "package_bootstrap", message = "Package loader returned no packages or error." }
+  end
+  runtime, classifier = table.unpack(packages)
+  if not runtime or not classifier then
+    local missing = not runtime and "nefor" or "da"
+    return stop_startup { code = "package_bootstrap", message = "Required example package missing: " .. missing }
+  end
+  if prepare_packages then
+    if selection then
+      if runtime.path ~= selection.runtime.path or classifier.path ~= selection.classifier.path then
+        return prepared_error("The loader selected a different package location")
+      end
+      local ok, err = prepared.publish(selection, specs)
+      if not ok then return prepared_error(err) end
+    end
+    os.exit(0)
+  end
 end
-local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da }, host)
-if package_err then return stop_startup(package_err) end
-if not packages then
-  return stop_startup { code = "package_bootstrap", message = "Package loader returned no packages or error." }
-end
-
-local runtime, classifier = table.unpack(packages)
-if not runtime or not classifier then
-  local missing = not runtime and "nefor" or "da"
-  return stop_startup { code = "package_bootstrap", message = "Required example package missing: " .. missing }
-end
-
-local argv = nefor.runtime.argv
-if #argv == 1 and argv[1] == "--prepare-packages" then os.exit(0) end
 local exposed, expose_err = host.expose(EXAMPLE_ROOT, runtime)
 if not exposed then return stop_startup(expose_err) end
 local startup_args = require("libs.startup")
@@ -255,7 +296,7 @@ if parse_err then return stop_startup(parse_err) end
 startup = options
 -- The channel selects the frontend, not authority to commit after cutoff.
 -- The standalone role can also be started by a trusted staging caller.
-local scoped_shutdown = private_channel ~= nil and nefor.engine.standalone_session_finalization == true
+local scoped_shutdown = private_channel ~= nil and private_executor
 local replacement_request_id
 if private_channel then
   if startup.frontend ~= "tui" then

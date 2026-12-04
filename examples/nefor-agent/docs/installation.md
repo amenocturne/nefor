@@ -18,16 +18,27 @@ are not exercised by the release artifact matrix. The example agent and source
 installer expect a Unix-like environment and Git. Building requires the stable
 Rust toolchain and Cargo; repository recipes require `just`.
 
-The example agent pins a prebuilt `da` command classifier as a `nefor-pm` package.
-First launch downloads and verifies the platform archive, then installs it
-under `<data-root>/plugins/da`; preparation phases appear before the TUI starts.
-Later launches reuse a matching package after checking its executable version;
-changing the declared pin reconciles it before startup. This needs the prepared
-Lua HTTP dependency tree, `tar`, and a SHA-256 utility (`shasum` or `sha256sum`), but no Rust or Git LFS for the classifier.
-Its Linux binaries require glibc 2.39 or newer; x86-64 additionally requires an
-x86-64-v3 CPU. Intel macOS has no prebuilt classifier for the selected ONNX
-Runtime. An explicit source configuration using `da.package` still requires
-Rust, Cargo, and Git LFS.
+The example agent pins a prebuilt `da` command classifier. In ordinary direct
+runs the package loader obtains the pinned runtime and classifier on demand,
+verifies the classifier release archive and caches both under `<data-dir>/packages`.
+The classifier's Linux binaries require glibc 2.39 or newer; x86-64 also requires
+an x86-64-v3 CPU. Intel macOS is not a target for this classifier build.
+
+For the opt-in private source layout, installation runs the embedded
+`run --prepare-packages` before publishing the installation. On a fresh store
+this uses the same pinned loader and writes `packages/prepared.lock` atomically
+only after preparation succeeds. The lock binds the selected revisions and the
+bytes used from them: runtime Lua, MAG, plugin Lua trees and the classifier
+executable. It records local preparation; it is not a signature.
+
+The private Lua executor verifies this exact lock in process before exposing
+any of those package paths or starting the composition. It does not run the
+package loader, Git, the classifier executable, a downloader or a build as
+part of package boot. A missing lock, changed bytes or a missing executable
+stops that boot; prepare a fresh matching installation outside the executor.
+An ordinary cache without the lock is not considered prepared. This check is
+selected by the executor role, not by a frontend socket argument; ordinary
+direct and embedded runs still use the ordinary loader.
 
 The repository includes a Nix flake and Home Manager module, but this route is
 **experimental**: it is not part of the release artifact matrix or the primary

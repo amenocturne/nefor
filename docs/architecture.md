@@ -21,6 +21,22 @@ carry the single closed `InstantiateDeltaTemplate` operation with its five
 expression forms; raw modifications, a general runtime expression language,
 and post-compilation function application are not part of version 4.
 
+## Scope of private-generation teardown
+
+The broker tracks only work it can identify through its managed process and
+operation registrations. A successful drain is evidence about that identified
+scope, not an inventory of all native effects. Descendants that a trusted
+native module creates on its own are outside the broker's tracked scope.
+OS-enforced containment of arbitrary descendants is deferred to the
+post-overhaul freeze-and-thaw follow-up; this is not a promise of whole-tree
+termination or a change to the Lua process APIs.
+
+The example composition keeps package preparation outside the recoverable
+generation. [Private package boot](../examples/nefor-agent/docs/installation.md#compatibility)
+verifies local prepared material without fetching, building, or falling back to
+the ordinary package loader inside the executor. That is a package-boot
+property, not a claim about later classifier requests or other native effects.
+
 ## Lua bus payload decoding
 
 Bus consumers use `core.json_decode.owned(payload)` when they need an owned JSON

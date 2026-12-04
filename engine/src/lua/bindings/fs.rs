@@ -20,6 +20,9 @@
 //! uses on this surface). Returns `(nil, err)` for missing path, not-a-
 //! directory, or permission-denied so callers can branch on shape.
 //!
+//! `sha256_file` streams a regular file in process (no subprocess); symlinks
+//! and special files are rejected. `is_regular_file` uses the same file kind.
+//!
 //! The TUI plugin's `plugins/nefor-tui/src/fs.rs` exposes a similarly-
 //! named binding scoped to its own Lua VM. Engine-side actors
 //! (read-only-tools, etc.) need their own copy here.
@@ -31,6 +34,7 @@ use std::os::unix::fs::{self as unix_fs, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use mlua::{Lua, Table, UserData, UserDataMethods};
+use sha2::{Digest, Sha256};
 
 use crate::paths::DataDir;
 
@@ -217,6 +221,13 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
     )?;
 
     fs_tbl.set(
+        "is_regular_file",
+        lua.create_function(|_, path: String| {
+            Ok(fs::symlink_metadata(path).is_ok_and(|m| m.is_file()))
+        })?,
+    )?;
+
+    fs_tbl.set(
         "is_executable",
         lua.create_function(|_, path: String| {
             let is_file = Path::new(&path).is_file();
@@ -336,6 +347,25 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
                 Ok(())
             })();
             ok_or_err(lua, result)
+        })?,
+    )?;
+
+    fs_tbl.set(
+        "sha256_file",
+        lua.create_function(|_, path: String| {
+            let result = (|| {
+                // Reject special files rather than blocking on a FIFO.
+                if !fs::symlink_metadata(&path)?.is_file() {
+                    return Err(io::Error::other("expected a regular file"));
+                }
+                let mut digest = Sha256::new();
+                io::copy(&mut fs::File::open(&path)?, &mut digest)?;
+                Ok(format!("{:x}", digest.finalize()))
+            })();
+            Ok(match result {
+                Ok(digest) => (Some(digest), None),
+                Err(err) => (None, Some(format!("nefor.fs.sha256_file({path:?}): {err}"))),
+            })
         })?,
     )?;
 
