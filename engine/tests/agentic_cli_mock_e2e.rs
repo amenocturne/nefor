@@ -7453,10 +7453,68 @@ fn terminal_mag_file_only_witness() {
     let log = &logs[0];
     let session_id = log.file_stem().unwrap().to_str().unwrap();
     let relative_log = log.strip_prefix(&live_dir).unwrap();
-    let bytes = fs::read(log).unwrap();
+    let _interrupted = run_inner(
+        &live_dir,
+        &[
+            "--frontend",
+            "cli",
+            "--mode",
+            "auto",
+            "--resume",
+            session_id,
+            "--prompt",
+            "Start unfinished witness",
+        ],
+        Intervention::Sigint { started_runs: 4 },
+        &[],
+    );
+    let mut sibling_id = None;
+    let recorded = fs::read_to_string(log).unwrap();
+    let mut cut = recorded.len();
+    let mut started = false;
+    let mut busy = false;
+    let mut offset = 0;
+    for line in recorded.split_inclusive('\n') {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let line_start = offset;
+        offset += line.len();
+        let Some(payload) = row["payload"].as_str() else {
+            continue;
+        };
+        let event: Value = serde_json::from_str(payload).unwrap();
+        let body = &event["body"];
+        if row["origin"] == "step" && row["target"].is_null() && event["from"] == "mag" {
+            match body["kind"].as_str() {
+                Some("mag.run_started") if body["run_name"] == "unfinished-witness" => {
+                    started = true;
+                    sibling_id = body["run_id"].as_str().map(str::to_owned);
+                }
+                Some("mag.actor_busy")
+                    if body["id"] == "hold" && body["run_id"].as_str() == sibling_id.as_deref() =>
+                {
+                    busy = true
+                }
+                Some("mag.run_result" | "mag.run_complete")
+                    if body["run_id"].as_str() == sibling_id.as_deref() =>
+                {
+                    cut = line_start;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        started && busy,
+        "the recorder must witness the unfinished sibling run"
+    );
+    let sibling_id = sibling_id.expect("unfinished handle");
+    assert_ne!(sibling_id, run_id);
+    // Use the exact recorder prefix before any shutdown disposition for the sibling.
+    let bytes = recorded.as_bytes()[..cut].to_vec();
     fs::remove_dir_all(&live_dir).unwrap();
 
-    let prompt = format!("Inspect terminal witness {run_id}");
+    let prompt = format!("Inspect terminal witness {run_id} {sibling_id}");
     for phase in ["framed", "cold"] {
         let dir = stage();
         if phase == "cold" {
@@ -7494,6 +7552,15 @@ fn terminal_mag_file_only_witness() {
             terminate["status"], "await_run_unknown",
             "{phase}: {terminate}"
         );
+        let sibling = sample(&dir, "unfinished-status.json");
+        assert_eq!(sibling["run_id"], sibling_id);
+        assert_eq!(sibling["active"], false);
+        assert_eq!(sibling["status"], "await_run_unknown");
+        assert!(sibling.get("run").is_none());
+        assert_eq!(sample(&dir, "unfinished-await.json"), await_reply);
+        let sibling_control = sample(&dir, "unfinished-terminate.json");
+        assert_eq!(sibling_control["canceled"], false);
+        assert_eq!(sibling_control["status"], "await_run_unknown");
         assert_eq!(actual["run_id"], run_id, "{phase}: fresh targeted response");
         assert_eq!(actual["active"], false, "{phase}: old run became active");
         assert!(
@@ -7519,6 +7586,10 @@ fn terminal_mag_file_only_witness() {
             }
             if kind.starts_with("mag.") {
                 assert_ne!(
+                    body["run_id"], sibling_id,
+                    "{phase}: unfinished kernel traffic: {event}"
+                );
+                assert_ne!(
                     body["run_id"], run_id,
                     "{phase}: old kernel traffic: {event}"
                 );
@@ -7539,7 +7610,15 @@ fn terminal_mag_file_only_witness() {
         }
         assert_eq!(
             fresh_calls,
-            ["mag-status", "mag-status", "mag-await", "mag-terminate"],
+            [
+                "mag-status",
+                "mag-status",
+                "mag-await",
+                "mag-terminate",
+                "mag-status",
+                "mag-await",
+                "mag-terminate"
+            ],
             "{phase}: fresh gate-authorized calls"
         );
         let recent = listing["recent"]

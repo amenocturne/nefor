@@ -8,6 +8,15 @@ compile_graph(script("produce", ShellScriptParams {
 }))
 ]]
 
+local unfinished = [[
+import nefor.{ShellScriptParams, Timeout, compile_graph, script}
+compile_graph(script("hold", ShellScriptParams {
+  script: "sleep 90; printf 'unfinished-witness-body'",
+  cwd: ".",
+  timeout: Timeout.Seconds(100),
+}))
+]]
+
 local function save(name, value)
   local f = assert(io.open(name .. '.json', 'w'))
   assert(f:write(nefor.json.encode(value)))
@@ -22,7 +31,11 @@ local function respond(request)
     if message.role == 'tool' then results[#results + 1] = message end
   end
   assert(type(prompt) == 'string')
-  local run_id = prompt:match('^Inspect terminal witness (mag%-run%-%S+)$')
+  if prompt == 'Start unfinished witness' then
+    assert(#results == 0)
+    return mock.tool_call('mag-apply', {file = 'unfinished-witness.mag', content = unfinished})
+  end
+  local run_id, sibling = prompt:match('^Inspect terminal witness (mag%-run%-%S+) (mag%-run%-%S+)$')
   if run_id then
     assert(earlier_answer, 'conversation did not restore before new tool call')
   else
@@ -50,8 +63,19 @@ local function respond(request)
     assert(results[3].name == 'mag-await')
     save('await', results[3].content)
     if #results == 3 then return mock.tool_call('mag-terminate', {run_id = run_id}) end
-    assert(#results == 4 and results[4].name == 'mag-terminate')
+    assert(results[4].name == 'mag-terminate')
     save('terminate', nefor.json.decode(results[4].content))
+    if #results == 4 then
+      return mock.tool_calls {{id = 'reopened-sibling', name = 'mag-status', arguments = {run_id = sibling}}}
+    end
+    assert(results[5].name == 'mag-status')
+    save('unfinished-status', nefor.json.decode(results[5].content))
+    if #results == 5 then return mock.tool_call('mag-await', {run_id = sibling}) end
+    assert(results[6].name == 'mag-await')
+    save('unfinished-await', results[6].content)
+    if #results == 6 then return mock.tool_call('mag-terminate', {run_id = sibling}) end
+    assert(#results == 7 and results[7].name == 'mag-terminate')
+    save('unfinished-terminate', nefor.json.decode(results[7].content))
   end
   return mock.text('terminal witness queried')
 end

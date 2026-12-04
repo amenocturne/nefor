@@ -1,0 +1,130 @@
+{
+  "name": "F-sessions private terminal MAG recovery",
+  "command": {
+    "argv": [
+      "bash",
+      "-c",
+      "exec bash \"$NEFOR_FLOW_DIR/launch.sh\""
+    ],
+    "cwd": ".",
+    "cols": 150,
+    "rows": 42
+  },
+  "steps": [
+    {
+      "kind": "wait_text",
+      "text": "mock-model",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "paste",
+      "text": "Run terminal witness"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "terminal witness queried",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "wait_text",
+      "text": "produce",
+      "timeout_ms": 12000
+    },
+    {
+      "kind": "wait_not_text",
+      "text": "[thinking",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "wait_idle",
+      "idle_ms": 700,
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "paste",
+      "text": "Start unfinished witness"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "hold",
+      "timeout_ms": 12000
+    },
+    {
+      "kind": "paste",
+      "text": "/quit"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "Independent terminal MAG reopen",
+      "timeout_ms": 20000
+    },
+    {
+      "kind": "resize",
+      "cols": 151,
+      "rows": 42
+    },
+    {
+      "kind": "wait_text",
+      "text": "terminal witness queried",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "wait_text",
+      "text": "mock-model",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "wait_not_text",
+      "text": "[thinking",
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "wait_idle",
+      "idle_ms": 700,
+      "timeout_ms": 10000
+    },
+    {
+      "kind": "wait_not_text",
+      "text": "terminal-witness-body",
+      "timeout_ms": 5000
+    },
+    {
+      "kind": "wait_not_text",
+      "text": "unfinished-witness-body",
+      "timeout_ms": 5000
+    },
+    {
+      "kind": "wait_not_text",
+      "text": "unfinished-witness",
+      "timeout_ms": 5000
+    },
+    {
+      "kind": "paste",
+      "text": "/quit"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_exit",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "assert_exit_code",
+      "expected": 0
+    }
+  ]
+}
