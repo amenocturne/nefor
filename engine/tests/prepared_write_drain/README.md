@@ -10,7 +10,7 @@ cargo build --locked -p nefor --no-default-features --features private-broker --
 cp target/debug/nefor-private-broker tmp/nefor-private-broker-lua-free
 cargo build --locked -p nefor --features private-executor --bin nefor --bin nefor-private-executor
 cargo build --locked -p mag-plugin -p basic-tools-plugin -p tool-gate-plugin -p mock-plugin -p git-worktree-plugin
-for case in release deadline; do
+for case in release deadline no-writer; do
   uv run --offline --no-project --python-preference only-managed python \
     engine/tests/prepared_write_drain/witness.py "$case" \
     tmp/nefor-private-broker-lua-free target/debug "$(command -v da)" \
@@ -28,6 +28,15 @@ releases the line. Wire traces, peer PIDs, report and session files are retained
 in the printed non-Git temporary directory. The private binaries run directly;
 this is not an installer or TUI acceptance run.
 
-One matching artifact and MAG ACK are evidence of MAG recording its own slot,
-not of a Sessions append or a clean persisted session close. The deadline case
-asserts no redispatch in that generation, not recovery across a restart.
+The fixture alone opts Sessions into recording the prepared-write drain. A
+Sessions-targeted submit commits the writer before cutoff, without starting an
+extra provider turn. The release case compares the one synced journal event
+with the exact MAG ACK body and verifies a fresh, strict import of that journal
+under its original session ID. No MAG, provider, or native tool is started for
+the import. The settled row is diagnostic provenance, not a graph result or
+`session_end`.
+
+The deadline case withholds the native terminal and checks that the committed
+journal prefix is untouched despite the native write. The no-writer case
+receives the actual MAG ACK and artifact but declines the append without a
+committed journal. Neither case retries native execution.

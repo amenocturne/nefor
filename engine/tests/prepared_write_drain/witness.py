@@ -99,6 +99,8 @@ def run(case, broker, binaries, classifier, lua_deps):
     replace(init, 'require("libs.cli").start {', '(function() return "fixture-frontend" end) {')
     replace(init, "prepared_writes = require('config.write-folders').new(nefor.engine.cwd(), {}),",
             "prepared_writes = {cwd = nefor.engine.cwd(), decide = function() return 'unsure', 'fixture approval' end},")
+    replace(init, '  root = sessions_root,',
+            '  root = sessions_root, record_prepared_write_drain = true,')
     with init.open('a') as f:
         f.write('\n' + (HERE / 'drive.lua').read_text())
     for peer in ['basic-tools', 'mag-plugin', 'mock-plugin', 'tool-gate', 'git-worktree']:
@@ -120,8 +122,8 @@ def run(case, broker, binaries, classifier, lua_deps):
                NEFOR_RUNTIME_ROOT=str(ROOT), CARGO_TARGET_DIR=str(area / 'stage'),
                NEFOR_MOCK_PROVIDER_SCRIPT=str(area / 'example_provider.lua'),
                NEFOR_LUA_DEPENDENCIES_ROOT=str(lua_deps), GIT_ALLOW_PROTOCOL='file',
-               NEFOR_LOG_STDERR='1', RUST_LOG='info,nefor::ncp::broker=debug',
-               FIXTURE_GRACE_MS=str(GRACE_MS))
+               NEFOR_LOG_STDERR='1', RUST_LOG='info,nefor::ncp::broker=debug,nefor::lua::executor=debug',
+               FIXTURE_GRACE_MS=str(GRACE_MS), FIXTURE_COMMIT=str(int(case != 'no-writer')))
     stderr = area / 'stderr'
     with (area / 'report').open('wb') as report, stderr.open('wb') as err, (area / 'stdout').open('wb') as out:
         with sp.Popen(['/usr/bin/sandbox-exec', '-f', sandbox, broker,
@@ -135,7 +137,15 @@ def run(case, broker, binaries, classifier, lua_deps):
                 assert (area / 'edited.txt').read_text() == 'seed+edited'
                 wait_for(lambda: 'owned Lua shutdown accepted' in stderr.read_text(), process, 5)
                 assert not (area / 'released-ns').exists()
-                if case == 'release':
+                journal = list((area / 'data/sessions').glob('*.jsonl'))
+                if case == 'no-writer':
+                    assert not journal
+                    prefix = b''
+                else:
+                    [journal] = journal
+                    prefix = journal.read_bytes()
+                    assert b'commit-writer' in prefix and prefix.endswith(b'\n')
+                if case != 'deadline':
                     (area / 'release').touch()
                 rc = process.wait(timeout=12)
             finally:
@@ -156,8 +166,7 @@ def run(case, broker, binaries, classifier, lua_deps):
     assert not (area / 'file-loss-feedback.json').exists()
     log = stderr.read_text()
     terminals, acks = kind(mag_in, TERMINAL), kind(mag_out, ACK)
-    assert all('prepared_write_cutoff' not in p.read_text() for p in (area / 'data').glob('**/*.jsonl'))
-    if case == 'release':
+    if case != 'deadline':
         [terminal], [ack], [artifact] = terminals, acks, artifacts
         assert terminal['assessment'] == native['id'] == ack['assessment']
         assert terminal['sequence'] == ack['sequence']
@@ -171,22 +180,62 @@ def run(case, broker, binaries, classifier, lua_deps):
         headroom = terminal['deadline'] - int((area / 'released-ns').read_text())
         assert 0 < headroom <= GRACE_MS * 1_000_000, headroom
         print(f'native release before unchanged deadline: {headroom} ns')
-        assert log.count('MAG recorded prepared write; append not attempted') == 1
+        assert log.count('MAG acknowledged prepared write recording') == 1
+        if case == 'release':
+            assert log.count('MAG diagnostic journal sync confirmed') == 1
+            saved = journal.read_bytes()
+            assert saved.startswith(prefix)
+            appended = [json.loads(line) for line in saved[len(prefix):].splitlines()]
+            [row] = [row for row in appended if row['origin'] == 'step']
+            envelope = json.loads(row['payload'])
+            assert envelope['from'] == 'mag' and envelope['body'] == diagnostic
+            assert row.get('target') is None
+            assert json.loads(prefix.splitlines()[0])['session_id'] == terminal['invocation']['session_id']
+            assert not kind([json.loads(r['payload']) for r in appended if r['origin'] == 'step'],
+                            'sessions.session_end')
+        else:
+            assert log.count('MAG diagnostic append declined: no eligible writer') == 1
+            assert not list((area / 'data/sessions').glob('*.jsonl'))
         assert rc == 0, log
         assert json.loads((area / 'report').read_text()) == dict(
             selected_status=0, host_finished=True, wait={'exit': 0}, drain='completed')
     else:
         assert not terminals and not acks and not artifacts
+        assert journal.read_bytes() == prefix
         assert not (area / 'released-ns').exists()
         assert rc != 0 and 'private generation teardown unconfirmed' in log, log
         assert 'forced: true' in log and 'host_finished: false' in log, log
         assert not (area / 'report').read_bytes()
-    print(f'{case}: one authentic native write; {len(acks)} MAG owner ACK(s); no continuation or session settlement')
+    if case == 'release':
+        reopen(area, sandbox, broker, binaries, revision, env, journal, saved, row)
+    print(f'{case}: one authentic native write; {len(acks)} MAG owner ACK(s); no graph continuation')
+
+
+def reopen(area, sandbox, broker, binaries, revision, env, journal, saved, row):
+    fresh = area / 'journal-only'
+    (fresh / 'config').mkdir(parents=True)
+    (fresh / 'data/sessions').mkdir(parents=True)
+    copied = fresh / 'data/sessions' / journal.name
+    copied.write_bytes(saved)
+    shutil.copyfile(HERE / 'reopen.lua', fresh / 'config/init.lua')
+    (fresh / 'expected').write_text(row['payload'])
+    id = journal.stem
+    with (fresh / 'report').open('wb') as report:
+        result = sp.run(['/usr/bin/sandbox-exec', '-f', sandbox, broker,
+                         binaries / 'nefor-private-executor', '--private-executor-child-v1',
+                         revision, binaries / 'nefor', fresh / 'config', fresh / 'data', '--', id],
+                        env=dict(env, FIXTURE_REOPEN_ID=id), cwd=fresh, stdin=report, capture_output=True, timeout=12)
+    (fresh / 'stderr').write_bytes(result.stderr)
+    assert result.returncode == 0, result.stderr.decode()
+    assert (fresh / 'reopened').read_text() == id
+    assert copied.read_bytes().startswith(saved)
+    assert not list(fresh.glob('**/tool-results/*')) and not (fresh / 'edited.txt').exists()
+    assert (area / 'edited.txt').read_text() == 'seed+edited'
 
 
 if __name__ == '__main__':
     if sys.argv[1] == '--proxy':
         sys.exit(proxy(sys.argv[2], sys.argv[3:]))
     case, *paths = sys.argv[1:]
-    assert case in {'release', 'deadline'}
+    assert case in {'release', 'deadline', 'no-writer'}
     run(case, *(Path(path).resolve(strict=True) for path in paths))

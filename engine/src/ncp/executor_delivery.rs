@@ -217,8 +217,15 @@ pub(super) const ACTION_SETTLE: &str = "engine.executor.action_settle";
 #[serde(deny_unknown_fields)]
 pub(crate) struct ActionSettlement {
     pub shutdown_id: NonZeroU64,
-    pub native_id: NativeActionId,
+    pub subject: DrainSubject,
     pub record: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DrainSubject {
+    Action(NativeActionId),
+    PreparedWrite(NonZeroU64),
 }
 
 pub(super) struct VerifiedTerminal {
@@ -251,6 +258,10 @@ pub(crate) enum ActionDrainFrame {
         scope: ActionScope,
         peer: PluginName,
         outcome: TerminalOutcome,
+    },
+    PreparedWrite {
+        sequence: NonZeroU64,
+        session_id: String,
     },
     End {
         request_id: NonZeroU64,

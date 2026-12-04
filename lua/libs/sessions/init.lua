@@ -929,17 +929,27 @@ local function new(options, test_hooks)
   local history = replay.reader()
   local ordinary_through = 0
 
-  if options.record_action_drain then
+  local record_drain = options.record_action_drain or options.record_prepared_write_drain
+  if record_drain then
     assert(nefor.engine.on_recorded_action_drain, "action drain requires the owned Lua executor")(function(after)
       local fh, path = state.current_session_file, state.current_session_path
+      local session_id, opening = state.current_session_id, state.writer_opening_id
       local function same_active_writer()
         return fh ~= nil and fh == state.current_session_file and path == state.current_session_path
           and not persistence_error and not state.replay_session_id and not state.receipt_plan
-          and not state.shutting_down
+          and not state.shutting_down and session_id == state.current_session_id
+          and opening == state.writer_opening_id
       end
       local bound = after == ordinary_through and same_active_writer()
-      return function(entries)
+      return function(entries, prepared_session_id)
+        if prepared_session_id then
+          if not options.record_prepared_write_drain or session_id ~= prepared_session_id
+            or state.should_prune_session then return false end
+        elseif not options.record_action_drain then
+          return true -- No Actions persistence was selected by composition.
+        end
         if not bound or not same_active_writer() then return false end
+        if entries == nil then return true end
         -- The host verified broker positions; journal byte offsets are independent.
         -- No control messages, observers or session selection from this private fold.
         local ok, err = write_rows(fh, entries)
@@ -997,7 +1007,7 @@ local function new(options, test_hooks)
     name        = "sessions",
     receive_msg = receive_msg,
     read_all_entries = true,
-    read_fold_index = options.record_action_drain,
+    read_fold_index = record_drain,
 
     -- public Lua API
     init             = do_init,

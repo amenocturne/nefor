@@ -187,3 +187,43 @@ pub(in crate::ncp) fn recorded(
         diagnostic: ack.body.diagnostic,
     })
 }
+
+// MAG's matched continuation supplies the call ID and artifact reference.
+// Compare the fields available at dispatch and retain the body verbatim.
+pub(in crate::ncp) fn eligible_diagnostic<'a>(
+    scope: &'a PreparedScope,
+    event: &Map<String, Value>,
+) -> Option<&'a str> {
+    fn text(value: &Value) -> Option<&str> {
+        value.as_str().filter(|s| !s.is_empty())
+    }
+    let invocation = &scope.invocation;
+    let session_id = text(invocation.get("session_id")?)?;
+    let conversation = text(invocation.get("conversation_id")?)?;
+    let expected_slot = invocation.get("tool_slot")?;
+    let diagnostic = event.get("diagnostic")?.as_object()?;
+    let [slot] = diagnostic.get("slots")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let index = slot["index"].as_u64().filter(|i| *i > 0)?;
+    let firing = text(diagnostic.get("firing_id")?)?;
+    let path = text(&slot["path"])?;
+    (event.len() == 6
+        && event.get("kind")?.as_str()? == "mag.diagnostic"
+        && text(event.get("run_id")?)? == text(invocation.get("run_id")?)?
+        && text(event.get("from")?)? == text(invocation.get("actor_id")?)?
+        && event.get("observation_seq")?.as_u64()? > 0
+        && event.get("at_ms")?.as_u64()? > 0
+        && diagnostic.len() == 4
+        && diagnostic.get("kind")?.as_str()? == "unused_tool_results"
+        && diagnostic.get("reason")?.as_str()? == "prepared_write_cutoff"
+        && expected_slot["firing_id"].as_str()? == firing
+        && expected_slot["index"].as_u64()? == index
+        && slot.as_object()?.len() == 6
+        && text(&slot["id"]).is_some()
+        && slot["conversation_id"].as_str()? == conversation
+        && slot["name"].as_str()? == "write_file"
+        && slot["status"].as_str()? == "ok"
+        && std::path::Path::new(path).is_absolute())
+    .then_some(session_id)
+}

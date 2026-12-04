@@ -30,8 +30,8 @@ use super::executor_delivery::prepared::{
 };
 use super::executor_delivery::{
     decode_native_terminal, ActionDrainFrame, ActionScope, ActionSettlement, DeliveryAdmission,
-    DeliveryRequest, DeliveryResponse, DirectedDelivery, VerifiedTerminal, ACTION_DRAIN,
-    ACTION_SETTLE, DELIVER, DELIVERY_OUTCOME,
+    DeliveryRequest, DeliveryResponse, DirectedDelivery, DrainSubject, VerifiedTerminal,
+    ACTION_DRAIN, ACTION_SETTLE, DELIVER, DELIVERY_OUTCOME,
 };
 use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
 use super::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG, PEER_INPUT};
@@ -571,6 +571,14 @@ struct PreparedWrites {
     preparing: HashMap<AssessmentId, WriteRoute>,
     offered: HashMap<String, RegisteredWrite>,
     draining_until: Option<write_drain::Deadline>,
+    authored: VecDeque<AuthoredWrite>,
+    recording: Option<AuthoredWrite>,
+}
+
+struct AuthoredWrite {
+    sequence: NonZeroU64,
+    session_id: String,
+    diagnostic: serde_json::Map<String, Value>,
 }
 
 struct RegisteredWrite {
@@ -900,8 +908,17 @@ impl PreparedWrites {
                 .and_then(Value::as_str)
                 == Some("prepared_write_cutoff")
         {
-            self.offered.remove(&ack.assessment);
-            tracing::debug!(dispatch = %ack.sequence, "MAG recorded prepared write; append not attempted");
+            let Some(entry) = self.offered.remove(&ack.assessment) else {
+                return;
+            };
+            tracing::debug!(dispatch = %ack.sequence, "MAG acknowledged prepared write recording");
+            if let Some(session_id) = prepared::eligible_diagnostic(&entry.scope, event) {
+                self.authored.push_back(AuthoredWrite {
+                    sequence: ack.sequence,
+                    session_id: session_id.to_owned(),
+                    diagnostic: ack.diagnostic,
+                });
+            }
         }
     }
 
@@ -1796,20 +1813,30 @@ impl Broker {
             let Some(state) = executor.config_runtime.as_mut() else {
                 return;
             };
-            if state.actions.offered.is_some() {
+            if state.actions.offered.is_some() || state.prepared_writes.recording.is_some() {
                 return;
             }
-            let line = match state.actions.take_terminal() {
-                Some(line) => Ok(line),
-                None if state.actions.pending.is_empty() && !state.prepared_writes.active() => {
-                    *actions = ActionDrain::EndSent;
-                    ActionDrainFrame::End {
-                        request_id,
-                        through,
-                    }
-                    .encode()
+            let line = match state.prepared_writes.authored.pop_front() {
+                Some(authored) => {
+                    let frame = ActionDrainFrame::PreparedWrite {
+                        sequence: authored.sequence,
+                        session_id: authored.session_id.clone(),
+                    };
+                    state.prepared_writes.recording = Some(authored);
+                    frame.encode()
                 }
-                None => return,
+                None => match state.actions.take_terminal() {
+                    Some(line) => Ok(line),
+                    None if state.actions.pending.is_empty() && !state.prepared_writes.active() => {
+                        *actions = ActionDrain::EndSent;
+                        ActionDrainFrame::End {
+                            request_id,
+                            through,
+                        }
+                        .encode()
+                    }
+                    None => return,
+                },
             };
             (line, None)
         } else {
@@ -2634,20 +2661,35 @@ impl Broker {
         let Some(state) = executor.config_runtime.as_mut() else {
             return;
         };
-        let offered = &mut state.actions.offered;
-        if !offered
-            .as_ref()
-            .is_some_and(|terminal| terminal.scope.native_id == decision.native_id)
-        {
-            return;
-        }
-        let Some(terminal) = offered.take() else {
-            return;
-        };
-        executor.last_append_id = Some(request_id);
         let ts = Timestamp::now();
+        let payload = match decision.subject {
+            DrainSubject::Action(id) => {
+                let offered = &mut state.actions.offered;
+                if !offered
+                    .as_ref()
+                    .is_some_and(|terminal| terminal.scope.native_id == id)
+                {
+                    return;
+                }
+                offered.take().map(|terminal| terminal.result(ts.clone()))
+            }
+            DrainSubject::PreparedWrite(sequence) => {
+                let offered = &mut state.prepared_writes.recording;
+                if !offered
+                    .as_ref()
+                    .is_some_and(|authored| authored.sequence == sequence)
+                {
+                    return;
+                }
+                offered.take().and_then(|authored| {
+                    let owner = PluginName::new(prepared::OWNER).ok()?;
+                    Some(Envelope::event(owner, ts.clone(), authored.diagnostic).to_line())
+                })
+            }
+        };
+        let Some(payload) = payload else { return };
+        executor.last_append_id = Some(request_id);
         let outcome = if decision.record {
-            let payload = terminal.result(ts.clone());
             if Instant::now() >= deadline {
                 return;
             }
@@ -4506,7 +4548,7 @@ mod tests {
         replay.in_flight.take().unwrap().flushed.await.unwrap();
         let settle = |receipt, shutdown, native, extra: Value| {
             let mut decision =
-                json!({"shutdown_id": shutdown, "native_id": native, "record": true});
+                json!({"shutdown_id": shutdown, "subject": {"action": native}, "record": true});
             if !extra.is_null() {
                 decision["outcome"] = extra;
             }

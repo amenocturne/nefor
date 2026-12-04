@@ -351,7 +351,7 @@ Some("owned-child-deadline") => {
         let (receipt, settlement) = tokio::join!(inbound, outbound);
         assert_eq!(receipt["body"]["request_id"], settlement["request_id"]);
         assert_eq!(settlement["settlement"]["record"], true);
-        json!({"receipt": receipt["body"], "native_id": settlement["settlement"]["native_id"]})
+        json!({"receipt": receipt["body"], "native_id": settlement["settlement"]["subject"]["action"]})
     }
 
     async fn config_child() {

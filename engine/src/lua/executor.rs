@@ -51,7 +51,7 @@ use crate::ncp::{
     },
     executor_delivery::{
         ActionDrainFrame, ActionScope, ActionSettlement, DeliveryAdmission, DeliveryOutcome,
-        DirectedDelivery,
+        DirectedDelivery, DrainSubject,
     },
     executor_replay::{LogFrame, PeerInput, ReplayCursor},
     executor_shutdown::ShutdownAdmission,
@@ -846,6 +846,18 @@ fn run_owner(
                     "action drain frame outside voluntary drain",
                 ));
             };
+            if !matches!(&frame, ActionDrainFrame::End { .. }) {
+                if Instant::now() >= deadline {
+                    return Err(mlua::Error::runtime("drain settlement deadline elapsed"));
+                }
+                if drain_prefix.is_none() {
+                    let bind = action_recorder.raw_get::<Option<Function>>(1)?;
+                    let recorder = bind
+                        .map(|bind| bind.call::<Function>(rows.len()))
+                        .transpose()?;
+                    drain_prefix = Some((rows.len(), recorder));
+                }
+            }
             match frame {
                 ActionDrainFrame::Terminal {
                     scope,
@@ -854,13 +866,6 @@ fn run_owner(
                 } => {
                     if Instant::now() >= deadline {
                         return Err(mlua::Error::runtime("action settlement deadline elapsed"));
-                    }
-                    if drain_prefix.is_none() {
-                        let bind = action_recorder.raw_get::<Option<Function>>(1)?;
-                        let recorder = bind
-                            .map(|bind| bind.call::<Function>(rows.len()))
-                            .transpose()?;
-                        drain_prefix = Some((rows.len(), recorder));
                     }
                     let Some((consumed_through, recorder)) = drain_prefix.as_mut() else {
                         return Err(mlua::Error::runtime("missing action drain prefix"));
@@ -873,43 +878,20 @@ fn run_owner(
                     ))?;
                     let decision = ActionSettlement {
                         shutdown_id: expected,
-                        native_id: scope.native_id,
+                        subject: DrainSubject::Action(scope.native_id),
                         record: receipt.is_some(),
                     };
                     let settled = append.settle_action_blocking(decision, deadline);
                     match (receipt, settled) {
                         (Some(receipt), Ok(AppendOutcome::ActionRecorded(range))) => {
-                            if !range.follows(*consumed_through) {
-                                return Err(mlua::Error::runtime("action receipt has a log gap"));
-                            }
-                            *consumed_through = usize::try_from(range.through.get())
-                                .map_err(mlua::Error::external)?;
-                            if let Some(recorder) = recorder {
-                                let entries =
-                                    lua.create_table_with_capacity(range.rows.len(), 0)?;
-                                for (i, row) in range.rows.iter().enumerate() {
-                                    entries.raw_set(
-                                        i + 1,
-                                        log_entry_to_lua_table(&lua, &row.entry)?,
-                                    )?;
-                                }
-                                if Instant::now() >= deadline {
-                                    return Err(mlua::Error::runtime(
-                                        "action persistence deadline elapsed",
-                                    ));
-                                }
-                                let saved = recorder.call::<bool>(entries)?;
-                                if !saved {
-                                    return Err(mlua::Error::runtime(
-                                        "action persistence not confirmed",
-                                    ));
-                                }
-                            }
-                            if Instant::now() >= deadline {
-                                return Err(mlua::Error::runtime(
-                                    "action settlement deadline elapsed",
-                                ));
-                            }
+                            persist_drain_range(
+                                &lua,
+                                consumed_through,
+                                recorder.as_ref(),
+                                &range,
+                                None,
+                                deadline,
+                            )?;
                             receipt.call::<()>(range.through.get())?;
                         }
                         (None, Ok(AppendOutcome::Rejected(reason))) if reason == "declined" => {}
@@ -919,6 +901,45 @@ fn run_owner(
                             )))
                         }
                         _ => return Err(mlua::Error::runtime("action settlement not confirmed")),
+                    }
+                }
+                ActionDrainFrame::PreparedWrite {
+                    sequence,
+                    session_id,
+                } => {
+                    let Some((consumed_through, recorder)) = drain_prefix.as_mut() else {
+                        return Err(mlua::Error::runtime("missing prepared-write drain prefix"));
+                    };
+                    let eligible = recorder
+                        .as_ref()
+                        .map(|writer| writer.call::<bool>((mlua::Value::Nil, session_id.as_str())))
+                        .transpose()?
+                        .unwrap_or(false);
+                    let decision = ActionSettlement {
+                        shutdown_id: expected,
+                        subject: DrainSubject::PreparedWrite(sequence),
+                        record: eligible,
+                    };
+                    match append.settle_action_blocking(decision, deadline) {
+                        Ok(AppendOutcome::ActionRecorded(range)) if eligible => {
+                            persist_drain_range(
+                                &lua,
+                                consumed_through,
+                                recorder.as_ref(),
+                                &range,
+                                Some(&session_id),
+                                deadline,
+                            )?;
+                            tracing::debug!(%sequence, "MAG diagnostic journal sync confirmed");
+                        }
+                        Ok(AppendOutcome::Rejected(reason))
+                            if !eligible && reason == "declined" =>
+                        {
+                            tracing::debug!(%sequence, "MAG diagnostic append declined: no eligible writer");
+                        }
+                        _ => {
+                            return Err(mlua::Error::runtime("MAG diagnostic append not confirmed"))
+                        }
                     }
                 }
                 ActionDrainFrame::End {
@@ -1015,6 +1036,36 @@ fn run_owner(
         }
     }
     Ok(None)
+}
+
+fn persist_drain_range(
+    lua: &Lua,
+    consumed_through: &mut usize,
+    recorder: Option<&Function>,
+    range: &crate::ncp::executor_append::DrainRange,
+    session_id: Option<&str>,
+    deadline: Instant,
+) -> mlua::Result<()> {
+    if !range.follows(*consumed_through) {
+        return Err(mlua::Error::runtime("drain receipt has a log gap"));
+    }
+    if let Some(recorder) = recorder {
+        let entries = lua.create_table_with_capacity(range.rows.len(), 0)?;
+        for (i, row) in range.rows.iter().enumerate() {
+            entries.raw_set(i + 1, log_entry_to_lua_table(lua, &row.entry)?)?;
+        }
+        if Instant::now() >= deadline {
+            return Err(mlua::Error::runtime("drain persistence deadline elapsed"));
+        }
+        if !recorder.call::<bool>((entries, session_id))? {
+            return Err(mlua::Error::runtime("drain persistence not confirmed"));
+        }
+    }
+    if Instant::now() >= deadline {
+        return Err(mlua::Error::runtime("drain settlement deadline elapsed"));
+    }
+    *consumed_through = usize::try_from(range.through.get()).map_err(mlua::Error::external)?;
+    Ok(())
 }
 
 #[derive(Clone, Copy, Default)]

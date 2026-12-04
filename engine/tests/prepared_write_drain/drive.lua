@@ -6,10 +6,17 @@ nefor.bus.on_event('*', function(row)
   local ok, env = pcall(nefor.json.decode, row.payload)
   if not ok or type(env.body) ~= 'table' then return end
   local b = env.body
+  assert(not (b.kind == 'mag.diagnostic' and b.diagnostic.reason == 'prepared_write_cutoff'),
+    'private receipt reached ordinary dispatch')
   if b.kind == 'tool.register' and not started then
     for _, tool in ipairs(b.tools) do
       if tool.name == 'write_file' then
         started = true
+        if os.getenv('FIXTURE_COMMIT') == '1' then
+          -- Exercise Sessions' normal first-submit writer activation without
+          -- submitting another turn to the mock provider.
+          emit(fixture, 'sessions', {kind = 'chat.input.submit', submission_id = 'commit-writer'})
+        end
         emit(fixture, nil, {kind = 'mag.load', id = run, source_dir = nefor.engine.cwd(),
           entry = 'program.mag', module_roots = MAG_MODULE_ROOTS})
         break
