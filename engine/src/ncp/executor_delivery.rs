@@ -1,4 +1,6 @@
 //! Private directed delivery on the config executor's owned stdio.
+pub(super) mod prepared;
+
 use std::num::NonZeroU64;
 
 use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
@@ -20,6 +22,9 @@ pub(crate) enum DirectedDelivery {
     Batch { payloads: Vec<String> },
     Action { scope: ActionScope, payload: String },
     RetireAction { scope: ActionScope },
+    PrepareWrite { prepare: prepared::PrepareWrite },
+    DiscardWrite { assessment: prepared::AssessmentId },
+    PreparedWrite { execute: prepared::PreparedExecute },
 }
 
 impl DirectedDelivery {
@@ -28,7 +33,10 @@ impl DirectedDelivery {
             Self::Single { payload } | Self::Action { payload, .. } => {
                 std::slice::from_mut(payload)
             }
-            Self::RetireAction { .. } => return Ok(()),
+            Self::RetireAction { .. }
+            | Self::PrepareWrite { .. }
+            | Self::DiscardWrite { .. }
+            | Self::PreparedWrite { .. } => return Ok(()),
             Self::Batch { payloads } => payloads.as_mut_slice(),
         };
         for payload in payloads {

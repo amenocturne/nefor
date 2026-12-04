@@ -645,6 +645,51 @@ fn run_owner(
                 },
             )?,
         )?;
+        let prepare = submit.clone();
+        engine.set(
+            "prepare_write",
+            lua.create_function(move |lua, (target, fields): (String, mlua::Value)| {
+                let target =
+                    nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
+                prepare(
+                    lua,
+                    target,
+                    DirectedDelivery::PrepareWrite {
+                        prepare: lua.from_value(fields)?,
+                    },
+                )
+            })?,
+        )?;
+        let discard = submit.clone();
+        engine.set(
+            "discard_write",
+            lua.create_function(move |lua, (target, id): (String, mlua::Value)| {
+                let target =
+                    nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
+                discard(
+                    lua,
+                    target,
+                    DirectedDelivery::DiscardWrite {
+                        assessment: lua.from_value(id)?,
+                    },
+                )
+            })?,
+        )?;
+        let prepared_write = submit.clone();
+        engine.set(
+            "deliver_prepared_write",
+            lua.create_function(move |lua, (target, execute): (String, mlua::Value)| {
+                let target =
+                    nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
+                prepared_write(
+                    lua,
+                    target,
+                    DirectedDelivery::PreparedWrite {
+                        execute: lua.from_value(execute)?,
+                    },
+                )
+            })?,
+        )?;
         let retire = submit.clone();
         engine.set(
             "retire_action",

@@ -5,7 +5,17 @@ local M = {}
 function M.new(name, options, lost)
   local outer, assessment, executing = {}, {}, {}
   local backend_live, gate_live, mag_live = false, true, true
+  local detached_stock = name == 'basic-tools' and nefor.engine.deliver_prepared_write ~= nil
   local function send(kind, fields)
+    if detached_stock then
+      if kind == 'prepare' then
+        return pcall(nefor.engine.prepare_write, name, {
+          assessment = fields.id, args = fields.args, cwd = fields.cwd,
+        })
+      elseif kind == 'discard' then
+        return pcall(nefor.engine.discard_write, name, fields.id)
+      end
+    end
     fields.kind = name .. '.write.' .. kind
     return pcall(function()
       nefor.engine.deliver(name, nefor.json.encode {
@@ -71,7 +81,17 @@ function M.new(name, options, lost)
     outer[entry.outer], assessment[entry.id] = nil, nil
     entry.source.cancel { id = entry.id }
     executing[entry.id] = call
-    if not send('execute', { id = entry.id, handle = entry.handle, args = args }) then
+    local request = call.request
+    local delivered
+    if detached_stock then
+      delivered = pcall(nefor.engine.deliver_prepared_write, name, {
+        sequence = request.sequence, invocation = request.invocation, subscribed = request.subscribed == true,
+        assessment = entry.id, handle = entry.handle, args = args,
+      })
+    else
+      delivered = send('execute', { id = entry.id, handle = entry.handle, args = args })
+    end
+    if not delivered then
       executing[entry.id] = nil
       discard(entry)
       call.err('Approved write could not be delivered; prior effects are unknown')

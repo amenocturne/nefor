@@ -24,6 +24,9 @@ use super::executor_boot::{
     SeedOutcome, SeedReceipt, SeedRequest, BOOT_ACCEPTED, BOOT_READY, REGISTER_OUTCOME,
     REGISTER_PEER, SEED_LOG, SEED_OUTCOME,
 };
+use super::executor_delivery::prepared::{
+    self, AssessmentId, PrepareWrite, PreparedExecute, PreparedScope, PreparedTerminal,
+};
 use super::executor_delivery::{
     decode_native_terminal, ActionDrainFrame, ActionScope, ActionSettlement, DeliveryAdmission,
     DeliveryRequest, DeliveryResponse, DirectedDelivery, VerifiedTerminal, ACTION_DRAIN,
@@ -557,6 +560,197 @@ struct OwnedExecutor {
 struct ConfigRuntime {
     last_id: Option<NonZeroU64>,
     actions: ActionRegistrations,
+    prepared_writes: PreparedWrites,
+}
+
+#[derive(Default)]
+struct PreparedWrites {
+    last_dispatched: Option<NonZeroU64>,
+    pending: HashMap<AssessmentId, RegisteredWrite>,
+    preparing: HashMap<AssessmentId, WriteRoute>,
+}
+
+struct RegisteredWrite {
+    scope: PreparedScope,
+    route: WriteRoute,
+}
+
+#[derive(Clone, Copy)]
+struct WriteRoute {
+    backend: ConnectionId,
+    owner: ConnectionId,
+}
+
+impl PreparedWrites {
+    fn prepare(
+        &mut self,
+        shared: &Mutex<BrokerShared>,
+        target: PluginName,
+        prepare: PrepareWrite,
+    ) -> DeliveryAdmission {
+        if target.as_str() != prepared::BACKEND
+            || !prepare.assessment.valid()
+            || self.preparing.contains_key(&prepare.assessment)
+            || self.pending.contains_key(&prepare.assessment)
+            || self.preparing.len() >= DEFAULT_QUEUE_CAPACITY
+        {
+            return DeliveryAdmission::InvalidRequest;
+        }
+        let payload = match prepare.assessment.payload(
+            &target,
+            "prepare",
+            [
+                ("args".into(), prepare.args.into()),
+                ("cwd".into(), prepare.cwd.into()),
+            ],
+        ) {
+            Ok(payload) => payload,
+            Err(error) => return DeliveryAdmission::NotAdmitted { error },
+        };
+        let guard = lock_shared(shared);
+        let Some(backend) = guard.conns.get(&target) else {
+            return DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::Unavailable(target.to_string()),
+            };
+        };
+        let Some(owner) = guard
+            .conns
+            .iter()
+            .find_map(|(name, writer)| (name.as_str() == prepared::OWNER).then_some(writer))
+        else {
+            return DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::Unavailable(prepared::OWNER.into()),
+            };
+        };
+        let route = WriteRoute {
+            backend: backend.connection,
+            owner: owner.connection,
+        };
+        self.preparing.insert(prepare.assessment.clone(), route);
+        let result = Self::enqueue(&target, backend, payload);
+        if !matches!(result, DeliveryAdmission::Delivered) {
+            self.preparing.remove(&prepare.assessment);
+        }
+        result
+    }
+
+    fn discard(
+        &mut self,
+        shared: &Mutex<BrokerShared>,
+        target: PluginName,
+        assessment: AssessmentId,
+    ) -> DeliveryAdmission {
+        if target.as_str() != prepared::BACKEND || !assessment.valid() {
+            return DeliveryAdmission::InvalidRequest;
+        }
+        let Some(route) = self.preparing.remove(&assessment) else {
+            return DeliveryAdmission::Delivered;
+        };
+        let guard = lock_shared(shared);
+        let Some(backend) = guard
+            .conns
+            .get(&target)
+            .filter(|writer| writer.connection == route.backend)
+        else {
+            return DeliveryAdmission::Delivered;
+        };
+        match assessment.payload(&target, "discard", []) {
+            Ok(payload) => Self::enqueue(&target, backend, payload),
+            Err(error) => DeliveryAdmission::NotAdmitted { error },
+        }
+    }
+
+    fn enqueue(
+        target: &PluginName,
+        writer: &ConnectedWriter,
+        payload: String,
+    ) -> DeliveryAdmission {
+        match writer
+            .sender
+            .send(ConnectionOutbound::Send(with_trailing_newline(payload)))
+        {
+            Ok(()) => DeliveryAdmission::Delivered,
+            Err(_) => DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::WriterClosed(target.to_string()),
+            },
+        }
+    }
+
+    fn deliver(
+        &mut self,
+        shared: &Mutex<BrokerShared>,
+        target: PluginName,
+        execute: PreparedExecute,
+    ) -> DeliveryAdmission {
+        let subscribed = execute.subscribed;
+        let (scope, payload) = match execute.into_native(&target) {
+            Ok(Some(native)) => native,
+            Ok(None) => return DeliveryAdmission::InvalidRequest,
+            Err(error) => return DeliveryAdmission::NotAdmitted { error },
+        };
+        if Some(scope.sequence) <= self.last_dispatched
+            || self.pending.contains_key(&scope.assessment)
+            || self.pending.len() >= DEFAULT_QUEUE_CAPACITY
+        {
+            return DeliveryAdmission::InvalidRequest;
+        }
+        self.last_dispatched = Some(scope.sequence);
+        let Some(route) = self.preparing.get(&scope.assessment).copied() else {
+            return DeliveryAdmission::InvalidRequest;
+        };
+        let guard = lock_shared(shared);
+        let Some(backend) = guard
+            .conns
+            .get(&target)
+            .filter(|writer| writer.connection == route.backend)
+        else {
+            return DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::Unavailable(target.to_string()),
+            };
+        };
+        if !guard.conns.iter().any(|(name, writer)| {
+            name.as_str() == prepared::OWNER && writer.connection == route.owner
+        }) {
+            return DeliveryAdmission::NotAdmitted {
+                error: AdmissionError::Unavailable(prepared::OWNER.into()),
+            };
+        }
+        let assessment = scope.assessment.clone();
+        self.preparing.remove(&assessment);
+        if subscribed {
+            // Install the scope before publication, against these exact routes.
+            self.pending
+                .insert(assessment.clone(), RegisteredWrite { scope, route });
+        }
+        let result = Self::enqueue(&target, backend, payload);
+        if !matches!(result, DeliveryAdmission::Delivered) {
+            self.pending.remove(&assessment);
+        }
+        result
+    }
+
+    fn take_terminal(
+        &mut self,
+        peer: ConnectionId,
+        line: &str,
+    ) -> Option<(RegisteredWrite, PreparedTerminal)> {
+        if !self
+            .pending
+            .values()
+            .any(|entry| entry.route.backend == peer)
+        {
+            return None;
+        }
+        let (id, terminal) = prepared::native_terminal(line)?;
+        (self.pending.get(&id)?.route.backend == peer).then_some(())?;
+        Some((self.pending.remove(&id)?, terminal))
+    }
+
+    fn forget_peer(&mut self, peer: ConnectionId) {
+        self.pending
+            .retain(|_, entry| entry.route.backend != peer && entry.route.owner != peer);
+        self.preparing.retain(|_, route| route.backend != peer);
+    }
 }
 
 #[derive(Default)]
@@ -1780,7 +1974,7 @@ impl Broker {
         let accepted = &mut self.accepted_ingress_remaining;
         // Mirror only registered terminals before the cutoff: an ordinary
         // peer batch already queued to Lua may be suppressed by shutdown.
-        let mut action_input = self.executor.as_mut().and_then(|executor| {
+        let mut drain_input = self.executor.as_mut().and_then(|executor| {
             if !self
                 .conns_by_id
                 .get(&executor.connection)
@@ -1790,14 +1984,14 @@ impl Broker {
             }
             let deadline = match executor.shutdown {
                 VoluntaryShutdown::Unrequested if accepted.is_none() => None,
-                VoluntaryShutdown::Awaiting {
-                    actions: ActionDrain::Waiting,
-                    deadline,
-                    ..
-                } => Some(deadline),
+                VoluntaryShutdown::Awaiting { deadline, .. } => Some(deadline),
                 _ => return None,
             };
-            Some((&mut executor.config_runtime.as_mut()?.actions, deadline))
+            Some((
+                executor.config_runtime.as_mut()?,
+                deadline,
+                &executor.shutdown,
+            ))
         });
         let mut sort = |conns: &HashMap<ConnectionId, ConnectionRecord>,
                         batched: &mut Vec<(ConnectionId, PluginName, Vec<String>)>,
@@ -1817,9 +2011,27 @@ impl Broker {
             };
             if let ConnectionInbound::Line(line) = &msg {
                 if owned_connection != Some(id) {
-                    if let Some((actions, deadline)) = &mut action_input {
+                    if let Some((state, deadline, shutdown)) = &mut drain_input {
                         if deadline.is_none_or(|at| Instant::now() < at) {
-                            actions.observe(id, line);
+                            if matches!(
+                                shutdown,
+                                VoluntaryShutdown::Unrequested
+                                    | VoluntaryShutdown::Awaiting {
+                                        actions: ActionDrain::Waiting,
+                                        ..
+                                    }
+                            ) {
+                                state.actions.observe(id, line);
+                            }
+                            if let Some((entry, terminal)) =
+                                state.prepared_writes.take_terminal(id, line)
+                            {
+                                // Transport evidence only. No MAG acceptance or durable record is implied.
+                                tracing::debug!(owner = ?entry.route.owner, dispatch = %entry.scope.sequence,
+                                    capability = ?entry.scope.invocation.get("capability_id"),
+                                    confirmed = matches!(terminal, PreparedTerminal::Success(_)),
+                                    "consumed prepared-write native terminal");
+                            }
                         }
                     }
                 }
@@ -2147,6 +2359,17 @@ impl Broker {
                 DirectedDelivery::Action { scope, payload } => {
                     state.actions.deliver(&self.shared, target, scope, payload)
                 }
+                DirectedDelivery::PrepareWrite { prepare } => {
+                    state.prepared_writes.prepare(&self.shared, target, prepare)
+                }
+                DirectedDelivery::DiscardWrite { assessment } => {
+                    state
+                        .prepared_writes
+                        .discard(&self.shared, target, assessment)
+                }
+                DirectedDelivery::PreparedWrite { execute } => {
+                    state.prepared_writes.deliver(&self.shared, target, execute)
+                }
                 DirectedDelivery::RetireAction { scope } => {
                     state.actions.retire(&target, &scope);
                     DeliveryAdmission::Delivered
@@ -2322,6 +2545,7 @@ impl Broker {
             .and_then(|executor| executor.config_runtime.as_mut())
         {
             state.actions.forget_peer(id);
+            state.prepared_writes.forget_peer(id);
         }
     }
 
@@ -3593,6 +3817,112 @@ mod tests {
         .unwrap();
         assert_eq!(outcome, BrokerStopReason::Shutdown);
         lua.load("check_cascade()").exec().unwrap();
+    }
+
+    #[tokio::test]
+    async fn prepared_write_registration_pins_both_connections_and_consumes_one_terminal() {
+        let shared = Arc::new(Mutex::new(BrokerShared::default()));
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
+        let backend = pn("basic-tools");
+        let mag = pn("mag");
+        let (_, transport) = make_transport();
+        let (native, _) = broker.attach_managed_transport(transport, backend.clone(), false);
+        let (_, transport) = make_transport();
+        let (owner, _) = broker.attach_managed_transport(transport, mag.clone(), false);
+        let (_, transport) = make_transport();
+        let (other, _) = broker.attach_managed_transport(transport, pn("other"), false);
+        let mut writes = PreparedWrites::default();
+        let prepare = |id: &str| {
+            serde_json::from_value(json!({
+                "assessment": format!("file-assessment/{id}"), "args": {"path":"x"}, "cwd": "/"
+            }))
+            .unwrap()
+        };
+        let execute = |sequence, id: &str| {
+            serde_json::from_value(json!({
+            "sequence": sequence, "subscribed": true,
+            "invocation": {"capability_id":id,"actor_id":"actor","run_id":"original-run"},
+            "assessment": format!("file-assessment/{id}"), "handle":"handle", "args":{"path":"x"}
+        })).unwrap()
+        };
+        let line = |id: &str, body: Value| {
+            let mut body = body.as_object().unwrap().clone();
+            body.insert("id".into(), format!("file-assessment/{id}").into());
+            body.insert("kind".into(), "basic-tools.write.result".into());
+            PluginOutgoing::event(body).to_line()
+        };
+        assert!(matches!(
+            writes.prepare(&shared, backend.clone(), prepare("first")),
+            DeliveryAdmission::Delivered
+        ));
+        assert!(matches!(
+            writes.deliver(&shared, backend.clone(), execute(1, "first")),
+            DeliveryAdmission::Delivered
+        ));
+        let terminal = line("first", json!({"output":"wrote file"}));
+        assert!(writes.take_terminal(other, &terminal).is_none());
+        assert!(writes
+            .take_terminal(native, &line("unrelated", json!({"output":"wrote file"})))
+            .is_none());
+        let (entry, terminal_outcome) = writes.take_terminal(native, &terminal).unwrap();
+        assert_eq!(entry.route.owner, owner);
+        assert_eq!(entry.scope.invocation["run_id"], "original-run");
+        assert_eq!(
+            terminal_outcome,
+            PreparedTerminal::Success("wrote file".into())
+        );
+        assert!(writes.take_terminal(native, &terminal).is_none());
+        assert!(matches!(
+            writes.deliver(&shared, backend.clone(), execute(1, "first")),
+            DeliveryAdmission::InvalidRequest
+        ));
+        assert!(matches!(
+            writes.prepare(&shared, backend.clone(), prepare("second")),
+            DeliveryAdmission::Delivered
+        ));
+        assert!(matches!(
+            writes.deliver(&shared, backend.clone(), execute(2, "second")),
+            DeliveryAdmission::Delivered
+        ));
+        let ambiguous = line(
+            "second",
+            json!({"output":"wrote file","error":"sync failed"}),
+        );
+        assert_eq!(
+            writes.take_terminal(native, &ambiguous).unwrap().1,
+            PreparedTerminal::Unknown
+        );
+        assert!(writes
+            .take_terminal(native, &line("second", json!({"output":"wrote file"})))
+            .is_none());
+        assert!(matches!(
+            writes.prepare(&shared, backend.clone(), prepare("owner-replaced")),
+            DeliveryAdmission::Delivered
+        ));
+        broker.force_close(owner);
+        let (_, transport) = make_transport();
+        broker.attach_managed_transport(transport, mag, false);
+        assert!(matches!(
+            writes.deliver(&shared, backend.clone(), execute(3, "owner-replaced")),
+            DeliveryAdmission::NotAdmitted { .. }
+        ));
+        assert!(matches!(
+            writes.prepare(&shared, backend.clone(), prepare("backend-replaced")),
+            DeliveryAdmission::Delivered
+        ));
+        broker.force_close(native);
+        let (_, transport) = make_transport();
+        let (replacement, _) = broker.attach_managed_transport(transport, backend.clone(), false);
+        assert!(matches!(
+            writes.deliver(&shared, backend, execute(4, "backend-replaced")),
+            DeliveryAdmission::NotAdmitted { .. }
+        ));
+        assert!(writes
+            .take_terminal(
+                replacement,
+                &line("backend-replaced", json!({"output":"wrote file"}))
+            )
+            .is_none());
     }
 
     #[tokio::test]
