@@ -707,7 +707,9 @@ mod tests {
     }
     #[test]
     fn report_preserves_observations_without_granting_replacement() {
-        use nefor_protocol::private_executor::{Drain, ExecutorLoss, ExecutorWait, Status};
+        use nefor_protocol::private_executor::{
+            Drain, ExecutorLoss, ExecutorWait, Persistence, Status,
+        };
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("report");
@@ -732,6 +734,7 @@ mod tests {
                 host_finished: true,
                 wait,
                 drain,
+                persistence: Persistence::RequestedUnconfirmed,
             };
             fs::write(
                 &path,
@@ -757,11 +760,42 @@ mod tests {
                 }
             );
         }
-        fs::write(
-            &path,
-            r#"{"selected_status":0,"host_finished":true,"wait":{"exit":0},"drain":"completed"}"#,
-        )
-        .unwrap();
+        let complete = Status {
+            selected_status: Some(0),
+            host_finished: true,
+            wait: ExecutorWait::Exit(0),
+            drain: Drain::Completed,
+            persistence: Persistence::Unknown,
+        };
+        for (persistence, expected) in [
+            (Persistence::Unknown, None),
+            (Persistence::NotRequested, Some(0)),
+            (Persistence::RequestedUnconfirmed, None),
+            (Persistence::ConfirmedNoJournal, Some(0)),
+            (Persistence::ConfirmedSynced, Some(0)),
+        ] {
+            let status = Status {
+                persistence,
+                ..complete
+            };
+            fs::write(
+                &path,
+                format!("{}\n", serde_json::to_string(&status).unwrap()),
+            )
+            .unwrap();
+            assert_eq!(
+                recovery::read_status(&path).unwrap().confirmed_shutdown(),
+                expected
+            );
+        }
+        let legacy =
+            r#"{"selected_status":0,"host_finished":true,"wait":{"exit":0},"drain":"completed"}"#;
+        fs::write(&path, format!("{legacy}\n")).unwrap();
+        assert!(
+            recovery::read_status(&path).is_none(),
+            "missing persistence"
+        );
+        fs::write(&path, serde_json::to_string(&complete).unwrap()).unwrap();
         assert!(
             recovery::read_status(&path).is_none(),
             "missing frame terminator"

@@ -46,7 +46,8 @@ def generation():
                     break
         if request_id or tail != ['unknown']:
             status = dict(wait={'exit': 0 if request_id else 29}, host_finished=bool(request_id),
-                          selected_status=0 if request_id else None, drain='completed')
+                          selected_status=0 if request_id else None, drain='completed',
+                          persistence='not_requested')
             Path(os.environ['NEFOR_PRIVATE_EXECUTOR_REPORT']).write_text(json.dumps(status) + '\n')
     return 0 if request_id else 19
 

@@ -644,6 +644,13 @@ missing committed writer, invalid receipt, or elapsed grace leaves required
 finalization unconfirmed, without reopening ingress or retrying the append.
 If no journal was ever committed, the owner can instead confirm an explicit
 no-journal outcome at the offered prefix; it emits no end and claims no sync.
+The private generation report carries this persistence observation separately
+from host finish, executor wait, and peer drain. It distinguishes an unavailable
+observation, no accepted finalization request, an unconfirmed request, an
+explicit no-journal confirmation, and a confirmed sync. The broker still
+publishes its observations when teardown is unconfirmed. Neither a persistence
+confirmation nor a selected exit code authorizes replacement: explicit recovery
+still requires an observed executor wait and completed drain.
 The stock supervised config selects finalization and the prepared-write recorder
 on this role, with Actions draining limited to registered basic-tools and
 Git-worktree waiters that use canonical replies, not private read replies.

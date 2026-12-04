@@ -202,12 +202,9 @@ def run(case, broker, binaries, classifier, lua_deps):
             assert 'MAG diagnostic journal sync confirmed' not in log
             assert journal.read_bytes() == orphan.read_bytes() == prefix
             assert rc != 0, log
-            report = (area / 'report').read_bytes()
-            if report:
-                observed = json.loads(report)
-                assert observed['selected_status'] == 0 and not observed['host_finished'], observed
-            else:
-                assert 'host_finished: false' in log, log
+            observed = json.loads((area / 'report').read_text())
+            assert observed['selected_status'] == 0 and not observed['host_finished'], observed
+            assert observed['persistence'] == 'not_requested', observed
             print('replaced writer: original and replacement bytes unchanged; no confirmed finish')
             return
         else:
@@ -215,14 +212,17 @@ def run(case, broker, binaries, classifier, lua_deps):
             assert not list((area / 'data/sessions').glob('*.jsonl'))
         assert rc == 0, log
         assert json.loads((area / 'report').read_text()) == dict(
-            selected_status=0, host_finished=True, wait={'exit': 0}, drain='completed')
+            selected_status=0, host_finished=True, wait={'exit': 0}, drain='completed',
+            persistence='not_requested')
     else:
         assert not terminals and not acks and not artifacts
         assert journal.read_bytes() == prefix
         assert not (area / 'released-ns').exists()
         assert rc != 0 and 'private generation teardown unconfirmed' in log, log
         assert 'forced: true' in log and 'host_finished: false' in log, log
-        assert not (area / 'report').read_bytes()
+        observed = json.loads((area / 'report').read_text())
+        assert observed['selected_status'] == 0 and not observed['host_finished'], observed
+        assert observed['drain'] == 'forced' and observed['persistence'] == 'not_requested', observed
     if case == 'release':
         reopen(area, sandbox, broker, binaries, revision, env, journal, saved, row)
     print(f'{case}: one authentic native write; {len(acks)} MAG owner ACK(s); no graph continuation')

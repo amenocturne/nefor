@@ -17,6 +17,17 @@ pub enum Drain {
     Unknown,
 }
 
+/// The broker's observation of the requested journal finalization, not a drain or wait result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Persistence {
+    Unknown,
+    NotRequested,
+    RequestedUnconfirmed,
+    ConfirmedNoJournal,
+    ConfirmedSynced,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Status {
@@ -24,10 +35,12 @@ pub struct Status {
     pub host_finished: bool,
     pub wait: ExecutorWait,
     pub drain: Drain,
+    pub persistence: Persistence,
 }
 
 impl Status {
-    // Only a valid executor wait with completed drain can authorize a replacement.
+    // Explicit recovery requires a valid executor wait and completed drain;
+    // persistence evidence neither grants nor substitutes for that authority.
     pub fn allows_replacement(self) -> bool {
         self.drain == Drain::Completed && self.wait.observed()
     }
@@ -40,6 +53,10 @@ impl Status {
                 host_finished: true,
                 wait: ExecutorWait::Exit(0),
                 drain: Drain::Completed,
+                persistence:
+                    Persistence::NotRequested
+                    | Persistence::ConfirmedNoJournal
+                    | Persistence::ConfirmedSynced,
             } => selected_status,
             _ => None,
         }

@@ -12,6 +12,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use nefor_protocol::prepared_write_drain as write_drain;
+use nefor_protocol::private_executor::Persistence;
 use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -536,7 +537,24 @@ enum VoluntaryShutdown {
         actions: ActionDrain,
         finalize_session: bool,
     },
-    Finished,
+    Finished(Persistence),
+}
+
+impl VoluntaryShutdown {
+    fn persistence(&self) -> Persistence {
+        match self {
+            Self::Unrequested
+            | Self::Awaiting {
+                finalize_session: false,
+                ..
+            } => Persistence::NotRequested,
+            Self::Awaiting {
+                finalize_session: true,
+                ..
+            } => Persistence::RequestedUnconfirmed,
+            Self::Finished(persistence) => *persistence,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1171,6 +1189,7 @@ pub struct ExecutorRunOutcome {
     /// A matching completion report from the owned host before the deadline.
     /// Neither a zero exit nor EOF supplies this evidence.
     pub host_finished: bool,
+    pub persistence: Persistence,
 
     /// Identity of this launch's stdio connection, assigned by the broker.
     pub connection: ConnectionId,
@@ -1447,7 +1466,8 @@ impl Broker {
             Some(executor) => BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection: executor.connection,
                 outcome: executor.outcome,
-                host_finished: matches!(executor.shutdown, VoluntaryShutdown::Finished),
+                host_finished: matches!(executor.shutdown, VoluntaryShutdown::Finished(_)),
+                persistence: executor.shutdown.persistence(),
                 forced: stop == BrokerStopReason::ForcedShutdown,
             }),
             None => stop,
@@ -2389,31 +2409,40 @@ impl Broker {
                                     ..
                                 } = &executor.shutdown
                                 {
-                                    let confirmed = match actions {
-                                        ActionDrain::None | ActionDrain::EndSent => {
-                                            finished.session_end_synced.is_none()
-                                                && finished.no_session_journal_after.is_none()
+                                    let persistence = match actions {
+                                        ActionDrain::None | ActionDrain::EndSent
+                                            if finished.session_end_synced.is_none()
+                                                && finished.no_session_journal_after.is_none() =>
+                                        {
+                                            Some(Persistence::NotRequested)
                                         }
-                                        ActionDrain::FinalizeOffered { after } => {
-                                            finished.session_end_synced.is_none()
-                                                && finished.no_session_journal_after == Some(*after)
+                                        ActionDrain::FinalizeOffered { after }
+                                            if finished.no_session_journal_after
+                                                == Some(*after)
+                                                && finished.session_end_synced.is_none() =>
+                                        {
+                                            Some(Persistence::ConfirmedNoJournal)
                                         }
-                                        ActionDrain::AwaitingSessionSync(expected) => {
-                                            finished.session_end_synced.as_ref() == Some(expected)
-                                                && finished.no_session_journal_after.is_none()
+                                        ActionDrain::AwaitingSessionSync(expected)
+                                            if finished.session_end_synced.as_ref()
+                                                == Some(expected)
+                                                && finished.no_session_journal_after.is_none() =>
+                                        {
+                                            Some(Persistence::ConfirmedSynced)
                                         }
-                                        _ => false,
+                                        _ => None,
                                     };
-                                    if *request_id == finished.request_id
-                                        && Instant::now() < *deadline
-                                        && confirmed
-                                    {
+                                    if let Some(persistence) = persistence.filter(|_| {
+                                        *request_id == finished.request_id
+                                            && Instant::now() < *deadline
+                                    }) {
                                         if let Some(synced) = &finished.session_end_synced {
                                             tracing::debug!(?synced, "Sessions end sync confirmed");
                                         } else if finished.no_session_journal_after.is_some() {
                                             tracing::debug!("Sessions shutdown confirmed without a committed journal");
                                         }
-                                        executor.shutdown = VoluntaryShutdown::Finished;
+                                        executor.shutdown =
+                                            VoluntaryShutdown::Finished(persistence);
                                     }
                                 }
                             }
@@ -3770,6 +3799,7 @@ mod tests {
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
                 host_finished: false,
+                persistence: Persistence::NotRequested,
                 outcome: Some(ExitOutcome::CleanExit),
                 forced: false,
             })
@@ -3819,6 +3849,7 @@ mod tests {
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
                 host_finished: false,
+                persistence: Persistence::NotRequested,
                 outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
                 forced: true,
             })
@@ -3894,6 +3925,7 @@ mod tests {
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
                 host_finished: false,
+                persistence: Persistence::NotRequested,
                 outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
                 forced: false,
             })
@@ -3942,6 +3974,7 @@ mod tests {
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
                 host_finished: false,
+                persistence: Persistence::NotRequested,
                 outcome: Some(ExitOutcome::ExitCode(23)),
                 forced: true,
             })
@@ -3981,6 +4014,7 @@ mod tests {
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
                 host_finished: false,
+                persistence: Persistence::NotRequested,
                 outcome: Some(ExitOutcome::ExitCode(17)),
                 forced: false,
             })
@@ -4006,6 +4040,7 @@ mod tests {
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
                 host_finished: false,
+                persistence: Persistence::NotRequested,
                 outcome: Some(ExitOutcome::ExitCode(31)),
                 forced: false,
             })

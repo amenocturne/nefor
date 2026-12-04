@@ -758,7 +758,7 @@ Some("owned-child-deadline") => {
     #[cfg(feature = "private-executor")]
     async fn private_session_finalization() {
         use nefor::ncp::private_broker;
-        use nefor_protocol::private_executor::{Drain, ExecutorWait};
+        use nefor_protocol::private_executor::{Drain, ExecutorWait, Persistence};
         use std::path::Path;
 
         for mode in [
@@ -834,6 +834,12 @@ Some("owned-child-deadline") => {
             let no_journal = matches!(mode, "empty" | "never-open");
             let expected_clean = matches!(mode, "no-work" | "pending") || no_journal;
             let has_end = matches!(mode, "no-work" | "pending" | "unconfirmed");
+            let persistence = match mode {
+                "no-work" | "pending" => Persistence::ConfirmedSynced,
+                "empty" | "never-open" => Persistence::ConfirmedNoJournal,
+                _ => Persistence::RequestedUnconfirmed,
+            };
+            assert_eq!(status.persistence, persistence, "{mode}: {report:?}");
             assert_eq!(status.selected_status, Some(0), "{mode}: {report:?}");
             assert_eq!(status.host_finished, expected_clean, "{mode}: {report:?}");
             assert_eq!(
@@ -2156,6 +2162,7 @@ Some("owned-child-deadline") => {
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
                 host_finished: false,
+                persistence: nefor_protocol::private_executor::Persistence::NotRequested,
                 outcome: Some(ExitOutcome::CleanExit),
                 forced: false,
             })
@@ -2279,6 +2286,7 @@ Some("owned-child-deadline") => {
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
                 host_finished: false,
+                persistence: nefor_protocol::private_executor::Persistence::NotRequested,
                 outcome: Some(ExitOutcome::ExitCode(23)),
                 forced: false,
             })
@@ -2357,6 +2365,7 @@ Some("owned-child-deadline") => {
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection,
                 host_finished: false,
+                persistence: nefor_protocol::private_executor::Persistence::NotRequested,
                 outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
                 forced: true,
             })
