@@ -4505,10 +4505,11 @@ mod tests {
                 NativeEof,
                 MagEof,
                 Ambiguous,
+                ArtifactFailure,
             }
             for (terminal_before_cutoff, end) in [
                 (true, End::Ack), (false, End::Ack), (false, End::NativeEof),
-                (false, End::MagEof), (true, End::Ambiguous),
+                (false, End::MagEof), (true, End::Ambiguous), (false, End::ArtifactFailure),
             ] {
                 let shared = shared_state();
                 let mut broker = Broker::new_detached(Arc::clone(&shared));
@@ -4525,9 +4526,15 @@ mod tests {
                 let prepare: PrepareWrite = serde_json::from_value(json!({
                     "assessment":"file-assessment/one", "args":{}, "cwd":"/"
                 })).unwrap();
+                let mut invocation = json!({"capability_id":"one","actor_id":"actor","run_id":"run"});
+                if matches!(end, End::ArtifactFailure) {
+                    invocation["session_id"] = json!("session");
+                    invocation["conversation_id"] = json!("chat");
+                    invocation["tool_slot"] = json!({"firing_id":"firing", "index":1});
+                }
                 let execute: PreparedExecute = serde_json::from_value(json!({
                     "sequence":1, "subscribed":true, "assessment":"file-assessment/one", "handle":"fixture",
-                    "invocation":{"capability_id":"one","actor_id":"actor","run_id":"run"}, "args":{}
+                    "invocation": invocation, "args":{}
                 })).unwrap();
                 assert!(matches!(runtime.prepared_writes.prepare(&shared, pn("basic-tools"), prepare), DeliveryAdmission::Delivered));
                 assert!(matches!(runtime.prepared_writes.deliver(&shared, pn("basic-tools"), execute), DeliveryAdmission::Delivered));
@@ -4595,6 +4602,19 @@ mod tests {
                     broker.pump_replay();
                     assert!(broker.executor.as_ref().unwrap().replay.as_ref().unwrap().in_flight.is_none());
                     broker.handle_reader_closed(owner, ReaderEnd::Eof).await;
+                    assert_incomplete(&mut broker);
+                    continue;
+                }
+                if matches!(end, End::ArtifactFailure) {
+                    broker.dispatch_inbound_batch(Some((owner, inbound(json!({
+                        "kind":write_drain::RECORDED,"sequence":1,"assessment":"file-assessment/one",
+                        "diagnostic":{"kind":"mag.diagnostic","run_id":"run","from":"actor",
+                            "observation_seq":1,"at_ms":1,"diagnostic":{"kind":"unused_tool_results",
+                            "reason":"prepared_write_cutoff","firing_id":"firing","slots":[{
+                                "index":1,"id":"one","conversation_id":"chat","name":"write_file",
+                                "status":"ok","artifact_error":"unavailable"
+                            }]}}
+                    })))), 0);
                     assert_incomplete(&mut broker);
                     continue;
                 }
