@@ -47,6 +47,9 @@ flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: 
 printf 'error("local override rejected", 0)\n' > "$local_config"
 flow_assert F-startup-06 reject_local_config
 flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: local override rejected" broken.err
+printf '%s\n' 'error("first\r\nsecond\nthird", 0)' > "$local_config"
+flow_assert F-startup-06 reject_local_config
+flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: first\r\nsecond\nthird" broken.err
 printf 'error(setmetatable({}, { __tostring = function() error("unexpected coercion") end }))\n' > "$local_config"
 flow_assert F-startup-06 reject_local_config
 flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: threw a table error" broken.err

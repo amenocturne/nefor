@@ -21,6 +21,8 @@ local function read_local_options()
   local ok, options = pcall(chunk)
   if not ok then
     local detail = type(options) == "string" and options or ("threw a " .. type(options) .. " error")
+    -- Keep startup diagnostics on one stderr line.
+    detail = detail:gsub("\r", "\\r"):gsub("\n", "\\n")
     return nil, { code = "invalid_local_config", message = path .. ": " .. detail }
   end
   if type(options) ~= "table" then
