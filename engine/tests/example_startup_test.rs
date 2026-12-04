@@ -75,8 +75,12 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         }
         _ => None,
     };
+    let local_path = example.join("config/local.lua");
+    if local_path.exists() {
+        std::fs::remove_file(&local_path).unwrap();
+    }
     if let Some(options) = local_options {
-        std::fs::write(example.join("config/local.lua"), options).unwrap();
+        std::fs::write(local_path, options).unwrap();
     }
     if fixture == "shared-model-default" {
         std::fs::write(example.join("config/defaults.lua"),

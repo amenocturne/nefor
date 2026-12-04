@@ -11256,20 +11256,29 @@ fn example_chat_uses_config_settings_without_shadowing_its_modules() {
         json!(["fixture/account", "fixture/session"])
     );
 
-    std::fs::write(
-        config.join("config/local.lua"),
-        "return setmetatable({}, { __index = function() error('fixture option lookup failed') end })",
-    )
-    .unwrap();
-    let mut fallback = Engine::new(120, 40).expect("engine");
-    fallback
-        .load_scenario(&canonical_chat_lua_source_for_config(&config))
-        .expect("option lookup errors must leave the TUI available");
-    let fallback_state = fallback.state_table().expect("fallback state");
-    assert!(matches!(
-        fallback_state.get::<mlua::Value>("model").unwrap(),
-        mlua::Value::Nil
-    ));
+    for key in ["extra_providers", "inspector_result_timeout_ms"] {
+        std::fs::write(
+            config.join("config/local.lua"),
+            format!(
+                r#"return setmetatable({{}}, {{ __index = function(_, key)
+                if key == {key:?} then error('fixture option lookup failed') end
+            end }})"#
+            ),
+        )
+        .unwrap();
+        let mut fallback = Engine::new(120, 40).expect("engine");
+        fallback
+            .load_scenario(&canonical_chat_lua_source_for_config(&config))
+            .expect("option lookup errors must leave the TUI available");
+        let fallback_state = fallback.state_table().expect("fallback state");
+        assert!(
+            matches!(
+                fallback_state.get::<mlua::Value>("model").unwrap(),
+                mlua::Value::Nil
+            ),
+            "{key}"
+        );
+    }
 }
 
 #[test]

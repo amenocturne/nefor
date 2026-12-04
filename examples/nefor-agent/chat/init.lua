@@ -178,8 +178,6 @@ end
 -- engine entry point, without running it. Only this root owns presentation.
 local defaults = require("config.defaults")
 local preferences = require("config.preferences")
-local resolved, cfg = pcall(preferences.resolve, defaults)
-if not resolved then cfg = nil end
 local usage_ids = defaults.usage_ids
 local presentation = {
   inspector_result_timeout_ms = 5000,
@@ -190,6 +188,15 @@ local presentation = {
     account_ids = { usage_ids.chatgpt },
   },
 }
+
+-- Keep the direct TUI usable when local preference evaluation fails. Module
+-- loading stays outside the fallback: shipped modules must be present.
+local resolved, cfg, inspector_timeout = pcall(function()
+  local selected = preferences.resolve(defaults)
+  if selected == nil then return nil end
+  return selected, selected.local_options.inspector_result_timeout_ms or presentation.inspector_result_timeout_ms
+end)
+if not resolved then cfg = nil end
 
 local chat_protocol = require("nefor.chat_protocol")
 local history = require("libs.chat.history")
@@ -244,8 +251,7 @@ local function initial_state()
     error("sidebar overflow fixture environment was visible but fixture construction failed")
   end
   return {
-    inspector_result_timeout_ms = cfg and (cfg.local_options.inspector_result_timeout_ms
-      or presentation.inspector_result_timeout_ms),
+    inspector_result_timeout_ms = inspector_timeout,
     entries          = {},
     in_flight        = nil,
     pending_graph_results = nil,
