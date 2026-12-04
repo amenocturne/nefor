@@ -130,6 +130,19 @@ local function configured_providers(enabled)
   return providers
 end
 
+-- Approval choices for command tools and workflow actions. Commands have no
+-- pre-classifier exceptions. Both worktree operations are assessed as unsure;
+-- the gate still applies the current mode and caller's policy.
+local approval_settings = {
+  command_fastpaths = {},
+  worktree = {
+    decide_create = { "unsure", "it creates a Git worktree and a branch" },
+    decide_open = { "unsure", "it opens a Git worktree outside the session" },
+  },
+  -- Take command action context from the action's explicit cwd.
+  command_context = { folders = { { from = "cwd", arg = "cwd" } } },
+}
+
 local function stop_startup(err, status)
   local message = err.message
   if err.code ~= "invalid_startup_arguments" then
@@ -569,8 +582,7 @@ local tool_gate_argv = { executables["tool-gate"] }
 -- chat.tool.popup_request, so it must be spawned BEFORE tool-gate.
 local validator_ok, tool_validator = pcall(require("libs.tool-validator").build, {
   classifier_args = classifier_args,
-  -- The stock example approves no command ahead of the classifier.
-  command_fastpaths = {},
+  command_fastpaths = approval_settings.command_fastpaths,
   classifier = SHELL_CLASSIFIER,
   classifier_check = function(path) return require("libs.tool-validator.da").verify_version(path, specs.classifier_version) end,
 })
@@ -622,10 +634,7 @@ dispatch = file_route.dispatch(route, dispatch_lifecycle, receipts)
 
 -- Build the approval decision before spawning; the gate's first hello can
 -- trigger workflow tool advertisement immediately.
-local review = require("libs.git-worktree").review {
-  decide_create = { "unsure", "it creates a Git worktree and a branch" },
-  decide_open = { "unsure", "it opens a Git worktree outside the session" },
-}
+local review = require("libs.git-worktree").review(approval_settings.worktree)
 review["shell.script"] = function(policy, args) return tool_validator.classify_command(policy, args.script) end
 review["process.exec"] = function(policy, args) return tool_validator.classify_argv(policy, args.argv) end
 local workflow_err
@@ -648,13 +657,12 @@ if workflow_err then return stop_startup(workflow_err) end
 
 local read_tools, read_tools_err = skill_tools.build(skills_folders, tool_settings.gate, instruction_cwd)
 if read_tools_err then return stop_startup(read_tools_err) end
-local action_cwd_context = { folders = { { from = "cwd", arg = "cwd" } } }
 local gate_spec, gate_err = tools.gate_spec(tool_settings.gate, tool_gate_argv, {
   instruction_cwd = instruction_cwd,
   publish_action_scope = project_skills ~= nil,
   action_contexts = {
-    { name = "shell.script", context = action_cwd_context },
-    { name = "process.exec", context = action_cwd_context },
+    { name = "shell.script", context = approval_settings.command_context },
+    { name = "process.exec", context = approval_settings.command_context },
   },
 })
 if gate_err then return stop_startup(gate_err) end
