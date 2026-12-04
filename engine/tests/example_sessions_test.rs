@@ -2521,3 +2521,132 @@ async fn gate_instruction_memory_reopens_without_old_instruction_files() {
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
+
+#[tokio::test]
+async fn configured_openrouter_session_total_reopens_from_the_session_file_alone() {
+    use serde_json::{json, Value};
+    use std::{fs, path::Path};
+
+    fn disposable_config(root: &Path) {
+        let config = root.join("example/config");
+        fs::create_dir_all(&config).unwrap();
+        fs::copy(
+            example_dir().join("config/init.lua"),
+            config.join("init.lua"),
+        )
+        .unwrap();
+        fs::write(
+            config.join("local.lua"),
+            "return { provider = 'openrouter' }\n",
+        )
+        .unwrap();
+    }
+
+    fn events(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
+        std::str::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let row: Value = serde_json::from_str(line).unwrap();
+                if row["_session"] == true {
+                    return None;
+                }
+                Some(serde_json::from_str(row["payload"].as_str().unwrap()).unwrap())
+            })
+    }
+
+    let fixture = include_str!("../../tests/lua/sessions/openrouter_ledger_process.lua");
+    let report = "openrouter-observed.json";
+    let live_root = tempfile::tempdir().unwrap();
+    disposable_config(live_root.path());
+    let live = observe_session_file_actor(live_root.path(), "live", None, fixture, report).await;
+    let id = live["session_id"].as_str().unwrap();
+    let path = format!("data/sessions/{id}.jsonl");
+    let bytes = fs::read(live_root.path().join(&path)).unwrap();
+    let native =
+        fs::read_to_string(live_root.path().join("data/completion-requests.jsonl")).unwrap();
+    let native: Vec<Value> = native
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(native.len(), 1, "one real stdio completion request");
+    assert_eq!(
+        native[0]["body"]["request_additions"]["usage"]["include"],
+        true
+    );
+    live_root.close().unwrap();
+
+    let expected = json!([{"usage_id":"openrouter/session-total", "usage":{
+        "kind":"monetary", "amount":"1.175", "currency":"USD"
+    }}]);
+    let cost_kind = "openrouter.usage.cost_contribution.recorded";
+    assert_eq!(live["values"], expected);
+    assert_eq!(
+        events(&bytes)
+            .filter(|env| env["from"] == "openrouter"
+                && env["body"]["kind"] == "conversation.provider.event.reported"
+                && env["body"]["event"] == "usage"
+                && env["body"]["completion_id"] == "priced-completion")
+            .count(),
+        2,
+        "both duplicate usage events traversed the completion path"
+    );
+    let charges: Vec<_> = events(&bytes)
+        .filter(|env| env["body"]["kind"] == cost_kind)
+        .collect();
+    assert_eq!(
+        charges.len(),
+        1,
+        "duplicate wire usage must not record a second charge"
+    );
+    assert_eq!(charges[0]["from"], "openrouter");
+    assert_eq!(charges[0]["body"]["contribution_id"], "priced-completion");
+    assert!(
+        events(&bytes).any(|env| env["from"] == "conversation-manager"
+            && env["body"]["kind"] == "conversation.usage.snapshot"
+            && env["body"]["request_id"] == live["query_id"])
+    );
+
+    let mut ids = std::collections::BTreeSet::from([live["query_id"].as_str().unwrap().to_owned()]);
+    for phase in ["framed", "cold"] {
+        let root = tempfile::tempdir().unwrap();
+        disposable_config(root.path());
+        let actual =
+            observe_session_file_actor(root.path(), phase, Some((id, &bytes)), fixture, report)
+                .await;
+        assert_eq!(actual["session_id"], id);
+        assert!(ids.insert(actual["query_id"].as_str().unwrap().to_owned()));
+        assert_ne!(actual["producer_id"], live["producer_id"]);
+        assert_eq!(actual["values"], expected, "{phase}: fresh public snapshot");
+        assert!(
+            !root.path().join("data/completion-requests.jsonl").exists(),
+            "{phase}: restored invocation reached the stdio peer"
+        );
+        let after = fs::read(root.path().join(&path)).unwrap();
+        let tail = after
+            .strip_prefix(bytes.as_slice())
+            .expect("opening preserves saved prefix");
+        let mut new_snapshots = 0;
+        for env in events(tail) {
+            let body = &env["body"];
+            assert_ne!(body["kind"], cost_kind, "{phase}: re-emitted charge: {env}");
+            assert_ne!(
+                body["kind"], "conversation.provider.event.reported",
+                "{phase}: re-emitted generation: {env}"
+            );
+            if env["from"] == "conversation-manager"
+                && body["kind"] == "conversation.usage.snapshot"
+            {
+                assert_eq!(
+                    body["request_id"], actual["query_id"],
+                    "{phase}: historical snapshot re-emitted"
+                );
+                new_snapshots += 1;
+            }
+        }
+        assert_eq!(
+            new_snapshots, 1,
+            "{phase}: exactly one new public snapshot was flushed"
+        );
+    }
+}
