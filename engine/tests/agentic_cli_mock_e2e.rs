@@ -1,5 +1,6 @@
 //! Headless example agent acceptance: the real engine/plugins, deterministic provider,
 //! closed stdin, and a plugin directory in which no TUI executable exists.
+use std::fs;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -6986,24 +6987,19 @@ fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
     );
 }
 
-#[test]
-fn example_engine_owners_compare_after_a_file_only_reopen() {
-    use serde_json::Value;
-    use std::fs;
-
-    fn stage_actor_probe(dir: &Path, phase: &str) {
-        if matches!(phase, "cold" | "rewind") {
-            stage_provider_history_cold_import(dir, true);
-        }
-        let config = dir.join("fixture-config");
-        fs::write(
-            config.join("actor-probe.lua"),
-            include_str!("../../tests/lua/sessions/example_engine_state_probe.lua"),
-        )
-        .unwrap();
-        fs::write(
-            config.join("mock-provider/acceptance.lua"),
-            r#"
+fn stage_actor_probe(dir: &Path, phase: &str) {
+    if matches!(phase, "cold" | "rewind" | "compact-cold") {
+        stage_provider_history_cold_import(dir, true);
+    }
+    let config = dir.join("fixture-config");
+    fs::write(
+        config.join("actor-probe.lua"),
+        include_str!("../../tests/lua/sessions/example_engine_state_probe.lua"),
+    )
+    .unwrap();
+    fs::write(
+        config.join("mock-provider/acceptance.lua"),
+        r#"
 local mock = require('libs.mock-provider')
 local phase = os.getenv('NEFOR_TEST_FILE_ONLY_PHASE')
 mock.serve { model = assert(os.getenv('NEFOR_DEFAULT_MODEL')), respond = function(request)
@@ -7015,38 +7011,60 @@ mock.serve { model = assert(os.getenv('NEFOR_DEFAULT_MODEL')), respond = functio
   return mock.text('continued actor witness answer')
 end }
 "#,
+    )
+    .unwrap();
+    let init = config.join("init.lua");
+    let mut source = fs::read_to_string(&init).unwrap();
+    let marker = "local actor          = require(\"core.actor\")";
+    assert_eq!(source.matches(marker).count(), 1);
+    source = source.replace(
+        marker,
+        &format!(
+            "{marker}\nlocal expect_actor_opening = dofile(EXAMPLE_ROOT .. '/actor-probe.lua')"
+        ),
+    );
+    if !matches!(phase, "live" | "continue" | "compact-live") {
+        // CLI parsing asks for a prompt. Suppress only the copied CLI
+        // submitter so observation cannot mutate a resumed conversation.
+        let marker = "startup_request_id, cli_err = require(\"libs.cli\").start {";
+        assert_eq!(source.matches(marker).count(), 1);
+        let start = source.find(marker).unwrap();
+        let end = source[start..]
+            .find("  if cli_err then return stop_startup(cli_err) end")
+            .unwrap()
+            + start;
+        source.replace_range(
+            start..end,
+            "startup_request_id = 'passive-file-only-observation'\n",
+        );
+    }
+    let marker = "  agentic_loop.expect_startup_resume {";
+    assert_eq!(source.matches(marker).count(), 1);
+    source = source.replace(marker, &format!("  expect_actor_opening {{ session_id = startup.session_id, producer_id = sessions.producer_id(), resume_id = resume_id, request_id = startup_request_id }}\n{marker}"));
+    if phase.starts_with("compact-") {
+        let marker = "translator = require(\"openai-provider\").translator,";
+        assert_eq!(source.matches(marker).count(), 2);
+        source = source.replacen(
+            marker,
+            "translator = require(\"chatgpt-provider\").translator, tool_gate = tool_settings.gate,",
+            1,
+        );
+        fs::write(
+            config.join("mock-provider/acceptance.lua"),
+            format!(
+                "CASE = 'resume-compacted'; DIR = '.'; PROVIDER_NAME = 'mock-plugin'\n{}",
+                include_str!("compaction_process/provider.lua"),
+            ),
         )
         .unwrap();
-        let init = config.join("init.lua");
-        let mut source = fs::read_to_string(&init).unwrap();
-        let marker = "local actor          = require(\"core.actor\")";
-        assert_eq!(source.matches(marker).count(), 1);
-        source = source.replace(
-            marker,
-            &format!(
-                "{marker}\nlocal expect_actor_opening = dofile(EXAMPLE_ROOT .. '/actor-probe.lua')"
-            ),
-        );
-        if phase != "live" && phase != "continue" {
-            // CLI parsing asks for a prompt. Suppress only the copied CLI
-            // submitter so observation cannot mutate a resumed conversation.
-            let marker = "startup_request_id, cli_err = require(\"libs.cli\").start {";
-            assert_eq!(source.matches(marker).count(), 1);
-            let start = source.find(marker).unwrap();
-            let end = source[start..]
-                .find("  if cli_err then return stop_startup(cli_err) end")
-                .unwrap()
-                + start;
-            source.replace_range(
-                start..end,
-                "startup_request_id = 'passive-file-only-observation'\n",
-            );
-        }
-        let marker = "  agentic_loop.expect_startup_resume {";
-        assert_eq!(source.matches(marker).count(), 1);
-        source = source.replace(marker, &format!("  expect_actor_opening {{ session_id = startup.session_id, producer_id = sessions.producer_id(), resume_id = resume_id, request_id = startup_request_id }}\n{marker}"));
-        fs::write(init, source).unwrap();
     }
+    fs::write(init, source).unwrap();
+}
+
+#[test]
+fn example_engine_owners_compare_after_a_file_only_reopen() {
+    use serde_json::Value;
+    use std::fs;
 
     fn read_json(dir: &Path, file: &str) -> Value {
         let bytes = fs::read(dir.join(file)).unwrap_or_else(|err| panic!("{file}: {err}"));
@@ -7363,6 +7381,100 @@ end }
             })
             .collect();
         assert_eq!(messages, expected);
+    }
+}
+
+#[test]
+fn accepted_compaction_checkpoint_survives_file_only_reopen() {
+    use serde_json::Value;
+
+    const PROMPT: &str = "Durable compaction checkpoint witness";
+    fn observe(dir: &Path, phase: &str, resume: Option<&str>) -> Value {
+        stage_actor_probe(dir, phase);
+        let mut args = vec!["--frontend", "cli", "--prompt", PROMPT];
+        if let Some(id) = resume {
+            args.extend(["--resume", id]);
+        }
+        let out = run_with_env(
+            dir,
+            &args,
+            &[
+                ("NEFOR_TEST_FILE_ONLY_PHASE", phase),
+                ("NEFOR_DEFAULT_MODEL", "gpt-test"),
+            ],
+        );
+        assert!(out.status.success(), "{phase}: {out:?}");
+        let path = dir.join("actor-observation.json");
+        serde_json::from_slice(
+            &fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+        )
+        .unwrap()
+    }
+
+    let live_dir = isolated_example("compaction-file-");
+    let live = observe(&live_dir, "compact-live", None);
+    let conversation = live["manager"]["active"].as_str().unwrap();
+    let manager = &live["manager"]["conversations"][conversation];
+    let context = &manager["context"];
+    let checkpoint = &context["compaction"];
+    assert_eq!(checkpoint["status"], "completed");
+    assert!(checkpoint["history_cutoff"].as_u64().unwrap() > 0);
+    assert_eq!(
+        checkpoint["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
+        "opaque-native-test"
+    );
+    assert_eq!(manager["watermark"], live["compaction_sequence"]);
+    assert_eq!(live["loop"]["watermark"], manager["watermark"]);
+    assert_eq!(live["loop"]["compaction"], *checkpoint);
+    assert_eq!(live["submitted"], 1);
+    assert_eq!(live["manager_reply"]["context"]["compaction"], *checkpoint);
+    let provider = &live["provider_contexts"]["mock-plugin"][conversation];
+    assert_eq!(provider["compaction"], *checkpoint);
+    assert_eq!(provider["watermark"], manager["watermark"]);
+    assert_eq!(live["native_work"]["mock-plugin.chat.compact"], 1);
+    assert_eq!(live["native_work"]["mock-plugin.completion.request"], 1);
+
+    let id = live["session_id"].as_str().unwrap();
+    let relative_log = Path::new("data/nefor/sessions").join(format!("{id}.jsonl"));
+    let seed = fs::read(live_dir.join(&relative_log)).unwrap();
+    fs::remove_dir_all(&live_dir).unwrap();
+    for phase in ["compact-framed", "compact-cold"] {
+        let dir = isolated_example("compaction-file-");
+        let log = dir.join(&relative_log);
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, &seed).unwrap();
+        let actual = observe(&dir, phase, Some(id));
+        assert!(
+            !dir.join("native.jsonl").exists(),
+            "{phase}: provider received old work"
+        );
+        assert_eq!(actual["session_id"], id);
+        assert_ne!(actual["producer_id"], live["producer_id"]);
+        assert_eq!(actual["from_import"], phase == "compact-cold");
+        assert_eq!(actual["submitted"], 0, "{phase}");
+        for field in ["effects", "native_work"] {
+            assert!(
+                actual[field].as_object().unwrap().is_empty(),
+                "{phase}: {field}: {}",
+                actual[field]
+            );
+        }
+        for field in ["manager", "loop", "provider_contexts"] {
+            assert_eq!(actual[field], live[field], "{phase}: {field}");
+        }
+        let reply = &actual["manager_reply"];
+        assert_eq!(reply["kind"], "conversation.context.snapshot", "{phase}");
+        assert_eq!(reply["conversation_id"], conversation, "{phase}");
+        assert_eq!(reply["found"], true, "{phase}");
+        assert_eq!(
+            reply["context"]["watermark"], manager["watermark"],
+            "{phase}"
+        );
+        assert_eq!(
+            reply["context"], live["manager_reply"]["context"],
+            "{phase}"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 

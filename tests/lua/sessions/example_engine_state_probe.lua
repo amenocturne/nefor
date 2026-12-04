@@ -1,6 +1,10 @@
 -- Loaded only by a disposable copy of the example configuration. These
 -- handles observe the actual owners; none rebuilds a second view from disk.
 local mode = assert(os.getenv('NEFOR_TEST_FILE_ONLY_PHASE'))
+local compact = mode:match('^compact%-') ~= nil
+local compact_live = mode == 'compact-live'
+local seed_id = 'fixture.compact.seed'
+local compaction_sequence, accepted_id
 local actor = require('core.actor')
 local event = require('core.event')
 local frames = require('libs.sessions.replay')
@@ -26,6 +30,15 @@ local finish_observation
 local context_request_id, manager_reply, rewind_sequence
 local submitted = 0
 local latest_history
+local loop_projection
+if compact then
+  local projection = require('libs.agentic-loop.conversation_projection')
+  local new = projection.new
+  projection.new = function(...)
+    loop_projection = new(...)
+    return loop_projection
+  end
+end
 local spawn_actor, spawn_physical = actor.spawn, nefor.plugins.spawn
 actor.spawn = function(spec)
   spawn_actor(spec)
@@ -41,7 +54,7 @@ local deliver = nefor.engine.deliver
 nefor.engine.deliver = function(peer, payload)
   local env = nefor.json.decode(payload)
   local kind = type(env.body) == 'table' and env.body.kind
-  if type(kind) == 'string' and (kind:match('%.completion%.request$') or kind:match('%.compact%.request$')
+  if type(kind) == 'string' and (kind:match('%.completion%.request$') or kind:match('%.compact%.request$') or kind:match('%.chat%.compact$')
       or kind == tool_protocol.capability_invoke.kind or tool_protocol.has_addressed_kind(kind, tool_protocol.capability_invoke)
       or tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) or kind == tool_protocol.invoke.kind) then
     native_work[kind] = (native_work[kind] or 0) + 1
@@ -116,10 +129,17 @@ local function inspect(path)
     roster[name] = spec.command and 'native-wrapper' or 'lua'
     if spec.source and spec.source.advertisement then source_tools[name] = spec.source.advertisement('tool-gate') end
   end
+  local loop_view = { history = loop.history(), selection = loop.model_snapshot() }
+  if compact then
+    assert(loop_projection:id() == active)
+    loop_view.watermark = loop_projection:sequence()
+    local folded = assert(loop_projection:folded(active))
+    loop_view.compaction = require('libs.conversation-manager.projection').context(folded).compaction
+  end
   local f = assert(io.open(path or 'actor-observation.json', 'w'))
   assert(f:write(nefor.json.encode({ session_id = recorder.current_id(), producer_id = recorder.producer_id(),
     actors = roster, native_peers = physical, source_tools = source_tools, registrations = registrations,
-    manager = { active = active, conversations = conversations }, loop = { history = loop.history(), selection = loop.model_snapshot() },
+    manager = { active = active, conversations = conversations }, loop = loop_view, compaction_sequence = compaction_sequence,
     manager_reply = manager_reply, provider_contexts = local_context, effects = effects, lead_hosts = lead_hosts, submitted = submitted, effects_at_submission = effects_at_submission,
     from_import = opening and opening.from_import == true, native_work = native_work, rewind_sequence = rewind_sequence }), '\n'))
   assert(f:close())
@@ -132,6 +152,10 @@ finish_observation = function()
     return
   end
   inspect()
+  if compact_live then
+    emit('fixture', 'sessions', sessions.flush_requested { request_id = 'fixture.compact.flush' })
+    return
+  end
   if mode == 'rewind' then
     local manager = actors['conversation-manager']._internals
     local active = assert(manager.active_conversation_id())
@@ -154,9 +178,23 @@ finish_observation = function()
   nefor.engine.shutdown { code = 0, reason = 'passive actor observation complete', grace_ms = 100 }
 end
 
--- Keep the real CLI (including its request correlation and recorder flush).
--- The fixture adds a read-only observation to its existing readiness check.
-if mode == 'continue' then
+if compact_live then
+  -- The normal CLI exits after its answer. Keep its readiness gate but leave
+  -- the process open for a real manual compaction and correlated flush.
+  require('libs.cli').start = function(opts)
+    local readiness = opts.readiness
+    readiness.is_ready = opts.is_ready
+    readiness.on_ready = function()
+      emit('cli', nil, chat.submitted { text = opts.prompt, submission_id = seed_id })
+    end
+    readiness.on_error = function(message)
+      nefor.engine.shutdown { code = 1, reason = message, grace_ms = 100 }
+    end
+    require('libs.startup-readiness').wait(readiness)
+    return seed_id
+  end
+elseif mode == 'continue' then
+  -- Delay the real CLI until the passive observation is complete.
   local cli = require('libs.cli')
   local start_cli = cli.start
   cli.start = function(opts)
@@ -167,8 +205,11 @@ if mode == 'continue' then
 end
 
 local function probe_when_ready()
-  if mode == 'live' or probe_sent or not opened or resume_ready ~= opening.session_id or not lead_ready
+  if mode == 'live' or probe_sent or not lead_ready
       or not registrations.read_file or not registrations['mag-apply'] or not registrations.skill then return end
+  if compact_live then
+    if not compaction_sequence then return end
+  elseif not opened or resume_ready ~= opening.session_id then return end
   probe_sent = true
   emit('fixture', nil, { kind = 'fixture.observe_provider_prefix' })
 end
@@ -221,6 +262,25 @@ nefor.bus.on_event('*', function(row)
       or tool_protocol.has_addressed_kind(b.kind, tool_protocol.prepare)
       or tool_protocol.has_addressed_kind(b.kind, tool_protocol.invoke) then
     effects[b.kind] = (effects[b.kind] or 0) + 1
+  end
+  if compact_live then
+    local sender = decoded.decoded.from
+    local fact = sender == 'conversation-manager' and b.kind == 'conversation.fact.recorded' and b.event
+    if fact and fact.kind == 'context_compaction_requested' then
+      accepted_id = fact.request_id
+    elseif fact and fact.kind == 'context_compaction_completed' then
+      assert(accepted_id and fact.request_id == accepted_id)
+      compaction_sequence = assert(fact.sequence)
+    elseif b.kind == loop_protocol.request_completed.kind and b.request_id == seed_id then
+      assert(b.status == 'success' and b.answer == 'mock answer', nefor.json.encode(b))
+      emit('fixture', nil, chat.compaction_requested { trigger = 'manual' })
+    elseif b.kind == chat.compaction_failed.kind then
+      nefor.engine.shutdown { code = 1, reason = tostring(b.message), grace_ms = 100 }
+    elseif b.kind == sessions.flush_done.kind and b.request_id == 'fixture.compact.flush'
+        and sender == 'sessions' and b.producer_id == actors.sessions.producer_id()
+        and b.session_id == actors.sessions.current_id() then
+      nefor.engine.shutdown { code = b.error and 1 or 0, reason = b.error and b.error.message or 'checkpoint flushed', grace_ms = 100 }
+    end
   end
   if b.kind == loop_protocol.request_completed.kind then
     if mode == 'live' then inspect() end
