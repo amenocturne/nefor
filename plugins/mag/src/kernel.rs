@@ -543,6 +543,28 @@ impl LuaHost {
         Ok(f.call::<Option<String>>(resp)?)
     }
 
+    /// Persist the slot and return its one MAG diagnostic for the private
+    /// caller to append through the existing event recorder. Do not flush the
+    /// bus queue: it may contain work that cannot leave MAG during cutoff.
+    #[allow(dead_code, reason = "private cutoff transport is not wired yet")]
+    pub(crate) fn record_prepared_write(
+        &self,
+        bridge: &mut crate::bridge::CapabilityBridge,
+        completion: crate::bridge::PreparedWriteCompletion<'_>,
+    ) -> Result<Option<Map<String, JsonValue>>, MagError> {
+        bridge.record_prepared_write(completion, |id, output| {
+            let f: Function = self.kernel.get("record_prepared_write")?;
+            let event: Option<Table> = f.call((id, output))?;
+            event
+                .map(|event| {
+                    self.lua
+                        .from_value(Value::Table(event))
+                        .map_err(MagError::from)
+                })
+                .transpose()
+        })
+    }
+
     pub(crate) fn bus_deferred_reply(
         &self,
         reply: &Map<String, JsonValue>,

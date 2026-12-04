@@ -277,14 +277,17 @@ local function new_run_context(meta)
   -- runs apart. The run-complete event additionally carries the sink's
   -- persisted output PATH (control plane reads paths, never node data) and is
   -- captured so the host can settle the execute reply.
-  local function emit_event(event)
-    if type(event) ~= "table" then
-      return
-    end
+  local function stamp_event(event)
     event.run_id = ctx.run_id
     ctx.observation_seq = ctx.observation_seq + 1
     event.observation_seq = ctx.observation_seq
     event.at_ms = type(nefor.now_ms) == "function" and nefor.now_ms() or nil
+    return event
+  end
+
+  local function emit_event(event)
+    if type(event) ~= "table" then return end
+    stamp_event(event)
     if event.kind == graph_protocol.run_failed.kind then
       -- An unhandled actor failure (routing.lua apply_completion). Stash it
       -- for take_run_failed so the host fails the run with the detail
@@ -791,20 +794,25 @@ local function new_run_context(meta)
           ctx.compaction.emit(fact)
         end,
       },
-      diagnostic = function(diagnostic)
+      prepare_diagnostic = function(diagnostic)
         diagnostic = diagnostic or {}
         local owned, diagnostic_error = plain_data.owned(diagnostic, "diagnostic")
         if not owned then
           log.warn("diagnostic dropped: " .. tostring(diagnostic_error))
-          return false
+          return nil
         end
-        emit_event(graph_protocol.diagnostic {
+        return graph_protocol.diagnostic {
           from = record.id,
           diagnostic = owned,
-        })
-        return true
+        }
       end,
     }
+    deps.diagnostic = function(diagnostic)
+      local event = deps.prepare_diagnostic(diagnostic)
+      if not event then return false end
+      emit_event(event)
+      return true
+    end
     if record.factory == "run-tool" or record.factory == "nefor.factory.run-tool" then
       deps.unused_tool_handle = function()
         local wire = "generic-tool.ToolHandle"
@@ -880,6 +888,7 @@ local function new_run_context(meta)
   -- Exposed so init-level control ops (interrupt_run) can emit run-scoped
   -- lifecycle events through the same run_id-stamping sink the observer uses.
   ctx.emit_event = emit_event
+  ctx.stamp_event = stamp_event
   return ctx
 end
 
@@ -1414,6 +1423,14 @@ return {
         ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology()
         return run_id
       end
+    end
+    return nil
+  end,
+
+  record_prepared_write = function(id, output)
+    for _, ctx in pairs(runs) do
+      local event = ctx.router:record_prepared_write(id, output)
+      if event then return ctx.stamp_event(event) end
     end
     return nil
   end,

@@ -933,10 +933,14 @@ function M:on_capability_invoke(id, message)
   local request_id = self.correlation:open(id, message.ref)
   local tracked = self.correlation:peek(request_id)
   tracked.cancel_group = message.cancel_group
+  local actor = self.inventory.get(id)
+  if actor and (actor.factory == "nefor.factory.run-tool" or actor.factory == "run-tool")
+      and message.capability == "write_file" and message.tool_slot then
+    tracked.prepared_write_slot = true
+  end
   local invocation = nil
   if type(self.invocation_provenance) == "function" then
     invocation = self.invocation_provenance(id, request_id, message)
-    local actor = self.inventory.get(id)
     -- Use the emitting instance's installed declaration, not a policy or
     -- actor name carried in the message or its tool arguments.
     if invocation and actor and (actor.factory == "nefor.factory.run-tool" or actor.factory == "run-tool") and actor.params then
@@ -992,7 +996,21 @@ function M:bus_observation(response)
   return true
 end
 
+-- Trusted host call only. Do not deliver a reply, settle the firing, or
+-- run queued graph operations. The returned event is the ordinary MAG
+-- diagnostic, not a new stream or a conversation continuation fact.
+function M:record_prepared_write(id, output)
+  local entry = self.correlation:peek(id)
+  if not entry or not entry.prepared_write_slot or entry.deferred_output then return nil end
+  local dest = self.inventory.get(entry.requester)
+  local instance = self.instances[entry.requester]
+  if not dest or dest.state ~= "alive" or not instance or not instance.record_prepared_write then return nil end
+  self.correlation:close(id)
+  return instance.record_prepared_write(entry.ref, output)
+end
+
 function M:bus_response(response)
+
   response = response or {}
   local entry = self.correlation:close(response.id)
   if not entry then

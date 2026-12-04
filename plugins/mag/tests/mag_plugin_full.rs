@@ -80,6 +80,191 @@ pub mod kernel {
         }
 
         #[test]
+        fn prepared_write_cutoff_records_only_the_owner_slot() {
+            use crate::bridge::{CapabilityBridge, PreparedWriteCompletion};
+            use serde_json::json;
+
+            let scratch = tempfile::tempdir().unwrap();
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let root = scratch.path().display().to_string();
+            let host = LuaHost::load_kernel(
+                &manifest.join("lua/mag-kernel/init.lua"),
+                &[manifest.join("../../lua")],
+                root.clone(),
+                Some(root),
+            )
+            .unwrap();
+            crate::canonical_conversation::install(&host.lua);
+            let source = include_str!("fixtures/workflow-result-cause.mag")
+                .replace(
+                    "tools: [\"mag-apply\"]",
+                    "tools: [\"mag-apply\", \"write_file\"]",
+                )
+                .replace(
+                    "policy: ToolApprovalPolicy.ReadOnly",
+                    "policy: ToolApprovalPolicy.Default",
+                );
+            let mut graph = compile_mag_source(&host, "workflow-result-cause", &source);
+            let prompt = graph["actors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|actor| actor["id"] == "prompt")
+                .unwrap()["input"]
+                .clone();
+            // Replace the source bootstrap with a mock caller's native envelope.
+            assert_eq!(graph["messages"].as_array().unwrap().len(), 1);
+            graph["messages"][0] = json!({
+                "to": prompt,
+                "semantic_type": prompt["type"],
+                "semantic_type_id": prompt["type_id"],
+                "transforms": [],
+                "content": {"kind":prompt["wire"], "value":{"content":"Start"}, "messages":[{"role":"user","content":{"mag_type":{"version":2,"root":{"kind":"string"}}, "value":"Start"}}]}
+            });
+            let object = |value: JsonValue| value.as_object().unwrap().clone();
+            let output = "wrote 4 bytes to note.txt";
+            for (run, cutoff) in [("live", false), ("cutoff", true)] {
+                let mut bridge = CapabilityBridge::new("gate", "actions");
+                bridge.file_source = Some("files".into());
+                assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+                let started = host.start(run, &graph).unwrap();
+                assert!(started.ok, "{:?}", started.error);
+                let initial = drain_canonical(&host).unwrap();
+                let args = json!({"path":"note.txt","new_string":"test"});
+                mock_reply(
+                    &host,
+                    tool_invoke(&initial, "mock-provider"),
+                    json!({
+                        "finish_reason":"tool_calls", "tool_calls":[
+                            {"id":"model-write","name":"write_file","args":args}
+                        ]
+                    }),
+                    None,
+                );
+                let invoked = drain_canonical(&host).unwrap();
+                let request = tool_invoke(&invoked, "write_file");
+                let id = request["id"].as_str().unwrap();
+                let invocation = &request["invocation"];
+                let firing_id = &invocation["tool_slot"]["firing_id"];
+                let run_dir = scratch.path().join("mock-session/mag/runs").join(run);
+                let gate = bridge.translate_emit(request.clone()).unwrap();
+                assert_eq!(gate[0]["file_approval"], 1);
+                let result = |preparation, output| {
+                    object(json!({
+                        "kind":"basic-tools.write.result", "id":preparation, "output":output,
+                    }))
+                };
+                let native = result("assessment", json!(output));
+                let record = |bridge: &mut CapabilityBridge, invocation, body| {
+                    PreparedWriteCompletion::from_native_success(invocation, body)
+                        .and_then(|receipt| host.record_prepared_write(bridge, receipt).unwrap())
+                };
+                assert!(
+                    record(&mut bridge, invocation, &native).is_none(),
+                    "not dispatched"
+                );
+                bridge.select_file(
+                    "gate",
+                    "files.tool.prepare",
+                    &object(json!({
+                        "id":"assessment", "file_approval_id":id,
+                    })),
+                );
+                let execute = bridge
+                    .file_allowed("gate", &object(json!({"id":id,"args":args})))
+                    .unwrap();
+                assert_eq!(execute["invocation"], *invocation);
+                assert_eq!(execute["preparation_id"], native["id"]);
+                if cutoff {
+                    let mut wrong = invocation.clone();
+                    wrong["capability_id"] = json!("other");
+                    assert!(record(&mut bridge, &wrong, &native).is_none());
+                    let mut wrong = invocation.clone();
+                    wrong["actor_id"] = json!("different actor");
+                    assert!(record(&mut bridge, &wrong, &native).is_none());
+                    let wrong_id = result(id, json!(output));
+                    assert!(record(&mut bridge, invocation, &wrong_id).is_none());
+                    let wrong_result = result("assessment", json!({"output":output}));
+                    assert!(record(&mut bridge, invocation, &wrong_result).is_none());
+                    let mut wrong_kind = native.clone();
+                    wrong_kind.insert("kind".into(), json!("basic-tools.write.prepared"));
+                    assert!(record(&mut bridge, invocation, &wrong_kind).is_none());
+                    let ambiguous = object(
+                        json!({"kind":"basic-tools.write.result","id":"assessment","error":"write failed"}),
+                    );
+                    assert!(record(&mut bridge, invocation, &ambiguous).is_none());
+                    assert!(!run_dir.join("tool-results").exists());
+                    let event =
+                        record(&mut bridge, invocation, &native).expect("owned write result");
+                    assert_eq!(event["kind"], "mag.diagnostic");
+                    assert_eq!(event["run_id"], run);
+                    assert_eq!(event["from"], invocation["actor_id"]);
+                    let observed = &event["diagnostic"];
+                    assert_eq!(observed["kind"], "unused_tool_results");
+                    assert_eq!(observed["reason"], "prepared_write_cutoff");
+                    assert_eq!(observed["firing_id"], *firing_id);
+                    assert_eq!(observed["slots"].as_array().unwrap().len(), 1);
+                    let slot = &observed["slots"][0];
+                    assert_eq!(slot["index"], 1);
+                    assert_eq!(slot["id"], "model-write");
+                    assert_eq!(slot["name"], "write_file");
+                    assert_eq!(slot["status"], "ok");
+                    let artifact = PathBuf::from(slot["path"].as_str().unwrap());
+                    assert!(artifact.starts_with(run_dir.join("tool-results")));
+                    assert!(
+                        record(&mut bridge, invocation, &native).is_none(),
+                        "already recorded"
+                    );
+                    assert!(
+                        !bridge.accept_tool_result("files", id),
+                        "ordinary late copy"
+                    );
+                    assert!(host
+                        .bus_response(id, Some(&json!(output)), None, None)
+                        .unwrap()
+                        .is_none());
+                    assert!(
+                        host.drain_emits().unwrap().is_empty(),
+                        "no ToolHandle, provider request or graph event"
+                    );
+                    assert!(host.take_run_complete(run).unwrap().is_none());
+                    assert!(host.take_run_failed(run).unwrap().is_none());
+                    assert!(host.end_run(run, TeardownReason::Killed).unwrap());
+                    assert_eq!(std::fs::read_to_string(&artifact).unwrap(), output);
+                    assert_eq!(
+                        std::fs::read_dir(artifact.parent().unwrap())
+                            .unwrap()
+                            .count(),
+                        1
+                    );
+                    assert!(!host.drain_emits().unwrap().iter().any(|e| e
+                        .get("diagnostic")
+                        .is_some_and(|d| d["kind"] == "unused_tool_results")));
+                } else {
+                    assert!(bridge.accept_tool_result("files", id));
+                    assert_eq!(
+                        host.bus_response(id, Some(&json!(output)), None, None)
+                            .unwrap()
+                            .as_deref(),
+                        Some(run)
+                    );
+                    let continued = drain_canonical(&host).unwrap();
+                    assert!(continued
+                        .iter()
+                        .any(|e| e.get("wire").and_then(JsonValue::as_str)
+                            == Some("generic-tool.ToolHandle")));
+                    assert!(tool_invoke(&continued, "mock-provider").contains_key("id"));
+                    assert!(
+                        record(&mut bridge, invocation, &native).is_none(),
+                        "already delivered live"
+                    );
+                    assert!(host.end_run(run, TeardownReason::Killed).unwrap());
+                    host.drain_emits().unwrap();
+                }
+            }
+        }
+
+        #[test]
         fn authored_graph_waits_between_typed_activations_until_stop() {
             use serde_json::json;
 

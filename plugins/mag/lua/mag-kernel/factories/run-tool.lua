@@ -117,34 +117,53 @@ function M.construct(id, params, emit, deps)
       result_observation.batch("results", results), discard_tool_batch)
   end
 
+  local function unused_slot(batch, firing_id, index, result)
+    local failed = tool_protocol.has_error(result)
+    local path = result.full_tool_output_path
+    -- A producer-provided full artifact may be missing or unreadable;
+    -- the forwarded preview is not a substitute for its bytes.
+    local artifact_error
+    if path == nil and deps.persist_tool_slot then
+      local output = result.output
+      if failed then output = result.error end
+      path, artifact_error = deps.persist_tool_slot(firing_id, index, output)
+    end
+    local ref = batch.call_refs[index]
+    return { index = index, id = result.id, name = result.name,
+      conversation_id = ref and ref.conversation_id,
+      status = failed and "error" or "ok", path = path, artifact_error = artifact_error }
+  end
+
+  local function unused_diagnostic(firing_id, reason, slots)
+    return { kind = "unused_tool_results", firing_id = firing_id, reason = reason,
+      slots = nefor.json.mark_array(slots) }
+  end
+
   local function observe_unused(batch, reason)
     local firing_id = batch.control_metadata and batch.control_metadata.firing_id
     if not firing_id or not deps.diagnostic then return end
     if batch.disposed then return end
     batch.disposed = true
-    local slots = nefor.json.mark_array({})
+    local slots = {}
     for index = 1, batch.expected do
       local result = batch.results[index]
       if result and not batch.interrupted[index] then
-        local failed = tool_protocol.has_error(result)
-        local path = result.full_tool_output_path
-        -- A producer-provided full artifact may be missing or unreadable;
-        -- the forwarded preview is not a substitute for its bytes.
-        local artifact_error
-        if path == nil and deps.persist_tool_slot then
-          local output = result.output
-          if failed then output = result.error end
-          path, artifact_error = deps.persist_tool_slot(firing_id, index, output)
-        end
-        local ref = batch.call_refs[index]
-        slots[#slots + 1] = { index = index, id = result.id, name = result.name,
-          conversation_id = ref and ref.conversation_id,
-          status = failed and "error" or "ok", path = path, artifact_error = artifact_error }
+        slots[#slots + 1] = unused_slot(batch, firing_id, index, result)
       end
     end
-    if #slots > 0 then
-      deps.diagnostic { kind = "unused_tool_results", firing_id = firing_id, reason = reason, slots = slots }
-    end
+    if #slots > 0 then deps.diagnostic(unused_diagnostic(firing_id, reason, slots)) end
+  end
+
+  -- The correlation owner closes the request before calling this. The
+  -- result is deliberately not stored in the resumable ToolHandle batch.
+  function instance.record_prepared_write(ref, output)
+    local batch = batches[ref.batch]
+    local firing_id = batch and batch.control_metadata and batch.control_metadata.firing_id
+    if ref.name ~= "write_file" or not firing_id or batch.results[ref.index] ~= nil then return nil end
+    local slot = unused_slot(batch, firing_id, ref.index,
+      { id = ref.call_id, name = ref.name, output = output })
+    if not slot.path and not slot.artifact_error then slot.artifact_error = "unavailable" end
+    return deps.prepare_diagnostic(unused_diagnostic(firing_id, "prepared_write_cutoff", { slot }))
   end
 
   -- Assemble the ordered results of a complete batch into one ToolHandle,

@@ -40,10 +40,44 @@ enum FilePhase {
         subscribed: bool,
         selection: Option<FileAssessmentId>,
     },
-    Dispatched,
+    Dispatched {
+        #[allow(dead_code, reason = "private cutoff transport is not wired yet")]
+        assessment: FileAssessmentId,
+    },
 }
 
 struct FileAssessmentId(String);
+
+/// Private owner input, not an NCP message. The cutoff transport must bind
+/// the expected native connection before enqueueing execute, and only pass
+/// an authenticated terminal from that connection here inside cutoff.
+#[allow(dead_code, reason = "private cutoff transport is not wired yet")]
+pub(crate) struct PreparedWriteCompletion<'a> {
+    invocation: &'a Value,
+    assessment: FileAssessmentId,
+    output: &'a str,
+}
+
+#[allow(dead_code, reason = "private cutoff transport is not wired yet")]
+impl<'a> PreparedWriteCompletion<'a> {
+    pub(crate) fn from_native_success(
+        invocation: &'a Value,
+        body: &'a Map<String, Value>,
+    ) -> Option<Self> {
+        // Native errors are unclassified strings, including I/O errors after
+        // mutation. They cannot establish a determinate write outcome here.
+        if body.len() != 3 || body.get("kind")?.as_str()? != "basic-tools.write.result" {
+            return None;
+        }
+        let id = body.get("id")?.as_str()?.to_owned();
+        let output = body.get("output")?.as_str().filter(|s| !s.is_empty())?;
+        Some(Self {
+            invocation,
+            assessment: FileAssessmentId(id),
+            output,
+        })
+    }
+}
 
 struct PendingProvider {
     provider: String,
@@ -259,14 +293,49 @@ impl CapabilityBridge {
             command.insert("preparation_id".into(), assessment.0.clone().into());
         }
         if *subscribed {
-            continuation.phase = FilePhase::Dispatched;
+            continuation.phase = FilePhase::Dispatched {
+                assessment: FileAssessmentId(assessment.0.clone()),
+            };
         } else {
             self.files.remove(id);
         }
         Some(command)
     }
 
-    pub(crate) fn accept_tool_result(&mut self, source: &str, id: &str) -> bool {
+    #[allow(dead_code, reason = "private cutoff transport is not wired yet")]
+    pub(crate) fn record_prepared_write<T, E>(
+        &mut self,
+        completion: PreparedWriteCompletion<'_>,
+        record: impl FnOnce(&str, &str) -> Result<Option<T>, E>,
+    ) -> Result<Option<T>, E> {
+        let Some(id) = completion
+            .invocation
+            .get("capability_id")
+            .and_then(Value::as_str)
+        else {
+            return Ok(None);
+        };
+        let Some(file) = self.files.get(id) else {
+            return Ok(None);
+        };
+        let FilePhase::Dispatched { assessment } = &file.phase else {
+            return Ok(None);
+        };
+        if file.name != "write_file"
+            || &file.invocation != completion.invocation
+            || assessment.0 != completion.assessment.0
+        {
+            return Ok(None);
+        }
+        let recorded = record(id, completion.output);
+        // Fail closed on a recording error: it may already have written the slot.
+        if !matches!(recorded, Ok(None)) {
+            self.files.remove(id);
+        }
+        recorded
+    }
+
+    pub fn accept_tool_result(&mut self, source: &str, id: &str) -> bool {
         let Some(file) = self.files.get(id) else {
             if self.gate_calls.contains(id) {
                 return source == self.gate && self.gate_calls.remove(id);
@@ -275,7 +344,7 @@ impl CapabilityBridge {
         };
         let (expected, subscribed) = match file.phase {
             FilePhase::Deciding { subscribed, .. } => (self.gate.as_str(), subscribed),
-            FilePhase::Dispatched => (self.file_source.as_deref().unwrap_or_default(), true),
+            FilePhase::Dispatched { .. } => (self.file_source.as_deref().unwrap_or_default(), true),
         };
         if source != expected {
             return false;
@@ -412,7 +481,7 @@ impl CapabilityBridge {
                     *subscribed = false;
                     return vec![gate_cancel(&self.gate, request_id)];
                 }
-                FilePhase::Dispatched => {
+                FilePhase::Dispatched { .. } => {
                     self.files.remove(request_id);
                     return vec![Map::from_iter([
                         (
