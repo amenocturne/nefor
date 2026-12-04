@@ -825,30 +825,34 @@ impl PreparedWrites {
     }
 
     fn offer_live_delivery(&mut self, peer: ConnectionId, line: &str) {
-        let Ok(env) = Envelope::parse_line(line) else {
+        let Ok(env) = Envelope::parse_line(line.trim()) else {
             return;
         };
         let Body::Event(body) = env.body else { return };
-        if env.from.as_str() != prepared::BACKEND
-            || body.get("kind").and_then(Value::as_str) != Some("tool.result")
-            || body.get("name").and_then(Value::as_str) != Some("write_file")
-        {
+        // MAG consumes ordinary results by correlation ID and its configured
+        // source, not by write name or output shape. The broker does not know
+        // that configuration; count any correlated result to the pinned owner.
+        if body.get("kind").and_then(Value::as_str) != Some("tool.result") {
             return;
         }
         let Some(id) = body.get("id").and_then(Value::as_str) else {
             return;
         };
+        let strict_live_result = env.from.as_str() == prepared::BACKEND
+            && body.get("name").and_then(Value::as_str) == Some("write_file")
+            && !body.contains_key("error");
         let incomplete = &mut self.incomplete;
         self.pending.retain(|_, entry| {
             if entry.route.owner != peer || !entry.matches_capability(id) {
                 return true;
             }
-            // Enqueue is only the point after which private re-delivery is
-            // unsafe. A dropped or ambiguous normal result is not retirement.
-            if entry.ready.as_deref().is_some_and(|output| {
-                Some(output) == body.get("output").and_then(Value::as_str)
-                    && !body.contains_key("error")
-            }) {
+            // Enqueue rules out private re-delivery, but only a strict result
+            // can be retired by a matching positive acknowledgement.
+            if strict_live_result
+                && entry.ready.as_deref().is_some_and(|output| {
+                    Some(output) == body.get("output").and_then(Value::as_str)
+                })
+            {
                 entry.live_offered = true;
                 true
             } else {
