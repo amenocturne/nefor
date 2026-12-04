@@ -4,8 +4,8 @@
 --
 -- Startup: resolve packages and binaries -> build actors -> register observers
 --          -> open or restore the session -> admit the first prompt.
--- Change provider and model defaults in config/init.lua, or override them in
--- config/local.lua. See the settings below for this composition’s tool and MAG wiring.
+-- Provider actor settings are below. Set machine-local choices (enabled
+-- providers, initial model and reasoning effort) in config/local.lua.
 
 local startup
 local lead_workflow
@@ -20,6 +20,115 @@ local runtime_settings = {
   cli_ready_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
   shutdown_grace_ms = 2000,
 }
+
+-- Provider settings. Mock is always available. The shared preferences in
+-- config/init.lua decide which optional accounts to enable and select the
+-- initial provider, model and reasoning effort for both frontends.
+local function configured_providers(enabled)
+  local transport_retry = {
+    max_attempts = 8,
+    max_rounds = 6,
+    backoff_multiplier = 2,
+    initial_delay_ms = 500,
+    max_delay_ms = 30000,
+    round_cooldown_ms = 60000,
+    jitter_bps = 1000,
+    response_headers_timeout_ms = 120000,
+  }
+
+  local providers = {
+    {
+      kind        = "mock",
+      name        = "mock-plugin",
+      -- The interactive demo behavior; relative paths resolve against the
+      -- example root. NEFOR_MOCK_PROVIDER_SCRIPT selects another behavior
+      -- script, e.g. a test's own scenario.
+      mock_script = os.getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua",
+    },
+  }
+
+  if enabled.chatgpt then
+    providers[#providers + 1] = {
+      kind = "chatgpt",
+      name = "chatgpt",
+      usage = {
+        subscribe = {
+          subscription_id = "example-statusline",
+          usage_ids = { "chatgpt/subscription", "openrouter/session-total" },
+        },
+        exposures = {
+          { usage_id = "chatgpt/subscription", initial = { kind = "unknown" } },
+        },
+        subscription = {
+          usage_id = "chatgpt/subscription",
+          request_kind = "chatgpt.usage.requested",
+          updated_kind = "chatgpt.usage.updated",
+          error_kind = "chatgpt.usage.error",
+          extract = function(snapshot)
+            local windows = {}
+            for _, entry in ipairs({
+              { key = "primary_window", id = "primary" },
+              { key = "secondary_window", id = "secondary" },
+            }) do
+              local window = snapshot.rate_limit and snapshot.rate_limit[entry.key]
+              if type(window) == "table" then
+                windows[#windows + 1] = { id = entry.id,
+                  used_percent = window.used_percent,
+                  window_seconds = window.limit_window_seconds,
+                  reset_at = window.reset_at }
+              end
+            end
+            return { kind = "subscription", plan = snapshot.plan_type,
+              windows = windows, credits = snapshot.credits }
+          end,
+        },
+      },
+    }
+  end
+
+  if enabled.openrouter then
+    providers[#providers + 1] = {
+      kind = "openai",
+      transport_retry = transport_retry,
+      name = "openrouter",
+      base_url = "https://openrouter.ai/api",
+      extra_args = {},
+      -- The provider reads OPENAI_PROVIDER_API_KEY; set it to the OpenRouter key
+      -- when this instance is enabled.
+      request_additions = { usage = { include = true } }, -- OpenRouter cost opt-in
+      usage = {
+        subscribe = {
+          subscription_id = "example-statusline",
+          usage_ids = { "chatgpt/subscription", "openrouter/session-total" },
+        },
+        exposures = {
+          { usage_id = "openrouter/session-total", initial = { kind = "unknown" } },
+        },
+        contributions = {
+          {
+            usage_id = "openrouter/session-total",
+            extension = "cost",
+            byok_extension = "is_byok",
+            currency = "USD",
+            event_kind = "openrouter.usage.cost_contribution.recorded",
+          },
+        },
+      },
+    }
+  end
+
+  if enabled.ollama then
+    providers[#providers + 1] = {
+      kind         = "openai",
+      transport_retry = transport_retry,
+      name         = "ollama",
+      static_token = "ollama-local",
+      base_url     = "http://localhost:11434",
+      extra_args   = {},
+    }
+  end
+  return providers
+end
 
 local function stop_startup(err, status)
   local message = err.message
@@ -123,6 +232,7 @@ end
 local config = require("config")
 if config.startup_error then return stop_startup(config.startup_error, 1) end
 local cfg = config.active
+local provider_settings = configured_providers(cfg.enabled_providers)
 local NEFOR_ROOT, LUA_ROOT = runtime.path, runtime.roots.lua
 local function bin(name)
   local root, remedy
@@ -161,7 +271,7 @@ local required = { "tool-gate", "basic-tools", "git-worktree", "mag-plugin" }
 if startup.frontend == "tui" then
   required[#required + 1] = private_channel and "nefor-connector" or "nefor-tui"
 end
-for _, p in ipairs(cfg.providers or {}) do
+for _, p in ipairs(provider_settings) do
   local name = provider_bins[p.kind]
   if not name then
     return stop_startup({
@@ -547,7 +657,7 @@ local provider = require("libs.compositors.provider")
 local function selected_provider()
   return agentic_loop.model_snapshot().provider
 end
-for _, p in ipairs(cfg.providers or {}) do
+for _, p in ipairs(provider_settings) do
   provider_peers[p.name] = true
   if p.kind == "mock" then
     -- mock-plugin speaks the same wire protocol as the openai-provider

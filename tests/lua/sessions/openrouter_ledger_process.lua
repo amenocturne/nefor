@@ -25,7 +25,7 @@ local query_id, flush_id = 'usage/' .. producer_id, 'flush/' .. producer_id
 local source, usage_id = 'ledger-witness', 'openrouter/session-total'
 local conversation_id = 'openrouter-ledger'
 local p
-for _, candidate in ipairs(config.providers) do
+for _, candidate in ipairs(require("config.provider_settings")) do
   if candidate.name == 'openrouter' then p = candidate end
 end
 assert(p and p.kind == 'openai')

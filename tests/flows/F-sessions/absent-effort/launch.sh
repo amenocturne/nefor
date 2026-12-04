@@ -17,12 +17,19 @@ local effort = assert(os.getenv('FIXTURE_EFFORT'))
 M.active.default_reasoning_effort = effort
 M.active.lead_reasoning_effort = effort
 if os.getenv('FIXTURE_REOPEN') then M.active.default_provider = 'effortless' end
-M.active.providers[#M.active.providers + 1] = {
-  kind = 'mock', name = 'effortless', mock_script = assert(os.getenv('NEFOR_FLOW_DIR')) .. '/effortless.lua',
-}
 return M
 LUA
 mv "$fixture/config/fixture.lua" "$fixture/config/init.lua"
+awk '
+  { print }
+  /^local provider_settings = configured_providers[(]cfg[.]enabled_providers[)]$/ {
+    n++
+    print "provider_settings[#provider_settings + 1] = { kind = \047mock\047, name = \047effortless\047, mock_script = assert(os.getenv(\047NEFOR_FLOW_DIR\047)) .. \047/effortless.lua\047 }"
+  }
+  END { if (n != 1) exit 1 }
+' "$fixture/init.lua" > "$fixture/fixture.lua"
+mv "$fixture/fixture.lua" "$fixture/init.lua"
+
 sed '/^tui.start {/i\
 update = dofile(os.getenv("NEFOR_FLOW_DIR") .. "/observe.lua")(update)\
 ' "$fixture/chat/init.lua" > "$fixture/chat/fixture.lua"

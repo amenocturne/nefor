@@ -4,6 +4,9 @@ use std::path::PathBuf;
 
 use mlua::{Function, Lua, Table, Value};
 
+#[path = "support/example_provider_settings.rs"]
+mod example_provider_settings;
+
 fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
@@ -1241,6 +1244,14 @@ fn example_openai_command_encodes_selected_or_custom_policy_once() {
     let lua = Lua::new();
     install_stub_nefor(&lua).unwrap();
     set_package_path(&lua).unwrap();
+    lua.globals()
+        .set(
+            "example_provider_settings",
+            lua.load(example_provider_settings::declaration_chunk())
+                .into_function()
+                .unwrap(),
+        )
+        .unwrap();
     lua.load(
         r#"
       local getenv = os.getenv
@@ -1249,7 +1260,7 @@ fn example_openai_command_encodes_selected_or_custom_policy_once() {
           or key == "NEFOR_ENABLE_CHATGPT" then return "1" end
         return getenv(key)
       end
-      local providers = require("config").active.providers
+      local providers = example_provider_settings()
       local command = require("config.provider_command")
       local selected
       local seen = 0

@@ -2017,6 +2017,9 @@ async fn gate_instruction_memory_reopens_without_old_instruction_files() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
+#[path = "support/example_provider_settings.rs"]
+mod example_provider_settings;
+
 #[tokio::test]
 async fn configured_openrouter_session_total_reopens_from_the_session_file_alone() {
     use serde_json::{json, Value};
@@ -2025,6 +2028,11 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
     fn disposable_config(root: &Path) {
         let config = root.join("example/config");
         fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("provider_settings.lua"),
+            example_provider_settings::declaration_chunk(),
+        )
+        .unwrap();
         fs::copy(
             example_dir().join("config/init.lua"),
             config.join("init.lua"),
