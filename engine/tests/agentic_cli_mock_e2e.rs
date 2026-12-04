@@ -180,6 +180,10 @@ fn run_inner(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
+    let fixture = fixture_config.join("test-fixture.lua");
+    if fixture.is_file() {
+        cmd.env("NEFOR_TEST_EXAMPLE_FIXTURE", &fixture);
+    }
     for (key, value) in extra_env {
         cmd.env(key, value);
     }
@@ -3402,6 +3406,21 @@ fn stage_native_write_trace(dir: &Path) {
     .unwrap();
 }
 
+fn stage_write_policy_fixture(dir: &Path, policy: &str) {
+    assert!(matches!(
+        policy,
+        "uncertain-marker" | "review" | "ordinary-image" | "alias"
+    ));
+    std::fs::write(
+        dir.join("fixture-config/test-fixture.lua"),
+        format!(
+            "return assert(loadfile({:?}))()({policy:?})\n",
+            root().join("engine/tests/file_approval_order/write_policy_fixture.lua"),
+        ),
+    )
+    .unwrap();
+}
+
 fn check_uncertain_call(probe: &str, prepare_kind: &str, tool: &str, reason: &str) {
     for (mode, prompts, dispatches) in [("safe", 1, 0), ("auto", 0, 0), ("yolo", 0, 1)] {
         let dir = isolated_example("uncertain-call-");
@@ -3434,22 +3453,7 @@ fn check_uncertain_call(probe: &str, prepare_kind: &str, tool: &str, reason: &st
             .unwrap();
             // Real containment is categorical. Inject uncertainty after native
             // preparation for this one fixture destination only.
-            let folders = dir.join("fixture-config/config/write-folders.lua");
-            let source = std::fs::read_to_string(&folders).unwrap();
-            let marker = "decide = function(resolved)";
-            assert_eq!(source.matches(marker).count(), 1);
-            std::fs::write(
-                folders,
-                source.replace(
-                    marker,
-                    concat!(
-                        "decide = function(resolved)\n",
-                        "    if resolved:match('/uncertain%-marker%.txt$') then ",
-                        "return 'unsure', 'fixture could not establish write safety' end",
-                    ),
-                ),
-            )
-            .unwrap();
+            stage_write_policy_fixture(&dir, "uncertain-marker");
         }
         std::fs::write(
             dir.join("fixture-config/mock-provider/acceptance.lua"),
@@ -4484,12 +4488,8 @@ fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
         // Drive the real example agent without the noninteractive frontend's auto-deny.
         let interface = "require(\"libs.cli\").start {";
         assert_eq!(original.matches(interface).count(), 1);
-        let policy =
-            "  prepared_writes = require('config.write-folders').new(nefor.engine.cwd(), {}),";
-        assert_eq!(original.matches(policy).count(), 1);
-        let source = original
-            .replace(interface, "(function() return 'fixture-frontend' end) {")
-            .replace(policy, "  prepared_writes = { cwd = nefor.engine.cwd(), decide = function() return 'unsure', 'fixture review' end },");
+        stage_write_policy_fixture(&dir, "review");
+        let source = original.replace(interface, "(function() return 'fixture-frontend' end) {");
         std::fs::write(&init, format!("{source}\nassert(loadfile(EXAMPLE_ROOT .. '/file-loss-driver.lua'))()({case:?}, active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, agentic_loop)\n")).unwrap();
         let output = run(
             &dir,
@@ -4870,10 +4870,8 @@ fn ordinary_gate_file_image_is_recorded_once_and_restored_without_effects() {
 fn use_ordinary_file_gate(dir: &Path) {
     let init = dir.join("fixture-config/init.lua");
     let source = std::fs::read_to_string(&init).unwrap();
-    let prepared =
-        "  prepared_writes = require('config.write-folders').new(nefor.engine.cwd(), {}),\n";
+    stage_write_policy_fixture(dir, "ordinary-image");
     for marker in [
-        prepared,
         "  ordered_file_approval = true,\n",
         "tool_gate_argv[#tool_gate_argv + 1] = \"--file-tool-source\"\n",
         "tool_gate_argv[#tool_gate_argv + 1] = file_backend\n",
@@ -4882,10 +4880,6 @@ fn use_ordinary_file_gate(dir: &Path) {
         assert_eq!(source.matches(marker).count(), 1, "{marker}");
     }
     let source = source
-        .replace(
-            prepared,
-            "  decide_write = { \"denied\", \"read-only image fixture\" },\n",
-        )
         .replace("  ordered_file_approval = true,\n", "")
         .replace(
             "tool_gate_argv[#tool_gate_argv + 1] = \"--file-tool-source\"\n",
@@ -6638,13 +6632,9 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
         let interface = "require(\"libs.cli\").start {";
         assert_eq!(original.matches(interface).count(), 1);
         let custom = original.replace(interface, "(function() return 'fixture-frontend' end) {");
-        let custom = if alias {
-            let folders = "require('config.write-folders').new(nefor.engine.cwd(), {})";
-            assert_eq!(custom.matches(folders).count(), 1);
-            custom.replace(folders, "require('config.write-folders').new(nefor.engine.cwd(), {'~/allowed-root-alias/..'})")
-        } else {
-            custom
-        };
+        if alias {
+            stage_write_policy_fixture(&dir, "alias");
+        }
         fs::write(&init, format!("{custom}\nassert(loadfile(EXAMPLE_ROOT .. '/containment-driver.lua'))()(active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(EXAMPLE_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
         let output = run_with_env(
             &dir,

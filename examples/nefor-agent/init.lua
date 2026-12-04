@@ -135,6 +135,9 @@ end
 -- the gate still applies the current mode and caller's policy.
 local approval_settings = {
   command_fastpaths = {},
+  -- Writes are assessed against the actual working directory and these
+  -- additional, physically resolved directories (none in the stock example).
+  additional_write_folders = {},
   worktree = {
     decide_create = { "unsure", "it creates a Git worktree and a branch" },
     decide_open = { "unsure", "it opens a Git worktree outside the session" },
@@ -610,6 +613,18 @@ private_tool_transport = private_tool_replies.new {
   check_frame = nefor.engine.check_frame, try_send = nefor.engine.try_send,
   mint = require("core.envelope").uuid_lite,
 }
+local function prepared_write_policy(additions)
+  return require("config.write-folders").new(nefor.engine.cwd(), additions)
+end
+local prepared_ok, prepared_writes = pcall(prepared_write_policy, approval_settings.additional_write_folders)
+if not prepared_ok then
+  return stop_startup { code = "invalid_write_folders", message = tostring(prepared_writes) }
+end
+local write_policy = { prepared_writes = prepared_writes, prepare = prepared_write_policy }
+local write_fixture_ok, write_fixture_err = pcall(require("config.fixture").run, "file-write-policy", write_policy)
+if not write_fixture_ok then
+  return stop_startup { code = "example_fixture_failed", message = tostring(write_fixture_err) }
+end
 local basic_tools, basic_tools_err = tools.basic_actor_spec {
   binary = executables["basic-tools"],
   actions = actions,
@@ -617,7 +632,8 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   on_capability_lost = agentic_loop.capability_lost,
   observe_file_dispatch = function(env) observe_action_scope(env) end,
   max_read_bytes = model_context_policy.item_limit,
-  prepared_writes = require('config.write-folders').new(nefor.engine.cwd(), {}),
+  prepared_writes = write_policy.prepared_writes,
+  decide_write = write_policy.decide_write,
   ordered_file_approval = true,
   private_ordered_read_replies = true,
   private_file_result_transport = private_tool_transport,

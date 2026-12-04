@@ -11,3 +11,8 @@ Switch with `/safe`, `/auto`, or `/yolo`. The choice persists across sessions wi
 In the example agent, `approval_settings` near the top of `init.lua` holds
 command-classifier exceptions (none by default) and workflow worktree
 assessments. The example selects the classifier flags from `config/classifier.lua`.
+
+The stock file-write policy checks the prepared destination against the actual
+working directory, not `PWD`. To include other physically resolved directories,
+edit `approval_settings.additional_write_folders` in `init.lua`; the default
+list is empty. Paths must be absolute or start with `~/` (or be `~`).
