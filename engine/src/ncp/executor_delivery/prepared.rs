@@ -16,6 +16,9 @@ const RESULT: &str = "basic-tools.write.result";
 pub(crate) struct AssessmentId(String);
 
 impl AssessmentId {
+    pub(in crate::ncp) fn as_str(&self) -> &str {
+        &self.0
+    }
     pub(in crate::ncp) fn valid(&self) -> bool {
         self.0.len() <= 16 * 1024
             && self
@@ -56,7 +59,7 @@ pub(crate) struct PreparedExecute {
     args: Map<String, Value>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(in crate::ncp) struct PreparedScope {
     pub sequence: NonZeroU64,
     pub assessment: AssessmentId,
@@ -146,4 +149,41 @@ pub(in crate::ncp) fn native_terminal(line: &str) -> Option<(AssessmentId, Prepa
         _ => PreparedTerminal::Unknown,
     };
     Some((id, terminal))
+}
+
+pub(in crate::ncp) fn private_line(line: &str) -> bool {
+    use nefor_protocol::prepared_write_drain::{RECORDED, TERMINAL};
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .is_some_and(|value| matches!(value["body"]["kind"].as_str(), Some(RECORDED | TERMINAL)))
+}
+
+pub(in crate::ncp) fn recorded(
+    line: &str,
+) -> Option<nefor_protocol::prepared_write_drain::Recorded> {
+    use nefor_protocol::prepared_write_drain::{Recorded, RECORDED};
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AckEnvelope {
+        #[serde(rename = "type")]
+        kind: String,
+        body: AckBody,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AckBody {
+        kind: String,
+        sequence: NonZeroU64,
+        assessment: AssessmentId,
+        diagnostic: Map<String, Value>,
+    }
+    let ack: AckEnvelope = serde_json::from_str(line).ok()?;
+    if ack.kind != "event" || ack.body.kind != RECORDED || !ack.body.assessment.valid() {
+        return None;
+    }
+    Some(Recorded {
+        sequence: ack.body.sequence,
+        assessment: ack.body.assessment.0,
+        diagnostic: ack.body.diagnostic,
+    })
 }
