@@ -144,6 +144,7 @@ fn run_inner(
         .filter(|path| !path.is_empty())
         .map(|path| root().join(path))
         .unwrap_or_else(|| root().join("target/lua-dependencies"));
+    let fixture_config = dir.join("fixture-config");
     let mut cmd = Command::new(binaries().join("nefor"));
     cmd.env_clear()
         .env("NEFOR_LUA_DEPENDENCIES_ROOT", lua_dependencies)
@@ -154,6 +155,7 @@ fn run_inner(
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .env("NEFOR_DEV_DIR", root())
         .env("NEFOR_RUNTIME_ROOT", root())
+        .env("NEFOR_TEST_PROMPT_CONFIG_ROOT", &fixture_config)
         .env("CARGO_TARGET_DIR", binaries().parent().unwrap())
         .env("GIT_ALLOW_PROTOCOL", "file")
         .env(
@@ -170,11 +172,7 @@ fn run_inner(
         .env("NEFOR_STARTUP_TIMEOUT_MS", "10000")
         .env("OPENAI_PROVIDER_API_KEY", "offline-sentinel")
         .arg("--config")
-        .arg(if dir.join("fixture-config").is_dir() {
-            dir.join("fixture-config")
-        } else {
-            root().join("examples/nefor-agent")
-        })
+        .arg(&fixture_config)
         .arg("run")
         .args(args)
         .current_dir(dir)

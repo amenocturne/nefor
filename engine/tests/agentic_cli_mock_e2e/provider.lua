@@ -78,19 +78,20 @@ local function contains(haystack, needle)
 end
 
 local root = assert(os.getenv("NEFOR_RUNTIME_ROOT"))
+local config_root = assert(os.getenv("NEFOR_TEST_PROMPT_CONFIG_ROOT"))
 local function source(path)
-  local file = assert(io.open(root .. "/" .. path, "r"))
+  local file = assert(io.open(path, "r"))
   local content = file:read("*a")
   file:close()
   return content
 end
 
-local core_guide = source("mag/book/01. core/00. MAG in Five Minutes.md")
-local nefor_guide = source("mag/book/02. nefor/00. Nefor MAG in Five Minutes.md")
+local core_guide = source(root .. "/mag/book/01. core/00. MAG in Five Minutes.md")
+local nefor_guide = source(root .. "/mag/book/02. nefor/00. Nefor MAG in Five Minutes.md")
 local embedded_modules = {
-  { name = "agents", path = "/examples/nefor-agent/mag/lib/agents.mag" },
-  { name = "nefor.contracts", path = "/mag/lib/nefor/contracts.mag" },
-  { name = "nefor.shell", path = "/mag/lib/nefor/shell.mag" },
+  { name = "agents", path = config_root .. "/mag/lib/agents.mag" },
+  { name = "nefor.contracts", path = root .. "/mag/lib/nefor/contracts.mag" },
+  { name = "nefor.shell", path = root .. "/mag/lib/nefor/shell.mag" },
 }
 local runtime_modules = { "", "workflow", "process", "path", "worktree",
   "collections", "retry", "actors" }
@@ -102,7 +103,7 @@ local function mag_prompt_problem(request, role, authored_system)
   local markers = { authored_system, "# Reasoner mental model", core_guide, nefor_guide,
     "# MAG references", "Full MAG Book: `" .. root .. "/mag/book/README.md`", "## Public modules" }
   for _, module in ipairs(embedded_modules) do
-    markers[#markers + 1] = "- `" .. module.name .. "` — `" .. root .. module.path .. "` (source below)"
+    markers[#markers + 1] = "- `" .. module.name .. "` — `" .. module.path .. "` (source below)"
   end
   for _, module in ipairs(runtime_modules) do
     local name = module == "" and "nefor" or "nefor." .. module
@@ -111,7 +112,7 @@ local function mag_prompt_problem(request, role, authored_system)
   end
   for _, module in ipairs(embedded_modules) do
     markers[#markers + 1] = "### Module `" .. module.name .. "`"
-    markers[#markers + 1] = source(module.path:sub(2))
+    markers[#markers + 1] = source(module.path)
   end
   for _, marker in ipairs({ "## Toolsets",
     "`nefor.read_only_tools` — policy `ToolApprovalPolicy.ReadOnly`:", "- `mag-preview`",
