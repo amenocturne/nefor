@@ -82,7 +82,10 @@ def main(launcher, driver, root):
     (workspace / 's').mkdir()  # short relative TMPDIR for Darwin Unix sockets
     sessions = root / 'sessions'
     sessions.mkdir()
-    env = {**os.environ, 'TMPDIR': 's',
+    base_env = {name: os.environ[name] for name in ('HOME', 'PATH', 'GIT_CONFIG_GLOBAL',
+                'GIT_CONFIG_NOSYSTEM', 'GIT_CEILING_DIRECTORIES', 'GIT_TERMINAL_PROMPT')
+                if name in os.environ}
+    env = {**base_env, 'TMPDIR': 's', 'TERM': 'xterm-256color',
            'NEFOR_TEST_FAST_MOCK': '1', 'NEFOR_LOG_STDERR': '',
            'NEFOR_DEFAULT_PROVIDER': 'mock-plugin', 'NEFOR_DEFAULT_MODEL': 'mock-model',
            'NEFOR_PRIVATE_SESSION_REQUEST_ID': 'ambient-not-authority',
@@ -206,7 +209,8 @@ def main(launcher, driver, root):
         completed(journal, before, 'Which model is running?', 'Requested model: mock-model')
         assert malformed.read_bytes() == corrupt
 
-        new_steps = [*submit('/new'), wait(WELCOME)]
+        new_steps = [{'kind': 'paste', 'text': '/new'}, wait('/new'), key('Enter'),
+                     wait('/new', False), wait(WELCOME)]
         old_paths = set(sessions.glob('*.jsonl'))
         log = scenario(f'recover-new-{suffix}', recovery_args,
                        [wait(POPUP), key('Escape'), wait(POPUP, False), *new_steps,

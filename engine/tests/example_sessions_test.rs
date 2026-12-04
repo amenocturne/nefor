@@ -572,6 +572,7 @@ fn resume_emits_lifecycle_markers_in_order() {
         .collect();
     let expected = vec![
         "emit:sessions.session_start",
+        "emit:sessions.resume_loading",
         "emit:sessions.replay.start",
         "emit:sessions.replay.end",
         "emit:sessions.resume_done",

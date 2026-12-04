@@ -144,13 +144,19 @@ local function advance()
   asked = true
   if phase == 'live' then
     emit('fixture', nil, { kind = 'chat.input.submit', text = 'open durable instruction witness' })
+    emit('mag', nil, { kind = 'mag.run_started', run_id = 'lead-run', run_name = 'lead',
+      session_id = sessions.current_id(), scope = 'probe', principal = 'lead' })
     emit('basic-tools', nil, { kind = gate_name .. '.tools.advertise', source = 'basic-tools',
       tools = {{ name = 'read_file', context = { folders = {{ from = 'file_path', arg = 'path' }} } }} })
+    local id = 'probe/read'
     emit('fixture', nil, { kind = 'tool.instruction.memory_recorded', session_id = sessions.current_id(),
       observation = 'read', path = '/wrong-sender/AGENTS.md' })
     emit(gate_name, 'fixture-target', { kind = 'tool.instruction.memory_recorded', session_id = sessions.current_id(),
       observation = 'read', path = '/targeted/AGENTS.md' })
-    read_probe('lead-run')
+    emit('mag', nil, { kind = tool_kind, id = id, from = 'lead.run-tool', name = 'read_file',
+      invocation = { session_id = sessions.current_id(), run_id = 'lead-run', run_scope = 'probe',
+        actor_id = 'lead.run-tool', capability_id = id, principal = 'lead' },
+      args = { path = root .. '/AGENTS.md' } })
   else
     if phase == 'failed' then read_probe('failed') end
     emit('fixture', nil, { kind = 'fixture.inspect_instructions' })

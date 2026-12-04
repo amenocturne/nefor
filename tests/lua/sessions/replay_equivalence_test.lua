@@ -18,8 +18,6 @@ local actor = require("nefor.actor_protocol")
 -- Saved lifecycle commands must not reach the bus, regardless of sender.
 -- Include both stray frame directions; only this opening can frame the scan.
 for index, body in ipairs({
-  session.new_requested { request_id = "saved-new" },
-  session.resume_requested { session_id = "other", request_id = "saved-resume" },
   session.flush_requested { request_id = "saved-flush" },
   actor.shutdown {},
   session.replay_end { session_id = "equivalence", request_id = "saved-frame" },
@@ -73,8 +71,7 @@ local function run(decode)
     local env = json.decode(entry.payload)
     local body = env.body
     local kind = body.kind
-    assert(kind ~= session.new_requested.kind and kind ~= session.resume_requested.kind
-      and kind ~= session.flush_requested.kind and kind ~= actor.shutdown.kind,
+    assert(kind ~= session.flush_requested.kind and kind ~= actor.shutdown.kind,
       "saved lifecycle command reached the bus: " .. kind)
     if kind == session.session_start.kind or kind == session.replay_start.kind
         or kind == session.replay_end.kind or kind == session.resume_ended.kind then

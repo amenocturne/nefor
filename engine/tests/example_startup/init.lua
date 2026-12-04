@@ -126,13 +126,12 @@ if fixture == "resume-prompt" then
   drain()
   local failure = assert(events("sessions.transition_failed")[1])
   assert(failure.session_id == "saved" and failure.resume_id and #deferred == 0)
-  local cancelled = events("agentic_loop.request_completed")
-  assert(#cancelled == 1 and cancelled[1].status == "interrupted")
+  assert(#events("agentic_loop.request_completed") == 0, "a held prompt was never admitted")
   assert(#events("conversation.context.request") == 0 and #events("mag.load") + #events("mag.build") == 0)
 
   assert(#events("sessions.session_start") == 0 and #events("sessions.resume_done") == 0)
   assert(#events("chat.input.submit") == 0 and #events("mag.execute") == 0)
-  print("fixture: startup prompt interrupted and not retried")
+  print("fixture: rejected startup prompt remained unsubmitted")
   os.exit(0)
 end
 if fixture == "missing-cli-resume" then

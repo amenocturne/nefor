@@ -104,7 +104,7 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
 }
 
 #[tokio::test]
-async fn tui_startup_prompt_is_interrupted_and_not_retried_on_same_session_reopen() {
+async fn tui_rejected_cold_resume_never_submits_the_held_prompt() {
     let output = run_example(
         "resume-prompt",
         &["--resume", "saved", "--prompt", "boot input"],
@@ -117,7 +117,7 @@ async fn tui_startup_prompt_is_interrupted_and_not_retried_on_same_session_reope
     );
     assert_eq!(
         output.stdout,
-        b"fixture: startup prompt interrupted and not retried\n"
+        b"fixture: rejected startup prompt remained unsubmitted\n"
     );
 }
 

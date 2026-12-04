@@ -98,8 +98,9 @@ rejected(raw, nil, "file bytes changed before append acquisition")
 nefor.fs.open_verified_append = verified_append
 assert(raw.init("saved", "req", "raw") == "saved" and raw.ready())
 assert(writers == 1 and seeds == 0 and defers == 1)
-assert(emitted[2].body.source_producer_id == "old")
-assert(#emitted == 5)
+assert(emitted[2].body.kind == "sessions.resume_loading")
+assert(emitted[3].body.source_producer_id == "old")
+assert(#emitted == 6)
 for _, published in ipairs(emitted) do
   local found = false
   for _, admitted in ipairs(checks) do
@@ -107,7 +108,7 @@ for _, published in ipairs(emitted) do
   end
   assert(found, "strict recorder emitted a frame it had not admitted: " .. published.body.kind)
 end
-assert(emitted[3].frame == payload and emitted[3].target == "fixture")
+assert(emitted[4].frame == payload and emitted[4].target == "fixture")
 raw.handle_shutdown()
 
 emitted, checks = {}, {}
@@ -122,7 +123,7 @@ deny = "saved"
 local legacy = assert(factory.new { root = root })
 assert(legacy.init("saved", "req", "cli") == "saved" and legacy.ready())
 assert(#checks == 0 and writers == 3 and seeds == 1 and defers == 2)
-assert(emitted[3].frame == payload and emitted[3].target == "fixture")
+assert(emitted[4].frame == payload and emitted[4].target == "fixture")
 legacy.handle_shutdown()
 
 -- The real connector preparer rejects only the freshly correlated frame;
