@@ -76,8 +76,11 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         _ => None,
     };
     let local_path = example.join("config/local.lua");
-    if local_path.exists() {
-        std::fs::remove_file(&local_path).unwrap();
+    // Unlink the copied entry itself, even if it is a dangling symlink.
+    match std::fs::remove_file(&local_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => panic!("remove copied local preferences: {err}"),
     }
     if let Some(options) = local_options {
         std::fs::write(local_path, options).unwrap();
