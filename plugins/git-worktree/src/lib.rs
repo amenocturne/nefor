@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 
 pub const CREATE_CAPABILITY: &str = "git_worktree_create";
 pub const OPEN_CAPABILITY: &str = "git_worktree_open";
+pub const ROOT_CAPABILITY: &str = "git_worktree_root";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootSpec {
+    pub directory: PathBuf,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,6 +55,29 @@ impl WorktreeError {
             message: message.into(),
         }
     }
+}
+
+pub fn root(spec: &RootSpec) -> Result<String, WorktreeError> {
+    const OP: &str = "root";
+    validate_absolute(OP, "directory", &spec.directory)?;
+    // Leave linked-worktree resolution and trust checks to Git, with the
+    // inherited environment and without canonicalizing the input to -C.
+    let output = git_output(OP, &spec.directory, ["rev-parse", "--show-toplevel"])?;
+    if !output.status.success() {
+        return Err(git_failure(OP, output));
+    }
+    std::str::from_utf8(&output.stdout)
+        .ok()
+        .and_then(|stdout| stdout.strip_suffix('\n'))
+        .filter(|root| Path::new(root).is_absolute())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            WorktreeError::new(
+                OP,
+                "git-failed",
+                "Git did not return an absolute UTF-8 worktree root",
+            )
+        })
 }
 
 pub fn create(spec: &CreateSpec) -> Result<Worktree, WorktreeError> {

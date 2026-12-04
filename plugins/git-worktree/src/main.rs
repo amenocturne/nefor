@@ -2,7 +2,8 @@
 
 use clap::Parser;
 use git_worktree_plugin::{
-    CreateSpec, OpenSpec, WorktreeError, CREATE_CAPABILITY, OPEN_CAPABILITY,
+    CreateSpec, OpenSpec, RootSpec, WorktreeError, CREATE_CAPABILITY, OPEN_CAPABILITY,
+    ROOT_CAPABILITY,
 };
 use nefor_plugin_sdk::{
     await_ready_ok, checked_send, spawn_stdin_reader, spawn_stdout_writer, TransportError,
@@ -167,6 +168,13 @@ fn invoke(name: &str, args: Value) -> Value {
             },
             Err(error) => invalid_args("open", error),
         },
+        ROOT_CAPABILITY => match serde_json::from_value::<RootSpec>(args) {
+            Ok(spec) => match git_worktree_plugin::root(&spec) {
+                Ok(root) => json!({ "ok": true, "root": root }),
+                Err(error) => failure(error),
+            },
+            Err(error) => invalid_args("root", error),
+        },
         _ => invalid_args("invoke", format!("unknown capability {name}")),
     }
 }
@@ -222,6 +230,68 @@ async fn send_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_capability_uses_git_worktree_scope() {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = temp.path().join("repo");
+        let linked = temp.path().join("linked worktree ");
+        std::fs::create_dir(&repository).unwrap();
+        for args in [
+            vec!["init"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+            vec![
+                "worktree",
+                "add",
+                "--detach",
+                linked.to_str().unwrap(),
+                "HEAD",
+            ],
+        ] {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repository)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        for worktree in [&repository, &linked] {
+            let nested = worktree.join("nested dir");
+            std::fs::create_dir(&nested).unwrap();
+            assert_eq!(
+                invoke(ROOT_CAPABILITY, json!({ "directory": nested })),
+                json!({ "ok": true, "root": worktree.canonicalize().unwrap() }),
+            );
+        }
+        let no_root = invoke(ROOT_CAPABILITY, json!({ "directory": temp.path() }));
+        assert_eq!(no_root["ok"], false, "{no_root}");
+        assert_eq!(no_root["error"]["kind"], "git-failed");
+        assert!(no_root.get("root").is_none());
+    }
+
+    #[test]
+    fn root_capability_requires_only_an_absolute_directory() {
+        let relative = invoke(ROOT_CAPABILITY, json!({ "directory": "relative" }));
+        assert_eq!(relative["ok"], false, "{relative}");
+        assert_eq!(relative["error"]["kind"], "invalid-path");
+        let override_cwd = invoke(ROOT_CAPABILITY, json!({ "directory": "/", "cwd": "/" }));
+        assert_eq!(override_cwd["ok"], false, "{override_cwd}");
+        assert_eq!(override_cwd["error"]["kind"], "invalid-args");
+    }
 
     #[tokio::test]
     async fn rejected_result_preserves_created_git_effects() {
