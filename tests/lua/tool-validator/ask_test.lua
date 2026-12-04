@@ -5,7 +5,7 @@
 
 local CLASSIFIER = "/managed/plugins/da/bin/da"
 local tv_lib = require("libs.tool-validator")
-local tv = require("tool-validator").build { classifier = CLASSIFIER }
+local tv = tv_lib.build { classifier = CLASSIFIER, classifier_args = require("config.classifier"), command_fastpaths = {} }
 local ARGS = { ReadOnly = { "--read-only" }, Default = { "--read-only" } }
 local json = nefor.json
 

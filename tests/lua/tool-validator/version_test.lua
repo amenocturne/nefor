@@ -78,8 +78,9 @@ nefor.engine.exec = function(argv, opts)
   assert(argv[2] == "--ml" and opts.stdin == "git status")
   return { code = 0 }
 end
--- Pass through the example agent wrapper, proving it retains the check.
-local validator = require("tool-validator").build {
+-- Use the same stock policy and injected version check as the example config.
+local validator = tv.build {
+  classifier_args = require("config.classifier"), command_fastpaths = {},
   classifier = path, classifier_check = function(p) return da.verify_version(p, "0.3.0") end,
 }
 local ok, err = pcall(validator.classify_command, "Default", "git status")

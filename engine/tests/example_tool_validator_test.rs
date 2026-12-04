@@ -1,4 +1,4 @@
-//! Unit tests for `examples/nefor-agent/tool-validator/init.lua` question forwarding and command classification.
+//! Unit tests for `examples/nefor-agent/config/classifier.lua` question forwarding and command classification.
 
 use std::path::PathBuf;
 

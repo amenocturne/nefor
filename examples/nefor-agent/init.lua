@@ -233,6 +233,8 @@ local config = require("config")
 if config.startup_error then return stop_startup(config.startup_error, 1) end
 local cfg = config.active
 local provider_settings = configured_providers(cfg.enabled_providers)
+local classifier_args = cfg.classifier_args
+if classifier_args == nil then classifier_args = require("config.classifier") end
 local NEFOR_ROOT, LUA_ROOT = runtime.path, runtime.roots.lua
 local function bin(name)
   local root, remedy
@@ -560,14 +562,20 @@ local tool_gate_argv = { executables["tool-gate"] }
 
 -- Tool-validator owns command classification: what running a command means
 -- under each approval policy, answered by `da` with that policy's flags (this
--- configuration's flags are in tool-validator/init.lua). The command tools and
+-- configuration selects the flag table above). The command tools and
 -- `mag-apply` decide from it. Its actor forwards the gate's
 -- chat.tool.permission_request to the chat surface as
 -- chat.tool.popup_request, so it must be spawned BEFORE tool-gate.
-local tool_validator = require("tool-validator").build {
+local validator_ok, tool_validator = pcall(require("libs.tool-validator").build, {
+  classifier_args = classifier_args,
+  -- The stock example approves no command ahead of the classifier.
+  command_fastpaths = {},
   classifier = SHELL_CLASSIFIER,
   classifier_check = function(path) return require("libs.tool-validator.da").verify_version(path, specs.classifier_version) end,
-}
+})
+if not validator_ok then
+  return stop_startup { code = "invalid_classifier_settings", message = tostring(tool_validator) }
+end
 local observe_action_scope
 local actions = require("libs.actions.actor").new {
   name = "actions",

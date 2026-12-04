@@ -1,4 +1,4 @@
--- examples/nefor-agent/tool-validator — config composition for command classification.
+-- Stock command classification policy, selected by the example composition.
 --
 -- This configuration's explicit classifier flags (`da` 0.3) for each
 -- approval policy.
@@ -17,7 +17,7 @@
 -- classifier answers approve / defer / deny and the gate's table decides what
 -- each means in the current permission mode.
 
-local CLASSIFIER_ARGS = {
+return {
   ReadOnly = {
     "--read-only",
     "--macos-only",
@@ -32,17 +32,4 @@ local CLASSIFIER_ARGS = {
     "--cargo", "local",
     "--ml",
   },
-}
-
-return {
-  CLASSIFIER_ARGS = CLASSIFIER_ARGS,
-  build = function(opts)
-    return require("libs.tool-validator").build {
-      classifier = opts.classifier,
-      classifier_check = opts.classifier_check,
-      classifier_args = CLASSIFIER_ARGS,
-      -- This configuration approves no command ahead of the classifier.
-      command_fastpaths = {},
-    }
-  end,
 }

@@ -174,7 +174,7 @@ not. Nothing executes before the decision. Three owners take part:
   `classify_command(policy, command)`: one classifier executable, exit status
   0 approve, 1 defer, 2 deny, with the flags for every policy given
   explicitly by the configuration (the example agent's are in
-  `examples/nefor-agent/tool-validator/init.lua`). `shell.script` decides
+  `examples/nefor-agent/config/classifier.lua`). `shell.script` decides
   from it; `process.exec` writes its argument vector as the equivalent POSIX
   command with every element single-quoted (`nefor.shell`) and decides from
   the same function. A classifier that cannot be run, or that exits with any
