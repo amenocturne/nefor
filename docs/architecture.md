@@ -34,8 +34,14 @@ termination or a change to the Lua process APIs.
 The example composition keeps package preparation outside the recoverable
 generation. [Private package boot](../examples/nefor-agent/docs/installation.md#compatibility)
 verifies local prepared material without fetching, building, or falling back to
-the ordinary package loader inside the executor. That is a package-boot
-property, not a claim about later classifier requests or other native effects.
+the ordinary package loader inside the executor. On Apple Silicon the
+standalone broker attests the pinned `da` package member before starting the
+stock child. The stock validator sends only exact command bytes and a fixed
+policy preset on the live private connection; it does not run the input or
+fall back to the embedded classifier adapter. Classification waits off the Lua
+owner, is not replayed or journaled, and the broker observes its direct child
+wait on cancellation or loss. This does not track arbitrary native effects or
+change the ordinary embedded route.
 
 ## Lua bus payload decoding
 

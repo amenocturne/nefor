@@ -325,3 +325,94 @@ async fn boot_registration_receipt_requires_id_origin_and_operation() {
         }
     }
 }
+
+#[tokio::test]
+async fn classification_does_not_occupy_the_ordinary_writer_and_cancel_is_correlated() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let (writer, peer) = tokio::io::duplex(8192);
+    let (requests_tx, requests) = mpsc::channel(2);
+    let client = AppendClient {
+        requests: requests_tx,
+        slot: Arc::new(Semaphore::new(1)),
+        classify_slot: Arc::new(Semaphore::new(1)),
+    };
+    let (deliveries, mut delivered) = mpsc::channel(8);
+    let (send_frames, frames) = mpsc::channel(8);
+    let connection = ConnectionId::next();
+    let fixture = async move {
+        let mut lines = BufReader::new(peer).lines();
+        let expires = Instant::now() + Duration::from_secs(5);
+        let (cancel, mut reply) = client
+            .classify(Policy::ReadOnly, vec![b'x', 0xff], expires)
+            .unwrap();
+        let classify: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            classify["body"],
+            json!({"kind": classify::CLASSIFY,
+            "request_id": 1, "policy": "ReadOnly", "stdin": [120,255]})
+        );
+
+        let wrong = json!({"type":"event", "from":"engine", "body": {
+            "kind":classify::OUTCOME, "request_id":99, "outcome":{"status":"safe"}
+        }})
+        .to_string();
+        send_frames
+            .send((connection, ConnectionInbound::Line(wrong)))
+            .await
+            .unwrap();
+        send_frames
+            .send((connection, ConnectionInbound::Line(FIRST.into())))
+            .await
+            .unwrap();
+        let append = client
+            .submit(AppendOperation::Event(effect()), expires)
+            .unwrap();
+        let line = lines.next_line().await.unwrap().unwrap();
+        assert!(line.contains("engine.executor.append"));
+        send_frames
+            .send((connection, ConnectionInbound::Line(receipt("engine", 1))))
+            .await
+            .unwrap();
+        assert!(matches!(
+            append.await.unwrap(),
+            Ok(AppendOutcome::Appended { .. })
+        ));
+        assert_eq!(delivered.recv().await.as_deref(), Some(FIRST));
+        assert!(matches!(
+            reply.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        cancel.send(()).unwrap();
+        let line: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            line["body"],
+            json!({"kind": classify::CANCEL, "request_id":2, "classification_id":1})
+        );
+        assert_eq!(
+            reply.await.unwrap(),
+            ClassificationOutcome::unavailable("classifier canceled")
+        );
+    };
+    timeout(Duration::from_secs(6), async {
+        let (end, ()) = tokio::join!(
+            drive(
+                connection,
+                Box::pin(writer),
+                requests,
+                deliveries,
+                frames,
+                true,
+                None
+            ),
+            fixture
+        );
+        assert!(matches!(
+            end,
+            StdioEnd::Read(ReaderEnd::Eof) | StdioEnd::DeliveryClosed
+        ));
+    })
+    .await
+    .unwrap();
+}
