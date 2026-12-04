@@ -48,33 +48,13 @@ This is not the executor-loss or prepared-write witness.
    not evidence of no invocation; neither of these messages proves a write
    completed or MAG received/recorded it.
 
-## Isolate normal shutdown ordering
+## Verify shutdown separately
 
-[session-end-order.sh](session-end-order.sh) is a diagnostic witness for the
-known failure, not a passing shutdown acceptance test. Run it with Bash against
-an already installed `split-v2` revision, passing the full revision, disposable
-HOME, XDG config root, data root, public launcher, and an absent artifact
-directory. It verifies the installed inventory, completes distinct stock mock
-turns on either side of `/new`, verifies that the TUI survives replacement of
-both private roles, then exercises `/quit`. It succeeds only when both writers
-record a successful `sessions.flush_done` without `sessions.session_end`, and
-the broker acceptance precedes the Sessions append exception in both generations.
-The zero app exit and explicit PTY service stop are separate observations.
-This witness does not exercise a pending action or executor loss.
+The engine's [`private_session_finalization` test](../../../engine/tests/owned_lua_executor.rs)
+checks the live log and the journal: exactly one matching Sessions end, after
+any eligible Action result, with sync confirmed before host finish. A successful
+turn flush or a zero exit status alone is not evidence of finalization.
 
-## Why the shutdown checks are separate
-
-In the original split install the recovered journal ended with the correct
-`sessions.flush_done`. The shutdown callback then tried to append
-`sessions.session_end` after the executor had accepted shutdown. The executor
-transport rejected it before submission; the diagnostic is not evidence that
-an incorrect append was committed or that the previous flush failed. It is an
-ordinary lifecycle send that was never admitted. The engine's narrow drain
-exception for action settlements must not become an ordinary-append exception.
-Resolving the lifecycle ordering or semantics requires coordination with the
-engine/composition owners, not a launcher fallback or a suppressed diagnostic.
-
-The original app child returned zero, but the harness immediately waited on the
-still-live `tui-driver session start` service. Client-owned sessions deliberately
-stay alive after child exit. Capture the final artifacts, explicitly stop the
-exact control socket, then reap the driver; keep these results distinct.
+For an installed PTY run, capture the final artifacts and the app child's
+exit status independently. Explicitly stop the exact control socket, then
+reap the driver; client-owned sessions outlive the app child.
