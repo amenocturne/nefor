@@ -2502,10 +2502,11 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
 
         fn compile_mag_source(host: &LuaHost, name: &str, source: &str) -> JsonValue {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let source_dir = std::env::temp_dir()
-                .join(format!("mag-kernel-shell-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&source_dir);
-            std::fs::create_dir_all(&source_dir).expect("create shell test workspace");
+            let scratch = tempfile::Builder::new()
+                .prefix("mag-kernel-shell-")
+                .tempdir()
+                .expect("create shell test workspace");
+            let source_dir = scratch.path();
             std::fs::write(source_dir.join("main.mag"), source).expect("write shell test program");
             if matches!(
                 name,
@@ -2515,7 +2516,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             }
             let contracts = host.registry_contracts().expect("runtime contracts");
             let artifact = mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
-                &source_dir,
+                source_dir,
                 "main.mag",
                 serde_json::json!({"factory_contracts": contracts}),
                 &[
@@ -2526,10 +2527,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 mag::SyntaxMode::New,
             )
             .expect("compile MAG test program");
-            let modification =
-                crate::artifact_modification(&artifact).expect("normalize shell artifact");
-            let _ = std::fs::remove_dir_all(source_dir);
-            modification
+            crate::artifact_modification(&artifact).expect("normalize shell artifact")
         }
 
         fn compile_mag_source_error(host: &LuaHost, source: &str) -> String {
