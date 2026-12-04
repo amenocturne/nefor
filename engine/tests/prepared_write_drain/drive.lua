@@ -1,31 +1,39 @@
 -- Appended only to the fixture's copy of the stock example composition.
 local emit = require('core.envelope').emit_as
 local fixture, run = 'prepared-write-fixture', 'prepared-write-cutoff'
-local started = false
+local session, have_write, started
+local function start_when_ready()
+  if started or not session or not have_write then return end
+  started = true
+  if os.getenv('FIXTURE_COMMIT') == '1' then
+    -- Activate the real Sessions writer without submitting a provider turn.
+    emit(fixture, 'sessions', {kind = 'chat.input.submit', submission_id = 'commit-writer'})
+  end
+  emit(fixture, 'mag', {kind = 'mag.load', id = run, source_dir = nefor.engine.cwd(),
+    entry = 'program.mag', module_roots = MAG_MODULE_ROOTS})
+end
+
 nefor.bus.on_event('*', function(row)
   local ok, env = pcall(nefor.json.decode, row.payload)
   if not ok or type(env.body) ~= 'table' then return end
   local b = env.body
   assert(not (b.kind == 'mag.diagnostic' and b.diagnostic.reason == 'prepared_write_cutoff'),
     'private receipt reached ordinary dispatch')
-  if b.kind == 'tool.register' and not started then
+  if env.from == 'sessions' and b.kind == 'sessions.session_start' then
+    session = assert(b.session_id)
+    start_when_ready()
+  elseif env.from == 'tool-gate' and b.kind == 'tool.register' then
     for _, tool in ipairs(b.tools) do
       if tool.name == 'write_file' then
-        started = true
-        if os.getenv('FIXTURE_COMMIT') == '1' then
-          -- Exercise Sessions' normal first-submit writer activation without
-          -- submitting another turn to the mock provider.
-          emit(fixture, 'sessions', {kind = 'chat.input.submit', submission_id = 'commit-writer'})
-        end
-        emit(fixture, nil, {kind = 'mag.load', id = run, source_dir = nefor.engine.cwd(),
-          entry = 'program.mag', module_roots = MAG_MODULE_ROOTS})
+        have_write = true
+        start_when_ready()
         break
       end
     end
   elseif b.kind == 'mag.loaded' and (b.id == run or b.in_reply_to == run) then
     local profile = {provider = 'mock-plugin', model = 'mock-model', compaction_policy = {kind = 'Disabled'}}
-    emit(fixture, nil, {kind = 'mag.execute', id = run, run_id = run, run_name = run,
-      session_id = active_session, principal = 'lead', artifact = b.artifact,
+    emit(fixture, 'mag', {kind = 'mag.execute', id = run, run_id = run, run_name = run,
+      session_id = session, principal = 'lead', artifact = b.artifact,
       model_snapshot = {provider = profile.provider, model = profile.model,
         compaction_policy = profile.compaction_policy, profiles = {worker = profile}}})
   elseif b.kind == 'chat.tool.permission_request' then

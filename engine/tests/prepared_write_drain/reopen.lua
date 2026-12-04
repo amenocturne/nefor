@@ -1,5 +1,5 @@
 local id = assert(os.getenv('FIXTURE_REOPEN_ID'))
-local lua_root = assert(os.getenv('NEFOR_DEV_DIR')) .. '/lua/'
+local lua_root = assert(os.getenv('FIXTURE_RUNTIME')) .. '/lua/'
 package.path = lua_root .. '?.lua;' .. lua_root .. '?/init.lua;' .. package.path
 local ncp, actor = require('core.ncp'), require('core.actor')
 local protocol = require('nefor.session_protocol')

@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import signal
@@ -26,7 +27,7 @@ GRACE_MS = 3000
 
 
 def proxy(binary, args):
-    peer = Path(binary).name
+    peer = Path(binary).name.removesuffix('-real')
     with sp.Popen([binary, *args], stdin=sp.PIPE, stdout=sp.PIPE, bufsize=-1) as child:
         Path(f'{peer}.pid').write_text(f'{os.getpid()} {child.pid}\n')
 
@@ -67,7 +68,10 @@ def proxy(binary, args):
                         threading.Thread(target=hold, args=(dest, line), kwargs={'live_ack': True}, daemon=True).start()
                     else:
                         forward(dest, line)
-            if direction == 'in':
+            # Preserve the delayed owner's output side across the broker's
+            # stdin EOF so the controller chooses ACK delivery or disconnect.
+            delayed_owner = peer == 'mag-plugin' and os.environ['FIXTURE_CASE'] in LIVE_CASES - {'live'}
+            if direction == 'in' and not delayed_owner:
                 dest.close()
 
         ingress = threading.Thread(target=observe, args=(sys.stdin.buffer, child.stdin, 'in'), daemon=True)
@@ -101,52 +105,89 @@ def wait_for(test, process, timeout):
         time.sleep(0.005)
 
 
-def run(case, broker, binaries, classifier, lua_deps):
+def run(case, broker, input_bins, classifier, lua_deps):
     assert platform.system() == 'Darwin' and platform.machine() == 'arm64'
     live = case in LIVE_CASES
     area = Path(tempfile.mkdtemp(prefix=f'nefor-write-{case}-')).resolve()
     print(area, flush=True)
-    config = area / 'config'
+    revision = sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    version = sp.check_output([input_bins / 'nefor', '--version'], text=True).strip()
+    stamp = re.search(r'-g([0-9a-f]{40})$', version)
+    assert stamp and stamp[1] == revision, (version, revision)
+    assert sp.check_output([classifier, '--version'], text=True).strip() == 'da 0.3.0'
+    assert sp.run(['/usr/bin/git', 'rev-parse', '--is-inside-work-tree'], cwd=area,
+                  capture_output=True).returncode != 0
+    prefix = area / 'prefix'
+    bin_dir = prefix / 'bin'
+    bin_dir.mkdir(parents=True)
+    for binary in [broker, input_bins / 'nefor', input_bins / 'nefor-private-executor']:
+        shutil.copy2(binary, bin_dir / binary.name)
+    broker, binaries = bin_dir / broker.name, bin_dir
+    config = prefix / 'share/nefor/examples/nefor-agent'
     shutil.copytree(ROOT / 'examples/nefor-agent', config)
+    sp.run([ROOT / 'tools/stamp-example-packages.sh', config / 'config/packages.lua', revision], check=True)
+    plugins = prefix / 'share/nefor/plugins'
+    plugins.mkdir()
+    for name in ['basic-tools', 'mag-plugin', 'mock-plugin', 'tool-gate', 'git-worktree']:
+        shutil.copy2(input_bins / name, plugins / (name + '-real'))
+    runtime = area / 'data/packages/nefor' / f'commit-{revision}'
+    for name in ['lua', 'mag']:
+        shutil.copytree(ROOT / name, runtime / name)
+    for tree in (ROOT / 'plugins').glob('*/lua'):
+        shutil.copytree(tree, runtime / 'plugins' / tree.parent.name / 'lua')
+    da = area / 'data/packages/da/tag-v0%2e3%2e0/bin/da'
+    da.parent.mkdir(parents=True)
+    shutil.copy2(classifier, da)
     stock = HERE.parent / 'file_approval_order'
     for name in ['program.mag', 'example_provider.lua']:
         shutil.copyfile(stock / name, area / name)
     (area / 'edited.txt').write_text('seed')
-    for name in ['data', 'home', 'cache', 'stage/debug', 'da/bin']:
-        (area / name).mkdir(parents=True)
-    shutil.copyfile(classifier, area / 'da/bin/da')
-    (area / 'da/bin/da').chmod(0o755)
-    replace(config / 'config/packages.lua', 'da = { name = "da",',
-            f'da = {{ name = "da", dev = {json.dumps(str(area / "da"))},')
+    for name in ['home', 'cache']:
+        (area / name).mkdir()
     init = config / 'init.lua'
     replace(init, 'require("libs.cli").start {', '(function() return "fixture-frontend" end) {')
-    replace(init, "prepared_writes = require('config.write-folders').new(nefor.engine.cwd(), {}),",
-            "prepared_writes = {cwd = nefor.engine.cwd(), decide = function() return 'unsure', 'fixture approval' end},")
+    fixture = config / 'prepared-write-fixture.lua'
+    fixture.write_text(chr(10).join([
+    "return function(phase, value)",
+    "  if phase == 'file-write-policy' then",
+    "    value.prepared_writes.decide = function() return 'unsure', 'fixture approval' end",
+    "  end",
+    "  return value",
+    "end",
+    "",
+]))
     replace(init, 'record_prepared_write_drain = scoped_shutdown,',
             'record_prepared_write_drain = true,')
     with init.open('a') as f:
         f.write('\n' + (HERE / 'drive.lua').read_text())
     for peer in ['basic-tools', 'mag-plugin', 'mock-plugin', 'tool-gate', 'git-worktree']:
-        launcher = area / 'stage/debug' / peer
-        bin = binaries / peer
+        launcher = plugins / peer
+        bin = plugins / (peer + '-real')
         assert bin.is_file(), bin
         launcher.write_text('#!/bin/sh\nexec ' + shlex.join([
             sys.executable, str(Path(__file__).resolve()), '--proxy', str(bin)]) + ' "$@"\n')
         launcher.chmod(0o755)
 
-    revision = sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    assert sp.run(['/usr/bin/git', 'rev-parse', '--is-inside-work-tree'], cwd=area,
-                  capture_output=True).returncode != 0
     sandbox = area / 'no-ip.sb'
     sandbox.write_text('(version 1)\n(allow default)\n(deny network*)\n'
                        '(allow network* (local unix-socket))\n(allow network* (remote unix-socket))\n')
     env = dict(PATH='/usr/bin:/bin', HOME=str(area / 'home'), TMPDIR=str(area.parent),
-               XDG_CACHE_HOME=str(area / 'cache'), NEFOR_DEV_DIR=str(ROOT),
-               NEFOR_RUNTIME_ROOT=str(ROOT), CARGO_TARGET_DIR=str(area / 'stage'),
+               XDG_CACHE_HOME=str(area / 'cache'), FIXTURE_RUNTIME=str(runtime),
+               NEFOR_TEST_EXAMPLE_FIXTURE=str(fixture),
+               NEFOR_DEFAULT_PROVIDER='mock-plugin', NEFOR_DEFAULT_MODEL='mock-model',
                NEFOR_MOCK_PROVIDER_SCRIPT=str(area / 'example_provider.lua'),
                NEFOR_LUA_DEPENDENCIES_ROOT=str(lua_deps), GIT_ALLOW_PROTOCOL='file',
                NEFOR_LOG_STDERR='1', RUST_LOG='info,nefor::ncp::broker=debug,nefor::lua::executor=debug',
-               FIXTURE_LIVE=str(int(live)), FIXTURE_GRACE_MS=str(GRACE_MS), FIXTURE_COMMIT=str(int(case != 'no-writer')))
+               FIXTURE_CASE=case, FIXTURE_LIVE=str(int(live)), FIXTURE_GRACE_MS=str(GRACE_MS), FIXTURE_COMMIT=str(int(case != 'no-writer')))
+    # Publish local material outside the standalone executor. Its normal boot
+    # still verifies the lock and refuses synchronous launches.
+    preparer = area / 'preparer'
+    preparer.mkdir()
+    shutil.copyfile(HERE / 'prepare.lua', preparer / 'init.lua')
+    with (area / 'prepare.stderr').open('wb') as err:
+        sp.run(['/usr/bin/sandbox-exec', '-f', sandbox, binaries / 'nefor',
+                '--config', preparer, '--data-dir', area / 'data'],
+               cwd=area, env=dict(env, FIXTURE_CONFIG=str(config)), stderr=err, check=True, timeout=15)
     stderr = area / 'stderr'
     with (area / 'report').open('wb') as report, stderr.open('wb') as err, (area / 'stdout').open('wb') as out:
         with sp.Popen(['/usr/bin/sandbox-exec', '-f', sandbox, broker,
@@ -248,9 +289,10 @@ def run(case, broker, binaries, classifier, lua_deps):
             assert log.count('MAG diagnostic append declined: no eligible writer') == 1
             assert not list((area / 'data/sessions').glob('*.jsonl'))
         assert rc == 0, log
-        assert json.loads((area / 'report').read_text()) == dict(
+        observed = json.loads((area / 'report').read_text())
+        assert observed == dict(
             selected_status=0, host_finished=True, wait={'exit': 0}, drain='completed',
-            persistence='not_requested')
+            settlement='no_outstanding', persistence='not_requested'), observed
     else:
         assert not terminals and not acks and not artifacts
         assert journal.read_bytes() == prefix
