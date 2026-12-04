@@ -1031,7 +1031,7 @@ Some("owned-child-deadline") => {
                 std::fs::write(dir.path().join("peer-exit"), []).unwrap();
                 let stop = run.await.unwrap();
                 let BrokerStopReason::ExecutorEnded(outcome) = stop else { panic!("{stop:?}"); };
-                let should_finish = !matches!(mode, "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
+                let should_finish = !matches!(mode, "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-invalid" | "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
                 assert_eq!(outcome.host_finished, should_finish, "{mode}: {outcome:?}");
                 if mode == "drain-action-deadline" {
                     assert!(outcome.forced);
