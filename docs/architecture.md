@@ -613,7 +613,7 @@ not engine or Lua policy, and there is no custom-PEM configuration surface.
 
 ### Opt-in standalone Lua executor
 
-The unshipped private broker takes an explicit child command:
+The standalone private broker used by the opt-in source installation takes an explicit child command:
 `<executor> --private-executor-child-v1 <revision> <engine> <config> <data> -- <lua argv…>`.
 The caller stages and vets the binaries and sets the cwd and environment. The
 broker checks that the two executable paths are canonical, absolute, and
@@ -624,9 +624,9 @@ to the installed engine). It is not invoked as the child. Native modules
 loaded by the child resolve Lua symbols from the child executable itself.
 
 The private programs use the existing detached child transport, broker loop,
-canonical log, and generation status report. The public CLI and legacy private
-roles on `nefor` remain available. The fresh source-install opt-in lets the public launcher select
-this pair only after checking the matching installation and configuration. Rust
+canonical log, and generation status report. Direct CLI and embedded generation roles on `nefor` remain available. The fresh
+source-install opt-in lets the public launcher select the standalone pair for
+supervised execution only after checking the matching installation and configuration. Rust
 exposes `nefor.engine.standalone_session_finalization` only in the standalone
 composition child. That marker identifies the trusted host role (including a
 trusted staging caller), not which launcher invoked it. A channel argument or

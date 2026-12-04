@@ -2,12 +2,13 @@
 
 ## What this is
 
-Agent harness substrate. Pure string-bus engine + separate-process plugins (NCP over JSON-line stdio) + Lua composition. Plugins can be Rust or any language that can produce JSON lines on stdout and consume them on stdin. Lua stays embedded for `init.lua` composition; the rest is process-isolated.
+Agent harness substrate. Pure string-bus engine + separate-process plugins (NCP over JSON-line stdio) + Lua composition. Plugins can be Rust or any language that can produce JSON lines on stdout and consume them on stdin. Lua owns `init.lua` composition, either embedded in the engine or hosted by the opt-in standalone executor.
 
 ## Layout
 
-- `engine/` — engine binary. Reads plugin stdin, stamps `{origin, ts}`, appends to its in-memory event log, invokes a required Lua `dispatch` hook, routes the hook's `nefor.engine.send` calls. All NCP semantics live in Lua.
-- `crates/nefor-protocol/` — NCP envelope + system-body types. Used by plugins; engine no longer imports it (engine is pure string-bus).
+- `engine/` — direct and embedded engine entries plus the private standalone broker and Lua executor. The broker owns transport and the canonical in-memory log; the selected Lua host owns composition dispatch.
+- `wrapper/` — supervises terminal generations and selects the matched standalone pair on the opt-in installed route.
+- `crates/nefor-protocol/` — shared NCP envelope and system-body types, including private engine and wrapper contracts.
 - `plugins/nefor-tui/` — declarative TUI plugin (Rust): reconciler + line-diff renderer + Lua VM + 15 layout primitives. Hosts the chat surface as a Lua composition (`examples/nefor-agent/chat/init.lua`).
 - `plugins/generic-provider/` — passive type-registry hub for provider types such as `ProviderRequest`, `ProviderInput`, and `ChatHistory`. The tool wire types (`ToolCalls`, `ToolResults`) are declared in `lua/libs/generic-tool/`.
 - `plugins/openai-provider/` — generic OpenAI-compatible provider. The compositor uses request-scoped `<prefix>.completion.request` and `<prefix>.completion.event` messages. Configurable base URL + model. Declares `Into` against `generic-provider` types.

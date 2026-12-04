@@ -1,4 +1,4 @@
-//! Private proof driver. The caller vets the staged executables and supplies its
+//! Standalone private broker entry. The caller vets the staged executables and supplies its
 //! canonical command vector, cwd and environment; no installation is discovered.
 
 #[cfg(unix)]
