@@ -101,6 +101,14 @@ impl AppendClient {
         )
     }
 
+    pub(crate) fn settle_action_blocking(
+        &self,
+        decision: super::executor_delivery::ActionSettlement,
+        deadline: Instant,
+    ) -> Reply {
+        self.submit_blocking(AppendOperation::ActionSettlement(decision), deadline)
+    }
+
     fn submit_blocking(&self, operation: AppendOperation, deadline: Instant) -> Reply {
         self.submit(operation, deadline)?
             .blocking_recv()
@@ -634,7 +642,17 @@ async fn drive(
                     if accepted_shutdown.is_none() { writer = None; }
                     continue;
                 };
-                if accepted_shutdown.is_some() {
+                let settle_in_drain = match &operation {
+                    Operation::Append(AppendOperation::ActionSettlement(decision), _) => {
+                        if accepted_shutdown != Some(decision.shutdown_id) {
+                            refuse_closed_request(operation);
+                            continue;
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                if accepted_shutdown.is_some() && !settle_in_drain {
                     refuse_closed_request(operation);
                     continue;
                 }

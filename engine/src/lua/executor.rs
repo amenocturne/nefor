@@ -50,7 +50,8 @@ use crate::ncp::{
         SeedRequest, SEED_UNAVAILABLE,
     },
     executor_delivery::{
-        ActionDrainFrame, ActionScope, DeliveryAdmission, DeliveryOutcome, DirectedDelivery,
+        ActionDrainFrame, ActionScope, ActionSettlement, DeliveryAdmission, DeliveryOutcome,
+        DirectedDelivery,
     },
     executor_replay::{LogFrame, PeerInput, ReplayCursor},
     executor_shutdown::ShutdownAdmission,
@@ -512,6 +513,10 @@ fn run_owner(
                 ));
             }
             // Success acknowledges the request only, not process exit or drain.
+            let started = Instant::now();
+            // A local upper bound must not grant more time than the broker
+            // acceptance-based grace. The broker still checks its own deadline.
+            let drain_deadline = started.checked_add(Duration::from_millis(grace_ms));
             let message = match shutdown.shutdown_blocking(
                 code,
                 reason,
@@ -523,7 +528,9 @@ fn run_owner(
                     return Ok(());
                 }
                 Ok(Ok((request_id, ShutdownAdmission::AcceptedDrainingActions))) => {
-                    lua.set_app_data(VoluntaryShutdown::WaitingForActions(request_id));
+                    let deadline = drain_deadline
+                        .ok_or_else(|| mlua::Error::runtime("invalid action drain deadline"))?;
+                    lua.set_app_data(VoluntaryShutdown::WaitingForActions(request_id, deadline));
                     return Ok(());
                 }
                 Ok(Ok((_, ShutdownAdmission::InvalidRequest))) => {
@@ -627,6 +634,7 @@ fn run_owner(
         )?;
     }
     let executor = lua.create_table()?;
+    let ordinary_append = Arc::clone(&append);
     executor.set(
         "append",
         lua.create_function(move |lua, event: Table| {
@@ -639,7 +647,7 @@ fn run_owner(
             }
             let event = lua.from_value::<Map<String, Value>>(mlua::Value::Table(event))?;
             let deadline = Instant::now() + append_budget;
-            match append.append_blocking(event, deadline) {
+            match ordinary_append.append_blocking(event, deadline) {
                 Ok(AppendOutcome::Appended(position)) => {
                     record_append(lua, position)?;
                     Ok((Some(position.get()), None, None))
@@ -747,7 +755,7 @@ fn run_owner(
             None => break,
         };
         if let Some(frame) = ActionDrainFrame::decode(&wire) {
-            let VoluntaryShutdown::WaitingForActions(expected) = shutdown else {
+            let VoluntaryShutdown::WaitingForActions(expected, deadline) = shutdown else {
                 return Err(mlua::Error::runtime(
                     "action drain frame outside voluntary drain",
                 ));
@@ -758,12 +766,33 @@ fn run_owner(
                     peer,
                     outcome,
                 } => {
+                    if Instant::now() >= deadline {
+                        return Err(mlua::Error::runtime("action settlement deadline elapsed"));
+                    }
                     let handler = action_terminals.raw_get::<Function>(scope.actor.as_str())?;
-                    handler.call::<()>((
+                    let receipt = handler.call::<Option<Function>>((
                         lua.to_value(&scope)?,
                         peer.as_str(),
                         lua.to_value(&outcome)?,
                     ))?;
+                    let decision = ActionSettlement {
+                        shutdown_id: expected,
+                        native_id: scope.native_id,
+                        record: receipt.is_some(),
+                    };
+                    let settled = append.settle_action_blocking(decision, deadline);
+                    match (receipt, settled) {
+                        (Some(receipt), Ok(AppendOutcome::Appended(position))) => {
+                            receipt.call::<()>(position.get())?
+                        }
+                        (None, Ok(AppendOutcome::Rejected(reason))) if reason == "declined" => {}
+                        (_, Ok(AppendOutcome::Rejected(reason))) => {
+                            return Err(mlua::Error::runtime(format!(
+                                "action settlement rejected: {reason}"
+                            )))
+                        }
+                        _ => return Err(mlua::Error::runtime("action settlement not confirmed")),
+                    }
                 }
                 ActionDrainFrame::End {
                     request_id,
@@ -865,7 +894,7 @@ fn run_owner(
 enum VoluntaryShutdown {
     #[default]
     Idle,
-    WaitingForActions(NonZeroU64),
+    WaitingForActions(NonZeroU64, Instant),
     Finish(NonZeroU64),
 }
 

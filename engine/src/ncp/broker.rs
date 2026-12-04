@@ -43,8 +43,9 @@ use super::executor_boot::{
     REGISTER_PEER, SEED_LOG, SEED_OUTCOME, SEED_UNAVAILABLE,
 };
 use super::executor_delivery::{
-    decode_native_terminal, ActionDrainFrame, ActionScope, DeliveryAdmission, DeliveryRequest,
-    DeliveryResponse, DirectedDelivery, ACTION_DRAIN, DELIVER, DELIVERY_OUTCOME,
+    decode_native_terminal, ActionDrainFrame, ActionScope, ActionSettlement, DeliveryAdmission,
+    DeliveryRequest, DeliveryResponse, DirectedDelivery, VerifiedTerminal, ACTION_DRAIN,
+    ACTION_SETTLE, DELIVER, DELIVERY_OUTCOME,
 };
 use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
 use super::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG, PEER_INPUT};
@@ -483,6 +484,19 @@ fn append_receipt(id: NonZeroU64, ts: Timestamp, outcome: Value) -> String {
     .to_line()
 }
 
+fn decode_action_settlement(line: &str) -> Option<(NonZeroU64, ActionSettlement)> {
+    let Body::Event(mut body) = PluginOutgoing::parse_line(line).ok()?.body else {
+        return None;
+    };
+    if body.len() != 3 || body.remove("kind")?.as_str()? != ACTION_SETTLE {
+        return None;
+    }
+    Some((
+        serde_json::from_value(body.remove("request_id")?).ok()?,
+        serde_json::from_value(body.remove("settlement")?).ok()?,
+    ))
+}
+
 fn decode_executor_append(line: &str) -> Option<(NonZeroU64, AppendOperation)> {
     let Body::Event(mut request) = PluginOutgoing::parse_line(line).ok()?.body else {
         return None;
@@ -502,6 +516,7 @@ fn decode_executor_append(line: &str) -> Option<(NonZeroU64, AppendOperation)> {
             EXECUTOR_APPEND
             | EXECUTOR_APPEND_OUTCOME
             | EXECUTOR_LOG
+            | ACTION_SETTLE
             | BOOT_READY
             | BOOT_ACCEPTED
             | SEED_LOG
@@ -559,7 +574,8 @@ struct ConfigRuntime {
 struct ActionRegistrations {
     last_dispatched: Option<NonZeroU64>,
     pending: HashMap<NonZeroU64, RegisteredAction>,
-    ready: VecDeque<(NonZeroU64, String)>,
+    ready: VecDeque<(NonZeroU64, String, VerifiedTerminal)>,
+    offered: Option<VerifiedTerminal>,
     ready_bytes: usize,
 }
 
@@ -631,8 +647,8 @@ impl ActionRegistrations {
             .is_some_and(|entry| &entry.scope == scope && &entry.name == target)
         {
             self.pending.remove(&sequence);
-            if let Some(index) = self.ready.iter().position(|(id, _)| *id == sequence) {
-                if let Some((_, line)) = self.ready.remove(index) {
+            if let Some(index) = self.ready.iter().position(|(id, _, _)| *id == sequence) {
+                if let Some((_, line, _)) = self.ready.remove(index) {
                     self.ready_bytes -= line.len();
                 }
             }
@@ -660,7 +676,7 @@ impl ActionRegistrations {
         let frame = ActionDrainFrame::Terminal {
             scope: entry.scope.clone(),
             peer: entry.name.clone(),
-            outcome,
+            outcome: outcome.clone(),
         };
         let line = match frame.encode() {
             Ok(line)
@@ -678,11 +694,19 @@ impl ActionRegistrations {
         };
         entry.captured = true;
         self.ready_bytes += line.len();
-        self.ready.push_back((id, line));
+        self.ready.push_back((
+            id,
+            line,
+            VerifiedTerminal {
+                scope: entry.scope.clone(),
+                outcome,
+            },
+        ));
     }
 
     fn take_terminal(&mut self) -> Option<String> {
-        let (id, line) = self.ready.pop_front()?;
+        let (id, line, terminal) = self.ready.pop_front()?;
+        self.offered = Some(terminal);
         self.ready_bytes -= line.len();
         self.pending.remove(&id);
         Some(line)
@@ -1502,6 +1526,9 @@ impl Broker {
             let Some(state) = executor.config_runtime.as_mut() else {
                 return;
             };
+            if state.actions.offered.is_some() {
+                return;
+            }
             let line = match state.actions.take_terminal() {
                 Some(line) => Ok(line),
                 None if state.actions.pending.is_empty() => {
@@ -1895,7 +1922,8 @@ impl Broker {
                 ConnectionInbound::Line(line)
                     if admit
                         || (owned_connection == Some(id)
-                            && executor_shutdown::ShutdownFinished::decode(&line).is_some()) =>
+                            && (executor_shutdown::ShutdownFinished::decode(&line).is_some()
+                                || decode_action_settlement(&line).is_some())) =>
                 {
                     let name = record.name.clone();
                     if let Some((_, _, lines)) =
@@ -1978,6 +2006,11 @@ impl Broker {
                                     executor.shutdown = VoluntaryShutdown::Finished;
                                 }
                             }
+                        }
+                    }
+                    Some(ACTION_SETTLE) => {
+                        if let Some((request_id, decision)) = decode_action_settlement(&line) {
+                            self.handle_action_settlement(id, request_id, decision);
                         }
                     }
                     Some(EXECUTOR_APPEND) => {
@@ -2238,6 +2271,69 @@ impl Broker {
                 .writer
                 .send(ConnectionOutbound::SendLosslessBatch(vec![line]));
         }
+    }
+
+    fn handle_action_settlement(
+        &mut self,
+        id: ConnectionId,
+        request_id: NonZeroU64,
+        decision: ActionSettlement,
+    ) {
+        let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
+            return;
+        };
+        if !self
+            .conns_by_id
+            .get(&id)
+            .is_some_and(|record| !record.closing)
+            || Some(request_id) <= executor.last_append_id
+        {
+            return;
+        }
+        let VoluntaryShutdown::Awaiting {
+            request_id: shutdown_id,
+            deadline,
+            actions: ActionDrain::Waiting,
+            ..
+        } = executor.shutdown
+        else {
+            return;
+        };
+        if shutdown_id != decision.shutdown_id || Instant::now() >= deadline {
+            return;
+        }
+        let Some(state) = executor.config_runtime.as_mut() else {
+            return;
+        };
+        let offered = &mut state.actions.offered;
+        if !offered
+            .as_ref()
+            .is_some_and(|terminal| terminal.scope.native_id == decision.native_id)
+        {
+            return;
+        }
+        let Some(terminal) = offered.take() else {
+            return;
+        };
+        executor.last_append_id = Some(request_id);
+        let ts = Timestamp::now();
+        let outcome = if decision.record {
+            let payload = terminal.result(ts.clone());
+            if Instant::now() >= deadline {
+                return;
+            }
+            match append_step(&self.shared, None, payload, &ts) {
+                Ok(position) => json!({"kind": "appended", "position": position}),
+                Err(_) => json!({"kind": "rejected", "reason": "invalid_frame"}),
+            }
+        } else {
+            json!({"kind": "rejected", "reason": "declined"})
+        };
+        let _ = executor
+            .writer
+            .send(ConnectionOutbound::Send(with_trailing_newline(
+                append_receipt(request_id, ts, outcome),
+            )));
     }
 
     /// Private NCP event: {kind: engine.executor.append, request_id, event},

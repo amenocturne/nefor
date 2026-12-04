@@ -229,7 +229,11 @@ function M.new(opts)
       -- This waiter is consumed without native retirement, ordinary reply,
       -- or loss handling. The scoped append is a separate authority.
       remove(entry, true)
-      drain_handler(scope, outcome)
+      if drain_handler(scope, outcome) == true then
+        return function(position)
+          if opts.on_drain_receipt then opts.on_drain_receipt(position) end
+        end
+      end
     end)
   end
 

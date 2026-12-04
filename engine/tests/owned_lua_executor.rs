@@ -647,7 +647,7 @@ Some("owned-child-deadline") => {
                 if mode == "drain-action-claim" {
                     tokio::select! {
                         result = &mut run => panic!("run stopped before private Actions claim: {result:?}"),
-                        () = wait_for_marker(dir.path(), "terminal-claims") => {}
+                        () = wait_for_marker(dir.path(), "terminal-receipt") => {}
                     }
                 }
                 std::fs::write(dir.path().join("peer-exit"), []).unwrap();
@@ -698,11 +698,22 @@ Some("owned-child-deadline") => {
                     .iter()
                     .filter(|env| env["body"]["kind"] == "action.result")
                     .collect();
-                assert_eq!(saved, results, "the broker log and session journal agree");
+                if mode == "drain-action-claim" {
+                    let position: usize = std::fs::read_to_string(dir.path().join("terminal-receipt"))
+                        .unwrap().trim().parse().unwrap();
+                    assert_eq!(results.len(), 1);
+                    assert_eq!(results[0], &events[position - 1]);
+                    assert_eq!(*results[0], json!({"type":"event", "from":"actions",
+                        "ts":results[0]["ts"], "body":{"kind":"action.result", "caller":"fixture-caller",
+                       "id":"write-once", "output":"written"}}));
+                    assert!(saved.is_empty(), "broker receipt is not a session write");
+                } else {
+                    assert_eq!(saved, results);
+                }
                 if mode == "drain-action-live" {
                     assert_eq!(results.len(), 1);
                     assert_eq!(results[0]["body"]["output"], "written");
-                } else {
+                } else if mode != "drain-action-claim" {
                     assert!(
                         results.is_empty(),
                         "an unconfirmed action must not acquire a result from shutdown or OS wait"

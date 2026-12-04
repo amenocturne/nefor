@@ -10,6 +10,7 @@ use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing};
 use serde_json::{Map, Value};
 
 use super::connection::{admit_frame, AdmissionError, ConnectionId, MAX_LINE_BYTES};
+use super::executor_delivery::{ActionSettlement, ACTION_SETTLE};
 
 pub(super) const EXECUTOR_APPEND: &str = "engine.executor.append";
 pub(super) const EXECUTOR_APPEND_OUTCOME: &str = "engine.executor.append_outcome";
@@ -32,6 +33,7 @@ pub(super) fn executor_line(mut line: String) -> Result<String, AdmissionError> 
 pub(crate) enum AppendOperation {
     Event(Map<String, Value>),
     Raw(RawAppend),
+    ActionSettlement(ActionSettlement),
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -208,7 +210,7 @@ impl AppendMatcher {
                     result.settlement = Some(outcome);
                 }
             }
-            Some(EXECUTOR_APPEND) => {}
+            Some(EXECUTOR_APPEND | ACTION_SETTLE) => {}
             _ => result.delivery = Some(line),
         }
         result
@@ -236,6 +238,11 @@ pub(crate) fn encode_request(
         AppendOperation::Raw(send) => {
             body.insert("raw".into(), serde_json::json!(send));
             true
+        }
+        AppendOperation::ActionSettlement(settlement) => {
+            body.insert("kind".into(), ACTION_SETTLE.into());
+            body.insert("settlement".into(), serde_json::json!(settlement));
+            false
         }
     };
     let encoded = PluginOutgoing::event(body).to_line();

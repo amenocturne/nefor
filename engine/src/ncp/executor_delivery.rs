@@ -170,20 +170,20 @@ impl DeliveryResponse {
 
 // A native terminal carries only its native ID and outcome. All other
 // correlation is recovered from the broker's enqueue registration.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(crate) enum TerminalOutcome {
     Output(Output),
     Error(Failure),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Output {
     output: Value,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Failure {
     error: String,
@@ -201,6 +201,37 @@ pub(super) fn decode_native_terminal(line: &str) -> Option<(NonZeroU64, Terminal
         id.sequence()?,
         serde_json::from_value(Value::Object(body)).ok()?,
     ))
+}
+
+pub(super) const ACTION_SETTLE: &str = "engine.executor.action_settle";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActionSettlement {
+    pub shutdown_id: NonZeroU64,
+    pub native_id: NativeActionId,
+    pub record: bool,
+}
+
+pub(super) struct VerifiedTerminal {
+    pub scope: ActionScope,
+
+    pub outcome: TerminalOutcome,
+}
+
+impl VerifiedTerminal {
+    pub(super) fn result(self, ts: Timestamp) -> String {
+        let mut body = Map::from_iter([
+            ("kind".into(), "action.result".into()),
+            ("id".into(), self.scope.action_id.0.into()),
+            ("caller".into(), self.scope.caller.as_str().into()),
+        ]);
+        match self.outcome {
+            TerminalOutcome::Output(output) => body.insert("output".into(), output.output),
+            TerminalOutcome::Error(failure) => body.insert("error".into(), failure.error.into()),
+        };
+        Envelope::event(self.scope.actor, ts, body).to_line()
+    }
 }
 
 pub(super) const ACTION_DRAIN: &str = "engine.executor.action_drain";

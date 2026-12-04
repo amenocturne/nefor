@@ -13,9 +13,15 @@ local function mark_claim(scope, outcome)
     local file = assert(io.open(dir .. '/terminal-claims', 'a'))
     assert(file:write(scope.native_id, '\n'))
     assert(file:close())
+    return true
 end
 local actions = require('libs.actions.actor').new {
     name = 'actions', on_loss = function() end,
+    on_drain_receipt = function(position)
+        local file = assert(io.open(dir .. '/terminal-receipt', 'w'))
+        assert(file:write(position, '\n'))
+        assert(file:close())
+    end,
     on_drain_terminal = (mode ~= 'drain-action-cutoff') and mark_claim or nil,
 }
 local deliver_action = assert(nefor.engine.deliver_action)
