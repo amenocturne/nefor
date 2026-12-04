@@ -271,8 +271,8 @@ do
   local output = assert(replies["managed-root"].output)
   assert(output:find("AGENTS.md", 1, true) < output:find("nested/CLAUDE.md", 1, true))
   start("managed-no-root", "nested")
-  finish({ ok = false, error = { operation = "root", kind = "git-failed",
-    message = "fatal: not a git repository (or any of the parent directories): .git" } })
+  finish({ ok = false, error = { operation = "root", kind = "no-worktree",
+    message = "Not inside a Git worktree" } })
   local fallback = assert(replies["managed-no-root"].output)
   assert(fallback:find("Instruction files for " .. root .. "/nested\n", 1, true)
     and fallback:find("- CLAUDE.md", 1, true) and not fallback:find("AGENTS.md", 1, true))

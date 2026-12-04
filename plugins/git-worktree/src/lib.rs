@@ -64,6 +64,13 @@ pub fn root(spec: &RootSpec) -> Result<String, WorktreeError> {
     // inherited environment and without canonicalizing the input to -C.
     let output = git_output(OP, &spec.directory, ["rev-parse", "--show-toplevel"])?;
     if !output.status.success() {
+        if completed_without_repository(&output) {
+            return Err(WorktreeError::new(
+                OP,
+                "no-worktree",
+                "Not inside a Git worktree",
+            ));
+        }
         return Err(git_failure(OP, output));
     }
     std::str::from_utf8(&output.stdout)
@@ -78,6 +85,28 @@ pub fn root(spec: &RootSpec) -> Result<String, WorktreeError> {
                 "Git did not return an absolute UTF-8 worktree root",
             )
         })
+}
+
+// Git does not give discovery failure its own exit code. Recognize only its
+// complete, known no-repository diagnostics, not other status-128 failures
+// (unsafe ownership, denied access, corrupt metadata, or translated output).
+fn completed_without_repository(output: &Output) -> bool {
+    if output.status.code() != Some(128) || !output.stdout.is_empty() {
+        return false;
+    }
+    let Ok(stderr) = std::str::from_utf8(&output.stderr) else {
+        return false;
+    };
+    let stderr = stderr.strip_suffix('\n').unwrap_or(stderr);
+    stderr == "fatal: not a git repository (or any of the parent directories): .git"
+        || stderr
+            .strip_prefix("fatal: not a git repository (or any parent up to mount point ")
+            .and_then(|tail| {
+                tail.strip_suffix(
+                    ")\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).",
+                )
+            })
+            .is_some_and(|mount| mount.starts_with('/') && !mount.contains('\n'))
 }
 
 pub fn create(spec: &CreateSpec) -> Result<Worktree, WorktreeError> {

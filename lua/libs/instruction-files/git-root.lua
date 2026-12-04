@@ -20,12 +20,7 @@ local function complete(body, done)
     local err = output.error
     if output.ok == false and type(err) == "table" and err.operation == "root"
         and type(err.message) == "string" then
-      -- The narrow peer currently preserves Git's diagnostic, not a separate
-      -- negative variant. Unknown diagnostics (including translations) fail closed.
-      if err.kind == "git-failed" and (err.message == "fatal: not a git repository (or any of the parent directories): .git"
-          or err.message:match("^fatal: not a git repository %(or any parent up to mount point [^\n]+%)\nStopping at filesystem boundary %(GIT_DISCOVERY_ACROSS_FILESYSTEM not set%).$")) then
-        return done(nil)
-      end
+      if err.kind == "no-worktree" then return done(nil) end
       return done(nil, { kind = "git_query", message = err.message })
     end
   end
