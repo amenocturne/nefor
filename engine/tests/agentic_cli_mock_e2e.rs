@@ -6990,7 +6990,7 @@ fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
 fn stage_actor_probe(dir: &Path, phase: &str) {
     if matches!(
         phase,
-        "cold" | "rewind" | "compact-cold" | "compact-continue"
+        "cold" | "rewind" | "compact-cold" | "compact-continue" | "edited-cold" | "edited-continue"
     ) {
         stage_provider_history_cold_import(dir, true);
     }
@@ -7007,11 +7007,17 @@ local mock = require('libs.mock-provider')
 local phase = os.getenv('NEFOR_TEST_FILE_ONLY_PHASE')
 mock.serve { model = assert(os.getenv('NEFOR_DEFAULT_MODEL')), respond = function(request)
   if phase == 'live' then return mock.text('nonempty durable actor witness') end
-  assert(phase == 'continue', 'provider called during passive open')
+  local answers = {
+    ['continue'] = 'continued actor witness answer',
+    ['rewind-edit'] = 'answer on the edited sibling',
+    ['edited-continue'] = 'answer after reopening the edited sibling',
+  }
+  assert(answers[phase], 'provider called during passive open')
   local f = assert(io.open('actor-continuation-request.jsonl', 'a'))
-  assert(f:write(nefor.json.encode({ model = request.model, messages = request.messages }), '\n'))
+  local receipt = phase == 'edited-continue' and request.body or { model = request.model, messages = request.messages }
+  assert(f:write(nefor.json.encode(receipt), '\n'))
   assert(f:close())
-  return mock.text('continued actor witness answer')
+  return mock.text(answers[phase])
 end }
 "#,
     )
@@ -7028,7 +7034,7 @@ end }
     );
     if !matches!(
         phase,
-        "live" | "continue" | "compact-live" | "compact-continue"
+        "live" | "continue" | "compact-live" | "compact-continue" | "edited-continue"
     ) {
         // CLI parsing asks for a prompt. Suppress only the copied CLI
         // submitter so observation cannot mutate a resumed conversation.
@@ -7077,6 +7083,8 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     use serde_json::Value;
     use std::fs;
 
+    const EDIT: &str = "replace the abandoned second question";
+
     fn read_json(dir: &Path, file: &str) -> Value {
         let bytes = fs::read(dir.join(file)).unwrap_or_else(|err| panic!("{file}: {err}"));
         serde_json::from_slice(&bytes).unwrap_or_else(|err| panic!("{file}: {err}"))
@@ -7115,6 +7123,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
             &[
                 ("NEFOR_TEST_FILE_ONLY_PHASE", phase),
                 ("NEFOR_DEFAULT_MODEL", "resumed-boot-model"),
+                ("NEFOR_TEST_EDIT_PROMPT", EDIT),
             ],
         );
         (dir, output)
@@ -7375,6 +7384,139 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
             restored["projection"]["pending_edit"], before["projection"]["pending_edit"],
             "{phase}"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Use the same two-turn tape to exercise a rewind followed by a real
+    // replacement submission in the same process, without losing the pending-edit checks above.
+    let (dir, output) = open_from_log(&relative_log, &continued_log, id, "rewind-edit", EDIT);
+    success(&output);
+    let abandoned = report(&dir);
+    let pending = read_json(&dir, "actor-after-rewind.json");
+    let edited = read_json(&dir, "actor-after-edit.json");
+    let old_owner = &abandoned["manager"]["conversations"][conversation];
+    let old = &old_owner["projection"];
+    assert_semantic_messages(&old_owner["context"]["messages"], &expected);
+    let new_owner = &edited["manager"]["conversations"][conversation];
+    let new = &new_owner["projection"];
+    assert_eq!(edited["manager"]["active"], conversation);
+    assert_eq!(edited["submitted"], 1);
+    assert_passive(&pending, "before edit submission");
+    let pending_projection = &pending["manager"]["conversations"][conversation]["projection"];
+    assert_eq!(
+        pending["loop"]["pending_edit"],
+        pending_projection["pending_edit"]
+    );
+    assert_eq!(pending["loop"]["pending_edit"]["text"], prompt);
+    assert_eq!(
+        pending["loop"]["pending_edit"]["source_history_id"],
+        target["history_id"]
+    );
+    assert!(new.get("pending_edit").is_none());
+    assert!(edited["loop"].get("pending_edit").is_none());
+    let common = pending["loop"]["history_head"].as_array().unwrap();
+    assert!(!common.is_empty());
+    assert_eq!(pending["loop"]["history_head"], live_context["history_id"]);
+    let old_head = old["history_head"].as_array().unwrap();
+    let new_head = new["history_head"].as_array().unwrap();
+    assert!(old_head.starts_with(common) && new_head.starts_with(common));
+    assert_ne!(
+        old_head[common.len()],
+        new_head[common.len()],
+        "heads must descend from distinct siblings"
+    );
+    for (projection, observation) in [(old, &abandoned), (new, &edited)] {
+        let head = projection["messages"].as_array().unwrap().last().unwrap();
+        let message_id = head["id"].as_str().unwrap();
+        assert_eq!(head["history_id"], projection["history_head"]);
+        assert_eq!(observation["loop"]["history_head"], head["history_id"]);
+        assert_eq!(
+            edited["loop"]["history_index"][message_id],
+            head["history_id"]
+        );
+    }
+    let mut branch = expected[..2].to_vec();
+    branch.extend([
+        ("user", EDIT),
+        ("assistant", "answer on the edited sibling"),
+    ]);
+    assert_semantic_messages(&new_owner["context"]["messages"], &branch);
+    assert_semantic_messages(&edited["loop"]["history"], &branch);
+    assert_eq!(edited["loop"]["watermark"], new_owner["watermark"]);
+    assert_semantic_messages(&edited["manager_reply"]["context"]["messages"], &branch);
+    assert_eq!(
+        edited["manager_reply"]["context"]["history_id"],
+        new["history_head"]
+    );
+
+    let edited_log = fs::read(dir.join(&relative_log)).unwrap();
+    assert!(edited_log.starts_with(&continued_log) && edited_log.len() > continued_log.len());
+    fs::remove_dir_all(dir).unwrap();
+    let next = "first explicit follow-up on the restored sibling";
+    for phase in ["edited-framed", "edited-cold", "edited-continue"] {
+        let (dir, out) = open_from_log(&relative_log, &edited_log, id, phase, next);
+        let answer = success(&out);
+        let actual = report(&dir);
+        assert_eq!(actual["session_id"], id);
+        assert_ne!(actual["producer_id"], edited["producer_id"]);
+        assert_eq!(actual["from_import"], phase != "edited-framed");
+        assert_passive(&actual, phase);
+        assert_eq!(actual["manager"], edited["manager"], "{phase}");
+        assert_eq!(actual["loop"], edited["loop"], "{phase}");
+        let reply = &actual["manager_reply"];
+        let query = format!(
+            "fixture.context:{}",
+            actual["producer_id"].as_str().unwrap()
+        );
+        assert_eq!(reply["request_id"], query);
+        assert!(!edited_log
+            .windows(query.len())
+            .any(|bytes| bytes == query.as_bytes()));
+        assert_eq!(reply["kind"], "conversation.context.snapshot");
+        assert_eq!(reply["found"], true);
+        assert_eq!(reply["conversation_id"], conversation);
+        assert_eq!(
+            reply["context"], edited["manager_reply"]["context"],
+            "{phase}"
+        );
+
+        let receipt = dir.join("actor-continuation-request.jsonl");
+        if phase == "edited-continue" {
+            assert_eq!(answer.trim(), "answer after reopening the edited sibling");
+            let after = read_json(&dir, "actor-after-turn.json");
+            assert_eq!(after["submitted"], 1);
+            for field in ["effects_at_submission", "native_work_at_submission"] {
+                assert!(
+                    after[field].as_object().unwrap().is_empty(),
+                    "{field}: {}",
+                    after[field]
+                );
+            }
+            assert_eq!(
+                after["native_work"],
+                serde_json::json!({"mock-plugin.completion.request": 1})
+            );
+            // Exactly one receipt from the separate mock-provider process, not a reconstruction.
+            let wire = fs::read_to_string(receipt).unwrap();
+            let received: Value = serde_json::from_str(&wire).expect("exactly one native receipt");
+            assert_eq!(received["kind"], "mock-plugin.completion.request");
+            assert_eq!(received["conversation_id"], conversation);
+            assert_eq!(received["model"], edited["loop"]["selection"]["model"]);
+            let mut messages = branch.clone();
+            messages.push(("user", next));
+            assert_semantic_messages(&received["messages"], &messages);
+            for (_, text) in messages {
+                assert_eq!(wire.matches(text).count(), 1, "native copies of {text}");
+            }
+            for text in [prompt, "continued actor witness answer"] {
+                assert!(
+                    !wire.contains(text),
+                    "abandoned text in native request: {text}"
+                );
+            }
+        } else {
+            assert!(!receipt.exists(), "{phase}: native provider received work");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

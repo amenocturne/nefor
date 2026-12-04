@@ -3,7 +3,12 @@
 local mode = assert(os.getenv('NEFOR_TEST_FILE_ONLY_PHASE'))
 local compact = mode:match('^compact%-') ~= nil
 local compact_live = mode == 'compact-live'
-local continuing = mode == 'continue' or mode == 'compact-continue'
+local continuing = mode == 'continue' or mode == 'compact-continue' or mode == 'edited-continue'
+local editing = mode == 'rewind-edit'
+local rewind = mode == 'rewind' or editing
+local edited = editing or mode:match('^edited%-') ~= nil
+local edit_id = 'fixture.edited-sibling'
+local edit_settled = false
 local seed_id, tail_id = 'fixture.compact.seed', 'fixture.compact.tail'
 local tail_settled = false
 local compaction_sequence, accepted_id
@@ -33,7 +38,7 @@ local context_request_id, manager_reply, rewind_sequence
 local submitted = 0
 local latest_history
 local loop_projection
-if compact then
+if compact or edited then
   local projection = require('libs.agentic-loop.conversation_projection')
   local new = projection.new
   projection.new = function(...)
@@ -143,6 +148,17 @@ local function inspect(path)
     local folded = assert(loop_projection:folded(active))
     loop_view.compaction = require('libs.conversation-manager.projection').context(folded).compaction
   end
+  if edited then
+    assert(loop_projection:id() == active)
+    local folded = assert(loop_projection:folded(active))
+    loop_view.watermark = loop_projection:sequence()
+    loop_view.history_head = folded.head
+    loop_view.pending_edit = folded.pending_edit
+    loop_view.history_index = {}
+    for _, message in ipairs(folded.messages) do
+      loop_view.history_index[message.id] = message.history_id
+    end
+  end
   local f = assert(io.open(path or 'actor-observation.json', 'w'))
   assert(f:write(nefor.json.encode({ session_id = recorder.current_id(), producer_id = recorder.producer_id(),
     actors = roster, native_peers = physical, source_tools = source_tools, registrations = registrations,
@@ -153,8 +169,16 @@ local function inspect(path)
 end
 
 finish_observation = function()
-  if mode == 'rewind' and rewind_sequence then
-    inspect('actor-after-rewind.json')
+  if rewind and rewind_sequence then
+    if editing and edit_settled then
+      inspect('actor-after-edit.json')
+    else
+      inspect('actor-after-rewind.json')
+      if editing then
+        emit('cli', nil, chat.submitted { submission_id = edit_id, text = assert(os.getenv('NEFOR_TEST_EDIT_PROMPT')) })
+        return
+      end
+    end
     emit('fixture', 'sessions', sessions.flush_requested { request_id = 'fixture.rewind.flush' })
     return
   end
@@ -163,7 +187,7 @@ finish_observation = function()
     emit('fixture', 'sessions', sessions.flush_requested { request_id = 'fixture.compact.flush' })
     return
   end
-  if mode == 'rewind' then
+  if rewind then
     local manager = actors['conversation-manager']._internals
     local active = assert(manager.active_conversation_id())
     local projection = assert(manager.reader():conversation(active))
@@ -237,14 +261,14 @@ nefor.bus.on_event('*', function(row)
     manager_reply = copy(b)
     nefor.engine.defer(finish_observation)
   end
-  if mode == 'rewind' and b.request_id == 'fixture.rewind' and decoded.decoded.from == 'conversation-manager' then
+  if rewind and b.request_id == 'fixture.rewind' and decoded.decoded.from == 'conversation-manager' then
     if b.kind == conversation_protocol.rewind_rejected.kind then
       nefor.engine.shutdown { code = 1, reason = 'fixture rewind rejected: ' .. tostring(b.code), grace_ms = 100 }
     elseif b.kind == conversation_protocol.rewind_committed.kind then
       rewind_sequence = assert(b.sequence)
       nefor.engine.defer(function() query_context('fixture.rewound-context') end)
     end
-  elseif mode == 'rewind' and b.kind == sessions.flush_done.kind and b.request_id == 'fixture.rewind.flush'
+  elseif rewind and b.kind == sessions.flush_done.kind and b.request_id == 'fixture.rewind.flush'
       and decoded.decoded.from == 'sessions' and b.producer_id == actors.sessions.producer_id()
       and b.session_id == opening.session_id then
     nefor.engine.shutdown { code = b.error and 1 or 0, reason = b.error and b.error.message or 'fixture rewind flushed', grace_ms = 100 }
@@ -299,6 +323,11 @@ nefor.bus.on_event('*', function(row)
     end
   end
   if b.kind == loop_protocol.request_completed.kind then
+    if editing and b.request_id == edit_id and decoded.decoded.from == 'engine' and b.session_id == opening.session_id then
+      assert(b.status == 'success', nefor.json.encode(b))
+      edit_settled = true
+      nefor.engine.defer(function() query_context('fixture.edited-context') end)
+    end
     if mode == 'live' then inspect() end
     if continuing then inspect('actor-after-turn.json') end
   end
