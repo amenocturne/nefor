@@ -117,7 +117,9 @@ event(graph.run_started {}, 'mag')
 event(chat.auth_status {}, 'mock-plugin')
 event(approval.permission_requested {}, 'engine', { target = 'nefor-tui' })
 assert(#outputs == 6 and outputs[4].from == 'mag' and outputs[5].from == 'mock-plugin' and outputs[6].ts == 'stamp')
-input { input = sessions.new_requested {} }
+-- Retired raw requests must still be rejected if a peer sends old wire text.
+input { input = { kind = 'sessions.new_request' } }
+input { input = { kind = 'sessions.resume_request', session_id = 'next' } }
 input { input = conversation.fact_recorded {} }
 input { input = { kind = 'chat.unrecognized' } }
 assert(#bus == 0)

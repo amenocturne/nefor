@@ -64,25 +64,59 @@ fn dispatch_event(engine: &mut Engine, body: JsonValue) {
     chat_harness::dispatch_event(engine, body);
 }
 
-fn session_request_id(engine: &mut Engine, kind: &str) -> String {
+fn load_private_chat_scenario(engine: &mut Engine) {
+    // Match the runtime's Lua capability flag, not the environment variable.
+    let tui: mlua::Table = engine.lua().globals().get("tui").expect("tui");
+    tui.set("_private_channel", true).expect("private channel");
+    engine
+        .load_scenario(&chat_lua_source())
+        .expect("load private chat");
+    let ready = engine.take_emit_queue();
+    assert_eq!(ready.len(), 1, "{ready:?}");
+    assert_eq!(ready[0].1["kind"], "chat.surface.ready");
+}
+
+fn take_private_switch(engine: &mut Engine, resume: Option<&str>) -> String {
     let emits = engine.take_emit_queue();
-    let mut requests = emits.iter().filter(|(_, body)| body["kind"] == kind);
-    let (_, body) = requests
-        .next()
-        .unwrap_or_else(|| panic!("missing {kind}: {emits:?}"));
-    assert!(requests.next().is_none(), "duplicate {kind}: {emits:?}");
-    body["request_id"].as_str().expect("request id").to_owned()
+    assert_eq!(emits.len(), 1, "expected one private handoff: {emits:?}");
+    let (target, body) = &emits[0];
+    assert!(target.is_none(), "{emits:?}");
+    assert_eq!(body.len(), 1, "{emits:?}");
+    let handoff = &body["next_session"];
+    assert_eq!(handoff["resume"].as_str(), resume, "{emits:?}");
+    handoff["request_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .expect("private request id")
+        .to_owned()
+}
+
+// Synthetic lifecycle fixtures do not submit a command or simulate outgoing
+// wire traffic. Seed the pending handoff, then inject only recorder frames.
+fn inject_fresh_replacement(engine: &mut Engine, old: &str, new: &str) {
+    let request_id = "fixture-private-handoff";
+    let pending = engine.lua().create_table().unwrap();
+    pending.set("operation", "new").unwrap();
+    pending.set("request_id", request_id).unwrap();
+    let state = engine.state_table().expect("state");
+    state.set("session_switch_supported", true).unwrap();
+    state.set("pending_session_transition", pending).unwrap();
+    accept_new_session(engine, old, new, request_id);
 }
 
 fn fixture_session_start(engine: &mut Engine, session: &str) {
-    dispatch_event(
+    inject_recorder_frame(
         engine,
         json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": session }),
     );
 }
 
+fn inject_recorder_frame(engine: &mut Engine, body: JsonValue) {
+    chat_harness::dispatch_event_from(engine, "sessions", body);
+}
+
 fn fixture_session_end(engine: &mut Engine, session: &str) {
-    dispatch_event(
+    inject_recorder_frame(
         engine,
         json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": session }),
     );
@@ -99,9 +133,9 @@ fn assert_selected_session(engine: &mut Engine, session: &str) {
 
 fn accept_new_session(engine: &mut Engine, old: &str, new: &str, request_id: &str) {
     fixture_session_end(engine, old);
-    dispatch_event(
+    inject_recorder_frame(
         engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": new, "request_id": request_id }),
+        json!({ "kind": "sessions.session_start", "producer_id": "replacement-recorder", "session_id": new, "request_id": request_id }),
     );
     assert_selected_session(engine, new);
 }
@@ -710,14 +744,7 @@ fn context_bar_first_display_preserves_slots_through_data_order_and_resize() {
                         "latest_response_usage": { "kind": "completed_response", "total_tokens": 0 }
                     }),
                 ),
-                4 => {
-                    dispatch_event(
-                        &mut engine,
-                        json!({ "kind": "input.submit", "value": "/new" }),
-                    );
-                    let request_id = session_request_id(&mut engine, "sessions.new_request");
-                    accept_new_session(&mut engine, "meter-old", "meter-new", &request_id);
-                }
+                4 => inject_fresh_replacement(&mut engine, "meter-old", "meter-new"),
                 5 | 6 => {
                     activate_conversation(&mut engine, "meter-resume");
                     let mut projection = json!({ "messages": [] });
@@ -1000,41 +1027,11 @@ fn slash_new_clears_session_owned_context_usage() {
     );
     assert!(render_str(&mut engine).contains("63%"));
 
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "input.submit", "value": "/new" }),
-    );
-    let request_id = session_request_id(&mut engine, "sessions.new_request");
-    accept_new_session(&mut engine, "old", "new", &request_id);
+    inject_fresh_replacement(&mut engine, "old", "new");
     let out = render_str(&mut engine);
     assert!(
         !out.contains("63%"),
         "a fresh session must not display the previous session's context usage: {out:?}"
-    );
-}
-
-#[test]
-fn slash_new_during_cooperative_resume_waits_for_takeover() {
-    let mut engine = Engine::new(80, 24).expect("engine");
-    load_chat_scenario(&mut engine);
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-1",
-            "from_resume": true, "resume_id": "opening-1" }),
-    );
-    assert!(render_snapshot(&mut engine).contains("loading session"));
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "input.submit", "value": "/new" }),
-    );
-    assert!(render_snapshot(&mut engine).contains("loading session"));
-    let request_id = session_request_id(&mut engine, "sessions.new_request");
-    accept_new_session(&mut engine, "resume-1", "replacement", &request_id);
-    let out = render_snapshot(&mut engine);
-    assert!(!out.contains("loading session"), "{out}");
-    assert!(
-        out.contains('╭'),
-        "the prompt returns on actual takeover: {out}"
     );
 }
 
@@ -1636,14 +1633,7 @@ fn replay_preserves_results_but_new_session_selects_a_fresh_conversation() {
             "status": "success",
         }),
     );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_end", "producer_id": "fixture-sessions", "session_id": "fixture-replay" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "new" }),
-    );
+    inject_fresh_replacement(&mut engine, "fixture-replay", "new");
     fixture_assistant_completed(
         &mut engine,
         None,
@@ -2404,9 +2394,9 @@ fn ctrl_d_exits() {
 }
 
 #[test]
-fn slash_new_clears_transcript_and_mints_new_session() {
+fn private_new_keeps_transcript_until_replacement_opens() {
     let mut engine = Engine::new(80, 24).expect("engine");
-    load_chat_scenario(&mut engine);
+    load_private_chat_scenario(&mut engine);
     fixture_session_start(&mut engine, "old");
     let _ = render_str(&mut engine);
 
@@ -2420,39 +2410,10 @@ fn slash_new_clears_transcript_and_mints_new_session() {
     }
     let _ = engine.take_emit_queue();
     engine.handle_key(key("enter")).expect("enter");
-    let emits = engine.take_emit_queue();
-    // `/new` must cancel any in-flight work AND mint a brand-new
-    // on-disk session — without the latter, every submit kept landing
-    // in the same jsonl no matter how many times the user typed `/new`,
-    // so the picker only ever showed one growing entry. The egress is
-    // chat.interrupt_all (kills graphs/pending tool calls) +
-    // sessions.new_request (the example agent's sessions module mints a
-    // fresh id and runs end → swap → start in-process).
-    assert_eq!(
-        emits.len(),
-        2,
-        "expected interrupt_all + sessions.new_request egress, got {emits:?}"
-    );
-    let kinds: Vec<_> = emits
-        .iter()
-        .map(|(_, b)| b.get("kind").and_then(|v| v.as_str()).unwrap_or(""))
-        .collect();
-    assert!(
-        kinds.contains(&"chat.interrupt_all"),
-        "missing chat.interrupt_all in {kinds:?}"
-    );
-    assert!(
-        kinds.contains(&"sessions.new_request"),
-        "missing sessions.new_request in {kinds:?}"
-    );
-
-    let request_id = emits
-        .iter()
-        .find(|(_, body)| body["kind"] == "sessions.new_request")
-        .and_then(|(_, body)| body["request_id"].as_str())
-        .expect("request id");
+    let request_id = take_private_switch(&mut engine, None);
+    assert!(render_snapshot(&mut engine).contains("previous"));
     accept_new_session(&mut engine, "old", "new", &request_id);
-    let out = render_str(&mut engine);
+    let out = render_snapshot(&mut engine);
     assert!(
         !out.contains("previous"),
         "transcript should be cleared after /new: {out:?}"
@@ -2460,55 +2421,7 @@ fn slash_new_clears_transcript_and_mints_new_session() {
 }
 
 #[test]
-fn failed_new_retains_transcript_and_ignores_late_acknowledgements() {
-    let mut engine = Engine::new(100, 24).expect("engine");
-    engine.load_scenario(&chat_lua_source()).expect("load");
-    fixture_session_start(&mut engine, "old");
-    let _ = render_str(&mut engine);
-    fixture_message(&mut engine, "user", "authoritative old transcript");
-
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "input.submit", "value": "/new" }),
-    );
-    let request_id = session_request_id(&mut engine, "sessions.new_request");
-    let _ = render_str(&mut engine);
-    assert!(engine.snapshot().contains("authoritative old transcript"));
-
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "new",
-            "request_id": "stale-request", "message": "stale failure" }),
-    );
-    let _ = render_str(&mut engine);
-    assert!(engine.snapshot().contains("authoritative old transcript"));
-
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "new",
-            "request_id": request_id, "message": "disk unavailable" }),
-    );
-    let _ = render_str(&mut engine);
-    let failed = engine.snapshot();
-    assert!(failed.contains("authoritative old transcript"), "{failed}");
-    assert!(
-        failed.contains("Session switch failed") && failed.contains("disk unavailable"),
-        "{failed}"
-    );
-
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "late-session",
-            "request_id": request_id }),
-    );
-    let _ = render_str(&mut engine);
-    let late = engine.snapshot();
-    assert!(late.contains("authoritative old transcript"), "{late}");
-    assert_selected_session(&mut engine, "old");
-}
-
-#[test]
-fn rejected_replacement_preserves_active_resume_guard() {
+fn mismatched_failure_preserves_cold_resume_guard() {
     let mut engine = Engine::new(100, 24).expect("engine");
     load_chat_scenario(&mut engine);
     let _ = render_str(&mut engine);
@@ -2517,29 +2430,13 @@ fn rejected_replacement_preserves_active_resume_guard() {
         json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "saved",
             "from_resume": true, "request_id": "cold-request", "resume_id": "opening" }),
     );
-    let _ = engine.take_emit_queue();
-    dispatch_event(
+    inject_recorder_frame(
         &mut engine,
-        json!({ "kind": "input.submit", "value": "/new" }),
-    );
-    let effects = engine.take_emit_queue();
-    assert_eq!(
-        effects.len(),
-        1,
-        "replacement is not an interrupt: {effects:?}"
-    );
-    assert_eq!(effects[0].1["kind"], "sessions.new_request");
-    let request_id = &effects[0].1["request_id"];
-    for failure in [
-        json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "new",
-            "request_id": request_id, "message": "disk unavailable" }),
         json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "resume",
             "session_id": "saved", "request_id": "cold-request", "resume_id": "stale",
             "message": "stale failure" }),
-    ] {
-        dispatch_event(&mut engine, failure);
-        assert!(render_snapshot(&mut engine).contains("loading session"));
-    }
+    );
+    assert!(render_snapshot(&mut engine).contains("loading session"));
     let state = engine.state_table().expect("state");
     assert_eq!(
         state
@@ -2601,17 +2498,7 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
     let mut engine = Engine::new(100, 30).expect("engine");
     load_chat_scenario(&mut engine);
     let _ = render_str(&mut engine);
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "session-old" }),
-    );
-
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "input.submit", "value": "/resume resume-a" }),
-    );
-    let resume_id = session_request_id(&mut engine, "sessions.resume_request");
-    fixture_session_end(&mut engine, "session-old");
+    let resume_id = "cold-opening-request";
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-a",
@@ -2623,12 +2510,7 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
             "request_id": resume_id, "resume_id": "fixture-opening" }),
     );
 
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "input.submit", "value": "/new" }),
-    );
-    let new_id = session_request_id(&mut engine, "sessions.new_request");
-    accept_new_session(&mut engine, "resume-a", "session-b", &new_id);
+    inject_fresh_replacement(&mut engine, "resume-a", "session-b");
     activate_conversation(&mut engine, "conversation-b");
     append_canonical_message(
         &mut engine,
@@ -2699,17 +2581,14 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
 
 #[test]
 fn session_acquisition_is_single_flight_and_releases_on_acceptance_or_failure() {
-    let env = ResumeEnv::new();
-    let picker_target = "deadbeef-aaaa-4bbb-8ccc-000000000001";
-    env.write_session(picker_target, "2026-05-04T12:00:00.000Z", Some("seed"));
     let mut engine = Engine::new(100, 24).expect("engine");
-    load_chat_scenario(&mut engine);
+    load_private_chat_scenario(&mut engine);
     fixture_session_start(&mut engine, "old");
     dispatch_event(
         &mut engine,
         json!({ "kind": "input.submit", "value": "/resume selected" }),
     );
-    let selected_request = session_request_id(&mut engine, "sessions.resume_request");
+    let selected_request = take_private_switch(&mut engine, Some("selected"));
 
     for text in ["/resume missing", "/new", "do not send to old", "/resume"] {
         dispatch_event(
@@ -2721,12 +2600,14 @@ fn session_acquisition_is_single_flight_and_releases_on_acceptance_or_failure() 
             "unexpected egress for {text}"
         );
     }
-    let snapshot = render_snapshot(&mut engine);
-    assert!(snapshot.contains("seed"), "picker did not open: {snapshot}");
-    engine.handle_key(key("enter")).expect("picker Enter");
     assert!(
-        engine.take_emit_queue().is_empty(),
-        "picker bypassed single flight"
+        engine
+            .state_table()
+            .expect("state")
+            .get::<mlua::Value>("popup")
+            .unwrap()
+            .is_nil(),
+        "private handoff must block picker input too"
     );
 
     fixture_session_end(&mut engine, "old");
@@ -2735,15 +2616,15 @@ fn session_acquisition_is_single_flight_and_releases_on_acceptance_or_failure() 
         json!({ "kind": "input.submit", "value": "do not send between end and start" }),
     );
     assert!(engine.take_emit_queue().is_empty());
-    dispatch_event(
+    inject_recorder_frame(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "selected",
+        json!({ "kind": "sessions.session_start", "producer_id": "replacement-recorder", "session_id": "selected",
         "from_resume": true, "request_id": selected_request, "resume_id": "selected-opening" }),
     );
     assert_selected_session(&mut engine, "selected");
-    dispatch_event(
+    inject_recorder_frame(
         &mut engine,
-        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "selected",
+        json!({ "kind": "sessions.resume_done", "producer_id": "replacement-recorder", "session_id": "selected",
         "request_id": selected_request, "resume_id": "selected-opening", "replayed": 0 }),
     );
 
@@ -2751,10 +2632,11 @@ fn session_acquisition_is_single_flight_and_releases_on_acceptance_or_failure() 
         &mut engine,
         json!({ "kind": "input.submit", "value": "/resume missing" }),
     );
-    let missing_request = session_request_id(&mut engine, "sessions.resume_request");
-    dispatch_event(
+    let missing_request = take_private_switch(&mut engine, Some("missing"));
+    chat_harness::dispatch_event_from(
         &mut engine,
-        json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "session_id": "missing",
+        "frontend",
+        json!({ "kind": "frontend.switch_preflight_rejected", "producer_id": "replacement-recorder", "session_id": "missing",
         "operation": "resume", "request_id": missing_request, "message": "session does not exist" }),
     );
     assert_selected_session(&mut engine, "selected");
@@ -2774,16 +2656,7 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
     let mut engine = Engine::new(100, 24).expect("engine");
     load_chat_scenario(&mut engine);
     let _ = render_str(&mut engine);
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "session-old" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "input.submit", "value": "/resume resume-a" }),
-    );
-    let request_id = session_request_id(&mut engine, "sessions.resume_request");
-    fixture_session_end(&mut engine, "session-old");
+    let request_id = "cold-opening-request";
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-a",
@@ -2881,14 +2754,7 @@ fn slash_new_clears_panel_runs() {
         "run-panel header should appear pre-/new: {out:?}"
     );
 
-    // /new + Enter.
-    for ch in "/new".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    let _ = engine.take_emit_queue();
-    engine.handle_key(key("enter")).expect("enter");
-    let request_id = session_request_id(&mut engine, "sessions.new_request");
-    accept_new_session(&mut engine, "old", "new", &request_id);
+    inject_fresh_replacement(&mut engine, "old", "new");
     let out = render_str(&mut engine);
     assert!(
         !out.contains("run-aaaa"),
@@ -7343,12 +7209,7 @@ fn session_transition_clears_session_usage_but_keeps_account_usage() {
         "{before}"
     );
 
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "input.submit", "value": "/new" }),
-    );
-    let request_id = session_request_id(&mut engine, "sessions.new_request");
-    accept_new_session(&mut engine, "old", "new", &request_id);
+    inject_fresh_replacement(&mut engine, "old", "new");
     let after = render_snapshot(&mut engine);
     assert!(
         after.contains("free"),
@@ -7798,10 +7659,8 @@ fn model_picker_arrow_navigation_keeps_cursor_visible() {
 // ============================================================
 //
 // The picker reads from `$NEFOR_DATA_DIR/sessions/` (overridable via
-// env var, set per-test for isolation). Selecting a row emits a
-// `sessions.resume_request { session_id }` envelope onto the NCP bus —
-// no process exit, no sidechannel file. The example agent's `sessions` Lua
-// module subscribes to that kind and runs the in-process swap.
+// env var, set per-test for isolation). Selecting a row emits a private
+// next_session handoff while the TUI stays alive.
 //
 // Test isolation: each test creates a tempdir, sets NEFOR_DATA_DIR to
 // it, and tears it down on completion. Env var manipulation is
@@ -7907,13 +7766,11 @@ fn slash_resume_opens_session_picker_popup() {
     );
 
     let mut engine = Engine::new(120, 30).expect("engine");
-    load_chat_scenario(&mut engine);
+    load_private_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "active");
     let _ = render_str(&mut engine);
 
-    for ch in "/resume".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    engine.handle_key(key("enter")).expect("enter");
+    submit_text(&mut engine, "/resume");
     let out = render_str(&mut engine);
     assert!(
         out.contains("resume a session"),
@@ -7931,13 +7788,9 @@ fn session_picker_lists_recent_sessions_with_preview() {
     );
 
     let mut engine = Engine::new(120, 30).expect("engine");
-    load_chat_scenario(&mut engine);
-    let _ = render_str(&mut engine);
-
-    for ch in "/resume".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    engine.handle_key(key("enter")).expect("enter");
+    load_private_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "active");
+    submit_text(&mut engine, "/resume");
     let out = render_str(&mut engine);
 
     // The preview text from the first user message must surface.
@@ -7970,13 +7823,9 @@ fn session_picker_skips_empty_recent_sessions_until_it_finds_resumable_ones() {
     }
 
     let mut engine = Engine::new(120, 30).expect("engine");
-    load_chat_scenario(&mut engine);
-    let _ = render_str(&mut engine);
-
-    for ch in "/resume".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    engine.handle_key(key("enter")).expect("enter");
+    load_private_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "active");
+    submit_text(&mut engine, "/resume");
     let out = render_str(&mut engine);
 
     assert!(
@@ -7987,15 +7836,13 @@ fn session_picker_skips_empty_recent_sessions_until_it_finds_resumable_ones() {
 
 #[test]
 fn resume_keeps_tui_alive() {
-    // Picker selection must NOT terminate the TUI process. Instead it
-    // emits a `sessions.resume_request { session_id }` envelope onto the
-    // bus; the example agent's sessions module owns the in-process swap.
     let env = ResumeEnv::new();
     let session_id = "abcd1234-5678-9012-3456-7890abcdef00";
     env.write_session(session_id, "2026-05-01T10:00:00.000Z", Some("anything"));
 
     let mut engine = Engine::new(120, 30).expect("engine");
-    load_chat_scenario(&mut engine);
+    load_private_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "active");
     let _ = render_str(&mut engine);
 
     for ch in "/resume".chars() {
@@ -8015,16 +7862,7 @@ fn resume_keeps_tui_alive() {
         "picker selection must NOT terminate the TUI process",
     );
 
-    let emits = engine.take_emit_queue();
-    let request = emits
-        .iter()
-        .find(|(_, b)| b.get("kind").and_then(|v| v.as_str()) == Some("sessions.resume_request"));
-    let (_, body) = request.expect("expected sessions.resume_request egress");
-    assert_eq!(
-        body.get("session_id").and_then(|v| v.as_str()),
-        Some(session_id),
-        "resume_request must carry the chosen session id",
-    );
+    take_private_switch(&mut engine, Some(session_id));
 }
 
 #[test]
@@ -8037,7 +7875,8 @@ fn session_picker_escape_cancels_without_emitting() {
     );
 
     let mut engine = Engine::new(120, 30).expect("engine");
-    load_chat_scenario(&mut engine);
+    load_private_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "active");
     let _ = render_str(&mut engine);
 
     for ch in "/resume".chars() {
@@ -8051,23 +7890,19 @@ fn session_picker_escape_cancels_without_emitting() {
     assert!(!engine.exit_requested(), "escape must not exit");
     let emits = engine.take_emit_queue();
     assert!(
-        !emits.iter().any(|(_, b)| {
-            b.get("kind").and_then(|v| v.as_str()) == Some("sessions.resume_request")
-        }),
-        "escape must not emit sessions.resume_request",
+        emits.is_empty(),
+        "escape must not emit a handoff: {emits:?}"
     );
+    assert!(!render_snapshot(&mut engine).contains("resume a session"));
 }
 
 #[test]
-fn slash_resume_with_arg_emits_resume_request() {
-    // `/resume <id>` is the bypass-picker path: emit the resume_request
-    // straight onto the bus, no popup. The TUI process stays alive —
-    // the example agent's sessions module runs the swap in-process.
-    let _env = ResumeEnv::new();
+fn private_resume_with_arg_emits_handoff_without_picker() {
     let session_id = "feedface-0000-0000-0000-000000000000";
 
     let mut engine = Engine::new(120, 30).expect("engine");
-    load_chat_scenario(&mut engine);
+    load_private_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "active");
     let _ = render_str(&mut engine);
 
     let cmd = format!("/resume {session_id}");
@@ -8088,15 +7923,8 @@ fn slash_resume_with_arg_emits_resume_request() {
         !engine.exit_requested(),
         "/resume <id> must NOT terminate the TUI",
     );
-    let emits = engine.take_emit_queue();
-    let req = emits
-        .iter()
-        .find(|(_, b)| b.get("kind").and_then(|v| v.as_str()) == Some("sessions.resume_request"));
-    let (_, body) = req.expect("expected sessions.resume_request egress");
-    assert_eq!(
-        body.get("session_id").and_then(|v| v.as_str()),
-        Some(session_id),
-    );
+    take_private_switch(&mut engine, Some(session_id));
+    assert!(!render_snapshot(&mut engine).contains("resume a session"));
 }
 
 /// Toast slide animation: the text inside the banner translates
@@ -8173,13 +8001,9 @@ fn chat_toast_slides_horizontally_during_enter() {
 // Resume / session lifecycle from the TUI's perspective
 // ──────────────────────────────────────────────────────────────────────────
 //
-// These tests pin the chat-side handling of the four control envelopes the
-// example agent `sessions` module emits — `sessions.session_end`,
-// `sessions.session_start`, `sessions.resume_done` (broadcast events) — and
-// the canonical user-message round trip. The earlier
-// tests in this file cover the egress side (`/resume <id>` → emits
-// `sessions.resume_request`); these cover the ingress side (the bus
-// envelopes flow back into chat.lua).
+// These tests inject recorder lifecycle frames separately from the TUI's
+// outgoing private handoff and ordinary input. They exercise the reducer
+// and the canonical user-message round trip without starting a recorder.
 //
 // Why the dedicated section: the resume path has had subtle bugs (transcript
 // stayed empty after pick, replayed deltas re-streamed in real time, first
@@ -8191,15 +8015,12 @@ fn chat_toast_slides_horizontally_during_enter() {
 /// Text submitted during acquisition must not go to the old session. An
 /// explicit submit after the matching start goes to the replacement.
 #[test]
-fn slash_new_then_submit_shows_user_message_after_lifecycle_round_trip() {
+fn private_new_then_submit_shows_user_message_after_lifecycle_round_trip() {
     let mut engine = Engine::new(80, 24).expect("engine");
-    load_chat_scenario(&mut engine);
+    load_private_chat_scenario(&mut engine);
     fixture_session_start(&mut engine, "old-id");
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "input.submit", "value": "/new" }),
-    );
-    let request_id = session_request_id(&mut engine, "sessions.new_request");
+    submit_text(&mut engine, "/new");
+    let request_id = take_private_switch(&mut engine, None);
     dispatch_event(
         &mut engine,
         json!({ "kind": "input.submit", "value": "hello" }),
@@ -8354,7 +8175,7 @@ fn picker_preserves_transcript_until_resume_is_accepted() {
     env.write_session(target, "2026-05-04T12:00:00.000Z", Some("seed"));
 
     let mut engine = Engine::new(120, 30).expect("engine");
-    load_chat_scenario(&mut engine);
+    load_private_chat_scenario(&mut engine);
     fixture_session_start(&mut engine, "old");
     let _ = render_str(&mut engine);
 
@@ -8370,20 +8191,20 @@ fn picker_preserves_transcript_until_resume_is_accepted() {
     let _ = render_str(&mut engine);
     let _ = engine.take_emit_queue();
     engine.handle_key(key("enter")).expect("enter pick");
-    let request_id = session_request_id(&mut engine, "sessions.resume_request");
+    let request_id = take_private_switch(&mut engine, Some(target));
     assert!(render_snapshot(&mut engine).contains("old-content"));
     fixture_session_end(&mut engine, "old");
-    dispatch_event(
+    inject_recorder_frame(
         &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": target,
+        json!({ "kind": "sessions.session_start", "producer_id": "replacement-recorder", "session_id": target,
             "from_resume": true, "resume_id": "fixture-opening", "request_id": request_id }),
     );
     assert_selected_session(&mut engine, target);
     assert!(render_snapshot(&mut engine).contains("loading session"));
-    dispatch_event(
+    inject_recorder_frame(
         &mut engine,
-        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": target,
-            "resume_id": "fixture-opening", "request_id": request_id }),
+        json!({ "kind": "sessions.resume_done", "producer_id": "replacement-recorder", "session_id": target,
+            "resume_id": "fixture-opening", "request_id": request_id, "replayed": 0 }),
     );
     let out = render_snapshot(&mut engine);
     assert!(
@@ -8416,14 +8237,8 @@ fn slash_new_clears_pending_user_echo_so_repeated_text_is_not_swallowed() {
     let _ = engine.take_emit_queue();
     let _ = render_str(&mut engine);
 
-    // `/new` BEFORE the orchestrator's echo arrives, so the marker is
-    // stranded. Then submit the same text after acceptance.
-    for ch in "/new".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    engine.handle_key(key("enter")).expect("enter");
-    let request_id = session_request_id(&mut engine, "sessions.new_request");
-    accept_new_session(&mut engine, "old", "new", &request_id);
+    // Replace the session before the echo arrives, then submit the same text.
+    inject_fresh_replacement(&mut engine, "old", "new");
     let _ = render_str(&mut engine);
 
     // Second submit, identical text — different new session, NOT a
@@ -8449,37 +8264,6 @@ fn slash_new_clears_pending_user_echo_so_repeated_text_is_not_swallowed() {
     );
 }
 
-/// `/new` egress contract: cancels in-flight work AND mints a new on-disk
-/// session. Already covered by `slash_new_clears_transcript_and_mints_new_session`
-/// at the top of this file; this companion test pins the absence of stale
-/// emits — `/new` must NOT emit `sessions.resume_request` (that's the
-/// /resume path).
-#[test]
-fn slash_new_does_not_emit_resume_request() {
-    let mut engine = Engine::new(80, 24).expect("engine");
-    load_chat_scenario(&mut engine);
-    let _ = render_str(&mut engine);
-
-    for ch in "/new".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    engine.handle_key(key("enter")).expect("enter");
-    let emits = engine.take_emit_queue();
-
-    let kinds: Vec<_> = emits
-        .iter()
-        .map(|(_, b)| b.get("kind").and_then(|v| v.as_str()).unwrap_or(""))
-        .collect();
-    assert!(
-        !kinds.contains(&"sessions.resume_request"),
-        "/new must not emit sessions.resume_request; got {kinds:?}",
-    );
-    assert!(
-        kinds.contains(&"sessions.new_request"),
-        "/new must emit sessions.new_request; got {kinds:?}",
-    );
-}
-
 /// User flow with prior content, then `/new`, then immediate submit.
 /// Mimics the production scenario the user reported: had one session,
 /// switched to a new one, typed a prompt, first message didn't display.
@@ -8497,17 +8281,8 @@ fn realistic_new_flow_with_prior_content_displays_first_message() {
     fixture_message(&mut engine, "assistant", "old-reply");
     let _ = render_str(&mut engine);
 
-    // `/new` → emits chat.interrupt_all + sessions.new_request.
-    for ch in "/new".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    engine.handle_key(key("enter")).expect("enter");
-    let _ = render_str(&mut engine);
-
-    // Lifecycle catches up FIRST (engine is fast → events arrive before
-    // the user finishes typing the next prompt).
-    let request_id = session_request_id(&mut engine, "sessions.new_request");
-    accept_new_session(&mut engine, "old", "new", &request_id);
+    // Complete the private replacement before typing the next prompt.
+    inject_fresh_replacement(&mut engine, "old", "new");
     let _ = render_str(&mut engine);
 
     // Old content is gone.
@@ -8666,6 +8441,7 @@ fn first_submit_after_slash_new_renders_user_message_when_tool_call_follows() {
     let _ = render_str(&mut engine);
 
     // Step 1: first session, first submit.
+    fixture_session_start(&mut engine, "boot");
     for ch in "old-prompt".chars() {
         engine.handle_key(key(&ch.to_string())).expect("type");
     }
@@ -8685,13 +8461,8 @@ fn first_submit_after_slash_new_renders_user_message_when_tool_call_follows() {
         "boot session must show user message:\n{first}"
     );
 
-    // Step 2: /new receives session_end and session_start.
-    for ch in "/new".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    engine.handle_key(key("enter")).expect("enter");
-    let request_id = session_request_id(&mut engine, "sessions.new_request");
-    accept_new_session(&mut engine, "boot", "new", &request_id);
+    // Step 2: the old recorder retires and the replacement opens.
+    inject_fresh_replacement(&mut engine, "boot", "new");
     let _ = render_str(&mut engine);
     let mid = engine.snapshot();
     assert!(
@@ -8831,7 +8602,6 @@ fn popup_paints_opaque_background_over_transcript() {
     }
 }
 
-/// `/clear` is an alias for `/new`. Same egress, same lifecycle expectations.
 /// Submitting a chat message must re-pin the transcript to the bottom
 /// even when the user had scrolled up to read older context. Without
 /// this, `stick_to = "end"` only auto-follows new content while
@@ -9075,25 +8845,12 @@ fn streaming_deltas_do_not_yank_user_back_to_bottom_when_scrolled_up() {
 }
 
 #[test]
-fn slash_clear_is_alias_for_slash_new() {
+fn private_slash_clear_requests_a_fresh_session() {
     let mut engine = Engine::new(80, 24).expect("engine");
-    load_chat_scenario(&mut engine);
-    let _ = render_str(&mut engine);
-
-    for ch in "/clear".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    engine.handle_key(key("enter")).expect("enter");
-    let emits = engine.take_emit_queue();
-
-    let kinds: Vec<_> = emits
-        .iter()
-        .map(|(_, b)| b.get("kind").and_then(|v| v.as_str()).unwrap_or(""))
-        .collect();
-    assert!(
-        kinds.contains(&"chat.interrupt_all") && kinds.contains(&"sessions.new_request"),
-        "/clear must emit interrupt_all + new_request like /new; got {kinds:?}",
-    );
+    load_private_chat_scenario(&mut engine);
+    fixture_session_start(&mut engine, "active");
+    submit_text(&mut engine, "/clear");
+    take_private_switch(&mut engine, None);
 }
 
 // ── persistent input history (issue #39) ────────────────────────────
@@ -10871,13 +10628,7 @@ fn slash_new_collapses_stale_scroll_region() {
         "precondition: overflowing transcript did not render its tail: {before:?}"
     );
 
-    // Reset via /new.
-    for ch in "/new".chars() {
-        engine.handle_key(key(&ch.to_string())).expect("type");
-    }
-    engine.handle_key(key("enter")).expect("enter");
-    let request_id = session_request_id(&mut engine, "sessions.new_request");
-    accept_new_session(&mut engine, "old", "new", &request_id);
+    inject_fresh_replacement(&mut engine, "old", "new");
     let _ = render_str(&mut engine);
     let after = engine.snapshot();
 
@@ -13034,7 +12785,8 @@ fn run_chat_controller_differential(mutate: bool) -> Result<u64, String> {
 fn extracted_chat_controller_matches_frozen_pre_extraction_reducer_after_every_step() {
     let steps = run_chat_controller_differential(false).expect("differential fixture");
     assert!(
-        steps >= 50,
+        // Session switch and replay correlation now have separate private/cold tests.
+        steps >= 40,
         "fixture should exercise representative sequences"
     );
 }

@@ -42,13 +42,6 @@ fn lua_string(path: &Path) -> String {
     serde_json::to_string(&path.display().to_string()).expect("path is JSON-encodable")
 }
 
-fn write_empty_session_fixture(data_dir: &Path, session_id: &str) {
-    let sessions_dir = data_dir.join("sessions");
-    std::fs::create_dir_all(&sessions_dir).expect("create sessions fixture directory");
-    std::fs::write(sessions_dir.join(format!("{session_id}.jsonl")), "")
-        .expect("write empty session fixture");
-}
-
 fn write_session_fixture(data_dir: &Path) {
     let sessions_dir = data_dir.join("sessions");
     std::fs::create_dir_all(&sessions_dir).expect("create sessions fixture directory");
@@ -153,7 +146,9 @@ fn engine_init_source(root: &Path) -> String {
         local ncp = require("core.ncp")
         local actor = require("core.actor")
         local sessions = assert(require("libs.sessions").new {{ root = nefor.fs.data_root() .. "/sessions" }})
-        resume_session = sessions.resume
+        local function boot() assert(sessions.init("cooperative-resume")) end
+        nefor.bus.on_event("fixture.begin", boot)
+        boot_session = boot
 
         function dispatch(current_log) ncp.dispatch(current_log) end
         function invoke_from_plugin(source, payload)
@@ -167,7 +162,6 @@ fn engine_init_source(root: &Path) -> String {
         actor.spawn(sessions)
         actor.spawn(require("libs.conversation-manager.runtime").build())
         actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({{ "nefor-tui" }}))
-        sessions.init()
         "#
     )
 }
@@ -320,7 +314,7 @@ async fn cooperative_resume_rebuilds_tui_across_multiple_replay_chunks() {
         &mut writer,
         json!({
             "type": "event",
-            "body": { "kind": "sessions.resume_request", "session_id": SESSION_ID }
+            "body": { "kind": "fixture.begin" }
         }),
     )
     .await;
@@ -505,16 +499,11 @@ async fn cooperative_resume_rebuilds_tui_across_multiple_replay_chunks() {
             .all(|pair| pair[0].1 == pair[1].1),
         "progress total must stay stable: {progress_values:?}"
     );
-    let session_end = lifecycle
-        .iter()
-        .position(|kind| kind == "sessions.session_end")
-        .expect("session_end lifecycle event");
+    assert!(!lifecycle.iter().any(|kind| kind == "sessions.session_end"));
     let start = lifecycle
         .iter()
-        .enumerate()
-        .skip(session_end + 1)
-        .find_map(|(index, kind)| (kind == "sessions.session_start").then_some(index))
-        .expect("resumed session_start lifecycle event");
+        .position(|kind| kind == "sessions.session_start")
+        .expect("cold session_start lifecycle event");
     let loading = lifecycle
         .iter()
         .position(|kind| kind == "sessions.resume_loading")
@@ -527,9 +516,7 @@ async fn cooperative_resume_rebuilds_tui_across_multiple_replay_chunks() {
         .iter()
         .position(|kind| kind == "sessions.resume_done")
         .expect("resume_done lifecycle event");
-    assert!(
-        session_end < start && start < loading && loading < first_replay && first_replay < done
-    );
+    assert!(start < loading && loading < first_replay && first_replay < done);
     let last_replay_end = lifecycle
         .iter()
         .rposition(|kind| kind == "sessions.replay.end")
@@ -571,95 +558,6 @@ async fn cooperative_resume_rebuilds_tui_across_multiple_replay_chunks() {
         .await
         .expect("broker cleanup timed out")
         .expect("broker task panicked");
-}
-
-#[test]
-fn switching_sessions_between_chunks_cancels_the_stale_replay() {
-    let root = repo_root();
-    let data_dir = TempDir::new().expect("engine data tempdir");
-    write_session_fixture(data_dir.path());
-    write_empty_session_fixture(data_dir.path(), "replacement-session");
-
-    let shared = Arc::new(Mutex::new(BrokerShared::new()));
-    let bus = Arc::new(EventBus::new());
-    let plugins = Arc::new(Mutex::new(PluginRegistry::new()));
-    let ops: Arc<dyn EngineOps> = Arc::new(BrokerOps::new(shared));
-    let host = LuaHost::new(
-        bus,
-        plugins,
-        ops,
-        DataDir::new(data_dir.path().to_path_buf()),
-    )
-    .expect("create real engine LuaHost");
-    host.exec_str(
-        "cooperative-cancellation-init.lua",
-        &engine_init_source(&root),
-    )
-    .expect("load engine Lua composition");
-    host.exec_str(
-        "cooperative-cancellation-observer.lua",
-        r#"
-        _cancel_trace = {}
-        local real_send = nefor.engine.send
-        nefor.engine.send = function(payload, target)
-          local decoded = nefor.json.decode(payload)
-          local body = decoded.body or {}
-          if body.kind == "conversation.fact.recorded"
-              or body.kind == "sessions.replay.start"
-              or body.kind == "sessions.replay.end"
-              or body.kind == "sessions.resume_done" then
-            _cancel_trace[#_cancel_trace + 1] = {
-              kind = body.kind,
-              session_id = body.session_id,
-              text = body.text,
-            }
-          end
-          real_send(payload, target)
-        end
-        resume_session("cooperative-resume")
-        "#,
-    )
-    .expect("start first cooperative replay");
-
-    assert!(
-        host.run_one_cooperative_task()
-            .expect("run first replay chunk"),
-        "large fixture must schedule a first chunk"
-    );
-    host.exec_str(
-        "cooperative-cancellation-switch.lua",
-        r#"resume_session("replacement-session")"#,
-    )
-    .expect("switch sessions between replay chunks");
-    while host
-        .run_one_cooperative_task()
-        .expect("drain stale cooperative callback")
-    {}
-
-    host.exec_str(
-        "cooperative-cancellation-assert.lua",
-        r#"
-        local first_messages = 0
-        local first_starts = 0
-        local first_ends = 0
-        local replacement_done = false
-        for _, event in ipairs(_cancel_trace) do
-          if event.kind == "conversation.fact.recorded" then
-            first_messages = first_messages + 1
-          elseif event.session_id == "cooperative-resume" and event.kind == "sessions.replay.start" then
-            first_starts = first_starts + 1
-          elseif event.session_id == "cooperative-resume" and event.kind == "sessions.replay.end" then
-            first_ends = first_ends + 1
-          elseif event.session_id == "replacement-session" and event.kind == "sessions.resume_done" then
-            replacement_done = true
-          end
-        end
-        assert(first_messages == 64, "stale replay must stop after its completed first chunk")
-        assert(first_starts == 1 and first_ends == 1, "stale replay must leave one balanced frame")
-        assert(replacement_done, "replacement resume must complete")
-        "#,
-    )
-    .expect("assert cancellation trace");
 }
 
 async fn observe_late_actors(fixture: &str) -> JsonValue {
@@ -755,7 +653,7 @@ async fn rejected_replayed_fact_is_diagnosed_without_reappending_the_fact() {
         nefor.bus.on_event("conversation-manager.diagnostic", function(entry)
           nefor.engine.deliver("nefor-tui", entry.payload)
         end)
-        resume_session("cooperative-resume")
+        boot_session()
     "#,
     )
     .expect("resume saved history");
@@ -1015,61 +913,27 @@ async fn witness_receipts(late: bool, reject_kind: &str) {
     assert_eq!(saw_projection, reject_kind.is_empty());
     let _ = tui.render_if_dirty().expect("render reconstructed TUI");
     assert!(!tui.snapshot().contains("rebuilding session"));
-    if saw_failure {
+    let failed_journal = saw_failure.then(|| {
         assert!(tui.snapshot().contains("Session switch failed"));
-        let failed_len = std::fs::metadata(&journal).unwrap().len();
-        tui.handle_paste("/new").expect("enter recovery command");
-        tui.handle_key(nefor_tui::input::KeyMessage {
-            name: "enter".into(),
-            mods: vec![],
-        })
-        .expect("submit recovery intent");
-        let effects = tui.take_emit_queue();
-        assert!(effects
-            .iter()
-            .any(|(_, body)| body["kind"] == "sessions.new_request"));
-        for (target, body) in effects {
-            send_line(
-                &mut peer,
-                json!({"type":"event", "target":target, "body":body}),
-            )
-            .await;
-        }
-        let mut recovered = false;
-        loop {
-            let env = read_line(&mut peer_read).await;
-            dispatch_to_tui(&mut tui, &env);
-            match kind(&env).as_str() {
-                "sessions.session_start" => {
-                    assert_ne!(env["body"]["session_id"], SESSION_ID);
-                    recovered = true;
-                }
-                "sessions.resume_done" | "sessions.replay.end" | "sessions.flush_done" => {
-                    panic!("failed opening must not invent completion, framing or flush: {env}");
-                }
-                "fixture.recovered" => break,
-                _ => {}
-            }
-        }
-        assert!(recovered);
-        let _ = tui.render_if_dirty().expect("render recovered TUI");
-        assert!(!tui.snapshot().contains("Session switch failed"));
-        let after = std::fs::read(&journal).unwrap();
+        let bytes = std::fs::read(&journal).unwrap();
         assert!(
-            after.starts_with(&prefix),
-            "already appended bytes are not rolled back"
+            bytes.starts_with(&prefix),
+            "saved bytes must not be rolled back"
         );
-        assert_eq!(
-            after.len() as u64,
-            failed_len,
-            "recovery cannot write to closed writer"
-        );
-    }
+        bytes
+    });
     shutdown.shutdown(0).await;
     tokio::time::timeout(Duration::from_secs(5), task)
         .await
         .unwrap()
         .unwrap();
+    if let Some(bytes) = failed_journal {
+        assert_eq!(
+            std::fs::read(&journal).unwrap(),
+            bytes,
+            "shutdown cannot write to a retired writer"
+        );
+    }
 }
 
 #[test]

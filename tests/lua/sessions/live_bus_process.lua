@@ -7,6 +7,7 @@ local data = nefor.fs.data_root()
 local sessions = assert(require("libs.sessions").new { root = data .. "/sessions" })
 local ncp = require("core.ncp")
 local cursor = 0
+local opened_id
 function dispatch(log)
   ncp.dispatch(log)
   local witness = assert(io.open(data .. "/bus.jsonl", "a"))
@@ -34,6 +35,9 @@ function invoke_from_plugin_batch(source, lines)
       emit("fixture", nil, protocol.replay_start { session_id = sessions.current_id() })
       emit("sessions", "fixture", protocol.replay_start { session_id = sessions.current_id() })
       emit("fixture", nil, { kind = "action.request", id = "durable-action" })
+      -- Previously these public events could swap the writer even without a frontend.
+      emit("fixture", nil, { kind = "sessions.new_request" })
+      emit("fixture", nil, { kind = "sessions.resume_request", session_id = opened_id })
       emit("fixture", nil, { kind = "chat.input.submit", submission_id = "first-input", text = "test" })
     end
   end
@@ -57,7 +61,7 @@ runtime.spawn {
     elseif event.kind == protocol.flush_done.kind then
       assert(require("libs.sessions.replay").original_broadcast_step(entry))
       assert(event.decoded.type == "event" and event.decoded.from == "sessions")
-      assert(event.body.producer_id == sessions.producer_id() and event.body.session_id == sessions.current_id())
+      assert(event.body.producer_id == sessions.producer_id() and event.body.session_id == opened_id and sessions.current_id() == opened_id)
       assert(event.body.request_id == "first-input" and not event.body.error)
       local file = assert(io.open(sessions.current_path(), "r"))
       local text = assert(file:read("*a"))
@@ -75,7 +79,7 @@ runtime.spawn {
     end
   end,
 }
-assert(sessions.init())
+opened_id = assert(sessions.init())
 nefor.plugins.spawn {
   name = "fixture-wire",
   command = { "/bin/sh", "-c", [=[printf '%s\n' 'private ingress' ' {  "body": { "id": "wire-1" }, "type": "event" } '; exec /bin/cat]=] },

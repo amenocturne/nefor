@@ -2542,7 +2542,8 @@ do
   fresh()
   owning_session = sessions.current_id()
   local stale_mag = invocation(owning_session, "lead", "r-stale/cap-1")
-  sessions.new()
+  sessions.handle_shutdown()
+  fresh()
   _test.calls_clear()
   invoke_tool_with_metadata("stale-mag", "mag-apply", {
     file = "never-loaded.mag",

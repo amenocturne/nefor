@@ -16,7 +16,8 @@ end
 local controller = require("libs.chat.controller")
 local handlers = controller.default_handlers()
 local function apply(kind, body, state) return handlers["sessions." .. kind](body, state) end
-local initial = { entries = {}, runs = {}, usage = {}, gate_mode = "safe" }
+-- Model a private replacement at the lifecycle reducer boundary, without a bus.
+local initial = { entries = {}, runs = {}, usage = {}, gate_mode = "safe", session_switch_supported = true }
 local fresh = apply("session_start", { session_id = "old", producer_id = "sessions-1" }, initial)
 local opening = { session_id = "selected", producer_id = "sessions-1",
   resume_id = "opening-1", from_resume = true, count = 100 }
@@ -27,9 +28,9 @@ local function with(patch)
   return result
 end
 local pending, effects = controller.lifecycle_context.request_session_resume(fresh, opening.session_id)
-assert(#effects == 1 and effects[1].kind == "send_to" and effects[1].target == "engine")
-local request = effects[1].body
-assert(request.kind == "sessions.resume_request" and request.session_id == opening.session_id)
+assert(#effects == 1)
+local request = effects[1]
+assert(request.kind == "session_switch" and request.session_id == opening.session_id)
 assert(type(request.request_id) == "string" and request.request_id ~= "")
 assert(request.request_id == pending.pending_session_transition.request_id and not pending.resume_loading)
 opening.request_id = request.request_id

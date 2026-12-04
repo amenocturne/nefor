@@ -72,7 +72,6 @@ local function stable(value, seen)
   if kind ~= "table" then
     if kind == "string" then
       value = value:gsub("chat%-submission%-%d+", "<submission>")
-      value = value:gsub("chat%-transition%-%d+", "<transition>")
       value = value:gsub("chat%-local%-entry%-%d+", "<local-entry>")
     end
     return kind .. ":" .. tostring(value)
@@ -106,45 +105,17 @@ local function reset()
   current_state = copy(legacy_state)
 end
 
-local function materialize(msg, state)
-  local out = copy(msg)
-  if out.request_id == "$pending" then
-    out.request_id = state.pending_session_transition.request_id
-  end
-  return out
-end
-
 local function apply(label, msg)
   step = step + 1
-  local legacy_msg = materialize(msg, legacy_state)
-  local current_msg = materialize(msg, current_state)
-  local next_legacy, legacy_effects = legacy.update(legacy_msg, legacy_state)
-  local next_current, current_effects = current(current_msg, current_state)
-  -- Session activation now establishes a correlated cold-start failure surface.
-  -- Keep the frozen reducer intact and model only that deliberate contract delta;
-  -- terminal replay failures are covered by session_replay_failure_test.lua.
-  if msg.kind == "sessions.session_start" and next_current ~= current_state then
-    next_legacy.resume_loading = current_msg.from_resume and {
-      session_id = current_msg.session_id, request_id = current_msg.request_id, replayed = 0,
-    } or nil
-    next_legacy.replay_mode = current_msg.from_resume and true or nil
-    -- Permission mode now follows the gate process, not session activation.
-    next_legacy.gate_mode = legacy_state.gate_mode
-  end
+  local next_legacy, legacy_effects = legacy.update(copy(msg), legacy_state)
+  local next_current, current_effects = current(copy(msg), current_state)
   -- Accepted startup input now displays activity before a provider turn exists.
   -- The rendered pending/error contract is covered by the startup catalog test.
   if msg.kind == "chat.input.submit" and msg._event_source == "startup"
       and #(msg.text or "") > 0 then
     next_legacy.pending = true
   end
-  -- Compare the acquisition identity, not the legacy deferred reset patch.
-  local legacy_view = copy(next_legacy)
-  local pending = legacy_view.pending_session_transition
-  if pending and pending.patch then
-    pending.session_id = pending.patch.resume_loading and pending.patch.resume_loading.session_id
-    pending.patch = nil
-  end
-  local legacy_state_view = stable(legacy_view)
+  local legacy_state_view = stable(next_legacy)
   local current_state_view = stable(next_current)
   assert(legacy_state_view == current_state_view,
     string.format("differential state divergence at step %d (%s)\nlegacy: %s\ncurrent: %s",
@@ -217,28 +188,13 @@ sequence("safe auto yolo effects", {
 -- specified by tests/lua/chat/model_selection_test.lua and the `/model`
 -- scenarios in plugins/nefor-tui/tests/chat_test.rs. Acknowledgement handling
 -- for a non-active provider is unchanged and stays under the oracle.
-sequence("model think compact resume", {
+-- Resume is now a private handoff; the old raw-bus exchange is not an
+-- oracle. Correlation and progress live in session_replay_failure_test.lua.
+sequence("model think compact", {
   { kind = "chat.model.set_ack", provider = "fixture_provider", model = "model-b" },
   { kind = "input.submit", value = "/think high" },
   { kind = "chat.reasoning.set_ack", effort = "high" },
   { kind = "input.submit", value = "/compact" },
-  { kind = "input.submit", value = "/resume session-b" },
-  { kind = "sessions.session_start", session_id = "session-b", request_id = "$pending" },
-  { kind = "sessions.resume_loading", session_id = "session-b", request_id = "$pending" },
-})
-
-sequence("matching stale replay ids", {
-  { kind = "input.submit", value = "/resume session-current" },
-  { kind = "sessions.session_start", session_id = "session-current", request_id = "stale-request" },
-  { kind = "sessions.session_start", session_id = "session-current", request_id = "$pending", from_resume = true, resume_id = "opening" },
-  { kind = "sessions.resume_loading", session_id = "session-current", request_id = "$pending" },
-  { kind = "sessions.replay.start", session_id = "session-stale", request_id = "$pending", count = 9 },
-  { kind = "sessions.replay.start", session_id = "session-current", request_id = "stale-request", count = 9 },
-  { kind = "sessions.replay.start", session_id = "session-current", request_id = "$pending", count = 2 },
-  { kind = "sessions.replay.progress", session_id = "session-current", request_id = "$pending", replayed = 1, total = 2 },
-  { kind = "sessions.resume_done", session_id = "session-stale", request_id = "$pending" },
-  { kind = "sessions.replay.end", session_id = "session-current", request_id = "$pending" },
-  { kind = "sessions.resume_done", session_id = "session-current", request_id = "$pending", resume_id = "opening" },
 })
 
 sequence("mag lifecycle approval sidebar", {

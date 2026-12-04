@@ -1,5 +1,7 @@
-local sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
-local state = sessions._internals.state
+local factory = require("libs.sessions")
+local function recorder()
+  return assert(factory.new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
+end
 local original_open = io.open
 local json = nefor.json
 local row = json.encode({ origin = "step", payload = json.encode({
@@ -7,9 +9,8 @@ local row = json.encode({ origin = "step", payload = json.encode({
 }) })
 
 for _, fault in ipairs({ "open", "initial_seek", "size", "reset", "writer_open", "step_seek", "loop_seek", "after_seek", "final_seek", "read", "eof", "stale" }) do
-  sessions._internals.reset_state()
-  sessions.init()
-  local old_id = sessions.current_id()
+  local sessions = recorder()
+  local state = sessions._internals.state
   local sent, deferred, handles = {}, {}, {}
   local opens, reads = 0, 0
   nefor.engine.send = function(payload) sent[#sent + 1] = json.decode(payload).body end
@@ -59,9 +60,9 @@ for _, fault in ipairs({ "open", "initial_seek", "size", "reset", "writer_open",
     return handle
   end
   local target = "fault-target"
-  local result = sessions.resume(target, true, "fault-request")
+  local result = sessions.init(target, "fault-request", "fault-opening")
   local preactivation = fault == "open" or fault == "initial_seek" or fault == "size" or fault == "reset" or fault == "writer_open"
-  assert(sessions.current_id() == (preactivation and old_id or target), fault)
+  assert(sessions.current_id() == (not preactivation and target or nil), fault)
   assert((result == nil) == preactivation, fault)
   local callbacks = 0
   local stale
@@ -69,12 +70,8 @@ for _, fault in ipairs({ "open", "initial_seek", "size", "reset", "writer_open",
     callbacks = callbacks + 1
     assert(callbacks <= 3, "unbounded continuation: " .. fault)
     local callback = table.remove(deferred, 1)
-    if fault == "stale" then
-      stale = callback
-      sessions.new()
-    else
-      stale = callback
-    end
+    stale = callback
+    if fault == "stale" and callbacks == 2 then sessions.handle_shutdown() end
     callback()
   end
   -- A duplicate already queued callback must be inert after settlement.
@@ -85,14 +82,21 @@ for _, fault in ipairs({ "open", "initial_seek", "size", "reset", "writer_open",
   assert(not state.reading_history, fault)
   for _, handle in ipairs(handles) do assert(handle.closed == 1, fault) end
   local opening_id
-  local failures = 0
+  local failures, replayed, starts, ends = 0, 0, 0, 0
   for _, body in ipairs(sent) do
     assert(body.kind ~= "sessions.resume_done", "false success: " .. fault)
     if body.kind == "sessions.session_start" and body.session_id == target then
       opening_id = assert(body.resume_id)
+    elseif body.kind == "fixture.replayed" then
+      replayed = replayed + 1
+    elseif body.kind == "sessions.replay.start" then
+      starts = starts + 1
+    elseif body.kind == "sessions.replay.end" then
+      ends = ends + 1
     end
     if body.kind == "sessions.transition_failed" then
-      assert(body.resume_id == opening_id, fault)
+      assert(body.resume_id == "fault-opening" and (preactivation or body.resume_id == opening_id), fault)
+      assert((body.before_activation == true) == preactivation, fault)
       failures = failures + 1
       assert(body.operation == "resume" and body.request_id == "fault-request"
         and body.session_id == target, fault)
@@ -101,18 +105,15 @@ for _, fault in ipairs({ "open", "initial_seek", "size", "reset", "writer_open",
     end
   end
   assert(failures == (fault == "stale" and 0 or 1), fault)
+  assert((opening_id == nil) == preactivation, fault)
+  local after_chunk = fault == "read" or fault == "eof" or fault == "stale"
+  assert(replayed == (after_chunk and 64 or 0), fault)
+  assert(starts == (after_chunk and 1 or 0) and ends == starts, fault)
   io.open = original_open
-  -- Settlement does not poison a subsequent ordinary replay.
-  local file = assert(io.open(sessions.current_path(), "w"))
-  file:write(row .. "\n"); file:close()
-  sent = {}
-  sessions.resume(sessions.current_id(), true, "next-request")
-  while #deferred > 0 do table.remove(deferred, 1)() end
-  assert(sent[#sent].kind == "sessions.resume_done" and sent[#sent].replayed == 1, fault)
-  assert(sessions.ready(), fault)
+  if fault ~= "stale" then sessions.handle_shutdown() end
 end
-io.open = original_open
-sessions._internals.reset_state()
+
+local sessions = recorder()
 local cold_failure
 nefor.engine.send = function(payload) cold_failure = json.decode(payload).body end
 assert(not sessions.init("missing-cold-session", "startup-request", "cold-opening"))

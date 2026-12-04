@@ -130,30 +130,8 @@ if fixture == "resume-prompt" then
   assert(#cancelled == 1 and cancelled[1].status == "interrupted")
   assert(#events("conversation.context.request") == 0 and #events("mag.load") + #events("mag.build") == 0)
 
-  -- Make the same ID resumable under a new opening and finish context restore.
-  assert(io.open(nefor.fs.data_root() .. "/sessions/saved.jsonl", "w")):close()
-  assert(specs.sessions.resume("saved", false) == "saved")
-  drain()
-  local opened = assert(events("sessions.session_start")[1])
-  assert(opened.resume_id ~= failure.resume_id and #events("conversation.context.request") == 0)
-  assert(#deferred == 1)
-  deferred[1]()
-  drain()
-  local query = assert(events("conversation.context.request")[1])
-  specs["agentic-loop"].receive_msg({ origin = "conversation-manager", payload = json.encode({
-    type = "event", from = "conversation-manager", ts = 0, body = {
-      kind = "conversation.context.snapshot", request_id = query.request_id, found = false,
-    },
-  }) })
-  drain()
-  -- Empty context admits only ordinary conversation/lead program setup. The
-  -- stub does not acknowledge the create, so the loop is not ready yet.
-  assert(#events("agentic_loop.ready") == 0)
-  local appended = events("conversation.fact.append")
-  assert(#appended == 1 and appended[1].fact.kind == "created")
-  assert(#events("mag.load") + #events("mag.build") == 1 and #events("mag.execute") == 0)
-  assert(#events("chat.input.submit") == 0)
-  assert(#events("agentic_loop.request_completed") == 1)
+  assert(#events("sessions.session_start") == 0 and #events("sessions.resume_done") == 0)
+  assert(#events("chat.input.submit") == 0 and #events("mag.execute") == 0)
   print("fixture: startup prompt interrupted and not retried")
   os.exit(0)
 end

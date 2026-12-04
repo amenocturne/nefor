@@ -157,7 +157,7 @@ M.active = {
   usage = {
     command_ids = { "chatgpt/subscription", "openrouter/session-total" },
     statusline_ids = { "chatgpt/subscription", "openrouter/session-total" },
-    -- Account values survive an in-process session switch; session values are
+    -- The supervised TUI retains account values across engine replacement; session values are
     -- cleared until their owning provider reconstructs or reports them.
     account_ids = { "chatgpt/subscription" },
     session_ids = { "openrouter/session-total" },

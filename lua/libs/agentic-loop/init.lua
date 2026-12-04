@@ -1915,7 +1915,7 @@ local function new(opts, test_hooks)
     [chat_protocol.submitted] = handle_chat_input_submit,
     [chat_protocol.nudged] = function() steer_pending_inputs() end,
     [chat_protocol.cancel_requested] = function(body) cancel(body.drop_queued == true, body.turn_id) end,
-    [chat_protocol.interrupt_all] = function() cancel_all() end
+    [chat_protocol.interrupt_all] = function() cancel_all() end,
     [session_protocol.model_selected] = handle_chat_model_set,
     [session_protocol.model_selection_ack] = handle_chat_model_set_ack,
     [session_protocol.model_selection_failed] = handle_chat_model_set_failed,

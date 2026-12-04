@@ -713,12 +713,12 @@ local function new(options, test_hooks)
   end
 
   ---@param target_session_id string
-  ---@param show_loading boolean|nil
   ---@param request_id string|nil
   ---@param resume_id string|nil Opening identity supplied by the startup composition, if already allocated.
-  local function do_resume(target_session_id, show_loading, request_id, resume_id, validate_import, prepare_import)
+  local function open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import)
     if not valid_opening_ids("resume", target_session_id, request_id, resume_id) then return nil end
-    if show_loading == nil then show_loading = true end
+    -- Cooperative cold readers can now use the same progress frames. Seeded
+    -- private import returns before publishing any cooperative replay.
     local requested_resume_id = resume_id
     local function reject(message)
       transition_failed("resume", request_id, target_session_id, message, resume_id, true)
@@ -759,11 +759,11 @@ local function new(options, test_hooks)
           import_done = encode_control(done)
           if prepare_import then prepare_import(rows, opening, done, null) end
         end
-end
+      end
       snapshot, import_error = read_import(reader, total, target_session_id, validate, not validate_import, true)
       if snapshot and not validate_import then
         local ok, prepared = pcall(prepare_replay, snapshot, total, target_session_id, request_id, resume_id,
-          show_loading, writer_opening_id)
+          true, writer_opening_id)
         if ok then plan = prepared
         else snapshot, import_error = nil, "Session import failed: " .. tostring(prepared) end
       end
@@ -844,7 +844,7 @@ end
         return nil
       end
       local generation = state.replay_generation
-      begin_replay(nil, total, target_session_id, request_id, resume_id, show_loading, generation, function()
+      begin_replay(nil, total, target_session_id, request_id, resume_id, true, generation, function()
         if plan.receipts and not replay_receipts.complete(plan) then
           plan.fail("unmatched manager replay projection")
           return
@@ -858,11 +858,9 @@ end
     send_control(session_protocol.session_start {
       session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
     })
-    if show_loading then
-      send_control(session_protocol.resume_loading { session_id = target_session_id, request_id = request_id, resume_id = resume_id })
-    end
+    send_control(session_protocol.resume_loading { session_id = target_session_id, request_id = request_id, resume_id = resume_id })
     local generation = state.replay_generation
-    begin_replay(reader, total, target_session_id, request_id, resume_id, show_loading, generation, function(replayed)
+    begin_replay(reader, total, target_session_id, request_id, resume_id, true, generation, function(replayed)
       if generation ~= state.replay_generation then return end
       state.replay_session_id = nil
       send_control(session_protocol.resume_ended {
@@ -902,7 +900,7 @@ end
     state.initialised = true
 
     if resuming then
-      local resumed = do_resume(target_session_id, false, request_id, resume_id, validate_import, prepare_import)
+      local resumed = open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import)
       if not resumed then state.initialised = false end
       return resumed
     end

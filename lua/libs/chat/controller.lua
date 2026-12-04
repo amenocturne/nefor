@@ -215,7 +215,7 @@ local function request_session_resume(state, session_id)
   return begin_session_transition(state, "resume", session_id)
 end
 
-local function reset_session_state(state)
+local function reset_for_frontend_replacement(state)
   state = flush_before_transcript_replace(state)
   if state.resume_loading == nil then reset_transcript_scroll() end
   run_bindings = mag_run_bindings.new()
@@ -597,7 +597,7 @@ local function handle_session_start(msg, state, account_ids)
     if pending_transition.operation == "resume" then
       if not resuming or msg.session_id ~= pending_transition.session_id then return state, {} end
     elseif pending_transition.operation ~= "new" or not fresh then return state, {} end
-    state = reset_session_state(shallow_merge(state, { pending_session_transition = NIL_SENTINEL }))
+    state = reset_for_frontend_replacement(shallow_merge(state, { pending_session_transition = NIL_SENTINEL }))
   elseif state.session_producer_id ~= nil
       or (msg.request_id ~= nil and not (state.session_id == nil and resuming)) then
     return state, {}

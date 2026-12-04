@@ -56,6 +56,15 @@ def run(binary, chat, data, private, inherited):
                 del pending[:end + 1]
                 return frame
 
+            def wait_for_rendered(text):
+                deadline = time.monotonic() + 5
+                screen_bytes = bytearray()
+                while text not in screen_bytes:
+                    remaining = max(0, deadline - time.monotonic())
+                    ready, _, _ = select.select([master], [], [], remaining)
+                    assert ready and remaining, f"TUI did not render {text!r}: {screen_bytes!r}"
+                    screen_bytes.extend(os.read(master, 8192))
+
             def send(body, kind="event", source="sessions"):
                 frame = {"type": kind, "from": source, "ts": "2026-04-21T00:00:00.000Z", "body": body}
                 proc.stdin.write(json.dumps(frame).encode() + b"\n")
@@ -68,15 +77,24 @@ def run(binary, chat, data, private, inherited):
             surface = receive()
             assert surface["input" if private else "body"]["kind"] == "chat.surface.ready", surface
             send({"kind": "sessions.session_start", "session_id": "active", "producer_id": "recorder"})
+            # Wait for the preceding inbound frame to be reduced before typing.
+            send({"kind": "chat.error.append", "message": "transport-fixture-ready"}, source="engine")
+            wait_for_rendered(b"transport-fixture-ready")
             os.write(master, b"/new\r")
-            effect = receive()
             if private:
+                effect = receive()
                 assert set(effect) == {"next_session"} and effect["next_session"]["request_id"], effect
+                assert effect["next_session"].get("resume") is None, effect
             else:
-                assert effect["body"].get("kind") == "chat.interrupt_all", effect
-                request = receive()
-                assert request["body"]["kind"] == "sessions.new_request", request
-                assert effect["body"]["session_transition_request_id"] == request["body"]["request_id"]
+                wait_for_rendered(b"Session switching unavailable")
+                # Dismiss the local warning, then inspect the very next wire frame.
+                # This also fails if the refused command emitted anything first.
+                os.write(master, b"\r")
+                os.write(master, b"still active\r")
+                effect = receive()
+                assert effect["type"] == "event" and "next_session" not in effect, effect
+                assert effect["body"]["kind"] == "chat.input.submit", effect
+                assert effect["body"]["text"] == "still active", effect
             print(f"{'private' if private else 'NCP'} inherited={inherited}: {effect}")
         finally:
             if proc.poll() is None:
@@ -104,5 +122,5 @@ if __name__ == "__main__":
     parser.add_argument("--chat", type=Path, default=CHAT)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="chat-transport-") as data:
-        for private, inherited in [(True, True), (False, True), (True, False)]:
+        for private, inherited in [(True, True), (False, True), (True, False), (False, False)]:
             run(args.binary, args.chat.resolve(), Path(data), private, inherited)

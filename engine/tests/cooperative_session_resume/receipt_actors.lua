@@ -103,15 +103,10 @@ require("frontend.resume_prompt").install({ session_id = session_id, producer_id
   resume_id = "startup-opening" }, sessions.ready, function()
   prompts = prompts + 1
 end)
-nefor.bus.on_event("fixture.begin", function() sessions.resume(session_id, true, nil, "startup-opening") end)
-local failed = false
-nefor.bus.on_event("sessions.session_start", function(entry)
-  local body = nefor.json.decode(entry.payload).body
-  if failed and body.session_id ~= session_id then
-    assert(sessions.ready(), "recovery must open a new writer")
-    send("fixture.recovered")
-  end
+nefor.bus.on_event("fixture.begin", function()
+  assert(sessions.init(session_id, nil, "startup-opening"))
 end)
+local failed = false
 local function checkpoint()
   assert(prompts == (failed and 0 or 1), "startup prompt only follows matching replay success")
   local file = assert(io.open(journal, "w"))
@@ -132,5 +127,4 @@ nefor.bus.on_event("sessions.transition_failed", function()
   checkpoint()
 end)
 nefor.bus.on_event("sessions.resume_done", checkpoint)
-sessions.init()
 send("fixture.prefix")

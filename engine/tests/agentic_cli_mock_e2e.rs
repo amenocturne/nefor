@@ -1166,10 +1166,12 @@ end
                 .filter(|e| e["kind"] == "conversation.context.snapshot")
                 .collect();
             assert!(!snapshots.is_empty());
-            assert!(native.iter().all(|e| !e["kind"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with("conversation.feedback_writer.")));
+            assert!(native.iter().all(|e| {
+                !e["kind"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("conversation.feedback_writer.")
+            }));
             if feedback == StockFeedbackWitness::Confirmed {
                 assert!(snapshots
                     .iter()
@@ -4448,36 +4450,14 @@ fn detached_worker_result_does_not_stop_the_lead() {
 }
 
 fn stage_example_cold_import(dir: &Path) {
-    // Keep the installed example agent unchanged. In its copy, register the real
-    // headless frontend early so it supplies the actual request ID to import.
+    stage_provider_history_cold_import(dir, true);
+
     let init = dir.join("fixture-config/init.lua");
-    let source = std::fs::read_to_string(&init).unwrap();
-    let manager = "  service = conversation_service,\n";
-    let lead = "local agentic_loop, loop_err = require(\"libs.agentic-loop\").new {\n";
-    let boot = "require(\"libs.generic-provider\").declare()";
-    let cli = "local startup_request_id\nif startup.frontend == \"cli\" then";
-    let after_cli = "-- Register all replay consumers";
-    let ordinary =
-        "local active_session = sessions.init(startup.session_id, startup_request_id, resume_id)";
-    for marker in [manager, lead, boot, cli, after_cli, ordinary] {
-        assert_eq!(source.matches(marker).count(), 1, "{marker}");
-    }
-    let cli = &source[source.find(cli).unwrap()..source.find(after_cli).unwrap()];
-    let import = r#"
-local active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id,
-  require("libs.conversation-manager.runtime").validate_import)
-"#;
+    let source = fs::read_to_string(&init).unwrap();
+    let import = "  active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id, conversation_manager.validate_import)";
+    assert_eq!(source.matches(import).count(), 1);
     let trace = include_str!("agentic_cli_mock_e2e/startup_import_trace.lua");
-    std::fs::write(
-        &init,
-        source
-            .replace(cli, "")
-            .replace(manager, &format!("{manager}  read_imported = true,\n"))
-            .replace(lead, &format!("{lead}  read_imported = true,\n"))
-            .replace(boot, &format!("{cli}{trace}\n{import}\n{boot}"))
-            .replace(ordinary, ""),
-    )
-    .unwrap();
+    fs::write(init, source.replace(import, &format!("{trace}\n{import}"))).unwrap();
 }
 
 #[test]
@@ -4924,17 +4904,34 @@ fn stage_provider_history_cold_import(dir: &Path, owned: bool) {
     let init = dir.join("fixture-config/init.lua");
     let mut source = std::fs::read_to_string(&init).unwrap();
     for (from, to, count) in [
-        ("read_imported = private_channel ~= nil,", "read_imported = true,", 2),
+        (
+            "read_imported = private_channel ~= nil,",
+            "read_imported = true,",
+            2,
+        ),
         if owned {
-            ("import_opening = private_channel and resume_id,", "import_opening = resume_id,", 3)
+            (
+                "import_opening = private_channel and resume_id,",
+                "import_opening = resume_id,",
+                3,
+            )
         } else {
-            ("EXAMPLE_ROOT, private_channel and resume_id, resume_id ~= nil)",
-             "EXAMPLE_ROOT, resume_id, resume_id ~= nil)", 1)
+            (
+                "EXAMPLE_ROOT, private_channel and resume_id, resume_id ~= nil)",
+                "EXAMPLE_ROOT, resume_id, resume_id ~= nil)",
+                1,
+            )
         },
-        ("local import_before_declarations = private_channel and startup.session_id ~= nil",
-            "local import_before_declarations = startup.session_id ~= nil", 1),
-        ("active_session = sessions.init(startup.session_id, startup_request_id, resume_id)",
-            "active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id, conversation_manager.validate_import)", 1),
+        (
+            "local import_before_declarations = private_channel and startup.session_id ~= nil",
+            "local import_before_declarations = startup.session_id ~= nil",
+            1,
+        ),
+        (
+            "active_session = sessions.init(startup.session_id, startup_request_id, resume_id)",
+            "active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id, conversation_manager.validate_import)",
+            1,
+        ),
     ] {
         assert_eq!(source.matches(from).count(), count, "{from}");
         source = source.replace(from, to);
@@ -5961,241 +5958,6 @@ fn assert_standalone_image_terminal(direct: bool) {
     assert_eq!(decode(&rows, terminal), (expected, None)); // legacy inline
 }
 
-#[test]
-fn standalone_image_readback_across_same_engine_resume() {
-    use mlua::LuaSerdeExt;
-    use serde_json::Value;
-    use std::fs;
-
-    let dir = stage_image_terminal();
-    let init = dir.join("fixture-config/init.lua");
-    let source = fs::read_to_string(&init).unwrap();
-    let marker = "local active_session = sessions.init(";
-    assert_eq!(source.matches(marker).count(), 1);
-    fs::write(
-        &init,
-        source.replace(
-            marker,
-            &format!(
-                "{}\n{marker}",
-                include_str!("agentic_cli_mock_e2e/image_resume_barrier.lua")
-            ),
-        ),
-    )
-    .unwrap();
-    let output = run(
-        &dir,
-        &["--frontend", "cli", "--prompt", "run image across reopen"],
-    );
-    success(&output);
-    let before = fs::read_to_string(dir.join("image-before-reopen.jsonl")).unwrap();
-    let durable = accepted_session_text(&dir, "run image across reopen");
-    assert!(durable.starts_with(&before));
-    let bus = fs::read_to_string(dir.join("image-live-prefix.jsonl")).unwrap();
-    let parse = |text: &str| {
-        text.lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .collect::<Vec<_>>()
-    };
-    let payload = |row: &Value| {
-        serde_json::from_str::<Value>(row["payload"].as_str().unwrap_or_default())
-            .unwrap_or_default()
-    };
-    let bodies = |rows: &[Value]| {
-        rows.iter()
-            .map(|row| payload(row)["body"].clone())
-            .collect::<Vec<_>>()
-    };
-    let bus_rows = parse(&bus);
-    let bus_bodies = bodies(&bus_rows);
-    let durable_rows = parse(&durable);
-    let durable_bodies = bodies(&durable_rows);
-    let position =
-        |bodies: &[Value], kind: &str| bodies.iter().position(|b| b["kind"] == kind).unwrap();
-    let reopen = bus_bodies
-        .iter()
-        .position(|b| b["kind"] == "sessions.session_start" && b["from_resume"] == true)
-        .unwrap();
-    let done = position(&bus_bodies, "sessions.resume_done");
-    let between = position(&bus_bodies, "fixture.between_chunks");
-    assert_eq!(
-        bus_bodies[reopen]["session_id"],
-        bus_bodies[position(&bus_bodies, "sessions.session_start")]["session_id"]
-    );
-    assert_eq!(
-        bus_bodies[reopen]["resume_id"],
-        bus_bodies[done]["resume_id"]
-    );
-    assert!(bus_bodies[reopen..between]
-        .iter()
-        .any(|b| b["kind"] == "sessions.replay.end"));
-    assert!(bus_bodies[between..done]
-        .iter()
-        .any(|b| b["kind"] == "sessions.replay.start"));
-    position(&durable_bodies, "fixture.between_chunks");
-    assert_eq!(
-        durable_bodies
-            .iter()
-            .filter(|b| b["kind"] == "action.request" && b["operation"] == "read_image")
-            .count(),
-        2
-    );
-    let witness = "image-live-reopen";
-    // The second copy of the root's start is a saved fact inside the replay,
-    // not a new execution. Only the original live run can settle the held read.
-    for kind in ["mag.execute", "mag.run_started"] {
-        let matches = |b: &&Value| b["kind"] == kind && b["run_id"] == witness;
-        let live = bus_bodies[..reopen].iter().find(matches).unwrap();
-        assert!(live.get("parent_run_id").is_none(), "{live}");
-        if kind == "mag.execute" {
-            assert_eq!(live["id"], witness);
-        }
-        assert_eq!(bus_bodies.iter().filter(matches).count(), 2);
-        assert_eq!(
-            bus_bodies[reopen..done]
-                .iter()
-                .filter(matches)
-                .collect::<Vec<_>>(),
-            vec![live]
-        );
-        assert_eq!(
-            durable_bodies.iter().filter(matches).collect::<Vec<_>>(),
-            vec![live]
-        );
-    }
-    let terminal = bus_bodies.last().unwrap();
-    assert_eq!(terminal["kind"], "mag.run_result");
-    assert_eq!(terminal["run_id"], witness);
-    assert_eq!(terminal["in_reply_to"], witness);
-    assert_eq!(terminal["status"], "completed");
-    assert_eq!(
-        bus_bodies
-            .iter()
-            .filter(|b| b["run_id"] == witness && b["kind"] == "mag.run_result")
-            .count(),
-        1
-    );
-    let images = terminal["result"]["value"]["results"].as_array().unwrap();
-    assert_eq!(images.len(), 2);
-    let mut expected = Vec::new();
-    for (offset, image) in images.iter().enumerate() {
-        let token = &image["output"]["occurrence"];
-        let occurrences = |bodies: &[Value]| {
-            bodies
-                .iter()
-                .enumerate()
-                .filter(|(_, b)| b["kind"] == "action.result" && &b["image_occurrence"] == token)
-                .map(|(i, b)| (i, b.clone()))
-                .collect::<Vec<_>>()
-        };
-        let live = occurrences(&bus_bodies);
-        let disk = occurrences(&durable_bodies);
-        assert_eq!(disk.len(), 1);
-        assert_eq!(live[0].1, disk[0].1);
-        if offset == 0 {
-            assert_eq!(live.len(), 2);
-            assert!(live[0].0 < reopen && reopen < live[1].0 && live[1].0 < done);
-            assert_eq!(disk[0].1["output"]["data"], IMAGE_WITNESS_PNG);
-            assert_eq!(live[0].1, live[1].1);
-        } else {
-            assert_eq!(live.len(), 1);
-            assert!(done < live[0].0);
-            assert_ne!(disk[0].1["output"]["data"], IMAGE_WITNESS_PNG);
-        }
-        assert_eq!(
-            durable
-                .matches(disk[0].1["output"]["data"].as_str().unwrap())
-                .count(),
-            1
-        );
-        expected.push(disk[0].1["output"].clone());
-    }
-    fs::remove_file(dir.join("witness.png")).unwrap();
-    fs::remove_file(dir.join("other/witness.png")).unwrap();
-    if let Some(path) = terminal["output_path"].as_str() {
-        fs::remove_file(path).unwrap();
-    }
-
-    let lua = mlua::Lua::new();
-    let runtime = lua.create_table().unwrap();
-    nefor::lua::bindings::install_json(&lua, &runtime).unwrap();
-    lua.globals().set("nefor", runtime).unwrap();
-    let (read_terminal, read_action): (mlua::Function, mlua::Function) = lua.load(format!(
-        "package.path = {path:?} .. ';' .. package.path; return require('libs.mag-run-result').read, require('libs.action-image').read",
-        path = root().join("lua/?.lua").to_str().unwrap(),
-    )).eval().unwrap();
-    let mut failures = Vec::new();
-    for (label, rows, bodies) in [
-        ("bus", &bus_rows, &bus_bodies),
-        ("disk", &durable_rows, &durable_bodies),
-    ] {
-        let index = bodies.iter().position(|b| b == terminal).unwrap() + 1;
-        let rows = lua.to_value(rows).unwrap();
-        let (body, err): (mlua::Value, Option<String>) =
-            read_terminal.call((rows.clone(), index)).unwrap();
-        if let Some(err) = err {
-            failures.push(format!("{label} terminal: {err}"));
-        } else {
-            let mut materialized = terminal.clone();
-            materialized
-                .as_object_mut()
-                .unwrap()
-                .remove("image_references");
-            for (offset, value) in expected.iter().enumerate() {
-                materialized["result"]["value"]["results"][offset]["output"] = value.clone();
-            }
-            assert_eq!(lua.from_value::<Value>(body).unwrap(), materialized);
-        }
-        for (offset, image) in images.iter().enumerate() {
-            let (value, err): (mlua::Value, Option<String>) = read_action
-                .call((rows.clone(), index, lua.to_value(&image["output"]).unwrap()))
-                .unwrap();
-            if let Some(err) = err {
-                failures.push(format!("{label} action {offset}: {err}"));
-            } else {
-                assert_eq!(lua.from_value::<Value>(value).unwrap(), expected[offset]);
-            }
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    // Put genuine-looking evidence in the inter-chunk slot. It must count
-    // as a duplicate, whereas a privately targeted lookalike is not evidence.
-    let second = &images[1]["output"];
-    let request = bus_bodies[..reopen]
-        .iter()
-        .position(|body| {
-            body["kind"] == "action.request"
-                && body["args"]["path"]
-                    .as_str()
-                    .is_some_and(|p| p.ends_with("/other/witness.png"))
-        })
-        .unwrap();
-    let mut interleaved = bus_rows.clone();
-    interleaved[between] = bus_rows[request].clone();
-    let check_interleaved = |rows: &[Value]| {
-        let rows = lua.to_value(rows).unwrap();
-        let (_, terminal_err): (mlua::Value, Option<String>) =
-            read_terminal.call((rows.clone(), bus_rows.len())).unwrap();
-        let (_, action_err): (mlua::Value, Option<String>) = read_action
-            .call((rows, bus_rows.len(), lua.to_value(second).unwrap()))
-            .unwrap();
-        (terminal_err, action_err)
-    };
-    let (terminal_err, action_err) = check_interleaved(&interleaved);
-    assert!(terminal_err
-        .unwrap()
-        .contains("duplicate image reference evidence"));
-    assert!(action_err
-        .unwrap()
-        .contains("duplicate image reference evidence"));
-    interleaved[between]["target"] = "private-peer".into();
-    assert_eq!(check_interleaved(&interleaved), (None, None));
-    assert_eq!(
-        accepted_session_text(&dir, "run image across reopen"),
-        durable
-    );
-}
-
 fn stage_linked_image() -> PathBuf {
     use serde_json::json;
     use std::fs;
@@ -6216,21 +5978,21 @@ fn stage_linked_image() -> PathBuf {
     dir
 }
 
-fn install_linked_image_barrier(dir: &Path, marker: &str) {
-    use std::fs;
+fn install_linked_image_barrier(dir: &Path) {
     let init = dir.join("fixture-config/init.lua");
     let source = fs::read_to_string(&init).unwrap();
-    assert_eq!(source.matches(marker).count(), 1);
+    let activation = "local active_session\nif private_channel then\n";
+    assert_eq!(source.matches(activation).count(), 1);
     let barrier = include_str!("agentic_cli_mock_e2e/linked_image_barrier.lua");
     fs::write(
-        &init,
-        source.replace(marker, &format!("{barrier}\n{marker}")),
+        init,
+        source.replace(activation, &format!("{barrier}\n{activation}")),
     )
     .unwrap();
 }
 
 #[test]
-fn standalone_image_occurrence_survives_linked_reopens() {
+fn standalone_image_occurrence_survives_cold_reopen() {
     use serde_json::Value;
     use std::fs;
 
@@ -6238,7 +6000,7 @@ fn standalone_image_occurrence_survives_linked_reopens() {
     let input = dir.join("witness.png");
     let init = dir.join("fixture-config/init.lua");
     let original = fs::read_to_string(&init).unwrap();
-    install_linked_image_barrier(&dir, "local active_session = sessions.init(");
+    install_linked_image_barrier(&dir);
     let live = run(
         &dir,
         &[
@@ -6255,12 +6017,14 @@ fn standalone_image_occurrence_survives_linked_reopens() {
     let id = result["session_id"].as_str().unwrap();
     let transcript = dir.join("data/nefor/sessions").join(format!("{id}.jsonl"));
     let before_cold = fs::read_to_string(&transcript).unwrap();
-    assert_ne!(fs::read(&input).unwrap(), IMAGE_WITNESS_BYTES);
-    fs::remove_file(input).unwrap();
+    // A cold reader must use the settled occurrence, not the current path.
+    let replacement: &[u8] = b"replacement, not the settled PNG";
+    assert_eq!(fs::read(&input).unwrap(), IMAGE_WITNESS_BYTES);
+    fs::write(&input, replacement).unwrap();
 
     fs::write(&init, original).unwrap();
     stage_example_cold_import(&dir);
-    install_linked_image_barrier(&dir, "local active_session = sessions.init_import(");
+    install_linked_image_barrier(&dir);
     let cold = run(
         &dir,
         &[
@@ -6273,9 +6037,7 @@ fn standalone_image_occurrence_survives_linked_reopens() {
         ],
     );
     assert_eq!(success(&cold).trim(), "fresh import turn finished");
-    assert!(fs::read_to_string(&transcript)
-        .unwrap()
-        .starts_with(&before_cold));
+    assert_eq!(fs::read(&input).unwrap(), replacement);
     assert_linked_image_readback(&dir, id, &before_cold, &transcript);
 }
 
@@ -6420,7 +6182,7 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
 
     // The existing barrier calls both shipped readers inside C against its
     // exact log and the flushed JSONL, and checks that neither read mutates them.
-    install_linked_image_barrier(&dir, "local active_session = sessions.init_import(");
+    install_linked_image_barrier(&dir);
     assert_eq!(success(&reopen(FRESH)).trim(), "fresh import turn finished");
     let load = |name| fs::read_to_string(dir.join(name)).unwrap();
     let disk = load("linked-cold-disk.jsonl");
@@ -6518,7 +6280,11 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
                 })
             })
             .collect();
-        assert!(failures.is_empty(), "C {medium} readback failed (same local caller/action ID, distinct saved producers): {}", failures.join("; "));
+        assert!(
+            failures.is_empty(),
+            "C {medium} readback failed (same local caller/action ID, distinct saved producers): {}",
+            failures.join("; ")
+        );
     }
 }
 
@@ -6540,39 +6306,36 @@ fn assert_linked_image_readback(dir: &Path, id: &str, before_cold: &str, transcr
     }
     let media = json!({"type":"media", "filename":"witness.png", "media_type":"image/png", "data":IMAGE_WITNESS_PNG});
     let actual_disk = fs::read_to_string(transcript).unwrap();
-    let mut previous_disk = String::new();
+    let cold_tail = actual_disk
+        .strip_prefix(before_cold)
+        .expect("cold reopen rewrote the durable prefix");
+    for row in rows(cold_tail) {
+        let event = env(&row);
+        assert!(
+            !matches!(
+                event["body"]["kind"].as_str(),
+                Some("action.request" | "action.result" | "basic-tools.file.execute")
+            ),
+            "unexpected effect in the cold append: {event}"
+        );
+    }
     let mut canonical_payloads = None;
-    let mut cooperative_id = Value::Null;
-    for (phase, expected_copies) in [("live", 1), ("resume", 2), ("cold", 1)] {
+    for phase in ["live", "cold"] {
         let disk = load(&format!("linked-{phase}-disk.jsonl"));
         let bus = load(&format!("linked-{phase}-bus.jsonl"));
         let reads: Value =
             serde_json::from_str(&load(&format!("linked-{phase}-read.json"))).unwrap();
         assert!(
-            disk.starts_with(&previous_disk),
-            "{phase} rewrote the durable prefix"
-        );
-        assert!(
             actual_disk.starts_with(&disk),
             "{phase} disk capture changed after flush"
         );
-        if phase != "cold" {
-            assert!(
-                before_cold.starts_with(&disk),
-                "{phase} prefix was not used for cold import"
-            );
+        if phase == "live" {
+            assert!(before_cold.starts_with(&disk));
         } else {
             assert!(disk.starts_with(before_cold));
         }
-        previous_disk = disk.clone();
-        assert_eq!(disk.matches(IMAGE_WITNESS_PNG).count(), 1, "{phase} disk");
-        assert_eq!(
-            bus.matches(IMAGE_WITNESS_PNG).count(),
-            expected_copies,
-            "{phase} bus"
-        );
 
-        for (medium, text, count) in [("disk", &disk, 1), ("bus", &bus, expected_copies)] {
+        for (medium, text) in [("disk", &disk), ("bus", &bus)] {
             let label = format!("{phase}/{medium}");
             let rows = rows(text);
             let events: Vec<_> = rows.iter().map(env).collect();
@@ -6588,69 +6351,62 @@ fn assert_linked_image_readback(dir: &Path, id: &str, before_cold: &str, transcr
             };
             let sources = images("action.result", "image_occurrence");
             let terminals = images("mag.run_result", "image_references");
-            assert_eq!(sources.len(), count, "{label}");
-            assert_eq!(terminals.len(), count, "{label}");
-            let readbacks = reads[medium].as_array().unwrap();
-            assert_eq!(readbacks.len(), count, "{label}");
-            for (copy, ((&source, &terminal), readback)) in
-                sources.iter().zip(&terminals).zip(readbacks).enumerate()
-            {
-                let historic = phase == "cold" && medium == "bus";
-                for i in [source, terminal] {
-                    assert_eq!(rows[i]["origin"], "step", "{label}");
-                    assert!(rows[i]["target"].is_null(), "{label}");
-                    assert_eq!(rows[i]["historical"] == true, historic, "{label}");
-                }
-                assert!(source < terminal, "{label}");
-                let raw_payloads = [
-                    rows[source]["payload"].clone(),
-                    rows[terminal]["payload"].clone(),
-                ];
-                assert_eq!(
-                    canonical_payloads.get_or_insert_with(|| raw_payloads.clone()),
-                    &raw_payloads,
-                    "{label}"
-                );
-                let action = &events[source]["body"];
-                let raw = &events[terminal]["body"];
-                let reference = json!({"type":"media", "filename":"witness.png", "media_type":"image/png", "occurrence":action["image_occurrence"]});
-                assert!(action["image_occurrence"]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty()));
-                assert_eq!(action["output"], media, "{label}");
-                assert_eq!(events[source]["from"], "actions");
-                assert_eq!(events[terminal]["from"], "mag");
-                assert_eq!(raw["status"], "completed");
-                assert_eq!(
-                    raw["result"]["semantic_type"]["name"],
-                    "nefor.wire.ToolHandle"
-                );
-                let slot =
-                    json!({"id":"linked-image-call", "name":"read_image", "output":reference});
-                assert_eq!(raw["result"]["value"]["results"], json!([slot]), "{label}");
-                assert_eq!(readback["index"], terminal + 1, "{label}");
-                assert_eq!(readback["action"], media, "{label}: {readback}");
-                assert_eq!(readback["after"], media, "{label}: {readback}");
-                assert!(
-                    readback["action_error"].is_null() && readback["after_error"].is_null(),
-                    "{label}: {readback}"
-                );
-                if copy == 0 {
-                    let mut expected = raw.clone();
-                    expected.as_object_mut().unwrap().remove("image_references");
-                    expected["result"]["value"]["results"][0]["output"] = media.clone();
-                    assert_eq!(readback["mag"], expected, "{label}: {readback}");
-                    assert!(readback["mag_error"].is_null());
-                } else {
-                    // A cooperative broadcast copy is not a second terminal.
-                    assert!(readback["mag"].is_null(), "{label}");
-                    assert_eq!(
-                        readback["mag_error"], "not a MAG terminal result",
-                        "{label}"
-                    );
-                }
+            assert_eq!(text.matches(IMAGE_WITNESS_PNG).count(), 1, "{label}");
+            let [source] = sources[..] else {
+                panic!("expected one image source in {label}: {sources:?}");
+            };
+            let [terminal] = terminals[..] else {
+                panic!("expected one image terminal in {label}: {terminals:?}");
+            };
+            let [readback] = reads[medium].as_array().unwrap().as_slice() else {
+                panic!("expected one readback in {label}: {reads}");
+            };
+            let historic = phase == "cold" && medium == "bus";
+            for i in [source, terminal] {
+                assert_eq!(rows[i]["origin"], "step", "{label}");
+                assert!(rows[i]["target"].is_null(), "{label}");
+                assert_eq!(rows[i]["historical"] == true, historic, "{label}");
             }
-            if medium == "bus" && phase != "live" {
+            assert!(source < terminal, "{label}");
+            let raw_payloads = [
+                rows[source]["payload"].clone(),
+                rows[terminal]["payload"].clone(),
+            ];
+            assert_eq!(
+                canonical_payloads.get_or_insert_with(|| raw_payloads.clone()),
+                &raw_payloads,
+                "{label}"
+            );
+            let action = &events[source]["body"];
+            let raw = &events[terminal]["body"];
+            let reference = json!({"type":"media", "filename":"witness.png", "media_type":"image/png", "occurrence":action["image_occurrence"]});
+            assert!(action["image_occurrence"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()));
+            assert_eq!(action["output"], media, "{label}");
+            assert_eq!(events[source]["from"], "actions");
+            assert_eq!(events[terminal]["from"], "mag");
+            assert_eq!(raw["status"], "completed");
+            assert_eq!(
+                raw["result"]["semantic_type"]["name"],
+                "nefor.wire.ToolHandle"
+            );
+            let slot = json!({"id":"linked-image-call", "name":"read_image", "output":reference});
+            assert_eq!(raw["result"]["value"]["results"], json!([slot]), "{label}");
+            assert_eq!(readback["index"], terminal + 1, "{label}");
+            assert_eq!(readback["action"], media, "{label}: {readback}");
+            assert_eq!(readback["after"], media, "{label}: {readback}");
+            assert!(
+                readback["action_error"].is_null() && readback["after_error"].is_null(),
+                "{label}: {readback}"
+            );
+            let mut expected = raw.clone();
+            expected.as_object_mut().unwrap().remove("image_references");
+            expected["result"]["value"]["results"][0]["output"] = media.clone();
+            assert_eq!(readback["mag"], expected, "{label}: {readback}");
+            assert!(readback["mag_error"].is_null());
+
+            if historic {
                 let control = |kind: &str, matches: &dyn Fn(&Value) -> bool| {
                     events
                         .iter()
@@ -6665,16 +6421,16 @@ fn assert_linked_image_readback(dir: &Path, id: &str, before_cold: &str, transcr
                         .unwrap_or_else(|| panic!("missing {kind} in {label}"))
                 };
                 let (opened, opening) = control("sessions.session_start", &|b| {
-                    b["from_resume"] == true && b["session_id"] == id
+                    b["from_resume"] == true && b["from_import"] == true && b["session_id"] == id
                 });
                 let opening = &opening["body"];
-                let same_opening = |b: &Value| {
+                let (done, _) = control("sessions.resume_done", &|b| {
                     b["resume_id"] == opening["resume_id"]
                         && b["request_id"] == opening["request_id"]
-                };
-                let (done, _) = control("sessions.resume_done", &same_opening);
+                        && b["producer_id"] == opening["producer_id"]
+                });
                 assert!(opening["resume_id"].is_string());
-                let producer = &events[0..opened]
+                let producer = &events[..opened]
                     .iter()
                     .find(|e| {
                         e["from"] == "sessions"
@@ -6683,31 +6439,9 @@ fn assert_linked_image_readback(dir: &Path, id: &str, before_cold: &str, transcr
                     })
                     .unwrap()["body"]["producer_id"];
                 assert!(producer.is_string());
-                if phase == "resume" {
-                    cooperative_id = opening["resume_id"].clone();
-                    assert_eq!(opening["producer_id"], *producer);
-                    assert_eq!(opening["request_id"], "linked-image-reopen");
-                    let frame = |i: usize, kind: &str| {
-                        events[i]["from"] == "sessions"
-                            && events[i]["body"]["kind"] == kind
-                            && same_opening(&events[i]["body"])
-                    };
-                    assert!(terminals[0] < opened);
-                    for copy in [sources[1], terminals[1]] {
-                        let start = (opened..copy)
-                            .rev()
-                            .find(|&i| frame(i, "sessions.replay.start"))
-                            .unwrap();
-                        let end = (start + 1..done)
-                            .find(|&i| frame(i, "sessions.replay.end"))
-                            .unwrap();
-                        assert!(start < copy && copy < end && end < done);
-                    }
-                } else {
-                    assert!(terminals[0] < opened && opened < done);
-                    assert_ne!(opening["resume_id"], cooperative_id);
-                    assert_ne!(opening["producer_id"], *producer);
-                }
+                assert!(opening["producer_id"].is_string());
+                assert_ne!(opening["producer_id"], *producer);
+                assert!(terminal < opened && opened < done);
             }
         }
     }
@@ -8070,7 +7804,8 @@ fn terminal_mag_file_only_witness() {
         let await_reply = sample(&dir, "await.json");
         let terminate = sample(&dir, "terminate.json");
         assert_eq!(
-            await_reply, "[tool error] mag-await[await_run_unknown]: no lead-dispatched run is known for this handle",
+            await_reply,
+            "[tool error] mag-await[await_run_unknown]: no lead-dispatched run is known for this handle",
             "{phase}: {await_reply}"
         );
         assert_eq!(terminate["canceled"], false, "{phase}: {terminate}");
