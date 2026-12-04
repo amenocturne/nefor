@@ -8,11 +8,6 @@ local STYLE   = common.STYLE
 local context_bar = require("chat.context_bar")
 local usage_view = require("nefor.usage_view")
 local quota_policy = require("libs.chat.quota_policy")
-local ok_config, config = pcall(require, "config")
-local usage_config = ok_config and config.active and config.active.usage or {
-  statusline_ids = { "chatgpt/subscription", "openrouter/session-total" },
-}
-
 local M = {}
 
 M.MODE_BORDER_STYLES = {
@@ -25,7 +20,7 @@ function M.input_border_style(state, focused)
   return canonical
 end
 
-local function build_segments(state)
+local function build_segments(state, usage_config)
   local segs = {}
   if state.gate_mode == "safe" then
     segs[#segs + 1] = { spans = { { text = "SAFE", fg = C.status_ok, bold = true } } }
@@ -62,8 +57,8 @@ local function build_segments(state)
     state.current_context_tokens, state.max_tokens, state.max_context_tokens)
 end
 
-function M.view(state, pane_width)
-  local segs, context = build_segments(state)
+local function view(state, pane_width, usage_config)
+  local segs, context = build_segments(state, usage_config)
   local identity = {}
   for i, seg in ipairs(segs) do
     if i > 1 then identity[#identity + 1] = { text = " │ ", fg = C.status_dim } end
@@ -133,10 +128,9 @@ function M.welcome_banner()
   }
 end
 
-M.private = {
-  welcome_banner = M.welcome_banner,
-  input_border_style = M.input_border_style,
-  view = function(state, pane_width)
+function M.build(usage_config, private)
+  local function render(state, pane_width)
+    if not private then return view(state, pane_width, usage_config) end
     local label
     if not state.session_producer_id or state.resume_opening or state.pending_session_transition then
       label = "Opening session…"
@@ -146,7 +140,8 @@ M.private = {
       elseif status ~= "connected" then label = "Provider not connected" end
     end
     if label then return tui.text { content = label, style = STYLE.status_dim, wrap = "none" } end
-    return M.view(state, pane_width)
-  end,
-}
+    return view(state, pane_width, usage_config)
+  end
+  return { welcome_banner = M.welcome_banner, input_border_style = M.input_border_style, view = render }
+end
 return M

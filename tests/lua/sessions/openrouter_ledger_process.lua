@@ -4,7 +4,7 @@ local config_root = './example'
 package.path = config_root .. '/?.lua;' .. config_root .. '/?/init.lua;'
   .. lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua;'
   .. lua_root .. '/../plugins/openai-provider/lua/?/init.lua'
-local config = assert(require('config').active)
+local config = assert(require('config.preferences').resolve(require('config.defaults')))
 local phase = assert(os.getenv('FIXTURE_PHASE'))
 local restored = os.getenv('FIXTURE_SESSION_ID')
 local actor, ncp = require('core.actor'), require('core.ncp')

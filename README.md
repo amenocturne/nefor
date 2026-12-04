@@ -118,7 +118,7 @@ credentials are needed. Edit the copied config to use a real provider, different
 tools, or different wiring:
 
 ```sh
-$EDITOR ~/.config/nefor/config/init.lua
+$EDITOR ~/.config/nefor/config/local.lua
 $EDITOR ~/.config/nefor/init.lua
 ```
 

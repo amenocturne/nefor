@@ -11137,24 +11137,36 @@ fn example_chat_uses_config_settings_without_shadowing_its_modules() {
         "error('foreign config shadowed canonical chat.slash')",
     )
     .expect("write poison slash registry");
+    for name in ["preferences.lua", "fixture.lua"] {
+        std::fs::copy(
+            chat_harness::repository_root()
+                .join("examples/nefor-agent/config")
+                .join(name),
+            config.join("config").join(name),
+        )
+        .expect("stage the example settings");
+    }
     std::fs::write(
-        config.join("config/init.lua"),
-        r#"
-        return { active = {
-          default_provider = "mock-plugin",
-          default_model = "mock-model",
-          default_reasoning_effort = "medium",
-        } }
-        "#,
+        config.join("config/local.lua"),
+        "return { reasoning_effort = 'medium' }",
     )
-    .expect("write config");
+    .expect("write local preference");
+    std::fs::write(config.join("init.lua"), "error('TUI ran engine startup')").unwrap();
+    std::fs::write(
+        config.join("config/defaults.lua"),
+        r#"return {
+            provider = 'fallback-provider', model = 'fallback-model',
+            reasoning_effort = 'low', provider_models = {},
+            usage_ids = { chatgpt = 'fixture/account', openrouter = 'fixture/session' },
+        }"#,
+    )
+    .unwrap();
     let mut engine = Engine::new(120, 40).expect("engine");
     engine
         .load_scenario(&canonical_chat_lua_source_for_config(&config))
         .expect("load example agent chat with config settings");
     let initial = render_snapshot(&mut engine);
     assert!(initial.contains("SAFE │ mock-model · medium"), "{initial}");
-
     dispatch_event(
         &mut engine,
         json!({ "kind": "input.changed", "value": "/aut" }),
@@ -11215,6 +11227,27 @@ fn example_chat_uses_config_settings_without_shadowing_its_modules() {
         snapshot.matches("▣ mock-model · 2s · 20 tok/s").count(),
         1,
         "only canonical facts contribute to the terminal footer:\n{snapshot}"
+    );
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "conversation.usage.update", "subscription_id": "status",
+          "values": [{ "usage_id": "fixture/account", "usage": { "kind": "free" } }] }),
+    );
+    let footer = render_snapshot(&mut engine);
+    assert!(footer.contains("free"), "{footer}");
+    engine.take_emit_queue();
+    dispatch_event(
+        &mut engine,
+        json!({ "kind": "input.submit", "value": "/usage" }),
+    );
+    let emits = engine.take_emit_queue();
+    let query = emits
+        .iter()
+        .find(|(_, body)| body["kind"] == "conversation.usage.query")
+        .expect("configured usage query");
+    assert_eq!(
+        query.1["usage_ids"],
+        json!(["fixture/account", "fixture/session"])
     );
 }
 

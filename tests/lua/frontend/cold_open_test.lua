@@ -33,7 +33,7 @@ local update = require('chat.private_switch').wrap(require('libs.chat.controller
     input_count = input_count + 1
     return state, {}
   end }) },
-})
+}, require('chat.slash'))
 
 local function envelope(from, body, ts)
   return { type = 'event', from = from, ts = ts or 'saved', body = body }
@@ -170,7 +170,7 @@ apply(receipt, 'frontend')
 assert(state == initial)
 apply(frames[2].body, frames[2].from) -- data before start is stale
 local good_update = update
-update = require('chat.private_switch').wrap(require('libs.chat.controller').build {})
+update = require('chat.private_switch').wrap(require('libs.chat.controller').build {}, require('chat.slash'))
 apply(opening.body, opening.from)
 assert(state.resume_opening)
 apply({ kind = restore.failed, _restore = restore.identity(opening.body), message = 'interrupted' }, 'frontend')

@@ -19,7 +19,7 @@ tui.copy_to_clipboard = function() end
 local legacy = assert(loadfile(assert(CHAT_PRE_EXTRACTION_ORACLE)))()
 local controller = require("libs.chat.controller")
 local dispatch = require("libs.chat.dispatch")
-local commands = require("chat.commands")
+local commands = require("chat.commands").build(require("chat.slash"), {})
 
 local current = controller.build {
   handler_groups = {

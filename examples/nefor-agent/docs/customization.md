@@ -2,6 +2,10 @@
 
 ## Example agent settings
 
+Both entry points select `config/defaults.lua` for stock model preferences and
+provider usage IDs. Engine actor settings live in `init.lua`; the TUI's usage
+display and inspector timeout are set in `chat/init.lua`.
+
 Keep machine-local preferences in `config/local.lua`, which is ignored by Git. The file must return a table; if it fails to load, startup stops.
 
 ```lua

@@ -11,7 +11,6 @@ local controller = require("libs.chat.controller")
 local replay = require("libs.sessions.replay")
 local restore = require("chat.restore_contract")
 local outcomes = require("chat.switch_contract")
-local slash = require("chat.slash")
 local terminal_mag = require("nefor.terminal_mag")
 local M = {}
 
@@ -39,7 +38,7 @@ local function present(state, pending)
   return present_notices(controller.present_cold_conversation(state, pending.projection), pending.notices)
 end
 
-function M.wrap(update)
+function M.wrap(update, slash)
   local pending, failed, terminating, rejected_startup, terminal_opening
   return function(message, state)
     local kind, source = message.kind or "", message._event_source
@@ -194,8 +193,8 @@ function M.wrap(update)
       pending = nil
     end
 
-    -- Keep slash completion and picker behavior in the TUI's Lua. Only the
-    -- chosen session and current permission mode cross as a private request.
+    -- Keep slash completion and picker behavior in the TUI's Lua. Send the
+    -- chosen session, mode, request ID and optional rejection recovery privately.
     for index, effect in ipairs(effects) do
       if effect.kind == "session_switch" then
         effects[index] = { kind = "emit", body = { next_session = {

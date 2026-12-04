@@ -7,11 +7,6 @@ local M = {}
 local quota_policy = require("libs.chat.quota_policy")
 local raw_selector = require("libs.chat.raw_selector")
 
-local function active_usage_config()
-  local ok, config = pcall(require, "config")
-  return ok and config.active and config.active.usage or nil
-end
-
 M.BASE_COMMANDS = {
   { name = "new",     aliases = { "clear" }, hint = "start a fresh chat (clears transcript)", takes_args = false },
   { name = "help",    aliases = {},          hint = "show the help popup",                    takes_args = false },
@@ -30,14 +25,14 @@ M.BASE_COMMANDS = {
   { name = "raw",     aliases = {},          hint = "reveal a tool receipt: /raw <id>",       takes_args = true },
 }
 
-local function commands()
+local function commands(usage_config)
   return quota_policy.filter_commands(
-    M.BASE_COMMANDS, active_usage_config())
+    M.BASE_COMMANDS, usage_config)
 end
 
-function M.help()
+function M.help(usage_config)
   local lines = { "Slash commands (permission modes never widen ReadOnly):" }
-  for _, cmd in ipairs(commands()) do
+  for _, cmd in ipairs(commands(usage_config)) do
     local names = { "/" .. cmd.name }
     for _, alias in ipairs(cmd.aliases) do names[#names + 1] = "/" .. alias end
     lines[#lines + 1] = "  " .. table.concat(names, " / ") .. " — " .. cmd.hint
@@ -53,8 +48,8 @@ local function command_matches(cmd, q)
   return false
 end
 
-local function command_by_exact_name_or_alias(q)
-  for _, cmd in ipairs(commands()) do
+local function command_by_exact_name_or_alias(q, usage_config)
+  for _, cmd in ipairs(commands(usage_config)) do
     if cmd.name:lower() == q then return cmd end
     for _, a in ipairs(cmd.aliases or {}) do
       if a:lower() == q then return cmd end
@@ -63,9 +58,9 @@ local function command_by_exact_name_or_alias(q)
   return nil
 end
 
-local function ranked_command_matches(q)
+local function ranked_command_matches(q, usage_config)
   local ranked = {}
-  for idx, cmd in ipairs(commands()) do
+  for idx, cmd in ipairs(commands(usage_config)) do
     if command_matches(cmd, q) then ranked[#ranked + 1] = { entry = cmd, order = idx } end
   end
   table.sort(ranked, function(a, b)
@@ -82,12 +77,12 @@ local function ranked_command_matches(q)
   return out
 end
 
-local function slash_arg_filter(query, state)
+local function slash_arg_filter(query, state, usage_config)
   local q = (query or ""):lower()
   local cmd_name, arg_query = q:match("^(%S+)%s+(.*)$")
   if cmd_name == nil then return nil end
 
-  local cmd = command_by_exact_name_or_alias(cmd_name)
+  local cmd = command_by_exact_name_or_alias(cmd_name, usage_config)
   if cmd == nil then return {} end
   if cmd.name == "raw" then
     return raw_selector.candidates(state and state.entries or {}, arg_query)
@@ -108,17 +103,17 @@ local function slash_arg_filter(query, state)
   return out
 end
 
-local function slash_filter(query, state)
-  local arg_matches = slash_arg_filter(query, state)
+local function slash_filter(query, state, usage_config)
+  local arg_matches = slash_arg_filter(query, state, usage_config)
   if arg_matches ~= nil then return arg_matches end
 
   -- Case-insensitive prefix match against name OR aliases.
-  return ranked_command_matches((query or ""):lower())
+  return ranked_command_matches((query or ""):lower(), usage_config)
 end
 
 -- Parse `/cmd args` out of an input value. Returns (cmd, args, has_ws).
 -- `cmd` nil when text isn't a slash command.
-function M.parse(text)
+function M.parse(text, usage_config)
   if text:sub(1, 1) ~= "/" then return nil, nil, false end
   local cmd, rest = text:match("^/(%S+)%s*(.*)$")
   -- Absolute filesystem paths also start with `/`. Treat `/Users/a.png`
@@ -128,7 +123,7 @@ function M.parse(text)
   -- like `/safe`, `/auto`, and `/yolo` still work.
   if text:find("^/[^%s]+/") then
     local known = false
-    for _, entry in ipairs(commands()) do
+    for _, entry in ipairs(commands(usage_config)) do
       if entry.name == cmd then known = true; break end
     end
     if not known then return nil, nil, false end
@@ -267,21 +262,21 @@ end
 --                  leaf-prefix; slash also matches aliases.
 --   format_entry — fn(entry) → display string (no styling).
 --   apply        — fn(entry, body, value, token) → new input value.
-function M.completions()
+function M.completions(usage_config)
   return {
     {
       trigger      = "/",
       anchor       = "start",
-      source       = function() return commands() end,
-      filter       = function(_, body, state) return slash_filter(body or "", state) end,
+      source       = function() return commands(usage_config) end,
+      filter       = function(_, body, state) return slash_filter(body or "", state, usage_config) end,
       format_entry = slash_format,
       apply        = slash_apply,
     },
     {
       trigger      = "/",
       anchor       = "start-spaced",
-      source       = function() return commands() end,
-      filter       = function(_, body, state) return slash_filter(body or "", state) end,
+      source       = function() return commands(usage_config) end,
+      filter       = function(_, body, state) return slash_filter(body or "", state, usage_config) end,
       format_entry = slash_format,
       apply        = slash_apply,
     },
@@ -293,6 +288,14 @@ function M.completions()
       format_entry = at_format,
       apply        = at_apply,
     },
+  }
+end
+
+function M.bind(usage_config)
+  return {
+    help = function() return M.help(usage_config) end,
+    completions = function() return M.completions(usage_config) end,
+    parse = function(text) return M.parse(text, usage_config) end,
   }
 end
 

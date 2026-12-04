@@ -34,7 +34,8 @@ function M.context(folders, cwd)
   return "## Available skills\n\nLoad a relevant skill by name before using its workflow: " .. table.concat(names, ", ")
 end
 
--- Startup context stays cwd-relative; only entry into another scope is a notice.
+-- Startup lists both absolute and relative folders. Project notices use only
+-- relative folders and appear on entry into a different scope.
 function M.project_notice(folders, startup_cwd)
   local relative = {}
   for _, folder in ipairs(folders) do

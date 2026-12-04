@@ -91,8 +91,6 @@ pub(crate) fn canonical_chat_lua_source_for_config(config_dir: &Path) -> String 
         end
         os.execute = function() return true end
         {source}
-        local config_ok, config_error = pcall(function() return require("config").active end)
-        assert(config_ok, tostring(config_error))
         "#,
         data = data_home.display().to_string(),
         config = config_dir.display().to_string(),

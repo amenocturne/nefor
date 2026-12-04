@@ -10,7 +10,7 @@ local function check(session_id, request_id)
     {kind = 'session_switch', session_id = session_id, request_id = request_id},
     other,
   }
-  local update = require('chat.private_switch').wrap(function() return state, effects end)
+  local update = require('chat.private_switch').wrap(function() return state, effects end, require('chat.slash'))
   local changed, sent = update({}, state)
   assert(changed == state and #sent == 2 and sent[2] == other)
   local handoff = sent[1].body.next_session

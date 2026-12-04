@@ -2033,11 +2033,9 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
             example_provider_settings::declaration_chunk(),
         )
         .unwrap();
-        fs::copy(
-            example_dir().join("config/init.lua"),
-            config.join("init.lua"),
-        )
-        .unwrap();
+        for name in ["defaults.lua", "preferences.lua"] {
+            fs::copy(example_dir().join("config").join(name), config.join(name)).unwrap();
+        }
         fs::write(
             config.join("local.lua"),
             "return { provider = 'openrouter' }\n",

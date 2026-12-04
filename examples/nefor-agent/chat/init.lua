@@ -102,7 +102,7 @@ do
   end
 
   local chat_parent = chat_dir:match("^(.*)/chat$")
-  local config_lua_dir = pick_dir("NEFOR_EXAMPLE_CONFIG_DIR", "/config/init.lua", table.pack(
+  local config_lua_dir = pick_dir("NEFOR_EXAMPLE_CONFIG_DIR", "/config/defaults.lua", table.pack(
     config_dir,
     dev_dir    and (dev_dir    .. "/examples/nefor-agent") or nil,
     runtime_dir and (runtime_dir .. "/examples/nefor-agent") or nil,
@@ -174,27 +174,34 @@ do
   table.insert(searchers, 1, make_prefix_searcher("chat",       chat_dir))
 end
 
-local function active_config()
-  local ok, cfg = pcall(function() return require("config").active end)
-  if ok and type(cfg) == "table" then return cfg end
-  return {}
-end
+-- Select the same stock model defaults and local preference resolver as the
+-- engine entry point, without running it. Only this root owns presentation.
+local defaults = require("config.defaults")
+local cfg = require("config.preferences").resolve(defaults)
+local usage_ids = defaults.usage_ids
+local presentation = {
+  inspector_result_timeout_ms = 5000,
+  usage = {
+    command_ids = { usage_ids.chatgpt, usage_ids.openrouter },
+    statusline_ids = { usage_ids.chatgpt, usage_ids.openrouter },
+    -- Keep account values across engine replacement, not session totals.
+    account_ids = { usage_ids.chatgpt },
+  },
+}
 
 local chat_protocol = require("nefor.chat_protocol")
 local history = require("libs.chat.history")
 local raw_selector = require("libs.chat.raw_selector")
 local private_tui = tui._private_channel == true
-local statusline = require("chat.statusline")
-local slash = require("chat.slash")
-local view = require("libs.chat.view").build {
-  statusline = private_tui and statusline.private or statusline,
-  slash = slash,
-}
-local input_submit = require("chat.commands")
+local usage = presentation.usage
+local statusline = require("chat.statusline").build(usage, private_tui)
+local slash = require("chat.slash").bind(usage)
+local view = require("libs.chat.view").build { statusline = statusline, slash = slash }
+local input_submit = require("chat.commands").build(slash, usage)
 local dispatch = require("libs.chat.dispatch")
 local update = require("libs.chat.controller").build {
   manager_preview = private_tui,
-  usage_policy = active_config().usage,
+  usage_policy = cfg and usage,
   handler_groups = {
     dispatch.group("example agent commands", { ["input.submit"] = input_submit }),
   },
@@ -230,13 +237,13 @@ local function sidebar_fixture_runs()
 end
 
 local function initial_state()
-  local cfg = active_config()
   local fixture_runs = sidebar_fixture_runs()
   if os.getenv("NEFOR_TEST_SIDEBAR_OVERFLOW") == "1" and next(fixture_runs) == nil then
     error("sidebar overflow fixture environment was visible but fixture construction failed")
   end
   return {
-    inspector_result_timeout_ms = cfg.inspector_result_timeout_ms,
+    inspector_result_timeout_ms = cfg and (cfg.local_options.inspector_result_timeout_ms
+      or presentation.inspector_result_timeout_ms),
     entries          = {},
     in_flight        = nil,
     pending_graph_results = nil,
@@ -263,10 +270,10 @@ local function initial_state()
     pending          = false,
     turn_started_at  = nil,
     last_turn_duration_ms = nil,
-    model            = cfg.default_model,
-    provider         = cfg.default_provider,
+    model            = cfg and cfg.default_model,
+    provider         = cfg and cfg.default_provider,
     mode             = "default",
-    reasoning_effort = cfg.default_reasoning_effort,
+    reasoning_effort = cfg and cfg.default_reasoning_effort,
     max_tokens       = nil,
     gate_mode        = "safe",
     auth             = {},
@@ -298,7 +305,7 @@ local function initial_state()
 end
 
 if private_tui then
-  update = require("chat.private_switch").wrap(update)
+  update = require("chat.private_switch").wrap(update, slash)
 end
 
 update = require("config.fixture").run("chat-update", update)

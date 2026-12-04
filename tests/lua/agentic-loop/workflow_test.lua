@@ -1117,7 +1117,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   history.persist = function() end
   local dispatch = require("libs.chat.dispatch")
   local update = require("libs.chat.controller").build { handler_groups = {
-    dispatch.group("example agent commands", { ["input.submit"] = require("chat.commands") }),
+    dispatch.group("example agent commands", { ["input.submit"] = require("chat.commands").build(require("chat.slash"), {}) }),
   } }
   local view = require("libs.chat.view").build {
     statusline = { view = function() end }, slash = require("chat.slash"),

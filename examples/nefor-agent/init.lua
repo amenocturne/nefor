@@ -10,13 +10,14 @@
 --   facts the next turn needs. Resume rebuilds the conversation, not a run.
 --
 -- Start here for provider declarations and approval choices. Package pins
--- are in config/packages.lua; config/init.lua reads preferences shared with
--- the TUI and accepts machine-local choices from config/local.lua. The lead
+-- are in config/packages.lua. Both frontends select config/defaults.lua and
+-- resolve machine-local choices from config/local.lua without sharing startup. The lead
 -- graph is in agentic-loop/lead.mag; MAG authoring settings are grouped below.
 --
 -- Startup: resolve packages and binaries -> build actors -> start in
 -- startup_actors order -> register frontend observers -> open or restore the
--- session -> admit the first prompt. The launcher-managed TUI uses a private
+-- the session -> admit the first prompt. The CLI submits once and exits after
+-- request completion and journal flush. The launcher-managed TUI uses a private
 -- connector; the CLI and direct TUI use the same session and lead actors.
 
 local startup
@@ -33,10 +34,15 @@ local runtime_settings = {
   shutdown_grace_ms = 2000,
 }
 
--- Provider settings. Mock is always available. The shared preferences in
--- config/init.lua decide which optional accounts to enable and select the
--- initial provider, model and reasoning effort for both frontends.
-local function configured_providers(enabled)
+-- Provider settings. Mock is always available; the other actors start only
+-- when selected as the default or explicitly enabled.
+local function configured_providers(cfg, usage_ids)
+  local options = cfg.local_options
+  local function enabled(name, env_name)
+    local v = os.getenv(env_name)
+    return cfg.default_provider == name or options[name]
+      or v == "1" or v == "true" or v == "TRUE" or v == "yes" or v == "YES"
+  end
   local transport_retry = {
     max_attempts = 8,
     max_rounds = 6,
@@ -59,20 +65,20 @@ local function configured_providers(enabled)
     },
   }
 
-  if enabled.chatgpt then
+  if enabled("chatgpt", "NEFOR_ENABLE_CHATGPT") then
     providers[#providers + 1] = {
       kind = "chatgpt",
       name = "chatgpt",
       usage = {
         subscribe = {
           subscription_id = "example-statusline",
-          usage_ids = { "chatgpt/subscription", "openrouter/session-total" },
+          usage_ids = { usage_ids.chatgpt, usage_ids.openrouter },
         },
         exposures = {
-          { usage_id = "chatgpt/subscription", initial = { kind = "unknown" } },
+          { usage_id = usage_ids.chatgpt, initial = { kind = "unknown" } },
         },
         subscription = {
-          usage_id = "chatgpt/subscription",
+          usage_id = usage_ids.chatgpt,
           request_kind = "chatgpt.usage.requested",
           updated_kind = "chatgpt.usage.updated",
           error_kind = "chatgpt.usage.error",
@@ -98,7 +104,7 @@ local function configured_providers(enabled)
     }
   end
 
-  if enabled.openrouter then
+  if enabled("openrouter", "NEFOR_ENABLE_OPENROUTER") then
     providers[#providers + 1] = {
       kind = "openai",
       transport_retry = transport_retry,
@@ -111,14 +117,14 @@ local function configured_providers(enabled)
       usage = {
         subscribe = {
           subscription_id = "example-statusline",
-          usage_ids = { "chatgpt/subscription", "openrouter/session-total" },
+          usage_ids = { usage_ids.chatgpt, usage_ids.openrouter },
         },
         exposures = {
-          { usage_id = "openrouter/session-total", initial = { kind = "unknown" } },
+          { usage_id = usage_ids.openrouter, initial = { kind = "unknown" } },
         },
         contributions = {
           {
-            usage_id = "openrouter/session-total",
+            usage_id = usage_ids.openrouter,
             extension = "cost",
             byok_extension = "is_byok",
             currency = "USD",
@@ -129,7 +135,7 @@ local function configured_providers(enabled)
     }
   end
 
-  if enabled.ollama then
+  if enabled("ollama", "NEFOR_ENABLE_OLLAMA") then
     providers[#providers + 1] = {
       kind         = "openai",
       transport_retry = transport_retry,
@@ -257,10 +263,10 @@ if private_channel then
     return stop_startup { code = "private_frontend", message = "Invalid wrapper session request ID" }
   end
 end
-local config = require("config")
-if config.startup_error then return stop_startup(config.startup_error, 1) end
-local cfg = config.active
-local provider_settings = configured_providers(cfg.enabled_providers)
+local defaults = require("config.defaults")
+local cfg, config_err = require("config.preferences").resolve(defaults)
+if config_err then return stop_startup(config_err, 1) end
+local provider_settings = configured_providers(cfg, defaults.usage_ids)
 for _, provider in ipairs(cfg.extra_providers or {}) do provider_settings[#provider_settings + 1] = provider end
 local classifier_args = require("config.classifier")
 local NEFOR_ROOT, LUA_ROOT = runtime.path, runtime.roots.lua
@@ -323,7 +329,7 @@ local tool_settings = {
   gate = "tool-gate",
   basic_tools = "basic-tools",
   git_worktree = "git-worktree",
-  skills_folders = cfg.skills_folders or { ".claude/skills", ".codex/skills", ".nefor/skills" },
+  skills_folders = cfg.local_options.skills_folders or { ".claude/skills", ".codex/skills", ".nefor/skills" },
 }
 local lead_settings = {
   -- The old loop ignored empty default-provider values and retained Ollama.
@@ -566,7 +572,7 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
   provider         = lead_settings.provider,
   login_message    = lead_settings.login_message,
   model            = cfg.default_model,
-  reasoning_effort = cfg.lead_reasoning_effort,
+  reasoning_effort = cfg.default_reasoning_effort,
   system           = prompts.lead,
   compose_context  = compose_context,
   -- The composition hosts this graph across turns. The graph declares the
@@ -582,7 +588,7 @@ if loop_err then return stop_startup(loop_err) end
 
 local tools = require("libs.compositors.tools")
 local model_context_policy = require("libs.model-context-policy")
--- The gate decides every call from the caller's approval policy, the tool's
+-- The gate decides routed calls from the caller's approval policy, the tool's
 -- own assessment and the permission mode. What a call means is defined by
 -- each tool, below where the tools are built; the gate has no per-tool
 -- settings except configured route selection and an optional `--deny <tool>`
@@ -591,7 +597,7 @@ local tool_gate_argv = { executables["tool-gate"] }
 
 -- Tool-validator owns command classification: what running a command means
 -- under each approval policy, answered by `da` with that policy's flags (this
--- configuration selects the flag table above). The command tools and
+-- configuration selects config/classifier.lua). The command tools and
 -- `mag-apply` decide from it. Its actor forwards the gate's
 -- chat.tool.permission_request to the chat surface as
 -- chat.tool.popup_request, so it must be spawned BEFORE tool-gate.

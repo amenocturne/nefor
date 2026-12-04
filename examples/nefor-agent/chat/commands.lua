@@ -10,17 +10,12 @@ local session_protocol = require("nefor.session_protocol")
 local common = require("libs.chat.common")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
-local slash = require("chat.slash")
 local sessions = require("libs.chat.sessions")
 local at_path = require("libs.chat.at_path")
 local history = require("libs.chat.history")
 local transcript = require("libs.chat.transcript")
 local usage_view = require("nefor.usage_view")
 local quota_policy = require("libs.chat.quota_policy")
-local ok_config, config = pcall(require, "config")
-local usage_config = ok_config and config.active and config.active.usage or {
-  command_ids = { "chatgpt/subscription", "openrouter/session-total" },
-}
 local Entry = require("libs.chat.entry")
 local height_cache = require("libs.chat.height_cache")
 local raw_selector = require("libs.chat.raw_selector")
@@ -30,7 +25,7 @@ local controller = require("libs.chat.controller")
 local begin_session_transition = controller.lifecycle_context.begin_session_transition
 local request_session_resume = controller.lifecycle_context.request_session_resume
 
-return function(msg, state)
+local function submit(slash, usage_config, msg, state)
   local text = msg.value or ""
   -- Slash autocomplete open + Enter → run the highlighted match,
   -- regardless of what fragment the user actually typed. Browser-style
@@ -322,3 +317,7 @@ return function(msg, state)
   tui.scroll_into_view("transcript")
   return cleared, effects
 end
+
+return { build = function(slash, usage_config)
+  return function(msg, state) return submit(slash, usage_config, msg, state) end
+end }
