@@ -167,10 +167,27 @@ if not arg[2] or arg[2] == 'replacement-failed' then
     local effects, state = deliver(frame, 'frontend')
     assert(#effects == 0 and not state.pending_session_transition and not state.session_producer_id)
     assert(state.popup and state.popup.title == 'Session switch failed')
+    if operation == 'new' then assert(state.input_value == '', 'rejected fresh draft survived') end
     assert(#step { kind = 'input.submit', value = 'must not persist' } == 0 and persisted == 0)
     assert(#deliver(frame, 'frontend') == 0)
     step { kind = 'key.escape' }
     local retry = assert(submit(operation == 'new' and '/resume saved' or '/new')[1].body.next_session)
     assert(retry.request_id ~= handoff.request_id and retry.recover == frame.attempt)
   end
+end
+
+if not arg[2] or arg[2] == 'replacement-stopped' then
+  os.getenv = fixture_getenv
+  assert(loadfile(root .. '/examples/nefor-agent/chat/init.lua'))()
+  os.getenv = getenv
+  local step, submit, deliver = fixture()
+  start(deliver)
+  local handoff = assert(submit('/new')[1].body.next_session)
+  assert(#submit('unfinished draft') == 0)
+  local effects = deliver({ kind = outcomes.replacement_failed, request_id = handoff.request_id,
+    operation = 'new', producer_id = 'p2', message = 'replacement stopped' }, 'frontend')
+  assert(#effects == 1 and effects[1].kind == 'exit')
+  assert(#start(deliver, { session_id = 'next', producer_id = 'p2', request_id = handoff.request_id }) == 0)
+  local _, state = step { kind = 'input.submit', value = 'must never submit' }
+  assert(state.session_producer_id == 'p1' and persisted == 0 and not state.pending)
 end

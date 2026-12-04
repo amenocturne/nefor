@@ -27,3 +27,90 @@ fn chat_lua_loads_and_renders_initial_frame() {
         );
     }
 }
+
+#[test]
+fn private_new_keeps_the_edited_prompt_across_activation_without_submitting() {
+    use chat_harness::dispatch_event_from;
+    use nefor_tui::input::KeyMessage;
+    use serde_json::json;
+
+    let mut engine = Engine::new(80, 24).expect("engine");
+    engine
+        .load_scenario(&format!(
+            "tui._private_channel = true\n{}",
+            chat_harness::chat_lua_source()
+        ))
+        .expect("load private chat");
+    engine.take_emit_queue();
+    // The terminal pump paints the current controlled value before each action.
+    let key = |engine: &mut Engine, name: &str| {
+        chat_harness::render_str(engine);
+        engine
+            .handle_key(KeyMessage {
+                name: name.into(),
+                mods: vec![],
+            })
+            .expect("key");
+    };
+    let draft = |engine: &Engine| {
+        engine
+            .state_table()
+            .unwrap()
+            .get::<String>("input_value")
+            .unwrap()
+    };
+    let start = |engine: &mut Engine, producer: &str, session: &str, request: Option<&str>| {
+        let mut frame = json!({"kind": "sessions.session_start", "producer_id": producer, "session_id": session});
+        if let Some(request) = request {
+            frame["request_id"] = json!(request);
+        }
+        dispatch_event_from(engine, "sessions", frame);
+    };
+    start(&mut engine, "old", "first", None);
+    chat_harness::render_str(&mut engine);
+    engine.handle_paste("/new").unwrap();
+    key(&mut engine, "enter");
+    assert_eq!(draft(&engine), "", "the old command must not be carried");
+    let switch = engine.take_emit_queue();
+    assert_eq!(switch.len(), 1);
+    let request = switch[0].1["next_session"]["request_id"].as_str().unwrap();
+
+    for ch in ["c", "a", "f", "é", "x"] {
+        key(&mut engine, ch);
+    }
+    key(&mut engine, "left");
+    key(&mut engine, "enter");
+    assert!(
+        engine.take_emit_queue().is_empty(),
+        "old session got a submission"
+    );
+    dispatch_event_from(
+        &mut engine,
+        "sessions",
+        json!({
+            "kind": "sessions.session_end", "producer_id": "old", "session_id": "first"
+        }),
+    );
+    start(&mut engine, "wrong", "unrelated", Some("wrong-request"));
+    assert_eq!(draft(&engine), "caféx");
+    start(&mut engine, "next", "second", Some(request));
+    assert!(
+        engine.take_emit_queue().is_empty(),
+        "activation replayed Enter"
+    );
+    assert_eq!(draft(&engine), "caféx");
+    // The cursor must still be before x, on a valid boundary after é.
+    chat_harness::render_str(&mut engine);
+    engine.handle_paste(" au lait").unwrap();
+    key(&mut engine, "delete");
+    assert_eq!(draft(&engine), "café au lait");
+    assert!(engine.take_emit_queue().is_empty());
+    key(&mut engine, "enter");
+    let sent = engine.take_emit_queue();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1["kind"], "chat.input.submit");
+    assert_eq!(sent[0].1["text"], "café au lait");
+    assert_eq!(draft(&engine), "");
+    key(&mut engine, "enter");
+    assert!(engine.take_emit_queue().is_empty());
+}

@@ -77,6 +77,7 @@ function M.wrap(update, slash)
         -- from the old active engine. Keep the display but retire its identity.
         state = copy(state)
         state.pending_session_transition, state.session_producer_id, state.session_id = nil, nil, nil
+        if request.operation == "new" then state.input_value = "" end
       elseif rejected_startup or state.session_producer_id ~= nil or operation ~= "resume" then
         return state, {}
       end
@@ -153,7 +154,8 @@ function M.wrap(update, slash)
     end
 
     if control ~= kind and (kind == session.session_start.kind or kind == session.session_end.kind) then return state, {} end
-    local switching = state.pending_session_transition ~= nil
+    local request = state.pending_session_transition
+    local switching = request ~= nil
     if pending and control ~= session.session_end.kind then
       return state, {}
     end
@@ -193,13 +195,25 @@ function M.wrap(update, slash)
         and kind ~= "input.changed" and kind ~= chat.exit_timeout.kind then return state, {} end
 
     local next_state, effects = update(message, state)
-    if control == session.session_end.kind and next_state.session_producer_id ~= state.session_producer_id then terminal_opening = nil end
+    if control == session.session_end.kind and next_state.session_producer_id ~= state.session_producer_id then
+      terminal_opening = nil
+      if not switching then
+        next_state = copy(next_state)
+        next_state.input_value = ""
+      end
+    end
     if control == session.session_start.kind and next_state.session_producer_id ~= state.session_producer_id then
       failed, rejected_startup, terminal_opening = nil, nil, nil
       -- The terminal outlives the engine. Provider status for this opening
       -- is delivered after its lifecycle frames by the private frontend.
       next_state = copy(next_state)
       next_state.auth = {}
+      if request and request.operation == "new" and not next_state.pending_session_transition then
+        -- Accepting /new already cleared the old prompt. Keep edits made
+        -- since then as a local draft, with the same value in the terminal
+        -- widget. Never carry a submit or replay individual edits.
+        next_state.input_value = state.input_value
+      end
       if next_state.resume_opening then
         pending = { opening = restore.identity(message), projection = projection.new(), notices = {} }
       end
