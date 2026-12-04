@@ -154,4 +154,33 @@ do
   eq(tostring(err), "the argument vector cannot be classified: argv is empty", "and says so")
 end
 
+-- The classifier receives only the selected preset and the original bytes.
+-- Transport failures must not trigger a retry or be interpreted as a decision.
+do
+  local original = nefor.engine.exec
+  local calls = 0
+  local command = "a\0b\255\n\n"
+  local failure = {
+    { { code = 70, stderr = "diagnostic\n", stdout = "ignored" }, "raw process error",
+      "the classifier exited with the unknown status 70: diagnostic\n" },
+    { { signal = 15 }, "terminated (SIGTERM)", "terminated (SIGTERM)" },
+    { nil, "spawn failed", "spawn failed" },
+  }
+  local v = build { classifier_check = function(path) eq(path, FAKE_CLASSIFIER, "version probe path") end }
+  for i, case in ipairs(failure) do
+    nefor.engine.exec = function(argv, opts)
+      calls = calls + 1
+      eq(table.concat(argv, "|"), FAKE_CLASSIFIER .. "|--read-only|--git|read,add,commit|--model", "exact preset")
+      eq(opts.stdin, command, "stdin is byte-preserving")
+      eq(opts.cwd, nil, "inherit cwd")
+      eq(opts.env, nil, "inherit env")
+      return case[1], case[2]
+    end
+    eq(fails(v, "Default", command), "the command could not be classified: " .. case[3]
+      .. ". Recovery: reinstall or repair the composition-managed command classifier, then retry.", "precise failure")
+    eq(calls, i, "one classification attempt")
+  end
+  nefor.engine.exec = original
+end
+
 return true

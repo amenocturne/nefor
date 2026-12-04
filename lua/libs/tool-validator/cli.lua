@@ -16,9 +16,10 @@ function M.new(path, check, args_by_policy)
     verified = true
   end
 
-  local function classify(policy, command)
+  ---@param request ClassifierRequest
+  local function classify(request)
     probe()
-    local result, err = nefor.engine.exec({ path, table.unpack(args_by_policy[policy]) }, { stdin = command })
+    local result, err = nefor.engine.exec({ path, table.unpack(args_by_policy[request.policy]) }, { stdin = request.command })
     if not result or result.signal then error(err, 0) end
     if result.code == 0 then return "safe" end
     if result.code == 1 then return "unsure" end
@@ -29,8 +30,8 @@ function M.new(path, check, args_by_policy)
   end
 
   return {
-    classify = function(policy, command)
-      local ok, outcome = pcall(classify, policy, command)
+    classify = function(request)
+      local ok, outcome = pcall(classify, request)
       if not ok then return "unavailable", tostring(outcome) end
       return outcome
     end,

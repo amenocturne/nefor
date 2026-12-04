@@ -64,6 +64,7 @@ local event        = require("core.event")
 local replay = require("libs.sessions.replay")
 
 local cli          = require("libs.tool-validator.cli")
+local request      = require("libs.tool-validator.request")
 local approval     = require("nefor.tool_approval")
 local shell        = require("nefor.shell")
 
@@ -140,16 +141,11 @@ local function build(opts)
   -- first refusal so a config can approve narrow, self-limited commands
   -- without widening a classifier stack.
   local function classify_command(policy, command)
-    if not approval.is_policy(policy) then
-      error("tool-validator.classify_command: unknown approval policy `" .. tostring(policy) .. "`", 0)
-    end
-    if type(command) ~= "string" or command == "" then
-      error("there is no command text to classify", 0)
-    end
+    local input = request.new(policy, command)
     for _, pred in ipairs(command_fastpaths) do
       if pred(command, policy) then return approval.safe end
     end
-    local outcome, detail = backend.classify(policy, command)
+    local outcome, detail = backend.classify(input)
     if outcome == "safe" then return approval.safe end
     if outcome == "unsure" then
       if policy == approval.ReadOnly then return approval.unsure, "not shown to be read-only" end

@@ -42,4 +42,30 @@ local broken = require("libs.tool-validator").build {
 }
 local ok, err = pcall(broken.classify_command, "Default", "ls")
 assert(not ok and tostring(err):find("unknown status 64", 1, true), tostring(err))
+-- A locally built, lock-matched da CLI can be compared without changing the
+-- production flags, stdin, inherited cwd/environment, or result translation.
+local source = os.getenv("NEFOR_TEST_SOURCE_DA")
+if source then
+  assert(source ~= REAL_CLASSIFIER, "the differential requires two distinct executables")
+  require("libs.tool-validator.da").verify_version(source, "0.3.0")
+  local function run(path, flags, input)
+    local result, err = nefor.engine.exec({ path, table.unpack(flags) }, { stdin = input })
+    assert(result, err)
+    return result
+  end
+  local function compare(flags, input)
+    local released, built = run(REAL_CLASSIFIER, flags, input), run(source, flags, input)
+    for _, field in ipairs({ "code", "signal", "stdout", "stderr" }) do
+      assert(released[field] == built[field], string.format("%s differs for %q", field, input))
+    end
+  end
+  for _, flags in pairs(require("tool-validator").CLASSIFIER_ARGS) do
+    for _, input in ipairs({ "ls -la", "ls -la\n\n", "'cat' 'file name'", "touch x",
+      "git status", "git add file", "cargo check", "rm -rf /" }) do
+      compare(flags, input)
+    end
+  end
+  compare({ "--no-such-flag" }, "ls")
+  print("released_classifier_test: 17 source/release process outcomes matched")
+end
 print("released_classifier_test: all assertions passed")

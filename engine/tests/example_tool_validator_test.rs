@@ -74,7 +74,8 @@ fn command_classification_per_policy_and_argv_quoting() {
 
 /// The example agent's own classifier flags against a released `da` binary. Opt-in:
 /// it runs only when NEFOR_TEST_REAL_DA names that binary, because the
-/// repository's tests never download anything.
+/// repository's tests never download anything. Set NEFOR_TEST_SOURCE_DA as well
+/// to compare a locally built, lock-matched CLI against the release.
 #[test]
 fn the_example_agents_flags_classify_with_a_released_classifier() {
     let Some(real) = std::env::var_os("NEFOR_TEST_REAL_DA") else {
