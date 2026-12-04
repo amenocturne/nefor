@@ -540,7 +540,7 @@ enum VoluntaryShutdown {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActionDrain {
     None,
-    Waiting,
+    Waiting { receipt_through: usize },
     EndSent,
 }
 
@@ -1790,7 +1790,7 @@ impl Broker {
             else {
                 return;
             };
-            if *actions != ActionDrain::Waiting || Instant::now() >= deadline {
+            if !matches!(*actions, ActionDrain::Waiting { .. }) || Instant::now() >= deadline {
                 return;
             }
             let Some(state) = executor.config_runtime.as_mut() else {
@@ -2185,7 +2185,7 @@ impl Broker {
                                 shutdown,
                                 VoluntaryShutdown::Unrequested
                                     | VoluntaryShutdown::Awaiting {
-                                        actions: ActionDrain::Waiting,
+                                        actions: ActionDrain::Waiting { .. },
                                         ..
                                     }
                             ) {
@@ -2288,7 +2288,7 @@ impl Broker {
                                 self.executor.as_mut().filter(|exec| exec.connection == id)
                             {
                                 if matches!(executor.shutdown, VoluntaryShutdown::Awaiting { request_id, deadline, actions, .. }
-                if request_id == finished.request_id && Instant::now() < deadline && actions != ActionDrain::Waiting)
+                if request_id == finished.request_id && Instant::now() < deadline && !matches!(actions, ActionDrain::Waiting { .. }))
                                 {
                                     executor.shutdown = VoluntaryShutdown::Finished;
                                 }
@@ -2620,7 +2620,9 @@ impl Broker {
         let VoluntaryShutdown::Awaiting {
             request_id: shutdown_id,
             deadline,
-            actions: ActionDrain::Waiting,
+            actions: ActionDrain::Waiting {
+                ref mut receipt_through,
+            },
             ..
         } = executor.shutdown
         else {
@@ -2652,7 +2654,16 @@ impl Broker {
             match append_step(&self.shared, None, payload, &ts) {
                 Ok(position) => {
                     let guard = lock_shared(&self.shared);
-                    json!({"kind": "action_recorded", "position": position, "row": guard.event_log[position - 1]})
+                    let Some(range) = super::executor_append::DrainRange::from_log(
+                        &guard.event_log,
+                        *receipt_through,
+                        position,
+                    ) else {
+                        // Append already happened. Withhold confirmation; the owner must not retry.
+                        return;
+                    };
+                    *receipt_through = position;
+                    json!({"kind": "action_recorded", "range": range})
                 }
                 Err(_) => json!({"kind": "rejected", "reason": "invalid_frame"}),
             }
@@ -3007,7 +3018,9 @@ impl Broker {
                     through,
                     deadline,
                     actions: if draining_actions {
-                        ActionDrain::Waiting
+                        ActionDrain::Waiting {
+                            receipt_through: through,
+                        }
                     } else {
                         ActionDrain::None
                     },
@@ -4407,6 +4420,19 @@ mod tests {
             .await
             .unwrap()
             .contains("native-action-4"));
+        let mut second = request(10, 5, 5);
+        if let DirectedDelivery::Action { scope, .. } = &mut second.delivery {
+            scope.drain_terminal = true;
+        }
+        submit(&mut broker, second);
+        assert!(matches!(
+            receipt(&mut owner).await,
+            DeliveryAdmission::Delivered
+        ));
+        assert!(recv_line(&mut original_peer)
+            .await
+            .unwrap()
+            .contains("native-action-5"));
         let (_replacement_peer, transport) = make_transport();
         let (replacement, _) = broker.attach_managed_transport(transport, pn("peer"), false);
         assert_ne!(original, replacement);
@@ -4421,31 +4447,43 @@ mod tests {
                 },
             })
             .is_some());
-        let admission = recv_line(&mut owner).await.unwrap();
+        let admission = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
+            .await
+            .unwrap()
+            .unwrap();
         assert!(matches!(
             ShutdownResponse::decode(&admission).unwrap().admission,
             ShutdownAdmission::AcceptedDrainingActions
         ));
-        submit(&mut broker, request(11, 5, 5));
+        submit(&mut broker, request(11, 6, 6));
         assert_eq!(
             slots(&broker).len(),
-            1,
+            2,
             "cutoff must refuse fresh invocations"
         );
-        let terminal = |output: &str| {
-            ConnectionInbound::Line(PluginOutgoing::event(
-            json!({ "kind": "capability.result", "id": "native-action-4", "output": output })
-                .as_object().unwrap().clone()
-        ).to_line())
+        let terminal = |id: &str, output: &str| {
+            ConnectionInbound::Line(
+                PluginOutgoing::event(
+                    json!({ "kind": "capability.result", "id": id, "output": output })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                )
+                .to_line(),
+            )
         };
-        broker.dispatch_inbound_batch(Some((replacement, terminal("wrong connection"))), 0);
+        broker.dispatch_inbound_batch(
+            Some((replacement, terminal("native-action-4", "wrong connection"))),
+            0,
+        );
         broker.pump_replay();
-        assert_eq!(slots(&broker).len(), 1);
-        broker.handle_exit(original, ExitOutcome::CleanExit).await;
-        broker.dispatch_inbound_batch(Some((original, terminal("actual"))), 0);
-        broker.handle_reader_closed(original, ReaderEnd::Eof).await;
+        assert_eq!(slots(&broker).len(), 2);
+        broker.dispatch_inbound_batch(Some((original, terminal("native-action-4", "actual"))), 0);
         broker.pump_replay();
-        let line = recv_line(&mut owner).await.unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
+            .await
+            .unwrap()
+            .unwrap();
         let expected_scope = scope(4);
         match ActionDrainFrame::decode(&line).unwrap() {
             ActionDrainFrame::Terminal {
@@ -4461,7 +4499,11 @@ mod tests {
             }
             _ => panic!("expected a terminal"),
         }
-        assert!(slots(&broker).is_empty());
+        assert_eq!(slots(&broker).len(), 1);
+        // This fixture drives the broker without its select loop. Retire the
+        // tracked write as that loop would before pumping the next terminal.
+        let replay = broker.executor.as_mut().unwrap().replay.as_mut().unwrap();
+        replay.in_flight.take().unwrap().flushed.await.unwrap();
         let settle = |receipt, shutdown, native, extra: Value| {
             let mut decision =
                 json!({"shutdown_id": shutdown, "native_id": native, "record": true});
@@ -4496,10 +4538,16 @@ mod tests {
             Some((connection, settle(1, 10, "native-action-4", Value::Null))),
             0,
         );
-        let receipt = recv_line(&mut owner).await.unwrap();
+        let receipt = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
+            .await
+            .unwrap()
+            .unwrap();
         let receipt = serde_json::from_str::<Value>(&receipt).unwrap();
-        let row = receipt["body"]["outcome"]["row"].clone();
-        assert_eq!(receipt["body"]["outcome"]["position"], 1);
+        let range = &receipt["body"]["outcome"]["range"];
+        assert_eq!(range["after"], 0);
+        assert_eq!(range["through"], 1);
+        assert_eq!(range["rows"][0]["position"], 1);
+        let row = range["rows"][0]["entry"].clone();
         let stored = serde_json::from_value::<LogEntry>(row).unwrap();
         assert_eq!(stored, lock_shared(&shared).event_log[0]);
         let result = Envelope::parse_line(&stored.payload).unwrap();
@@ -4514,6 +4562,47 @@ mod tests {
             0,
         );
         assert_eq!(lock_shared(&shared).event_log.len(), 1);
+
+        broker
+            .handle_exit(replacement, ExitOutcome::CleanExit)
+            .await;
+        broker.account_exit(replacement).await;
+        broker.handle_exit(original, ExitOutcome::CleanExit).await;
+        broker.dispatch_inbound_batch(Some((original, terminal("native-action-5", "second"))), 0);
+        broker.handle_reader_closed(original, ReaderEnd::Eof).await;
+        broker.pump_replay();
+        assert!(matches!(
+            ActionDrainFrame::decode(
+                &tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
+                    .await
+                    .unwrap()
+                    .unwrap()
+            ),
+            Some(ActionDrainFrame::Terminal { .. })
+        ));
+        broker.dispatch_inbound_batch(
+            Some((connection, settle(2, 10, "native-action-5", Value::Null))),
+            0,
+        );
+        let line = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
+            .await
+            .unwrap()
+            .unwrap();
+        let env: Value = serde_json::from_str(&line).unwrap();
+        let mut range: super::super::executor_append::DrainRange =
+            serde_json::from_value(env["body"]["outcome"]["range"].clone()).unwrap();
+        assert!(range.follows(1));
+        assert_eq!(range.through.get(), 3);
+        let shared = lock_shared(&shared);
+        assert_eq!(range.rows[0].entry, shared.event_log[1]);
+        assert!(range.rows[0]
+            .entry
+            .payload
+            .contains("engine.plugin_process_terminated"));
+        assert_eq!(range.rows[1].entry, shared.event_log[2]);
+        assert!(range.rows[1].entry.payload.contains("second"));
+        range.rows.remove(0);
+        assert!(!range.follows(1), "a receipt cannot skip the exit fact");
     }
 
     #[test]

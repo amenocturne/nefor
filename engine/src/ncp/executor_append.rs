@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use super::connection::{admit_frame, AdmissionError, ConnectionId, MAX_LINE_BYTES};
 use super::executor_delivery::{ActionSettlement, ACTION_SETTLE};
-use crate::event_log::LogEntry;
+use crate::event_log::{LogEntry, Origin};
 
 pub(super) const EXECUTOR_APPEND: &str = "engine.executor.append";
 pub(super) const EXECUTOR_APPEND_OUTCOME: &str = "engine.executor.append_outcome";
@@ -49,13 +49,75 @@ pub enum AppendOutcome {
     /// A one-based position in the broker's in-memory log, not a dispatch or
     /// persistence acknowledgement.
     Appended(NonZeroU64),
-    ActionRecorded {
-        position: NonZeroU64,
-        row: LogEntry,
-    },
+    ActionRecorded(DrainRange),
     Rejected(String),
     RawRejected(AdmissionError),
     Unknown(UnknownReason),
+}
+
+/// Private receipt evidence, not an ordinary delivery or a durability claim.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrainRange {
+    pub after: usize,
+    pub through: NonZeroU64,
+    pub rows: Vec<DrainRow>,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrainRow {
+    pub position: NonZeroU64,
+    pub entry: LogEntry,
+}
+
+impl DrainRange {
+    pub(crate) fn from_log(log: &[LogEntry], after: usize, through: usize) -> Option<Self> {
+        let slice = log.get(after..through)?;
+        let (_, intervening) = slice.split_last()?;
+        // A private receipt can bridge internal exit facts, never ordinary work.
+        if !intervening.iter().all(is_process_fact) {
+            return None;
+        }
+        let mut budget = MAX_EXECUTOR_LINE_BYTES;
+        let rows = (after..through)
+            .zip(slice)
+            .map(|(offset, entry)| {
+                budget = budget.checked_sub(entry.payload.len().checked_add(128)?)?;
+                Some(DrainRow {
+                    position: NonZeroU64::new(u64::try_from(offset + 1).ok()?)?,
+                    entry: entry.clone(),
+                })
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            after,
+            through: NonZeroU64::new(u64::try_from(through).ok()?)?,
+            rows,
+        })
+    }
+
+    pub(crate) fn follows(&self, after: usize) -> bool {
+        self.after == after
+            && self.rows.split_last().is_some_and(|(last, intervening)| {
+                last.position == self.through
+                    && intervening.iter().all(|row| is_process_fact(&row.entry))
+            })
+            && self.rows.iter().enumerate().all(|(offset, row)| {
+                after
+                    .checked_add(offset + 1)
+                    .and_then(|n| u64::try_from(n).ok())
+                    == Some(row.position.get())
+            })
+    }
+}
+
+fn is_process_fact(row: &LogEntry) -> bool {
+    !row.historical && row.target.is_none() && row.origin == Origin::Plugin(PluginName::engine())
+        && Envelope::parse_line(&row.payload).is_ok_and(|env| {
+            env.from == PluginName::engine() && matches!(env.body, Body::Event(body)
+                if body.get("kind").and_then(Value::as_str) == Some("engine.plugin_process_terminated"))
+        })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -284,10 +346,9 @@ fn decode_outcome(line: &str, id: u64, raw: bool, action: bool) -> Option<Append
         return None;
     }
     let outcome = body.get("outcome")?.as_object()?;
-    if action && outcome.len() == 3 && outcome.get("kind")?.as_str()? == "action_recorded" {
-        let position = NonZeroU64::new(outcome.get("position")?.as_u64()?)?;
-        let row: LogEntry = serde_json::from_value(outcome.get("row")?.clone()).ok()?;
-        return Some(AppendOutcome::ActionRecorded { position, row });
+    if action && outcome.len() == 2 && outcome.get("kind")?.as_str()? == "action_recorded" {
+        let range = serde_json::from_value(outcome.get("range")?.clone()).ok()?;
+        return Some(AppendOutcome::ActionRecorded(range));
     }
     if outcome.len() != 2 {
         return None;

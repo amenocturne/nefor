@@ -498,7 +498,7 @@ fn run_owner(
         match outcome {
             Ok(AppendOutcome::Appended(position)) => record_append(lua, position).map(Ok),
             Ok(AppendOutcome::RawRejected(error)) => Ok(Err(error)),
-            Ok(AppendOutcome::ActionRecorded { .. }) => {
+            Ok(AppendOutcome::ActionRecorded(_)) => {
                 Err(mlua::Error::runtime("unexpected action receipt"))
             }
             Ok(AppendOutcome::Unknown(reason)) => Err(mlua::Error::runtime(format!(
@@ -736,7 +736,7 @@ fn run_owner(
                 Ok(AppendOutcome::Unknown(reason)) => {
                     Ok((None, Some("unknown"), Some(reason.as_str().into())))
                 }
-                Ok(AppendOutcome::ActionRecorded { .. }) => {
+                Ok(AppendOutcome::ActionRecorded(_)) => {
                     Err(mlua::Error::runtime("unexpected action receipt"))
                 }
                 Ok(AppendOutcome::RawRejected(error)) => {
@@ -784,7 +784,7 @@ fn run_owner(
     // mutable dispatch table. This mirror is local to this Lua owner; it never
     // admits rows or determines attachment positions.
     let mut rows = Vec::<LogEntry>::new();
-    let mut recorded_actions = 0usize;
+    let mut drain_prefix: Option<(usize, Option<Function>)> = None;
     loop {
         if deliveries.is_closed() {
             break;
@@ -855,6 +855,16 @@ fn run_owner(
                     if Instant::now() >= deadline {
                         return Err(mlua::Error::runtime("action settlement deadline elapsed"));
                     }
+                    if drain_prefix.is_none() {
+                        let bind = action_recorder.raw_get::<Option<Function>>(1)?;
+                        let recorder = bind
+                            .map(|bind| bind.call::<Function>(rows.len()))
+                            .transpose()?;
+                        drain_prefix = Some((rows.len(), recorder));
+                    }
+                    let Some((consumed_through, recorder)) = drain_prefix.as_mut() else {
+                        return Err(mlua::Error::runtime("missing action drain prefix"));
+                    };
                     let handler = action_terminals.raw_get::<Function>(scope.actor.as_str())?;
                     let receipt = handler.call::<Option<Function>>((
                         lua.to_value(&scope)?,
@@ -868,38 +878,39 @@ fn run_owner(
                     };
                     let settled = append.settle_action_blocking(decision, deadline);
                     match (receipt, settled) {
-                        (Some(receipt), Ok(AppendOutcome::ActionRecorded { position, row })) => {
-                            let expected = rows
-                                .len()
-                                .checked_add(recorded_actions)
-                                .and_then(|through| through.checked_add(1));
-                            if usize::try_from(position.get()).ok() != expected
-                                || expected.is_none()
-                            {
-                                return Err(mlua::Error::runtime(
-                                    "action receipt has a journal gap",
-                                ));
+                        (Some(receipt), Ok(AppendOutcome::ActionRecorded(range))) => {
+                            if !range.follows(*consumed_through) {
+                                return Err(mlua::Error::runtime("action receipt has a log gap"));
                             }
-                            if let Some(recorder) =
-                                action_recorder.raw_get::<Option<Function>>(1)?
-                            {
+                            *consumed_through = usize::try_from(range.through.get())
+                                .map_err(mlua::Error::external)?;
+                            if let Some(recorder) = recorder {
+                                let entries =
+                                    lua.create_table_with_capacity(range.rows.len(), 0)?;
+                                for (i, row) in range.rows.iter().enumerate() {
+                                    entries.raw_set(
+                                        i + 1,
+                                        log_entry_to_lua_table(&lua, &row.entry)?,
+                                    )?;
+                                }
                                 if Instant::now() >= deadline {
                                     return Err(mlua::Error::runtime(
                                         "action persistence deadline elapsed",
                                     ));
                                 }
-                                let saved = recorder.call::<bool>((
-                                    log_entry_to_lua_table(&lua, &row)?,
-                                    position.get(),
-                                ))?;
-                                if !saved || Instant::now() >= deadline {
+                                let saved = recorder.call::<bool>(entries)?;
+                                if !saved {
                                     return Err(mlua::Error::runtime(
                                         "action persistence not confirmed",
                                     ));
                                 }
                             }
-                            recorded_actions += 1;
-                            receipt.call::<()>(position.get())?;
+                            if Instant::now() >= deadline {
+                                return Err(mlua::Error::runtime(
+                                    "action settlement deadline elapsed",
+                                ));
+                            }
+                            receipt.call::<()>(range.through.get())?;
                         }
                         (None, Ok(AppendOutcome::Rejected(reason))) if reason == "declined" => {}
                         (_, Ok(AppendOutcome::Rejected(reason))) => {

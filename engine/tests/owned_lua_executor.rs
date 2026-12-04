@@ -51,6 +51,7 @@ mod unix {
 
     const TEST_LIMIT: Duration = Duration::from_secs(10);
 
+    const DRAIN_INTERLEAVED: &str = "drain-action-interleaved";
     const DRAIN_RECEIPT_LOSS: &str = "drain-action-receipt-loss";
 
     const RAW_API: &str = include_str!("owned_lua_executor/raw_api.lua");
@@ -124,7 +125,7 @@ Some("owned-child-deadline") => {
                     std::process::exit(42);
                 }
                 Some("drain-action-witness") => action_drain_witness(None).await,
-                Some(DRAIN_RECEIPT_LOSS) => action_drain_witness(Some(DRAIN_RECEIPT_LOSS)).await,
+                Some(mode @ (DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED)) => action_drain_witness(Some(mode)).await,
                 Some("owned-drain-action-peer") => action_drain_peer().await,
                 Some("owned-shutdown-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
@@ -659,6 +660,10 @@ Some("owned-child-deadline") => {
             serde_json::from_str::<Value>(&read()).unwrap()["body"]["kind"],
             "ready_ok"
         );
+        if mode == "exit-between" {
+            wait_for_marker(&dir, "release-exit-between").await;
+            return;
+        }
         send(json!({"kind":"basic-tools.hello"}));
         if mode == "drain-action-reopen" {
             // Read through actual shutdown EOF; an invocation is evidence even
@@ -683,6 +688,20 @@ Some("owned-child-deadline") => {
         let path = dir.join("effect");
         assert_eq!(body["args"]["path"], path.to_str().unwrap());
         assert_eq!(body["args"]["new_string"], "written");
+        let second = if mode == DRAIN_INTERLEAVED {
+            let request: Value = serde_json::from_str(&read()).unwrap();
+            let body = &request["body"];
+            assert_eq!(body["kind"], "basic-tools.capability.invoke");
+            assert_eq!(body["capability"], "write_file");
+            assert_eq!(
+                body["args"]["path"],
+                dir.join("effect-second").to_str().unwrap()
+            );
+            assert_eq!(body["args"]["new_string"], "written");
+            Some(body["id"].as_str().unwrap().to_owned())
+        } else {
+            None
+        };
         if mode != "drain-action-live" {
             send(json!({"kind":"fixture.action_received"}));
             assert!(read().is_empty(), "another dispatch before shutdown EOF");
@@ -718,6 +737,17 @@ Some("owned-child-deadline") => {
             assert!(read().is_empty(), "another dispatch before shutdown EOF");
         }
         std::fs::write(dir.join("reply-written"), id).unwrap();
+        if let Some(second) = second {
+            wait_for_marker(&dir, "release-second").await;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.join("effect-second"))
+                .unwrap()
+                .write_all(b"written")
+                .unwrap();
+            send(json!({"kind":"capability.result", "id":second, "output":"written"}));
+        }
         // Exit is deliberately separate from final stdout.
         wait_for_marker(&dir, "peer-exit").await;
         std::process::exit(19);
@@ -730,6 +760,7 @@ Some("owned-child-deadline") => {
             "drain-action-claim",
             "drain-action-post-sync-error",
             DRAIN_RECEIPT_LOSS,
+            DRAIN_INTERLEAVED,
             "drain-action-invalid",
             "drain-action-gap",
             "drain-action-callback-error",
@@ -785,6 +816,35 @@ Some("owned-child-deadline") => {
                     });
                     std::fs::write(dir.path().join("gap-installed"), []).unwrap();
                 }
+                if mode == DRAIN_INTERLEAVED {
+                    tokio::select! {
+                        result = &mut run => panic!("run stopped before first receipt: {result:?}"),
+                        () = wait_for_marker(dir.path(), "terminal-receipt") => {}
+                    }
+                    std::fs::write(dir.path().join("release-exit-between"), []).unwrap();
+                    tokio::select! {
+                        result = &mut run => panic!("run stopped before interstitial exit: {result:?}"),
+                        () = async {
+                            loop {
+                                if shared.lock().unwrap().event_log.iter().any(|row| {
+                                    let env: Value = serde_json::from_str(&row.payload).unwrap();
+                                    env["body"]["kind"] == "engine.plugin_process_terminated"
+                                        && env["body"]["plugin"] == "exit-between"
+                                }) { break; }
+                                tokio::task::yield_now().await;
+                            }
+                        } => {}
+                    }
+                    std::fs::write(dir.path().join("release-second"), []).unwrap();
+                    tokio::select! {
+                        result = &mut run => panic!("run stopped before second receipt: {result:?}"),
+                        () = async {
+                            while std::fs::read_to_string(dir.path().join("terminal-receipt")).unwrap().lines().count() != 2 {
+                                tokio::task::yield_now().await;
+                            }
+                        } => {}
+                    }
+                }
                 std::fs::write(dir.path().join("peer-exit"), []).unwrap();
                 let stop = run.await.unwrap();
                 let BrokerStopReason::ExecutorEnded(outcome) = stop else { panic!("{stop:?}"); };
@@ -800,7 +860,7 @@ Some("owned-child-deadline") => {
                 if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS) {
                     let native = std::fs::read_to_string(dir.path().join("reply-written")).unwrap();
                     assert_eq!(std::fs::read_to_string(claim).unwrap(), format!("{native}\n"));
-                } else {
+                } else if mode != DRAIN_INTERLEAVED {
                     assert_eq!(claim.exists(), matches!(mode, "drain-action-gap" | "drain-action-callback-error"));
                 }
                 let state = shared.lock().unwrap();
@@ -846,6 +906,28 @@ Some("owned-child-deadline") => {
                        "id":"write-once", "output":"written"}}));
                     assert_eq!(saved, results);
                     assert!(!dir.path().join("ordinary-result").exists());
+                } else if mode == DRAIN_INTERLEAVED {
+                    let positions: Vec<usize> = std::fs::read_to_string(dir.path().join("terminal-receipt"))
+                        .unwrap().lines().map(|line| line.parse().unwrap()).collect();
+                    let [first, second] = positions[..] else { panic!("two receipts expected") };
+                    assert_eq!(second, first + 2);
+                    let expected = &events[first - 1..second];
+                    assert_eq!(expected[1]["body"]["kind"], "engine.plugin_process_terminated");
+                    assert_eq!(expected[1]["body"]["plugin"], "exit-between");
+                    for (result, id) in [(&expected[0], "write-once"), (&expected[2], "write-second")] {
+                        assert_eq!(*result, json!({"type":"event", "from":"actions", "ts":result["ts"],
+                            "body":{"kind":"action.result", "caller":"fixture-caller", "id":id, "output":"written"}}));
+                    }
+                    assert_eq!(results, [&expected[0], &expected[2]]);
+                    assert_eq!(saved, results);
+                    let journal_rows: Vec<Value> = journal_text.lines().skip(1)
+                        .map(|line| serde_json::from_str(line).unwrap()).collect();
+                    let expected_rows: Vec<Value> = state.event_log[first - 1..second].iter()
+                        .map(|row| serde_json::to_value(row).unwrap()).collect();
+                    assert!(journal_rows.ends_with(&expected_rows));
+                    assert!(!dir.path().join("ordinary-result").exists());
+                    assert!(!dir.path().join("ordinary-exit").exists());
+                    assert_eq!(std::fs::read(dir.path().join("effect-second")).unwrap(), b"written");
                 } else if mode == "drain-action-post-sync-error" {
                     assert_eq!(outcome.outcome, Some(ExitOutcome::ExitCode(25)));
                     assert!(!outcome.forced);
@@ -859,8 +941,9 @@ Some("owned-child-deadline") => {
                     let lost: Value = serde_json::from_slice(&std::fs::read(dir.path().join("lost-receipt")).unwrap()).unwrap();
                     assert_eq!(lost["native_id"], std::fs::read_to_string(dir.path().join("reply-written")).unwrap());
                     let recorded = &lost["receipt"]["outcome"];
-                    let position = usize::try_from(recorded["position"].as_u64().unwrap()).unwrap();
-                    assert_eq!(recorded["row"], serde_json::to_value(&state.event_log[position - 1]).unwrap());
+                    let range = &recorded["range"];
+                    let position = usize::try_from(range["through"].as_u64().unwrap()).unwrap();
+                    assert_eq!(range["rows"].as_array().unwrap().last().unwrap()["entry"], serde_json::to_value(&state.event_log[position - 1]).unwrap());
                     assert_eq!(results, [&events[position - 1]]);
                     assert_eq!(*results[0], json!({"type":"event", "from":"actions",
                         "ts":results[0]["ts"], "body":{"kind":"action.result", "caller":"fixture-caller",
@@ -879,7 +962,7 @@ Some("owned-child-deadline") => {
                 if mode == "drain-action-live" {
                     assert_eq!(results.len(), 1);
                     assert_eq!(results[0]["body"]["output"], "written");
-                } else if !matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-gap") {
+                } else if !matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED | "drain-action-gap") {
                     assert!(
                         results.is_empty(),
                         "an unconfirmed action must not acquire a result from shutdown or OS wait"
@@ -891,19 +974,19 @@ Some("owned-child-deadline") => {
                         && env["body"]["outcome"] == json!({"kind":"exit_code", "code":19})
                 }));
                 println!(
-                    "ok: {mode}: one write, {} broker results, {} session results; {outcome:?}",
+                    "ok: {mode}: {} broker results, {} session results; {outcome:?}",
                     results.len(), saved.len()
                 );
-                let result_payload = if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error") {
-                    Some(state.event_log.iter().find(|row| {
+                let result_payloads = if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_INTERLEAVED) {
+                    state.event_log.iter().filter(|row| {
                         serde_json::from_str::<Value>(&row.payload).unwrap()["body"]["kind"] == "action.result"
-                    }).unwrap().payload.clone())
+                    }).map(|row| row.payload.clone()).collect()
                 } else {
-                    None
+                    Vec::new()
                 };
                 drop(state);
-                if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-gap" | "drain-action-deadline") {
-                    reopen_action_journal(dir.path(), &journal_path, &journal_text, result_payload).await;
+                if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED | "drain-action-gap" | "drain-action-deadline") {
+                    reopen_action_journal(dir.path(), &journal_path, &journal_text, result_payloads).await;
                 }
 
             })
@@ -916,7 +999,7 @@ Some("owned-child-deadline") => {
         dir: &std::path::Path,
         journal: &std::path::Path,
         text: &str,
-        result: Option<String>,
+        results: Vec<String>,
     ) {
         let reopen = dir.join("reopen");
         let root = reopen.join("journal");
@@ -963,25 +1046,23 @@ Some("owned-child-deadline") => {
             .skip(1)
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        let expected_request = saved
+        let expected_requests: Vec<_> = saved
             .iter()
             .map(|row| row["payload"].as_str().unwrap())
-            .find(|payload| {
+            .filter(|payload| {
                 serde_json::from_str::<Value>(payload).unwrap()["body"]["kind"] == "action.request"
             })
-            .unwrap();
+            .map(|payload| json!({"payload":payload,"historical":true}))
+            .collect();
         let evidence: Value =
             serde_json::from_slice(&std::fs::read(reopen.join("reopened")).unwrap()).unwrap();
         assert_eq!(evidence["replayed"], saved.len());
-        assert_eq!(
-            evidence["requests"],
-            json!([{"payload":expected_request,"historical":true}])
-        );
-        let expected_results: Vec<_> = result
+        assert_eq!(evidence["requests"], json!(expected_requests));
+        let expected_results: Vec<_> = results
             .iter()
             .map(|payload| json!({"payload":payload,"historical":true}))
             .collect();
-        if result.is_some() {
+        if !results.is_empty() {
             assert_eq!(evidence["results"], json!(expected_results));
         } else {
             assert!(evidence.get("results").is_none());

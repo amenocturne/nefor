@@ -927,22 +927,29 @@ local function new(options, test_hooks)
   end
 
   local history = replay.reader()
-  local recorded_through = 0
+  local ordinary_through = 0
 
   if options.record_action_drain then
-    assert(nefor.engine.on_recorded_action_drain, "action drain requires the owned Lua executor")(function(entry, index)
-      local fh = state.current_session_file
-      if index ~= recorded_through + 1 or not fh or persistence_error or state.replay_session_id
-          or state.shutting_down then return false end
-      -- No control messages, observers or session selection from this private fold.
-      local ok, err = write_rows(fh, { entry })
-      if ok then ok, err = nefor.fs.sync_file(state.current_session_path) end
-      if not ok then
-        persistence_error = { code = "persistence_failed", message = tostring(err) }
-        return false
+    assert(nefor.engine.on_recorded_action_drain, "action drain requires the owned Lua executor")(function(after)
+      local fh, path = state.current_session_file, state.current_session_path
+      local function same_active_writer()
+        return fh ~= nil and fh == state.current_session_file and path == state.current_session_path
+          and not persistence_error and not state.replay_session_id and not state.receipt_plan
+          and not state.shutting_down
       end
-      recorded_through = index
-      return true
+      local bound = after == ordinary_through and same_active_writer()
+      return function(entries)
+        if not bound or not same_active_writer() then return false end
+        -- The host verified broker positions; journal byte offsets are independent.
+        -- No control messages, observers or session selection from this private fold.
+        local ok, err = write_rows(fh, entries)
+        if ok then ok, err = nefor.fs.sync_file(path) end
+        if not ok then
+          persistence_error = { code = "persistence_failed", message = tostring(err) }
+          return false
+        end
+        return true
+      end
     end)
   end
 
@@ -953,7 +960,7 @@ local function new(options, test_hooks)
     local kind = saved and saved.kind
     local historical, frame = history(entry, saved and saved.decoded)
     if not historical or frame == "start" then persist_envelope(entry, kind) end
-    if index == recorded_through + 1 then recorded_through = index end
+    if index == ordinary_through + 1 then ordinary_through = index end
     if historical then return end
     if not saved then return end
     local decoded = saved.decoded
