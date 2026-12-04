@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const TERMINAL: &str = "engine.private.prepared_write_terminal";
+pub const LIVE_ACCEPTED: &str = "mag.private.prepared_write_accepted";
 pub const RECORDED: &str = "mag.private.prepared_write_recorded";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -54,6 +55,16 @@ pub struct Recorded {
     pub sequence: NonZeroU64,
     pub assessment: String,
     pub diagnostic: Map<String, Value>,
+}
+
+/// The normal run-tool slot advanced. This proves neither a completed run
+/// nor a journal append, and must not be used as a cutoff record.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveAccepted {
+    pub assessment: String,
+    pub capability_id: String,
+    pub output: String,
 }
 
 pub fn body<T: Serialize>(kind: &str, message: T) -> Option<Map<String, Value>> {

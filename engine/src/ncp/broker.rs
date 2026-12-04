@@ -617,6 +617,17 @@ struct RegisteredWrite {
     scope: PreparedScope,
     route: WriteRoute,
     ready: Option<String>,
+    live_offered: bool,
+}
+
+impl RegisteredWrite {
+    fn matches_capability(&self, id: &str) -> bool {
+        self.scope
+            .invocation
+            .get("capability_id")
+            .and_then(Value::as_str)
+            == Some(id)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -769,6 +780,7 @@ impl PreparedWrites {
                     scope,
                     route,
                     ready: None,
+                    live_offered: false,
                 },
             );
         }
@@ -812,7 +824,7 @@ impl PreparedWrites {
         }
     }
 
-    fn retire_live_delivery(&mut self, peer: ConnectionId, line: &str) {
+    fn offer_live_delivery(&mut self, peer: ConnectionId, line: &str) {
         let Ok(env) = Envelope::parse_line(line) else {
             return;
         };
@@ -826,18 +838,43 @@ impl PreparedWrites {
         let Some(id) = body.get("id").and_then(Value::as_str) else {
             return;
         };
+        let incomplete = &mut self.incomplete;
         self.pending.retain(|_, entry| {
-            entry.route.owner != peer
-                || entry.ready.as_deref() != body.get("output").and_then(Value::as_str)
-                || entry.ready.is_none()
-                || body.contains_key("error")
-                || entry
-                    .scope
-                    .invocation
-                    .get("capability_id")
-                    .and_then(Value::as_str)
-                    != Some(id)
+            if entry.route.owner != peer || !entry.matches_capability(id) {
+                return true;
+            }
+            // Enqueue is only the point after which private re-delivery is
+            // unsafe. A dropped or ambiguous normal result is not retirement.
+            if entry.ready.as_deref().is_some_and(|output| {
+                Some(output) == body.get("output").and_then(Value::as_str)
+                    && !body.contains_key("error")
+            }) {
+                entry.live_offered = true;
+                true
+            } else {
+                *incomplete = true;
+                false
+            }
         });
+    }
+
+    fn acknowledge_live(
+        &mut self,
+        shared: &Mutex<BrokerShared>,
+        peer: ConnectionId,
+        ack: write_drain::LiveAccepted,
+    ) {
+        let assessment = ack.assessment.as_str();
+        if self.pending.get(assessment).is_some_and(|entry| {
+            entry.live_offered
+                && entry.route.owner == peer
+                && entry.matches_capability(&ack.capability_id)
+                && entry.ready.as_deref() == Some(ack.output.as_str())
+                && Self::current_route(&lock_shared(shared), prepared::OWNER, peer)
+        }) {
+            self.pending.remove(assessment);
+            tracing::debug!("MAG acknowledged live prepared write acceptance");
+        }
     }
 
     fn active(&self) -> bool {
@@ -882,6 +919,12 @@ impl PreparedWrites {
                 *incomplete = true;
                 return false;
             };
+            // The ordinary result may already have advanced the tool slot.
+            // Do not re-deliver it, and do not infer admitted live progression
+            // from an ACK that arrives after ordinary ingress has closed.
+            if entry.live_offered {
+                return true;
+            }
             let Some(output) = entry.ready.take() else {
                 let keep = Self::current_route(&guard, prepared::BACKEND, entry.route.backend);
                 *incomplete |= !keep;
@@ -920,6 +963,7 @@ impl PreparedWrites {
                         scope: entry.scope.clone(),
                         route: entry.route,
                         ready: None,
+                        live_offered: false,
                     },
                 );
             } else {
@@ -2310,12 +2354,20 @@ impl Broker {
                                 state.prepared_writes.acknowledge(&self.shared, id, ack);
                                 return;
                             }
+                            if deadline.is_none() && record.name.as_str() == prepared::OWNER {
+                                if let Some(ack) = prepared::live_accepted(line) {
+                                    state
+                                        .prepared_writes
+                                        .acknowledge_live(&self.shared, id, ack);
+                                    return;
+                                }
+                            }
                             state.prepared_writes.observe(id, line);
                         }
                     }
                 }
             }
-            if detached
+            if (detached || record.name.as_str() == prepared::OWNER)
                 && matches!(&msg, ConnectionInbound::Line(line) if prepared::private_line(line))
             {
                 return;
@@ -2684,7 +2736,7 @@ impl Broker {
                             .map(|writer| writer.connection);
                         let result = ordinary.deliver(target, payload.clone());
                         if let (Ok(()), Some(peer)) = (&result, peer) {
-                            state.prepared_writes.retire_live_delivery(peer, &payload);
+                            state.prepared_writes.offer_live_delivery(peer, &payload);
                         }
                         admission(result)
                     } else {
@@ -2702,7 +2754,7 @@ impl Broker {
                         let result = ordinary.deliver_batch(target, payloads.clone());
                         if let (Ok(()), Some(peer)) = (&result, peer) {
                             for payload in &payloads {
-                                state.prepared_writes.retire_live_delivery(peer, payload);
+                                state.prepared_writes.offer_live_delivery(peer, payload);
                             }
                         }
                         admission(result)

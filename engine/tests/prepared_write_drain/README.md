@@ -10,7 +10,7 @@ cargo build --locked -p nefor --no-default-features --features private-broker --
 cp target/debug/nefor-private-broker tmp/nefor-private-broker-lua-free
 cargo build --locked -p nefor --features private-executor --bin nefor --bin nefor-private-executor
 cargo build --locked -p mag-plugin -p basic-tools-plugin -p tool-gate-plugin -p mock-plugin -p git-worktree-plugin
-for case in release deadline no-writer replaced-writer; do
+for case in live live-cutoff live-timeout live-disconnect release deadline no-writer replaced-writer; do
   uv run --offline --no-project --python-preference only-managed python \
     engine/tests/prepared_write_drain/witness.py "$case" \
     tmp/nefor-private-broker-lua-free target/debug "$(command -v da)" \
@@ -44,3 +44,10 @@ committed journal. Neither case retries native execution.
 The replaced-writer case renames the open journal after cutoff and puts an
 identical copy at its path. It checks that neither file receives a row, the
 Sessions recorder reports identity uncertainty, and no clean finish is claimed.
+
+The live cases let the native terminal take the ordinary path. They check one
+persisted ToolHandle and one provider continuation, with no private slot
+artifact or diagnostic. Only the live case forwards MAG's ACK before cutoff
+and expects a completed drain. The other cases delay the actual ACK past
+cutoff, leave it undelivered until the deadline, or disconnect the MAG owner
+without delivering it. None retries the write or offers the private terminal.

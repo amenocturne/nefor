@@ -910,8 +910,11 @@ async fn handle_event(
             Ok(())
         }
         TOOL_RESULT_KIND if !active.is_empty() && !in_reply_to.is_some_and(|id| bridge.owns_action(id)) => {
-            if in_reply_to.is_some_and(|id| bridge.accept_tool_result(source, id)) {
-                handle_tool_result(out_tx, body, host, active, bridge).await?;
+            if let Some(id) = in_reply_to {
+                let live_ack = bridge.live_write_acceptance(source, id, body);
+                if bridge.accept_tool_result(source, id) {
+                    handle_tool_result(out_tx, body, host, active, bridge, live_ack).await?;
+                }
             }
             Ok(())
         }
@@ -1983,6 +1986,7 @@ async fn handle_tool_result(
     host: &LuaHost,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
+    live_ack: Option<nefor_protocol::prepared_write_drain::LiveAccepted>,
 ) -> Result<(), MagError> {
     let id = match body.get("id").and_then(Value::as_str) {
         Some(id) => id,
@@ -1994,12 +1998,18 @@ async fn handle_tool_result(
     let completion_delivery = body.get("completion_delivery").and_then(Value::as_str);
     // The gate may already have stored the full payload before summarizing it.
     let artifact = body.get("full_tool_output_path").and_then(Value::as_str);
-    let advanced = host.bus_response_with_tool_artifact(id, result, error, completion_delivery, artifact)?;
+    let (advanced, slot_accepted) = host.bus_response_with_tool_artifact(id, result, error, completion_delivery, artifact)?;
     flush_emits(out_tx, host, bridge).await?;
-    match advanced {
-        Some(run_id) => settle_run(out_tx, host, active, bridge, &run_id).await,
-        None => Ok(()),
+    if let Some(run_id) = advanced {
+        settle_run(out_tx, host, active, bridge, &run_id).await?;
     }
+    if slot_accepted {
+        use nefor_protocol::prepared_write_drain as wire;
+        if let Some(ack) = live_ack.and_then(|ack| wire::body(wire::LIVE_ACCEPTED, ack)) {
+            checked_send(out_tx, PluginOutgoing::event(ack)).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Route one canonical terminal provider event into the kernel as the

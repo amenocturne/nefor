@@ -34,17 +34,38 @@ nefor.bus.on_event('*', function(row)
   end
 end)
 
-local deliver = assert(nefor.engine.deliver_prepared_write)
-nefor.engine.deliver_prepared_write = function(peer, scope)
-  local result = deliver(peer, scope)
-  -- The peer can finish on the other side of the broker while this actor waits.
-  -- Do not request cutoff until the unmodified native line is held outside ingress.
-  local held
-  local until_time = os.time() + 5
-  repeat held = io.open('held', 'rb') until held or os.time() >= until_time
-  assert(held, 'native write did not produce a held terminal')
-  held:close()
+local function shutdown()
   nefor.engine.shutdown {code = 0, reason = 'prepared-write physical witness',
     grace_ms = assert(tonumber(os.getenv('FIXTURE_GRACE_MS')))}
-  return result
+end
+
+if os.getenv('FIXTURE_LIVE') == '1' then
+  nefor.bus.on_event('*', function(row)
+    local ok, env = pcall(nefor.json.decode, row.payload)
+    if not ok or env.from ~= 'mag' or type(env.body) ~= 'table' then return end
+    if env.body.kind == 'mag.run_complete' and env.body.run_id == run then
+      -- The controller has seen the real owner ACK, and decides whether
+      -- the transport forwards it before or after shutdown acceptance.
+      local proceed
+      local until_time = os.time() + 5
+      repeat proceed = io.open('shutdown', 'rb') until proceed or os.time() >= until_time
+      assert(proceed, 'controller did not authorize shutdown')
+      proceed:close()
+      shutdown()
+    end
+  end)
+else
+  local deliver = assert(nefor.engine.deliver_prepared_write)
+  nefor.engine.deliver_prepared_write = function(peer, scope)
+    local result = deliver(peer, scope)
+    -- The peer can finish on the other side of the broker while this actor waits.
+    -- Do not request cutoff until the unmodified native line is held outside ingress.
+    local held
+    local until_time = os.time() + 5
+    repeat held = io.open('held', 'rb') until held or os.time() >= until_time
+    assert(held, 'native write did not produce a held terminal')
+    held:close()
+    shutdown()
+    return result
+  end
 end

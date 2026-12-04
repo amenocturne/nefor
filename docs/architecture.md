@@ -655,6 +655,13 @@ The stock supervised config selects finalization and the prepared-write recorder
 on this role, with Actions draining limited to registered basic-tools and
 Git-worktree waiters that use canonical replies, not private read replies.
 
+For an ordinarily delivered subscribed prepared-write result, the broker
+keeps the registration until the pinned MAG process acknowledges that the
+correlated run-tool slot accepted the result. The ACK is not evidence of a
+whole-run completion or journal sync. If cutoff comes before that ACK, an
+already offered ordinary result is not sent again through the private record
+path. The drain stays incomplete; ordinary ingress stays closed.
+
 ### Asynchronous engine callbacks
 
 The broker drives one event loop and owns the canonical in-memory log in both

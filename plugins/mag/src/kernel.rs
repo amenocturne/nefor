@@ -517,6 +517,7 @@ impl LuaHost {
         completion_delivery: Option<&str>,
     ) -> Result<Option<String>, MagError> {
         self.bus_response_with_tool_artifact(id, result, error, completion_delivery, None)
+            .map(|(run, _)| run)
     }
 
     pub(crate) fn bus_response_with_tool_artifact(
@@ -526,7 +527,7 @@ impl LuaHost {
         error: Option<&str>,
         completion_delivery: Option<&str>,
         artifact: Option<&str>,
-    ) -> Result<Option<String>, MagError> {
+    ) -> Result<(Option<String>, bool), MagError> {
         let resp = self.lua.create_table()?;
         resp.set("id", id)?;
         resp.set("full_tool_output_path", artifact)?;
@@ -540,7 +541,8 @@ impl LuaHost {
             resp.set("completion_delivery", delivery)?;
         }
         let f: Function = self.kernel.get("bus_response")?;
-        Ok(f.call::<Option<String>>(resp)?)
+        Ok(f.call::<(Option<String>, Option<bool>)>(resp)
+            .map(|(run, accepted)| (run, accepted.unwrap_or(false)))?)
     }
 
     /// Persist the slot and return its one MAG diagnostic for the private

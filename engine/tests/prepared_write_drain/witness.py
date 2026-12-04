@@ -18,6 +18,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 TERMINAL = 'engine.private.prepared_write_terminal'
 ACK = 'mag.private.prepared_write_recorded'
+LIVE_ACK = 'mag.private.prepared_write_accepted'
+LIVE_CASES = {'live', 'live-cutoff', 'live-timeout', 'live-disconnect'}
 NATIVE = 'basic-tools.write.result'
 EXECUTE = 'basic-tools.write.execute'
 GRACE_MS = 3000
@@ -28,33 +30,53 @@ def proxy(binary, args):
     with sp.Popen([binary, *args], stdin=sp.PIPE, stdout=sp.PIPE, bufsize=-1) as child:
         Path(f'{peer}.pid').write_text(f'{os.getpid()} {child.pid}\n')
 
+        write_lock = threading.Lock()
+
+        def forward(dest, line):
+            with write_lock:
+                dest.write(line)
+                dest.flush()
+
+        def hold(dest, line, *, live_ack=False):
+            Path('held.tmp').write_bytes(line)
+            Path('held.tmp').rename('held')
+            until = time.monotonic() + 8
+            while not Path('release').exists():
+                if live_ack and Path('disconnect').exists():
+                    child.terminate()
+                    return
+                if time.monotonic() >= until:
+                    if live_ack:  # The broker can close without the receipt.
+                        return
+                    raise RuntimeError('broker did not close the held peer')
+                time.sleep(0.005)
+            # Match Rust's CLOCK_MONOTONIC, not mach_absolute_time.
+            Path('released-ns').write_text(str(time.clock_gettime_ns(time.CLOCK_MONOTONIC)))
+            forward(dest, line)
+
         def observe(src, dest, direction):
             with open(f'{peer}.{direction}.jsonl', 'wb') as wire:
                 for line in src:
                     body = json.loads(line).get('body', {})
                     wire.write(line)
                     wire.flush()
-                    if peer == 'basic-tools' and direction == 'out' and body.get('kind') == NATIVE:
-                        # Keep the byte-identical result on its original connection.
-                        Path('held.tmp').write_bytes(line)
-                        Path('held.tmp').rename('held')
-                        until = time.monotonic() + 8
-                        while not Path('release').exists():
-                            if time.monotonic() >= until:
-                                raise RuntimeError('broker did not close the held peer')
-                            time.sleep(0.005)
-                        # Match Rust's CLOCK_MONOTONIC; Python's monotonic_ns
-                        # uses mach_absolute_time on macOS, with a different epoch.
-                        Path('released-ns').write_text(str(time.clock_gettime_ns(time.CLOCK_MONOTONIC)))
-                    dest.write(line)
-                    dest.flush()
+                    if direction == 'out' and peer == 'basic-tools' and body.get('kind') == NATIVE and os.environ['FIXTURE_LIVE'] != '1':
+                        hold(dest, line)
+                    elif direction == 'out' and peer == 'mag-plugin' and body.get('kind') == LIVE_ACK:
+                        # Delay just the ACK, not MAG's following ordinary emissions.
+                        threading.Thread(target=hold, args=(dest, line), kwargs={'live_ack': True}, daemon=True).start()
+                    else:
+                        forward(dest, line)
             if direction == 'in':
                 dest.close()
 
         ingress = threading.Thread(target=observe, args=(sys.stdin.buffer, child.stdin, 'in'), daemon=True)
         ingress.start()
         observe(child.stdout, sys.stdout.buffer, 'out')
-        return child.wait()
+        status = child.wait()
+        if peer == 'mag-plugin' and Path('disconnect').exists():
+            Path('mag-disconnected').write_text(str(status))
+        return status
 
 
 def replace(path, old, new):
@@ -81,6 +103,7 @@ def wait_for(test, process, timeout):
 
 def run(case, broker, binaries, classifier, lua_deps):
     assert platform.system() == 'Darwin' and platform.machine() == 'arm64'
+    live = case in LIVE_CASES
     area = Path(tempfile.mkdtemp(prefix=f'nefor-write-{case}-')).resolve()
     print(area, flush=True)
     config = area / 'config'
@@ -89,7 +112,7 @@ def run(case, broker, binaries, classifier, lua_deps):
     for name in ['program.mag', 'example_provider.lua']:
         shutil.copyfile(stock / name, area / name)
     (area / 'edited.txt').write_text('seed')
-    for name in ['data', 'home', 'cache', 'stage/debug', 'da/bin', 'temp']:
+    for name in ['data', 'home', 'cache', 'stage/debug', 'da/bin']:
         (area / name).mkdir(parents=True)
     shutil.copyfile(classifier, area / 'da/bin/da')
     (area / 'da/bin/da').chmod(0o755)
@@ -99,8 +122,8 @@ def run(case, broker, binaries, classifier, lua_deps):
     replace(init, 'require("libs.cli").start {', '(function() return "fixture-frontend" end) {')
     replace(init, "prepared_writes = require('config.write-folders').new(nefor.engine.cwd(), {}),",
             "prepared_writes = {cwd = nefor.engine.cwd(), decide = function() return 'unsure', 'fixture approval' end},")
-    replace(init, '  root = sessions_root,',
-            '  root = sessions_root, record_prepared_write_drain = true,')
+    replace(init, 'record_prepared_write_drain = scoped_shutdown,',
+            'record_prepared_write_drain = true,')
     with init.open('a') as f:
         f.write('\n' + (HERE / 'drive.lua').read_text())
     for peer in ['basic-tools', 'mag-plugin', 'mock-plugin', 'tool-gate', 'git-worktree']:
@@ -117,13 +140,13 @@ def run(case, broker, binaries, classifier, lua_deps):
     sandbox = area / 'no-ip.sb'
     sandbox.write_text('(version 1)\n(allow default)\n(deny network*)\n'
                        '(allow network* (local unix-socket))\n(allow network* (remote unix-socket))\n')
-    env = dict(PATH='/usr/bin:/bin', HOME=str(area / 'home'), TMPDIR=str(area / 'temp'),
+    env = dict(PATH='/usr/bin:/bin', HOME=str(area / 'home'), TMPDIR=str(area.parent),
                XDG_CACHE_HOME=str(area / 'cache'), NEFOR_DEV_DIR=str(ROOT),
                NEFOR_RUNTIME_ROOT=str(ROOT), CARGO_TARGET_DIR=str(area / 'stage'),
                NEFOR_MOCK_PROVIDER_SCRIPT=str(area / 'example_provider.lua'),
                NEFOR_LUA_DEPENDENCIES_ROOT=str(lua_deps), GIT_ALLOW_PROTOCOL='file',
                NEFOR_LOG_STDERR='1', RUST_LOG='info,nefor::ncp::broker=debug,nefor::lua::executor=debug',
-               FIXTURE_GRACE_MS=str(GRACE_MS), FIXTURE_COMMIT=str(int(case != 'no-writer')))
+               FIXTURE_LIVE=str(int(live)), FIXTURE_GRACE_MS=str(GRACE_MS), FIXTURE_COMMIT=str(int(case != 'no-writer')))
     stderr = area / 'stderr'
     with (area / 'report').open('wb') as report, stderr.open('wb') as err, (area / 'stdout').open('wb') as out:
         with sp.Popen(['/usr/bin/sandbox-exec', '-f', sandbox, broker,
@@ -135,7 +158,21 @@ def run(case, broker, binaries, classifier, lua_deps):
             try:
                 wait_for(lambda: (area / 'held').exists(), process, 15)
                 assert (area / 'edited.txt').read_text() == 'seed+edited'
+                if live:
+                    if case == 'live':
+                        (area / 'release').touch()
+                        wait_for(lambda: 'MAG acknowledged live prepared write acceptance' in stderr.read_text(), process, 5)
+                    (area / 'shutdown').touch()
                 wait_for(lambda: 'owned Lua shutdown accepted' in stderr.read_text(), process, 5)
+                if live:
+                    if case == 'live-cutoff':
+                        (area / 'release').touch()
+                        wait_for(lambda: (area / 'released-ns').exists(), process, 2)
+                    elif case == 'live-disconnect':
+                        (area / 'disconnect').touch()
+                    rc = process.wait(timeout=12)
+                    verify_live(case, area, rc)
+                    return
                 assert not (area / 'released-ns').exists()
                 journal = list((area / 'data/sessions').glob('*.jsonl'))
                 if case == 'no-writer':
@@ -228,6 +265,38 @@ def run(case, broker, binaries, classifier, lua_deps):
     print(f'{case}: one authentic native write; {len(acks)} MAG owner ACK(s); no graph continuation')
 
 
+def verify_live(case, area, rc):
+    log = (area / 'stderr').read_text()
+    native_in, native_out = rows(area, 'basic-tools', 'in'), rows(area, 'basic-tools', 'out')
+    [execute], [native] = kind(native_in, EXECUTE), kind(native_out, NATIVE)
+    assert execute['id'] == native['id']
+    assert not [b for b in kind(native_in, 'basic-tools.capability.invoke') if b.get('capability') == 'write_file']
+    mag_in, mag_out = rows(area, 'mag-plugin', 'in'), rows(area, 'mag-plugin', 'out')
+    [result] = [b for b in kind(mag_in, 'tool.result') if b.get('name') == 'write_file']
+    [ack] = kind(mag_out, LIVE_ACK)
+    assert ack['assessment'] == native['id'] and ack['capability_id'] == result['id']
+    assert ack['output'] == native['output'] == result['output'] and not result.get('error')
+    assert not kind(mag_in, TERMINAL) and not kind(mag_out, ACK)
+    assert not list((area / 'data').glob('**/tool-results/*')), 'unexpected private slot artifact'
+    feedback = json.loads((area / 'file-loss-feedback.json').read_text())
+    [tool] = [message for message in feedback if message.get('role') == 'tool']
+    assert tool['name'] == 'write_file' and tool['content'] == result['output']
+    [record] = [row['value']['results'] for path in (area / 'data').glob('**/@arrival-*.output')
+                if (row := json.loads(path.read_text()))['semantic_type'].get('name') == 'nefor.wire.ToolHandle']
+    assert record == [dict(id=tool['tool_call_id'], name='write_file', output=result['output'])]
+    assert len(kind(rows(area, 'mock-plugin', 'in'), 'mock-plugin.completion.request')) == 2
+    assert len(kind(mag_out, 'mag.run_complete')) == 1
+    assert 'MAG diagnostic journal sync confirmed' not in log
+    report = json.loads((area / 'report').read_text())
+    confirmed = case == 'live'
+    assert log.count('MAG acknowledged live prepared write acceptance') == int(confirmed), log
+    assert (rc == 0) == confirmed and report['host_finished'] == confirmed, (rc, report)
+    assert report['drain'] == ('completed' if confirmed else 'forced'), report
+    if case == 'live-disconnect':
+        assert (area / 'mag-disconnected').read_text() == str(-signal.SIGTERM)
+    print(f'{case}: one ordinary run-tool result, artifact and continuation; drain {report["drain"]}')
+
+
 def reopen(area, sandbox, broker, binaries, revision, env, journal, saved, row):
     fresh = area / 'journal-only'
     (fresh / 'config').mkdir(parents=True)
@@ -254,5 +323,5 @@ if __name__ == '__main__':
     if sys.argv[1] == '--proxy':
         sys.exit(proxy(sys.argv[2], sys.argv[3:]))
     case, *paths = sys.argv[1:]
-    assert case in {'release', 'deadline', 'no-writer', 'replaced-writer'}
+    assert case in LIVE_CASES | {'release', 'deadline', 'no-writer', 'replaced-writer'}
     run(case, *(Path(path).resolve(strict=True) for path in paths))

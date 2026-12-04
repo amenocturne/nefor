@@ -343,6 +343,34 @@ impl CapabilityBridge {
         recorded
     }
 
+    pub(crate) fn live_write_acceptance(
+        &self,
+        source: &str,
+        id: &str,
+        body: &Map<String, Value>,
+    ) -> Option<nefor_protocol::prepared_write_drain::LiveAccepted> {
+        let file = self.files.get(id)?;
+        let FilePhase::Dispatched { assessment } = &file.phase else {
+            return None;
+        };
+        if Some(source) != self.file_source.as_deref()
+            || file.name != "write_file"
+            || body.get("name")?.as_str()? != "write_file"
+            || body.contains_key("error")
+        {
+            return None;
+        }
+        let output = body.get("output")?.as_str()?;
+        if output.is_empty() || output.len() > 16 * 1024 {
+            return None;
+        }
+        Some(nefor_protocol::prepared_write_drain::LiveAccepted {
+            assessment: assessment.0.clone(),
+            capability_id: id.into(),
+            output: output.into(),
+        })
+    }
+
     pub fn accept_tool_result(&mut self, source: &str, id: &str) -> bool {
         let Some(file) = self.files.get(id) else {
             if self.gate_calls.contains(id) {

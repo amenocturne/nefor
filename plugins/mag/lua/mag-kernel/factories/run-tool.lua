@@ -214,7 +214,7 @@ function M.construct(id, params, emit, deps)
     if batch.received >= batch.expected then
       complete_batch(ref.batch, batch)
     end
-    return nil
+    return nil, true
   end
 
   -- Fan a ToolCalls batch out to parallel capability.invokes; defer completion.
