@@ -29,17 +29,18 @@ witness_signed_install() (
     printf 'Verified %s %s descriptor sha256=%s\n' "$schema" "$rev" "$(witness_sha "$descriptor")"
 )
 
-# Compare the answer byte-for-byte; only the first, validated session header
-# is intentionally nondeterministic. Bind each header to its own journal.
-witness_cli_answer() (
-    local output=$1 sessions=$2 header session
-    IFS= read -r header < "$output"
+# Stderr may carry diagnostics as well as exactly one session header.
+# Bind the header to the only journal created by this invocation.
+witness_cli_session() (
+    local stderr=$1 sessions=$2 header session
+    header=$(grep '^session_id:' "$stderr") || exit 1
     [[ $header =~ ^session_id:\ ([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$ ]] || exit 1
     session=${BASH_REMATCH[1]}
-    test -s "$sessions/$session.jsonl" || exit 1
+    shopt -s nullglob dotglob
+    set -- "$sessions/"*.jsonl
+    [[ $# == 1 && $1 == "$sessions/$session.jsonl" && -f $1 && -s $1 ]] || exit 1
     jq -e --arg id "$session" '._session == true and .session_id == $id' \
-        < <(head -n 1 "$sessions/$session.jsonl") >/dev/null || exit 1
-    tail -n +2 "$output"
+        < <(head -n 1 "$1") >/dev/null
 )
 
 witness_ui() {

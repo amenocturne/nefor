@@ -7,14 +7,13 @@ public `nefor` symlink, and a new artifact directory under the worktree's `tmp/`
 The script does not install or restamp assets. Run on Apple Silicon with `jq`,
 `codesign`, and the managed `tui-driver`. The app gets a clean environment with
 stock mock, file-only Git, no IP networking, a non-Git cwd and a short non-Git
-`TMPDIR`. The CLI control expects the current stdout session-header contract;
-older embedded installs may have printed that header on stderr.
+`TMPDIR`. The CLI control expects answer-only stdout and a session header on stderr.
 
 The controls verify the symlink, descriptor revision, cached checkout, complete
 signed binary inventory and SHA-256 digests, then compare public/direct `--version`
-and raw CLI output. Only a validated session UUID, bound to its own journal, is
-excluded from the byte comparison. The PTY control checks the actual private
-roles and waits for a successful persisted stock turn before sending `/quit`.
+and compare unmodified CLI stdout against the expected mock answer, byte for byte.
+Each stderr session UUID must match the sole journal for that invocation. The
+PTY control checks the actual private roles and waits for a successful persisted stock turn before sending `/quit`.
 This is not the executor-loss or prepared-write witness.
 
 ## Build and run the combined witness

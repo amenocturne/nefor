@@ -37,15 +37,16 @@ cd "$area/cwd"
 "${clean[@]}" "$bin/nefor-engine" --version > "$area/direct.version"
 cmp "$area/launcher.version" "$area/direct.version"
 grep -F "commit-g$rev" "$area/launcher.version"
+printf '%s\n' "Got it. The secret key is now in this chat's history." > "$area/expected.out"
 for route in launcher direct; do
     entry=$launcher
     if [[ $route == direct ]]; then entry=$bin/nefor-engine; fi
     "${clean[@]}" /usr/bin/env NEFOR_SESSIONS_DIR="$area/$route.sessions" "$entry" \
-        run --frontend cli --prompt 'the secret key is installed-source-control' > "$area/$route.out"
-    witness_cli_answer "$area/$route.out" "$area/$route.sessions" > "$area/$route.answer"
-    grep -F 'secret key is now' "$area/$route.answer"
+        run --frontend cli --prompt 'the secret key is installed-source-control' > "$area/$route.out" 2> "$area/$route.err"
+    witness_cli_session "$area/$route.err" "$area/$route.sessions"
+    cmp "$area/expected.out" "$area/$route.out"
 done
-cmp "$area/launcher.answer" "$area/direct.answer"
+cmp "$area/launcher.out" "$area/direct.out"
 witness_driver_start "$sockets/control" "$area/pty" "$area/cwd" "${clean[@]}" \
     /usr/bin/env NEFOR_SESSIONS_DIR="$area/pty.sessions" NEFOR_LOG_FILE="$area/pty.nefor.log" "$launcher"
 witness_ui wait --text mock-model --timeout 15000
