@@ -905,6 +905,18 @@ impl PreparedWrites {
         }
     }
 
+    fn begin_drain(&mut self, deadline: Option<write_drain::Deadline>) {
+        // Ordinary ingress is now closed. A live offer cannot be acknowledged
+        // here, and sending it again could advance the same slot twice.
+        self.pending.retain(|_, entry| {
+            self.incomplete |= entry.live_offered;
+            !entry.live_offered
+        });
+        if !self.pending.is_empty() {
+            self.draining_until = deadline;
+        }
+    }
+
     fn active(&self) -> bool {
         self.draining_until.is_some_and(write_drain::Deadline::open)
             && (!self.pending.is_empty() || !self.offered.is_empty())
@@ -947,12 +959,6 @@ impl PreparedWrites {
                 *incomplete = true;
                 return false;
             };
-            // The ordinary result may already have advanced the tool slot.
-            // Do not re-deliver it, and do not infer admitted live progression
-            // from an ACK that arrives after ordinary ingress has closed.
-            if entry.live_offered {
-                return true;
-            }
             let Some(output) = entry.ready.take() else {
                 let keep = Self::current_route(&guard, prepared::BACKEND, entry.route.backend);
                 *incomplete |= !keep;
@@ -3467,9 +3473,7 @@ impl Broker {
                         .actions
                         .pending
                         .retain(|_, entry| entry.scope.drain_terminal);
-                    if !state.prepared_writes.pending.is_empty() {
-                        state.prepared_writes.draining_until = wire_deadline;
-                    }
+                    state.prepared_writes.begin_drain(wire_deadline);
                     state.drain_incomplete()
                         || !state.actions.pending.is_empty()
                         || !state.prepared_writes.pending.is_empty()
@@ -4642,7 +4646,7 @@ mod tests {
         let (owner, _) = broker.attach_managed_transport(transport, pn("mag"), false);
         let (_other, transport) = make_transport();
         let (other, _) = broker.attach_managed_transport(transport, pn("other"), false);
-        for strict in [false, true] {
+        for (strict, cut_off) in [(false, false), (true, false), (true, true)] {
             let mut writes = PreparedWrites::default();
             let prepare = serde_json::from_value(json!({
                 "assessment":"file-assessment/one", "args":{}, "cwd":"/"
@@ -4720,6 +4724,22 @@ mod tests {
                     1,
                     "ACK must match the pinned owner and output"
                 );
+            }
+            if cut_off {
+                let mut cutoff = PreparedWrites {
+                    pending: std::mem::take(&mut writes.pending),
+                    ..PreparedWrites::default()
+                };
+                let deadline = write_drain::Deadline::after(Duration::from_secs(2));
+                cutoff.begin_drain(deadline);
+                assert!(cutoff.incomplete);
+                assert!(!cutoff.holds(owner));
+                assert!(!cutoff.holds(backend));
+                cutoff.acknowledge_live(&shared, owner, ack("wrote file"));
+                cutoff.forward_ready(&shared);
+                assert!(cutoff.incomplete, "no acceptance inferred at cutoff");
+                assert!(cutoff.offered.is_empty(), "no private redelivery");
+                continue;
             }
             writes.acknowledge_live(&shared, owner, ack("wrote file"));
             assert!(writes.pending.is_empty());
