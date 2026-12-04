@@ -318,6 +318,28 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
     )?;
 
     fs_tbl.set(
+        "create_file",
+        lua.create_function(|lua, (path, content): (String, mlua::String)| {
+            let path = Path::new(&path);
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            // Stage the bytes so a failed write cannot leave a partial destination.
+            let result = (|| {
+                use std::os::unix::fs::PermissionsExt;
+                let mut file = tempfile::Builder::new()
+                    .permissions(fs::Permissions::from_mode(0o666))
+                    .tempfile_in(parent)?;
+                file.write_all(&content.as_bytes())?;
+                file.persist_noclobber(path).map_err(|err| err.error)?;
+                Ok(())
+            })();
+            ok_or_err(lua, result)
+        })?,
+    )?;
+
+    fs_tbl.set(
         "write_file",
         lua.create_function(|lua, (path, content): (String, String)| {
             ok_or_err(lua, fs::write(&path, content))

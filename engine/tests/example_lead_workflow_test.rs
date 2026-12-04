@@ -52,6 +52,81 @@ fn example_lead_workflow_full() {
     }
 }
 
+#[test]
+fn workspace_manifest_initialization_uses_native_no_clobber() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let tempdir = tempfile::tempdir().unwrap();
+    let root = tempdir.path();
+    let workspace = root.join("session/mag/lead");
+    let manifest = workspace.join("mag.toml");
+    let lua = Lua::new();
+    install_stub_nefor(&lua).unwrap();
+    set_package_path(&lua).unwrap();
+    lua.globals().set("root", root.to_str().unwrap()).unwrap();
+    lua.globals()
+        .set("ws", workspace.to_str().unwrap())
+        .unwrap();
+    lua.load(
+        r#"
+        os.execute = function() error("workspace initialization must not execute a shell") end
+        io.popen = os.execute
+        store = assert(require("libs.mag-workspace").new { sessions_root = root })
+        assert(store.write_file(ws, "nested/test.mag", "artifact(1)"))
+        "#,
+    )
+    .exec()
+    .unwrap();
+    assert!(fs::symlink_metadata(&manifest).unwrap().is_file());
+    assert_eq!(fs::read(&manifest).unwrap(), b"version = 1\n");
+    assert_eq!(
+        fs::read(workspace.join("nested/test.mag")).unwrap(),
+        b"artifact(1)"
+    );
+
+    fs::write(&manifest, b"authored bytes\n").unwrap();
+    lua.load(
+        r#"
+        assert(store.ensure_project(ws) == ws)
+        -- Exercise a collision at the exclusive operation, not just the existence check.
+        assert(not nefor.fs.create_file(ws .. "/mag.toml", "replacement").ok)
+        "#,
+    )
+    .exec()
+    .unwrap();
+    assert_eq!(fs::read(&manifest).unwrap(), b"authored bytes\n");
+    assert_eq!(fs::read_dir(&workspace).unwrap().count(), 2);
+
+    fs::remove_file(&manifest).unwrap();
+    fs::create_dir(&manifest).unwrap();
+    lua.load("assert(store.ensure_project(ws) == ws)")
+        .exec()
+        .unwrap();
+    assert!(manifest.is_dir());
+    fs::remove_dir(&manifest).unwrap();
+
+    let target = root.join("authored.toml");
+    fs::write(&target, b"linked bytes\n").unwrap();
+    symlink(&target, &manifest).unwrap();
+    lua.load("assert(store.ensure_project(ws) == ws)")
+        .exec()
+        .unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"linked bytes\n");
+    fs::remove_file(&target).unwrap();
+    lua.load(
+        r#"
+        local path, err = store.ensure_project(ws)
+        assert(path == nil and err == "failed to initialize project manifest: " .. ws .. "/mag.toml")
+        "#,
+    )
+    .exec()
+    .unwrap();
+    assert_eq!(fs::read_link(&manifest).unwrap(), target);
+    assert!(!target.exists());
+    assert_eq!(fs::read_dir(&workspace).unwrap().count(), 2);
+}
+
 fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
 

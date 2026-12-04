@@ -188,11 +188,19 @@ local function ensure_project(root, ws)
 
   -- noclobber also protects an authored manifest created concurrently. Existing
   -- content (even invalid TOML) belongs to the author, not initialization.
-  local manifest = sh_quote(ws .. "/mag.toml")
-  local ok = os.execute("test -e " .. manifest
-    .. " || (set -C; printf 'version = 1\\n' > " .. manifest .. ")")
-  if ok ~= true and ok ~= 0 then
-    return nil, "failed to initialize project manifest: " .. ws .. "/mag.toml"
+  local manifest = ws .. "/mag.toml"
+  local fs = nefor and nefor.fs
+  local ok
+  if fs and type(fs.exists) == "function" and type(fs.create_file) == "function" then
+    ok = fs.exists(manifest) or fs.create_file(manifest, "version = 1\n").ok
+  else
+    local quoted = sh_quote(manifest)
+    local status = os.execute("test -e " .. quoted
+      .. " || (set -C; printf 'version = 1\\n' > " .. quoted .. ")")
+    ok = status == true or status == 0
+  end
+  if not ok then
+    return nil, "failed to initialize project manifest: " .. manifest
   end
   return ws, nil
 end
