@@ -2215,11 +2215,7 @@ impl Broker {
                 VoluntaryShutdown::Awaiting { deadline, .. } => Some(deadline),
                 _ => return None,
             };
-            Some((
-                executor.config_runtime.as_mut()?,
-                deadline,
-                &executor.shutdown,
-            ))
+            Some((executor.config_runtime.as_mut()?, deadline))
         });
         let mut sort = |conns: &HashMap<ConnectionId, ConnectionRecord>,
                         batched: &mut Vec<(ConnectionId, PluginName, Vec<String>)>,
@@ -2239,18 +2235,9 @@ impl Broker {
             };
             if let ConnectionInbound::Line(line) = &msg {
                 if owned_connection != Some(id) {
-                    if let Some((state, deadline, shutdown)) = &mut drain_input {
+                    if let Some((state, deadline)) = &mut drain_input {
                         if deadline.is_none_or(|at| Instant::now() < at) {
-                            if matches!(
-                                shutdown,
-                                VoluntaryShutdown::Unrequested
-                                    | VoluntaryShutdown::Awaiting {
-                                        actions: ActionDrain::Waiting { .. },
-                                        ..
-                                    }
-                            ) {
-                                state.actions.observe(id, line);
-                            }
+                            state.actions.observe(id, line);
                             if let Some(ack) = prepared::recorded(line) {
                                 state.prepared_writes.acknowledge(&self.shared, id, ack);
                                 return;
@@ -4725,7 +4712,7 @@ mod tests {
         assert_ne!(original, replacement);
         assert!(broker
             .accept_shutdown(ShutdownSignal::Executor {
-                finalize_session: false,
+                finalize_session: true,
                 connection,
                 request_id: NonZeroU64::new(10).unwrap(),
                 request: ShutdownRequest {
@@ -4858,6 +4845,37 @@ mod tests {
         broker.handle_exit(original, ExitOutcome::CleanExit).await;
         broker.dispatch_inbound_batch(Some((original, terminal("native-action-5", "second"))), 0);
         broker.handle_reader_closed(original, ReaderEnd::Eof).await;
+        // A second authenticated result arrived while receipt 1 was waiting
+        // for its consumption proof. EOF must not erase the captured result.
+        assert_eq!(lock_shared(&shared).event_log.len(), 2);
+        assert!(matches!(
+            broker.executor.as_ref().unwrap().shutdown,
+            VoluntaryShutdown::Awaiting {
+                actions: ActionDrain::AwaitingReceiptConsumption(_),
+                ..
+            }
+        ));
+        broker.pump_replay();
+        assert!(broker
+            .executor
+            .as_ref()
+            .unwrap()
+            .replay
+            .as_ref()
+            .unwrap()
+            .in_flight
+            .is_none());
+        broker.confirm_drain_receipt_consumed(
+            connection,
+            NonZeroU64::new(2).unwrap(),
+            NonZeroU64::new(10).unwrap(),
+            NonZeroU64::MIN,
+        );
+        let consumed: Value = serde_json::from_str(&recv_line(&mut owner).await.unwrap()).unwrap();
+        assert_eq!(
+            consumed["body"]["outcome"]["kind"],
+            "drain_receipt_consumed"
+        );
         broker.pump_replay();
         assert!(matches!(
             ActionDrainFrame::decode(
@@ -4869,7 +4887,7 @@ mod tests {
             Some(ActionDrainFrame::Terminal { .. })
         ));
         broker.dispatch_inbound_batch(
-            Some((connection, settle(2, 10, "native-action-5", Value::Null))),
+            Some((connection, settle(3, 10, "native-action-5", Value::Null))),
             0,
         );
         let line = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
