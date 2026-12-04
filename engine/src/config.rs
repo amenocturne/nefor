@@ -96,19 +96,9 @@ pub(crate) fn resolve_log_destination_from(
     env: &impl EnvReader,
     data_dir: &DataDir,
 ) -> LogDestination {
-    if env
-        .get("NEFOR_LOG_STDERR")
-        .is_some_and(|value| !value.is_empty())
-    {
-        return LogDestination::Stderr;
-    }
-    if let Some(path) = &cli.log_file {
-        return LogDestination::File(path.clone());
-    }
-    if let Some(raw) = env.get("NEFOR_LOG_FILE").filter(|s| !s.is_empty()) {
-        return LogDestination::File(PathBuf::from(raw));
-    }
-    LogDestination::File(data_dir.as_path().join("logs/nefor.log"))
+    crate::log::resolve(cli.log_file.as_deref(), data_dir.as_path(), |key| {
+        env.get(key)
+    })
 }
 
 /// Resolve the config directory using the real process environment.

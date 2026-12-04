@@ -27,6 +27,7 @@
 
 pub mod broker;
 pub mod connection;
+#[cfg(feature = "embedded-lua")]
 mod embedded_lua;
 pub mod error;
 pub mod executor_append;

@@ -10,6 +10,8 @@
 
 pub mod event_log;
 pub mod events;
+#[cfg(feature = "embedded-lua")]
 pub mod lua;
+#[cfg_attr(not(feature = "embedded-lua"), allow(dead_code))]
 pub mod ncp;
 pub mod paths;

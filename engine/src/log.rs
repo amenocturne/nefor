@@ -89,3 +89,22 @@ pub(crate) fn init(destination: &LogDestination) -> Result<(), LogInitError> {
     tracing_subscriber::registry().with(file_layer).try_init()?;
     Ok(())
 }
+
+pub fn resolve(
+    cli_file: Option<&std::path::Path>,
+    data_dir: &std::path::Path,
+    get_env: impl Fn(&str) -> Option<String>,
+) -> LogDestination {
+    if get_env("NEFOR_LOG_STDERR").is_some_and(|value| !value.is_empty()) {
+        return LogDestination::Stderr;
+    }
+    let file = cli_file
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| {
+            get_env("NEFOR_LOG_FILE")
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| data_dir.join("logs/nefor.log"));
+    LogDestination::File(file)
+}

@@ -4,7 +4,6 @@ use std::{
     fs::File,
     io::{self, Write},
     os::fd::{AsFd, AsRawFd},
-    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -16,11 +15,12 @@ use nefor_protocol::{
     PluginName,
 };
 
+#[cfg(feature = "embedded-lua")]
 pub(super) fn run(
     runtime: &tokio::runtime::Runtime,
-    engine_executable: &Path,
+    engine_executable: &std::path::Path,
     args: Vec<String>,
-    mut output: File,
+    output: File,
 ) -> Result<i32> {
     let mut command = vec![
         engine_executable
@@ -30,6 +30,14 @@ pub(super) fn run(
         super::CHILD.into(),
     ];
     command.extend(args);
+    run_command(runtime, command, output)
+}
+
+pub(super) fn run_command(
+    runtime: &tokio::runtime::Runtime,
+    command: Vec<String>,
+    mut output: File,
+) -> Result<i32> {
     let report = runtime.block_on(private_broker::run(
         Arc::new(Mutex::new(BrokerShared::new())),
         PluginName::new("config-lua")?,

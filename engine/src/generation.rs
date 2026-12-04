@@ -2,6 +2,9 @@
 
 mod broker;
 mod child;
+mod launch;
+
+use launch::CHILD;
 
 use std::{env, path::PathBuf};
 
@@ -9,7 +12,6 @@ use anyhow::{ensure, Context, Result};
 use nefor::paths::DataDir;
 
 const BROKER: &str = "--private-generation-v1";
-const CHILD: &str = "--private-executor-child-v1";
 
 pub(crate) struct Entry {
     role: Role,
@@ -41,13 +43,8 @@ impl Entry {
             anyhow::bail!("expected private revision, config dir, data dir and --");
         };
         ensure!(separator == "--", "expected private argv separator");
-        let version = env!("NEFOR_FULL_VERSION");
         ensure!(
-            matches!(revision.len(), 40 | 64)
-                && revision
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                && (version == revision || version.ends_with(&format!("-g{revision}"))),
+            launch::matches_revision(revision),
             "private launch revision does not match this engine"
         );
         let config_dir = PathBuf::from(config);
@@ -64,8 +61,7 @@ impl Entry {
         // The selected paths are also visible to Lua's native subprocesses.
         // SAFETY: this entry runs before creating the runtime or any threads.
         unsafe {
-            env::set_var("NEFOR_CONFIG_DIR", &config_dir);
-            env::set_var("NEFOR_DATA_DIR", data_dir.as_path());
+            launch::export_paths(&config_dir, data_dir.as_path());
         }
         let log_cli = crate::cli::Cli {
             config: None,

@@ -2786,7 +2786,7 @@ impl ShutdownHandle {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "embedded-lua"))]
 mod tests {
     use super::*;
     use crate::events::EventBus;
