@@ -730,7 +730,11 @@ local function new(options, test_hooks)
     -- private import returns before publishing any cooperative replay.
     local requested_resume_id = resume_id
     local function reject(message)
-      transition_failed("resume", request_id, target_session_id, message, resume_id, true)
+      local function publish()
+        transition_failed("resume", request_id, target_session_id, message, resume_id, true)
+      end
+      -- Recovery through the private frontend also needs the startup barrier.
+      if defer_activation then defer_activation(publish) else publish() end
     end
 
     local acquired, error_message = acquire_session("resume", target_session_id)
