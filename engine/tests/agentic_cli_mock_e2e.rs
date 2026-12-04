@@ -7367,18 +7367,11 @@ end }
 }
 
 #[test]
-#[ignore = "red checkpoint: no terminal MAG projection on file-only reopen"]
 fn terminal_mag_status_compares_after_file_only_reopen() {
-    let differences = terminal_mag_file_only_witness();
-    assert!(differences.is_empty(), "{}", differences.join("\n"));
+    terminal_mag_file_only_witness();
 }
 
-#[test]
-fn terminal_mag_file_only_readiness_and_no_reexecution() {
-    let _ = terminal_mag_file_only_witness();
-}
-
-fn terminal_mag_file_only_witness() -> Vec<String> {
+fn terminal_mag_file_only_witness() {
     use serde_json::Value;
     use std::fs;
 
@@ -7389,6 +7382,13 @@ fn terminal_mag_file_only_witness() -> Vec<String> {
             include_str!("agentic_cli_mock_e2e/terminal_mag_provider.lua"),
         )
         .unwrap();
+        let manifest = dir.join("fixture-config/mag/lib/nefor/toolsets.json");
+        let mut toolsets = sample(&dir, "fixture-config/mag/lib/nefor/toolsets.json");
+        toolsets["lead"]["tools"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("mag-await"));
+        fs::write(manifest, serde_json::to_vec(&toolsets).unwrap()).unwrap();
         dir
     }
 
@@ -7457,7 +7457,6 @@ fn terminal_mag_file_only_witness() -> Vec<String> {
     fs::remove_dir_all(&live_dir).unwrap();
 
     let prompt = format!("Inspect terminal witness {run_id}");
-    let mut differences = Vec::new();
     for phase in ["framed", "cold"] {
         let dir = stage();
         if phase == "cold" {
@@ -7484,6 +7483,17 @@ fn terminal_mag_file_only_witness() -> Vec<String> {
         );
         let actual = sample(&dir, "handle.json");
         let listing = sample(&dir, "listing.json");
+        let await_reply = sample(&dir, "await.json");
+        let terminate = sample(&dir, "terminate.json");
+        assert_eq!(
+            await_reply, "[tool error] mag-await[await_run_unknown]: no lead-dispatched run is known for this handle",
+            "{phase}: {await_reply}"
+        );
+        assert_eq!(terminate["canceled"], false, "{phase}: {terminate}");
+        assert_eq!(
+            terminate["status"], "await_run_unknown",
+            "{phase}: {terminate}"
+        );
         assert_eq!(actual["run_id"], run_id, "{phase}: fresh targeted response");
         assert_eq!(actual["active"], false, "{phase}: old run became active");
         assert!(
@@ -7498,15 +7508,14 @@ fn terminal_mag_file_only_witness() -> Vec<String> {
                 .expect("recorder preserves input prefix"),
         )
         .unwrap();
-        let mut fresh_calls = 0;
+        let mut fresh_calls = Vec::new();
         for row in appended.lines() {
             let row: Value = serde_json::from_str(row).unwrap();
             let event: Value = serde_json::from_str(row["payload"].as_str().unwrap()).unwrap();
             let body = &event["body"];
             let kind = body["kind"].as_str().unwrap_or_default();
             if kind == "lead-workflow.tool.invoke" {
-                assert_eq!(body["name"], "mag-status", "{phase}: {body}");
-                fresh_calls += 1;
+                fresh_calls.push(body["name"].as_str().unwrap().to_owned());
             }
             if kind.starts_with("mag.") {
                 assert_ne!(
@@ -7528,7 +7537,11 @@ fn terminal_mag_file_only_witness() -> Vec<String> {
                 "{phase}: reissued workflow: {event}"
             );
         }
-        assert_eq!(fresh_calls, 2, "{phase}: fresh gate-authorized calls");
+        assert_eq!(
+            fresh_calls,
+            ["mag-status", "mag-status", "mag-await", "mag-terminate"],
+            "{phase}: fresh gate-authorized calls"
+        );
         let recent = listing["recent"]
             .as_array()
             .map(Vec::as_slice)
@@ -7539,14 +7552,32 @@ fn terminal_mag_file_only_witness() -> Vec<String> {
             .iter()
             .map(metadata)
             .collect::<Vec<_>>();
-        if metadata(&actual["run"]) != expected_metadata
-            || recent.as_slice() != std::slice::from_ref(&expected_metadata)
-        {
-            differences.push(format!(
-                "{phase}: terminal projection differs: handle={actual}, list={listing}"
-            ));
+        assert_eq!(
+            metadata(&actual["run"]),
+            expected_metadata,
+            "{phase}: handle"
+        );
+        assert_eq!(
+            recent.as_slice(),
+            std::slice::from_ref(&expected_metadata),
+            "{phase}: recent"
+        );
+        for summary in [&actual["run"], &listing["recent"][0]] {
+            let fields = summary.as_object().unwrap();
+            assert_eq!(fields.len(), 6, "{phase}: only authorized metadata");
+            assert_eq!(
+                summary["terminal_status"], "completed",
+                "{phase}: disposition"
+            );
+            assert!(
+                summary["nodes"].as_array().unwrap().iter().all(|node| {
+                    node.as_object().is_some_and(|fields| fields.len() == 2)
+                        && node["id"].is_string()
+                        && node["status"].is_string()
+                }),
+                "{phase}: only node identity and outcome"
+            );
         }
         fs::remove_dir_all(dir).unwrap();
     }
-    differences
 }

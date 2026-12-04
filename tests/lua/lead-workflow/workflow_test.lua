@@ -4270,3 +4270,87 @@ do
     "accepted owner deliveries do not show errors")
   relay_completion = original_relay
 end
+
+-- Exercise replay admission and retention independently of the live registry.
+do
+  local replay = require("libs.sessions.replay")
+  local history = replay.reader()
+  local fold = require("libs.lead-workflow.terminal-history").new(2,
+    require("libs.lead-workflow.run-registry").valid_handle,
+    function() return { { id = "produce", status = "pending" } }, "result" end)
+  local function event(from, kind, body, target, origin)
+    body.kind = kind
+    local entry = { origin = origin or "step", target = target }
+    local env = { type = "event", from = from, body = body }
+    fold.observe(entry, env, history(entry, env))
+  end
+  local function frame(kind, resume_id, request_id, source)
+    event("sessions", kind, { session_id = "session", producer_id = "new", from_resume = true,
+      resume_id = resume_id, request_id = request_id, source_producer_id = source,
+      operation = "resume", message = "rejected" })
+  end
+  local function dispatch(id, from, session_id)
+    event(from or "lead-workflow", "mag.execute", { id = id, run_id = id, run_name = id,
+      principal = "subagent", session_id = session_id or "session" }, "mag")
+    event("mag", "mag.run_started", { run_id = id, run_name = id, principal = "subagent", session_id = "session" })
+  end
+  local function terminal(id, status, from, target, origin, reply)
+    event(from or "mag", "mag.run_result", { run_id = id, in_reply_to = reply or id, status = status,
+      result = "private", error = "private", output_path = "private" }, target, origin)
+  end
+  local function recent(live_count)
+    return fold.recent("session", live_count or 0)
+  end
+
+  frame("sessions.session_start", "reject", "r")
+  frame("sessions.replay.start", "reject", "r", "old")
+  dispatch("mag-run-rejected")
+  terminal("mag-run-rejected", "completed")
+  frame("sessions.resume_done", "reject", "wrong-request")
+  assert_eq(#recent(), 0, "an uncorrelated end cannot adopt staged metadata")
+  frame("sessions.transition_failed", "reject", "r") -- while still inside the chunk
+  frame("sessions.resume_done", "reject", "r")
+  assert_eq(#recent(), 0, "a rejected opening cannot publish its terminal rows")
+
+  frame("sessions.session_start", "resume", "r")
+  frame("sessions.replay.start", "resume", "r", "old")
+  dispatch("mag-run-first")
+  dispatch("mag-run-second")
+  dispatch("mag-run-third")
+  dispatch("mag-run-foreign", "mag")
+  terminal("mag-run-foreign", "completed")
+  dispatch("mag-run-other-session", nil, "other")
+  terminal("mag-run-other-session", "completed")
+  dispatch("mag-run-unfinished")
+  terminal("mag-run-third", "killed")
+  terminal("mag-run-first", "killed", "wrong-owner")
+  terminal("mag-run-first", "killed", nil, "targeted")
+  terminal("mag-run-first", "killed", nil, nil, "mag")
+  terminal("mag-run-first", "killed", nil, nil, nil, "mag-run-second")
+  frame("sessions.replay.end", "resume", "r")
+  frame("sessions.replay.start", "resume", "r", "wrong-producer")
+  terminal("mag-run-first", "killed")
+  frame("sessions.replay.end", "resume", "r")
+  frame("sessions.replay.start", "resume", "r", "old")
+  terminal("mag-run-second", "failed")
+  terminal("mag-run-first", "completed")
+  dispatch("mag-run-third") -- evicted duplicates do not reacquire a slot
+  terminal("mag-run-third", "completed")
+  terminal("mag-run-first", "killed")
+  frame("sessions.replay.end", "resume", "r")
+  assert_eq(#recent(), 0, "a completed chunk is not an accepted opening")
+  frame("sessions.resume_done", "resume", "r")
+  local rows = recent()
+  assert_eq(#rows, 2, "bound counts distinct terminal runs only")
+  assert_eq(rows[1].run_id, "mag-run-first", "display follows dispatch order")
+  assert_eq(rows[1].terminal_status, "completed", "first valid terminal wins")
+  assert_eq(rows[1].nodes[1].status, "done")
+  assert_eq(rows[1].result, nil)
+  assert_eq(rows[2].run_id, "mag-run-second", "eviction follows settlement order")
+  assert_eq(rows[2].nodes[1].status, "error")
+  assert_eq(#fold.recent("other", 0), 0)
+  assert_eq(recent(1)[1].run_id, "mag-run-first", "live terminals consume the same bound")
+  assert_eq(#recent(2), 0)
+  event("sessions", "sessions.session_end", { session_id = "session", producer_id = "new" })
+  assert_eq(#recent(), 0, "session end clears historical visibility")
+end

@@ -33,6 +33,7 @@ local json = nefor.json
 local mag            = require("libs.mag-workspace")
 local run_projection = require("nefor.mag_run_projection")
 local RunRegistry    = require("libs.lead-workflow.run-registry")
+local TerminalHistory = require("libs.lead-workflow.terminal-history")
 local creator_ceiling = require("libs.mag-workspace.creator-ceiling")
 local chat_emitter   = require("libs.chat-emitter")
 local envelope       = require("core.envelope")
@@ -189,7 +190,6 @@ local function new(opts, test_hooks)
     -- active/terminal state, retention, waiter correlations, and provenance.
     active_runs = run_registry.active_runs,
     completed_runs = run_registry.completed_runs,
-    completed_run_limit = 64,
 
     -- One anti-polling timestamp per mag-status target. The all-runs snapshot
     -- has its own key, independent of every explicit run id.
@@ -387,6 +387,18 @@ local function new(opts, test_hooks)
     if compose_context == nil then return authored end
     return compose_context(authored, workspace)
   end
+
+  local terminal_history = TerminalHistory.new(run_registry.terminal_limit, RunRegistry.valid_handle, function(artifact)
+    local decoded = mag.decode_artifact(artifact)
+    if not decoded or decoded.kind ~= "program" then return end
+    local terminal = result_boundary(decoded.modification)
+    if not terminal then return end
+    local nodes = {}
+    for _, entry in ipairs(mag.actor_inventory(decoded)) do
+      if entry.kind == "initial" then nodes[#nodes + 1] = { id = entry.actor.id, status = "pending" } end
+    end
+    return nodes, terminal
+  end)
 
   local function is_llm_actor(actor)
     return actor.factory == "nefor.factory.llm"
@@ -1197,6 +1209,7 @@ local function new(opts, test_hooks)
     if not provenance then return nil, err end
     return {
       session_id = provenance.session_id,
+      principal = provenance.principal,
       dispatcher_id = provenance.dispatcher_id,
       owning_run_id = provenance.invocation and provenance.invocation.run_id or nil,
     }, nil
@@ -1373,6 +1386,15 @@ local function new(opts, test_hooks)
     end
     state.graph_status_cooldowns[target_key] = now
 
+    local restored = {}
+    if context.principal == "lead" then
+      local live_count = 0
+      for _, run in ipairs(state.completed_runs) do
+        if run.session_id == context.session_id then live_count = live_count + 1 end
+      end
+      restored = terminal_history.recent(context.session_id, live_count)
+    end
+
     if type(run_id) == "string" and run_id ~= "" then
       if authorized_run then
         emit_tool_result_ok(firing_id, {
@@ -1382,6 +1404,12 @@ local function new(opts, test_hooks)
           run = summarize_run(authorized_run),
         })
         return
+      end
+      for _, summary in ipairs(restored) do
+        if summary.run_id == run_id then
+          emit_tool_result_ok(firing_id, { active = false, run_id = run_id, run = summary })
+          return
+        end
       end
       emit_tool_result_ok(firing_id, {
         active = false,
@@ -1407,7 +1435,8 @@ local function new(opts, test_hooks)
     end
     table.sort(active, function(a, b) return tostring(a.dispatched_at) < tostring(b.dispatched_at) end)
     table.sort(recent, function(a, b) return tostring(a.dispatched_at) < tostring(b.dispatched_at) end)
-    emit_tool_result_ok(firing_id, { active = active, recent = recent })
+    for _, summary in ipairs(recent) do restored[#restored + 1] = summary end
+    emit_tool_result_ok(firing_id, { active = active, recent = restored })
   end
 
   local function reconcile_mag_authority_loss(reason)
@@ -2237,10 +2266,11 @@ local function new(opts, test_hooks)
   local history = replay.reader()
   local active_session
   local function receive_msg(entry, before_attachment)
-    if entry.origin == "step" and entry.target ~= nil then return end
-
     local ok, decoded = pcall(json_decode.owned, entry.payload)
-    if not ok then return end
+    if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
+    local historical, delimiter = history(entry, decoded)
+    terminal_history.observe(entry, decoded, historical, delimiter)
+    if historical or (entry.origin == "step" and entry.target ~= nil) then return end
     local body = decoded.body
     local kind = body.kind
     if not before_attachment and not entry.historical and entry.target == nil
@@ -2250,7 +2280,6 @@ local function new(opts, test_hooks)
       reconcile_mag_authority_loss("MAG transport capability was lost; accepted outcomes are unknown")
       return
     end
-    if history(entry, decoded) then return end
     -- Catch-up can supply readiness but must not reissue tool commands.
     if before_attachment and (kind == prepare_kind or kind == invoke_kind or kind == cancel_kind) then return end
     local control = replay.bus_control(entry, decoded)
@@ -2522,6 +2551,7 @@ local function new(opts, test_hooks)
     interrupt_active_runs = interrupt_active_runs,
     name        = "lead-workflow",
     receive_msg = receive_msg,
+    read_imported = true,
     send_msg    = function(_) end,
 
     install = install,

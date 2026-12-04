@@ -43,8 +43,16 @@ local function respond(request)
   if #results == 1 then
     return mock.tool_calls {{id = prefix .. '-listing', name = 'mag-status', arguments = {}}}
   end
-  assert(#results == 2 and results[2].name == 'mag-status')
+  assert(results[2].name == 'mag-status')
   save('listing', nefor.json.decode(results[2].content))
+  if prefix == 'reopened' then
+    if #results == 2 then return mock.tool_call('mag-await', {run_id = run_id}) end
+    assert(results[3].name == 'mag-await')
+    save('await', results[3].content)
+    if #results == 3 then return mock.tool_call('mag-terminate', {run_id = run_id}) end
+    assert(#results == 4 and results[4].name == 'mag-terminate')
+    save('terminate', nefor.json.decode(results[4].content))
+  end
   return mock.text('terminal witness queried')
 end
 
