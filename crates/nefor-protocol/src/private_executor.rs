@@ -27,6 +27,11 @@ pub struct Status {
 }
 
 impl Status {
+    // Only a valid executor wait with completed drain can authorize a replacement.
+    pub fn allows_replacement(self) -> bool {
+        self.drain == Drain::Completed && self.wait.observed()
+    }
+
     // A selected status describes intent. Only the conjunction confirms it.
     pub fn confirmed_shutdown(self) -> Option<i32> {
         match self {
@@ -70,7 +75,9 @@ impl ExecutorLoss {
     }
 
     pub fn allows_recovery(&self) -> bool {
-        self.can_recover && !self.generation.is_empty() && self.wait().observed()
+        self.can_recover
+            && !self.generation.is_empty()
+            && self.status.is_some_and(Status::allows_replacement)
     }
 }
 

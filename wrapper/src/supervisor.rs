@@ -2,7 +2,6 @@
 use crate::{channel, recovery, Handoff, Session};
 use anyhow::{ensure, Context, Result};
 use nefor_plugin_sdk::MAX_FRAME_BYTES;
-use nefor_protocol::private_executor::{Drain, ExecutorWait, Status};
 use std::{
     cell::Cell,
     env,
@@ -293,19 +292,6 @@ fn matched_report(path: &Path) -> Result<Stdio> {
         .into())
 }
 
-fn matched_status(path: &Path) -> Option<Status> {
-    recovery::read_status(path).filter(|status| {
-        // A broker wait is not evidence that the executor or its peers were
-        // accounted for. The private entry only publishes completed reports.
-        status.drain == Drain::Completed
-            && match status.wait {
-                ExecutorWait::Exit(code) => (0..=255).contains(&code),
-                ExecutorWait::Signal(signal) => signal > 0,
-                ExecutorWait::Unknown => false,
-            }
-    })
-}
-
 async fn run_engines(
     socket_root: &Path,
     plan: &Plan<'_>,
@@ -410,12 +396,10 @@ async fn run_engines(
             }
         }
         let generation = result?;
-        let status = match plan {
-            Plan::Matched(..) => matched_status(&report_path),
-            Plan::Existing(_, ChannelArgument::DetachedStaging(_)) => {
-                recovery::read_status(&report_path)
-            }
-            _ => None,
+        let status = if detached {
+            recovery::read_status(&report_path)
+        } else {
+            None
         };
         next = match generation {
             Some(replacement) => {
@@ -722,7 +706,9 @@ mod tests {
         assert!(matches!(result, Err(error) if error.to_string() == DRAIN_TIMEOUT));
     }
     #[test]
-    fn report_is_exclusive_and_unknown_status_has_no_authority() {
+    fn report_preserves_observations_without_granting_replacement() {
+        use nefor_protocol::private_executor::{Drain, ExecutorLoss, ExecutorWait, Status};
+
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("report");
         let _writer = matched_report(&path).unwrap();
@@ -731,11 +717,15 @@ mod tests {
             0o600
         );
         assert!(matched_report(&path).is_err());
-        assert!(matched_status(&path).is_none());
-        for (wait, drain) in [
-            (ExecutorWait::Exit(29), Drain::Forced),
-            (ExecutorWait::Exit(29), Drain::Unknown),
-            (ExecutorWait::Unknown, Drain::Completed),
+        assert!(recovery::read_status(&path).is_none());
+        for (wait, drain, allowed) in [
+            (ExecutorWait::Exit(29), Drain::Forced, false),
+            (ExecutorWait::Exit(29), Drain::Unknown, false),
+            (ExecutorWait::Unknown, Drain::Completed, false),
+            (ExecutorWait::Exit(256), Drain::Completed, false),
+            (ExecutorWait::Signal(0), Drain::Completed, false),
+            (ExecutorWait::Signal(15), Drain::Completed, true),
+            (ExecutorWait::Exit(29), Drain::Completed, true),
         ] {
             let status = Status {
                 selected_status: Some(0),
@@ -748,13 +738,33 @@ mod tests {
                 format!("{}\n", serde_json::to_string(&status).unwrap()),
             )
             .unwrap();
-            assert!(matched_status(&path).is_none());
+            let observed = recovery::read_status(&path);
+            assert_eq!(observed, Some(status));
+            assert_eq!(status.allows_replacement(), allowed);
+            assert_eq!(status.confirmed_shutdown(), None);
+            let notice = ExecutorLoss {
+                generation: "fixture".into(),
+                status: observed,
+                can_recover: true,
+            };
+            assert_eq!(notice.allows_recovery(), allowed);
+            assert_eq!(
+                notice.wait(),
+                if wait.observed() {
+                    wait
+                } else {
+                    ExecutorWait::Unknown
+                }
+            );
         }
         fs::write(
             &path,
             r#"{"selected_status":0,"host_finished":true,"wait":{"exit":0},"drain":"completed"}"#,
         )
         .unwrap();
-        assert!(matched_status(&path).is_none(), "missing frame terminator");
+        assert!(
+            recovery::read_status(&path).is_none(),
+            "missing frame terminator"
+        );
     }
 }

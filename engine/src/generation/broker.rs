@@ -1,4 +1,4 @@
-//! Run the detached broker and publish its confirmed status to the wrapper.
+//! Run the detached broker and publish its shutdown observations to the wrapper.
 
 use std::{
     fs::File,
@@ -10,10 +10,7 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use nefor::ncp::{private_broker, BrokerShared};
-use nefor_protocol::{
-    private_executor::{Drain, ExecutorWait},
-    PluginName,
-};
+use nefor_protocol::PluginName;
 
 pub(super) fn run_command(
     runtime: &tokio::runtime::Runtime,
@@ -27,17 +24,15 @@ pub(super) fn run_command(
         Duration::from_secs(30),
     ));
     let status = report.status();
-    // A cutoff can return with unaccounted peers; do not make that
-    // result usable by the staging reader's wait-only recovery rule.
-    ensure!(
-        status.drain == Drain::Completed && status.wait != ExecutorWait::Unknown,
-        "private generation teardown unconfirmed: {report:?}"
-    );
     let mut line = serde_json::to_vec(&status)?;
     line.push(b'\n');
     output
         .write_all(&line)
         .context("publishing private generation status")?;
+    ensure!(
+        status.allows_replacement(),
+        "private generation teardown unconfirmed: {report:?}"
+    );
     Ok(status.confirmed_shutdown().unwrap_or(1))
 }
 

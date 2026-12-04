@@ -55,7 +55,7 @@ pub(crate) async fn park(
     let loss = ExecutorLoss {
         generation: generation.to_owned(),
         status,
-        can_recover: status.is_some_and(|status| status.wait.observed()),
+        can_recover: status.is_some_and(Status::allows_replacement),
     };
     let allow = loss.allows_recovery();
     let mut notice = serde_json::to_vec(&TerminalControl::ExecutorLost(loss))?;
