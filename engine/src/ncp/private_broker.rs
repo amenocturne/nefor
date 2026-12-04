@@ -10,6 +10,9 @@ use nefor_protocol::{
     PluginName,
 };
 
+#[cfg(feature = "private-broker")]
+pub use super::classifier::VerifiedDa;
+
 use super::{
     broker::{BrokerStopReason, ConfigBootRunError},
     transport::ExitOutcome,
@@ -33,7 +36,16 @@ impl RunReport {
                 end.outcome.as_ref(),
                 if end.forced {
                     Drain::Forced
-                } else if end.local_spawn_unproven {
+                } else if end.local_spawn_unproven || {
+                    #[cfg(feature = "private-broker")]
+                    {
+                        end.classifier_wait_unconfirmed
+                    }
+                    #[cfg(not(feature = "private-broker"))]
+                    {
+                        false
+                    }
+                } {
                     Drain::Unknown
                 } else {
                     Drain::Completed
@@ -82,7 +94,30 @@ pub async fn run(
     command: Vec<String>,
     boot_budget: Duration,
 ) -> RunReport {
-    let broker = Broker::new_detached(shared);
+    run_broker(Broker::new_detached(shared), name, command, boot_budget).await
+}
+
+/// Opt-in private composition. Verify the package-selected executable before
+/// any admission; stock launch does not select this route yet.
+#[cfg(feature = "private-broker")]
+pub async fn run_with_classifier(
+    shared: Arc<Mutex<BrokerShared>>,
+    name: PluginName,
+    command: Vec<String>,
+    boot_budget: Duration,
+    classifier: VerifiedDa,
+) -> RunReport {
+    let mut broker = Broker::new_detached(shared);
+    broker.select_classifier(classifier);
+    run_broker(broker, name, command, boot_budget).await
+}
+
+async fn run_broker(
+    broker: Broker,
+    name: PluginName,
+    command: Vec<String>,
+    boot_budget: Duration,
+) -> RunReport {
     let (code, selected) = broker.requested_exit_code_handle();
     let interrupt = broker.interrupt_handle();
     let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());

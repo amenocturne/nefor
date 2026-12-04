@@ -26,6 +26,8 @@
 //! - [`error`] — engine-side error enum.
 
 pub mod broker;
+#[cfg(all(unix, feature = "private-broker"))]
+mod classifier;
 pub mod connection;
 #[cfg(feature = "embedded-lua")]
 mod embedded_lua;

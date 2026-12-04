@@ -17,6 +17,8 @@ use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(all(unix, feature = "private-broker"))]
+use super::classifier;
 use super::connection::run_framed_reader;
 use super::executor_append::{
     AppendOperation, RawAppend, EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME,
@@ -419,6 +421,8 @@ pub struct Broker {
     pub(super) embedded: Option<Box<dyn EmbeddedDispatch>>,
     conns_by_id: HashMap<ConnectionId, ConnectionRecord>,
     executor: Option<OwnedExecutor>,
+    #[cfg(all(unix, feature = "private-broker"))]
+    classifier: Option<classifier::Service>,
     // Once loss is observed, only this fixed FIFO prefix may reach dispatch.
     accepted_ingress_remaining: Option<usize>,
     /// Shared channel all per-connection readers drop messages onto.
@@ -1269,6 +1273,8 @@ pub enum ConfigBootRunError {
 pub struct ExecutorRunOutcome {
     /// A local spawn was authorized without descendant teardown proof.
     pub local_spawn_unproven: bool,
+    #[cfg(all(unix, feature = "private-broker"))]
+    pub classifier_wait_unconfirmed: bool,
     /// A matching completion report from the owned host before the deadline.
     /// Neither a zero exit nor EOF supplies this evidence.
     pub host_finished: bool,
@@ -1336,6 +1342,8 @@ impl Broker {
             embedded,
             conns_by_id: HashMap::new(),
             executor: None,
+            #[cfg(all(unix, feature = "private-broker"))]
+            classifier: None,
             accepted_ingress_remaining: None,
             inbound_tx,
             inbound_rx,
@@ -1531,6 +1539,11 @@ impl Broker {
         }
     }
 
+    #[cfg(all(unix, feature = "private-broker"))]
+    pub(super) fn select_classifier(&mut self, artifact: classifier::VerifiedDa) {
+        self.classifier = Some(classifier::Service::new(artifact, Duration::from_secs(5)));
+    }
+
     /// Drive the broker until either all connections have left or a
     /// shutdown completes.
     pub async fn run(mut self) -> BrokerStopReason {
@@ -1546,10 +1559,17 @@ impl Broker {
                 "scoped Sessions shutdown incomplete: finalization not confirmed"
             );
         }
+        #[cfg(all(unix, feature = "private-broker"))]
+        let classifier_wait_unconfirmed = match &mut self.classifier {
+            Some(service) => !service.finish().await,
+            None => false,
+        };
         match self.executor.take() {
             Some(executor) => BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection: executor.connection,
                 local_spawn_unproven: executor.local_spawn_unproven,
+                #[cfg(all(unix, feature = "private-broker"))]
+                classifier_wait_unconfirmed,
                 outcome: executor.outcome,
                 host_finished: matches!(executor.shutdown, VoluntaryShutdown::Finished(_)),
                 persistence: executor.shutdown.persistence(),
@@ -2107,6 +2127,10 @@ impl Broker {
             .executor
             .as_mut()
             .filter(|executor| executor.connection == id)?;
+        #[cfg(all(unix, feature = "private-broker"))]
+        if let Some(service) = &mut self.classifier {
+            service.close();
+        }
         self.accepted_ingress_remaining
             .get_or_insert_with(|| self.inbound_rx.len());
         if let Some(state) = executor.config_runtime.as_mut() {
@@ -2278,7 +2302,21 @@ impl Broker {
                         sleep_dur.min(write.deadline.saturating_duration_since(Instant::now()));
                 }
             }
+            let classifier = async {
+                #[cfg(all(unix, feature = "private-broker"))]
+                if let Some(service) = &mut self.classifier {
+                    let (id, outcome) = service.next().await;
+                    return (id, json!(outcome));
+                }
+                std::future::pending::<(NonZeroU64, serde_json::Value)>().await
+            };
             tokio::select! {
+            (request_id, outcome) = classifier => {
+                #[cfg(all(unix, feature = "private-broker"))]
+                self.reply_classifier(request_id, outcome);
+                #[cfg(not(all(unix, feature = "private-broker")))]
+                let _ = (request_id, outcome);
+            }
             result = async { match replay_write {
                 Some(write) if replay_active => (&mut write.flushed).await,
                 _ => std::future::pending().await,
@@ -2575,6 +2613,20 @@ impl Broker {
                             self.handle_executor_append(id, request_id, &line);
                         }
                     }
+                    #[cfg(all(unix, feature = "private-broker"))]
+                    Some(kind @ (classifier::CLASSIFY | classifier::CANCEL)) => {
+                        if let Some(body) = body.filter(|_| {
+                            parsed
+                                .as_ref()
+                                .and_then(|frame| frame.get("type"))
+                                .and_then(Value::as_str)
+                                == Some("event")
+                        }) {
+                            self.handle_classifier(id, kind, body);
+                        }
+                    }
+                    #[cfg(all(unix, feature = "private-broker"))]
+                    Some(classifier::OUTCOME) => {}
                     Some(
                         kind @ (DELIVER
                         | PLUGINS
@@ -2676,6 +2728,85 @@ impl Broker {
             if !lines.is_empty() {
                 host.peer_batch(name, lines);
             }
+        }
+    }
+
+    #[cfg(all(unix, feature = "private-broker"))]
+    fn handle_classifier(&mut self, connection: ConnectionId, kind: &str, body: &Value) {
+        use classifier::Outcome;
+        let Some(id) = body
+            .get("request_id")
+            .and_then(Value::as_u64)
+            .and_then(NonZeroU64::new)
+        else {
+            return;
+        };
+        let Some(executor) = self
+            .executor
+            .as_mut()
+            .filter(|exec| exec.connection == connection)
+        else {
+            return;
+        };
+        let Some(state) = executor.config_runtime.as_mut() else {
+            return;
+        };
+        if Some(id) <= state.last_id
+            || self.accepted_ingress_remaining.is_some()
+            || self
+                .conns_by_id
+                .get(&connection)
+                .is_none_or(|record| record.closing)
+        {
+            return;
+        }
+        state.last_id = Some(id);
+        let live = executor
+            .replay
+            .as_ref()
+            .is_some_and(|replay| replay.marker_sent);
+        let result = match (live, &mut self.classifier) {
+            (false, _) | (_, None) => Err(Outcome::unavailable("classifier is not available")),
+            (true, Some(service)) if kind == classifier::CANCEL => {
+                if let Some(target) = classifier::cancellation(body) {
+                    service.cancel(target);
+                }
+                return;
+            }
+            (true, Some(service)) => {
+                classifier::Request::decode(id, body).and_then(|request| service.admit(request))
+            }
+        };
+        if let Err(outcome) = result {
+            self.reply_classifier(id, json!(outcome));
+        }
+    }
+
+    #[cfg(all(unix, feature = "private-broker"))]
+    fn reply_classifier(&self, id: NonZeroU64, outcome: Value) {
+        if self.accepted_ingress_remaining.is_some() {
+            return;
+        }
+        if let Some(executor) = self.executor.as_ref().filter(|exec| {
+            self.conns_by_id
+                .get(&exec.connection)
+                .is_some_and(|record| !record.closing)
+        }) {
+            let line = Envelope::event(
+                PluginName::engine(),
+                Timestamp::now(),
+                serde_json::Map::from_iter([
+                    ("kind".into(), classifier::OUTCOME.into()),
+                    ("request_id".into(), id.get().into()),
+                    ("outcome".into(), outcome),
+                ]),
+            )
+            .to_line();
+            let _ = executor
+                .writer
+                .send(ConnectionOutbound::SendLosslessBatch(vec![format!(
+                    "{line}\n"
+                )]));
         }
     }
 
@@ -3541,6 +3672,10 @@ impl Broker {
     }
 
     fn begin_shutdown(&mut self) {
+        #[cfg(all(unix, feature = "private-broker"))]
+        if let Some(service) = &mut self.classifier {
+            service.close();
+        }
         // Emit `shutdown` on the engine-internal lifecycle bus BEFORE closing
         // any connection. Lua subscribers (the example agent's
         // `sessions.handle_shutdown`) fire synchronously here, so they can
@@ -3740,6 +3875,8 @@ impl ShutdownHandle {
 
 #[cfg(all(test, feature = "embedded-lua"))]
 mod tests {
+    #[cfg(all(unix, feature = "private-broker"))]
+    include!("classifier_tests.rs");
     use super::*;
     use crate::events::EventBus;
     use crate::lua::bindings::{EngineOps, SendTarget};
@@ -3926,6 +4063,8 @@ mod tests {
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 local_spawn_unproven: false,
+                #[cfg(all(unix, feature = "private-broker"))]
+                classifier_wait_unconfirmed: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
@@ -3978,6 +4117,8 @@ mod tests {
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 local_spawn_unproven: false,
+                #[cfg(all(unix, feature = "private-broker"))]
+                classifier_wait_unconfirmed: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
@@ -4056,6 +4197,8 @@ mod tests {
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 local_spawn_unproven: false,
+                #[cfg(all(unix, feature = "private-broker"))]
+                classifier_wait_unconfirmed: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
@@ -4107,6 +4250,8 @@ mod tests {
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 local_spawn_unproven: false,
+                #[cfg(all(unix, feature = "private-broker"))]
+                classifier_wait_unconfirmed: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
@@ -4149,6 +4294,8 @@ mod tests {
                 .unwrap(),
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 local_spawn_unproven: false,
+                #[cfg(all(unix, feature = "private-broker"))]
+                classifier_wait_unconfirmed: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
@@ -4177,6 +4324,8 @@ mod tests {
                 .unwrap(),
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 local_spawn_unproven: false,
+                #[cfg(all(unix, feature = "private-broker"))]
+                classifier_wait_unconfirmed: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
