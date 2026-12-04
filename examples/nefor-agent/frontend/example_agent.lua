@@ -80,10 +80,8 @@ function M.install(options)
     end
     -- Do not let a lost frame or a stuck renderer hold the failed engine
     -- open indefinitely. The wrapper still prints its error after cleanup.
-    local spawned, timer = pcall(nefor.process.spawn, {
-      cmd = "/bin/sleep", args = { "2" }, on_exit = finish_failure,
-    })
-    if not spawned or not timer then finish_failure() end
+    local scheduled = pcall(nefor.process.after, 2000, finish_failure)
+    if not scheduled then finish_failure() end
   end
 
   local function display(entry, msg, deliver)
@@ -238,7 +236,7 @@ function M.install(options)
   end
 
   frontend.install {
-    command = assert(options.command), channel = assert(options.channel),
+    channel = assert(options.channel),
     fold = fold, display = projections, inputs = routes.inputs,
     new_id = envelope.uuid_lite,
     on_flushed = function(receive)

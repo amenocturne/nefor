@@ -18,18 +18,16 @@ nefor = {
     on_fold = function(f) fold = f end,
     on_event = function(kind, f) assert(kind == 'sessions.flush_done'); on_flush = f end,
   },
-  process = { spawn = function(spec)
-    if spec.cmd == '/bin/sleep' then
-      assert(spec.args[1] == '2'); on_timeout = spec.on_exit; return {}
-    end
-    connector_exit = spec.on_exit
-    assert(spec.cmd == 'connector' and spec.args[1] == 'channel')
-    on_stdout = spec.on_stdout
-    return { write_stdin = function(_, line)
+  process = { after = function(ms, callback)
+    assert(ms == 2000); on_timeout = callback; return function() end
+  end, connect_unix_lines = function(channel, receive, closed)
+    assert(channel == 'channel')
+    on_stdout, connector_exit = receive, closed
+    return function(line)
       if write_error then return nil, 'broken pipe' end
       outputs[#outputs + 1] = decode(line:sub(1, -2))
       return true
-    end }
+    end
   end },
 }
 local example = require('frontend.example_agent')
@@ -45,7 +43,7 @@ local function install(expected, replacement, current_id)
   on_timeout, write_error = nil, nil
   outputs, bus, shutdowns, errors, preflights = {}, {}, {}, {}, {}
   return example.install {
-    command = 'connector', channel = 'channel', tool_gate = 'custom-gate', provider_peers = { ['mock-plugin'] = true },
+    channel = 'channel', tool_gate = 'custom-gate', provider_peers = { ['mock-plugin'] = true },
     expected_opening = expected, replacement = replacement, validate_import = validate, startup_mode = 'auto',
     sessions = {
       producer_id = function() return 'recorder' end,
@@ -259,7 +257,7 @@ assert(outputs[1].from == 'frontend' and outputs[1].body.kind == outcomes.startu
 input { next_session = recovery }
 assert(outputs[2].next_session.request_id == 'retry')
 input { accepted = true }
-connector_exit(0)
+connector_exit('peer closed')
 assert(#bus == 0 and #shutdowns == 1 and shutdowns[1].code == 0 and #stderr == 0)
 
 -- A late acquisition failure cannot replace a correlated live opening failure.

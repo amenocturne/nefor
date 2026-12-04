@@ -17,14 +17,15 @@ nefor = {
       assert(target == 'sessions' and decode(payload).body.kind == 'sessions.flush_requested')
     end },
   bus = { on_fold = function(f) fold = f end, on_event = function() end },
-  process = { spawn = function(spec)
-    stdout, connector_exit = spec.on_stdout, spec.on_exit
-    return { write_stdin = function(_, line)
+  process = { connect_unix_lines = function(channel, receive, closed)
+    assert(channel == 'channel')
+    stdout, connector_exit = receive, closed
+    return function(line)
       local env = decode(line:sub(1, -2))
       if reject_write == env.body.kind then return nil, 'broken pipe' end
       outputs[#outputs + 1] = env
       return true
-    end }
+    end
   end },
 }
 local frontend = require('frontend.example_agent')
@@ -52,7 +53,7 @@ local function setup(empty)
   end
   local requests, notices, cancels = 0, 0, 0
   local prepare = frontend.install {
-    command = 'connector', channel = 'channel', tool_gate = 'gate', provider_peers = {},
+    channel = 'channel', tool_gate = 'gate', provider_peers = {},
     expected_opening = expected, validate_import = function() end,
     sessions = { producer_id = function() return expected.producer_id end,
       current_id = function() return expected.session_id end },
@@ -144,7 +145,7 @@ assert(counts() == 0 and #outputs == 0)
 
 for _, stop in ipairs {
   function() fold(frame(session.session_end(expected))) end,
-  function() connector_exit(1) end,
+  function() connector_exit('peer closed') end,
   function() stdout(encode { frontend_quit = true }) end,
 } do
   adopt, done, counts = setup()

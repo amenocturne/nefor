@@ -17,6 +17,7 @@ pub mod io;
 pub mod json;
 pub mod plugins;
 pub mod process;
+mod unix_lines;
 
 pub use bus::{install_bus, EventSubscriptions, SharedSubscriptions};
 pub use engine::{CooperativeTasks, EngineOps, SendTarget};

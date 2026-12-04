@@ -131,6 +131,7 @@ pub(crate) fn install_process_with_admission(
     admit_spawn: impl Fn(&Lua) -> mlua::Result<()> + Send + 'static,
 ) -> mlua::Result<()> {
     let process = lua.create_table()?;
+    super::unix_lines::install(lua, &process, runtime_callbacks.clone())?;
 
     // This clone is used only while registering handler functions. Detached
     // tasks retain registry keys but never use the Lua handle itself.

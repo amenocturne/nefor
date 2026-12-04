@@ -308,7 +308,7 @@ end
 local provider_bins = { mock = "mock-plugin", openai = "openai-provider", chatgpt = "chatgpt-provider" }
 local required = { "tool-gate", "basic-tools", "git-worktree", "mag-plugin" }
 if startup.frontend == "tui" then
-  required[#required + 1] = private_channel and "nefor-connector" or "nefor-tui"
+  if not private_channel then required[#required + 1] = "nefor-tui" end
 end
 for _, p in ipairs(provider_settings) do
   local name = provider_bins[p.kind]
@@ -1085,7 +1085,7 @@ end
 local active_session
 if private_channel then
   local prepare_import = require("frontend.example_agent").install {
-    command = executables["nefor-connector"], channel = private_channel, sessions = sessions,
+    channel = private_channel, sessions = sessions,
     provider_peers = provider_peers, tool_gate = tool_settings.gate, inspector = inspector_transport,
     validate_import = conversation_manager.validate_import,
     when_terminal_projection_ready = lead_workflow.when_terminal_projection_ready,

@@ -1,4 +1,4 @@
--- The connector is an ordinary child with a JSON-line stream in each direction.
+-- The host owns the Unix stream directly; there is no connector subprocess.
 local json = nefor.json
 local M = {}
 -- The existing native frame API checks the same LF-inclusive budget as the relay.
@@ -12,27 +12,20 @@ function M.prepare(frame, encode, admit)
   return line
 end
 
-function M.open(command, channel, receive, failed)
+function M.open(channel, receive, failed)
   local accept_handoff
-  local child = nefor.process.spawn {
-    cmd = command,
-    args = { channel },
-    stdin_piped = true,
-    on_stdout = function(line)
-      local frame = json.decode(line)
-      if frame.accepted then
-        local accepted = accept_handoff
-        accept_handoff = nil
-        if accepted then accepted() end
-      else
-        receive(frame)
-      end
-    end,
-    on_stderr = function(line) nefor.log.error(line) end,
-    on_exit = function(code) failed("TUI connector exited (" .. tostring(code) .. ")") end,
-  }
+  local enqueue = nefor.process.connect_unix_lines(channel, function(line)
+    local frame = json.decode(line)
+    if frame.accepted then
+      local accepted = accept_handoff
+      accept_handoff = nil
+      if accepted then accepted() end
+    else
+      receive(frame)
+    end
+  end, function(reason) failed("TUI connection closed: " .. reason) end)
   local function send_prepared(line)
-    local accepted, err = child:write_stdin(line)
+    local accepted, err = enqueue(line)
     if not accepted then return nil, "Cannot send to the TUI connector: " .. tostring(err) end
     return true
   end
