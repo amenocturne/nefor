@@ -41,7 +41,9 @@ unrelated work are not request obligations.
 Session replay reconstructs canonical conversation facts and MAG provenance;
 it does not re-execute old prompts or recover interrupted execution after a
 process crash. Current-version sessions can be continued by either frontend.
-Frontend display catalogs and descriptors are not persisted.
+The session journal records the live bus, including tool catalogs with display
+descriptors. Resume does not replay those catalogs: the live gate advertises a
+fresh catalog, and canonical conversation facts carry no display descriptors.
 
 ## Composition interface
 

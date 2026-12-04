@@ -1739,6 +1739,7 @@ fn headless_example_request_resume_tools_and_failures() {
     let persisted = std::fs::read_to_string(&session_file).unwrap();
     let mut submits = 0;
     let mut tools = 0;
+    let mut catalog_with_display = false;
     for line in persisted.lines() {
         let row: serde_json::Value = serde_json::from_str(line).unwrap();
         let Some(payload) = row["payload"].as_str() else {
@@ -1755,13 +1756,19 @@ fn headless_example_request_resume_tools_and_failures() {
             }
             assert!(!payload.contains("\"display\":"));
         }
-        assert_ne!(
-            body["kind"], "tool.register",
-            "no frontend display catalogs persisted"
-        );
+        // The journal stores the live bus, not just reconstructive facts.
+        if envelope["from"] == "tool-gate" && body["kind"] == "tool.register" {
+            catalog_with_display |= body["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| !tool["display"].is_null()));
+        }
     }
     assert_eq!(submits, 2, "resume does not re-submit old input");
     assert!(tools > 0, "tool exchange remains canonical");
+    assert!(
+        catalog_with_display,
+        "live tool catalog is part of the journal"
+    );
 
     let dispatch = run(
         &dir,
