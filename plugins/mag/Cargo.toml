@@ -20,6 +20,7 @@ test = false
 nefor-protocol = { path = "../../crates/nefor-protocol" }
 nefor-plugin-sdk = { path = "../../crates/nefor-plugin-sdk" }
 mag = { workspace = true }
+nefor-mag-lua = { path = "../../crates/nefor-mag-lua" }
 tokio = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }

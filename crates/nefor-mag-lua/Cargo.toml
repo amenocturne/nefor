@@ -1,0 +1,13 @@
+[package]
+name = "nefor-mag-lua"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Lua bindings for MAG semantic descriptors and typed JSON"
+
+[dependencies]
+mag = { workspace = true }
+mlua = { workspace = true }
+serde_json = { workspace = true }

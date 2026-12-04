@@ -472,7 +472,7 @@ pub mod kernel {
     fn host_draft_validator_reports_locations_and_preserves_canonical_schema() {
         let lua = Lua::new();
         let nefor = lua.create_table().unwrap();
-        install_typed_json(&lua, &nefor).unwrap();
+        nefor_mag_lua::install_typed_json(&lua, &nefor).unwrap();
         lua.globals().set("nefor", nefor).unwrap();
         lua.load(r#"
           local schema = {version=2,root={kind='record',fields={{name='value',schema={kind='int'}}}}}

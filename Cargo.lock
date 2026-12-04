@@ -1412,6 +1412,7 @@ dependencies = [
  "mag",
  "mlua",
  "nefor-cargo-test-harness",
+ "nefor-mag-lua",
  "nefor-plugin-sdk",
  "nefor-protocol",
  "serde",
@@ -1570,6 +1571,15 @@ dependencies = [
  "sha2",
  "thiserror 2.0.18",
  "toml",
+]
+
+[[package]]
+name = "nefor-mag-lua"
+version = "0.4.0"
+dependencies = [
+ "mag",
+ "mlua",
+ "serde_json",
 ]
 
 [[package]]
