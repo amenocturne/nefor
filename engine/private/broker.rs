@@ -44,7 +44,8 @@ fn run() -> anyhow::Result<i32> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    broker::run_command(&runtime, command, report)
+    let data = inputs.data.to_path_buf();
+    broker::run_prepared_command(&runtime, command, report, &data)
 }
 
 #[cfg(unix)]

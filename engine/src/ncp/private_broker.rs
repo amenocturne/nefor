@@ -97,8 +97,8 @@ pub async fn run(
     run_broker(Broker::new_detached(shared), name, command, boot_budget).await
 }
 
-/// Opt-in private composition. Verify the package-selected executable before
-/// any admission; stock launch does not select this route yet.
+/// Opt-in private composition. The caller verifies the package-selected
+/// executable before entering the broker or admitting the executor.
 #[cfg(feature = "private-broker")]
 pub async fn run_with_classifier(
     shared: Arc<Mutex<BrokerShared>>,
