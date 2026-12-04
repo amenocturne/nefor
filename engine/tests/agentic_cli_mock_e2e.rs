@@ -757,7 +757,7 @@ fn run_inspection_artifact_unlink(native: bool) {
     } else {
         // Separately test the reusable legacy manager compatibility path.
         let code = code.replace(legacy, "private_tool_result_lookup_only = false");
-        let marker = "local active_session = sessions.init(";
+        let marker = "local active_session\nif private_channel then";
         assert_eq!(code.matches(marker).count(), 1);
         let tap = r#"assert(loadfile(EXAMPLE_ROOT .. "/inspection_artifact_observer.lua"))()"#;
         std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
@@ -926,25 +926,23 @@ fn stage_private_inspector_bridge(mut code: String) -> String {
             "inspector_transport = require",
         ),
         (
-            r#"if startup.frontend == "tui" then
-actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({"#,
-            r#"do
-local inspector_peer = require("libs.compositors.chat_bridge").spawn_spec({
-  executables["mock-plugin"], "--script", EXAMPLE_ROOT .. "/private_inspector_peer.lua",
-  "--lua-root", LUA_ROOT,
-}, inspector_transport)
-inspector_peer.terminal = nil
-actor.spawn(inspector_peer)
-end
-if startup.frontend == "tui" then
-actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({"#,
+            "local local_frontend_actors = {}",
+            r#"local local_frontend_actors = {}
+do
+  local inspector_peer = require("libs.compositors.chat_bridge").spawn_spec({
+    executables["mock-plugin"], "--script", EXAMPLE_ROOT .. "/private_inspector_peer.lua",
+    "--lua-root", LUA_ROOT,
+  }, inspector_transport)
+  inspector_peer.terminal = nil
+  local_frontend_actors[1] = inspector_peer
+end"#,
         ),
         (
             "    required_plugins = {",
             "    required_plugins = {\n      \"nefor-tui\",",
         ),
         (
-            "actor.install()\nactor.spawn(sessions)",
+            "actor.install()",
             r#"do
   local protocol = require("nefor.conversation_protocol")
   local sequence = 0
@@ -956,8 +954,7 @@ actor.spawn(require("libs.compositors.chat_bridge").spawn_spec({"#,
     })
   end)
 end
-actor.install()
-actor.spawn(sessions)"#,
+actor.install()"#,
         ),
     ] {
         assert_eq!(code.matches(old).count(), 1, "fixture hook {old}");
@@ -967,7 +964,7 @@ actor.spawn(sessions)"#,
 }
 
 fn write_raw_fixture_tap(init: &Path, code: String) {
-    let marker = "local active_session = sessions.init(";
+    let marker = "local active_session\nif private_channel then";
     assert_eq!(code.matches(marker).count(), 1);
     let tap = r#"
 local json = nefor.json
@@ -1020,7 +1017,7 @@ fn run_canonical_tool_result_resume(
         code = stage_private_inspector_bridge(code);
     }
     if feedback != StockFeedbackWitness::Eager {
-        let spawn = "actor.spawn(mag)";
+        let spawn = "local startup_actors = {";
         let probe = r#"
 local original_mag_wire = nefor.engine.deliver
 local original_frame_check = nefor.engine.check_frame

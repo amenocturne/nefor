@@ -15,7 +15,11 @@ local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 -- writer can prove it saved the feedback. Set NEFOR_DEFER_STOCK_TOOL_FEEDBACK=0
 -- to write every snapshot eagerly. The standalone MAG kernel reads the same switch.
 local feedback_deferral_override = os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK")
-local mag_writer_deferral = feedback_deferral_override == nil or feedback_deferral_override == "1"
+local runtime_settings = {
+  defer_stock_tool_feedback = feedback_deferral_override == nil or feedback_deferral_override == "1",
+  cli_ready_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
+  shutdown_grace_ms = 2000,
+}
 
 local function stop_startup(err, status)
   local message = err.message
@@ -205,8 +209,6 @@ if sessions_root == nil or sessions_root == "" then
 end
 local instruction_cwd = os.getenv("PWD")
 if instruction_cwd == nil or instruction_cwd == "" then instruction_cwd = "." end
-local startup_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000
-
 -- Build the session actors and their replay dependencies.
 local engine_protocol = require("nefor.engine_protocol")
 local chat_protocol = require("nefor.chat_protocol")
@@ -231,7 +233,7 @@ local sessions, sessions_err = sessions_factory.new {
   allow_empty_handoff = private_channel ~= nil,
   validate_resume = direct_tui and conversation_manager.validate_import or nil,
   replay_receipts = receipts,
-  observe_flushed_tool_row = mag_writer_deferral and function(receipt)
+  observe_flushed_tool_row = runtime_settings.defer_stock_tool_feedback and function(receipt)
     if observe_mag_writer_row then observe_mag_writer_row(receipt) end
   end or nil,
 }
@@ -313,7 +315,7 @@ function plugin_process_terminated(fact)
   nefor.engine.shutdown {
     code = fact.outcome and fact.outcome.kind == "clean_exit" and 0 or 1,
     reason = "plugin " .. tostring(fact.plugin) .. " terminated",
-    grace_ms = 2000,
+    grace_ms = runtime_settings.shutdown_grace_ms,
   }
 end
 
@@ -322,7 +324,7 @@ function interrupt_requested(_fact)
   nefor.engine.shutdown {
     code = 0,
     reason = "external interrupt",
-    grace_ms = 2000,
+    grace_ms = runtime_settings.shutdown_grace_ms,
   }
 end
 
@@ -684,7 +686,7 @@ local writer_reads, read_ring, read_cursor = {}, {}, 1
 capture_writer_context_read = function(env)
   local b = env.body
   local opening_id, session_id = sessions.writer_opening(), sessions.current_id()
-  if not mag_writer_deferral or env.from ~= "mag" or not opening_id or not session_id
+  if not runtime_settings.defer_stock_tool_feedback or env.from ~= "mag" or not opening_id or not session_id
       or type(b.request_id) ~= "string" or #b.request_id > 512
       or type(b.conversation_id) ~= "string" or #b.conversation_id > 512
       or type(b.writer_event_ids) ~= "table" or #b.writer_event_ids == 0 or #b.writer_event_ids > 64 then return end
@@ -720,7 +722,7 @@ end
 local function patch_writer_metadata(env)
   local body = env.body
   local opening_id, evidence
-  if mag_writer_deferral and not env.replay then
+  if runtime_settings.defer_stock_tool_feedback and not env.replay then
     if env.session_control == session_protocol.session_start.kind and body.kind == session_protocol.session_start.kind then
       opening_id = body.writer_opening_id
     elseif env.original_broadcast_step and env.from == "conversation-manager"
@@ -788,10 +790,7 @@ end
 local tool_readiness, membership_err = require("libs.tool").validate_toolsets(mag_docs.selected_toolsets, sources)
 if membership_err then return stop_startup(membership_err) end
 
--- Register session readers before starting any producers.
-actor.install()
-actor.spawn(sessions)
-actor.spawn(conversation_manager.build({
+local conversation_reader = conversation_manager.build({
   service = conversation_service,
   replay_receipts = receipts,
   read_imported = private_channel ~= nil,
@@ -799,7 +798,7 @@ actor.spawn(conversation_manager.build({
   settlement_ingress = settlement_ingress,
   inspector_transport = inspector_transport,
   private_tool_result_lookup_only = true,
-}))
+})
 
 local function declare_types()
   require("libs.generic-provider").declare()
@@ -807,34 +806,42 @@ local function declare_types()
 end
 -- Private resume must seed the empty bus before these live registrations.
 local import_before_declarations = private_channel and startup.session_id ~= nil
-if not import_before_declarations then declare_types() end
 
--- The broker reads canonical log entries for each subscription, so spawning
--- the orchestrator before the plugins it coordinates is safe even if a
--- plugin's `ready` arrives early.
-agentic_loop.install()
-actor.spawn(agentic_loop)
-
-for _, spec in ipairs(provider_specs) do actor.spawn(spec) end
-actor.spawn(mag)
-
-lead_workflow.install()
-actor.spawn(lead_workflow)
-actor.spawn(read_tools)
-actor.spawn(tool_validator)
-actor.spawn(gate_spec)
-actor.spawn(actions)
-actor.spawn(git_worktree_tools)
-actor.spawn(basic_tools)
+local local_frontend_actors = {}
 if direct_tui then
-  actor.spawn(tui_bridge.spawn_spec({
+  local_frontend_actors[1] = tui_bridge.spawn_spec({
     executables["nefor-tui"],
     "--script", EXAMPLE_ROOT .. "/chat/init.lua",
     -- Thread the composition's resolved lua/ tree explicitly (same contract
     -- as mag's --lua-root). The chat script's env-based fallbacks can
     -- otherwise resolve a different tree than the one this init picked.
     "--lua-root", NEFOR_ROOT .. "/lua",
-  }, inspector_transport, receipts))
+  }, inspector_transport, receipts)
+end
+
+-- Start the journal and conversation reader first. Preserve the declaration
+-- and install steps at their original positions; they register or emit events.
+local startup_actors = {
+  { actors = { sessions, conversation_reader } },
+  { before = function() if not import_before_declarations then declare_types() end end },
+  { before = agentic_loop.install, actors = { agentic_loop } },
+  { actors = provider_specs },
+  { actors = { mag } },
+  { before = lead_workflow.install },
+  { actors = { lead_workflow } },
+  { actors = { read_tools } },
+  { actors = { tool_validator } },
+  { actors = { gate_spec } },
+  { actors = { actions } },
+  { actors = { git_worktree_tools } },
+  { actors = { basic_tools } },
+  { actors = local_frontend_actors },
+}
+
+actor.install()
+for _, step in ipairs(startup_actors) do
+  if step.before then step.before() end
+  for _, spec in ipairs(step.actors or {}) do actor.spawn(spec) end
 end
 
 -- Register the frontend before session activation.
@@ -848,7 +855,7 @@ if startup.frontend == "cli" then
     required_tools = tool_readiness.required_tools,
     tool_gate = tool_settings.gate,
     tool_sources = tool_readiness.tool_sources,
-    timeout_ms = startup_timeout_ms,
+    timeout_ms = runtime_settings.cli_ready_timeout_ms,
   }
   local cli_err
   startup_request_id, cli_err = require("libs.cli").start {

@@ -96,25 +96,34 @@ function stageExample(config: string, files: string[], localDa: string) {
     const source = readFileSync(init, "utf8");
     const luaActors = ["lead_workflow", "read_tools"];
     const nativeActors = ["basic_tools", "git_worktree_tools"];
-    const gate = "actor.spawn(gate_spec)";
-    if (!source.includes(gate) || [...luaActors, ...nativeActors].some(name => !source.includes(`actor.spawn(${name})\n`))) {
-      throw new Error("gate-first fixture could not locate the example agent's tool actors");
+    const entry = (name: string) => `  { actors = { ${name} } },`;
+    const startList = "local startup_actors = {";
+    const gate = entry("gate_spec");
+    const actors = [...luaActors, ...nativeActors];
+    if (![startList, gate, ...actors.map(entry)].every(line => source.split(line).length === 2)) {
+      throw new Error("gate-first fixture could not locate the example agent actor list");
     }
     let reordered = source;
-    for (const name of [...luaActors, ...nativeActors]) {
-      reordered = reordered.replace(`actor.spawn(${name})\n`, "");
+    for (const name of actors) {
+      reordered = reordered.replace(entry(name) + "\n", "");
     }
     // Register pure Lua sources after the real gate hello is on the log.
     // Native processes must still be declared in init; reverse their order.
+    reordered = reordered.replace(startList, [
+      "local function start_sources_on_gate_hello()",
+      "  local started_sources = false",
+      '  nefor.bus.on_event(tool_settings.gate .. ".hello", function()',
+      "    if started_sources then return end",
+      "    started_sources = true",
+      ...luaActors.map(name => `    actor.spawn(${name})`),
+      "  end)",
+      "end",
+      startList,
+    ].join("\n"));
     reordered = reordered.replace(gate, [
-      'local started_sources = false',
-      'nefor.bus.on_event(tool_settings.gate .. ".hello", function()',
-      '  if started_sources then return end',
-      '  started_sources = true',
-      ...luaActors.map(name => `  actor.spawn(${name})`),
-      'end)',
+      "  { before = start_sources_on_gate_hello },",
       gate,
-      ...nativeActors.map(name => `actor.spawn(${name})`),
+      ...nativeActors.map(entry),
     ].join("\n"));
     writeFileSync(init, reordered);
   }
