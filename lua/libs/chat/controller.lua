@@ -1777,6 +1777,10 @@ local function present_conversation(state, projection_state, actions)
   return next_state
 end
 
+function M.present_cold_terminal_runs(state, rows)
+  return run_panel.restore_terminal(state, rows, tui.now_ms())
+end
+
 function M.present_cold_conversation(state, projection_state)
   return present_conversation(state, projection_state, conversation_projection.present_cold(projection_state))
 end

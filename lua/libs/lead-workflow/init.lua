@@ -121,7 +121,6 @@ local function new(opts, test_hooks)
   end
 
   local run_registry = RunRegistry.new({
-    terminal_limit = 64,
     tombstone_limit = 256,
     mint_id = function()
       return "mag-run-" .. envelope.uuid_lite()
@@ -2552,6 +2551,7 @@ local function new(opts, test_hooks)
     name        = "lead-workflow",
     receive_msg = receive_msg,
     read_imported = true,
+    restored_terminal_runs = terminal_history.for_opening,
     send_msg    = function(_) end,
 
     install = install,

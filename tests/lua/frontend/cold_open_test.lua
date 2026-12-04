@@ -162,7 +162,22 @@ local function apply(body, source)
   state, effects = update(message, state)
   assert(#effects == 0, 'restoration and notices are display-only')
 end
+local receipt = restore.identity(opening.body)
+receipt.kind = restore.terminal_mag
+receipt.runs = { { run_id = 'mag-run-restored', run_name = 'verified run', status = 'success',
+  nodes = { { id = 'produce', status = 'done' } } } }
+apply(receipt, 'frontend')
+assert(state == initial)
 apply(frames[2].body, frames[2].from) -- data before start is stale
+local good_update = update
+update = require('chat.private_switch').wrap(require('libs.chat.controller').build {})
+apply(opening.body, opening.from)
+assert(state.resume_opening)
+apply({ kind = restore.failed, _restore = restore.identity(opening.body), message = 'interrupted' }, 'frontend')
+apply(done.body, done.from)
+apply(receipt, 'frontend')
+assert(next(state.runs) == nil and not state.completed_resume_id)
+update, state = good_update, initial
 local admitted = 0
 for index, frame in ipairs(frames) do
   assert(frame.type == 'event')
@@ -173,6 +188,8 @@ for index, frame in ipairs(frames) do
     assert(input_count == 0)
   end
   if frame == completion then
+    apply(receipt, 'frontend') -- no adoption before the conversation commits
+    assert(next(state.runs) == nil)
     apply(stale_done.body, 'sessions')
     apply(frame.body, 'engine')
     assert(state.resume_opening and #state.entries == 0)
@@ -204,6 +221,35 @@ assert(first.kind == 'agents_md' and first.notice_id == 'saved-first' and first.
 assert(first.path == '/missing/AGENTS.md' and first.dir == '/missing')
 assert(second.kind == 'agents_md' and second.notice_id == 'saved-second' and second.text == 'Recorded second text')
 assert(next(state.runs) == nil and next(state.scope_to_run) == nil, 'historical runs must not register live')
+local unmodified = state
+local function reject(patch, source)
+  local changed = {}
+  for key, value in pairs(receipt) do changed[key] = value end
+  for key, value in pairs(patch) do changed[key] = value end
+  apply(changed, source or 'frontend')
+  assert(state == unmodified)
+end
+reject({}, 'mag')
+for _, key in ipairs({ 'session_id', 'producer_id', 'request_id', 'resume_id' }) do
+  reject({ [key] = 'stale' })
+end
+local witness = receipt.runs[1]
+reject({ runs = { witness, witness } })
+reject({ runs = { [2] = witness } })
+local overflow = {}
+for i = 1, 65 do overflow[i] = { run_id = 'mag-run-' .. i, run_name = 'run', status = 'success', nodes = {} } end
+reject({ runs = overflow })
+local nodes = {}
+for i = 1, 65 do nodes[i] = { id = 'node-' .. i, status = 'done' } end
+reject({ runs = { { run_id = witness.run_id, run_name = witness.run_name, status = 'success', nodes = nodes } } })
+reject({ runs = { { run_id = witness.run_id, run_name = ('x'):rep(257), status = 'success', nodes = {} } } })
+reject({ runs = { { run_id = witness.run_id, run_name = witness.run_name, status = 'success', nodes = {}, output = 'private' } } })
+apply(receipt, 'frontend')
+local restored = assert(state.runs[witness.run_id])
+assert(restored.completed_at_ms == 0 and restored.status == 'success' and restored.nodes.produce.status == 'done')
+assert(next(state.scope_to_run) == nil and next(state.node_previews) == nil)
+unmodified = state
+reject({ runs = { overflow[1] } }) -- valid but duplicate receipt
 apply(completion.body, completion.from)
 apply(frames[2].body, frames[2].from)
 apply(notice('not-live', 'later-run', 'historical binding must not validate a live notice'), 'engine')

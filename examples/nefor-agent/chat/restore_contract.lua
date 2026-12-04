@@ -1,5 +1,6 @@
 -- Private to this composition. Lifecycle markers themselves stay unmodified.
 return {
+  terminal_mag = "frontend.restore_terminal_mag",
   notice = "frontend.restore_notice",
   failed = "frontend.restore_failed",
   identity = function(body)

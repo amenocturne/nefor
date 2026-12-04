@@ -112,6 +112,19 @@
     },
     {
       "kind": "paste",
+      "text": "Query reopened workflow status"
+    },
+    {
+      "kind": "key",
+      "key": "Enter"
+    },
+    {
+      "kind": "wait_text",
+      "text": "fresh private status checked",
+      "timeout_ms": 15000
+    },
+    {
+      "kind": "paste",
       "text": "/quit"
     },
     {

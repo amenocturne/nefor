@@ -8,6 +8,7 @@ local replay = require("libs.sessions.replay")
 local restore = require("chat.restore_contract")
 local outcomes = require("chat.switch_contract")
 local slash = require("chat.slash")
+local terminal_mag = require("nefor.terminal_mag")
 local M = {}
 
 local function copy(t)
@@ -35,10 +36,20 @@ local function present(state, pending)
 end
 
 function M.wrap(update)
-  local pending, failed, terminating, rejected_startup
+  local pending, failed, terminating, rejected_startup, terminal_opening
   return function(message, state)
     local kind, source = message.kind or "", message._event_source
     if terminating then return state, {} end
+    if kind == restore.terminal_mag then
+      if source ~= "frontend" or failed or pending or state.pending_session_transition
+          or message._restore ~= nil or not replay.same_opening(terminal_opening, message)
+          or message.session_id ~= state.session_id or message.producer_id ~= state.session_producer_id
+          or message.resume_id ~= state.completed_resume_id or not terminal_mag.valid_rows(message.runs) then
+        return state, {}
+      end
+      terminal_opening = nil
+      return controller.present_cold_terminal_runs(state, message.runs), {}
+    end
     if kind == outcomes.startup_rejected then
       local attempt = message.attempt
       if source ~= "frontend" or pending or type(attempt) ~= "table" then return state, {} end
@@ -120,7 +131,7 @@ function M.wrap(update)
       if next_state.resume_opening then return state, {} end
       local ok, restored = pcall(present, next_state, pending)
       if not ok then return fail("Cannot present conversation: " .. tostring(restored)) end
-      pending = nil
+      terminal_opening, pending = pending.opening, nil
       return restored, effects
     end
 
@@ -165,8 +176,9 @@ function M.wrap(update)
         and kind ~= "input.changed" and kind ~= chat.exit_timeout.kind then return state, {} end
 
     local next_state, effects = update(message, state)
+    if control == session.session_end.kind and next_state.session_producer_id ~= state.session_producer_id then terminal_opening = nil end
     if control == session.session_start.kind and next_state.session_producer_id ~= state.session_producer_id then
-      failed, rejected_startup = nil, nil
+      failed, rejected_startup, terminal_opening = nil, nil, nil
       -- The terminal outlives the engine. Provider status for this opening
       -- is delivered after its lifecycle frames by the private frontend.
       next_state = copy(next_state)

@@ -15,12 +15,8 @@ local function remove_value(list, value)
   end
 end
 
-local function valid_handle(run_id)
-  return type(run_id) == "string"
-    and #run_id > 0
-    and #run_id <= 256
-    and run_id:match("^mag%-run%-%w[%w_-]*$") ~= nil
-end
+local terminal_mag = require("nefor.terminal_mag")
+local valid_handle = terminal_mag.valid_handle
 
 local function typed_error(code, message, run_id, status)
   return {
@@ -64,7 +60,7 @@ end
 function M.new(opts)
   opts = opts or {}
   return setmetatable({
-    terminal_limit = opts.terminal_limit or 64,
+    terminal_limit = opts.terminal_limit or terminal_mag.limit,
     tombstone_limit = opts.tombstone_limit or 256,
     mint_id = assert(opts.mint_id, "run-registry: mint_id is required"),
     now = opts.now or function() return nil end,

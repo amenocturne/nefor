@@ -3,6 +3,7 @@
 local graph = require("nefor.graph_protocol")
 local session = require("nefor.session_protocol")
 local replay = require("libs.sessions.replay")
+local terminal_mag = require("nefor.terminal_mag")
 local M = {}
 
 local dispositions = { completed = "completed", failed = "failed", killed = "failed" }
@@ -15,7 +16,7 @@ end
 
 function M.new(limit, valid_handle, dispatch_nodes)
   local saved, staged = nil, nil
-  local opening, active, adopted
+  local opening, active, adopted, accepted
   local saved_start, chunk_producer
 
   local function fold(image, session_id, producer, entry, env)
@@ -105,7 +106,7 @@ function M.new(limit, valid_handle, dispatch_nodes)
     end
     local control = replay.bus_control(entry, env)
     if control == session.session_start.kind then
-      active, adopted = b, nil
+      active, adopted, accepted = b, nil, nil
       opening = b.from_resume and b or nil
       staged = opening and batch() or nil
       if opening and b.from_import == true and saved_start and saved_start.session_id == b.session_id then
@@ -113,11 +114,11 @@ function M.new(limit, valid_handle, dispatch_nodes)
       end
       saved, saved_start, chunk_producer = nil, nil, nil
     elseif control == session.session_end.kind and replay.same_session(active, b) then
-      active, opening, staged, adopted, chunk_producer = nil, nil, nil, nil, nil
+      active, opening, staged, adopted, accepted, chunk_producer = nil, nil, nil, nil, nil, nil
     elseif control == session.transition_failed.kind and replay.aborts_opening(opening, b) then
       opening, staged, chunk_producer = nil, nil, nil
     elseif control == session.resume_ended.kind and replay.retires_opening(opening, b) then
-      adopted = staged.recent
+      adopted, accepted = staged.recent, opening
       opening, staged, chunk_producer = nil, nil, nil
     end
   end
@@ -133,7 +134,13 @@ function M.new(limit, valid_handle, dispatch_nodes)
     return out
   end
 
-  return { observe = observe, recent = recent }
+  local function for_opening(identity)
+    if replay.same_opening(accepted, identity) then
+      return terminal_mag.project(recent(identity.session_id, 0))
+    end
+  end
+
+  return { observe = observe, recent = recent, for_opening = for_opening }
 end
 
 return M

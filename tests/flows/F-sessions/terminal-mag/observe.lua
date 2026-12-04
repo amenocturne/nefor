@@ -1,8 +1,17 @@
 -- Observe the exact row model consumed by the real frontend, without changing it.
 local panel = require('libs.chat.run_panel')
+local restore = require('chat.restore_contract')
 local reopening = os.getenv('NEFOR_FLOW_REOPEN') == '1'
-return function(state)
+local function observe(state)
   if state.replay_mode or state.resume_loading then return end
+  if reopening then
+    -- Include expired rows retained by the recent-run picker, not only painted rows.
+    for _, run in pairs(state.runs or {}) do
+      if run.run_name == 'unfinished-witness' then
+        assert(io.open('unexpected-sibling', 'w')):close()
+      end
+    end
+  end
   local rows = panel.row_model(state, tui.now_ms())
   for _, row in ipairs(rows) do
     if row.kind == 'run_header' then
@@ -15,9 +24,22 @@ return function(state)
         local out = assert(io.open('terminal-sidebar.json', 'w'))
         assert(out:write(nefor.json.encode({id = row.run_id, label = run.run_name, status = run.status, nodes = nodes})))
         assert(out:close())
-      elseif reopening and run.run_name == 'unfinished-witness' then
-        assert(io.open('unexpected-sibling', 'w')):close()
       end
     end
   end
 end
+
+local function observe_message(message)
+  if not reopening or not message._event_source then return end
+  local is_terminal_receipt = message.kind == restore.terminal_mag
+  local is_result_fact = message.kind == 'conversation.fact.recorded' and type(message.event) == 'table' and message.event.kind == 'tool_result_recorded'
+  if not (is_terminal_receipt or is_result_fact) then return end
+  local wire = nefor.json.encode(message)
+  if wire:find('terminal-witness-body', 1, true) or wire:find('unfinished-witness-body', 1, true) then
+    -- Keep evidence of the separate transcript path without weakening the receipt assertion.
+    local marker = is_terminal_receipt and 'unexpected-private-body' or 'existing-transcript-result-body'
+    assert(io.open(marker, 'w')):close()
+  end
+end
+
+return observe, observe_message

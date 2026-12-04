@@ -12,8 +12,9 @@ export TMPDIR=$socket_tmp NEFOR_RUNTIME_ROOT=$NEFOR_DEV_DIR
 chat=$fixture/chat/init.lua
 [[ $(grep -c '^tui.start {$' "$chat") == 1 ]]
 awk '/^tui.start \{$/ {
-  print "local observe = dofile(os.getenv(\"NEFOR_FLOW_DIR\") .. \"/observe.lua\")"
+  print "local observe, observe_message = dofile(os.getenv(\"NEFOR_FLOW_DIR\") .. \"/observe.lua\")"
   print "local render = view"
+  print "local reduce = update; update = function(msg, ...) observe_message(msg); return reduce(msg, ...) end"
   print "view = function(state, ...) observe(state); return render(state, ...) end"
 } { print }' "$chat" > "$chat.new"
 mv "$chat.new" "$chat"
@@ -40,6 +41,10 @@ jq -e --slurpfile handle "$workspace/live/handle.json" '
   .label == "terminal-witness" and .status == "success" and
   .id == $handle[0].run_id and .nodes == [["7:produce", "done"]]
 ' "$workspace/live/terminal-sidebar.json" > /dev/null
+NEFOR_WITNESS_RUN=$(jq -er .run_id "$workspace/live/handle.json")
+NEFOR_WITNESS_SIBLING=$(jq -rs '[.[] | select(.payload | type == "string") | .payload | fromjson | select(.body | type == "object") | select(.from == "mag" and .body.kind == "mag.run_started" and .body.run_name == "unfinished-witness") | .body.run_id] | unique | if length == 1 then .[0] else error("missing or ambiguous sibling") end' "$workspace/reopened/sessions/$name")
+export NEFOR_WITNESS_RUN NEFOR_WITNESS_SIBLING
+prefix_lines=$(wc -l < "$workspace/reopened/sessions/$name")
 mv "$workspace/live/terminal-sidebar.json" "$workspace/expected-sidebar.json"
 rm -rf "$workspace/live"
 
@@ -53,10 +58,25 @@ done
 [[ $ready == 1 ]]
 export NEFOR_FLOW_REOPEN=1
 launch "$workspace/reopened" --resume "${name%.jsonl}"
-[[ ! -e "$workspace/reopened/unexpected-generation" && ! -e "$workspace/reopened/unexpected-sibling" ]]
+[[ ! -e "$workspace/reopened/unexpected-generation" && ! -e "$workspace/reopened/unexpected-sibling" && ! -e "$workspace/reopened/unexpected-private-body" ]]
 if [[ ! -s "$workspace/reopened/terminal-sidebar.json" ]]; then
   echo 'Missing terminal-witness row after private JSONL-only reopen' >&2
   exit 1
 fi
 jq -e --slurpfile expected "$workspace/expected-sidebar.json" '. == $expected[0]' \
   "$workspace/reopened/terminal-sidebar.json" > /dev/null
+
+[[ -f "$workspace/reopened/fresh-status-checked" ]]
+tail -n "+$((prefix_lines + 1))" "$workspace/reopened/sessions/$name" | jq -es \
+  --arg run "$NEFOR_WITNESS_RUN" --arg sibling "$NEFOR_WITNESS_SIBLING" '
+  map(select(.payload | type == "string") | .payload | fromjson | select(.body | type == "object")) as $events |
+  [$events[] | select(.body.kind == "lead-workflow.tool.invoke") | .body.name] == ["mag-status", "mag-status"] and
+  all($events[]; . as $event | .body.kind as $kind |
+    if ($kind | type) != "string" then true else
+      (if ($kind | startswith("mag.")) then .body.run_id != $run and .body.run_id != $sibling else true end) and
+      ($kind != "mag.execute" or .from != "lead-workflow") and
+      ($kind != "chat.steer" and $kind != "action.request" and $kind != "mag.resume_actor" and $kind != "mag.deferred_reply") and
+      ($kind | endswith(".capability.invoke") | not) and
+      .body.input_cause != "internal_async_completion" and (if (.body.message | type) == "object" then .body.message.input_cause != "internal_async_completion" else true end)
+    end)
+' > /dev/null

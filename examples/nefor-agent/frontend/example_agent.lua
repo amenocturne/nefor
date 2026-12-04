@@ -9,6 +9,7 @@ local conversation = require("nefor.conversation_protocol")
 local decode_owned = require("core.json_decode").owned
 local cold_open = require("frontend.cold_open")
 local routes = require("frontend.routes")
+local restore = require("chat.restore_contract")
 local live_preview = require("frontend.live_preview")
 local frontend = require("frontend.init")
 local outcomes = require("chat.switch_contract")
@@ -133,6 +134,15 @@ function M.install(options)
           failed(err)
           if not reported then close(1, err) end
           return
+        end
+        -- Both the owner fold and the private import have accepted this opening.
+        -- Keep display metadata off the bus and behind the completion frame.
+        local rows = options.restored_terminal_runs and options.restored_terminal_runs(identity)
+        if rows and #rows > 0 then
+          local receipt = restore.identity(identity)
+          receipt.kind, receipt.runs = restore.terminal_mag, rows
+          local sent, failure = send { type = "event", from = "frontend", ts = msg.decoded.ts, body = receipt }
+          if not sent then failed(failure) end
         end
         ready(identity, deliver)
       elseif kind == session.session_end.kind then

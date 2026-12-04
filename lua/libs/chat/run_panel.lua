@@ -429,6 +429,22 @@ end
 -- actors flip to done). Every event carries its run_id; the reducer
 -- keys panel state straight off it.
 
+function M.restore_terminal(state, rows, now_ms)
+  local runs = shallow_merge(state.runs or {}, {})
+  for _, row in ipairs(rows) do
+    if not runs[row.run_id] then
+      local nodes = {}
+      for seq, node in ipairs(row.nodes) do
+        nodes[node.id] = { status = node.status, seq = seq }
+      end
+      runs[row.run_id] = { run_id = row.run_id, run_name = row.run_name, principal = "subagent",
+        completed_at_ms = now_ms, started_at_ms = now_ms, status = row.status, nodes = nodes,
+        total_nodes = #row.nodes, actor_seq = #row.nodes }
+    end
+  end
+  return shallow_merge(state, { runs = runs })
+end
+
 function M.mag_run_started(state, run_id, run_name, principal, now_ms)
   if state.runs and state.runs[run_id] then return state end
   return apply(state, run_id, function(_)
