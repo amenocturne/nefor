@@ -19,6 +19,14 @@
 -- session -> admit the first prompt. The CLI submits once and exits after
 -- request completion and journal flush. The launcher-managed TUI uses a private
 -- connector; the CLI and direct TUI use the same session and lead actors.
+-- The standalone route seeds replay during boot but waits for live Git
+-- instruction scope before activating the session or admitting a prompt.
+
+-- The executor's role is authoritative, not the presence of a frontend socket.
+local private_executor = nefor.engine.standalone_session_finalization == true
+if private_executor then
+  nefor.engine.refuse_sync_processes()
+end
 
 local startup
 local lead_workflow
@@ -185,8 +193,6 @@ if dev == "" then dev = nil end
 specs.nefor.dev = dev
 local argv = nefor.runtime.argv
 local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
--- The executor's role is authoritative, not the presence of a frontend socket.
-local private_executor = nefor.engine.standalone_session_finalization == true
 local function prepared_error(message)
   return stop_startup { code = "prepared_packages",
     message = message .. ". Prepare a fresh matching installation outside the private executor." }

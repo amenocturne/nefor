@@ -706,12 +706,17 @@ This policy is not a sandbox: trusted native Lua loading remains available, and
 processes created by trusted native modules themselves are outside tracked
 recovery accounting. Standalone compositions that do not opt in retain the
 legacy synchronous calls; a completed report in that mode does not establish
-coverage of those calls. Stock must not claim installed recovery eligibility or
-select refusal until its normal recoverable paths, including instruction Git
-queries, use actual owned operations. Select it in the standalone branch at
-composition boot, not in the launcher or by treating the standalone role marker
-as proof. Verify the combined composition with refusal enabled before relying on
-its teardown reports.
+coverage of those calls. The stock standalone composition selects refusal before
+loading package helpers. It verifies already-prepared packages using native file
+operations, resolves instruction scope through the managed Git peer, and uses the
+broker-owned classifier. Package preparation remains outside the standalone host.
+The embedded and raw routes retain their existing behavior.
+
+The M7 recovery path is replacement-only, not freeze/thaw of a live Lua VM or
+its children. Explicit resume restores recorded history without restarting
+unknown work. Completed peer teardown does not prove that outstanding effects
+settled, and says nothing about subprocesses launched by arbitrary trusted native
+modules.
 
 The stock supervised config selects finalization and the prepared-write recorder
 on this role, with Actions draining limited to registered basic-tools and
