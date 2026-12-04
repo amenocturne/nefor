@@ -154,7 +154,8 @@ function M.new(opts)
       local scope
       if not entry.private and nefor.engine.deliver_action then
         scope = { actor = name, caller = caller, action_id = id, native_id = entry.native_id,
-          drain_terminal = drain_handler ~= nil and register_terminal ~= nil }
+          drain_terminal = drain_handler ~= nil and register_terminal ~= nil
+            and (not opts.drain_peer or opts.drain_peer(spec.peer) == true) }
       end
       local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args, scope)
       if ok then

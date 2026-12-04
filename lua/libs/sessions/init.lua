@@ -140,9 +140,9 @@ local function new(options, test_hooks)
   end
 
   local finalize_session = options.finalize_on_private_shutdown == true
-  local record_actions = finalize_session or options.record_action_drain
-  local record_prepared = finalize_session or options.record_prepared_write_drain
-  local record_drain = record_actions or record_prepared
+  local record_actions = options.record_action_drain
+  local record_prepared = options.record_prepared_write_drain
+  local record_drain = finalize_session or record_actions or record_prepared
   local observe_flushed_tool_row = options.observe_flushed_tool_row
   if type(observe_flushed_tool_row) ~= "function" then observe_flushed_tool_row = nil end
   local identify_opening = observe_flushed_tool_row or finalize_session
@@ -978,8 +978,18 @@ local function new(options, test_hooks)
       end
       if not finalize_session then return record end
       local function finalize()
+        assert(after == ordinary_through and not persistence_error and not state.replay_session_id
+          and not state.receipt_plan and not state.shutting_down,
+          "Sessions finalization incomplete: cutoff writer state is unconfirmed")
+        -- No journal has been committed for this opening. Do not invent an end
+        -- or claim a journal sync for a session that never accepted a submit.
+        if not fh and state.should_prune_session then
+          state.shutting_down = true
+          close_and_prune_if_empty()
+          return false -- Explicitly no committed journal; distinct from a missing response.
+        end
         assert(bound and same_active_writer() and opening and not state.should_prune_session,
-          "no active Sessions journal at shutdown cutoff")
+          "Sessions finalization incomplete: no committed writer at cutoff")
         assert(fh:check_path(path))
         local identity = { session_id = session_id, producer_id = producer_id, writer_opening_id = opening }
         local body = control_envelope(session_protocol.session_end { session_id = session_id }).body

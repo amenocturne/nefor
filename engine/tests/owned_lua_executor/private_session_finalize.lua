@@ -1,4 +1,5 @@
 local mode, dir, lua, fixture = table.unpack(nefor.runtime.argv)
+assert(nefor.engine.standalone_session_finalization == true)
 package.path = lua .. '/?.lua;' .. lua .. '/?/init.lua;' .. package.path
 local ncp, actor, envelope = require('core.ncp'), require('core.actor'), require('core.envelope')
 local function mark(name)
@@ -21,7 +22,7 @@ if mode == 'unconfirmed' or mode == 'invalid-body' then
     end)
   end
 end
-local sessions = assert(require('libs.sessions').new {root = dir, finalize_on_private_shutdown = true})
+local sessions = assert(require('libs.sessions').new {root = dir, finalize_on_private_shutdown = true, record_action_drain = true})
 actor.spawn(sessions)
 local pending = mode == 'pending' or mode == 'deadline' or mode == 'receipt-stall'
 local function shutdown()
@@ -63,7 +64,7 @@ actor.spawn {
     if historical then return end
     local body = nefor.json.decode(row.payload).body
     if body.kind == 'sessions.session_start' and not pending then
-      publish {kind = 'chat.input.submit'}
+      if mode ~= 'empty' then publish {kind = 'chat.input.submit'} end
       shutdown()
     elseif body.kind == 'basic-tools.hello' and pending then
       publish {kind = 'chat.input.submit'}
@@ -77,4 +78,8 @@ actor.spawn {
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
 function dispatch(log) ncp.dispatch(log, function() return false end) end
 actor.install()
-assert(sessions.init())
+if mode == 'never-open' then
+  nefor.engine.defer(shutdown)
+else
+  assert(sessions.init())
+end

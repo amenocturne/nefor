@@ -551,6 +551,8 @@ fn run_owner(
             })?,
         )?;
         if private_sessions_role {
+            // Identifies the standalone host, not how its caller selected it.
+            engine.set("standalone_session_finalization", true)?;
             let recorder = action_recorder.clone();
             engine.set(
                 "on_private_session_finalize",
@@ -836,6 +838,7 @@ fn run_owner(
                 return Ok(Some(ShutdownFinished {
                     request_id,
                     session_end_synced: None,
+                    no_session_journal_after: None,
                 }));
             }
         }
@@ -1021,8 +1024,22 @@ fn run_owner(
                             "Sessions finalization outside the shutdown log prefix",
                         ));
                     }
-                    let (opening, body, sync): (mlua::Value, mlua::Value, Function) =
+                    let (opening, body, sync): (mlua::Value, mlua::Value, Option<Function>) =
                         finalize.call(())?;
+                    if opening == mlua::Value::Boolean(false) && body.is_nil() && sync.is_none() {
+                        if Instant::now() >= deadline {
+                            return Err(mlua::Error::runtime(
+                                "Sessions finalization deadline elapsed",
+                            ));
+                        }
+                        return Ok(Some(ShutdownFinished {
+                            request_id,
+                            session_end_synced: None,
+                            no_session_journal_after: Some(after),
+                        }));
+                    }
+                    let sync =
+                        sync.ok_or_else(|| mlua::Error::runtime("missing Sessions sync callback"))?;
                     let opening: SessionOpening = lua.from_value(opening)?;
                     let decision = ActionSettlement {
                         shutdown_id: request_id,
@@ -1057,6 +1074,7 @@ fn run_owner(
                     )?;
                     return Ok(Some(ShutdownFinished {
                         request_id,
+                        no_session_journal_after: None,
                         session_end_synced: Some(SessionEndSynced {
                             position: range.through,
                             opening,

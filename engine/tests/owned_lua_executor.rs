@@ -763,6 +763,8 @@ Some("owned-child-deadline") => {
 
         for mode in [
             "no-work",
+            "empty",
+            "never-open",
             "pending",
             "deadline",
             "receipt-stall",
@@ -829,8 +831,9 @@ Some("owned-child-deadline") => {
                 running.await
             }).await.unwrap();
             let status = report.status();
-            let expected_clean = matches!(mode, "no-work" | "pending");
-            let has_end = expected_clean || mode == "unconfirmed";
+            let no_journal = matches!(mode, "empty" | "never-open");
+            let expected_clean = matches!(mode, "no-work" | "pending") || no_journal;
+            let has_end = matches!(mode, "no-work" | "pending" | "unconfirmed");
             assert_eq!(status.selected_status, Some(0), "{mode}: {report:?}");
             assert_eq!(status.host_finished, expected_clean, "{mode}: {report:?}");
             assert_eq!(
@@ -847,7 +850,20 @@ Some("owned-child-deadline") => {
                 .map(Result::unwrap)
                 .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
                 .collect();
-            assert_eq!(journal.len(), 1, "{mode}");
+            assert_eq!(journal.len(), usize::from(!no_journal), "{mode}");
+            if no_journal {
+                assert!(
+                    !shared
+                        .lock()
+                        .unwrap()
+                        .event_log
+                        .iter()
+                        .any(|entry| { entry.payload.contains("sessions.session_end") }),
+                    "{mode}"
+                );
+                println!("private session finalization: {mode} passed");
+                continue;
+            }
             let text = std::fs::read_to_string(journal[0].path()).unwrap();
             let persisted: Vec<Value> = text
                 .lines()

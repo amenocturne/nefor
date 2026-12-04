@@ -625,7 +625,12 @@ loaded by the child resolve Lua symbols from the child executable itself.
 
 The private programs use the existing detached child transport, broker loop,
 canonical log, and generation status report. The public CLI and legacy private
-roles on `nefor` remain available; no installer or wrapper selects the pair yet.
+roles on `nefor` remain available. The fresh source-install opt-in lets the public launcher select
+this pair only after checking the matching installation and configuration. Rust
+exposes `nefor.engine.standalone_session_finalization` only in the standalone
+composition child. That marker identifies the trusted host role (including a
+trusted staging caller), not which launcher invoked it. A channel argument or
+an environment variable alone cannot enable the stock recording policy.
 
 A composition can additionally select `libs.sessions.new { ..., finalize_on_private_shutdown = true }`
 in the standalone private executor role. At voluntary shutdown, the broker
@@ -635,9 +640,13 @@ consumption of the settlement receipts. The Sessions owner authors the end for i
 folds and syncs the broker's positional receipt through that same writer.
 The broker requires the matching sync confirmation before accepting the host
 finish; process wait and peer drain are still independent observations. A
-missing journal, invalid receipt, or elapsed grace leaves finalization
-unconfirmed, without reopening ingress or retrying the append. No stock
-composition selects this option yet.
+missing committed writer, invalid receipt, or elapsed grace leaves required
+finalization unconfirmed, without reopening ingress or retrying the append.
+If no journal was ever committed, the owner can instead confirm an explicit
+no-journal outcome at the offered prefix; it emits no end and claims no sync.
+The stock supervised config selects finalization and the prepared-write recorder
+on this role, with Actions draining limited to registered basic-tools and
+Git-worktree waiters that use canonical replies, not private read replies.
 
 ### Asynchronous engine callbacks
 

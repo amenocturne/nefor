@@ -539,7 +539,7 @@ enum VoluntaryShutdown {
     Finished,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum ActionDrain {
     None,
     Waiting { receipt_through: usize },
@@ -1388,6 +1388,17 @@ impl Broker {
     /// shutdown completes.
     pub async fn run(mut self) -> BrokerStopReason {
         let stop = self.run_loop().await;
+        if let Some(VoluntaryShutdown::Awaiting {
+            finalize_session: true,
+            actions,
+            ..
+        }) = self.executor.as_ref().map(|executor| &executor.shutdown)
+        {
+            tracing::warn!(
+                ?actions,
+                "scoped Sessions shutdown incomplete: finalization not confirmed"
+            );
+        }
         match self.executor.take() {
             Some(executor) => BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection: executor.connection,
@@ -2346,9 +2357,15 @@ impl Broker {
                                     let confirmed = match actions {
                                         ActionDrain::None | ActionDrain::EndSent => {
                                             finished.session_end_synced.is_none()
+                                                && finished.no_session_journal_after.is_none()
+                                        }
+                                        ActionDrain::FinalizeOffered { after } => {
+                                            finished.session_end_synced.is_none()
+                                                && finished.no_session_journal_after == Some(*after)
                                         }
                                         ActionDrain::AwaitingSessionSync(expected) => {
                                             finished.session_end_synced.as_ref() == Some(expected)
+                                                && finished.no_session_journal_after.is_none()
                                         }
                                         _ => false,
                                     };
@@ -2356,6 +2373,11 @@ impl Broker {
                                         && Instant::now() < *deadline
                                         && confirmed
                                     {
+                                        if let Some(synced) = &finished.session_end_synced {
+                                            tracing::debug!(?synced, "Sessions end sync confirmed");
+                                        } else if finished.no_session_journal_after.is_some() {
+                                            tracing::debug!("Sessions shutdown confirmed without a committed journal");
+                                        }
                                         executor.shutdown = VoluntaryShutdown::Finished;
                                     }
                                 }

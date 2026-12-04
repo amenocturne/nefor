@@ -253,6 +253,9 @@ end
 local options, parse_err = startup_args.parse(argv)
 if parse_err then return stop_startup(parse_err) end
 startup = options
+-- The channel selects the frontend, not authority to commit after cutoff.
+-- The standalone role can also be started by a trusted staging caller.
+local scoped_shutdown = private_channel ~= nil and nefor.engine.standalone_session_finalization == true
 local replacement_request_id
 if private_channel then
   if startup.frontend ~= "tui" then
@@ -430,6 +433,9 @@ local observe_mag_writer_row
 local sessions, sessions_err = sessions_factory.new {
   root = sessions_root,
   allow_empty_handoff = private_channel ~= nil,
+  finalize_on_private_shutdown = scoped_shutdown,
+  record_action_drain = scoped_shutdown,
+  record_prepared_write_drain = scoped_shutdown,
   validate_resume = direct_tui and conversation_manager.validate_import or nil,
   replay_receipts = receipts,
   observe_flushed_tool_row = runtime_settings.defer_stock_tool_feedback and function(receipt)
@@ -615,6 +621,8 @@ end
 local observe_action_scope
 local actions = require("libs.actions.actor").new {
   name = "actions",
+  on_drain_terminal = scoped_shutdown and function() return true end or nil,
+  drain_peer = scoped_shutdown and function(peer) return peer == file_backend or peer == "git-worktree" end or nil,
   settle_loss = function(peer) return peer == file_backend end,
   on_dispatch = function(env) observe_action_scope(env) end,
   on_loss = function(peer, message)

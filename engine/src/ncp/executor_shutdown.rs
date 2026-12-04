@@ -176,6 +176,7 @@ pub(crate) struct SessionEndSynced {
 pub(crate) struct ShutdownFinished {
     pub request_id: NonZeroU64,
     pub session_end_synced: Option<SessionEndSynced>,
+    pub no_session_journal_after: Option<usize>,
 }
 
 impl ShutdownFinished {
@@ -186,6 +187,9 @@ impl ShutdownFinished {
         ]);
         if let Some(synced) = &self.session_end_synced {
             body.insert("session_end_synced".into(), json!(synced));
+        }
+        if let Some(after) = self.no_session_journal_after {
+            body.insert("no_session_journal_after".into(), json!(after));
         }
         executor_line(PluginOutgoing::event(body).to_line())
     }
