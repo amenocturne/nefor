@@ -87,25 +87,26 @@ Wrappers may override from_plugin(envs) and to_plugin(envs). These callbacks are
 
 When a plugin completes ready, core.ncp replays prior bus-log events to that plugin wrapper so late attachers can rebuild state. Replay is a Lua framework behavior over the in-memory engine log; long-term session resume is owned by lua/libs/sessions.
 
-The sessions library uses a fresh `resume_id` for each opening of a saved
-session. A composition can allocate it with `new_resume_id()` before actor
-initialization and pass it as the third argument to `sessions.init`. For
-in-process switches it travels on `sessions.session_start`. The matching
-`sessions.resume_done` follows all recorded entries; a chunk boundary or an
-older opening's completion does not end reconstruction. A
-`sessions.transition_failed` carries the `resume_id` if reconstruction already
-started or startup preallocated the ID. An in-process acquisition rejected
-before takeover does not carry an opening ID. An accepted takeover ends the
-old session before starting its replacement. The live controls are recorded
-with the other bus rows; saved controls do not drive a new opening.
+The sessions library uses a fresh `resume_id` for each startup opening of a
+saved session. A composition can allocate it with `new_resume_id()` before
+actor initialization and pass it as the third argument to `sessions.init`.
+It travels on `sessions.session_start`. The matching `sessions.resume_done`
+follows reconstruction; a chunk boundary or an older opening’s completion
+does not end it. `sessions.transition_failed` carries the `resume_id` if
+reconstruction already started or startup preallocated the ID. Recorded
+lifecycle traffic does not open a new session during replay.
 
-The session actor also records its engine-lifetime `producer_id` on
-`session_start` so log readers can scope process-local invocation IDs. It
-is not a resume ID and does not change on an in-process reopen. A fresh
-`session_start` has no `resume_id` and omits `from_resume` or sets it to
-`false`. A resumed start has `from_resume: true` and a non-empty string
-`resume_id`. For new/resume requests and replay correlation, `request_id`
-is optional; when present it must be a non-empty string.
+The recorder identifies itself with an engine-lifetime `producer_id`. A
+fresh `session_start` has no `resume_id` and omits `from_resume` or sets it
+to `false`. A resumed start has `from_resume: true` and a non-empty
+`resume_id`. For startup and replay correlation, `request_id` is optional;
+when present it must be a non-empty string.
+
+The example agent switches sessions only through its supervised frontend.
+Its private handoff retires the old engine before booting the replacement;
+there is no live session-switch request on NCP. A direct TUI launch can
+select a session at startup but needs the `nefor` launcher to switch after
+startup.
 
 A replay chunk is framed by broadcast `event` envelopes from the Lua
 session actor with matching session, producer, opening, and optional request

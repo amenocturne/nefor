@@ -181,8 +181,8 @@ function M.build(options)
   local receipts = options.replay_receipts
   local receipt_opening
   local usage_resume = options.resume_id and { kind = "pending" }
-  -- Only the fresh opening may adopt the already-folded prefix. Later
-  -- in-process switches still reset the store and use chunk replay.
+  -- A seeded cold opening may adopt the already-folded prefix. A
+  -- cooperative cold opening instead folds its framed replay.
   local import_opening = options.read_imported and options.resume_id
   local active_conversation_id = nil
   local active_invocations = {}

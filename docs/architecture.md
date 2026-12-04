@@ -358,7 +358,7 @@ Cold readers use the original saved starts only to partition evidence. Across
 these partitions, canonical facts, accepted receipts, and occurrence uniqueness
 remain part of the same fold.
 
-This is not a full historical import. The reader still projects the stored
+Cooperative replay is not a full historical import. The reader projects the stored
 log for reconstruction. `engine.send` creates a new step-origin row with a new
 outer timestamp; `deliver` and `deliver_batch` go to a peer's stdin without
 appending to the canonical bus. NCP catch-up reconstructs only selected
@@ -366,11 +366,11 @@ step-origin event routes, and native wrappers drop or translate history before
 it reaches the process. Replacing the projection needs an ordered original-row
 input for actor adapters (with opening provenance separate from row bytes),
 explicit state and effect handling by each recipient, and parity for live and
-late readers. That can first be proved in a fresh process with a config-owned
-reader; inserting original rows into the shared engine log would instead
-require a generic ordered append interface, not an engine session feature.
-In-process switching currently shares the old log and relies on actor resets;
-the process-per-session cutover removes that dependency before full import.
+late readers. The supervised example starts a fresh engine when switching
+sessions. Its private cold-open path can seed the validated original rows
+in the empty replacement log; it does not share the previous engine log or
+re-execute work from the saved prefix. Direct TUI and CLI cold openings can
+use the separate cooperative replay path.
 
 Prompt-bearing frontends use `libs.startup-readiness` as a live-process barrier. A composition supplies `required_provider` as a function over the agentic loop's acknowledged model snapshot, so resume can change the required provider before activation completes. Only a current, non-replay `<provider>.hello` establishes provider liveness; persisted or reconstruction-authored `chat.model.set_ack` events describe selection and cannot release startup.
 

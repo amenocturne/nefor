@@ -43,7 +43,7 @@ informational; no code change is needed for that path. Paths are repo-relative.
   bounds, replay-reader failure, or canonical settlement.
 - `F-sessions-04` and `F-sessions-05` check the visible headless resume and
   retained ID. `F-sessions-06` verifies last-used model restoration via the mock
-  answer in cold CLI resume and in-process TUI resume. Retain the separate
+  answer in cold CLI resume and supervised TUI resume. Retain the separate
   saved-provider case.
 - `F-busy-and-cancel-01` checks the queued row; `F-busy-and-cancel-03` verifies
   that multiple queued submissions arrive as one newline-joined message.

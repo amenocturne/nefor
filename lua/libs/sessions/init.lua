@@ -1,7 +1,7 @@
 -- lua/libs/sessions/init.lua — session-management actor.
 --
 -- Owns session knowledge: id, on-disk jsonl path, persistence of bus
--- traffic, and in-process resume. Recording and history delivery are
+-- traffic, and cold startup resume. Recording and history delivery are
 -- separate: the writer receives raw entries; resume still feeds the
 -- existing reconstruction handlers only their supported inputs.
 --
@@ -23,7 +23,8 @@
 --   sessions.resume_done    { session_id, request_id?, replayed, resume_id }
 --     ↑ emitted
 --
---     ↑ consumed
+--     ↓ consumes the targeted writer flush request
+--
 --
 -- ## Replay window
 --
