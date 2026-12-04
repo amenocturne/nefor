@@ -1,5 +1,5 @@
 use crate::supervisor::{supervise, supervise_matched, ChannelArgument, MatchedArtifacts};
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -54,7 +54,31 @@ pub fn launch_installed() -> Result<ExitCode> {
     let tail: Vec<_> = argv.collect();
 
     if let Some(initial) = stock_tui_tail(&tail) {
-        if let Some((frontend, config, data, install)) = private_frontend(bin) {
+        if let Some(stock) = private_installation(bin) {
+            let StockInstallation {
+                config,
+                data,
+                runtime,
+                install,
+                canonical_data,
+            } = stock;
+            let (config, data, runtime) = match install.schema {
+                Route::Embedded => (config, data, runtime),
+                Route::Split => {
+                    // Reuse the root against which runtime membership was checked.
+                    // The retained TUI and every generation use these same paths.
+                    let config = config
+                        .canonicalize()
+                        .context("resolving stock config directory")?;
+                    let runtime = selected_runtime(&canonical_data, &install.commit);
+                    ensure!(
+                        [&config, &canonical_data, &runtime].into_iter().all(|path| lua_search_path(path)),
+                        "resolved stock installation paths cannot be used in Lua module search paths"
+                    );
+                    (config, canonical_data, runtime)
+                }
+            };
+            let frontend = stock_frontend(bin, &config, &data, &runtime);
             return match install.schema {
                 Route::Embedded => supervise(
                     Command::new(engine),
@@ -142,7 +166,15 @@ fn stock_value(text: &OsString) -> bool {
     })
 }
 
-fn private_frontend(bin: &Path) -> Option<(Command, PathBuf, PathBuf, Installation)> {
+struct StockInstallation {
+    config: PathBuf,
+    data: PathBuf,
+    runtime: PathBuf,
+    install: Installation,
+    canonical_data: PathBuf,
+}
+
+fn private_installation(bin: &Path) -> Option<StockInstallation> {
     // These are composition/source redirects, not data/log redirects. Keep
     // their existing semantics by leaving such launches with the raw engine.
     if [
@@ -168,7 +200,10 @@ fn private_frontend(bin: &Path) -> Option<(Command, PathBuf, PathBuf, Installati
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| xdg_path("XDG_DATA_HOME", ".local/share"))?;
-    let (runtime, install) = stock_installation(bin, &config, &data)?;
+    stock_installation(bin, config, data)
+}
+
+fn stock_frontend(bin: &Path, config: &Path, data: &Path, runtime: &Path) -> Command {
     let lua = runtime.join("lua");
     // Do not redirect the engine. The TUI consumes the same selected package
     // as the example agent, not a second runtime inferred from the launcher path.
@@ -179,12 +214,12 @@ fn private_frontend(bin: &Path) -> Option<(Command, PathBuf, PathBuf, Installati
         .arg("--lua-root")
         .arg(lua)
         .env("NEFOR_RUNTIME_ROOT", runtime)
-        .env("NEFOR_CONFIG_DIR", &config)
-        .env("NEFOR_DATA_DIR", &data);
-    Some((frontend, config, data, install))
+        .env("NEFOR_CONFIG_DIR", config)
+        .env("NEFOR_DATA_DIR", data);
+    frontend
 }
 
-fn stock_installation(bin: &Path, config: &Path, data: &Path) -> Option<(PathBuf, Installation)> {
+fn stock_installation(bin: &Path, config: PathBuf, data: PathBuf) -> Option<StockInstallation> {
     let descriptor = bin.parent()?.join(INSTALLATION);
     let attrs = fs::symlink_metadata(&descriptor).ok()?;
     if !attrs.is_file() || attrs.permissions().mode() & 0o222 != 0 || attrs.len() > 8192 {
@@ -207,16 +242,16 @@ fn stock_installation(bin: &Path, config: &Path, data: &Path) -> Option<(PathBuf
     }
     let installed = bin.parent()?.join("runtime");
     let template = installed.join("examples/nefor-agent");
-    let runtime = data.join(format!("packages/nefor/commit-{commit}"));
-    for path in [config, data, &runtime] {
+    let runtime = selected_runtime(&data, commit);
+    for path in [&config, &data, &runtime] {
         // These paths form Lua module search patterns in the stock example.
-        if path.to_str()?.contains([';', '?']) {
+        if !lua_search_path(path) {
             return None;
         }
     }
     if template.canonicalize().ok()? != template
         || !marker_matches(&template)
-        || !same_tree(&template, config).ok()?
+        || !same_tree(&template, &config).ok()?
         || !matches_digest(&template.join("init.lua"), &install.init_sha256, false)
     {
         return None;
@@ -252,11 +287,8 @@ fn stock_installation(bin: &Path, config: &Path, data: &Path) -> Option<(PathBuf
     }
     // The pinned bootstrap loader selects the commit checkout below the
     // engine's data root. Cold/missing caches remain the raw engine's job.
-    if runtime.canonicalize().ok()?
-        != data
-            .canonicalize()
-            .ok()?
-            .join(format!("packages/nefor/commit-{commit}"))
+    let canonical_data = data.canonicalize().ok()?;
+    if runtime.canonicalize().ok()? != selected_runtime(&canonical_data, commit)
         || !matches_digest(
             &data.join(format!(
                 "package-loader/commit-{commit}/package-loader/load.lua"
@@ -328,7 +360,21 @@ fn stock_installation(bin: &Path, config: &Path, data: &Path) -> Option<(PathBuf
             return None;
         }
     }
-    Some((runtime, install))
+    Some(StockInstallation {
+        config,
+        data,
+        runtime,
+        install,
+        canonical_data,
+    })
+}
+
+fn selected_runtime(data: &Path, commit: &str) -> PathBuf {
+    data.join(format!("packages/nefor/commit-{commit}"))
+}
+
+fn lua_search_path(path: &Path) -> bool {
+    path.to_str().is_some_and(|path| !path.contains([';', '?']))
 }
 
 fn matches_digest(path: &Path, expected: &str, executable: bool) -> bool {
