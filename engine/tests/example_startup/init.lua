@@ -36,12 +36,22 @@ if fixture == "mag-clean-exit" or fixture == "capability-loss" then
 
   local json = nefor.json
   local completions = {}
-  nefor.engine.deliver = function() end
+  local delivery, rejected = nil, {}
+  nefor.engine.deliver = function(peer, payload)
+    assert(delivery == nil, "unexpected second native invocation")
+    delivery = { peer = peer, body = json.decode(payload).body }
+  end
   nefor.engine.send = function(payload)
     local body = json.decode(payload).body
     -- Reject the response and its fallback, not the request completion.
-    if body.kind == "tool.result" then error("fixture: response unavailable") end
-    if body.kind == "agentic_loop.request_completed" then completions[body.request_id] = body end
+    if body.kind == "tool.result" or body.kind == "action.result" then
+      rejected[body.id] = (rejected[body.id] or 0) + 1
+      error("fixture: response unavailable")
+    end
+    if body.kind == "agentic_loop.request_completed" then
+      assert(completions[body.request_id] == nil, "duplicate request completion")
+      completions[body.request_id] = body
+    end
   end
 
   dofile(NEFOR_CONFIG_DIR .. "/init.lua")
@@ -51,10 +61,12 @@ if fixture == "mag-clean-exit" or fixture == "capability-loss" then
     local ids = { "request-mag-clean-exit" }
     loop.acquire_request_obligation(ids, "in-flight", session_id)
     assert(completions[ids[1]] == nil)
-    -- Lead-workflow owns MAG authority loss; deliver the engine fact to it.
-    specs["lead-workflow"].receive_msg({ origin = "engine", payload = json.encode({ type = "event", from = "engine", body = {
+    local entry = { origin = "engine", payload = json.encode({ type = "event", from = "engine", body = {
       kind = "engine.plugin_process_terminated", plugin = "mag", outcome = { kind = "clean_exit" },
-    } }) })
+    } }) }
+    -- The real actor subscription would deliver this fact to lead-workflow.
+    specs["lead-workflow"].receive_msg(entry)
+    dispatch({ entry })
     local result = assert(completions[ids[1]], "clean exit without a transport fault must settle the request")
     assert(result.status == "error" and result.error.code == "mag_authority_lost"
       and result.error.outcome == "unknown")
@@ -65,6 +77,7 @@ if fixture == "mag-clean-exit" or fixture == "capability-loss" then
     local ids = { "request-" .. peer }
     loop.acquire_request_obligation(ids, "in-flight", session_id)
     trigger(specs[peer], ids[1])
+    assert(rejected[ids[1]] == 2, "expected the result and its fallback to be rejected")
     loop.settle_request_obligation(ids, "in-flight")
     local result = completions[ids[1]]
     assert(result and result.status == "error" and result.error.code == "capability_lost"
@@ -72,6 +85,19 @@ if fixture == "mag-clean-exit" or fixture == "capability-loss" then
       ("%s: expected a capability_lost completion, got %s"):format(peer, json.encode(result)))
   end
 
+  check_loss("git-worktree", function(spec, id)
+    spec.from_plugin({ { type = "event", from = "git-worktree", body = { kind = "git-worktree.hello" } } })
+    specs.actions.receive_msg({ origin = "step", payload = json.encode({
+      type = "event", from = "mag", ts = 0, body = {
+        kind = "action.request", executor = "actions", id = id, operation = "git_worktree_open",
+        args = { repository = "/repo", path = "/worktree", branch = "fixture" },
+      },
+    }) })
+    assert(delivery and delivery.peer == "git-worktree" and delivery.body.capability == "git_worktree_open")
+    spec.from_plugin({ { type = "event", from = "git-worktree", body = {
+      kind = "capability.result", id = delivery.body.id, error = "fixture: worktree not found",
+    } } })
+  end)
   check_loss("lead-workflow", function(spec, id)
     -- Validation produces a tool response without consulting workflow state.
     spec.receive_msg({ origin = "tool-gate", payload = json.encode({
@@ -86,36 +112,52 @@ end
 if fixture == "resume-prompt" then
   package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
   local specs, subscriptions, emitted, deferred = {}, {}, {}, {}
-  require("core.actor").spawn = function(spec) specs[spec.name] = spec end
+  local startup_submits = 0
+  require("core.actor").spawn = function(spec)
+    specs[spec.name] = spec
+    if spec.name == "agentic-loop" then
+      local submit = spec.submit
+      spec.submit = function(...)
+        startup_submits = startup_submits + 1
+        return submit(...)
+      end
+    end
+  end
   nefor.bus.on_event = function(kind, callback)
     subscriptions[#subscriptions + 1] = { kind, callback }
   end
-  nefor.engine.send = function(payload) emitted[#emitted + 1] = payload end
+  local function append(payload, target)
+    emitted[#emitted + 1] = { payload = payload, target = target, origin = "step" }
+    return #emitted
+  end
+  nefor.engine.send = append
+  nefor.engine.try_send_indexed = append
   nefor.engine.defer = function(callback) deferred[#deferred + 1] = callback end
   local json = nefor.json
   local cursor = 1
   local function drain()
     while cursor <= #emitted do
-      local payload = emitted[cursor]
+      local entry = emitted[cursor]
       cursor = cursor + 1
-      local env = json.decode(payload)
+      local env = json.decode(entry.payload)
       -- spawn is stubbed above, so deliver the canonical Step to the loop here.
-      specs["agentic-loop"].receive_msg({ payload = payload, origin = "step" })
+      specs["agentic-loop"].receive_msg(entry)
       for _, sub in ipairs(subscriptions) do
-        if sub[1] == env.body.kind then sub[2]({ payload = payload, origin = "step" }) end
+        if sub[1] == env.body.kind then sub[2](entry) end
       end
     end
   end
   local function events(kind)
     local found = {}
-    for _, payload in ipairs(emitted) do
-      local body = json.decode(payload).body
+    for _, entry in ipairs(emitted) do
+      local body = json.decode(entry.payload).body
       if body.kind == kind then found[#found + 1] = body end
     end
     return found
   end
 
   dofile(NEFOR_CONFIG_DIR .. "/init.lua")
+  assert(startup_submits == 0, "startup prompt must wait for successful reconstruction")
   drain()
   local failure = assert(events("sessions.transition_failed")[1])
   assert(failure.session_id == "saved" and failure.resume_id and #deferred == 0)
