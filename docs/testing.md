@@ -34,6 +34,70 @@ and watchdog output beneath `tmp/prepared-tests/`. These artifacts are the
 evidence boundary for inventory, phase timing, process kind, failures, and
 timeouts.
 
+## Controlling-terminal isolation
+
+Piped stdio alone does not hide `/dev/tty`: direct TUI startup can still change
+that terminal's foreground process group. The guarded Just recipes check both
+stdio and `/dev/tty`. From a terminal they start a checked session; in an
+already isolated environment they exec in place. `check` keeps its ordinary
+Just dependencies, so `just check fmt-check test-fast` still runs each once.
+`check-flows` and `test-tui-scenarios` guard the actual runner, not the private
+PTY that `tui-driver` gives each scenario. Prepared targets run in the session
+created and managed by the existing watchdog (its child is still PID = PGID).
+
+### Launching an isolated campaign
+
+Resolve an installed interpreter with `uv` before starting the campaign and
+use an absolute launcher from the candidate for **both** checkouts. Run the
+launcher before your existing sandbox and `nice` wrapper. Have the campaign
+supervisor start or `exec` the owner itself and signal that PID directly; do not
+put a timeout only around a child of the owner. For example, an A/B record
+subshell migrates `timeout -k 30s 1200s` as follows (`enter` is the absolute
+path to the existing sandbox/nice entry script):
+
+```sh
+py=$(uv run --offline --no-project --no-python-downloads python -I -S -c 'import sys; print(sys.executable)')
+launcher=/absolute/candidate/tools/run-test-detached.py
+(
+  exec "$py" -I -S "$launcher" own --timeout 1200 --kill-after 30 -- \
+    /bin/bash "$enter" "$root" "$checkout" env NEFOR_FLOW_GATE_FIRST="$order" \
+    bun --no-env-file tests/flows/run.ts "$@"
+) </dev/null >"$lane.stdout" 2>"$lane.stderr"
+```
+
+Keep the original runner arguments, capture taps, and policies when migrating
+an existing lane. For the 90-second preflight with a 5-second kill grace use
+`own --timeout 90 --kill-after 5`; leave both options off for the previously
+uncapped whole flow. Do not copy the A/B deadline onto the whole flow or
+substitute the inner watchdog/test deadlines. When the campaign invokes
+candidate Just recipes, pass `just --no-dotenv test_isolation=require-isolated
+check` (or `check-flows`, including inside any observation shell). This makes
+nested detachment impossible on that route: the recipe either verifies the
+current state and execs in the same session/group, or fails. This Just setting
+is not proof of isolation and requires no environment marker to survive an
+`env -i`. A baseline without the setting just runs its original command under
+the outer owner. `just test-tty-isolation` exercises the launcher without
+starting the product.
+
+The owner streams separate stdout and stderr, signals its own test group with
+TERM then KILL, and reaps its exact direct child. On Darwin it repeats KILL
+and checks exact group membership before reaping the leader, within the
+existing one-second post-KILL wait budget (including on supervisor error).
+`group cleanup incomplete` means that the group could not be verified before
+cutoff; a would-be success then returns 125. This check covers forks that stay
+in the owned group, not processes moving between groups during fork or joining
+from a separate group after the observation. It preserves ordinary child
+status; owner cancellation returns `128 + signal`, and a deadline returns 124
+(137 if the direct command needed KILL). On exit, output drain is bounded even
+if an independent writer still holds a capture pipe. The owner reports
+`capture incomplete` on stderr if it could not finish either stream; if it
+cannot report this and the command succeeded, it returns 125 instead. Treat
+that diagnostic as incomplete evidence regardless of the command's status.
+The launcher is not a network sandbox, cannot clean up if it receives SIGKILL,
+and does not take ownership of separate groups such as the driver's private
+PTY session or a watchdog's child session. Their existing lifecycles still
+apply.
+
 ## Compaction consumer and process coverage
 
 `compaction_bridge` is a default target. Its consumer regression parses the

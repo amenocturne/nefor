@@ -1,3 +1,6 @@
+test_isolation := "guard"
+test_guard := "uv run --offline --no-project --no-python-downloads python -I -S tools/run-test-detached.py " + test_isolation + " --"
+
 default:
     @just --list
 
@@ -36,11 +39,15 @@ setup:
 test: test-default
 
 # Formatting plus fast tests; use before committing ordinary scoped changes.
-check: fmt-check test-docs test-fast check-test-lanes
+check: fmt-check test-docs test-fast check-test-lanes test-tty-isolation
+
+# Exercise the test owner and recipe guards with synthetic processes only.
+test-tty-isolation:
+    {{test_guard}} uv run --offline --no-project --no-python-downloads python -I -S tests/tui/test_session_isolation.py "{{just_executable()}}"
 
 # Prove that every Cargo and non-Cargo verification target has one lane.
 check-test-lanes:
-    tools/check-test-lanes.sh
+    {{test_guard}} tools/check-test-lanes.sh
 
 # Remove landed, unused linked worktrees under the primary .worktrees/ (--dry-run previews). Only untracked files under plugins/mag/output-drafts/ and Git-ignored files under root target/ or tmp/ are disposable, even if handwritten; tracked files under root tmp/ and other local changes keep the worktree.
 # Landed means reachable from local main or all otherwise-missing commits have equivalent patches.
@@ -65,31 +72,31 @@ test-lua-dylibs:
     tools/test-lua-dylibs.sh
 
 # Build once and execute every default deterministic target from prepared artifacts; bare Cargo exposes the same lane.
-test-default timeout="7200": test-source-prerequisites check-test-lanes test-test-lanes-checker test-lua-dylibs test-install-routes test-package-release test-docs test-session-inspector test-prune-worktrees
+test-default timeout="7200": test-source-prerequisites check-test-lanes test-tty-isolation test-test-lanes-checker test-lua-dylibs test-install-routes test-package-release test-docs test-session-inspector test-prune-worktrees
     @echo "=== TEST LANE: default deterministic ==="
     cargo run --quiet -p nefor-cargo-test-harness -- --lane default "{{timeout}}"
 
 # Validate local Markdown links and anchors without network access.
 test-docs:
-    bun tools/check-markdown-links.ts
+    {{test_guard}} bun tools/check-markdown-links.ts
 
 # Rust formatting check only.
 fmt-check:
-    cargo fmt --all --check
+    {{test_guard}} cargo fmt --all --check
 
 # Core confidence set for engine, example Lua, and tool plumbing changes.
 test-fast:
-    cargo test -p nefor --lib
-    cargo test -p nefor --test conversation_manager_test
-    cargo test -p nefor --test message_type_test
-    cargo test -p nefor --test example_tool_gate_test
-    cargo test -p nefor --test read_only_tools_test
-    cargo test -p nefor --test tool_constructor_test
+    {{test_guard}} cargo test -p nefor --lib
+    {{test_guard}} cargo test -p nefor --test conversation_manager_test
+    {{test_guard}} cargo test -p nefor --test message_type_test
+    {{test_guard}} cargo test -p nefor --test example_tool_gate_test
+    {{test_guard}} cargo test -p nefor --test read_only_tools_test
+    {{test_guard}} cargo test -p nefor --test tool_constructor_test
     # The file-approval fixture launches these sibling binaries beside nefor.
-    cargo build --bins -p mag-plugin -p mock-plugin -p basic-tools-plugin -p tool-gate-plugin
-    cargo test -p nefor --test capability_tools_test
-    cargo test -p tool-gate-plugin
-    cargo test -p nefor-tui --test chat_smoke_test chat_lua_loads_and_renders_initial_frame -- --exact
+    {{test_guard}} cargo build --bins -p mag-plugin -p mock-plugin -p basic-tools-plugin -p tool-gate-plugin
+    {{test_guard}} cargo test -p nefor --test capability_tools_test
+    {{test_guard}} cargo test -p tool-gate-plugin
+    {{test_guard}} cargo test -p nefor-tui --test chat_smoke_test chat_lua_loads_and_renders_initial_frame -- --exact
 
 # Exercise the installed external HTTP stack inside an explicit engine and Lua tree.
 test-pm-http engine tree scratch:
@@ -133,7 +140,7 @@ fmt-rust:
 
 # One engine integration target, including Lua contract harnesses.
 test-engine target *args:
-    cargo test -p nefor --features full-tests --test {{target}} {{args}}
+    {{test_guard}} cargo test -p nefor --features full-tests --test {{target}} {{args}}
 
 # Real gate/worktree admission checks require current runtime helpers.
 test-producer-admission: build-headless
@@ -185,74 +192,12 @@ test-tui:
 
 # Drive the real agent example through the environment-managed tui-driver.
 test-tui-scenarios prepared="false":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    repo="{{ justfile_directory() }}"
-    target="${CARGO_TARGET_DIR:-$repo/target}"
-    if [[ "$target" != /* ]]; then target="$repo/$target"; fi
-    if ! command -v tui-driver >/dev/null 2>&1; then
-      echo "tui-driver is not installed; use this environment's managed installation" >&2
-      exit 127
-    fi
-    mkdir -p "{{ justfile_directory() }}/tmp"
-    suite_dir="$(mktemp -d "{{ justfile_directory() }}/tmp/tui-driver-suite.XXXXXX")"
-    trap 'rm -rf "$suite_dir"' EXIT
-    rm -rf "{{ justfile_directory() }}/tmp/tui-driver-artifacts"
-    if [ "{{prepared}}" != "true" ]; then cargo build --workspace --locked; fi
-    scenarios=(
-      tests/tui/example-initial-prompt.json
-      tests/tui/example-mock-smoke.json
-      tests/tui/example-mock-multi-turn.json
-      tests/tui/example-permission-commands.json
-      tests/tui/example-sidebar-overflow.json
-      tests/tui/example-interrupt-recovery.json
-      tests/tui/example-crash-exit.json
-      tests/tui/example-startup-resume-failure.json
-      tests/tui/example-slash-feedback.json
-      tests/tui/example-help-commands.json
-      tests/tui/example-mock-process.json
-    )
-    export NEFOR_LUA_DEPENDENCIES_ROOT="${NEFOR_LUA_DEPENDENCIES_ROOT:-$repo/target/lua-dependencies}"
-    config_dir="$repo/examples/nefor-agent"
-    if [ -n "${NEFOR_TEST_DA_BINARY:-}" ]; then
-      bun tools/stage-tui-local-package.ts "$repo" "$suite_dir" "$NEFOR_TEST_DA_BINARY"
-      config_dir="$suite_dir/config"
-      export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$repo.insteadOf"
-      export GIT_CONFIG_VALUE_0="https://github.com/amenocturne/nefor.git" GIT_ALLOW_PROTOCOL=file
-    fi
-    # Prepare once using the same startup as the scenarios.
-    NEFOR_DEV_DIR="$repo" NEFOR_CONFIG_DIR="$config_dir" NEFOR_DATA_DIR="$suite_dir/prepared" \
-      "$target/debug/nefor" run --prepare-packages
-    for scenario in "${scenarios[@]}"; do
-      scenario_name="$(basename "$scenario" .json)"
-      if [ -f "$suite_dir/$scenario_name.json" ]; then scenario="$suite_dir/$scenario_name.json"; fi
-      data_dir="$suite_dir/$scenario_name"
-      mkdir -p "$data_dir"
-      cp -R "$suite_dir/prepared/." "$data_dir/"
-      fast_mock=1
-      if [ "$scenario_name" = "example-interrupt-recovery" ]; then fast_mock=0; fi
-      tui-driver run-script "$scenario" \
-        --repo-root "{{ justfile_directory() }}" \
-        --artifacts-dir "{{ justfile_directory() }}/tmp/tui-driver-artifacts" \
-        --env "NEFOR_DEV_DIR={{ justfile_directory() }}" \
-        --env "NEFOR_CONFIG_DIR=$config_dir" \
-        --env "NEFOR_DATA_DIR=$data_dir" \
-        --env "CARGO_TARGET_DIR=$target" \
-        --env "NEFOR_PREPARED_TESTS={{prepared}}" \
-        --env "NEFOR_SESSIONS_DIR=$data_dir/sessions" \
-        --env NEFOR_DEFAULT_PROVIDER=mock-plugin \
-        --env NEFOR_DEFAULT_MODEL=mock-model \
-        --env NEFOR_ENABLE_CHATGPT=0 \
-        --env NEFOR_ENABLE_OLLAMA=0 \
-        --env NEFOR_USE_REPO_PLUGIN_BINS=0 \
-        --env "NEFOR_TEST_FAST_MOCK=$fast_mock" \
-        --env "NEFOR_TEST_SIDEBAR_OVERFLOW=$([ "$scenario_name" = "example-sidebar-overflow" ] && echo 1 || echo 0)"
-    done
+    {{test_guard}} bash tools/run-tui-scenarios.sh "{{ justfile_directory() }}" "{{prepared}}"
 
 # Run the offline black-box flow pack (see tests/flows/README.md).
 [positional-arguments]
 check-flows *ids:
-    bun --no-env-file tests/flows/run.ts "$@"
+    {{test_guard}} bun --no-env-file tests/flows/run.ts "$@"
 
 # Backwards-compatible name for the full deterministic TUI scenario pack.
 test-tui-smoke: test-tui-scenarios
@@ -265,7 +210,7 @@ test-tui-chat:
     cargo test -p nefor-tui --features full-tests --test chat_test -- --test-threads=1
 
 # Build once, execute every deterministic target from prepared artifacts, then reuse the binaries for operational checks.
-test-full timeout="7200": test-source-prerequisites check-test-lanes test-test-lanes-checker test-lua-dylibs test-install-routes test-package-release test-prune-worktrees
+test-full timeout="7200": test-source-prerequisites check-test-lanes test-tty-isolation test-test-lanes-checker test-lua-dylibs test-install-routes test-package-release test-prune-worktrees
     #!/usr/bin/env bash
     set -euo pipefail
     repo="{{ justfile_directory() }}"

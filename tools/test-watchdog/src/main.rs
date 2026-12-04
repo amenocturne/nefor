@@ -14,7 +14,7 @@ const TERM_GRACE: Duration = Duration::from_secs(2);
 const KILL_GRACE: Duration = Duration::from_secs(2);
 
 unsafe extern "C" {
-    fn setpgid(pid: i32, pgid: i32) -> i32;
+    fn setsid() -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
@@ -181,13 +181,13 @@ fn run(config: &Config) -> io::Result<RunResult> {
     command
         .args(&config.command[1..])
         .current_dir(&config.working_directory)
-        .stdin(Stdio::inherit())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // SAFETY: this async-signal-safe libc call runs after fork and before exec.
     unsafe {
         command.pre_exec(|| {
-            if setpgid(0, 0) == -1 {
+            if setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
