@@ -59,7 +59,7 @@ if source then
       assert(released[field] == built[field], string.format("%s differs for %q", field, input))
     end
   end
-  for _, flags in pairs(require("tool-validator").CLASSIFIER_ARGS) do
+  for _, flags in pairs(require("config.classifier")) do
     for _, input in ipairs({ "ls -la", "ls -la\n\n", "'cat' 'file name'", "touch x",
       "git status", "git add file", "cargo check", "rm -rf /" }) do
       compare(flags, input)

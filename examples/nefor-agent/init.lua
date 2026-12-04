@@ -650,12 +650,24 @@ local tool_gate_argv = { executables["tool-gate"] }
 -- `mag-apply` decide from it. Its actor forwards the gate's
 -- chat.tool.permission_request to the chat surface as
 -- chat.tool.popup_request, so it must be spawned BEFORE tool-gate.
-local validator_ok, tool_validator = pcall(require("libs.tool-validator").build, {
-  classifier_args = classifier_args,
-  command_fastpaths = approval_settings.command_fastpaths,
-  classifier = SHELL_CLASSIFIER,
-  classifier_check = function(path) return require("libs.tool-validator.da").verify_version(path, specs.classifier_version) end,
-})
+local validator_options
+if private_executor then
+  local submit = nefor.engine.classify_private_command
+  if type(submit) ~= "function" then return prepared_error("The private classifier client is missing") end
+  validator_options = { backend = {
+    classify = function(input)
+      return coroutine.yield(function(done) return submit(input.policy, input.command, done) end)
+    end,
+  } }
+else
+  validator_options = {
+    classifier = SHELL_CLASSIFIER,
+    classifier_check = function(path) return require("libs.tool-validator.da").verify_version(path, specs.classifier_version) end,
+  }
+end
+validator_options.classifier_args = classifier_args
+validator_options.command_fastpaths = approval_settings.command_fastpaths
+local validator_ok, tool_validator = pcall(require("libs.tool-validator").build, validator_options)
 if not validator_ok then
   return stop_startup { code = "invalid_classifier_settings", message = tostring(tool_validator) }
 end
@@ -725,6 +737,7 @@ local workflow_err
 lead_workflow, workflow_err = require("libs.lead-workflow").new {
   tool_gate = tool_settings.gate,
   ordered_gate_loss = true,
+  async_assessment = private_executor,
   sessions_root = sessions_root,
   current_session_id = sessions.current_id,
   project_build = MAG_PROJECT_BUILD,

@@ -117,15 +117,22 @@ local function build(opts)
     error("tool-validator: `command_fastpaths` is not defined; pass a list of predicates, or {} for none", 0)
   end
 
-  if type(opts.classifier) ~= "string" or opts.classifier == "" then
-    error("tool-validator: build requires a non-empty `classifier` executable path", 0)
-  end
+  local backend = opts.backend
+  if backend then
+    assert(opts.classifier == nil and opts.classifier_check == nil and type(backend.classify) == "function",
+      "tool-validator: select exactly one classifier backend")
+  else
+    if type(opts.classifier) ~= "string" or opts.classifier == "" then
+      error("tool-validator: build requires a non-empty `classifier` executable path", 0)
+    end
 
-  if opts.classifier_check ~= nil and type(opts.classifier_check) ~= "function" then
-    error("tool-validator: `classifier_check` must be a function", 0)
-  end
+    if opts.classifier_check ~= nil and type(opts.classifier_check) ~= "function" then
+      error("tool-validator: `classifier_check` must be a function", 0)
+    end
 
-  local backend = cli.new(opts.classifier, opts.classifier_check, classifier_args(opts))
+    backend = cli.new(opts.classifier, opts.classifier_check, classifier_args(opts))
+
+  end
 
   local function unavailable(detail)
     error("the command could not be classified: " .. detail ..

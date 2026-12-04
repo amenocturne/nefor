@@ -86,6 +86,7 @@ local function new(opts, test_hooks)
   end
   local tool_gate = opts.tool_gate
   local ordered_gate_loss = opts.ordered_gate_loss
+  local async_assessment = opts.async_assessment
   if type(tool_gate) ~= "string" or tool_gate == "" then
     return invalid("tool_gate must be a non-empty string")
   end
@@ -1449,7 +1450,7 @@ local function new(opts, test_hooks)
     end
 
     for load_id, pending in pairs(state.pending_mag_load) do
-      state.pending_mag_load[load_id] = nil
+      invalidate_pending_mag_loads(pending.firing_id)
       emit_tool_result_err(pending.firing_id, "mag: authority lost: " .. message)
     end
     for run_id in pairs(state.completion_grace_waiters) do
@@ -1747,6 +1748,7 @@ local function new(opts, test_hooks)
     for load_id, pending in pairs(state.pending_mag_load) do
       if firing_id == nil or pending.firing_id == firing_id then
         state.pending_mag_load[load_id] = nil
+        if pending.cancel_assessment then pending.cancel_assessment() end
         hit = true
       end
     end
@@ -1874,16 +1876,48 @@ local function new(opts, test_hooks)
     return true
   end
 
+  -- Only the standalone composition selects a yielding classifier. Resume the
+  -- same fold on the owner's completion turn; never pump the bus from Lua.
+  local function assess_loaded(load_id, pending, decoded, approvals, finish)
+    if not async_assessment then
+      finish(assess_workflow(pending.creator_policy, decoded, approvals))
+      return
+    end
+    local thread = coroutine.create(function()
+      return assess_workflow(pending.creator_policy, decoded, approvals)
+    end)
+    local function step(status, diagnostic)
+      while state.pending_mag_load[load_id] == pending do
+        pending.cancel_assessment = nil
+        local ok, result, detail = coroutine.resume(thread, status, diagnostic)
+        if not ok then finish(nil, tostring(result)); return end
+        if coroutine.status(thread) == "dead" then finish(result, detail); return end
+        if type(result) ~= "function" then finish(nil, "invalid classifier continuation"); return end
+        local started, cancel = pcall(result, step)
+        if started then
+          pending.cancel_assessment = cancel
+          return
+        end
+        -- Admission failures enter the same node-level unavailable path as
+        -- asynchronous outcomes. No retry or alternate backend is selected.
+        status, diagnostic = "unavailable", tostring(cancel)
+      end
+    end
+    step()
+  end
+
   -- A correlated mag.loaded reply can finish a preview or an assessment.
   local function resume_pending_load(body)
     local load_id = body.in_reply_to
     local pending = type(load_id) == "string" and state.pending_mag_load[load_id] or nil
-    if not pending then return end
-    state.pending_mag_load[load_id] = nil
+    if not pending or pending.assessing then return end
+    if pending.action == "assess" then pending.assessing = true
+    else state.pending_mag_load[load_id] = nil end
 
     local artifact = body.artifact
     local decoded, decode_error = mag.decode_artifact(artifact)
     if not decoded then
+      state.pending_mag_load[load_id] = nil
       emit_tool_result_err(pending.firing_id,
         "mag " .. pending.action .. ": " .. tostring(decode_error))
       return
@@ -1903,16 +1937,18 @@ local function new(opts, test_hooks)
     -- the caller's policy, keep the compiled artifact on the call, and answer.
     -- If the gate lets the call run, execute submits exactly this artifact.
     if pending.action == "assess" then
-      local call = pending.call
-      pending.call = nil
-      local result, reason = assess_workflow(pending.creator_policy, decoded, body.factory_approvals)
-      if result == nil then
-        -- Failing to assess is an error for the call, never a decision.
-        emit_tool_result_err(pending.firing_id, "mag-apply: " .. reason)
-        return
-      end
-      call.assessed = { pending = pending, body = body }
-      call.decided(result, reason)
+      assess_loaded(load_id, pending, decoded, body.factory_approvals, function(result, reason)
+        state.pending_mag_load[load_id] = nil
+        local call = pending.call
+        pending.call = nil
+        if result == nil then
+          -- Failing to assess is an error for the call, never a decision.
+          emit_tool_result_err(pending.firing_id, "mag-apply: " .. reason)
+          return
+        end
+        call.assessed = { pending = pending, body = body }
+        call.decided(result, reason)
+      end)
     end
   end
 
@@ -1922,7 +1958,7 @@ local function new(opts, test_hooks)
   local function fail_pending_load(body)
     local load_id = body.in_reply_to
     local pending = type(load_id) == "string" and state.pending_mag_load[load_id] or nil
-    if not pending then return end
+    if not pending or pending.assessing then return end
     state.pending_mag_load[load_id] = nil
     nefor.log.error("lead-workflow: MAG compilation failed", { message = tostring(body.message) })
     emit_tool_result_err(pending.firing_id,
@@ -2604,7 +2640,7 @@ local function new(opts, test_hooks)
           graph_status_now = os.time
           state.kernel_factories = {}
           state.factory_approvals = {}
-          state.pending_mag_load = {}
+          invalidate_pending_mag_loads(nil)
           for run_id in pairs(state.completion_grace_waiters) do
             cancel_completion_grace(run_id)
           end
