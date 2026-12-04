@@ -11,6 +11,12 @@ local startup
 local lead_workflow
 local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 
+-- Defer duplicate MAG tool-feedback snapshots only when the current session
+-- writer can prove it saved the feedback. Set NEFOR_DEFER_STOCK_TOOL_FEEDBACK=0
+-- to write every snapshot eagerly. The standalone MAG kernel reads the same switch.
+local feedback_deferral_override = os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK")
+local mag_writer_deferral = feedback_deferral_override == nil or feedback_deferral_override == "1"
+
 local function stop_startup(err, status)
   local message = err.message
   if err.code ~= "invalid_startup_arguments" then
@@ -200,11 +206,6 @@ end
 local instruction_cwd = os.getenv("PWD")
 if instruction_cwd == nil or instruction_cwd == "" then instruction_cwd = "." end
 local startup_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000
-
--- Stock writer evidence is enabled unless explicitly disabled. Only an
--- authenticated current writer opening lets MAG defer eligible feedback.
-local sidecar_setting = os.getenv("NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS")
-local mag_writer_deferral = sidecar_setting == nil or sidecar_setting == "1"
 
 -- Build the session actors and their replay dependencies.
 local engine_protocol = require("nefor.engine_protocol")

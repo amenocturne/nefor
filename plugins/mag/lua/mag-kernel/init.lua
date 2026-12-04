@@ -9,7 +9,7 @@ local feedback_bank = require("feedback-slots").new(128, 16 * 1024 * 1024,
   function(scope, ordinal, captured) return scope.write_feedback_snapshot(captured, ordinal) end)
 -- A standalone kernel still uses eager persistence: without a valid stock
 -- writer opening and exclusive stock route there is no deferred snapshot.
-local sidecar_setting = os.getenv("NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS")
+local sidecar_setting = os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK")
 local defer_stock_feedback = sidecar_setting == nil or sidecar_setting == "1"
 local compaction_policy = require("nefor.compaction_policy")
 -- plugins/mag/lua/mag-kernel/init.lua — MAG actor-kernel entry.

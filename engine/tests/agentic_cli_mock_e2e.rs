@@ -1115,7 +1115,7 @@ end
         dir.parent().unwrap().to_str().unwrap(),
     )];
     if feedback == StockFeedbackWitness::Eager {
-        env.push(("NEFOR_M6_DEFER_STOCK_TOOL_SIDECARS", "0"));
+        env.push(("NEFOR_DEFER_STOCK_TOOL_FEEDBACK", "0"));
     } // Confirmed exercises the actual unmodified stock default.
     if feedback == StockFeedbackWitness::OversizeHint {
         env.push(("NEFOR_TEST_REFUSE_WRITER_HINT", "1"));
