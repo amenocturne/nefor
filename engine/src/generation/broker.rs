@@ -15,24 +15,6 @@ use nefor_protocol::{
     PluginName,
 };
 
-#[cfg(feature = "embedded-lua")]
-pub(super) fn run(
-    runtime: &tokio::runtime::Runtime,
-    engine_executable: &std::path::Path,
-    args: Vec<String>,
-    output: File,
-) -> Result<i32> {
-    let mut command = vec![
-        engine_executable
-            .to_str()
-            .context("non-UTF-8 engine executable")?
-            .into(),
-        super::CHILD.into(),
-    ];
-    command.extend(args);
-    run_command(runtime, command, output)
-}
-
 pub(super) fn run_command(
     runtime: &tokio::runtime::Runtime,
     command: Vec<String>,

@@ -8,7 +8,7 @@ use launch::CHILD;
 
 use std::env;
 
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use nefor::paths::DataDir;
 
 const BROKER: &str = "--private-generation-v1";
@@ -69,7 +69,15 @@ impl Entry {
             .enable_all()
             .build()?;
         if let Some(output) = report {
-            broker::run(&runtime, &engine_executable, self.args, output)
+            let mut command = vec![
+                engine_executable
+                    .to_str()
+                    .context("non-UTF-8 engine executable")?
+                    .into(),
+                CHILD.into(),
+            ];
+            command.extend(self.args);
+            broker::run_command(&runtime, command, output)
         } else {
             child::run(
                 nefor::lua::executor_child::run,
