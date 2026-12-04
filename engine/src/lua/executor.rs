@@ -33,7 +33,7 @@ use super::{
         },
         plugins::install_boot_plugins,
         process::{self, RuntimeProcessRegistry},
-        SendTarget, StdinPump,
+        CooperativeTasks, SendTarget, StdinPump,
     },
     log::log_entry_to_lua_table,
     vm::{
@@ -829,11 +829,23 @@ fn run_owner(
                 (&rows[range]).into()
             });
         }
-        let shutdown = lua
-            .app_data_ref::<VoluntaryShutdown>()
-            .map_or(VoluntaryShutdown::Idle, |state| *state);
+        let shutdown = VoluntaryShutdown::current(&lua);
+        // A receipt asserts admission, not that dispatch and the subscribers
+        // folded the row. Like the embedded host, fold our own append cascade
+        // before another deferred turn. Never pump Lua inside a send binding.
+        let (shutdown, ran_task) = if matches!(shutdown, VoluntaryShutdown::Idle)
+            && log_is_live(&lua)
+            && !fold_pending(&lua, &callback, rows.len())
+        {
+            run_deferred_turn(&lua, &tasks)?
+        } else {
+            (shutdown, false)
+        };
         if let VoluntaryShutdown::Finish(request_id) = shutdown {
             if !fold_pending(&lua, &callback, rows.len()) {
+                if deliveries.is_closed() {
+                    break;
+                }
                 events.emit(&EventName::from(SHUTDOWN), EventPayload::None);
                 return Ok(Some(ShutdownFinished {
                     request_id,
@@ -842,13 +854,6 @@ fn run_owner(
                 }));
             }
         }
-        // A receipt asserts admission, not that dispatch and the subscribers
-        // folded the row. Like the embedded host, fold our own append cascade
-        // before another deferred turn. Never pump Lua inside a send binding.
-        let ran_task = matches!(shutdown, VoluntaryShutdown::Idle)
-            && log_is_live(&lua)
-            && !fold_pending(&lua, &callback, rows.len())
-            && run_one_cooperative_task(&lua, &tasks)?;
         let callbacks_ready = matches!(shutdown, VoluntaryShutdown::Idle)
             && log_is_live(&lua)
             && !fold_pending(&lua, &callback, rows.len());
@@ -1242,11 +1247,33 @@ fn persist_drain_range(
 }
 
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum VoluntaryShutdown {
     #[default]
     Idle,
     WaitingForActions(NonZeroU64, Instant),
     Finish(NonZeroU64),
+}
+
+impl VoluntaryShutdown {
+    fn current(lua: &Lua) -> Self {
+        lua.app_data_ref::<Self>()
+            .map_or(Self::Idle, |state| *state)
+    }
+}
+
+fn run_deferred_turn(
+    lua: &Lua,
+    tasks: &CooperativeTasks,
+) -> mlua::Result<(VoluntaryShutdown, bool)> {
+    let ran_task = run_one_cooperative_task(lua, tasks)?;
+    // The broker can already have queued drain frames when the callback returns.
+    let shutdown = if ran_task {
+        VoluntaryShutdown::current(lua)
+    } else {
+        VoluntaryShutdown::Idle
+    };
+    Ok((shutdown, ran_task))
 }
 
 enum OwnerInput {
@@ -1311,4 +1338,33 @@ fn fold_pending(lua: &Lua, dispatch: &Dispatch, folded: usize) -> bool {
 fn log_is_live(lua: &Lua) -> bool {
     lua.app_data_ref::<ReplayCursor>()
         .is_some_and(|cursor| cursor.is_live())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deferred_turn_observes_shutdown_before_polling_input() -> mlua::Result<()> {
+        let request_id = NonZeroU64::MIN;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        for accepted in [
+            VoluntaryShutdown::Idle,
+            VoluntaryShutdown::WaitingForActions(request_id, deadline),
+            VoluntaryShutdown::Finish(request_id),
+        ] {
+            let lua = Lua::new();
+            lua.set_app_data(VoluntaryShutdown::Idle);
+            let task = lua.create_function(move |lua, ()| {
+                lua.set_app_data(accepted);
+                Ok(())
+            })?;
+            let tasks = Arc::new(Mutex::new(VecDeque::from([
+                lua.create_registry_value(task)?
+            ])));
+
+            assert_eq!(run_deferred_turn(&lua, &tasks)?, (accepted, true));
+        }
+        Ok(())
+    }
 }
