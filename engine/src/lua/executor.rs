@@ -49,7 +49,9 @@ use crate::ncp::{
         LogTailAdmission, LogTailRequest, RegisterOutcome, RegisterRequest, SeedOutcome,
         SeedRequest, SEED_UNAVAILABLE,
     },
-    executor_delivery::{ActionScope, DeliveryAdmission, DeliveryOutcome, DirectedDelivery},
+    executor_delivery::{
+        ActionDrainFrame, ActionScope, DeliveryAdmission, DeliveryOutcome, DirectedDelivery,
+    },
     executor_replay::{LogFrame, PeerInput, ReplayCursor},
     executor_shutdown::ShutdownAdmission,
     executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd},
@@ -488,7 +490,20 @@ fn run_owner(
             ))),
         }
     })?;
+    let action_terminals = lua.create_table()?;
     if ready.is_some() {
+        let register = action_terminals.clone();
+        engine.set(
+            "on_action_drain_terminal",
+            lua.create_function(move |_, (actor, handler): (String, Function)| {
+                if register.contains_key(actor.as_str())? {
+                    return Err(mlua::Error::runtime(
+                        "action drain handler already registered",
+                    ));
+                }
+                register.raw_set(actor, handler)
+            })?,
+        )?;
         let shutdown = Arc::clone(&append);
         install_shutdown(&lua, &engine, move |lua, code, reason, grace_ms| {
             if !log_is_live(lua) {
@@ -504,7 +519,11 @@ fn run_owner(
                 Instant::now() + append_budget,
             ) {
                 Ok(Ok((request_id, ShutdownAdmission::Accepted))) => {
-                    lua.set_app_data(VoluntaryShutdown(Some(request_id)));
+                    lua.set_app_data(VoluntaryShutdown::Finish(request_id));
+                    return Ok(());
+                }
+                Ok(Ok((request_id, ShutdownAdmission::AcceptedDrainingActions))) => {
+                    lua.set_app_data(VoluntaryShutdown::WaitingForActions(request_id));
                     return Ok(());
                 }
                 Ok(Ok((_, ShutdownAdmission::InvalidRequest))) => {
@@ -689,20 +708,23 @@ fn run_owner(
         }
         let shutdown = lua
             .app_data_ref::<VoluntaryShutdown>()
-            .and_then(|state| state.0);
-        if let Some(request_id) = shutdown.filter(|_| !fold_pending(&lua, &callback, rows.len())) {
-            events.emit(&EventName::from(SHUTDOWN), EventPayload::None);
-            return Ok(Some(request_id));
+            .map_or(VoluntaryShutdown::Idle, |state| *state);
+        if let VoluntaryShutdown::Finish(request_id) = shutdown {
+            if !fold_pending(&lua, &callback, rows.len()) {
+                events.emit(&EventName::from(SHUTDOWN), EventPayload::None);
+                return Ok(Some(request_id));
+            }
         }
         // A receipt asserts admission, not that dispatch and the subscribers
         // folded the row. Like the embedded host, fold our own append cascade
         // before another deferred turn. Never pump Lua inside a send binding.
-        let ran_task = shutdown.is_none()
+        let ran_task = matches!(shutdown, VoluntaryShutdown::Idle)
             && log_is_live(&lua)
             && !fold_pending(&lua, &callback, rows.len())
             && run_one_cooperative_task(&lua, &tasks)?;
-        let callbacks_ready =
-            shutdown.is_none() && log_is_live(&lua) && !fold_pending(&lua, &callback, rows.len());
+        let callbacks_ready = matches!(shutdown, VoluntaryShutdown::Idle)
+            && log_is_live(&lua)
+            && !fold_pending(&lua, &callback, rows.len());
         // Wait for either source without entering Lua from the pipe driver or
         // a native process task. During replay, native callbacks stay queued.
         let input = tokio::runtime::Handle::current().block_on(async {
@@ -724,6 +746,43 @@ fn run_owner(
             Some(OwnerInput::Continue) => continue,
             None => break,
         };
+        if let Some(frame) = ActionDrainFrame::decode(&wire) {
+            let VoluntaryShutdown::WaitingForActions(expected) = shutdown else {
+                return Err(mlua::Error::runtime(
+                    "action drain frame outside voluntary drain",
+                ));
+            };
+            match frame {
+                ActionDrainFrame::Terminal {
+                    scope,
+                    peer,
+                    outcome,
+                } => {
+                    let handler = action_terminals.raw_get::<Function>(scope.actor.as_str())?;
+                    handler.call::<()>((
+                        lua.to_value(&scope)?,
+                        peer.as_str(),
+                        lua.to_value(&outcome)?,
+                    ))?;
+                }
+                ActionDrainFrame::End {
+                    request_id,
+                    through,
+                } => {
+                    if request_id != expected
+                        || !lua
+                            .app_data_ref::<ReplayCursor>()
+                            .is_some_and(|cursor| cursor.at_live_tail(through))
+                    {
+                        return Err(mlua::Error::runtime(
+                            "action drain ended outside the shutdown log prefix",
+                        ));
+                    }
+                    lua.set_app_data(VoluntaryShutdown::Finish(request_id));
+                }
+            }
+            continue;
+        }
         if let Some((hooks, input)) = ingress
             .as_ref()
             .and_then(|hooks| PeerInput::decode(&wire).map(|input| (hooks, input)))
@@ -736,7 +795,7 @@ fn run_owner(
                     "peer input does not match the live log tail",
                 ));
             }
-            if shutdown.is_none() {
+            if matches!(shutdown, VoluntaryShutdown::Idle) {
                 hooks.invoke(&lua, input)?;
             }
             continue;
@@ -802,8 +861,13 @@ fn run_owner(
     Ok(None)
 }
 
-#[derive(Default)]
-struct VoluntaryShutdown(Option<NonZeroU64>);
+#[derive(Clone, Copy, Default)]
+enum VoluntaryShutdown {
+    #[default]
+    Idle,
+    WaitingForActions(NonZeroU64),
+    Finish(NonZeroU64),
+}
 
 enum OwnerInput {
     Wire(String),

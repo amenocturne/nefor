@@ -46,6 +46,7 @@ impl ShutdownRequest {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ShutdownAdmission {
     Accepted,
+    AcceptedDrainingActions,
     InvalidRequest,
     ReplayIncomplete,
     Unavailable,

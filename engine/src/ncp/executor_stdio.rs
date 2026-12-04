@@ -568,7 +568,7 @@ async fn drive(
                         if let Some(Pending { deadline, reply: PendingReply::Shutdown(request_id, _, outcome), .. }) = &mut pending {
                             if id == connection && outcome.is_none() && Instant::now() < *deadline {
                                 if let Some(response) = ShutdownResponse::decode(&line).filter(|response| response.request_id == *request_id) {
-                                    if matches!(response.admission, ShutdownAdmission::Accepted) {
+                                    if matches!(response.admission, ShutdownAdmission::Accepted | ShutdownAdmission::AcceptedDrainingActions) {
                                         accepted_shutdown = Some(response.request_id);
                                     }
                                     *outcome = Some(Ok((response.request_id, response.admission)));

@@ -3,10 +3,21 @@ local lua_root = NEFOR_CONFIG_DIR .. '/../../../../lua/'
 package.path = lua_root .. '?.lua;' .. lua_root .. '?/init.lua;' .. package.path
 local ncp, actor = require('core.ncp'), require('core.actor')
 local envelope = require('core.envelope')
+local registered
+local function mark_claim(scope, outcome)
+    assert(mode == 'drain-action-claim', 'invalid terminal reached the Actions waiter')
+    assert(scope.actor == 'actions' and scope.caller == 'fixture-caller')
+    assert(scope.action_id == 'write-once' and scope.native_id == registered)
+    assert(outcome.output == 'written' and outcome.error == nil)
+    -- Diagnostic witness only: this is not a canonical record or a journal row.
+    local file = assert(io.open(dir .. '/terminal-claims', 'a'))
+    assert(file:write(scope.native_id, '\n'))
+    assert(file:close())
+end
 local actions = require('libs.actions.actor').new {
     name = 'actions', on_loss = function() end,
+    on_drain_terminal = (mode ~= 'drain-action-cutoff') and mark_claim or nil,
 }
-local registered
 local deliver_action = assert(nefor.engine.deliver_action)
 nefor.engine.deliver_action = function(peer, scope, payload)
     assert(not registered and peer == 'basic-tools')
@@ -33,9 +44,11 @@ actor.spawn {
     from_plugin = function(envs)
         for _, env in ipairs(envs) do
             if env.body.kind == 'fixture.action_received' then
-                assert(mode == 'drain-action-cutoff')
+                assert(mode ~= 'drain-action-live')
                 shutdown()
             else
+                assert(not (mode ~= 'drain-action-live' and (env.body.kind == 'capability.result'
+                    or env.body.kind == 'capability.stream')), 'post-cutoff frame reached ordinary ingress')
                 ingress {env}
             end
         end

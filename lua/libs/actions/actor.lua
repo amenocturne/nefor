@@ -14,18 +14,20 @@ function M.new(opts)
   local name, on_loss = assert(opts.name), assert(opts.on_loss)
   local peers, callers, private = {}, {}, {}
   local history = replay.reader()
+  local drain_handler = opts.on_drain_terminal
+  local register_terminal = nefor.engine.on_action_drain_terminal
 
   local function publish(entry, message, fields)
     fields.id, fields.caller = entry.id, entry.caller
     return envelope.checked_emit_as(name, nil, message(fields))
   end
 
-  local function remove(entry)
+  local function remove(entry, drain_claim)
     entry.backend.pending[entry.native_id] = nil
     local active = callers[entry.caller]
     active[entry.id] = nil
     if not next(active) then callers[entry.caller] = nil end
-    if entry.registration then entry.backend.client.retire(entry.registration) end
+    if entry.registration and not drain_claim then entry.backend.client.retire(entry.registration) end
   end
 
   local function reply(entry, fields)
@@ -151,7 +153,8 @@ function M.new(opts)
       -- Lua has no detached drain and keeps the ordinary directed path.
       local scope
       if not entry.private and nefor.engine.deliver_action then
-        scope = { actor = name, caller = caller, action_id = id, native_id = entry.native_id }
+        scope = { actor = name, caller = caller, action_id = id, native_id = entry.native_id,
+          drain_terminal = drain_handler ~= nil and register_terminal ~= nil }
       end
       local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args, scope)
       if ok then
@@ -214,6 +217,20 @@ function M.new(opts)
         end
       end
     end
+  end
+
+  if drain_handler and register_terminal then
+    register_terminal(name, function(scope, peer, outcome)
+      local backend = peers[peer]
+      local entry = backend and backend.pending[scope.native_id]
+      local registration = entry and entry.registration
+      if not registration or not registration.drain_terminal or registration.actor ~= scope.actor
+        or registration.caller ~= scope.caller or registration.action_id ~= scope.action_id then return end
+      -- This waiter is consumed without native retirement, ordinary reply,
+      -- or loss handling. The scoped append is a separate authority.
+      remove(entry, true)
+      drain_handler(scope, outcome)
+    end)
   end
 
   local function private_reply_binding(requester)

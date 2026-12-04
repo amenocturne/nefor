@@ -581,7 +581,7 @@ Some("owned-child-deadline") => {
         let path = dir.join("effect");
         assert_eq!(body["args"]["path"], path.to_str().unwrap());
         assert_eq!(body["args"]["new_string"], "written");
-        if mode == "drain-action-cutoff" {
+        if mode != "drain-action-live" {
             send(json!({"kind":"fixture.action_received"}));
             assert!(read().is_empty(), "another dispatch before shutdown EOF");
         }
@@ -592,7 +592,22 @@ Some("owned-child-deadline") => {
             .unwrap()
             .write_all(b"written")
             .unwrap();
-        send(json!({"kind":"capability.result", "id":id, "output":"written"}));
+        if matches!(mode.as_str(), "drain-action-claim" | "drain-action-invalid") {
+            send(json!({"kind":"capability.result", "id":id, "output":"bad", "error":"also bad"}));
+            send(
+                json!({"kind":"capability.result", "id":id, "caller":"fixture-caller", "output":"bad"}),
+            );
+            send(
+                json!({"kind":"capability.result", "id":"native-action-99999", "output":"unregistered"}),
+            );
+            send(json!({"kind":"capability.stream", "id":id, "stream":"stdout", "text":"stray"}));
+        }
+        if mode != "drain-action-invalid" {
+            send(json!({"kind":"capability.result", "id":id, "output":"written"}));
+        }
+        if mode == "drain-action-claim" {
+            send(json!({"kind":"capability.result", "id":id, "error":"duplicate"}));
+        }
         if mode == "drain-action-live" {
             assert!(read().is_empty(), "another dispatch before shutdown EOF");
         }
@@ -603,7 +618,12 @@ Some("owned-child-deadline") => {
     }
 
     async fn action_drain_witness() {
-        for mode in ["drain-action-live", "drain-action-cutoff"] {
+        for mode in [
+            "drain-action-live",
+            "drain-action-cutoff",
+            "drain-action-claim",
+            "drain-action-invalid",
+        ] {
             timeout(TEST_LIMIT, async {
                 let shared = Arc::new(Mutex::new(BrokerShared::new()));
                 let broker = Broker::new_detached(Arc::clone(&shared));
@@ -623,6 +643,13 @@ Some("owned-child-deadline") => {
                     std::fs::read_to_string(dir.path().join("effect")).unwrap(),
                     "written"
                 );
+                let claim = dir.path().join("terminal-claims");
+                if mode == "drain-action-claim" {
+                    tokio::select! {
+                        result = &mut run => panic!("run stopped before private Actions claim: {result:?}"),
+                        () = wait_for_marker(dir.path(), "terminal-claims") => {}
+                    }
+                }
                 std::fs::write(dir.path().join("peer-exit"), []).unwrap();
                 assert!(matches!(
                     run.await.unwrap(),
@@ -633,6 +660,12 @@ Some("owned-child-deadline") => {
                         ..
                     })
                 ));
+                if mode == "drain-action-claim" {
+                    let native = std::fs::read_to_string(dir.path().join("reply-written")).unwrap();
+                    assert_eq!(std::fs::read_to_string(claim).unwrap(), format!("{native}\n"));
+                } else {
+                    assert!(!claim.exists());
+                }
                 let state = shared.lock().unwrap();
                 let events: Vec<Value> = state
                     .event_log

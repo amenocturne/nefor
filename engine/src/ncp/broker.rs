@@ -43,8 +43,8 @@ use super::executor_boot::{
     REGISTER_PEER, SEED_LOG, SEED_OUTCOME, SEED_UNAVAILABLE,
 };
 use super::executor_delivery::{
-    ActionScope, DeliveryAdmission, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER,
-    DELIVERY_OUTCOME,
+    decode_native_terminal, ActionDrainFrame, ActionScope, DeliveryAdmission, DeliveryRequest,
+    DeliveryResponse, DirectedDelivery, ACTION_DRAIN, DELIVER, DELIVERY_OUTCOME,
 };
 use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
 use super::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG, PEER_INPUT};
@@ -524,8 +524,16 @@ enum VoluntaryShutdown {
         request_id: NonZeroU64,
         through: usize,
         deadline: Instant,
+        actions: ActionDrain,
     },
     Finished,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActionDrain {
+    None,
+    Waiting,
+    EndSent,
 }
 
 struct OwnedExecutor {
@@ -551,11 +559,15 @@ struct ConfigRuntime {
 struct ActionRegistrations {
     last_dispatched: Option<NonZeroU64>,
     pending: HashMap<NonZeroU64, RegisteredAction>,
+    ready: VecDeque<(NonZeroU64, String)>,
+    ready_bytes: usize,
 }
 
 struct RegisteredAction {
     scope: ActionScope,
     peer: ConnectionId,
+    name: PluginName,
+    captured: bool,
 }
 
 impl ActionRegistrations {
@@ -591,6 +603,8 @@ impl ActionRegistrations {
             RegisteredAction {
                 scope,
                 peer: writer.connection,
+                name: target.clone(),
+                captured: false,
             },
         );
         if writer
@@ -607,24 +621,71 @@ impl ActionRegistrations {
         DeliveryAdmission::Delivered
     }
 
-    fn retire(&mut self, shared: &Mutex<BrokerShared>, target: &PluginName, scope: &ActionScope) {
+    fn retire(&mut self, target: &PluginName, scope: &ActionScope) {
         let Some(sequence) = scope.native_id.sequence() else {
             return;
         };
-        let guard = lock_shared(shared);
-        if self.pending.get(&sequence).is_some_and(|entry| {
-            &entry.scope == scope
-                && guard
-                    .conns
-                    .get(target)
-                    .is_some_and(|writer| writer.connection == entry.peer)
-        }) {
+        if self
+            .pending
+            .get(&sequence)
+            .is_some_and(|entry| &entry.scope == scope && &entry.name == target)
+        {
             self.pending.remove(&sequence);
+            if let Some(index) = self.ready.iter().position(|(id, _)| *id == sequence) {
+                if let Some((_, line)) = self.ready.remove(index) {
+                    self.ready_bytes -= line.len();
+                }
+            }
         }
     }
 
     fn forget_peer(&mut self, connection: ConnectionId) {
-        self.pending.retain(|_, entry| entry.peer != connection);
+        // EOF settles the source, not a result already taken from its FIFO.
+        self.pending
+            .retain(|_, entry| entry.peer != connection || entry.captured);
+    }
+
+    fn observe(&mut self, connection: ConnectionId, line: &str) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let Some((id, outcome)) = decode_native_terminal(line) else {
+            return;
+        };
+        let Some(entry) = self.pending.get_mut(&id).filter(|entry| {
+            entry.peer == connection && entry.scope.drain_terminal && !entry.captured
+        }) else {
+            return;
+        };
+        let frame = ActionDrainFrame::Terminal {
+            scope: entry.scope.clone(),
+            peer: entry.name.clone(),
+            outcome,
+        };
+        let line = match frame.encode() {
+            Ok(line)
+                if self.ready_bytes.saturating_add(line.len())
+                    <= crate::ncp::connection::MAX_LINE_BYTES =>
+            {
+                line
+            }
+            _ => {
+                // The first valid terminal exhausted our bounded buffer. It
+                // stays unknown; a smaller later duplicate cannot replace it.
+                self.pending.remove(&id);
+                return;
+            }
+        };
+        entry.captured = true;
+        self.ready_bytes += line.len();
+        self.ready.push_back((id, line));
+    }
+
+    fn take_terminal(&mut self) -> Option<String> {
+        let (id, line) = self.ready.pop_front()?;
+        self.ready_bytes -= line.len();
+        self.pending.remove(&id);
+        Some(line)
     }
 }
 
@@ -1425,15 +1486,41 @@ impl Broker {
             let (bytes, input) = replay.input.pop_front().expect("checked front");
             replay.input_bytes -= bytes;
             (input.encode(), None)
+        } else if cutoff.is_some_and(|through| replay.marker_sent && replay.sent >= through) {
+            let VoluntaryShutdown::Awaiting {
+                request_id,
+                through,
+                deadline,
+                ref mut actions,
+            } = executor.shutdown
+            else {
+                return;
+            };
+            if *actions != ActionDrain::Waiting || Instant::now() >= deadline {
+                return;
+            }
+            let Some(state) = executor.config_runtime.as_mut() else {
+                return;
+            };
+            let line = match state.actions.take_terminal() {
+                Some(line) => Ok(line),
+                None if state.actions.pending.is_empty() => {
+                    *actions = ActionDrain::EndSent;
+                    ActionDrainFrame::End {
+                        request_id,
+                        through,
+                    }
+                    .encode()
+                }
+                None => return,
+            };
+            (line, None)
         } else {
             let frame = if replay.sent == replay.through && !replay.marker_sent {
                 LogFrame::SnapshotEnd {
                     through: replay.through,
                 }
             } else {
-                if cutoff.is_some_and(|through| replay.sent >= through) {
-                    return;
-                }
                 let Some(row) = lock_shared(&self.shared)
                     .event_log
                     .get(replay.sent)
@@ -1758,6 +1845,27 @@ impl Broker {
         let detached = self.host.is_none();
         let owned_connection = self.executor.as_ref().map(|executor| executor.connection);
         let accepted = &mut self.accepted_ingress_remaining;
+        // Mirror only registered terminals before the cutoff: an ordinary
+        // peer batch already queued to Lua may be suppressed by shutdown.
+        let mut action_input = self.executor.as_mut().and_then(|executor| {
+            if !self
+                .conns_by_id
+                .get(&executor.connection)
+                .is_some_and(|record| !record.closing)
+            {
+                return None;
+            }
+            let deadline = match executor.shutdown {
+                VoluntaryShutdown::Unrequested if accepted.is_none() => None,
+                VoluntaryShutdown::Awaiting {
+                    actions: ActionDrain::Waiting,
+                    deadline,
+                    ..
+                } => Some(deadline),
+                _ => return None,
+            };
+            Some((&mut executor.config_runtime.as_mut()?.actions, deadline))
+        });
         let mut sort = |conns: &HashMap<ConnectionId, ConnectionRecord>,
                         batched: &mut Vec<(ConnectionId, PluginName, Vec<String>)>,
                         closed: &mut Vec<(ConnectionId, ReaderEnd)>,
@@ -1774,6 +1882,15 @@ impl Broker {
             let Some(record) = conns.get(&id) else {
                 return;
             };
+            if let ConnectionInbound::Line(line) = &msg {
+                if owned_connection != Some(id) {
+                    if let Some((actions, deadline)) = &mut action_input {
+                        if deadline.is_none_or(|at| Instant::now() < at) {
+                            actions.observe(id, line);
+                        }
+                    }
+                }
+            }
             match msg {
                 ConnectionInbound::Line(line)
                     if admit
@@ -1855,8 +1972,8 @@ impl Broker {
                             if let Some(executor) =
                                 self.executor.as_mut().filter(|exec| exec.connection == id)
                             {
-                                if matches!(executor.shutdown, VoluntaryShutdown::Awaiting { request_id, deadline, .. }
-                if request_id == finished.request_id && Instant::now() < deadline)
+                                if matches!(executor.shutdown, VoluntaryShutdown::Awaiting { request_id, deadline, actions, .. }
+                if request_id == finished.request_id && Instant::now() < deadline && actions != ActionDrain::Waiting)
                                 {
                                     executor.shutdown = VoluntaryShutdown::Finished;
                                 }
@@ -1903,6 +2020,7 @@ impl Broker {
                         EXECUTOR_APPEND_OUTCOME
                         | EXECUTOR_LOG
                         | PEER_INPUT
+                        | ACTION_DRAIN
                         | BOOT_READY
                         | BOOT_ACCEPTED
                         | SEED_LOG
@@ -2093,7 +2211,7 @@ impl Broker {
                     state.actions.deliver(&self.shared, target, scope, payload)
                 }
                 DirectedDelivery::RetireAction { scope } => {
-                    state.actions.retire(&self.shared, &target, &scope);
+                    state.actions.retire(&target, &scope);
                     DeliveryAdmission::Delivered
                 }
             }
@@ -2495,17 +2613,37 @@ impl Broker {
                     .executor
                     .as_mut()
                     .filter(|exec| exec.connection == connection)?;
+                let draining_actions = executor.config_runtime.as_mut().is_some_and(|state| {
+                    state
+                        .actions
+                        .pending
+                        .retain(|_, entry| entry.scope.drain_terminal);
+                    !state.actions.pending.is_empty()
+                });
                 executor.shutdown = VoluntaryShutdown::Awaiting {
                     request_id,
                     through,
                     deadline,
+                    actions: if draining_actions {
+                        ActionDrain::Waiting
+                    } else {
+                        ActionDrain::None
+                    },
                 };
                 self.accepted_ingress_remaining = Some(0);
                 use std::sync::atomic::Ordering;
                 self.exit_code_slot.store(request.code, Ordering::SeqCst);
                 self.exit_fired.store(true, Ordering::SeqCst);
                 tracing::debug!(?connection, %request_id, "owned Lua shutdown accepted");
-                self.reply_executor_shutdown(connection, request_id, ShutdownAdmission::Accepted);
+                self.reply_executor_shutdown(
+                    connection,
+                    request_id,
+                    if draining_actions {
+                        ShutdownAdmission::AcceptedDrainingActions
+                    } else {
+                        ShutdownAdmission::Accepted
+                    },
+                );
                 Some((request, deadline))
             }
         }
@@ -3697,14 +3835,76 @@ mod tests {
             "enqueue refusal must roll back registration"
         );
 
-        let (_live, transport) = make_transport();
-        broker.attach_managed_transport(transport, pn("peer"), false);
-        broker.accepted_ingress_remaining = Some(0);
-        submit(&mut broker, request(9, 4, 4));
-        assert!(
-            slots(&broker).is_empty(),
-            "cutoff must refuse even a connected writer"
+        let (mut original_peer, transport) = make_transport();
+        let (original, _) = broker.attach_managed_transport(transport, pn("peer"), false);
+        let mut opted_in = request(9, 4, 4);
+        if let DirectedDelivery::Action { scope, .. } = &mut opted_in.delivery {
+            scope.drain_terminal = true;
+        }
+        submit(&mut broker, opted_in);
+        assert!(matches!(
+            receipt(&mut owner).await,
+            DeliveryAdmission::Delivered
+        ));
+        assert!(recv_line(&mut original_peer)
+            .await
+            .unwrap()
+            .contains("native-action-4"));
+        let (_replacement_peer, transport) = make_transport();
+        let (replacement, _) = broker.attach_managed_transport(transport, pn("peer"), false);
+        assert_ne!(original, replacement);
+        assert!(broker
+            .accept_shutdown(ShutdownSignal::Executor {
+                connection,
+                request_id: NonZeroU64::new(10).unwrap(),
+                request: ShutdownRequest {
+                    code: 0,
+                    reason: "test".into(),
+                    grace_ms: 2000
+                },
+            })
+            .is_some());
+        let admission = recv_line(&mut owner).await.unwrap();
+        assert!(matches!(
+            ShutdownResponse::decode(&admission).unwrap().admission,
+            ShutdownAdmission::AcceptedDrainingActions
+        ));
+        submit(&mut broker, request(11, 5, 5));
+        assert_eq!(
+            slots(&broker).len(),
+            1,
+            "cutoff must refuse fresh invocations"
         );
+        let terminal = |output: &str| {
+            ConnectionInbound::Line(PluginOutgoing::event(
+            json!({ "kind": "capability.result", "id": "native-action-4", "output": output })
+                .as_object().unwrap().clone()
+        ).to_line())
+        };
+        broker.dispatch_inbound_batch(Some((replacement, terminal("wrong connection"))), 0);
+        broker.pump_replay();
+        assert_eq!(slots(&broker).len(), 1);
+        broker.handle_exit(original, ExitOutcome::CleanExit).await;
+        broker.dispatch_inbound_batch(Some((original, terminal("actual"))), 0);
+        broker.handle_reader_closed(original, ReaderEnd::Eof).await;
+        broker.pump_replay();
+        let line = recv_line(&mut owner).await.unwrap();
+        let expected_scope = scope(4);
+        match ActionDrainFrame::decode(&line).unwrap() {
+            ActionDrainFrame::Terminal {
+                scope,
+                peer,
+                outcome,
+            } => {
+                assert_eq!(peer, pn("peer"));
+                let mut expected = expected_scope;
+                expected.drain_terminal = true;
+                assert!(scope == expected);
+                assert_eq!(json!(outcome), json!({"output":"actual"}));
+            }
+            _ => panic!("expected a terminal"),
+        }
+        assert!(slots(&broker).is_empty());
         assert!(lock_shared(&shared).event_log.is_empty());
     }
 

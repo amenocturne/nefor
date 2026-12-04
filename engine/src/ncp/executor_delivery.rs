@@ -40,20 +40,22 @@ impl DirectedDelivery {
 
 /// The accepting actor's scope. Neither this control nor the native payload
 /// supplies a connection identity; the broker binds it at enqueue.
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ActionScope {
     pub actor: PluginName,
     pub caller: PluginName,
     pub action_id: ActionId,
     pub native_id: NativeActionId,
+    #[serde(default)]
+    pub drain_terminal: bool,
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct ActionId(String);
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct NativeActionId(String);
 
@@ -163,5 +165,80 @@ impl DeliveryResponse {
             return None;
         }
         serde_json::from_value(Value::Object(body)).ok()
+    }
+}
+
+// A native terminal carries only its native ID and outcome. All other
+// correlation is recovered from the broker's enqueue registration.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub(crate) enum TerminalOutcome {
+    Output(Output),
+    Error(Failure),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Output {
+    output: Value,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Failure {
+    error: String,
+}
+
+pub(super) fn decode_native_terminal(line: &str) -> Option<(NonZeroU64, TerminalOutcome)> {
+    let Body::Event(mut body) = PluginOutgoing::parse_line(line).ok()?.body else {
+        return None;
+    };
+    if body.remove("kind")?.as_str()? != "capability.result" {
+        return None;
+    }
+    let id: NativeActionId = serde_json::from_value(body.remove("id")?).ok()?;
+    Some((
+        id.sequence()?,
+        serde_json::from_value(Value::Object(body)).ok()?,
+    ))
+}
+
+pub(super) const ACTION_DRAIN: &str = "engine.executor.action_drain";
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ActionDrainFrame {
+    Terminal {
+        scope: ActionScope,
+        peer: PluginName,
+        outcome: TerminalOutcome,
+    },
+    End {
+        request_id: NonZeroU64,
+        through: usize,
+    },
+}
+
+impl ActionDrainFrame {
+    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+        let body = Map::from_iter([
+            ("kind".into(), ACTION_DRAIN.into()),
+            ("drain".into(), serde_json::json!(self)),
+        ]);
+        executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
+    }
+
+    pub(crate) fn decode(line: &str) -> Option<Self> {
+        let env = Envelope::parse_line(line).ok()?;
+        let Body::Event(mut body) = env.body else {
+            return None;
+        };
+        if env.from != PluginName::engine()
+            || body.remove("kind")?.as_str()? != ACTION_DRAIN
+            || body.len() != 1
+        {
+            return None;
+        }
+        serde_json::from_value(body.remove("drain")?).ok()
     }
 }
