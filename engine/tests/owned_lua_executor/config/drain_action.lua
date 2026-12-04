@@ -5,7 +5,7 @@ local ncp, actor = require('core.ncp'), require('core.actor')
 local envelope = require('core.envelope')
 local registered
 local function mark_claim(scope, outcome)
-    assert(mode == 'drain-action-claim' or mode == 'drain-action-gap' or mode == 'drain-action-callback-error', 'invalid terminal reached the Actions waiter')
+    assert(mode == 'drain-action-claim' or mode == 'drain-action-post-sync-error' or mode == 'drain-action-gap' or mode == 'drain-action-callback-error', 'invalid terminal reached the Actions waiter')
     assert(scope.actor == 'actions' and scope.caller == 'fixture-caller')
     assert(scope.action_id == 'write-once' and scope.native_id == registered)
     assert(outcome.output == 'written' and outcome.error == nil)
@@ -24,6 +24,13 @@ end
 local actions = require('libs.actions.actor').new {
     name = 'actions', on_loss = function() end,
     on_drain_receipt = function(position)
+        if mode == 'drain-action-post-sync-error' then
+            -- Sessions has synced; fail the consumer before acknowledging it.
+            local release
+            repeat release = io.open(dir .. '/peer-exit', 'r') until release
+            release:close()
+            error('fixture lost receipt observation after Sessions sync')
+        end
         local file = assert(io.open(dir .. '/terminal-receipt', 'w'))
         assert(file:write(position, '\n'))
         assert(file:close())

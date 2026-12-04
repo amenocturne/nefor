@@ -310,6 +310,8 @@ Some("owned-child-deadline") => {
                 "live_subscription.lua"
             } else if mode.starts_with("shutdown-") {
                 "shutdown.lua"
+            } else if mode == "drain-action-reopen" {
+                "drain_reopen.lua"
             } else if mode.starts_with("drain-action-") {
                 "drain_action.lua"
             } else if mode == "actor-turn" {
@@ -372,6 +374,9 @@ Some("owned-child-deadline") => {
             Ok(LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof)))
                 if mode != "shutdown-real" => {}
             Err(error) => {
+                if mode == "drain-action-reopen" {
+                    std::fs::write(dir.join("reopen-error"), error.to_string()).unwrap();
+                }
                 eprintln!("{error}");
                 std::process::exit(25);
             }
@@ -573,11 +578,26 @@ Some("owned-child-deadline") => {
             "ready_ok"
         );
         send(json!({"kind":"basic-tools.hello"}));
+        if mode == "drain-action-reopen" {
+            // Read through actual shutdown EOF; an invocation is evidence even
+            // if it would fail before producing a second effect.
+            let mut trace = String::new();
+            loop {
+                let line = read();
+                if line.is_empty() {
+                    break;
+                }
+                trace.push_str(&line);
+            }
+            std::fs::write(dir.join("reopen-peer-trace"), trace).unwrap();
+            return;
+        }
         let request: Value = serde_json::from_str(&read()).unwrap();
         let body = &request["body"];
         assert_eq!(body["kind"], "basic-tools.capability.invoke");
         assert_eq!(body["capability"], "write_file");
         let id = body["id"].as_str().filter(|id| !id.is_empty()).unwrap();
+        std::fs::write(dir.join("peer-invocation"), &request.to_string()).unwrap();
         let path = dir.join("effect");
         assert_eq!(body["args"]["path"], path.to_str().unwrap());
         assert_eq!(body["args"]["new_string"], "written");
@@ -626,6 +646,7 @@ Some("owned-child-deadline") => {
             "drain-action-live",
             "drain-action-cutoff",
             "drain-action-claim",
+            "drain-action-post-sync-error",
             "drain-action-invalid",
             "drain-action-gap",
             "drain-action-callback-error",
@@ -681,7 +702,7 @@ Some("owned-child-deadline") => {
                 std::fs::write(dir.path().join("peer-exit"), []).unwrap();
                 let stop = run.await.unwrap();
                 let BrokerStopReason::ExecutorEnded(outcome) = stop else { panic!("{stop:?}"); };
-                let should_finish = !matches!(mode, "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
+                let should_finish = !matches!(mode, "drain-action-post-sync-error" | "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
                 assert_eq!(outcome.host_finished, should_finish, "{mode}: {outcome:?}");
                 if mode == "drain-action-deadline" {
                     assert!(outcome.forced);
@@ -690,7 +711,7 @@ Some("owned-child-deadline") => {
                     assert_eq!(outcome.outcome, Some(ExitOutcome::CleanExit));
                     assert!(!outcome.forced);
                 }
-                if mode == "drain-action-claim" {
+                if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error") {
                     let native = std::fs::read_to_string(dir.path().join("reply-written")).unwrap();
                     assert_eq!(std::fs::read_to_string(claim).unwrap(), format!("{native}\n"));
                 } else {
@@ -711,7 +732,8 @@ Some("owned-child-deadline") => {
                     .map(|entry| entry.unwrap().path())
                     .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
                     .expect("a real session journal was opened");
-                let journal_text = std::fs::read_to_string(journal).unwrap();
+                let journal_path = journal.clone();
+                let journal_text = std::fs::read_to_string(&journal).unwrap();
                 let mut lines = journal_text.lines();
                 let header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
                 assert_eq!(header["_session"], true);
@@ -738,6 +760,13 @@ Some("owned-child-deadline") => {
                        "id":"write-once", "output":"written"}}));
                     assert_eq!(saved, results);
                     assert!(!dir.path().join("ordinary-result").exists());
+                } else if mode == "drain-action-post-sync-error" {
+                    assert_eq!(outcome.outcome, Some(ExitOutcome::ExitCode(25)));
+                    assert!(!outcome.forced);
+                    assert_eq!(results.len(), 1);
+                    assert_eq!(saved, results);
+                    assert!(!dir.path().join("terminal-receipt").exists());
+                    assert!(!dir.path().join("ordinary-result").exists());
                 } else if mode == "drain-action-gap" {
                     assert_eq!(results.len(), 1, "the broker receipt precedes journal gap detection");
                     assert!(saved.is_empty());
@@ -748,7 +777,7 @@ Some("owned-child-deadline") => {
                 if mode == "drain-action-live" {
                     assert_eq!(results.len(), 1);
                     assert_eq!(results[0]["body"]["output"], "written");
-                } else if !matches!(mode, "drain-action-claim" | "drain-action-gap") {
+                } else if !matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | "drain-action-gap") {
                     assert!(
                         results.is_empty(),
                         "an unconfirmed action must not acquire a result from shutdown or OS wait"
@@ -763,10 +792,134 @@ Some("owned-child-deadline") => {
                     "ok: {mode}: one write, {} broker results, {} session results; {outcome:?}",
                     results.len(), saved.len()
                 );
+                let result_payload = if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error") {
+                    Some(state.event_log.iter().find(|row| {
+                        serde_json::from_str::<Value>(&row.payload).unwrap()["body"]["kind"] == "action.result"
+                    }).unwrap().payload.clone())
+                } else {
+                    None
+                };
+                drop(state);
+                if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | "drain-action-gap" | "drain-action-deadline") {
+                    reopen_action_journal(dir.path(), &journal_path, &journal_text, result_payload).await;
+                }
+
             })
             .await
             .unwrap();
         }
+    }
+
+    async fn reopen_action_journal(
+        dir: &std::path::Path,
+        journal: &std::path::Path,
+        text: &str,
+        result: Option<String>,
+    ) {
+        let reopen = dir.join("reopen");
+        let root = reopen.join("journal");
+        std::fs::create_dir_all(&root).unwrap();
+        let copied = root.join(journal.file_name().unwrap());
+        std::fs::copy(journal, &copied).unwrap();
+        assert_eq!(std::fs::read(&copied).unwrap(), text.as_bytes());
+        // Selection supplies only the ordinary session ID; no result, broker
+        // snapshot, effect file or receipt is copied into the session root.
+        std::fs::write(
+            reopen.join("selection"),
+            journal.file_stem().unwrap().as_encoded_bytes(),
+        )
+        .unwrap();
+        let original_effect = dir.join("effect");
+        let invocation = std::fs::read(dir.join("peer-invocation")).unwrap();
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
+        let stop = broker
+            .run_with_config_boot(
+                name("config-lua"),
+                delivery_config(&reopen, "drain-action-reopen"),
+                vec![],
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "strict reopen: {error:?}; child: {:?}",
+                    std::fs::read_to_string(reopen.join("reopen-error"))
+                )
+            });
+        let BrokerStopReason::ExecutorEnded(outcome) = stop else {
+            panic!("{stop:?}");
+        };
+        assert!(
+            outcome.host_finished
+                && !outcome.forced
+                && outcome.outcome == Some(ExitOutcome::CleanExit),
+            "strict reopen: {outcome:?}"
+        );
+        let saved: Vec<Value> = text
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let expected_request = saved
+            .iter()
+            .map(|row| row["payload"].as_str().unwrap())
+            .find(|payload| {
+                serde_json::from_str::<Value>(payload).unwrap()["body"]["kind"] == "action.request"
+            })
+            .unwrap();
+        let evidence: Value =
+            serde_json::from_slice(&std::fs::read(reopen.join("reopened")).unwrap()).unwrap();
+        assert_eq!(evidence["replayed"], saved.len());
+        assert_eq!(
+            evidence["requests"],
+            json!([{"payload":expected_request,"historical":true}])
+        );
+        let expected_results: Vec<_> = result
+            .iter()
+            .map(|payload| json!({"payload":payload,"historical":true}))
+            .collect();
+        if result.is_some() {
+            assert_eq!(evidence["results"], json!(expected_results));
+        } else {
+            assert!(evidence.get("results").is_none());
+        }
+        let state = shared.lock().unwrap();
+        for (row, saved) in state.event_log.iter().zip(&saved) {
+            assert!(row.historical);
+            assert_eq!(row.payload, saved["payload"].as_str().unwrap());
+        }
+        assert_eq!(
+            state.event_log.iter().filter(|row| row.historical).count(),
+            saved.len()
+        );
+        for row in state.event_log.iter().skip(saved.len()) {
+            let env: Value = serde_json::from_str(&row.payload).unwrap();
+            assert!(
+                !matches!(
+                    env["body"]["kind"].as_str(),
+                    Some("action.request" | "action.result" | "engine.actor_handler_failed")
+                ),
+                "unexpected live row  {env}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(reopen.join("reopen-peer-trace")).unwrap(),
+            b""
+        );
+        assert_eq!(
+            std::fs::read(dir.join("peer-invocation")).unwrap(),
+            invocation
+        );
+        assert_eq!(std::fs::read(original_effect).unwrap(), b"written");
+        assert!(!reopen.join("effect").exists());
+        assert_eq!(std::fs::read(journal).unwrap(), text.as_bytes());
+        let reopened_bytes = std::fs::read(copied).unwrap();
+        assert!(
+            reopened_bytes.starts_with(text.as_bytes()),
+            "reopen changed saved bytes"
+        );
+        println!("ok: strict journal-only reopen: {} historical rows, {} action results, zero new peer invocations; saved bytes unchanged", saved.len(), expected_results.len());
     }
 
     async fn real_shutdown() {
