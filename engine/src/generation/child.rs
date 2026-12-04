@@ -1,6 +1,10 @@
 //! Select the Lua entry point and configuration for the re-executed child.
 
-use std::{num::NonZeroUsize, path::PathBuf, time::Duration};
+use std::{
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{ensure, Context, Result};
 use nefor::{
@@ -14,7 +18,7 @@ use nefor::{
 pub(super) fn run(
     runtime: &tokio::runtime::Runtime,
     engine_executable: PathBuf,
-    config_dir: PathBuf,
+    config_dir: &Path,
     data_dir: DataDir,
     argv: &[String],
 ) -> Result<i32> {

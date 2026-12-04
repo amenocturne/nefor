@@ -611,6 +611,22 @@ no certificates and reports errors, provider startup fails visibly. Hostname
 and certificate-chain validation remain enabled. This is provider mechanism,
 not engine or Lua policy, and there is no custom-PEM configuration surface.
 
+### Opt-in standalone Lua executor
+
+The unshipped private broker takes an explicit child command:
+`<executor> --private-executor-child-v1 <revision> <engine> <config> <data> -- <lua argv…>`.
+The caller stages and vets the binaries and sets the cwd and environment. The
+broker checks that the two executable paths are canonical, absolute, and
+refer to distinct executable files; both private programs require their exact
+build revision before entering the runtime. The legacy engine path is passed
+through for `nefor.engine.executable()` (for example, to locate plugins relative
+to the installed engine). It is not invoked as the child. Native modules
+loaded by the child resolve Lua symbols from the child executable itself.
+
+The private programs use the existing detached child transport, broker loop,
+canonical log, and generation status report. The public CLI and legacy private
+roles on `nefor` remain available; no installer or wrapper selects the pair yet.
+
 ### Asynchronous engine callbacks
 
 The broker drives one event loop and owns the canonical in-memory log in both

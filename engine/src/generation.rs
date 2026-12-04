@@ -6,9 +6,9 @@ mod launch;
 
 use launch::CHILD;
 
-use std::{env, path::PathBuf};
+use std::env;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use nefor::paths::DataDir;
 
 const BROKER: &str = "--private-generation-v1";
@@ -26,33 +26,26 @@ enum Role {
 
 impl Entry {
     pub(crate) fn detect() -> Result<Option<Self>> {
-        let mut args = env::args_os().skip(1);
+        let mut args = launch::private_args();
         let role = match args.next().as_deref().and_then(|arg| arg.to_str()) {
             Some(BROKER) => Role::Broker,
             Some(CHILD) => Role::Child,
             _ => return Ok(None),
         };
-        let args = args
-            .map(|arg| arg.into_string().ok().context("non-UTF-8 private argv"))
-            .collect::<Result<Vec<_>>>()?;
+        let args = launch::utf8_args(args)?;
         Ok(Some(Self { role, args }))
     }
 
     pub(crate) fn run(self) -> Result<i32> {
-        let [revision, config, data, separator, argv @ ..] = self.args.as_slice() else {
+        let [revision, inputs @ ..] = self.args.as_slice() else {
             anyhow::bail!("expected private revision, config dir, data dir and --");
         };
-        ensure!(separator == "--", "expected private argv separator");
+        let (inputs, argv) = launch::Inputs::parse(inputs)?;
         ensure!(
-            launch::matches_revision(revision),
+            matches_revision(revision),
             "private launch revision does not match this engine"
         );
-        let config_dir = PathBuf::from(config);
-        let data_dir = DataDir::new(PathBuf::from(data));
-        ensure!(
-            config_dir.is_absolute() && data_dir.as_path().is_absolute(),
-            "private launch requires absolute config and data directories"
-        );
+
         let report = match self.role {
             Role::Broker => Some(broker::take_report_file()?),
             Role::Child => None,
@@ -61,8 +54,9 @@ impl Entry {
         // The selected paths are also visible to Lua's native subprocesses.
         // SAFETY: this entry runs before creating the runtime or any threads.
         unsafe {
-            launch::export_paths(&config_dir, data_dir.as_path());
+            launch::export_paths(inputs.config, inputs.data);
         }
+        let data_dir = DataDir::new(inputs.data.to_path_buf());
         let log_cli = crate::cli::Cli {
             config: None,
             data_dir: None,
@@ -77,7 +71,16 @@ impl Entry {
         if let Some(output) = report {
             broker::run(&runtime, &engine_executable, self.args, output)
         } else {
-            child::run(&runtime, engine_executable, config_dir, data_dir, argv)
+            child::run(&runtime, engine_executable, inputs.config, data_dir, argv)
         }
     }
+}
+
+fn matches_revision(revision: &str) -> bool {
+    let version = env!("NEFOR_FULL_VERSION");
+    matches!(revision.len(), 40 | 64)
+        && revision
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && (version == revision || version.ends_with(&format!("-g{revision}")))
 }

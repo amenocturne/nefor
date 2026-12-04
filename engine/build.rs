@@ -13,10 +13,16 @@ use std::process::Command;
 fn main() {
     // Ordinary native Lua modules resolve their Lua ABI against the host executable.
     // Keep this generic: compositions choose which modules to load.
-    match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("linux") => println!("cargo:rustc-link-arg-bin=nefor=-Wl,--export-dynamic"),
-        Ok("macos") => println!("cargo:rustc-link-arg-bin=nefor=-Wl,-export_dynamic"),
-        _ => {}
+    let export_dynamic = match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("linux") => Some("-Wl,--export-dynamic"),
+        Ok("macos") => Some("-Wl,-export_dynamic"),
+        _ => None,
+    };
+    if let Some(flag) = export_dynamic {
+        println!("cargo:rustc-link-arg-bin=nefor={flag}");
+        if std::env::var_os("CARGO_FEATURE_PRIVATE_EXECUTOR").is_some() {
+            println!("cargo:rustc-link-arg-bin=nefor-private-executor={flag}");
+        }
     }
 
     // Linked worktrees split per-worktree HEAD/index state from common refs.
@@ -46,6 +52,10 @@ fn main() {
         .ok()
         .filter(|rev| matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit()))
         .or_else(|| git_output(&["rev-parse", "--verify", "HEAD"]));
+    println!(
+        "cargo:rustc-env=NEFOR_PRIVATE_REVISION={}",
+        commit.as_deref().unwrap_or("")
+    );
     // Keep labels that already identify this exact commit intact.
     let full_version = match commit {
         Some(commit) if version != commit && !version.ends_with(&format!("-g{commit}")) => {

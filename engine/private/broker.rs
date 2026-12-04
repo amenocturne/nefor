@@ -1,4 +1,4 @@
-//! Private proof driver. The caller vets the staged engine and supplies its
+//! Private proof driver. The caller vets the staged executables and supplies its
 //! canonical command vector, cwd and environment; no installation is discovered.
 
 #[cfg(unix)]
@@ -9,54 +9,38 @@ mod broker;
 mod log;
 
 #[cfg(unix)]
+#[path = "identity.rs"]
+mod identity;
+
+#[cfg(unix)]
 #[path = "../src/generation/launch.rs"]
 mod launch;
 
 #[cfg(unix)]
 fn run() -> anyhow::Result<i32> {
-    use anyhow::{ensure, Context};
-    use std::{env, os::unix::fs::PermissionsExt, path::Path};
+    use anyhow::ensure;
+    use std::{env, path::Path};
 
-    let command = env::args_os()
-        .skip(1)
-        .map(|arg| arg.into_string().ok().context("non-UTF-8 private argv"))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let [engine, role, revision, config, data, separator, ..] = command.as_slice() else {
-        anyhow::bail!("expected absolute engine, child role, revision, config, data and --");
+    let command = launch::utf8_args(launch::private_args())?;
+    let [executor, role, revision, engine, inputs @ ..] = command.as_slice() else {
+        anyhow::bail!("expected absolute executor, child role, revision, engine identity, config, data and --");
     };
+    ensure!(role == launch::CHILD, "expected private child role");
+    identity::require_revision(revision)?;
+    let child = identity::executable(Path::new(executor))?;
+    let identity = identity::executable(Path::new(engine))?;
+    identity::not_self(&child)?;
+    identity::not_self(&identity)?;
     ensure!(
-        role == launch::CHILD && separator == "--",
-        "expected private child role and argv separator"
+        identity::distinct(&child, &identity),
+        "private executor and engine identity must be distinct"
     );
-    ensure!(
-        launch::matches_revision(revision),
-        "private launch revision does not match this broker"
-    );
-    let engine = Path::new(engine);
-    ensure!(
-        engine.is_absolute() && engine.canonicalize()?.as_os_str() == engine.as_os_str(),
-        "private child engine must be an absolute canonical executable"
-    );
-    let metadata = engine.metadata()?;
-    ensure!(
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
-        "private child engine is not an executable file"
-    );
-    ensure!(
-        engine != env::current_exe()?.canonicalize()?,
-        "private child cannot be this broker"
-    );
-    ensure!(
-        Path::new(config).is_absolute() && Path::new(data).is_absolute(),
-        "private launch requires absolute config and data directories"
-    );
+    let (inputs, _argv) = launch::Inputs::parse(inputs)?;
 
     let report = broker::take_report_file()?;
     // SAFETY: no runtime or threads have been started.
-    unsafe { launch::export_paths(Path::new(config), Path::new(data)) };
-    log::init(&log::resolve(None, Path::new(data), |key| {
-        env::var(key).ok()
-    }))?;
+    unsafe { launch::export_paths(inputs.config, inputs.data) };
+    log::init(&log::resolve(None, inputs.data, |key| env::var(key).ok()))?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

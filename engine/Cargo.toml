@@ -28,12 +28,20 @@ tiny_http = "0.12"
 default = ["embedded-lua"]
 embedded-lua = ["dep:mlua"]
 private-broker = []
+private-executor = ["embedded-lua"]
 full-tests = ["embedded-lua"]
 
 [[bin]]
 name = "nefor-private-broker"
 path = "private/broker.rs"
 required-features = ["private-broker"]
+test = false
+bench = false
+
+[[bin]]
+name = "nefor-private-executor"
+path = "private/executor.rs"
+required-features = ["private-executor"]
 test = false
 bench = false
 
