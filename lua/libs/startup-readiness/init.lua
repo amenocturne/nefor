@@ -119,6 +119,7 @@ local function new_barrier(opts)
   local function timeout()
     if settled then return end
     settled = true
+    if opts.before_timeout and opts.before_timeout() then return end
     local state = snapshot()
     local message = "startup readiness timed out; missing plugin hello(s): "
       .. join(state.missing_plugins)

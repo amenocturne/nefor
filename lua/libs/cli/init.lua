@@ -209,7 +209,11 @@ function M.start(opts)
     session_id = initial_session_id
     stderr("session_id: " .. tostring(session_id) .. "\n")
   end
-  return request_id
+  return request_id, nil, function(message)
+    if phase == "starting" then
+      finish { status = "error", error = { code = "startup_failure", message = message } }
+    end
+  end
 end
 
 return M

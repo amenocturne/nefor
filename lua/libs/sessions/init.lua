@@ -724,7 +724,7 @@ local function new(options, test_hooks)
   ---@param target_session_id string
   ---@param request_id string|nil
   ---@param resume_id string|nil Opening identity supplied by the startup composition, if already allocated.
-  local function open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import)
+  local function open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
     if not valid_opening_ids("resume", target_session_id, request_id, resume_id) then return nil end
     -- Cooperative cold readers can now use the same progress frames. Seeded
     -- private import returns before publishing any cooperative replay.
@@ -807,17 +807,29 @@ local function new(options, test_hooks)
         return nil
       end
     end
-    state.current_session_id = target_session_id
-    state.current_session_path = acquired.path
-    state.writer_opening_id = writer_opening_id
-    state.current_session_file = fh
-    state.should_prune_session = not had_content
-
+    local function activate_writer()
+      state.current_session_id = target_session_id
+      state.current_session_path = acquired.path
+      state.writer_opening_id = writer_opening_id
+      state.current_session_file = fh
+      state.should_prune_session = not had_content
+    end
     if validate_import then
-      nefor.engine.send(import_start)
-      nefor.engine.send(import_done)
+      local function activate()
+        activate_writer()
+        nefor.engine.send(import_start)
+        nefor.engine.send(import_done)
+      end
+      if defer_activation then
+        -- The broker accepts seed only at boot, but the writer and opening
+        -- facts need not become live until composition prerequisites settle.
+        defer_activation(activate, function() fh:close() end)
+      else
+        activate()
+      end
       return target_session_id
     end
+    activate_writer()
     resume_id = resume_id or uuid_v4()
     if plan then
       if plan.receipts then
@@ -894,7 +906,7 @@ local function new(options, test_hooks)
   ---@param target_session_id string|nil
   ---@param request_id string|nil
   ---@param resume_id string|nil
-  local function do_init(target_session_id, request_id, resume_id, validate_import, prepare_import)
+  local function do_init(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
     if state.initialised then
       if nefor.log then
         nefor.log.warn("sessions.init: already initialised; ignoring", {
@@ -909,7 +921,7 @@ local function new(options, test_hooks)
     state.initialised = true
 
     if resuming then
-      local resumed = open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import)
+      local resumed = open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
       if not resumed then state.initialised = false end
       return resumed
     end
@@ -1058,9 +1070,9 @@ local function new(options, test_hooks)
     -- public Lua API
     init             = do_init,
     check_import     = check_import,
-    init_import      = function(id, request_id, resume_id, validate_import, prepare_import)
+    init_import      = function(id, request_id, resume_id, validate_import, prepare_import, defer_activation)
       assert(type(validate_import) == "function", "init_import requires a session import validator")
-      return do_init(id, request_id, resume_id, validate_import, prepare_import)
+      return do_init(id, request_id, resume_id, validate_import, prepare_import, defer_activation)
     end,
     ready            = function() return state.initialised and state.current_session_path ~= nil and state.replay_session_id == nil end,
     producer_id      = function() return producer_id end,

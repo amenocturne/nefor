@@ -487,7 +487,13 @@ local resume_id = startup.session_id and sessions_factory.new_resume_id()
 if sessions_err then return stop_startup(sessions_err) end
 local skills_folders = tool_settings.skills_folders
 local skill_tools    = require("read-only-tools")
-local project_skills = skill_tools.project_notice(skills_folders, nefor.engine.cwd())
+local project_skills, prepare_project_skills
+if private_executor then
+  instruction_cwd = nefor.engine.cwd()
+  project_skills, prepare_project_skills = skill_tools.deferred_project_notice(skills_folders, instruction_cwd)
+else
+  project_skills = skill_tools.project_notice(skills_folders, nefor.engine.cwd())
+end
 local prompts        = require("config.prompts").load(EXAMPLE_ROOT)
 
 local file_backend
@@ -756,6 +762,7 @@ local read_tools, read_tools_err = skill_tools.build(skills_folders, tool_settin
 if read_tools_err then return stop_startup(read_tools_err) end
 local gate_spec, gate_err = tools.gate_spec(tool_settings.gate, tool_gate_argv, {
   instruction_cwd = instruction_cwd,
+  instruction_actions = private_executor and "actions" or nil,
   publish_action_scope = project_skills ~= nil,
   action_contexts = {
     { name = "shell.script", context = approval_settings.command_context },
@@ -1077,6 +1084,20 @@ end
 
 -- Register the frontend before session activation.
 local startup_request_id = replacement_request_id
+local git_startup, cli_startup_failure
+if prepare_project_skills then
+  git_startup = require("frontend.instruction_startup").install {
+    peer = tool_settings.git_worktree, prepare = prepare_project_skills,
+    resolve = gate_spec.resolve_instruction_scope,
+    timeout_ms = startup.frontend == "tui" and runtime_settings.cli_ready_timeout_ms or nil,
+    failed = function(message)
+      if cli_startup_failure then return cli_startup_failure(message) end
+      io.stderr:write("nefor: " .. message:gsub("%c", " ") .. "\n")
+      io.stderr:flush()
+      nefor.engine.shutdown { code = 1, reason = message, grace_ms = runtime_settings.shutdown_grace_ms }
+    end,
+  }
+end
 if startup.frontend == "cli" then
   local readiness = {
     required_plugins = {
@@ -1087,9 +1108,10 @@ if startup.frontend == "cli" then
     tool_gate = tool_settings.gate,
     tool_sources = tool_readiness.tool_sources,
     timeout_ms = runtime_settings.cli_ready_timeout_ms,
+    before_timeout = git_startup and git_startup.timeout,
   }
   local cli_err
-  startup_request_id, cli_err = require("libs.cli").start {
+  startup_request_id, cli_err, cli_startup_failure = require("libs.cli").start {
     resume_id = resume_id, initial_session_id = startup.session_id, producer_id = sessions.producer_id(),
     is_ready = agentic_loop.is_ready,
     fail_request = agentic_loop.fail_request,
@@ -1136,9 +1158,9 @@ if resume_id then
     resume_id = resume_id, request_id = startup_request_id,
   }
 end
-local active_session
+local prepare_import
 if private_channel then
-  local prepare_import = require("frontend.example_agent").install {
+  prepare_import = require("frontend.example_agent").install {
     channel = private_channel, sessions = sessions,
     provider_peers = provider_peers, tool_gate = tool_settings.gate, inspector = inspector_transport,
     validate_import = conversation_manager.validate_import,
@@ -1149,26 +1171,52 @@ if private_channel then
       resume_id = resume_id, request_id = startup_request_id },
     shutdown = nefor.engine.shutdown,
   }
-  active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id,
-    conversation_manager.validate_import, prepare_import)
-  -- A refused resume or replacement reports directly to the live TUI.
-  if not active_session and not startup.session_id and not replacement_request_id then
-    return stop_startup({ code = "private_session_open_failed",
-      message = startup.session_id and ("Could not resume session " .. startup.session_id) or "Could not open a new session" }, 1)
+end
+
+local function activate_startup(active_session)
+  if private_channel and not active_session and not startup.session_id and not replacement_request_id then
+    local message = "Could not open a new session"
+    if not git_startup then return stop_startup({ code = "private_session_open_failed", message = message }, 1) end
+    io.stderr:write("nefor: " .. message .. "\n")
+    return nefor.engine.shutdown { code = 1, reason = message, grace_ms = runtime_settings.shutdown_grace_ms }
   end
+  if active_session and resume_id and boot_prompt ~= nil and not direct_tui then
+    local envelope = require("core.envelope")
+    agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
+  end
+  if import_before_declarations then declare_types() end
+  startup_args.apply_mode(startup, agentic_loop)
+  if active_session ~= nil and startup.session_id == nil and boot_prompt ~= nil then
+    local envelope = require("core.envelope")
+    envelope.emit_as("startup", nil, chat_protocol.submitted {
+      text = boot_prompt,
+      submission_id = "request-" .. envelope.uuid_lite(),
+    })
+  end
+end
+
+local function open_session()
+  if private_channel then
+    return sessions.init_import(startup.session_id, startup_request_id, resume_id,
+      conversation_manager.validate_import, prepare_import)
+  end
+  return sessions.init(startup.session_id, startup_request_id, resume_id)
+end
+
+if not git_startup then
+  activate_startup(open_session())
+elseif import_before_declarations then
+  -- A private replay must seed before the broker starts peers. Publish the
+  -- opening only after the live Git query, not as part of the boot handshake.
+  local release, discard
+  local id = sessions.init_import(startup.session_id, startup_request_id, resume_id,
+    conversation_manager.validate_import, prepare_import, function(activate, abort)
+      release, discard = activate, abort
+    end)
+  git_startup.then_activate(function()
+    if release then release() end
+    activate_startup(id)
+  end, discard)
 else
-  active_session = sessions.init(startup.session_id, startup_request_id, resume_id)
-end
-if active_session and resume_id and boot_prompt ~= nil and not direct_tui then
-  local envelope = require("core.envelope")
-  agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
-end
-if import_before_declarations then declare_types() end
-startup_args.apply_mode(startup, agentic_loop)
-if active_session ~= nil and startup.session_id == nil and boot_prompt ~= nil then
-  local envelope = require("core.envelope")
-  envelope.emit_as("startup", nil, chat_protocol.submitted {
-    text = boot_prompt,
-    submission_id = "request-" .. envelope.uuid_lite(),
-  })
+  git_startup.then_activate(function() activate_startup(open_session()) end)
 end

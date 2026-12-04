@@ -772,7 +772,7 @@ fn run_inspection_artifact_unlink(native: bool) {
     } else {
         // Separately test the reusable legacy manager compatibility path.
         let code = code.replace(legacy, "private_tool_result_lookup_only = false");
-        let marker = "local active_session\nif private_channel then";
+        let marker = "local prepare_import\nif private_channel then";
         assert_eq!(code.matches(marker).count(), 1);
         let tap = r#"assert(loadfile(EXAMPLE_ROOT .. "/inspection_artifact_observer.lua"))()"#;
         std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
@@ -979,7 +979,7 @@ actor.install()"#,
 }
 
 fn write_raw_fixture_tap(init: &Path, code: String) {
-    let marker = "local active_session\nif private_channel then";
+    let marker = "local prepare_import\nif private_channel then";
     assert_eq!(code.matches(marker).count(), 1);
     let tap = r#"
 local json = nefor.json
@@ -4588,7 +4588,7 @@ fn stage_example_cold_import(dir: &Path) {
 
     let init = dir.join("fixture-config/init.lua");
     let source = fs::read_to_string(&init).unwrap();
-    let import = "  active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id, conversation_manager.validate_import)";
+    let import = "  return sessions.init_import(startup.session_id, startup_request_id, resume_id, conversation_manager.validate_import)";
     assert_eq!(source.matches(import).count(), 1);
     let trace = include_str!("agentic_cli_mock_e2e/startup_import_trace.lua");
     fs::write(init, source.replace(import, &format!("{trace}\n{import}"))).unwrap();
@@ -4651,7 +4651,7 @@ basic_tools.from_plugin = function(envs)
 end
 {backend}
 "#));
-        std::fs::write(&init, format!("{source}\nassert(loadfile(EXAMPLE_ROOT .. '/file-loss-driver.lua'))()({case:?}, active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, agentic_loop)\n")).unwrap();
+        std::fs::write(&init, format!("{source}\nassert(loadfile(EXAMPLE_ROOT .. '/file-loss-driver.lua'))()({case:?}, assert(sessions.current_id()), MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, agentic_loop)\n")).unwrap();
         let output = run(
             &dir,
             &[
@@ -5145,8 +5145,8 @@ fn stage_provider_history_cold_import(dir: &Path, owned: bool) {
             1,
         ),
         (
-            "active_session = sessions.init(startup.session_id, startup_request_id, resume_id)",
-            "active_session = sessions.init_import(startup.session_id, startup_request_id, resume_id, conversation_manager.validate_import)",
+            "return sessions.init(startup.session_id, startup_request_id, resume_id)",
+            "return sessions.init_import(startup.session_id, startup_request_id, resume_id, conversation_manager.validate_import)",
             1,
         ),
     ] {
@@ -6199,7 +6199,7 @@ fn stage_linked_image() -> PathBuf {
 fn install_linked_image_barrier(dir: &Path) {
     let init = dir.join("fixture-config/init.lua");
     let source = fs::read_to_string(&init).unwrap();
-    let activation = "local active_session\nif private_channel then\n";
+    let activation = "local prepare_import\nif private_channel then\n";
     assert_eq!(source.matches(activation).count(), 1);
     let barrier = include_str!("agentic_cli_mock_e2e/linked_image_barrier.lua");
     fs::write(
@@ -6861,7 +6861,7 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
         if alias {
             stage_write_policy_fixture(&dir, "alias");
         }
-        fs::write(&init, format!("{custom}\nassert(loadfile(EXAMPLE_ROOT .. '/containment-driver.lua'))()(active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(EXAMPLE_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
+        fs::write(&init, format!("{custom}\nassert(loadfile(EXAMPLE_ROOT .. '/containment-driver.lua'))()(assert(sessions.current_id()), MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(EXAMPLE_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
         let output = run_with_env(
             &dir,
             &[
@@ -7051,7 +7051,7 @@ fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
     let interface = "require(\"libs.cli\").start {";
     assert_eq!(original.matches(interface).count(), 1);
     let custom = original.replace(interface, "(function() return 'fixture-frontend' end) {");
-    std::fs::write(&init, format!("{custom}\nassert(loadfile(EXAMPLE_ROOT .. '/containment-driver.lua'))()(active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(EXAMPLE_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
+    std::fs::write(&init, format!("{custom}\nassert(loadfile(EXAMPLE_ROOT .. '/containment-driver.lua'))()(assert(sessions.current_id()), MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(EXAMPLE_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
     let output = run_with_env(
         &dir,
         &[
