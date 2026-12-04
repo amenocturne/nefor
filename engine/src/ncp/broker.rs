@@ -4632,6 +4632,107 @@ mod tests {
             .is_none());
     }
 
+    #[tokio::test]
+    async fn prepared_write_live_recognition_is_broader_than_positive_ack() {
+        let shared = shared_state();
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
+        let (mut native, transport) = make_transport();
+        let (backend, _) = broker.attach_managed_transport(transport, pn("basic-tools"), false);
+        let (_mag, transport) = make_transport();
+        let (owner, _) = broker.attach_managed_transport(transport, pn("mag"), false);
+        let (_other, transport) = make_transport();
+        let (other, _) = broker.attach_managed_transport(transport, pn("other"), false);
+        for strict in [false, true] {
+            let mut writes = PreparedWrites::default();
+            let prepare = serde_json::from_value(json!({
+                "assessment":"file-assessment/one", "args":{}, "cwd":"/"
+            }))
+            .unwrap();
+            let execute = serde_json::from_value(json!({
+                "sequence":1,"subscribed":true,"assessment":"file-assessment/one","handle":"fixture",
+                "invocation":{"capability_id":"one","actor_id":"actor","run_id":"run"}, "args":{}
+            })).unwrap();
+            assert!(matches!(
+                writes.prepare(&shared, pn("basic-tools"), prepare),
+                DeliveryAdmission::Delivered
+            ));
+            assert!(matches!(
+                writes.deliver(&shared, pn("basic-tools"), execute),
+                DeliveryAdmission::Delivered
+            ));
+            assert!(recv_line(&mut native)
+                .await
+                .unwrap()
+                .contains("basic-tools.write.prepare"));
+            assert!(recv_line(&mut native)
+                .await
+                .unwrap()
+                .contains("basic-tools.write.execute"));
+            let line = |source, body: Value| {
+                Envelope::event(
+                    pn(source),
+                    Timestamp::now(),
+                    body.as_object().unwrap().clone(),
+                )
+                .to_line()
+            };
+            let terminal = json!({
+                "kind":"basic-tools.write.result", "id":"file-assessment/one", "output":"wrote file"
+            });
+            writes.observe(
+                backend,
+                &PluginOutgoing::event(terminal.as_object().unwrap().clone()).to_line(),
+            );
+            assert_eq!(
+                writes.pending.values().next().unwrap().ready.as_deref(),
+                Some("wrote file")
+            );
+            let (source, name) = if strict {
+                ("basic-tools", "write_file")
+            } else {
+                ("tool-source", "generic")
+            };
+            let result = format!(
+                "{}\n",
+                line(
+                    source,
+                    json!({
+                        "kind":"tool.result","id":"one","name":name,"output":"wrote file"
+                    })
+                )
+            );
+            let ack = |output: &str| write_drain::LiveAccepted {
+                assessment: "file-assessment/one".into(),
+                capability_id: "one".into(),
+                output: output.into(),
+            };
+            writes.offer_live_delivery(other, &result);
+            writes.acknowledge_live(&shared, owner, ack("wrote file"));
+            assert_eq!(writes.pending.len(), 1, "not offered to the pinned owner");
+            assert!(!writes.incomplete);
+            writes.offer_live_delivery(owner, &result);
+            if strict {
+                assert_eq!(writes.pending.len(), 1, "enqueue is not an ACK");
+                writes.acknowledge_live(&shared, other, ack("wrote file"));
+                writes.acknowledge_live(&shared, owner, ack("different"));
+                assert_eq!(
+                    writes.pending.len(),
+                    1,
+                    "ACK must match the pinned owner and output"
+                );
+            }
+            writes.acknowledge_live(&shared, owner, ack("wrote file"));
+            assert!(writes.pending.is_empty());
+            assert_eq!(
+                writes.incomplete, !strict,
+                "ordinary consumption cannot verify settlement"
+            );
+            writes.draining_until = write_drain::Deadline::after(Duration::from_secs(2));
+            writes.forward_ready(&shared);
+            assert!(writes.offered.is_empty(), "no private redelivery");
+        }
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn prepared_write_drain_closes_only_after_the_pinned_terminal_and_ack() {
