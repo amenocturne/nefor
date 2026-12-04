@@ -59,13 +59,7 @@ local shell_quote = require("nefor.shell").quote
 
 local function is_directory(p)
   if type(p) ~= "string" or p == "" then return false end
-  -- Keep the old probe for hosts without the binding and paths it cannot represent.
-  local fs = nefor and nefor.fs
-  if fs and type(fs.is_dir) == "function" and utf8.len(p) and not p:find("\0", 1, true) then
-    return fs.is_dir(p)
-  end
-  local ok = os.execute(string.format("[ -d %s ] 2>/dev/null", shell_quote(p)))
-  return ok == true
+  return nefor.fs.is_dir(p)
 end
 
 local function is_instruction_file(path)
@@ -109,15 +103,9 @@ end
 M.NON_GIT_MAX_UP = 5
 M.NON_GIT_MAX_DOWN = 4
 
-local function file_exists(p)
-  if type(p) ~= "string" or p == "" then return false end
-  local ok = os.execute(string.format("[ -f %s ] 2>/dev/null", shell_quote(p)))
-  return ok == true
-end
-
 local function has_instruction_file(dir)
   for _, name in ipairs(M.INSTRUCTION_FILENAMES) do
-    if file_exists(dir .. "/" .. name) then return true end
+    if nefor.fs.is_file(dir .. "/" .. name) then return true end
   end
   return false
 end
@@ -150,45 +138,51 @@ local function resolve_scope(path, scope, base)
   return folder, "subfolders", M.NON_GIT_MAX_DOWN
 end
 
+local pruned = {
+  [".git"] = true,
+  target = true,
+  node_modules = true,
+  dist = true,
+  build = true,
+  [".next"] = true,
+  [".cache"] = true,
+  tmp = true,
+}
+
 local function find_instruction_files(root, max_depth)
-  if type(root) ~= "string" or root == "" then return {}, 0 end
-  local names = {}
-  for _, name in ipairs(M.INSTRUCTION_FILENAMES) do
-    names[#names + 1] = "-name " .. shell_quote(name)
-  end
-  local prunes = {
-    ".git",
-    "target",
-    "node_modules",
-    "dist",
-    "build",
-    ".next",
-    ".cache",
-    "tmp",
-  }
-  local prune_terms = {}
-  for _, name in ipairs(prunes) do
-    prune_terms[#prune_terms + 1] = "-name " .. shell_quote(name)
-  end
-  local depth_flag = ""
-  if type(max_depth) == "number" and max_depth > 0 then
-    depth_flag = " -maxdepth " .. tostring(max_depth)
-  end
-  local cmd = "find " .. shell_quote(root) ..
-              depth_flag ..
-              " \\( " .. table.concat(prune_terms, " -o ") ..
-              " \\) -prune -o -type f \\( " ..
-              table.concat(names, " -o ") ..
-              " \\) -print 2>/dev/null"
-  local pipe = io.popen(cmd, "r")
-  if not pipe then return {}, 0 end
+  if type(root) ~= "string" or root == "" or pruned[basename(root)] then return {}, 0 end
+  local fs = nefor.fs
+  local bounded = type(max_depth) == "number" and max_depth > 0
   local files = {}
-  for line in pipe:lines() do
-    if type(line) == "string" and line ~= "" then
+  local function add_file(path)
+    -- Keep the old find -print / Lua line-reader representation, including
+    -- nonempty line fragments for names containing a newline.
+    for line in path:gmatch("[^\n]+") do
       files[#files + 1] = normalise(line)
     end
   end
-  pipe:close()
+
+  if is_instruction_file(root) and fs.is_regular_file(root) then
+    add_file(root)
+  else
+    local dirs = { { path = root, depth = 0 } }
+    while #dirs > 0 do
+      local dir = table.remove(dirs)
+      local entries = fs.list_dir_physical(dir.path)
+      -- As with find, an unreadable or vanished branch does not discard siblings.
+      local prefix = dir.path == "/" and "/" or dir.path .. "/"
+      local depth = dir.depth + 1
+      for _, entry in ipairs(entries or {}) do
+        if not pruned[entry.name] then
+          if entry.kind == "directory" and (not bounded or depth < max_depth) then
+            dirs[#dirs + 1] = { path = prefix .. entry.name, depth = depth }
+          elseif entry.kind == "file" and is_instruction_file(entry.name) then
+            add_file(prefix .. entry.name)
+          end
+        end
+      end
+    end
+  end
   table.sort(files)
   local total = #files
   while #files > M.RESULT_LIMIT do

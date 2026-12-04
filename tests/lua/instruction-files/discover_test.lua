@@ -64,11 +64,11 @@ write_file(ROOT .. "/node_modules/pkg/AGENTS.md", "# should be pruned\n")
 do
   local S = IF.new()
   local execute = os.execute
-  if nefor and nefor.fs then
-    os.execute = function() error("directory probe should use the host filesystem binding") end
-  end
+  local popen = io.popen
+  os.execute = function() error("filesystem discovery must not execute a shell") end
+  io.popen = function() error("subfolders discovery must not open a pipe") end
   local result = S.discover("sub", { scope = "subfolders", cwd = ROOT })
-  os.execute = execute
+  os.execute, io.popen = execute, popen
   assert_eq(result.root, ROOT .. "/sub", "relative discovery uses caller cwd")
   assert_eq(result.files[1].relative_path, "CLAUDE.md", "relative scope finds the nested file")
   S.mark_read_for_tool_call("lead:fixture", "read_file", { path = "CLAUDE.md", cwd = "sub" }, ROOT)
@@ -76,7 +76,7 @@ do
   assert_eq(after_read.files[1].status, "read", "relative tool cwd and discovery agree")
 end
 
--- Scope selection follows directory links; the find traversal does not.
+-- Scope selection follows directory links; the traversal does not.
 do
   local quote = require("nefor.shell").quote
   assert(os.execute("ln -s sub " .. quote(ROOT .. "/linked dir")))
@@ -256,6 +256,88 @@ do
     "invalid scope never creates a global reminder bucket")
   assert_true(internal.all_read_files._global == nil,
     "invalid scope never creates a global read bucket")
+end
+
+-- Real filesystem parity against the previous physical find expression.
+do
+  local quote = require("nefor.shell").quote
+  local root = ROOT .. "/parity"
+  local function mkdir(path) assert(os.execute("mkdir -p " .. quote(path))) end
+  local function link(target, path) assert(nefor.fs.symlink(target, path).ok) end
+  mkdir(root .. "/a/b/c/d")
+  mkdir(root .. "/node_modules/pkg")
+  mkdir(root .. "/blocked")
+  mkdir(root .. "/file-link")
+  mkdir(root .. "/line\nbreak")
+  mkdir(root .. "/a 'quoted' name")
+  write_file(root .. "/a/b/c/AGENTS.md")
+  write_file(root .. "/a/b/c/d/CLAUDE.md")
+  write_file(root .. "/node_modules/pkg/AGENTS.md")
+  write_file(root .. "/line\nbreak/AGENTS.md")
+  write_file(root .. "/a 'quoted' name/CLAUDE.md")
+  write_file(root .. "/blocked/AGENTS.md")
+  assert(os.execute("chmod 400 " .. quote(root .. "/blocked")))
+  assert(os.execute("mkfifo " .. quote(root .. "/CLAUDE.md")))
+  link("a", root .. "/dir-link")
+  link("../a/b/c/AGENTS.md", root .. "/file-link/AGENTS.md")
+  link("missing", root .. "/file-link/CLAUDE.md")
+
+  -- Not all filesystems can create non-UTF-8 names (notably APFS).
+  local raw = root .. "/raw-\255"
+  if os.execute("mkdir " .. quote(raw) .. " 2>/dev/null") then
+    write_file(raw .. "/AGENTS.md")
+    assert_eq(IF._folder_for_path(raw), raw, "directory predicate accepts path bytes")
+  end
+
+  local S = IF.new()
+  local function compare(scope_root)
+    local cmd = "find " .. quote(scope_root) .. [[ -maxdepth 4 \( -name .git -o -name target -o -name node_modules -o -name dist -o -name build -o -name .next -o -name .cache -o -name tmp \) -prune -o -type f \( -name AGENTS.md -o -name CLAUDE.md \) -print 2>/dev/null]]
+    local pipe = assert(io.popen(cmd))
+    local expected = {}
+    for line in pipe:lines() do
+      if line ~= "" then expected[#expected + 1] = IF._normalise(line) end
+    end
+    pipe:close()
+    table.sort(expected)
+    local result = S.discover(scope_root, { scope = "subfolders" })
+    assert_eq(result.root, scope_root, "keeps lexical root")
+    assert_eq(result.total, #expected, "find result count: " .. scope_root)
+    for index, file in ipairs(result.files) do
+      assert_eq(file.path, expected[index], "sorted find result: " .. scope_root)
+    end
+    assert_eq(#result.files, math.min(#expected, IF.RESULT_LIMIT), "limit follows sort")
+    return result
+  end
+
+  -- Restore permissions before assertions can abort fixture cleanup.
+  local ok, err = pcall(compare, root)
+  assert(os.execute("chmod 700 " .. quote(root .. "/blocked")))
+  assert(ok, err)
+  compare(root .. "/node_modules")
+  compare(root .. "/dir-link")
+  for n = 55, 1, -1 do
+    local dir = root .. string.format("/many/%02d", n)
+    mkdir(dir)
+    write_file(dir .. "/AGENTS.md")
+  end
+  local many = compare(root .. "/many")
+  assert_eq(many.total, 55)
+  assert_eq(many.files[50].relative_path, "50/AGENTS.md")
+
+  local execute, popen = os.execute, io.popen
+  local git_calls = 0
+  os.execute = function() error("ancestor probe must not execute a shell") end
+  io.popen = function(cmd, mode)
+    assert(cmd:match("^git %-C "), "only Git may open a pipe")
+    git_calls = git_calls + 1
+    return popen(cmd, mode)
+  end
+  local linked = S.discover(root .. "/file-link")
+  os.execute, io.popen = execute, popen
+  assert_eq(git_calls, 1)
+  assert_eq(linked.root, root .. "/file-link")
+  assert_eq(linked.resolved_scope, "nearest_ancestor", "ancestor predicate follows a regular file link")
+  assert_eq(linked.total, 0, "walk excludes file links even though the ancestor predicate follows them")
 end
 
 os.execute("rm -rf '" .. ROOT .. "'")

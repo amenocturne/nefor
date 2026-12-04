@@ -20,6 +20,12 @@
 //! uses on this surface). Returns `(nil, err)` for missing path, not-a-
 //! directory, or permission-denied so callers can branch on shape.
 //!
+//! `list_dir_physical(path)` returns raw name bytes and `kind` (`directory`,
+//! `file`, or `other`), without following symlinks at the directory or entry
+//! itself. It returns nil and an error when the directory cannot be opened.
+//! `is_file` follows links, unlike `is_regular_file`. Both accept raw path
+//! bytes, as does `is_dir`.
+//!
 //! `sha256_file` streams a regular file in process (no subprocess); symlinks
 //! and special files are rejected. `is_regular_file` uses the same file kind.
 //!
@@ -27,9 +33,10 @@
 //! named binding scoped to its own Lua VM. Engine-side actors
 //! (read-only-tools, etc.) need their own copy here.
 
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{self as unix_fs, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -222,8 +229,18 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
 
     fs_tbl.set(
         "is_regular_file",
-        lua.create_function(|_, path: String| {
-            Ok(fs::symlink_metadata(path).is_ok_and(|m| m.is_file()))
+        lua.create_function(|_, path: mlua::String| {
+            Ok(
+                fs::symlink_metadata(OsStr::from_bytes(&path.as_bytes()))
+                    .is_ok_and(|m| m.is_file()),
+            )
+        })?,
+    )?;
+
+    fs_tbl.set(
+        "is_file",
+        lua.create_function(|_, path: mlua::String| {
+            Ok(Path::new(OsStr::from_bytes(&path.as_bytes())).is_file())
         })?,
     )?;
 
@@ -261,10 +278,8 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
 
     fs_tbl.set(
         "is_dir",
-        lua.create_function(|_, path: String| {
-            // Resolves symlinks deliberately: callers asking "is_dir"
-            // about a symlink want the target's shape.
-            Ok(fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false))
+        lua.create_function(|_, path: mlua::String| {
+            Ok(Path::new(OsStr::from_bytes(&path.as_bytes())).is_dir())
         })?,
     )?;
 
@@ -421,6 +436,48 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
                 out.set(i, rec)?;
             }
             Ok((mlua::Value::Table(out), mlua::Value::Nil))
+        })?,
+    )?;
+
+    fs_tbl.set(
+        "list_dir_physical",
+        lua.create_function(|lua, path: mlua::String| {
+            let bytes = path.as_bytes();
+            // A trailing slash asks the OS to follow the last component.
+            let end = bytes
+                .iter()
+                .rposition(|&b| b != b'/')
+                .map_or(bytes.len().min(1), |i| i + 1);
+            let path = Path::new(OsStr::from_bytes(&bytes[..end]));
+            let entries = match fs::symlink_metadata(path).and_then(|meta| {
+                if !meta.is_dir() {
+                    return Err(io::Error::other("not a physical directory"));
+                }
+                fs::read_dir(path)
+            }) {
+                Ok(entries) => entries,
+                Err(err) => return Ok((None, Some(err.to_string()))),
+            };
+            let records = lua.create_table()?;
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let record = lua.create_table()?;
+                record.set("name", lua.create_string(entry.file_name().as_bytes())?)?;
+                record.set(
+                    "kind",
+                    if kind.is_dir() {
+                        "directory"
+                    } else if kind.is_file() {
+                        "file"
+                    } else {
+                        "other"
+                    },
+                )?;
+                records.raw_push(record)?;
+            }
+            Ok((Some(records), None))
         })?,
     )?;
 

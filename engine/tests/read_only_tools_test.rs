@@ -1,7 +1,7 @@
 //! Unit tests for `lua/libs/read-only-tools` — the opt-in `include` seam.
 //! The assertions live in `tests/lua/read-only-tools/build_test.lua`; this
-//! harness stubs the `nefor` global, wires `package.path` to the shared Lua
-//! tree, and runs it.
+//! harness installs real filesystem bindings, stubs logging, and wires
+//! `package.path` to the shared Lua tree.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -26,9 +26,10 @@ fn repo_root() -> PathBuf {
 fn read_only_tools_include_seam() {
     let _repo_root = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_REPO_ROOT", repo_root());
     let lua = Lua::new();
-    install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
     let fixture = tempfile::tempdir().expect("tool fixture");
+    install_test_nefor(&lua, nefor::paths::DataDir::new(fixture.path().into()))
+        .expect("install nefor fixture");
     let skill_dir = fixture.path().join("skills/example");
     let workspace = fixture.path().join("workspace");
     std::fs::create_dir_all(&skill_dir).expect("skill directory");
@@ -68,9 +69,10 @@ fn read_only_tools_include_seam() {
     }
 }
 
-fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
+fn install_test_nefor(lua: &Lua, data_dir: nefor::paths::DataDir) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
     nefor::lua::bindings::install_json(lua, &nefor)?;
+    nefor::lua::bindings::install_fs(lua, &nefor, data_dir)?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
