@@ -744,6 +744,7 @@ fn prepared_write_message(
     } else if is_kind(&body, "write.execute") {
         let args = body.remove("args");
         let handle = body.get("handle").and_then(Value::as_str);
+        tracing::debug!(target: "basic_tools::invocation", id, "prepared write execute received");
         writes
             .accept(id, args, handle)
             .err()

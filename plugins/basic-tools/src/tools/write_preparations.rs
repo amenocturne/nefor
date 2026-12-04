@@ -165,6 +165,9 @@ impl WritePreparations {
         };
         #[cfg(test)]
         let hook = self.before_work.clone().map(|hook| (hook, id.clone()));
+        if matches!(&work, Work::Execute(..)) {
+            tracing::debug!(target: "basic_tools::invocation", id, "prepared write worker dispatched");
+        }
         self.active = Some((id, state));
         self.worker.spawn_blocking(move || {
             #[cfg(test)]
