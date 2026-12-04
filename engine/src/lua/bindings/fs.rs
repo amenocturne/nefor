@@ -27,7 +27,7 @@
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs as unix_fs;
+use std::os::unix::fs::{self as unix_fs, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use mlua::{Lua, Table, UserData, UserDataMethods};
@@ -47,6 +47,18 @@ impl UserData for AppendFile {
         methods.add_method_mut("flush", |_, this, ()| {
             Ok(io_status(this.file().and_then(Write::flush)))
         });
+        methods.add_method_mut("check_path", |_, this, path: String| {
+            Ok(io_status(
+                this.file()
+                    .and_then(|file| check_path(file, Path::new(&path))),
+            ))
+        });
+        methods.add_method_mut("sync", |_, this, path: String| {
+            Ok(io_status(
+                this.file()
+                    .and_then(|file| sync_open_append(file, Path::new(&path))),
+            ))
+        });
         methods.add_method_mut("close", |_, this, ()| Ok(this.0.take().is_some()));
     }
 }
@@ -57,6 +69,35 @@ impl AppendFile {
             .as_mut()
             .ok_or_else(|| io::Error::other("file is closed"))
     }
+}
+
+fn same_file(open: &fs::Metadata, named: &fs::Metadata) -> bool {
+    open.dev() == named.dev() && open.ino() == named.ino()
+}
+
+fn check_path(file: &fs::File, path: &Path) -> io::Result<()> {
+    let named = fs::symlink_metadata(path)?;
+    if named.is_file() && same_file(&file.metadata()?, &named) {
+        return Ok(());
+    }
+    Err(io::Error::other(
+        "append path no longer names the open file",
+    ))
+}
+
+fn sync_open_append(file: &fs::File, path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let directory = fs::File::open(parent)?;
+    check_path(file, path)?;
+    file.sync_all()?;
+    directory.sync_all()?;
+    if !same_file(&directory.metadata()?, &fs::metadata(parent)?) {
+        return Err(io::Error::other("append directory changed during sync"));
+    }
+    check_path(file, path)
 }
 
 fn io_status(result: io::Result<()>) -> (Option<bool>, Option<String>) {
@@ -133,6 +174,18 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
                 Ok(()) => (true, None),
                 Err(error) => (false, Some(error.to_string())),
             })
+        })?,
+    )?;
+
+    fs_tbl.set(
+        "open_append",
+        lua.create_function(|_, path: String| {
+            Ok(
+                match fs::OpenOptions::new().append(true).create(true).open(path) {
+                    Ok(file) => (Some(AppendFile(Some(file))), None),
+                    Err(error) => (None, Some(error.to_string())),
+                },
+            )
         })?,
     )?;
 
@@ -394,6 +447,40 @@ mod tests {
         .exec()
         .unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"alpha\nbeta\nagain\n");
+    }
+
+    #[test]
+    fn open_append_sync_rejects_replaced_journal_even_with_identical_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("journal");
+        let orphan = tmp.path().join("old-journal");
+        let lua = setup();
+        lua.globals().set("path", path.to_str().unwrap()).unwrap();
+        lua.load(
+            r#"
+            writer = assert(nefor.fs.open_append(path))
+            assert(writer:check_path(path))
+            assert(writer:write("prefix\n"))
+            assert(writer:flush())
+            assert(writer:sync(path))
+        "#,
+        )
+        .exec()
+        .unwrap();
+        fs::rename(&path, &orphan).unwrap();
+        fs::copy(&orphan, &path).unwrap();
+        lua.load(
+            r#"
+            assert(not writer:check_path(path))
+            assert(not writer:sync(path))
+            assert(writer:close())
+            assert(not writer:sync(path))
+        "#,
+        )
+        .exec()
+        .unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"prefix\n");
+        assert_eq!(fs::read(orphan).unwrap(), b"prefix\n");
     }
 
     #[test]

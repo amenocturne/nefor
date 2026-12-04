@@ -139,6 +139,7 @@ local function new(options, test_hooks)
     return nil, { code = "invalid_sessions_config", message = "sessions.new: root must be a non-empty string" }
   end
 
+  local record_drain = options.record_action_drain or options.record_prepared_write_drain
   local observe_flushed_tool_row = options.observe_flushed_tool_row
   if type(observe_flushed_tool_row) ~= "function" then observe_flushed_tool_row = nil end
   local allow_empty_handoff = options.allow_empty_handoff == true
@@ -202,7 +203,9 @@ local function new(options, test_hooks)
       probe:close()
     end
 
-    local fh, err = io.open(path, "a")
+    local fh, err
+    if record_drain then fh, err = nefor.fs.open_append(path)
+    else fh, err = io.open(path, "a") end
     if not fh then return nil, tostring(err) end
 
     if not has_content then
@@ -929,7 +932,6 @@ local function new(options, test_hooks)
   local history = replay.reader()
   local ordinary_through = 0
 
-  local record_drain = options.record_action_drain or options.record_prepared_write_drain
   if record_drain then
     assert(nefor.engine.on_recorded_action_drain, "action drain requires the owned Lua executor")(function(after)
       local fh, path = state.current_session_file, state.current_session_path
@@ -949,11 +951,18 @@ local function new(options, test_hooks)
           return true -- No Actions persistence was selected by composition.
         end
         if not bound or not same_active_writer() then return false end
+        local ok, err = fh:check_path(path)
+        if not ok then
+          -- A missing writer may decline admission. A writer whose path was
+          -- replaced is persistence uncertainty, not a harmless decline.
+          persistence_error = { code = "persistence_failed", message = tostring(err) }
+          error("drain journal identity unconfirmed: " .. tostring(err), 0)
+        end
         if entries == nil then return true end
         -- The host verified broker positions; journal byte offsets are independent.
         -- No control messages, observers or session selection from this private fold.
-        local ok, err = write_rows(fh, entries)
-        if ok then ok, err = nefor.fs.sync_file(path) end
+        ok, err = write_rows(fh, entries)
+        if ok then ok, err = fh:sync(path) end
         if not ok then
           persistence_error = { code = "persistence_failed", message = tostring(err) }
           return false

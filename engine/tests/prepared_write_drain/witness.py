@@ -145,6 +145,10 @@ def run(case, broker, binaries, classifier, lua_deps):
                     [journal] = journal
                     prefix = journal.read_bytes()
                     assert b'commit-writer' in prefix and prefix.endswith(b'\n')
+                if case == 'replaced-writer':
+                    orphan = area / 'displaced.jsonl'
+                    journal.rename(orphan)
+                    journal.write_bytes(prefix)
                 if case != 'deadline':
                     (area / 'release').touch()
                 rc = process.wait(timeout=12)
@@ -193,6 +197,19 @@ def run(case, broker, binaries, classifier, lua_deps):
             assert json.loads(prefix.splitlines()[0])['session_id'] == terminal['invocation']['session_id']
             assert not kind([json.loads(r['payload']) for r in appended if r['origin'] == 'step'],
                             'sessions.session_end')
+        elif case == 'replaced-writer':
+            assert 'drain journal identity unconfirmed' in log, log
+            assert 'MAG diagnostic journal sync confirmed' not in log
+            assert journal.read_bytes() == orphan.read_bytes() == prefix
+            assert rc != 0, log
+            report = (area / 'report').read_bytes()
+            if report:
+                observed = json.loads(report)
+                assert observed['selected_status'] == 0 and not observed['host_finished'], observed
+            else:
+                assert 'host_finished: false' in log, log
+            print('replaced writer: original and replacement bytes unchanged; no confirmed finish')
+            return
         else:
             assert log.count('MAG diagnostic append declined: no eligible writer') == 1
             assert not list((area / 'data/sessions').glob('*.jsonl'))
@@ -237,5 +254,5 @@ if __name__ == '__main__':
     if sys.argv[1] == '--proxy':
         sys.exit(proxy(sys.argv[2], sys.argv[3:]))
     case, *paths = sys.argv[1:]
-    assert case in {'release', 'deadline', 'no-writer'}
+    assert case in {'release', 'deadline', 'no-writer', 'replaced-writer'}
     run(case, *(Path(path).resolve(strict=True) for path in paths))

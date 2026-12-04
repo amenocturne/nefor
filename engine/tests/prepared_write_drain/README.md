@@ -10,7 +10,7 @@ cargo build --locked -p nefor --no-default-features --features private-broker --
 cp target/debug/nefor-private-broker tmp/nefor-private-broker-lua-free
 cargo build --locked -p nefor --features private-executor --bin nefor --bin nefor-private-executor
 cargo build --locked -p mag-plugin -p basic-tools-plugin -p tool-gate-plugin -p mock-plugin -p git-worktree-plugin
-for case in release deadline no-writer; do
+for case in release deadline no-writer replaced-writer; do
   uv run --offline --no-project --python-preference only-managed python \
     engine/tests/prepared_write_drain/witness.py "$case" \
     tmp/nefor-private-broker-lua-free target/debug "$(command -v da)" \
@@ -40,3 +40,7 @@ The deadline case withholds the native terminal and checks that the committed
 journal prefix is untouched despite the native write. The no-writer case
 receives the actual MAG ACK and artifact but declines the append without a
 committed journal. Neither case retries native execution.
+
+The replaced-writer case renames the open journal after cutoff and puts an
+identical copy at its path. It checks that neither file receives a row, the
+Sessions recorder reports identity uncertainty, and no clean finish is claimed.
