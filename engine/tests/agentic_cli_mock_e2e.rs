@@ -3856,6 +3856,180 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
 }
 
 #[test]
+fn fresh_lead_gate_calls_use_reopened_instruction_memory() {
+    use serde_json::Value;
+
+    fn stage(dir: &Path) {
+        fs::write(
+            dir.join("fixture-config/mock-provider/acceptance.lua"),
+            r#"
+local mock = require('libs.mock-provider')
+local files = assert(os.getenv('NEFOR_TEST_INSTRUCTION_FILES')):gmatch('[^\n]+')
+local phase = assert(os.getenv('NEFOR_TEST_INSTRUCTION_PHASE'))
+local reads = 0
+mock.serve {respond = function(request)
+  if reads > 0 then
+    local last = request.messages[#request.messages]
+    assert(last.role == 'tool' and last.name == 'read_file')
+    assert(last.content:find('instruction probe payload', 1, true), last.content)
+  end
+  reads = reads + 1
+  local path = files()
+  if path then
+    return mock.tool_calls {{id = phase .. '-read-' .. reads, name = 'read_file', arguments = {path = path}}}
+  end
+  return mock.text('instruction probe settled')
+end}
+"#,
+        )
+        .unwrap();
+    }
+
+    fn events(log: &str) -> Vec<Value> {
+        log.lines()
+            .filter_map(|line| {
+                let row: Value = serde_json::from_str(line).unwrap();
+                (row["origin"] == "step")
+                    .then(|| serde_json::from_str(row["payload"].as_str().unwrap()).unwrap())
+            })
+            .collect()
+    }
+
+    fn assert_turn(log: &str, paths: &[&str], notices: &[&str], mode: &str) {
+        let events = events(log);
+        let matching =
+            |kind: &'static str| events.iter().filter(move |env| env["body"]["kind"] == kind);
+        let calls: Vec<_> = matching("tool-gate.tool.invoke").collect();
+        assert_eq!(calls.len(), paths.len(), "{calls:?}");
+        for (env, path) in calls.into_iter().zip(paths) {
+            assert_eq!(env["from"], "mag");
+            assert_eq!(env["body"]["invocation"]["principal"], "lead");
+            assert_eq!(env["body"]["args"]["path"], *path);
+            let id = &env["body"]["id"];
+            assert_eq!(
+                matching("tool.file_allowed")
+                    .filter(|e| e["from"] == "tool-gate" && e["body"]["id"] == *id)
+                    .count(),
+                1
+            );
+        }
+        let emitted: Vec<_> = matching("chat.instruction.notice")
+            .map(|env| env["body"]["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(emitted, notices);
+        assert_eq!(matching("tool.instruction.memory_recorded")
+            .filter(|env| env["from"] == "tool-gate" && env["body"]["observation"] == "reminder")
+            .map(|env| env["body"]["path"].as_str().unwrap()).collect::<Vec<_>>(), notices);
+        assert_eq!(
+            matching("tool-gate.mode_changed")
+                .map(|env| {
+                    assert_eq!(env["from"], "tool-gate");
+                    env["body"]["mode"].as_str().unwrap()
+                })
+                .collect::<Vec<_>>(),
+            ["safe", mode]
+        );
+        let flush = matching("sessions.flush_request").next().unwrap();
+        assert_eq!(flush["from"], "cli");
+        let done = matching("sessions.flush_done").next().unwrap();
+        assert_eq!(done["from"], "sessions");
+        assert_eq!(done["body"]["request_id"], flush["body"]["request_id"]);
+        assert_eq!(matching("sessions.session_end").count(), 1);
+    }
+
+    // Keep only the external repositories: a fresh read of the old one must
+    // still be able to discover its instructions, or silence proves nothing.
+    let projects = tempfile::tempdir_in(root().join("tmp")).unwrap();
+    let scope = |name| {
+        let repo = projects.path().join(name);
+        fs::create_dir(&repo).unwrap();
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        fs::write(repo.join("AGENTS.md"), "fixture instructions\n").unwrap();
+        fs::write(repo.join("probe.txt"), "instruction probe payload\n").unwrap();
+        repo.canonicalize().unwrap()
+    };
+    let old = scope("old-scope");
+    let old_path = old.join("probe.txt");
+    let old_path = old_path.to_str().unwrap();
+    let live = isolated_example("instructions-live-");
+    stage(&live);
+    let out = run_with_env(
+        &live,
+        &[
+            "--frontend",
+            "cli",
+            "--format",
+            "json",
+            "--mode",
+            "yolo",
+            "--prompt",
+            "Remember an instruction scope",
+        ],
+        &[
+            ("NEFOR_TEST_INSTRUCTION_FILES", old_path),
+            ("NEFOR_TEST_INSTRUCTION_PHASE", "live"),
+        ],
+    );
+    let out: Value = serde_json::from_str(&success(&out)).unwrap();
+    assert_eq!(out["answer"], "instruction probe settled");
+    let id = out["session_id"].as_str().unwrap();
+    let relative_log = Path::new("data/nefor/sessions").join(format!("{id}.jsonl"));
+    let seed = fs::read_to_string(live.join(&relative_log)).unwrap();
+    assert_turn(&seed, &[old_path], &[old.to_str().unwrap()], "yolo");
+    fs::remove_dir_all(&live).unwrap();
+
+    let new = scope("new-scope");
+    let new_path = new.join("probe.txt");
+    let new_path = new_path.to_str().unwrap();
+    let files = format!("{old_path}\n{new_path}");
+    for phase in ["framed", "cold"] {
+        let dir = isolated_example("instructions-reopen-");
+        if phase == "cold" {
+            stage_provider_history_cold_import(&dir, true);
+        }
+        stage(&dir);
+        let log = dir.join(&relative_log);
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, &seed).unwrap();
+        let out = run_with_env(
+            &dir,
+            &[
+                "--frontend",
+                "cli",
+                "--format",
+                "json",
+                "--mode",
+                "auto",
+                "--resume",
+                id,
+                "--prompt",
+                "Read the old and new instruction scopes",
+            ],
+            &[
+                ("NEFOR_TEST_INSTRUCTION_FILES", &files),
+                ("NEFOR_TEST_INSTRUCTION_PHASE", phase),
+            ],
+        );
+        let out: Value = serde_json::from_str(&success(&out)).unwrap();
+        assert_eq!(out["session_id"], id, "{phase}");
+        assert_eq!(out["answer"], "instruction probe settled", "{phase}");
+        let after = fs::read_to_string(log).unwrap();
+        assert_turn(
+            after.strip_prefix(&seed).unwrap(),
+            &[old_path, new_path],
+            &[new.to_str().unwrap()],
+            "auto",
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn first_project_action_announces_skills_to_its_agent_only() {
     let project = isolated_example("project-skills-");
     let dir = project.join("launch");
