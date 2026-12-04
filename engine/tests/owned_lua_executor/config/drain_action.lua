@@ -5,7 +5,7 @@ local ncp, actor = require('core.ncp'), require('core.actor')
 local envelope = require('core.envelope')
 local registered
 local function mark_claim(scope, outcome)
-    assert(mode == 'drain-action-claim' or mode == 'drain-action-post-sync-error' or mode == 'drain-action-gap' or mode == 'drain-action-callback-error', 'invalid terminal reached the Actions waiter')
+    assert(mode == 'drain-action-claim' or mode == 'drain-action-receipt-loss' or mode == 'drain-action-post-sync-error' or mode == 'drain-action-gap' or mode == 'drain-action-callback-error', 'invalid terminal reached the Actions waiter')
     assert(scope.actor == 'actions' and scope.caller == 'fixture-caller')
     assert(scope.action_id == 'write-once' and scope.native_id == registered)
     assert(outcome.output == 'written' and outcome.error == nil)

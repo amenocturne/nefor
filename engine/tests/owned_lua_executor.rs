@@ -31,7 +31,7 @@ mod unix {
             connection::ReaderEnd,
             executor_stdio::StdioEnd,
             runner::spawn_plugin,
-            transport::ExitOutcome,
+            transport::{BoxedReader, BoxedWriter, ExitOutcome},
             Broker, BrokerOps, BrokerShared, PluginKind, PluginRegistry, PluginSpec, TerminalMode,
         },
         paths::DataDir,
@@ -40,7 +40,7 @@ mod unix {
     use serde_json::{json, Value};
     use tokio::{
         io::{duplex, split, AsyncBufReadExt, AsyncWriteExt, BufReader},
-        net::unix::pipe,
+        net::{unix::pipe, UnixStream},
         time::timeout,
     };
 
@@ -50,6 +50,8 @@ mod unix {
     use example_agent::{example_agent, example_agent_child};
 
     const TEST_LIMIT: Duration = Duration::from_secs(10);
+
+    const DRAIN_RECEIPT_LOSS: &str = "drain-action-receipt-loss";
 
     const RAW_API: &str = include_str!("owned_lua_executor/raw_api.lua");
 
@@ -121,7 +123,8 @@ Some("owned-child-deadline") => {
                     std::fs::write(dir.join("native-received-term"), []).unwrap();
                     std::process::exit(42);
                 }
-                Some("drain-action-witness") => action_drain_witness().await,
+                Some("drain-action-witness") => action_drain_witness(None).await,
+                Some(DRAIN_RECEIPT_LOSS) => action_drain_witness(Some(DRAIN_RECEIPT_LOSS)).await,
                 Some("owned-drain-action-peer") => action_drain_peer().await,
                 Some("owned-shutdown-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
@@ -222,7 +225,7 @@ Some("owned-child-deadline") => {
                         timeout(TEST_LIMIT, unconfirmed_live_subscription(mode)).await.expect("live attachment outcome did not settle");
                         println!("ok: {mode} did not install a handler or retry");
                     }
-                    action_drain_witness().await;
+                    action_drain_witness(None).await;
                     timeout(TEST_LIMIT, real_shutdown()).await.expect("detached shutdown did not settle");
                     println!("ok: owned Lua requested shutdown and reaped its native child; receipt, OS waits and drain are separate");
                     timeout(TEST_LIMIT, native_cleanup_after_eof()).await.expect("detached native cleanup on EOF did not settle");
@@ -288,6 +291,68 @@ Some("owned-child-deadline") => {
         (reader, writer)
     }
 
+    async fn lose_drain_receipt(
+        reader: pipe::Receiver,
+        mut writer: pipe::Sender,
+        proxy: UnixStream,
+    ) -> Value {
+        let (from_host, mut to_host) = proxy.into_split();
+        let inbound = async {
+            let mut reader = BufReader::new(reader);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                assert_ne!(
+                    reader.read_until(b'\n', &mut line).await.unwrap(),
+                    0,
+                    "broker EOF before settlement receipt"
+                );
+                assert_eq!(line.last(), Some(&b'\n'));
+                let env: Value = serde_json::from_slice(&line).unwrap();
+                if env["body"]["kind"] == "engine.executor.append_outcome"
+                    && env["body"]["outcome"]["kind"] == "action_recorded"
+                {
+                    assert_eq!(env["from"], "engine");
+                    // Do not deliver any bytes of the receipt. Give the real
+                    // reader socket EOF while keeping the other half observable.
+                    to_host.shutdown().await.unwrap();
+                    return env;
+                }
+                to_host.write_all(&line).await.unwrap();
+            }
+        };
+        let outbound = async {
+            let mut reader = BufReader::new(from_host);
+            let mut line = Vec::new();
+            let mut settlement = None;
+            loop {
+                line.clear();
+                if reader.read_until(b'\n', &mut line).await.unwrap() == 0 {
+                    return settlement.expect("one settlement request");
+                }
+                assert_eq!(line.last(), Some(&b'\n'));
+                let env: Value = serde_json::from_slice(&line).unwrap();
+                match env["body"]["kind"].as_str() {
+                    Some("engine.executor.action_settle") => {
+                        assert!(
+                            settlement.replace(env["body"].clone()).is_none(),
+                            "settlement retry"
+                        );
+                    }
+                    Some("engine.executor.shutdown_finished") => {
+                        panic!("sent a clean finish without a settlement receipt")
+                    }
+                    _ => {}
+                }
+                writer.write_all(&line).await.unwrap();
+            }
+        };
+        let (receipt, settlement) = tokio::join!(inbound, outbound);
+        assert_eq!(receipt["body"]["request_id"], settlement["request_id"]);
+        assert_eq!(settlement["settlement"]["record"], true);
+        json!({"receipt": receipt["body"], "native_id": settlement["settlement"]["native_id"]})
+    }
+
     async fn config_child() {
         let mut args = std::env::args().skip(2);
         let dir = std::path::PathBuf::from(args.next().unwrap());
@@ -324,48 +389,65 @@ Some("owned-child-deadline") => {
                 "init.lua"
             });
         let (reader, writer) = protocol_pipes();
-        let end = executor::run_config(
-            Box::pin(reader),
-            Box::pin(writer),
-            init.clone(),
-            vec![
-                mode.clone(),
-                dir.display().to_string(),
-                std::env::current_exe()
-                    .unwrap()
-                    .into_os_string()
-                    .into_string()
-                    .unwrap(),
-                init.parent()
-                    .unwrap()
-                    .canonicalize()
-                    .unwrap()
-                    .display()
-                    .to_string(),
-            ],
-            ExecutorConfig {
-                data_dir: DataDir::new(dir.clone()),
-                engine_executable: "/bin/sh".into(),
-                append_budget: if matches!(
-                    mode.as_str(),
-                    "tail-timeout"
-                        | "delivery-timeout"
-                        | "shutdown-timeout"
-                        | "subscription-timeout"
-                ) {
-                    Duration::from_millis(500)
-                } else {
-                    Duration::from_secs(2)
+        let run = |reader: BoxedReader, writer: BoxedWriter| {
+            executor::run_config(
+                reader,
+                writer,
+                init.clone(),
+                vec![
+                    mode.clone(),
+                    dir.display().to_string(),
+                    std::env::current_exe()
+                        .unwrap()
+                        .into_os_string()
+                        .into_string()
+                        .unwrap(),
+                    init.parent()
+                        .unwrap()
+                        .canonicalize()
+                        .unwrap()
+                        .display()
+                        .to_string(),
+                ],
+                ExecutorConfig {
+                    data_dir: DataDir::new(dir.clone()),
+                    engine_executable: "/bin/sh".into(),
+                    append_budget: if matches!(
+                        mode.as_str(),
+                        "tail-timeout"
+                            | "delivery-timeout"
+                            | "shutdown-timeout"
+                            | "subscription-timeout"
+                    ) {
+                        Duration::from_millis(500)
+                    } else {
+                        Duration::from_secs(2)
+                    },
+                    delivery_capacity: NonZeroUsize::new(8).unwrap(),
+                    shutdown_grace: if mode == "shutdown-real" || mode == "shutdown-native-eof" {
+                        Duration::from_secs(1)
+                    } else {
+                        Duration::from_millis(250)
+                    },
                 },
-                delivery_capacity: NonZeroUsize::new(8).unwrap(),
-                shutdown_grace: if mode == "shutdown-real" || mode == "shutdown-native-eof" {
-                    Duration::from_secs(1)
-                } else {
-                    Duration::from_millis(250)
-                },
-            },
-        )
-        .await;
+            )
+        };
+        let end = if mode == DRAIN_RECEIPT_LOSS {
+            let (host, proxy) = UnixStream::pair().unwrap();
+            let (host_read, host_write) = host.into_split();
+            let (end, evidence) = tokio::join!(
+                run(Box::pin(host_read), Box::pin(host_write)),
+                lose_drain_receipt(reader, writer, proxy),
+            );
+            std::fs::write(dir.join("lost-receipt"), evidence.to_string()).unwrap();
+            assert!(
+                matches!(&end, Err(error) if error.to_string().contains("action settlement not confirmed")),
+                "{end:?}"
+            );
+            end
+        } else {
+            run(Box::pin(reader), Box::pin(writer)).await
+        };
         match end {
             Ok(LuaExecutorEnd::Transport(StdioEnd::BootRequestDeadline))
                 if mode == "tail-timeout" => {}
@@ -641,17 +723,21 @@ Some("owned-child-deadline") => {
         std::process::exit(19);
     }
 
-    async fn action_drain_witness() {
+    async fn action_drain_witness(selected: Option<&str>) {
         for mode in [
             "drain-action-live",
             "drain-action-cutoff",
             "drain-action-claim",
             "drain-action-post-sync-error",
+            DRAIN_RECEIPT_LOSS,
             "drain-action-invalid",
             "drain-action-gap",
             "drain-action-callback-error",
             "drain-action-deadline",
-        ] {
+        ]
+        .into_iter()
+        .filter(|mode| selected.is_none_or(|selected| selected == *mode))
+        {
             timeout(TEST_LIMIT, async {
                 let shared = Arc::new(Mutex::new(BrokerShared::new()));
                 let broker = Broker::new_detached(Arc::clone(&shared));
@@ -702,7 +788,7 @@ Some("owned-child-deadline") => {
                 std::fs::write(dir.path().join("peer-exit"), []).unwrap();
                 let stop = run.await.unwrap();
                 let BrokerStopReason::ExecutorEnded(outcome) = stop else { panic!("{stop:?}"); };
-                let should_finish = !matches!(mode, "drain-action-post-sync-error" | "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
+                let should_finish = !matches!(mode, "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
                 assert_eq!(outcome.host_finished, should_finish, "{mode}: {outcome:?}");
                 if mode == "drain-action-deadline" {
                     assert!(outcome.forced);
@@ -711,7 +797,7 @@ Some("owned-child-deadline") => {
                     assert_eq!(outcome.outcome, Some(ExitOutcome::CleanExit));
                     assert!(!outcome.forced);
                 }
-                if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error") {
+                if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS) {
                     let native = std::fs::read_to_string(dir.path().join("reply-written")).unwrap();
                     assert_eq!(std::fs::read_to_string(claim).unwrap(), format!("{native}\n"));
                 } else {
@@ -767,6 +853,22 @@ Some("owned-child-deadline") => {
                     assert_eq!(saved, results);
                     assert!(!dir.path().join("terminal-receipt").exists());
                     assert!(!dir.path().join("ordinary-result").exists());
+                } else if mode == DRAIN_RECEIPT_LOSS {
+                    assert_eq!(outcome.outcome, Some(ExitOutcome::ExitCode(25)));
+                    assert!(!outcome.forced);
+                    let lost: Value = serde_json::from_slice(&std::fs::read(dir.path().join("lost-receipt")).unwrap()).unwrap();
+                    assert_eq!(lost["native_id"], std::fs::read_to_string(dir.path().join("reply-written")).unwrap());
+                    let recorded = &lost["receipt"]["outcome"];
+                    let position = usize::try_from(recorded["position"].as_u64().unwrap()).unwrap();
+                    assert_eq!(recorded["row"], serde_json::to_value(&state.event_log[position - 1]).unwrap());
+                    assert_eq!(results, [&events[position - 1]]);
+                    assert_eq!(*results[0], json!({"type":"event", "from":"actions",
+                        "ts":results[0]["ts"], "body":{"kind":"action.result", "caller":"fixture-caller",
+                       "id":"write-once", "output":"written"}}));
+                    assert!(saved.is_empty());
+                    assert!(!dir.path().join("terminal-receipt").exists());
+                    assert!(!dir.path().join("ordinary-result").exists());
+                    println!("ok: socket EOF withheld settlement receipt at broker position {position}: {}", results[0]);
                 } else if mode == "drain-action-gap" {
                     assert_eq!(results.len(), 1, "the broker receipt precedes journal gap detection");
                     assert!(saved.is_empty());
@@ -777,7 +879,7 @@ Some("owned-child-deadline") => {
                 if mode == "drain-action-live" {
                     assert_eq!(results.len(), 1);
                     assert_eq!(results[0]["body"]["output"], "written");
-                } else if !matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | "drain-action-gap") {
+                } else if !matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-gap") {
                     assert!(
                         results.is_empty(),
                         "an unconfirmed action must not acquire a result from shutdown or OS wait"
@@ -800,7 +902,7 @@ Some("owned-child-deadline") => {
                     None
                 };
                 drop(state);
-                if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | "drain-action-gap" | "drain-action-deadline") {
+                if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-gap" | "drain-action-deadline") {
                     reopen_action_journal(dir.path(), &journal_path, &journal_text, result_payload).await;
                 }
 
