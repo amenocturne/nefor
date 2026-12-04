@@ -1,4 +1,4 @@
-use crate::supervisor::{supervise, ChannelArgument};
+use crate::supervisor::{supervise, supervise_matched, ChannelArgument, MatchedArtifacts};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -20,12 +20,21 @@ const MARKER: &str = ".nefor-private-tui";
 const ABI: &[u8] = b"nefor-private-tui/v1\n";
 const INSTALLATION: &str = ".nefor-private-install.json";
 
-// v1 qualifies only the per-user source route. This is emitted by a verified
-// package producer, not inferred from directory names or the example agent marker.
+const BROKER: &str = "nefor-private-broker";
+const EXECUTOR: &str = "nefor-private-executor";
+
+// The schema assigns executable roles to fixed names, never to descriptor paths.
+#[derive(Deserialize)]
+enum Route {
+    #[serde(rename = "nefor-private-source/argv-v1")]
+    Embedded,
+    #[serde(rename = "nefor-private-source/split-v2")]
+    Split,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Installation {
-    schema: String,
+    schema: Route,
     commit: String,
     binaries: BTreeMap<String, String>,
     init_sha256: String,
@@ -45,12 +54,26 @@ pub fn launch_installed() -> Result<ExitCode> {
     let tail: Vec<_> = argv.collect();
 
     if let Some(initial) = stock_tui_tail(&tail) {
-        if let Some(frontend) = private_frontend(bin) {
-            return supervise(
-                Command::new(engine),
-                Some(frontend),
-                ChannelArgument::Installed(initial),
-            );
+        if let Some((frontend, config, data, install)) = private_frontend(bin) {
+            return match install.schema {
+                Route::Embedded => supervise(
+                    Command::new(engine),
+                    Some((frontend, config, data, install)),
+                    ChannelArgument::Installed(initial),
+                ),
+                Route::Split => supervise_matched(
+                    MatchedArtifacts {
+                        broker: &bin.join(BROKER),
+                        executor: &bin.join(EXECUTOR),
+                        legacy: &engine,
+                        revision: &install.commit,
+                        config: &config,
+                        data: &data,
+                    },
+                    frontend,
+                    initial,
+                ),
+            };
         }
     }
     let mut raw = Command::new(&engine);
@@ -119,7 +142,7 @@ fn stock_value(text: &OsString) -> bool {
     })
 }
 
-fn private_frontend(bin: &Path) -> Option<Command> {
+fn private_frontend(bin: &Path) -> Option<(Command, PathBuf, PathBuf, Installation)> {
     // These are composition/source redirects, not data/log redirects. Keep
     // their existing semantics by leaving such launches with the raw engine.
     if [
@@ -145,23 +168,23 @@ fn private_frontend(bin: &Path) -> Option<Command> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| xdg_path("XDG_DATA_HOME", ".local/share"))?;
-    let (tui, runtime) = stock_installation(bin, &config, &data)?;
+    let (runtime, install) = stock_installation(bin, &config, &data)?;
     let lua = runtime.join("lua");
     // Do not redirect the engine. The TUI consumes the same selected package
     // as the example agent, not a second runtime inferred from the launcher path.
-    let mut frontend = Command::new(tui);
+    let mut frontend = Command::new(bin.join("nefor-tui"));
     frontend
         .args(["--private-channel", "--script"])
         .arg(config.join("chat/init.lua"))
         .arg("--lua-root")
         .arg(lua)
         .env("NEFOR_RUNTIME_ROOT", runtime)
-        .env("NEFOR_CONFIG_DIR", config)
-        .env("NEFOR_DATA_DIR", data);
-    Some(frontend)
+        .env("NEFOR_CONFIG_DIR", &config)
+        .env("NEFOR_DATA_DIR", &data);
+    Some((frontend, config, data, install))
 }
 
-fn stock_installation(bin: &Path, config: &Path, data: &Path) -> Option<(PathBuf, PathBuf)> {
+fn stock_installation(bin: &Path, config: &Path, data: &Path) -> Option<(PathBuf, Installation)> {
     let descriptor = bin.parent()?.join(INSTALLATION);
     let attrs = fs::symlink_metadata(&descriptor).ok()?;
     if !attrs.is_file() || attrs.permissions().mode() & 0o222 != 0 || attrs.len() > 8192 {
@@ -169,8 +192,7 @@ fn stock_installation(bin: &Path, config: &Path, data: &Path) -> Option<(PathBuf
     }
     let install: Installation = serde_json::from_slice(&fs::read(descriptor).ok()?).ok()?;
     let commit = &install.commit;
-    if install.schema != "nefor-private-source/argv-v1"
-        || !matches!(commit.len(), 40 | 64)
+    if !matches!(commit.len(), 40 | 64)
         || !commit
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -274,7 +296,39 @@ fn stock_installation(bin: &Path, config: &Path, data: &Path) -> Option<(PathBuf
     {
         return None;
     }
-    Some((bin.join("nefor-tui"), runtime))
+    if matches!(install.schema, Route::Split) {
+        if !config.is_absolute() || !data.is_absolute() {
+            return None;
+        }
+        // Split installs must match the complete inventory, including the
+        // launcher itself. Separate role names must also name different bytes.
+        let roles = [
+            BROKER,
+            EXECUTOR,
+            "nefor-engine",
+            "nefor-tui",
+            "nefor-connector",
+            "nefor-launcher",
+        ];
+        let mut digests = std::collections::BTreeSet::new();
+        for name in roles {
+            if !digests.insert(install.binaries.get(name)?) {
+                return None;
+            }
+        }
+        let mut entries = 0;
+        for entry in fs::read_dir(bin).ok()? {
+            let name = entry.ok()?.file_name();
+            if !install.binaries.contains_key(name.to_str()?) {
+                return None;
+            }
+            entries += 1;
+        }
+        if entries != install.binaries.len() {
+            return None;
+        }
+    }
+    Some((runtime, install))
 }
 
 fn matches_digest(path: &Path, expected: &str, executable: bool) -> bool {

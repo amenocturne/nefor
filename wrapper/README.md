@@ -21,7 +21,13 @@ and marker: set `NEFOR_PRIVATE_SOURCE_REVISION` to the exact checkout commit
 and run `just install source safe` with no existing example config or config
 override. This is an install-time opt-in, not a launch-time switch. Ordinary
 source installs, retained configs, release bundles, and Homebrew installs
-remain unmarked and use the engine directly.
+remain unmarked and use the engine directly. Fresh opted-in installs publish the
+split descriptor last. It binds the full build revision and complete executable
+inventory, including the separate Lua-free broker, standalone Lua child, legacy
+engine, TUI, connector, and launcher. On Darwin the installer signs and verifies
+the staged binaries before hashing. The old embedded descriptor still selects
+its original route. Once a split launch is selected, startup or generation
+failure never relaunches the embedded engine.
 
 ## Stock startup PTY witness
 

@@ -476,6 +476,12 @@ install-nefor channel="source" source_config="":
         fi
         just prepare-distribution-lua-dependencies "target/lua-dependencies"
         NEFOR_BUILD_REVISION="$revision" cargo build --workspace --release --locked --target-dir target
+        if [[ -n "$private_revision" ]]; then
+          NEFOR_BUILD_REVISION="$revision" cargo build -p nefor --release --locked --target-dir target \
+            --no-default-features --features private-broker --bin nefor-private-broker
+          NEFOR_BUILD_REVISION="$revision" cargo build -p nefor --release --locked --target-dir target \
+            --features private-executor --bin nefor-private-executor
+        fi
         mkdir -p "$repo/tmp"
         stage=$(mktemp -d "$repo/tmp/source-install.XXXXXX")
         cache= metadata= entry= marking=
@@ -523,7 +529,7 @@ install-nefor channel="source" source_config="":
           for file in "$stage/private-bin/"*; do
             install -m 0755 "$file" "$LIBEXEC_BIN/$(basename "$file")"
           done
-          prune_libexec_bin $plugins nefor-engine nefor-connector nefor-launcher
+          prune_libexec_bin $plugins nefor-engine nefor-connector nefor-launcher nefor-private-broker nefor-private-executor
           just install-example fresh "$PREFIX/bin/nefor" "$example"
           chmod -R u+w "$config"
           diff -r "$example" "$config"

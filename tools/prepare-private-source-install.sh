@@ -30,7 +30,7 @@ for name in "${plugins[@]}"; do
   [[ $name =~ ^[a-zA-Z0-9-]+$ && ! -e "$stage/private-bin/$name" ]] || fail "invalid or duplicate plugin name: $name"
   install -m 0755 "$target/$name" "$stage/private-bin/$name"
 done
-for name in nefor-engine nefor-connector nefor-launcher; do
+for name in nefor-engine nefor-connector nefor-launcher nefor-private-broker nefor-private-executor; do
   [[ ! -e "$stage/private-bin/$name" ]] || fail "unexpected plugin name: $name"
   build_name=$name
   if [[ $name == nefor-engine ]]; then build_name=nefor; fi
@@ -66,6 +66,14 @@ cmp "$stage/plugin-lua.references" "$stage/plugin-lua.commit-$revision"
 while IFS= read -r path; do diff -r "$refs/$path" "$selected/$path"; done < "$stage/plugin-lua.references"
 test -f "$selected/lua/core/ncp.lua" -a -f "$selected/plugins/nefor-tui/lua/init.lua" -a -f "$example/chat/commands.lua"
 
+# Hash the final signed bytes, not the pre-signing build outputs.
+if [[ $(uname -s) == Darwin ]]; then
+  for file in "$stage/private-bin/"*; do
+    codesign --force --sign - "$file"
+    codesign --verify --strict "$file"
+  done
+fi
+
 sha() { shasum -a 256 < "$1" | cut -d ' ' -f1; }
 for file in "$stage/private-bin/"*; do
   printf '%s %s\n' "$(basename "$file")" "$(sha "$file")"
@@ -74,7 +82,7 @@ done | jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add' > "$stage/binaries.
 jq -cn --arg commit "$revision" --slurpfile bins "$stage/binaries.json" \
   --arg init "$(sha "$example/init.lua")" --arg packages "$(sha "$example/config/packages.lua")" \
   --arg host "$(sha "$example/config/package_host.lua")" --arg loader "$(sha "$refs/package-loader/load.lua")" '
-  {schema: "nefor-private-source/argv-v1", commit: $commit, binaries: $bins[0],
+  {schema: "nefor-private-source/split-v2", commit: $commit, binaries: $bins[0],
    init_sha256: $init, packages_sha256: $packages, package_host_sha256: $host, loader_sha256: $loader}
   | select([.binaries[], .init_sha256, .packages_sha256, .package_host_sha256, .loader_sha256]
            | all(test("^[0-9a-f]{64}$")))' > "$stage/.nefor-private-install.json"

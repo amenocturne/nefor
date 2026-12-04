@@ -144,8 +144,6 @@ pub(crate) struct MatchedArtifacts<'a> {
     pub(crate) data: &'a Path,
 }
 
-// No installed caller is authorized to select this plan yet.
-#[allow(dead_code)]
 pub(crate) fn supervise_matched(
     artifacts: MatchedArtifacts<'_>,
     frontend: std::process::Command,
