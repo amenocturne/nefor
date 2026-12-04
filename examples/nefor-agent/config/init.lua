@@ -49,7 +49,30 @@ local DEFAULT_PROVIDER = local_options.provider or os.getenv("NEFOR_DEFAULT_PROV
 local DEFAULT_MODEL    = local_options.model or os.getenv("NEFOR_DEFAULT_MODEL")
   or (DEFAULT_PROVIDER == "chatgpt" and "gpt-5.6-sol") or "mock-model"
 
+local extra_providers = local_options.extra_providers
+if extra_providers ~= nil then
+  local valid = type(extra_providers) == "table"
+  if valid then
+    local count = 0
+    for i, provider in pairs(extra_providers) do
+      count = count + 1
+      if math.type(i) ~= "integer" or i < 1 or i > #extra_providers
+        or type(provider) ~= "table" or type(provider.kind) ~= "string" or provider.kind == ""
+        or type(provider.name) ~= "string" or provider.name == "" then
+        valid = false
+        break
+      end
+    end
+    valid = valid and count == #extra_providers
+  end
+  if not valid then
+    M.startup_error = { code = "invalid_local_config", message = "extra_providers must be a list of named provider specifications" }
+    return M
+  end
+end
+
 M.active = {
+  extra_providers = extra_providers,
   inspector_result_timeout_ms = local_options.inspector_result_timeout_ms or 5000,
   skills_folders = local_options.skills_folders,
   classifier_args = local_options.classifier_args,

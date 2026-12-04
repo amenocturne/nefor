@@ -637,12 +637,7 @@ fn example_rejects_bad_toolset_membership_before_session_activation() {
 #[test]
 fn example_validates_and_waits_for_an_aliased_provider_tool_source() {
     let dir = isolated_example("alias-toolset-");
-    let path = dir.join("fixture-config/init.lua");
-    let config = std::fs::read_to_string(&path).unwrap();
-    let marker = "local provider_settings = configured_providers(cfg.enabled_providers)";
-    assert_eq!(config.matches(marker).count(), 1);
     let alias = r#"
-table.insert(provider_settings, { kind = "chatgpt", name = "web-alias" })
 if os.getenv("NEFOR_TEST_WITHHOLD_ALIAS_ADVERTISEMENT") then
   local compositor = require("libs.compositors.provider")
   local spawn_spec = compositor.spawn_spec
@@ -664,8 +659,9 @@ if os.getenv("NEFOR_TEST_WITHHOLD_ALIAS_ADVERTISEMENT") then
     return wait(opts)
   end
 end
+return { extra_providers = { { kind = "chatgpt", name = "web-alias" } } }
 "#;
-    std::fs::write(path, config.replace(marker, &format!("{marker}\n{alias}"))).unwrap();
+    std::fs::write(dir.join("fixture-config/config/local.lua"), alias).unwrap();
     std::fs::write(
         dir.join("fixture-config/mock-provider/acceptance.lua"),
         r#"local mock = require("libs.mock-provider")

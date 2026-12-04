@@ -54,6 +54,17 @@ printf 'error(setmetatable({}, { __tostring = function() error("unexpected coerc
 flow_assert F-startup-06 reject_local_config
 flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: threw a table error" broken.err
 
+printf '%s\n' 'return { classifier_args = { ReadOnly = {} } }' > "$local_config"
+classifier_status=0
+"$NEFOR_FLOW_BIN" run --frontend cli --prompt 'must not run' > bad-classifier.out 2> bad-classifier.err || classifier_status=$?
+flow_assert F-startup-06 test "$classifier_status" -eq 2
+flow_assert F-startup-06 test ! -s bad-classifier.out
+flow_assert F-startup-06 grep -Fq 'nefor: invalid_classifier_settings: tool-validator: `classifier_args` does not define the Default policy' bad-classifier.err
+
+printf '%s\n' 'return { extra_providers = { [1] = { kind = "mock", name = "first" }, [3] = { kind = "mock", name = "third" } } }' > "$local_config"
+flow_assert F-startup-06 reject_local_config
+flow_assert F-startup-06 grep -Fxq 'nefor: invalid_local_config: extra_providers must be a list of named provider specifications' broken.err
+
 # The normal runs above use the real example agent's wiring. Remove just the
 # mock provider's selection callback from the disposable copy and boot again.
 printf 'return {}\n' > "$NEFOR_CONFIG_DIR/config/local.lua"

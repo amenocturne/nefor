@@ -301,6 +301,8 @@ if private_tui then
   update = require("chat.private_switch").wrap(update)
 end
 
+update = require("config.fixture").run("chat-update", update)
+
 tui.start {
   initial_state = initial_state(),
   view          = view,

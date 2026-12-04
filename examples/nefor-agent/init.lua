@@ -233,6 +233,7 @@ local config = require("config")
 if config.startup_error then return stop_startup(config.startup_error, 1) end
 local cfg = config.active
 local provider_settings = configured_providers(cfg.enabled_providers)
+for _, provider in ipairs(cfg.extra_providers or {}) do provider_settings[#provider_settings + 1] = provider end
 local classifier_args = cfg.classifier_args
 if classifier_args == nil then classifier_args = require("config.classifier") end
 local NEFOR_ROOT, LUA_ROOT = runtime.path, runtime.roots.lua
@@ -956,6 +957,10 @@ local startup_actors = {
   { actors = local_frontend_actors },
 }
 
+local fixture_ok, fixture_error = pcall(require("config.fixture").run, "actor-start", startup_actors)
+if not fixture_ok then
+  return stop_startup { code = "example_fixture_failed", message = tostring(fixture_error) }
+end
 actor.install()
 for _, step in ipairs(startup_actors) do
   if step.before then step.before() end

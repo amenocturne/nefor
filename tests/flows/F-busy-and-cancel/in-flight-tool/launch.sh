@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/provider.lua"
-init="$NEFOR_CONFIG_DIR/init.lua"
-awk '/^local startup_actors = [{]$/ {n++; print "assert(loadfile(os.getenv(\"NEFOR_FLOW_DIR\") .. \"/cancel-hook.lua\"))()(basic_tools)"} {print} END {if(n!=1) exit 1}' "$init" > "$init.fixture"
-mv "$init.fixture" "$init"
 printf 'OLD_NATIVE_RESULT\n' > old-read.txt
 printf 'NEW_NATIVE_RESULT\n' > new-read.txt
 "$NEFOR_FLOW_BIN" run --mode yolo
