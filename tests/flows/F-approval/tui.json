@@ -4,7 +4,7 @@
     "argv": [
       "bash",
       "-c",
-      "export NEFOR_MOCK_PROVIDER_SCRIPT=\"$NEFOR_FLOW_PROVIDER\"; exec \"$NEFOR_FLOW_BIN\" run --mode safe"
+      "export NEFOR_MOCK_PROVIDER_SCRIPT=\"$NEFOR_FLOW_PROVIDER\"; exec bash \"$NEFOR_DEV_DIR/tests/tui/run-nefor-under-test.sh\" --supervised --mode safe"
     ],
     "cwd": ".",
     "cols": 160,

@@ -177,26 +177,41 @@ def main(launcher, driver, root):
             assert 'lead turn completed' not in log and 'text_preview=' + START not in log
             assert snapshot() == old and list(unusable.iterdir()) == []
 
+        if raw:
+            refusal = 'Session switching needs the nefor launcher.'
+            steps = [wait(ANSWER)]
+            for command in ('/new', '/clear', '/resume', f'/resume {journal.stem}'):
+                steps += [*submit(command), wait(refusal), key('Escape'), wait(refusal, False), wait(ANSWER)]
+            before = journal.read_bytes()
+            paths = set(sessions.glob('*.jsonl'))
+            log = scenario('refuse-live-switch-raw', [*prefix_args, '--session', journal.stem],
+                           [*steps, *submit('Which model is running?'),
+                            wait('Requested model: mock-model')], raw=True)
+            appended = fresh_events(journal, before)
+            assert sum(row['kind'] == 'sessions.session_start' for row in appended) == 1
+            assert sum(row['kind'] == 'sessions.resume_done' for row in appended) == 1
+            assert not {'sessions.new_request', 'sessions.resume_request'} & {row['kind'] for row in appended}
+            assert set(sessions.glob('*.jsonl')) == paths and log.count('lead turn completed') == 1
+            completed(journal, before, 'Which model is running?', 'Requested model: mock-model')
+            continue
+
         recovery_args = [*prefix_args, '--resume', 'malformed', '--prompt', 'Must stay held', '--mode', 'auto']
         before = journal.read_bytes()
         log = scenario(f'recover-resume-{suffix}', recovery_args,
                        [wait(POPUP), key('Escape'), wait(POPUP, False), *submit('/resume missing'),
                         wait('Session switch failed'), *submit(f'/resume {journal.stem}'), wait(ANSWER),
                         wait('AUTO │ mock-model'), *submit('Which model is running?'),
-                        wait('Requested model: mock-model')], handoffs=int(not raw), raw=raw)
+                        wait('Requested model: mock-model')], handoffs=1)
         assert log.count('lead turn completed') == 1 and 'text_preview=Must stay held' not in log
         completed(journal, before, 'Which model is running?', 'Requested model: mock-model')
         assert malformed.read_bytes() == corrupt
 
-        # Wait for the command to be reduced, not just for the previous
-        # generation's footer. Raw already shows the welcome message.
-        new_steps = [{'kind': 'paste', 'text': '/new'}, wait('/new'), key('Enter'), wait('/new', False)]
-        new_steps += ([{'kind': 'wait_idle', 'idle_ms': 200, 'timeout_ms': 10000}] if raw else [wait(WELCOME)])
+        new_steps = [*submit('/new'), wait(WELCOME)]
         old_paths = set(sessions.glob('*.jsonl'))
         log = scenario(f'recover-new-{suffix}', recovery_args,
                        [wait(POPUP), key('Escape'), wait(POPUP, False), *new_steps,
                         wait('AUTO │ mock-model'), *submit('Which model is running?'),
-                        wait('Requested model: mock-model')], handoffs=int(not raw), raw=raw)
+                        wait('Requested model: mock-model')], handoffs=1)
         assert log.count('lead turn completed') == 1 and 'text_preview=Must stay held' not in log
         assert malformed.read_bytes() == corrupt
         (new_journal,) = set(sessions.glob('*.jsonl')) - old_paths
@@ -213,7 +228,7 @@ def main(launcher, driver, root):
     persisted = sessions / (outcome['session_id'] + '.jsonl')
     assert outcome['request_id'] == completed(persisted, b'', START, ANSWER)
     assert 'plugin spawned plugin=nefor-tui' not in (root / 'direct-cli.log').read_text()
-    print('PASS: stock private and raw cold selectors, journal rejection and recovery, direct CLI')
+    print('PASS: stock cold selectors, private recovery, raw switch refusal, and direct CLI')
 
 
 if __name__ == '__main__':

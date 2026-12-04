@@ -8,13 +8,11 @@ original working directory in the system context (04–05 and 07).
 
 F-sessions-06 checks the model echoed by the mock on the actual resumed request,
 not the footer. Cold CLI resume with a prompt starts with a different default;
-in-process /resume distinguishes the opening model, last-used model, and a later
+supervised /resume distinguishes the opening model, last-used model, and a later
 selection that was never used. Before the first qualified `/model` command,
 the TUI waits for `mock-plugin  [connected]` in the model picker: the startup
 footer can show the configured model before the provider registers. A fresh
-CLI session still uses the startup default. In-process switch failure and empty
-session pruning (09–10) are source-only. The picker scenario does not require
-switching to stay in one process (14; planned to change).
+CLI session still uses the startup default. Preflight failure and empty session pruning (09–10) have separate coverage. The picker opens a new supervised engine.
 
 For F-sessions-11, the TUI waits for the second answer and its completed
 usage line. The `rewind` scenario then sends Escape and waits for a one-line

@@ -1,4 +1,4 @@
-{"name":"host-teardown","command":{"argv":["bash","tests/tui/run-nefor-under-test.sh","run"],"cwd":".","cols":180,"rows":55},"steps":[
+{"name":"host-teardown","command":{"argv":["bash","tests/tui/run-nefor-under-test.sh","--supervised"],"cwd":".","cols":180,"rows":55},"steps":[
   {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
   {"kind":"paste","text":"Open first host"},{"kind":"key","key":"Enter"},
   {"kind":"wait_regex","regex":"(?s)First opening answered.*tok/s","timeout_ms":10000},

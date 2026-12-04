@@ -51,19 +51,15 @@ return function(msg, state)
   if cmd == "quit" or cmd == "exit" then
     return controller.lifecycle_context.exit(state)
   end
-  if cmd == "new" or cmd == "clear" then
-    return begin_session_transition(state, "new", nil, function(request_id)
-      local effects = {}
-      -- During reconstruction, session_end interrupts the old opening only
-      -- after acquisition succeeds. Do not cancel its queue on the attempt.
-      if state.resume_loading == nil then
-        effects[#effects + 1] = { kind = "send_to", target = "engine",
-          body = chat_protocol.interrupt_all { session_transition_request_id = request_id } }
-      end
-      effects[#effects + 1] = { kind = "send_to", target = "engine",
-        body = session_protocol.new_requested { request_id = request_id } }
-      return effects
-    end)
+  if cmd == "new" or cmd == "clear" or cmd == "resume" then
+    if not state.session_switch_supported then
+      return shallow_merge(state, {
+        input_value = "", completion = NIL_SENTINEL,
+        popup = { variant = "warning", title = "Session switching unavailable",
+          body = "Session switching needs the nefor launcher." },
+      }), {}
+    end
+    if cmd ~= "resume" then return begin_session_transition(state, "new") end
   end
   if cmd == "help" then
     return shallow_merge(state, {

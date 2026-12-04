@@ -293,6 +293,7 @@ local function initial_state()
     prompt_history   = history.load(),
     history_cursor   = nil,
     command_completions = slash.completions(),
+    session_switch_supported = private_tui,
   }
 end
 

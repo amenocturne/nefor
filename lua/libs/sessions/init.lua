@@ -23,8 +23,6 @@
 --   sessions.resume_done    { session_id, request_id?, replayed, resume_id }
 --     ↑ emitted
 --
---   sessions.resume_request { session_id }
---   sessions.new_request    { }
 --     ↑ consumed
 --
 -- ## Replay window
@@ -53,8 +51,6 @@ local images = require("libs.conversation-manager.image-occurrences")
 -- Lifecycle commands, failure notices and chunk framing only take effect on live delivery.
 -- Completion markers can still be replayed; consumers match the opening ID.
 local live_only = {
-  [session_protocol.new_requested.kind] = true,
-  [session_protocol.resume_requested.kind] = true,
   [session_protocol.flush_requested.kind] = true,
   [session_protocol.transition_failed.kind] = true,
   [actor_protocol.shutdown.kind] = true,
@@ -728,16 +724,10 @@ local function new(options, test_hooks)
       transition_failed("resume", request_id, target_session_id, message, resume_id, true)
     end
 
-    local acquired
-    if state.current_session_id == target_session_id and state.current_session_path then
-      acquired = { ok = true, path = state.current_session_path }
-    else
-      local error_message
-      acquired, error_message = acquire_session("resume", target_session_id)
-      if not acquired then
-        reject(error_message)
-        return nil
-      end
+    local acquired, error_message = acquire_session("resume", target_session_id)
+    if not acquired then
+      reject(error_message)
+      return nil
     end
 
     -- Hold the actual reader (not just an existence probe) before activation.
@@ -808,11 +798,6 @@ end
         return nil
       end
     end
-    cancel_replay()
-    if state.current_session_id then
-      send_control(session_protocol.session_end { session_id = state.current_session_id })
-    end
-    close_and_prune_if_empty()
     state.current_session_id = target_session_id
     state.current_session_path = acquired.path
     state.writer_opening_id = writer_opening_id
@@ -833,12 +818,11 @@ end
           local started = plan.opening_index ~= nil
           cancel_replay()
           -- Already appended occurrences are real history. Stop writing to
-          -- this journal, but keep the started session identity so a later
-          -- real /new or /resume can perform its normal transition.
+          -- this journal, but keep the started identity for orderly shutdown.
           close_session_file()
           state.current_session_path, state.writer_opening_id = nil, nil
           if not started then state.current_session_id = nil end
-          local message = ("Session reconstruction is incomplete: %s%s rejected%s. Use /resume or /new to recover.")
+          local message = ("Session reconstruction is incomplete: %s%s rejected%s. Restart nefor to recover.")
             :format(stage, line and (" at session line " .. line) or "",
               failure and (": " .. (type(failure) == "table" and (failure.code .. ": " .. failure.message)
                 or tostring(failure))) or "")
@@ -887,26 +871,6 @@ end
       })
     end)
     return target_session_id
-  end
-
-  local function do_new(request_id)
-    if not valid_opening_ids("new", nil, request_id) then return nil end
-    local id = uuid_v4()
-    local acquired, error_message = acquire_session("create", id)
-    if not acquired then
-      transition_failed("new", request_id, nil, error_message)
-      return nil
-    end
-    cancel_replay()
-    if state.current_session_id then
-      send_control(session_protocol.session_end { session_id = state.current_session_id })
-    end
-    close_and_prune_if_empty()
-    state.current_session_id = id
-    state.current_session_path = acquired.path
-    state.writer_opening_id = observe_flushed_tool_row and uuid_v4() or nil
-    send_control(session_protocol.session_start { session_id = id, request_id = request_id })
-    return id
   end
 
   local function do_shutdown()
@@ -975,23 +939,6 @@ end
     if not saved then return end
     local decoded = saved.decoded
 
-    -- Resume to a specific session id.
-    if kind == session_protocol.resume_requested.kind then
-      if before_attachment then return end
-      local target = decoded.body.session_id
-      if type(target) == "string" and target ~= "" then
-        do_resume(target, nil, decoded.body.request_id)
-      end
-      return
-    end
-
-    -- Mint a fresh session.
-    if kind == session_protocol.new_requested.kind then
-      if before_attachment then return end
-      do_new(decoded.body.request_id)
-      return
-    end
-
     if kind == session_protocol.flush_requested.kind then
       if before_attachment then return end
       -- NCP ingress republishes a broadcast, even if a plugin claims to be example.
@@ -1032,8 +979,6 @@ end
       assert(type(validate_import) == "function", "init_import requires a session import validator")
       return do_init(id, request_id, resume_id, validate_import, prepare_import)
     end,
-    resume           = do_resume,
-    new              = do_new,
     ready            = function() return state.initialised and state.current_session_path ~= nil and state.replay_session_id == nil end,
     producer_id      = function() return producer_id end,
     writer_opening     = function() return state.writer_opening_id end,

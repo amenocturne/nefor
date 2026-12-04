@@ -16,8 +16,6 @@ return {
   model_selection_failed = message("chat.model.set_failed"),
   reasoning_selected = message("chat.reasoning.set"),
   reasoning_selection_ack = message("chat.reasoning.set_ack"),
-  new_requested = message("sessions.new_request"),
-  resume_requested = message("sessions.resume_request"),
   session_start = message("sessions.session_start"),
   session_end = message("sessions.session_end"),
   transition_failed = message("sessions.transition_failed"),

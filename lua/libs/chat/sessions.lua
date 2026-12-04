@@ -1,13 +1,5 @@
--- Session-picker data layer. `/resume` (no args) pops a picker showing
--- the last N sessions on disk newest-first with a one-line preview of
--- the first user prompt. Selecting a row emits a
--- `sessions.resume_request { session_id }` envelope onto the NCP bus;
--- the example agent's `sessions` Lua module subscribes to that kind and runs
--- the in-process swap (emit session_end → swap state → session_start →
--- replay jsonl → resume_done). No process exit, no sidechannel file —
--- the TUI stays alive across the whole flip.
-
-local session_protocol = require("nefor.session_protocol")
+-- Session-picker data layer. Lists saved sessions; selection is a
+-- private frontend request, not a message to the engine bus.
 local chat_protocol = require("nefor.chat_protocol")
 local common = require("libs.chat.common")
 
@@ -167,18 +159,6 @@ function M.format_started_at(s)
   local mo, dy, hh, mm = s:match("^%d%d%d%d%-(%d%d)%-(%d%d)T(%d%d):(%d%d)")
   if mo == nil then return s end
   return string.format("%s-%s %s:%s", mo, dy, hh, mm)
-end
-
--- Build a `sessions.resume_request` send_to effect for `id`. The
--- example agent's sessions module subscribes to this kind and runs the swap
--- sequence in-process. No process exit, no file write — the TUI stays
--- alive across the resume.
-function M.emit_resume_request(id, request_id)
-  return {
-    kind   = "send_to",
-    target = "engine",
-    body   = session_protocol.resume_requested { session_id = id, request_id = request_id },
-  }
 end
 
 return M

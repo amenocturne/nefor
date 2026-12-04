@@ -19,7 +19,6 @@ local common        = require("libs.chat.common")
 local chat_format = require("nefor.chat_format")
 local preview_state = require("libs.chat.preview_state")
 local inspector_results = require("libs.chat.inspector_results")
-local sessions     = require("libs.chat.sessions")
 local run_panel    = require("libs.chat.run_panel")
 local transcript   = require("libs.chat.transcript")
 local conversation_projection = require("libs.chat.conversation_projection")
@@ -170,7 +169,7 @@ end
 -- the height cache keeps per-entry heights, and the scroll offset stays at
 -- the old bottom — so an emptied transcript renders a long blank scrolled
 -- region until new content forces a recompute. Every reset-shaped path
--- (/new, /clear, resume, session-switch) calls this so the
+-- (cold reconstruction or private frontend replacement) calls this so the
 -- viewport collapses immediately. Keyed "transcript" to match the chat
 -- widget's scrollable key (chat/view.lua).
 local function reset_transcript_scroll()
@@ -196,9 +195,9 @@ local function flush_before_transcript_replace(state)
   return transcript.flush_graph_results(state)
 end
 
-local function begin_session_transition(state, operation, session_id, acquire)
+local function begin_session_transition(state, operation, session_id)
   -- Do not replace the correlation slot before sessions accepts or rejects it.
-  if state.pending_session_transition ~= nil then return state, {} end
+  if not state.session_switch_supported or state.pending_session_transition ~= nil then return state, {} end
   local request_id = next_transition_id()
   return shallow_merge(state, {
     input_value = "",
@@ -209,13 +208,11 @@ local function begin_session_transition(state, operation, session_id, acquire)
       operation = operation,
       session_id = session_id,
     },
-  }), acquire(request_id)
+  }), { { kind = "session_switch", session_id = session_id, request_id = request_id } }
 end
 
 local function request_session_resume(state, session_id)
-  return begin_session_transition(state, "resume", session_id, function(request_id)
-    return { sessions.emit_resume_request(session_id, request_id) }
-  end)
+  return begin_session_transition(state, "resume", session_id)
 end
 
 local function reset_session_state(state)

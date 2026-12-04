@@ -4,7 +4,7 @@
     "argv": [
       "bash",
       "-c",
-      "set -e; chat=\"$NEFOR_CONFIG_DIR/chat/init.lua\"; cat \"$NEFOR_FLOW_DIR/gesture-frame.lua\" \"$chat\" > \"$chat.fixture\"; mv \"$chat.fixture\" \"$chat\"; exec \"$NEFOR_FLOW_BIN\" run"
+      "set -e; chat=\"$NEFOR_CONFIG_DIR/chat/init.lua\"; cat \"$NEFOR_FLOW_DIR/gesture-frame.lua\" \"$chat\" > \"$chat.fixture\"; mv \"$chat.fixture\" \"$chat\"; exec bash \"$NEFOR_DEV_DIR/tests/tui/run-nefor-under-test.sh\" --supervised"
     ],
     "cwd": ".",
     "cols": 150,

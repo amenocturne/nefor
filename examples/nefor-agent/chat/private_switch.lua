@@ -150,7 +150,7 @@ function M.wrap(update)
       -- without an interrupt to a session that isn't open for input.
       if not switching then
         local command = kind == "input.submit" and slash.parse(message.value or "")
-        local recovery = rejected_startup and (command == "new" or command == "resume"
+        local recovery = rejected_startup and (command == "new" or command == "clear" or command == "resume"
           or (state.popup and kind:sub(1, 4) == "key." and kind ~= "key.ctrl_c" and kind ~= "key.ctrl_d"))
         if recovery then
           -- The ordinary reducer still owns popup dismissal and the resume picker.
@@ -192,32 +192,17 @@ function M.wrap(update)
 
     -- Keep slash completion and picker behavior in the TUI's Lua. Only the
     -- chosen session and current permission mode cross as a private request.
-    local transition
-    for _, effect in ipairs(effects) do
-      local body = effect.body
-      if body and (body.kind == session.new_requested.kind or body.kind == session.resume_requested.kind) then
-        transition = body
-        break
-      end
-    end
-    if not transition then return next_state, effects end
-
-    local private = {}
-    for _, effect in ipairs(effects) do
-      local body = effect.body
-      if body == transition then
-        private[#private + 1] = { kind = "emit", body = { next_session = {
-          resume = transition.session_id,
+    for index, effect in ipairs(effects) do
+      if effect.kind == "session_switch" then
+        effects[index] = { kind = "emit", body = { next_session = {
+          resume = effect.session_id,
           permission_mode = state.gate_mode,
-          request_id = transition.request_id,
+          request_id = effect.request_id,
           recover = rejected_startup,
         } } }
-      elseif not (body and body.kind == chat.interrupt_all.kind
-          and body.session_transition_request_id == transition.request_id) then
-        private[#private + 1] = effect
       end
     end
-    return next_state, private
+    return next_state, effects
   end
 end
 
