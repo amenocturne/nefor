@@ -1,3 +1,6 @@
+-- Convert provider descriptors from init.lua into the argv for each native
+-- provider. This module selects no provider, endpoint, or retry defaults.
+
 local M = {}
 
 function M.openai(binary, descriptor)

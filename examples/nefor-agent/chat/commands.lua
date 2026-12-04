@@ -1,3 +1,6 @@
+-- Handle Enter in the example TUI: use the selected slash completion,
+-- run a recognized command, or submit the text as conversation input.
+
 local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local tui_lib = require("nefor-tui")

@@ -1,3 +1,7 @@
+// One lead graph stays open across turns. Begin, Steer and Cancel drive the
+// model; tool calls go through the lead toolset, and results feed the next
+// model round. Turn reports return to the host; Stop ends the graph.
+
 import agents.{}
 import nefor.actors as actors
 import nefor.artifact as artifacts

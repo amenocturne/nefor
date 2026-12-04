@@ -1,3 +1,6 @@
+-- Restore lead instruction notices from recorded broadcast rows. Bind them
+-- to the original producer and run, and show each notice once per session.
+
 local chat = require("nefor.chat_protocol")
 local graph = require("nefor.graph_protocol")
 local replay = require("libs.sessions.replay")

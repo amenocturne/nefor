@@ -1,3 +1,7 @@
+-- Route ordered file approval and private tool replies in the example. MAG
+-- requests admission through the gate; gate verdicts go back to MAG. The Lua
+-- tool source consumes ordered execution messages from the log.
+
 local engine = require("nefor.engine_protocol")
 local conversation = require("nefor.conversation_protocol")
 

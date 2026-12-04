@@ -1,3 +1,6 @@
+-- Select the example's read-only instruction and skill tools. The same
+-- configured folders supply the prompt's skill list and project notices.
+
 local tool = require("libs.tool")
 local display = require("nefor.tool_display")
 local M = {}

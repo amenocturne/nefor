@@ -1,3 +1,7 @@
+-- Wrap the chat reducer for a wrapper-managed session switch. Accumulate the
+-- cold conversation for one opening and present it when that opening commits;
+-- do not let an incomplete restore replace the visible conversation.
+
 local session = require("nefor.session_protocol")
 local chat = require("nefor.chat_protocol")
 local Entry = require("libs.chat.entry")

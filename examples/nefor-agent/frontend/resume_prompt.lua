@@ -1,3 +1,6 @@
+-- Send the direct TUI's boot prompt once the requested resume has completed
+-- and the session is ready. A completion for another opening is ignored.
+
 local session = require("nefor.session_protocol")
 local replay = require("libs.sessions.replay")
 local decode = require("core.json_decode").owned

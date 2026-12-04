@@ -2,10 +2,22 @@
 -- The lead runs a persistent MAG workflow; tools go through the permission
 -- gate. The same lead and session journal serve the TUI and headless CLI.
 --
--- Startup: resolve packages and binaries -> build actors -> register observers
---          -> open or restore the session -> admit the first prompt.
--- Provider actor settings are below. Set machine-local choices (enabled
--- providers, initial model and reasoning effort) in config/local.lua.
+-- How a turn runs:
+--   TUI or CLI -> persistent lead graph -> selected provider
+--                           |
+--                           +-> permission gate -> tool source
+--   The journal records live traffic; the conversation manager supplies the
+--   facts the next turn needs. Resume rebuilds the conversation, not a run.
+--
+-- Start here for provider declarations and approval choices. Package pins
+-- are in config/packages.lua; config/init.lua reads preferences shared with
+-- the TUI and accepts machine-local choices from config/local.lua. The lead
+-- graph is in agentic-loop/lead.mag; MAG authoring settings are grouped below.
+--
+-- Startup: resolve packages and binaries -> build actors -> start in
+-- startup_actors order -> register frontend observers -> open or restore the
+-- session -> admit the first prompt. The launcher-managed TUI uses a private
+-- connector; the CLI and direct TUI use the same session and lead actors.
 
 local startup
 local lead_workflow

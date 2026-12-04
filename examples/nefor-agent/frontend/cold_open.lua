@@ -1,3 +1,7 @@
+-- Prepare the private TUI view of a saved session before opening it. Project
+-- eligible rows from the recorder's imported prefix into connector frames
+-- bounded by matching session-start and resume-completion markers.
+
 local event = require("core.event")
 local conversation = require("nefor.conversation_protocol")
 local session = require("nefor.session_protocol")
