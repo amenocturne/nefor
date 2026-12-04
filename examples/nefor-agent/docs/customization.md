@@ -21,10 +21,9 @@ Edit the lead, worker, and shared text in `prompt-sources/`. `config/prompts.lua
 
 See [Providers and tools](providers-and-tools.md) for opt-ins. The lead and newly started workers use the current session model and reasoning effort.
 
-The example selects its command classifier policy in `init.lua`. To replace the
-stock `config/classifier.lua` flag table, set `classifier_args` in
-`config/local.lua` with complete `ReadOnly` and `Default` flag arrays. This
-changes which commands the gate considers approved; the mode rules still apply.
+The example selects its command classifier policy in `init.lua`. Edit the
+`ReadOnly` and `Default` flag arrays in `config/classifier.lua` to change the
+authored policy; the gate still applies the current permission mode.
 
 To append providers without changing `init.lua`, set `extra_providers` in
 `config/local.lua` to an array of provider specifications. Give each a unique

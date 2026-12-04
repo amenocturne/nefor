@@ -234,8 +234,7 @@ if config.startup_error then return stop_startup(config.startup_error, 1) end
 local cfg = config.active
 local provider_settings = configured_providers(cfg.enabled_providers)
 for _, provider in ipairs(cfg.extra_providers or {}) do provider_settings[#provider_settings + 1] = provider end
-local classifier_args = cfg.classifier_args
-if classifier_args == nil then classifier_args = require("config.classifier") end
+local classifier_args = require("config.classifier")
 local NEFOR_ROOT, LUA_ROOT = runtime.path, runtime.roots.lua
 local function bin(name)
   local root, remedy

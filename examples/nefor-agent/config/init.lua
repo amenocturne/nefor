@@ -75,7 +75,6 @@ M.active = {
   extra_providers = extra_providers,
   inspector_result_timeout_ms = local_options.inspector_result_timeout_ms or 5000,
   skills_folders = local_options.skills_folders,
-  classifier_args = local_options.classifier_args,
   default_provider = DEFAULT_PROVIDER,
   default_model    = DEFAULT_MODEL,
   default_reasoning_effort = DEFAULT_REASONING_EFFORT,
