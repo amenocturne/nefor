@@ -11,7 +11,7 @@ pub(super) async fn example_agent_child() {
         .with_ansi(false)
         .with_max_level(tracing::Level::WARN)
         .init();
-    let result = nefor::private_executor::run_child(
+    let result = nefor::lua::executor_child::run(
         init,
         args.collect(),
         ExecutorConfig {
@@ -47,7 +47,7 @@ pub(super) async fn example_agent(tui: bool) {
     command.extend([init, data, engine]);
     command.extend(args);
     let report =
-        nefor::private_executor::run(Arc::clone(&shared), name("config-lua"), command, TEST_LIMIT)
+        nefor::ncp::private_broker::run(Arc::clone(&shared), name("config-lua"), command, TEST_LIMIT)
             .await;
     if tui {
         eprintln!("{report:?}");
@@ -105,7 +105,7 @@ pub(super) async fn example_agent(tui: bool) {
 }
 
 // Fixture-only projection; no production process-status policy here.
-fn fixture_status(report: &nefor::private_executor::RunReport) -> Option<i32> {
+fn fixture_status(report: &nefor::ncp::private_broker::RunReport) -> Option<i32> {
     match &report.stop {
         Ok(BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
             host_finished: true, outcome: Some(ExitOutcome::CleanExit), forced: false, ..
@@ -124,7 +124,7 @@ pub(super) async fn output_fixture() {
         "/bin/sh".into(),
     ]);
     command.extend(["".into(), "--literal=空 白".into(), "line\nnext".into()]);
-    let report = nefor::private_executor::run(Arc::clone(&shared), name("config-lua"), command, Duration::from_secs(3)).await;
+    let report = nefor::ncp::private_broker::run(Arc::clone(&shared), name("config-lua"), command, Duration::from_secs(3)).await;
     assert_eq!(fixture_status(&report), Some(17), "{report:?}");
     assert!(!shared.lock().unwrap().event_log.iter().any(|row| row.payload.contains("boot_ready")));
     drop(dir);
@@ -175,7 +175,7 @@ end
         ("timeout", Some(0), false, ExitOutcome::Signal(libc::SIGKILL), true),
         ("forced", Some(0), true, ExitOutcome::CleanExit, true),
     ] {
-        let report = timeout(TEST_LIMIT, nefor::private_executor::run(
+        let report = timeout(TEST_LIMIT, nefor::ncp::private_broker::run(
             Arc::new(Mutex::new(BrokerShared::new())), name("config-lua"), command(mode), TEST_LIMIT,
         )).await.unwrap();
         assert_eq!(report.requested_status, requested, "{report:?}");
@@ -212,7 +212,7 @@ pub(super) async fn wrapper_status_fixture() {
     let init = PathBuf::from(&args[1]).join("init.lua");
     let mut command = argv("example-agent-child");
     command.extend([init.display().to_string(), args[3].clone(), "/bin/sh".into(), expected.into()]);
-    let report = nefor::private_executor::run(
+    let report = nefor::ncp::private_broker::run(
         Arc::new(Mutex::new(BrokerShared::new())), name("config-lua"), command, TEST_LIMIT,
     ).await;
     let mut output = std::fs::File::create_new(report_path).unwrap();

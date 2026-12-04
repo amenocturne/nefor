@@ -8,6 +8,9 @@ pub mod bindings;
 pub mod error;
 #[doc(hidden)]
 pub mod executor;
+#[cfg(unix)]
+#[doc(hidden)]
+pub mod executor_child;
 
 pub mod log;
 pub mod mode;

@@ -34,6 +34,9 @@ mod executor_membership;
 pub(crate) mod executor_replay;
 pub(crate) mod executor_shutdown;
 pub mod executor_stdio;
+#[cfg(unix)]
+#[doc(hidden)]
+pub mod private_broker;
 pub mod runner;
 pub mod spawn;
 pub mod transport;

@@ -13,6 +13,3 @@ pub mod events;
 pub mod lua;
 pub mod ncp;
 pub mod paths;
-#[cfg(unix)]
-#[doc(hidden)]
-pub mod private_executor;
