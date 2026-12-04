@@ -12,7 +12,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
       local body = nefor.json.decode(payload).body
       if body.kind == backend .. '.write.execute' then
         local f = assert(io.open('file-loss-trace.jsonl', 'a'))
-        assert(f:write('{"kind":"fixture.native_write_execute"}\n')); assert(f:close())
+        assert(f:write(nefor.json.encode({kind="fixture.native_write_execute", id=body.id}), "\n")); assert(f:close())
       end
       assert(not (body.kind == backend .. '.capability.invoke' and body.capability == 'write_file'))
     end
@@ -114,6 +114,12 @@ return function(case, session, roots, gate, backend, agentic_loop)
         or b.kind == "chat.tool.permission_closed" or (b.kind == "tool.result" and popup and b.id == popup.id) then
       witness(b)
       if trigger(env) then stop() end
+    elseif b.kind == "mag.run_complete" and b.run_id == run then
+      -- The fixture has no accepted chat submission; Sessions may clean it up.
+      local f = assert(io.open(b.output_path, "rb"))
+      witness { kind = b.kind, output_path = b.output_path, persisted = b.persisted,
+        artifact = nefor.json.decode(f:read("*a")) }
+      assert(f:close())
     elseif b.kind == "mag.run_result" and b.run_id == run then
       witness(b); terminal = true
       if case == "result-first" then

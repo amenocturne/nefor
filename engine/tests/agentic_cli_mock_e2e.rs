@@ -4596,7 +4596,12 @@ fn stage_example_cold_import(dir: &Path) {
 
 #[test]
 fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
-    for case in ["verdict-first", "loss-first", "result-first"] {
+    for case in [
+        "verdict-first",
+        "loss-first",
+        "result-first",
+        "native-result-withheld",
+    ] {
         let dir = isolated_example("ordered-file-loss-");
         let config = dir.join("fixture-config");
         std::fs::write(dir.join("edited.txt"), "seed").unwrap();
@@ -4622,6 +4627,30 @@ fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
         assert_eq!(original.matches(interface).count(), 1);
         stage_write_policy_fixture(&dir, "review");
         let source = original.replace(interface, "(function() return 'fixture-frontend' end) {");
+        let backend = "file_backend = basic_tools.name";
+        assert_eq!(source.matches(backend).count(), 1);
+        let source = source.replace(backend, &format!(r#"
+local native_ingress = basic_tools.from_plugin
+basic_tools.from_plugin = function(envs)
+  for _, env in ipairs(envs) do
+    local b = env.body
+    if b.kind == 'basic-tools.write.prepared' or b.kind == 'basic-tools.write.result' then
+      local f = assert(io.open('file-loss-trace.jsonl', 'a'))
+      assert(f:write(nefor.json.encode({{kind=b.kind, id=b.id,
+        output=b.kind == 'basic-tools.write.result' and b.output or nil, error=b.error}}), '\n'))
+      assert(f:close())
+    end
+    if {case:?} == 'native-result-withheld' and b.kind == 'basic-tools.write.result' then
+      -- Fault injection at authenticated native ingress, before the stock consumer.
+      -- Do not translate, publish, or synthesize the missing result.
+      nefor.engine.shutdown {{ code = 0, reason = 'native prepared result withheld', grace_ms = 200 }}
+    else
+      native_ingress {{ env }}
+    end
+  end
+end
+{backend}
+"#));
         std::fs::write(&init, format!("{source}\nassert(loadfile(EXAMPLE_ROOT .. '/file-loss-driver.lua'))()({case:?}, active_session, MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, agentic_loop)\n")).unwrap();
         let output = run(
             &dir,
@@ -4657,8 +4686,65 @@ fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
             assert_eq!(matches.len(), 1, "{case}: {kind}\n{trace}");
             matches[0]
         };
+        if case != "loss-first" {
+            let allowed = one("tool.file_allowed");
+            let dispatch = one("basic-tools.file.execute");
+            let prepared = one("basic-tools.write.prepared");
+            let execute = one("fixture.native_write_execute");
+            let native = one("basic-tools.write.result");
+            assert!(
+                prepared < allowed && allowed < dispatch && execute < native && dispatch < native,
+                "{trace}"
+            );
+            assert_eq!(rows[prepared]["id"], rows[execute]["id"]);
+            assert_eq!(rows[native]["id"], rows[execute]["id"]);
+            assert_eq!(
+                rows[dispatch]["id"],
+                rows[dispatch]["invocation"]["capability_id"]
+            );
+            assert_ne!(rows[native]["id"], rows[dispatch]["id"]);
+            assert!(rows[native]["output"]
+                .as_str()
+                .unwrap()
+                .contains("edited.txt"));
+            assert!(
+                positions("action.request").is_empty() && positions("action.result").is_empty(),
+                "{trace}"
+            );
+        }
+        if case == "native-result-withheld" {
+            assert_eq!(
+                std::fs::read_to_string(dir.join("edited.txt")).unwrap(),
+                "seed+edited"
+            );
+            assert!(!dir.join("file-loss-feedback.json").exists());
+            for kind in [
+                "tool.result",
+                "conversation.fact.recorded",
+                "mag.run_complete",
+                "mag.run_result",
+                "actor.handler_failed",
+            ] {
+                assert!(positions(kind).is_empty(), "{kind}: {trace}");
+            }
+            continue;
+        }
         let result = one("mag.run_result");
+        let complete = one("mag.run_complete");
+        assert!(complete < result, "{trace}");
         assert_eq!(rows[result]["status"], "completed", "{trace}");
+        assert_eq!(rows[result]["persisted"], true, "{trace}");
+        let artifact = rows[result]["output_path"].as_str().unwrap();
+        assert_eq!(rows[complete]["output_path"], artifact);
+        assert_eq!(rows[complete]["persisted"], true);
+        assert_eq!(
+            rows[complete]["artifact"]["value"],
+            rows[result]["result"]["value"]
+        );
+        assert_eq!(
+            rows[complete]["artifact"]["arrival_id"],
+            rows[result]["result"]["arrival_id"]
+        );
         assert!(
             positions("actor.handler_failed").is_empty(),
             "{case}: {trace}"
@@ -4707,7 +4793,13 @@ fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
         } else {
             let dispatch = one("basic-tools.file.execute");
             let receipt = one("tool.result");
-            one("fixture.native_write_execute");
+            let native = one("basic-tools.write.result");
+            assert!(
+                native < receipt && receipt < canonical && canonical < complete,
+                "{trace}"
+            );
+            assert_eq!(rows[receipt]["id"], rows[dispatch]["id"]);
+            assert_eq!(rows[receipt]["output"], rows[native]["output"]);
             assert!(rows[receipt]["error"].is_null(), "{trace}");
             assert_eq!(
                 rows[canonical]["event"]["kind"], "tool_result_recorded",
