@@ -6988,7 +6988,10 @@ fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
 }
 
 fn stage_actor_probe(dir: &Path, phase: &str) {
-    if matches!(phase, "cold" | "rewind" | "compact-cold") {
+    if matches!(
+        phase,
+        "cold" | "rewind" | "compact-cold" | "compact-continue"
+    ) {
         stage_provider_history_cold_import(dir, true);
     }
     let config = dir.join("fixture-config");
@@ -7023,7 +7026,10 @@ end }
             "{marker}\nlocal expect_actor_opening = dofile(EXAMPLE_ROOT .. '/actor-probe.lua')"
         ),
     );
-    if !matches!(phase, "live" | "continue" | "compact-live") {
+    if !matches!(
+        phase,
+        "live" | "continue" | "compact-live" | "compact-continue"
+    ) {
         // CLI parsing asks for a prompt. Suppress only the copied CLI
         // submitter so observation cannot mutate a resumed conversation.
         let marker = "startup_request_id, cli_err = require(\"libs.cli\").start {";
@@ -7052,8 +7058,13 @@ end }
         fs::write(
             config.join("mock-provider/acceptance.lua"),
             format!(
-                "CASE = 'resume-compacted'; DIR = '.'; PROVIDER_NAME = 'mock-plugin'\n{}",
+                "CASE = 'resume-compacted'; DIR = '.'; PROVIDER_NAME = 'mock-plugin'\n{answers}\n{}",
                 include_str!("compaction_process/provider.lua"),
+                answers = if phase == "compact-live" {
+                    "RESUME_ANSWERS = {'mock answer', 'retained compaction tail answer'}"
+                } else {
+                    "RESUME_ANSWERS = {'continued compaction answer'}"
+                },
             ),
         )
         .unwrap();
@@ -7389,9 +7400,16 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
     use serde_json::Value;
 
     const PROMPT: &str = "Durable compaction checkpoint witness";
+    const TAIL: &str = "Retain this post-checkpoint turn";
+    const CONTINUED: &str = "First explicit input after the compacted reopen";
     fn observe(dir: &Path, phase: &str, resume: Option<&str>) -> Value {
         stage_actor_probe(dir, phase);
-        let mut args = vec!["--frontend", "cli", "--prompt", PROMPT];
+        let prompt = if phase == "compact-continue" {
+            CONTINUED
+        } else {
+            PROMPT
+        };
+        let mut args = vec!["--frontend", "cli", "--prompt", prompt];
         if let Some(id) = resume {
             args.extend(["--resume", id]);
         }
@@ -7400,10 +7418,14 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
             &args,
             &[
                 ("NEFOR_TEST_FILE_ONLY_PHASE", phase),
+                ("NEFOR_TEST_COMPACTION_TAIL", TAIL),
                 ("NEFOR_DEFAULT_MODEL", "gpt-test"),
             ],
         );
         assert!(out.status.success(), "{phase}: {out:?}");
+        if phase == "compact-continue" {
+            assert_eq!(success(&out).trim(), "continued compaction answer");
+        }
         let path = dir.join("actor-observation.json");
         serde_json::from_slice(
             &fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
@@ -7423,34 +7445,36 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
         checkpoint["checkpoint"]["artifact"]["items"][0]["encrypted_content"],
         "opaque-native-test"
     );
-    assert_eq!(manager["watermark"], live["compaction_sequence"]);
+    assert!(manager["watermark"].as_u64().unwrap() > live["compaction_sequence"].as_u64().unwrap());
     assert_eq!(live["loop"]["watermark"], manager["watermark"]);
     assert_eq!(live["loop"]["compaction"], *checkpoint);
-    assert_eq!(live["submitted"], 1);
+    assert_eq!(live["submitted"], 2);
     assert_eq!(live["manager_reply"]["context"]["compaction"], *checkpoint);
     let provider = &live["provider_contexts"]["mock-plugin"][conversation];
     assert_eq!(provider["compaction"], *checkpoint);
     assert_eq!(provider["watermark"], manager["watermark"]);
     assert_eq!(live["native_work"]["mock-plugin.chat.compact"], 1);
-    assert_eq!(live["native_work"]["mock-plugin.completion.request"], 1);
+    assert_eq!(live["native_work"]["mock-plugin.completion.request"], 2);
 
     let id = live["session_id"].as_str().unwrap();
     let relative_log = Path::new("data/nefor/sessions").join(format!("{id}.jsonl"));
     let seed = fs::read(live_dir.join(&relative_log)).unwrap();
     fs::remove_dir_all(&live_dir).unwrap();
-    for phase in ["compact-framed", "compact-cold"] {
+    for phase in ["compact-framed", "compact-cold", "compact-continue"] {
         let dir = isolated_example("compaction-file-");
         let log = dir.join(&relative_log);
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         fs::write(&log, &seed).unwrap();
         let actual = observe(&dir, phase, Some(id));
-        assert!(
-            !dir.join("native.jsonl").exists(),
-            "{phase}: provider received old work"
-        );
+        if phase != "compact-continue" {
+            assert!(
+                !dir.join("native.jsonl").exists(),
+                "{phase}: provider received old work"
+            );
+        }
         assert_eq!(actual["session_id"], id);
         assert_ne!(actual["producer_id"], live["producer_id"]);
-        assert_eq!(actual["from_import"], phase == "compact-cold");
+        assert_eq!(actual["from_import"], phase != "compact-framed");
         assert_eq!(actual["submitted"], 0, "{phase}");
         for field in ["effects", "native_work"] {
             assert!(
@@ -7474,6 +7498,76 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
             reply["context"], live["manager_reply"]["context"],
             "{phase}"
         );
+        if phase == "compact-continue" {
+            let after: Value =
+                serde_json::from_slice(&fs::read(dir.join("actor-after-turn.json")).unwrap())
+                    .unwrap();
+            assert_eq!(after["submitted"], 1);
+            for field in ["effects_at_submission", "native_work_at_submission"] {
+                assert!(
+                    after[field].as_object().unwrap().is_empty(),
+                    "{field}: {}",
+                    after[field]
+                );
+            }
+            assert_eq!(
+                after["native_work"],
+                serde_json::json!({"mock-plugin.completion.request": 1})
+            );
+
+            // Read the exact NCP payload delivered to the native peer, then
+            // check that the separate offline process received that request.
+            let wire = fs::read_to_string(dir.join("actor-native-request.jsonl")).unwrap();
+            let frame: Value = serde_json::from_str(&wire).expect("exactly one native completion");
+            let receipts = fs::read_to_string(dir.join("native.jsonl")).unwrap();
+            let receipt: Value =
+                serde_json::from_str(&receipts).expect("exactly one native receipt");
+            let request = &frame["body"];
+            assert_eq!(receipt["kind"], "request");
+            assert_eq!(receipt["body"]["count"], 1);
+            let received = &receipt["body"]["request"];
+            for field in [
+                "request_id",
+                "conversation_id",
+                "model",
+                "conversation_context",
+            ] {
+                assert_eq!(received[field], request[field], "native receipt: {field}");
+            }
+            assert_eq!(request["conversation_id"], conversation);
+            assert_eq!(request["model"], "gpt-test");
+            assert!(request.get("messages").is_none());
+            let native_context = &request["conversation_context"];
+            assert_eq!(
+                native_context["compaction"]["checkpoint"],
+                checkpoint["checkpoint"]
+            );
+            let tail: Vec<_> = native_context["tail_messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap()))
+                .collect();
+            assert_eq!(
+                tail,
+                [
+                    ("user", TAIL),
+                    ("assistant", "retained compaction tail answer"),
+                    ("user", CONTINUED)
+                ]
+            );
+            for old in [PROMPT, "mock answer"] {
+                assert!(!wire.contains(old), "pre-checkpoint text leaked: {old}");
+            }
+            for once in [
+                "opaque-native-test",
+                TAIL,
+                "retained compaction tail answer",
+                CONTINUED,
+            ] {
+                assert_eq!(wire.matches(once).count(), 1, "native copies of {once}");
+            }
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

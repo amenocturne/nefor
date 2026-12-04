@@ -78,7 +78,8 @@ count=count+1
     return
   end
   if CASE:match("^admission%-") or CASE == "large-session" or CASE:match("^resume%-") then
-    event(id,"completed",{result={text="mock answer",finish_reason="stop"}})
+    local answer = RESUME_ANSWERS and assert(RESUME_ANSWERS[count]) or "mock answer"
+    event(id,"completed",{result={text=answer,finish_reason="stop"}})
     return
   end
   if count==1 then

@@ -3,7 +3,9 @@
 local mode = assert(os.getenv('NEFOR_TEST_FILE_ONLY_PHASE'))
 local compact = mode:match('^compact%-') ~= nil
 local compact_live = mode == 'compact-live'
-local seed_id = 'fixture.compact.seed'
+local continuing = mode == 'continue' or mode == 'compact-continue'
+local seed_id, tail_id = 'fixture.compact.seed', 'fixture.compact.tail'
+local tail_settled = false
 local compaction_sequence, accepted_id
 local actor = require('core.actor')
 local event = require('core.event')
@@ -25,7 +27,7 @@ local native_work = {}
 local provider_at_probe = {}
 local resume_ready, lead_ready, probe_sent = false, false, false
 local opening, opened, ready, expected_opening
-local effects_at_submission
+local effects_at_submission, native_work_at_submission
 local finish_observation
 local context_request_id, manager_reply, rewind_sequence
 local submitted = 0
@@ -58,6 +60,11 @@ nefor.engine.deliver = function(peer, payload)
       or kind == tool_protocol.capability_invoke.kind or tool_protocol.has_addressed_kind(kind, tool_protocol.capability_invoke)
       or tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) or kind == tool_protocol.invoke.kind) then
     native_work[kind] = (native_work[kind] or 0) + 1
+  end
+  if mode == 'compact-continue' and kind == 'mock-plugin.completion.request' then
+    local f = assert(io.open('actor-native-request.jsonl', 'a'))
+    assert(f:write(payload, '\n'))
+    assert(f:close())
   end
   return deliver(peer, payload)
 end
@@ -141,7 +148,7 @@ local function inspect(path)
     actors = roster, native_peers = physical, source_tools = source_tools, registrations = registrations,
     manager = { active = active, conversations = conversations }, loop = loop_view, compaction_sequence = compaction_sequence,
     manager_reply = manager_reply, provider_contexts = local_context, effects = effects, lead_hosts = lead_hosts, submitted = submitted, effects_at_submission = effects_at_submission,
-    from_import = opening and opening.from_import == true, native_work = native_work, rewind_sequence = rewind_sequence }), '\n'))
+    native_work_at_submission = native_work_at_submission, from_import = opening and opening.from_import == true, native_work = native_work, rewind_sequence = rewind_sequence }), '\n'))
   assert(f:close())
 end
 
@@ -170,7 +177,7 @@ finish_observation = function()
     })
     return
   end
-  if mode == 'continue' then
+  if continuing then
     ready = true
     emit('fixture', nil, { kind = 'fixture.owners_observed' })
     return
@@ -193,7 +200,7 @@ if compact_live then
     require('libs.startup-readiness').wait(readiness)
     return seed_id
   end
-elseif mode == 'continue' then
+elseif continuing then
   -- Delay the real CLI until the passive observation is complete.
   local cli = require('libs.cli')
   local start_cli = cli.start
@@ -208,7 +215,7 @@ local function probe_when_ready()
   if mode == 'live' or probe_sent or not lead_ready
       or not registrations.read_file or not registrations['mag-apply'] or not registrations.skill then return end
   if compact_live then
-    if not compaction_sequence then return end
+    if not tail_settled then return end
   elseif not opened or resume_ready ~= opening.session_id then return end
   probe_sent = true
   emit('fixture', nil, { kind = 'fixture.observe_provider_prefix' })
@@ -251,7 +258,10 @@ nefor.bus.on_event('*', function(row)
     resume_ready = b.session_id
   elseif b.kind == chat.submitted.kind and decoded.decoded.from == 'cli' then
     submitted = submitted + 1
-    if submitted == 1 then effects_at_submission = copy(effects) end
+    if submitted == 1 then
+      effects_at_submission = copy(effects)
+      native_work_at_submission = copy(native_work)
+    end
   end
   if b.kind == 'mag.execute' and decoded.decoded.from == 'agentic-loop'
       and b.principal == 'lead' and type(b.host_binding) == 'string' and not b.parent_run_id then
@@ -271,9 +281,15 @@ nefor.bus.on_event('*', function(row)
     elseif fact and fact.kind == 'context_compaction_completed' then
       assert(accepted_id and fact.request_id == accepted_id)
       compaction_sequence = assert(fact.sequence)
+      nefor.engine.defer(function()
+        emit('cli', nil, chat.submitted { text = assert(os.getenv('NEFOR_TEST_COMPACTION_TAIL')), submission_id = tail_id })
+      end)
     elseif b.kind == loop_protocol.request_completed.kind and b.request_id == seed_id then
       assert(b.status == 'success' and b.answer == 'mock answer', nefor.json.encode(b))
       emit('fixture', nil, chat.compaction_requested { trigger = 'manual' })
+    elseif b.kind == loop_protocol.request_completed.kind and b.request_id == tail_id then
+      assert(b.status == 'success' and compaction_sequence, nefor.json.encode(b))
+      tail_settled = true
     elseif b.kind == chat.compaction_failed.kind then
       nefor.engine.shutdown { code = 1, reason = tostring(b.message), grace_ms = 100 }
     elseif b.kind == sessions.flush_done.kind and b.request_id == 'fixture.compact.flush'
@@ -284,7 +300,7 @@ nefor.bus.on_event('*', function(row)
   end
   if b.kind == loop_protocol.request_completed.kind then
     if mode == 'live' then inspect() end
-    if mode == 'continue' then inspect('actor-after-turn.json') end
+    if continuing then inspect('actor-after-turn.json') end
   end
   probe_when_ready()
 end)
