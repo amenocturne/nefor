@@ -627,6 +627,18 @@ The private programs use the existing detached child transport, broker loop,
 canonical log, and generation status report. The public CLI and legacy private
 roles on `nefor` remain available; no installer or wrapper selects the pair yet.
 
+A composition can additionally select `libs.sessions.new { ..., finalize_on_private_shutdown = true }`
+in the standalone private executor role. At voluntary shutdown, the broker
+closes ordinary ingress and settles eligible Actions and prepared writes first.
+One private finalization offer follows the cutoff prefix and confirmed
+consumption of the settlement receipts. The Sessions owner authors the end for its active journal, and
+folds and syncs the broker's positional receipt through that same writer.
+The broker requires the matching sync confirmation before accepting the host
+finish; process wait and peer drain are still independent observations. A
+missing journal, invalid receipt, or elapsed grace leaves finalization
+unconfirmed, without reopening ingress or retrying the append. No stock
+composition selects this option yet.
+
 ### Asynchronous engine callbacks
 
 The broker drives one event loop and owns the canonical in-memory log in both

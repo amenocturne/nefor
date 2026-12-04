@@ -124,6 +124,8 @@ Some("owned-child-deadline") => {
                     std::fs::write(dir.join("native-received-term"), []).unwrap();
                     std::process::exit(42);
                 }
+                #[cfg(feature = "private-executor")]
+                Some("private-session-finalization") => private_session_finalization().await,
                 Some("drain-action-witness") => action_drain_witness(None).await,
                 Some(mode @ (DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED)) => action_drain_witness(Some(mode)).await,
                 Some("owned-drain-action-peer") => action_drain_peer().await,
@@ -751,6 +753,165 @@ Some("owned-child-deadline") => {
         // Exit is deliberately separate from final stdout.
         wait_for_marker(&dir, "peer-exit").await;
         std::process::exit(19);
+    }
+
+    #[cfg(feature = "private-executor")]
+    async fn private_session_finalization() {
+        use nefor::ncp::private_broker;
+        use nefor_protocol::private_executor::{Drain, ExecutorWait};
+        use std::path::Path;
+
+        for mode in [
+            "no-work",
+            "pending",
+            "deadline",
+            "receipt-stall",
+            "unconfirmed",
+            "invalid-body",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root_path = root.path().canonicalize().unwrap();
+            std::fs::write(
+                root_path.join("init.lua"),
+                include_str!("owned_lua_executor/private_session_finalize.lua"),
+            )
+            .unwrap();
+            let path = |value: &Path| value.to_str().unwrap().to_owned();
+            let command = vec![
+                path(
+                    &Path::new(env!("CARGO_BIN_EXE_nefor-private-executor"))
+                        .canonicalize()
+                        .unwrap(),
+                ),
+                "--private-executor-child-v1".into(),
+                env!("NEFOR_PRIVATE_REVISION").into(),
+                path(
+                    &Path::new(env!("CARGO_BIN_EXE_nefor"))
+                        .canonicalize()
+                        .unwrap(),
+                ),
+                path(&root_path),
+                path(&root_path),
+                "--".into(),
+                mode.into(),
+                path(&root_path),
+                path(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../lua")),
+                path(&std::env::current_exe().unwrap()),
+            ];
+            let shared = Arc::new(Mutex::new(BrokerShared::new()));
+            let running = private_broker::run(
+                Arc::clone(&shared),
+                name("config-lua"),
+                command,
+                Duration::from_secs(3),
+            );
+            tokio::pin!(running);
+            let report = timeout(TEST_LIMIT, async {
+                if mode == "pending" {
+                    tokio::select! {
+                        report = &mut running => panic!("broker stopped before terminal: {report:?}"),
+                        () = wait_for_marker(&root_path, "reply-written") => {},
+                    }
+                                        tokio::select! {
+                        report = &mut running => panic!("broker stopped before held peer exited: {report:?}"),
+                        () = async {
+                            wait_for_marker(&root_path, "settled").await;
+                            loop {
+                                if shared.lock().unwrap().event_log.iter().any(|entry| entry.payload.contains("sessions.session_end")) {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                            }
+                        } => {},
+                    }
+                    std::fs::write(root_path.join("peer-exit"), []).unwrap();
+                }
+                running.await
+            }).await.unwrap();
+            let status = report.status();
+            let expected_clean = matches!(mode, "no-work" | "pending");
+            let has_end = expected_clean || mode == "unconfirmed";
+            assert_eq!(status.selected_status, Some(0), "{mode}: {report:?}");
+            assert_eq!(status.host_finished, expected_clean, "{mode}: {report:?}");
+            assert_eq!(
+                status.confirmed_shutdown(),
+                expected_clean.then_some(0),
+                "{mode}: {report:?}"
+            );
+            if expected_clean {
+                assert_eq!(status.wait, ExecutorWait::Exit(0));
+                assert_eq!(status.drain, Drain::Completed);
+            }
+            let journal: Vec<_> = std::fs::read_dir(&root_path)
+                .unwrap()
+                .map(Result::unwrap)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+                .collect();
+            assert_eq!(journal.len(), 1, "{mode}");
+            let text = std::fs::read_to_string(journal[0].path()).unwrap();
+            let persisted: Vec<Value> = text
+                .lines()
+                .skip(1)
+                .map(|row| {
+                    let value: Value = serde_json::from_str(row).unwrap();
+                    serde_json::from_str(value["payload"].as_str().unwrap()).unwrap()
+                })
+                .collect();
+            let rows = shared.lock().unwrap();
+            let live = rows
+                .event_log
+                .iter()
+                .filter_map(|row| serde_json::from_str::<Value>(&row.payload).ok());
+            let start = persisted
+                .iter()
+                .find(|env| env["body"]["kind"] == "sessions.session_start")
+                .unwrap();
+            for observed in [
+                persisted.iter().cloned().collect::<Vec<_>>(),
+                live.collect(),
+            ] {
+                let ends: Vec<_> = observed
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, env)| env["body"]["kind"] == "sessions.session_end")
+                    .collect();
+                let result: Vec<_> = observed
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, env)| env["body"]["kind"] == "action.result")
+                    .collect();
+                assert_eq!(ends.len(), usize::from(has_end), "{mode}");
+                assert_eq!(
+                    result.len(),
+                    usize::from(matches!(mode, "pending" | "receipt-stall")),
+                    "{mode}"
+                );
+                if let Some((index, end)) = ends.first() {
+                    assert_eq!(end["from"], "sessions", "{mode}");
+                    let end = serde_json::to_value(end).unwrap();
+                    let start = serde_json::to_value(start).unwrap();
+                    assert_eq!(end["body"]["session_id"], start["body"]["session_id"]);
+                    assert_eq!(end["body"]["producer_id"], start["body"]["producer_id"]);
+                    if let Some((settled, _)) = result.first() {
+                        assert!(settled < index, "{mode}");
+                    }
+                }
+            }
+            if mode == "pending" {
+                assert_eq!(
+                    std::fs::read_to_string(root_path.join("effect")).unwrap(),
+                    "written"
+                );
+            }
+            if mode == "receipt-stall" {
+                assert!(root_path.join("settled").exists());
+            }
+            if mode == "unconfirmed" {
+                assert!(root_path.join("sync-withheld").exists());
+            }
+            assert!(!root_path.join("ordinary-after-cutoff").exists(), "{mode}");
+            println!("private session finalization: {mode} passed");
+        }
     }
 
     async fn action_drain_witness(selected: Option<&str>) {

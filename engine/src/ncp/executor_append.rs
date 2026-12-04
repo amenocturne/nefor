@@ -50,6 +50,7 @@ pub enum AppendOutcome {
     /// persistence acknowledgement.
     Appended(NonZeroU64),
     ActionRecorded(DrainRange),
+    DrainReceiptConsumed,
     Rejected(String),
     RawRejected(AdmissionError),
     Unknown(UnknownReason),
@@ -112,7 +113,7 @@ impl DrainRange {
     }
 }
 
-fn is_process_fact(row: &LogEntry) -> bool {
+pub(super) fn is_process_fact(row: &LogEntry) -> bool {
     !row.historical && row.target.is_none() && row.origin == Origin::Plugin(PluginName::engine())
         && Envelope::parse_line(&row.payload).is_ok_and(|env| {
             env.from == PluginName::engine() && matches!(env.body, Body::Event(body)
@@ -346,6 +347,9 @@ fn decode_outcome(line: &str, id: u64, raw: bool, action: bool) -> Option<Append
         return None;
     }
     let outcome = body.get("outcome")?.as_object()?;
+    if action && outcome.len() == 1 && outcome.get("kind")?.as_str()? == "drain_receipt_consumed" {
+        return Some(AppendOutcome::DrainReceiptConsumed);
+    }
     if action && outcome.len() == 2 && outcome.get("kind")?.as_str()? == "action_recorded" {
         let range = serde_json::from_value(outcome.get("range")?.clone()).ok()?;
         return Some(AppendOutcome::ActionRecorded(range));

@@ -139,9 +139,13 @@ local function new(options, test_hooks)
     return nil, { code = "invalid_sessions_config", message = "sessions.new: root must be a non-empty string" }
   end
 
-  local record_drain = options.record_action_drain or options.record_prepared_write_drain
+  local finalize_session = options.finalize_on_private_shutdown == true
+  local record_actions = finalize_session or options.record_action_drain
+  local record_prepared = finalize_session or options.record_prepared_write_drain
+  local record_drain = record_actions or record_prepared
   local observe_flushed_tool_row = options.observe_flushed_tool_row
   if type(observe_flushed_tool_row) ~= "function" then observe_flushed_tool_row = nil end
+  local identify_opening = observe_flushed_tool_row or finalize_session
   local allow_empty_handoff = options.allow_empty_handoff == true
   local validate_resume = options.validate_resume
   local replay_receipts = options.replay_receipts
@@ -745,7 +749,7 @@ local function new(options, test_hooks)
       return nil
     end
     local snapshot, import_start, import_done, plan
-    local writer_opening_id = observe_flushed_tool_row and uuid_v4() or nil
+    local writer_opening_id = identify_opening and uuid_v4() or nil
     if validate_import or validate_resume then
       local import_error
       resume_id = resume_id or uuid_v4()
@@ -921,7 +925,7 @@ local function new(options, test_hooks)
     end
     state.current_session_id = id
     state.current_session_path = acquired.path
-    state.writer_opening_id = observe_flushed_tool_row and uuid_v4() or nil
+    state.writer_opening_id = identify_opening and uuid_v4() or nil
     state.current_session_file = nil
     state.should_prune_session = true
     send_control(session_protocol.session_start { session_id = id, request_id = request_id })
@@ -933,7 +937,10 @@ local function new(options, test_hooks)
   local ordinary_through = 0
 
   if record_drain then
-    assert(nefor.engine.on_recorded_action_drain, "action drain requires the owned Lua executor")(function(after)
+    local register = finalize_session
+      and assert(nefor.engine.on_private_session_finalize, "session finalization requires the private executor role")
+      or assert(nefor.engine.on_recorded_action_drain, "action drain requires the owned Lua executor")
+    register(function(after)
       local fh, path = state.current_session_file, state.current_session_path
       local session_id, opening = state.current_session_id, state.writer_opening_id
       local function same_active_writer()
@@ -943,11 +950,11 @@ local function new(options, test_hooks)
           and opening == state.writer_opening_id
       end
       local bound = after == ordinary_through and same_active_writer()
-      return function(entries, prepared_session_id)
+      local function record(entries, prepared_session_id)
         if prepared_session_id then
-          if not options.record_prepared_write_drain or session_id ~= prepared_session_id
+          if not record_prepared or session_id ~= prepared_session_id
             or state.should_prune_session then return false end
-        elseif not options.record_action_drain then
+        elseif not record_actions then
           return true -- No Actions persistence was selected by composition.
         end
         if not bound or not same_active_writer() then return false end
@@ -969,6 +976,26 @@ local function new(options, test_hooks)
         end
         return true
       end
+      if not finalize_session then return record end
+      local function finalize()
+        assert(bound and same_active_writer() and opening and not state.should_prune_session,
+          "no active Sessions journal at shutdown cutoff")
+        assert(fh:check_path(path))
+        local identity = { session_id = session_id, producer_id = producer_id, writer_opening_id = opening }
+        local body = control_envelope(session_protocol.session_end { session_id = session_id }).body
+        return identity, body, function(entries)
+          if not same_active_writer() or not fh:check_path(path) then return false end
+          local ok, err = write_rows(fh, entries)
+          if ok then ok, err = fh:sync(path) end
+          if not ok then
+            persistence_error = { code = "persistence_failed", message = tostring(err) }
+            return false
+          end
+          state.shutting_down = true
+          return true
+        end
+      end
+      return record, finalize
     end)
   end
 

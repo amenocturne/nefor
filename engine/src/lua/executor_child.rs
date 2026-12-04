@@ -26,7 +26,7 @@ pub async fn run(
     argv: Vec<String>,
     config: ExecutorConfig,
 ) -> Result<LuaExecutorEnd, ChildError> {
-    run_with_lua(init, argv, config, mlua::Lua::new).await
+    run_with_lua(init, argv, config, mlua::Lua::new, false).await
 }
 
 /// Standalone composition entry with the same standard libraries as the public host.
@@ -36,7 +36,7 @@ pub async fn run_composition(
     argv: Vec<String>,
     config: ExecutorConfig,
 ) -> Result<LuaExecutorEnd, ChildError> {
-    run_with_lua(init, argv, config, super::vm::new_composition_lua).await
+    run_with_lua(init, argv, config, super::vm::new_composition_lua, true).await
 }
 
 async fn run_with_lua(
@@ -44,6 +44,7 @@ async fn run_with_lua(
     argv: Vec<String>,
     config: ExecutorConfig,
     new_lua: fn() -> mlua::Lua,
+    private_sessions_role: bool,
 ) -> Result<LuaExecutorEnd, ChildError> {
     let stdin = io::stdin();
     let endpoint = UnixStream::from(stdin.as_fd().try_clone_to_owned()?);
@@ -87,6 +88,7 @@ async fn run_with_lua(
         argv,
         config,
         new_lua,
+        private_sessions_role,
     )
     .await?)
 }

@@ -54,7 +54,7 @@ use crate::ncp::{
         DirectedDelivery, DrainSubject,
     },
     executor_replay::{LogFrame, PeerInput, ReplayCursor},
-    executor_shutdown::ShutdownAdmission,
+    executor_shutdown::{SessionEndSynced, SessionOpening, ShutdownAdmission, ShutdownFinished},
     executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd},
     transport::{BoxedReader, BoxedWriter},
 };
@@ -130,7 +130,7 @@ pub async fn run_config(
     runtime_argv: Vec<String>,
     config: ExecutorConfig,
 ) -> mlua::Result<LuaExecutorEnd> {
-    run_config_with_lua(reader, writer, init, runtime_argv, config, Lua::new).await
+    run_config_with_lua(reader, writer, init, runtime_argv, config, Lua::new, false).await
 }
 
 pub(super) async fn run_config_with_lua(
@@ -140,6 +140,7 @@ pub(super) async fn run_config_with_lua(
     runtime_argv: Vec<String>,
     config: ExecutorConfig,
     new_lua: fn() -> Lua,
+    private_sessions_role: bool,
 ) -> mlua::Result<LuaExecutorEnd> {
     run_source(
         reader,
@@ -148,6 +149,7 @@ pub(super) async fn run_config_with_lua(
             init,
             runtime_argv,
             new_lua,
+            private_sessions_role,
         },
         config,
     )
@@ -163,6 +165,7 @@ enum Source {
         init: PathBuf,
         runtime_argv: Vec<String>,
         new_lua: fn() -> Lua,
+        private_sessions_role: bool,
     },
 }
 
@@ -311,7 +314,7 @@ fn run_owner(
     deliveries: &mut mpsc::Receiver<String>,
     boot: Option<(oneshot::Sender<()>, mpsc::Sender<BootRequest>)>,
     processes: &RuntimeProcessRegistry,
-) -> mlua::Result<Option<NonZeroU64>> {
+) -> mlua::Result<Option<ShutdownFinished>> {
     let lua = match &source {
         Source::Callback { .. } => Lua::new(),
         Source::Config { new_lua, .. } => new_lua(),
@@ -498,7 +501,7 @@ fn run_owner(
         match outcome {
             Ok(AppendOutcome::Appended(position)) => record_append(lua, position).map(Ok),
             Ok(AppendOutcome::RawRejected(error)) => Ok(Err(error)),
-            Ok(AppendOutcome::ActionRecorded(_)) => {
+            Ok(AppendOutcome::ActionRecorded(_) | AppendOutcome::DrainReceiptConsumed) => {
                 Err(mlua::Error::runtime("unexpected action receipt"))
             }
             Ok(AppendOutcome::Unknown(reason)) => Err(mlua::Error::runtime(format!(
@@ -513,6 +516,13 @@ fn run_owner(
             ))),
         }
     })?;
+    let private_sessions_role = matches!(
+        source,
+        Source::Config {
+            private_sessions_role: true,
+            ..
+        }
+    );
     let action_terminals = lua.create_table()?;
     let action_recorder = lua.create_table()?;
     if ready.is_some() {
@@ -540,6 +550,22 @@ fn run_owner(
                 recorder.raw_set(1, callback)
             })?,
         )?;
+        if private_sessions_role {
+            let recorder = action_recorder.clone();
+            engine.set(
+                "on_private_session_finalize",
+                lua.create_function(move |lua, callback: Function| {
+                    if log_is_live(lua) || recorder.contains_key(1)? {
+                        return Err(mlua::Error::runtime(
+                            "Sessions owner must consent once during config boot",
+                        ));
+                    }
+                    recorder.raw_set(1, callback)?;
+                    recorder.raw_set(2, true)
+                })?,
+            )?;
+        }
+        let consent = action_recorder.clone();
         let shutdown = Arc::clone(&append);
         install_shutdown(&lua, &engine, move |lua, code, reason, grace_ms| {
             if !log_is_live(lua) {
@@ -556,6 +582,7 @@ fn run_owner(
                 code,
                 reason,
                 grace_ms,
+                drain_finalization_selected(&consent)?,
                 Instant::now() + append_budget,
             ) {
                 Ok(Ok((request_id, ShutdownAdmission::Accepted))) => {
@@ -736,7 +763,7 @@ fn run_owner(
                 Ok(AppendOutcome::Unknown(reason)) => {
                     Ok((None, Some("unknown"), Some(reason.as_str().into())))
                 }
-                Ok(AppendOutcome::ActionRecorded(_)) => {
+                Ok(AppendOutcome::ActionRecorded(_) | AppendOutcome::DrainReceiptConsumed) => {
                     Err(mlua::Error::runtime("unexpected action receipt"))
                 }
                 Ok(AppendOutcome::RawRejected(error)) => {
@@ -784,7 +811,7 @@ fn run_owner(
     // mutable dispatch table. This mirror is local to this Lua owner; it never
     // admits rows or determines attachment positions.
     let mut rows = Vec::<LogEntry>::new();
-    let mut drain_prefix: Option<(usize, Option<Function>)> = None;
+    let mut drain_prefix: Option<DrainPrefix> = None;
     loop {
         if deliveries.is_closed() {
             break;
@@ -806,7 +833,10 @@ fn run_owner(
         if let VoluntaryShutdown::Finish(request_id) = shutdown {
             if !fold_pending(&lua, &callback, rows.len()) {
                 events.emit(&EventName::from(SHUTDOWN), EventPayload::None);
-                return Ok(Some(request_id));
+                return Ok(Some(ShutdownFinished {
+                    request_id,
+                    session_end_synced: None,
+                }));
             }
         }
         // A receipt asserts admission, not that dispatch and the subscribers
@@ -852,10 +882,17 @@ fn run_owner(
                 }
                 if drain_prefix.is_none() {
                     let bind = action_recorder.raw_get::<Option<Function>>(1)?;
-                    let recorder = bind
-                        .map(|bind| bind.call::<Function>(rows.len()))
-                        .transpose()?;
-                    drain_prefix = Some((rows.len(), recorder));
+                    let (recorder, finalize) = match bind {
+                        Some(bind) => bind
+                            .call::<(Function, Option<Function>)>(rows.len())
+                            .map(|(r, f)| (Some(r), f))?,
+                        None => (None, None),
+                    };
+                    drain_prefix = Some(DrainPrefix {
+                        consumed_through: rows.len(),
+                        recorder,
+                        finalize,
+                    });
                 }
             }
             match frame {
@@ -867,7 +904,12 @@ fn run_owner(
                     if Instant::now() >= deadline {
                         return Err(mlua::Error::runtime("action settlement deadline elapsed"));
                     }
-                    let Some((consumed_through, recorder)) = drain_prefix.as_mut() else {
+                    let Some(DrainPrefix {
+                        consumed_through,
+                        recorder,
+                        ..
+                    }) = drain_prefix.as_mut()
+                    else {
                         return Err(mlua::Error::runtime("missing action drain prefix"));
                     };
                     let handler = action_terminals.raw_get::<Function>(scope.actor.as_str())?;
@@ -893,6 +935,9 @@ fn run_owner(
                                 deadline,
                             )?;
                             receipt.call::<()>(range.through.get())?;
+                            if drain_finalization_selected(&action_recorder)? {
+                                confirm_drain_receipt(&append, expected, range.through, deadline)?;
+                            }
                         }
                         (None, Ok(AppendOutcome::Rejected(reason))) if reason == "declined" => {}
                         (_, Ok(AppendOutcome::Rejected(reason))) => {
@@ -907,7 +952,12 @@ fn run_owner(
                     sequence,
                     session_id,
                 } => {
-                    let Some((consumed_through, recorder)) = drain_prefix.as_mut() else {
+                    let Some(DrainPrefix {
+                        consumed_through,
+                        recorder,
+                        ..
+                    }) = drain_prefix.as_mut()
+                    else {
                         return Err(mlua::Error::runtime("missing prepared-write drain prefix"));
                     };
                     let eligible = recorder
@@ -930,6 +980,9 @@ fn run_owner(
                                 Some(&session_id),
                                 deadline,
                             )?;
+                            if drain_finalization_selected(&action_recorder)? {
+                                confirm_drain_receipt(&append, expected, range.through, deadline)?;
+                            }
                             tracing::debug!(%sequence, "MAG diagnostic journal sync confirmed");
                         }
                         Ok(AppendOutcome::Rejected(reason))
@@ -942,11 +995,80 @@ fn run_owner(
                         }
                     }
                 }
+                ActionDrainFrame::FinalizeSession {
+                    request_id,
+                    through,
+                    after,
+                } => {
+                    let Some(DrainPrefix {
+                        mut consumed_through,
+                        finalize: Some(finalize),
+                        ..
+                    }) = drain_prefix.take()
+                    else {
+                        return Err(mlua::Error::runtime("missing consenting Sessions writer"));
+                    };
+                    if !private_sessions_role
+                        || request_id != expected
+                        || consumed_through != after
+                        || fold_pending(&lua, &callback, rows.len())
+                        || !lua
+                            .app_data_ref::<ReplayCursor>()
+                            .is_some_and(|cursor| cursor.at_live_tail(through))
+                        || Instant::now() >= deadline
+                    {
+                        return Err(mlua::Error::runtime(
+                            "Sessions finalization outside the shutdown log prefix",
+                        ));
+                    }
+                    let (opening, body, sync): (mlua::Value, mlua::Value, Function) =
+                        finalize.call(())?;
+                    let opening: SessionOpening = lua.from_value(opening)?;
+                    let decision = ActionSettlement {
+                        shutdown_id: request_id,
+                        subject: DrainSubject::SessionEnd {
+                            after,
+                            opening: opening.clone(),
+                            body: lua.from_value(body)?,
+                        },
+                        record: true,
+                    };
+                    let Ok(AppendOutcome::ActionRecorded(range)) =
+                        append.settle_action_blocking(decision, deadline)
+                    else {
+                        return Err(mlua::Error::runtime("session_end append not confirmed"));
+                    };
+                    if !range
+                        .rows
+                        .last()
+                        .is_some_and(|row| opening.matches_end(&row.entry))
+                    {
+                        return Err(mlua::Error::runtime(
+                            "session_end receipt does not match the Sessions opening",
+                        ));
+                    }
+                    persist_drain_range(
+                        &lua,
+                        &mut consumed_through,
+                        Some(&sync),
+                        &range,
+                        None,
+                        deadline,
+                    )?;
+                    return Ok(Some(ShutdownFinished {
+                        request_id,
+                        session_end_synced: Some(SessionEndSynced {
+                            position: range.through,
+                            opening,
+                        }),
+                    }));
+                }
                 ActionDrainFrame::End {
                     request_id,
                     through,
                 } => {
-                    if request_id != expected
+                    if drain_finalization_selected(&action_recorder)?
+                        || request_id != expected
                         || !lua
                             .app_data_ref::<ReplayCursor>()
                             .is_some_and(|cursor| cursor.at_live_tail(through))
@@ -1036,6 +1158,39 @@ fn run_owner(
         }
     }
     Ok(None)
+}
+
+struct DrainPrefix {
+    consumed_through: usize,
+    recorder: Option<Function>,
+    finalize: Option<Function>,
+}
+
+fn drain_finalization_selected(recorder: &Table) -> mlua::Result<bool> {
+    Ok(recorder.raw_get::<Option<bool>>(2)?.unwrap_or(false))
+}
+
+fn confirm_drain_receipt(
+    append: &AppendClient,
+    shutdown_id: NonZeroU64,
+    through: NonZeroU64,
+    deadline: Instant,
+) -> mlua::Result<()> {
+    let decision = ActionSettlement {
+        shutdown_id,
+        subject: DrainSubject::ReceiptConsumed(through),
+        record: true,
+    };
+    if matches!(
+        append.settle_action_blocking(decision, deadline),
+        Ok(AppendOutcome::DrainReceiptConsumed)
+    ) {
+        Ok(())
+    } else {
+        Err(mlua::Error::runtime(
+            "drain receipt consumption not confirmed",
+        ))
+    }
 }
 
 fn persist_drain_range(

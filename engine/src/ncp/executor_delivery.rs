@@ -226,6 +226,12 @@ pub(crate) struct ActionSettlement {
 pub(crate) enum DrainSubject {
     Action(NativeActionId),
     PreparedWrite(NonZeroU64),
+    ReceiptConsumed(NonZeroU64),
+    SessionEnd {
+        after: usize,
+        opening: super::executor_shutdown::SessionOpening,
+        body: Map<String, Value>,
+    },
 }
 
 pub(super) struct VerifiedTerminal {
@@ -262,6 +268,11 @@ pub(crate) enum ActionDrainFrame {
     PreparedWrite {
         sequence: NonZeroU64,
         session_id: String,
+    },
+    FinalizeSession {
+        request_id: NonZeroU64,
+        through: usize,
+        after: usize,
     },
     End {
         request_id: NonZeroU64,

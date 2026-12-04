@@ -145,6 +145,7 @@ enum ShutdownSignal {
         connection: ConnectionId,
         request_id: NonZeroU64,
         request: ShutdownRequest,
+        finalize_session: bool,
     },
 }
 
@@ -533,15 +534,20 @@ enum VoluntaryShutdown {
         through: usize,
         deadline: Instant,
         actions: ActionDrain,
+        finalize_session: bool,
     },
     Finished,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum ActionDrain {
     None,
     Waiting { receipt_through: usize },
+    AwaitingReceiptConsumption(NonZeroU64),
     EndSent,
+    FinalizeOffered { after: usize },
+    FinalizeUnconfirmed,
+    AwaitingSessionSync(executor_shutdown::SessionEndSynced),
 }
 
 struct OwnedExecutor {
@@ -1803,11 +1809,15 @@ impl Broker {
                 through,
                 deadline,
                 ref mut actions,
+                finalize_session,
             } = executor.shutdown
             else {
                 return;
             };
-            if !matches!(*actions, ActionDrain::Waiting { .. }) || Instant::now() >= deadline {
+            let ActionDrain::Waiting { receipt_through } = *actions else {
+                return;
+            };
+            if Instant::now() >= deadline {
                 return;
             }
             let Some(state) = executor.config_runtime.as_mut() else {
@@ -1828,12 +1838,24 @@ impl Broker {
                 None => match state.actions.take_terminal() {
                     Some(line) => Ok(line),
                     None if state.actions.pending.is_empty() && !state.prepared_writes.active() => {
-                        *actions = ActionDrain::EndSent;
-                        ActionDrainFrame::End {
-                            request_id,
-                            through,
+                        if finalize_session {
+                            *actions = ActionDrain::FinalizeOffered {
+                                after: receipt_through,
+                            };
+                            ActionDrainFrame::FinalizeSession {
+                                request_id,
+                                through,
+                                after: receipt_through,
+                            }
+                            .encode()
+                        } else {
+                            *actions = ActionDrain::EndSent;
+                            ActionDrainFrame::End {
+                                request_id,
+                                through,
+                            }
+                            .encode()
                         }
-                        .encode()
                     }
                     None => return,
                 },
@@ -2314,10 +2336,28 @@ impl Broker {
                             if let Some(executor) =
                                 self.executor.as_mut().filter(|exec| exec.connection == id)
                             {
-                                if matches!(executor.shutdown, VoluntaryShutdown::Awaiting { request_id, deadline, actions, .. }
-                if request_id == finished.request_id && Instant::now() < deadline && !matches!(actions, ActionDrain::Waiting { .. }))
+                                if let VoluntaryShutdown::Awaiting {
+                                    request_id,
+                                    deadline,
+                                    actions,
+                                    ..
+                                } = &executor.shutdown
                                 {
-                                    executor.shutdown = VoluntaryShutdown::Finished;
+                                    let confirmed = match actions {
+                                        ActionDrain::None | ActionDrain::EndSent => {
+                                            finished.session_end_synced.is_none()
+                                        }
+                                        ActionDrain::AwaitingSessionSync(expected) => {
+                                            finished.session_end_synced.as_ref() == Some(expected)
+                                        }
+                                        _ => false,
+                                    };
+                                    if *request_id == finished.request_id
+                                        && Instant::now() < *deadline
+                                        && confirmed
+                                    {
+                                        executor.shutdown = VoluntaryShutdown::Finished;
+                                    }
                                 }
                             }
                         }
@@ -2476,6 +2516,7 @@ impl Broker {
             } else if let Some(request) = executor_shutdown::ShutdownRequest::decode(line)
                 .filter(|request| !request.reason.is_empty())
             {
+                let finalize_session = request.finalize_session;
                 let request = ShutdownRequest {
                     code: request.code,
                     reason: request.reason,
@@ -2487,6 +2528,7 @@ impl Broker {
                         connection: id,
                         request_id,
                         request,
+                        finalize_session,
                     })
                     .is_ok()
                 {
@@ -2633,6 +2675,34 @@ impl Broker {
         request_id: NonZeroU64,
         decision: ActionSettlement,
     ) {
+        let decision = match decision {
+            ActionSettlement {
+                shutdown_id,
+                subject:
+                    DrainSubject::SessionEnd {
+                        after,
+                        opening,
+                        body,
+                    },
+                record,
+            } => {
+                if record {
+                    self.handle_session_end(id, request_id, shutdown_id, after, opening, body);
+                }
+                return;
+            }
+            ActionSettlement {
+                shutdown_id,
+                subject: DrainSubject::ReceiptConsumed(through),
+                record,
+            } => {
+                if record {
+                    self.confirm_drain_receipt_consumed(id, request_id, shutdown_id, through);
+                }
+                return;
+            }
+            other => other,
+        };
         let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
             return;
         };
@@ -2647,12 +2717,14 @@ impl Broker {
         let VoluntaryShutdown::Awaiting {
             request_id: shutdown_id,
             deadline,
-            actions: ActionDrain::Waiting {
-                ref mut receipt_through,
-            },
+            ref mut actions,
+            finalize_session,
             ..
         } = executor.shutdown
         else {
+            return;
+        };
+        let ActionDrain::Waiting { receipt_through } = *actions else {
             return;
         };
         if shutdown_id != decision.shutdown_id || Instant::now() >= deadline {
@@ -2686,6 +2758,7 @@ impl Broker {
                     Some(Envelope::event(owner, ts.clone(), authored.diagnostic).to_line())
                 })
             }
+            DrainSubject::SessionEnd { .. } | DrainSubject::ReceiptConsumed(_) => return,
         };
         let Some(payload) = payload else { return };
         executor.last_append_id = Some(request_id);
@@ -2698,13 +2771,19 @@ impl Broker {
                     let guard = lock_shared(&self.shared);
                     let Some(range) = super::executor_append::DrainRange::from_log(
                         &guard.event_log,
-                        *receipt_through,
+                        receipt_through,
                         position,
                     ) else {
                         // Append already happened. Withhold confirmation; the owner must not retry.
                         return;
                     };
-                    *receipt_through = position;
+                    *actions = if finalize_session {
+                        ActionDrain::AwaitingReceiptConsumption(range.through)
+                    } else {
+                        ActionDrain::Waiting {
+                            receipt_through: position,
+                        }
+                    };
                     json!({"kind": "action_recorded", "range": range})
                 }
                 Err(_) => json!({"kind": "rejected", "reason": "invalid_frame"}),
@@ -2719,6 +2798,146 @@ impl Broker {
                 .writer
                 .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]));
         }
+    }
+
+    fn confirm_drain_receipt_consumed(
+        &mut self,
+        id: ConnectionId,
+        request_id: NonZeroU64,
+        shutdown_id: NonZeroU64,
+        position: NonZeroU64,
+    ) {
+        let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
+            return;
+        };
+        let VoluntaryShutdown::Awaiting {
+            request_id: expected,
+            deadline,
+            ref mut actions,
+            ..
+        } = executor.shutdown
+        else {
+            return;
+        };
+        if shutdown_id != expected
+            || *actions != ActionDrain::AwaitingReceiptConsumption(position)
+            || Some(request_id) <= executor.last_append_id
+            || Instant::now() >= deadline
+            || !self
+                .conns_by_id
+                .get(&id)
+                .is_some_and(|record| !record.closing)
+        {
+            return;
+        }
+        let Ok(receipt_through) = usize::try_from(position.get()) else {
+            return;
+        };
+        let Ok(receipt) = super::executor_append::executor_line(append_receipt(
+            request_id,
+            Timestamp::now(),
+            json!({"kind": "drain_receipt_consumed"}),
+        )) else {
+            return;
+        };
+        executor.last_append_id = Some(request_id);
+        if executor
+            .writer
+            .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]))
+            .is_ok()
+        {
+            *actions = ActionDrain::Waiting { receipt_through };
+        }
+    }
+
+    fn handle_session_end(
+        &mut self,
+        id: ConnectionId,
+        request_id: NonZeroU64,
+        shutdown_id: NonZeroU64,
+        after: usize,
+        opening: executor_shutdown::SessionOpening,
+        body: serde_json::Map<String, Value>,
+    ) {
+        let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
+            return;
+        };
+        let VoluntaryShutdown::Awaiting {
+            request_id: expected,
+            through,
+            deadline,
+            ref mut actions,
+            ..
+        } = executor.shutdown
+        else {
+            return;
+        };
+        if shutdown_id != expected
+            || Some(request_id) <= executor.last_append_id
+            || *actions != (ActionDrain::FinalizeOffered { after })
+            || Instant::now() >= deadline
+            || !self
+                .conns_by_id
+                .get(&id)
+                .is_some_and(|record| !record.closing)
+        {
+            return;
+        }
+        // Consume the offer before attempting the append. Lost receipts never
+        // reopen it, even if the row reached the in-memory log or the disk.
+        *actions = ActionDrain::FinalizeUnconfirmed;
+        executor.last_append_id = Some(request_id);
+        {
+            let shared = lock_shared(&self.shared);
+            let log = &shared.event_log;
+            if !log
+                .get(..through)
+                .is_some_and(|prefix| opening.in_prefix(prefix, deadline))
+                || !log
+                    .get(after..)
+                    .is_some_and(|tail| tail.iter().all(super::executor_append::is_process_fact))
+            {
+                return;
+            }
+        }
+        let ts = Timestamp::now();
+        let Ok(owner) = PluginName::new("sessions".to_owned()) else {
+            return;
+        };
+        if body != opening.end_body() {
+            return;
+        }
+        let payload = Envelope::event(owner, ts.clone(), body).to_line();
+        if Instant::now() >= deadline {
+            return;
+        }
+        let Ok(position) = append_step(&self.shared, None, payload, &ts) else {
+            return;
+        };
+        let Some(range) = super::executor_append::DrainRange::from_log(
+            &lock_shared(&self.shared).event_log,
+            after,
+            position,
+        ) else {
+            return;
+        };
+        let Ok(receipt) = super::executor_append::executor_line(append_receipt(
+            request_id,
+            ts,
+            json!({"kind": "action_recorded", "range": range}),
+        )) else {
+            return;
+        };
+        if Instant::now() >= deadline {
+            return;
+        }
+        *actions = ActionDrain::AwaitingSessionSync(executor_shutdown::SessionEndSynced {
+            position: range.through,
+            opening,
+        });
+        let _ = executor
+            .writer
+            .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]));
     }
 
     /// Private NCP event: {kind: engine.executor.append, request_id, event},
@@ -3021,6 +3240,7 @@ impl Broker {
                 connection,
                 request_id,
                 request,
+                finalize_session,
             } => {
                 if self.accepted_ingress_remaining.is_some()
                     || !self
@@ -3055,10 +3275,12 @@ impl Broker {
                     }
                     !state.actions.pending.is_empty() || state.prepared_writes.active()
                 });
+                let draining_actions = draining_actions || finalize_session;
                 executor.shutdown = VoluntaryShutdown::Awaiting {
                     request_id,
                     through,
                     deadline,
+                    finalize_session,
                     actions: if draining_actions {
                         ActionDrain::Waiting {
                             receipt_through: through,
@@ -4238,7 +4460,8 @@ mod tests {
                     broker.dispatch_inbound_batch(Some((backend, terminal())), 0);
                 }
                 assert!(broker.accept_shutdown(ShutdownSignal::Executor {
-                    connection, request_id: NonZeroU64::MIN,
+                    finalize_session: false,
+                connection, request_id: NonZeroU64::MIN,
                     request: ShutdownRequest { code:0, reason:"test".into(), grace_ms:4000 },
                 }).is_some());
                 assert!(matches!(ShutdownResponse::decode(&recv_line(&mut executor_peer).await.unwrap()).unwrap().admission, ShutdownAdmission::AcceptedDrainingActions));
@@ -4480,6 +4703,7 @@ mod tests {
         assert_ne!(original, replacement);
         assert!(broker
             .accept_shutdown(ShutdownSignal::Executor {
+                finalize_session: false,
                 connection,
                 request_id: NonZeroU64::new(10).unwrap(),
                 request: ShutdownRequest {

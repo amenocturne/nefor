@@ -55,7 +55,7 @@ type ShutdownReply = Result<Result<(NonZeroU64, ShutdownAdmission), UnknownReaso
 
 enum Operation {
     LogTail(oneshot::Sender<LogTailReply>),
-    Shutdown(i32, String, u64, oneshot::Sender<ShutdownReply>),
+    Shutdown(i32, String, u64, bool, oneshot::Sender<ShutdownReply>),
     Append(AppendOperation, oneshot::Sender<Reply>),
     Deliver(String, DirectedDelivery, oneshot::Sender<DeliveryReply>),
     Plugins(oneshot::Sender<PluginsReply>),
@@ -159,10 +159,14 @@ impl AppendClient {
         code: i32,
         reason: String,
         grace_ms: u64,
+        finalize_session: bool,
         deadline: Instant,
     ) -> ShutdownReply {
         let (reply, result) = oneshot::channel();
-        self.enqueue(Operation::Shutdown(code, reason, grace_ms, reply), deadline)?;
+        self.enqueue(
+            Operation::Shutdown(code, reason, grace_ms, finalize_session, reply),
+            deadline,
+        )?;
         result
             .blocking_recv()
             .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
@@ -248,7 +252,7 @@ impl ExecutorStdio {
         self,
         ready: oneshot::Receiver<()>,
         boot_requests: mpsc::Receiver<BootRequest>,
-        finished: oneshot::Receiver<NonZeroU64>,
+        finished: oneshot::Receiver<ShutdownFinished>,
     ) -> StdioEnd {
         self.run_inner(Some((ready, boot_requests)), Some(finished))
             .await
@@ -257,7 +261,7 @@ impl ExecutorStdio {
     async fn run_inner(
         self,
         boot: Option<(oneshot::Receiver<()>, mpsc::Receiver<BootRequest>)>,
-        finished: Option<oneshot::Receiver<NonZeroU64>>,
+        finished: Option<oneshot::Receiver<ShutdownFinished>>,
     ) -> StdioEnd {
         let Self {
             reader,
@@ -522,7 +526,7 @@ async fn drive(
     deliveries: mpsc::Sender<String>,
     mut frames: mpsc::Receiver<(ConnectionId, ConnectionInbound)>,
     config: bool,
-    mut finished: Option<oneshot::Receiver<NonZeroU64>>,
+    mut finished: Option<oneshot::Receiver<ShutdownFinished>>,
 ) -> StdioEnd {
     let mut writer = Some(writer);
     let mut accepted_shutdown = None;
@@ -620,12 +624,12 @@ async fn drive(
                     None => std::future::pending().await,
                 }
             } => {
-                let Some(request_id) = result.filter(|id| Some(*id) == accepted_shutdown) else {
+                let Some(completion) = result.filter(|finished| Some(finished.request_id) == accepted_shutdown) else {
                     finished = None;
                     continue;
                 };
                 let Some(writer) = writer.as_mut() else { break StdioEnd::DeliveryClosed; };
-                let Ok(line) = (ShutdownFinished { request_id }).encode() else {
+                let Ok(line) = completion.encode() else {
                     break StdioEnd::DeliveryClosed;
                 };
                 let mut frame = WriteFrame { line: line + "\n", offset: 0 };
@@ -661,7 +665,7 @@ async fn drive(
                         Ok(line) => (line, PendingReply::Append(reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },
-                    Operation::Shutdown(code, reason, grace_ms, reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| ShutdownRequest { request_id, code, reason, grace_ms }.encode()) {
+                    Operation::Shutdown(code, reason, grace_ms, finalize_session, reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| ShutdownRequest { request_id, code, reason, grace_ms, finalize_session }.encode()) {
                         Ok((id, line)) => (line, PendingReply::Shutdown(id, reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },
@@ -705,7 +709,7 @@ fn refuse_closed_request(operation: Operation) {
         Operation::Append(_, reply) => {
             let _ = reply.send(Err(BeginError::Closed));
         }
-        Operation::Shutdown(_, _, _, reply) => {
+        Operation::Shutdown(_, _, _, _, reply) => {
             let _ = reply.send(Err(BeginError::Closed));
         }
         Operation::LogTail(reply) => {
