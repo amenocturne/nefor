@@ -9,7 +9,7 @@ local loop = {
   interrupt_request = function(id) interruptions[#interruptions + 1] = id end,
 }
 nefor.bus.on_event = function(pattern, callback) subscriptions[#subscriptions + 1] = { pattern, callback } end
-nefor.process = { spawn = function(spec) timers[#timers + 1] = spec; return #timers end }
+nefor.process = { after = function(_, callback) timers[#timers + 1] = callback end }
 local function record_send(payload) sent[#sent + 1] = nefor.json.decode(payload) end
 nefor.engine.send = record_send
 nefor.engine.try_send = function(payload)
@@ -330,7 +330,7 @@ do
 end
 reset()
 start("json")
-timers[1].on_exit()
+timers[1]()
 assert(#exits == 0 and sent[1].body.kind == "sessions.flush_request")
 emit { kind = "sessions.flush_done", request_id = sent[1].body.request_id }
 assert(exits[1].code == 1 and nefor.json.decode(table.concat(out)).error.code == "startup_failure")

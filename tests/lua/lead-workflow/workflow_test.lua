@@ -1539,16 +1539,12 @@ local function mock_grace_process()
   local timers = {}
   local process = nefor.process
   lw._internals.set_grace_scheduler(nil)
-  local function spawn_timer(opts)
-    local timer = { exit = opts.on_exit, killed = false }
-    function timer:kill()
-      self.killed = true
-      return true
-    end
+  local function after(_, callback)
+    local timer = { exit = callback, killed = false }
     timers[#timers + 1] = timer
-    return timer
+    return function() timer.killed = true end
   end
-  nefor.process = { spawn = spawn_timer }
+  nefor.process = { after = after }
   return timers, function() nefor.process = process end
 end
 
@@ -1567,7 +1563,7 @@ do
     "completion before grace returns the canonical terminal result")
   assert_eq(result.body.output.result.value, "fast result",
     "sync result preserves canonical payload")
-  assert_true(timers[1].killed, "terminal settlement stops the deadline process")
+  assert_true(timers[1].killed, "terminal settlement cancels the deadline timer")
   assert_eq(has_relayed_lead_turn(), false,
     "sync-delivered completion is not relayed as a second lead turn")
   _test.calls_clear()

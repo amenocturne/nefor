@@ -336,7 +336,6 @@ fn run_owner(
     let tasks = Arc::new(Mutex::new(VecDeque::new()));
     let (callback_tx, mut callbacks) = mpsc::unbounded_channel();
     if matches!(&source, Source::Config { .. }) {
-        process::install_process(&lua, &nefor, callback_tx, Arc::clone(processes))?;
         install_defer(&lua, &engine, Arc::clone(&tasks))?;
     }
     let append = Arc::new(append);
@@ -456,6 +455,44 @@ fn run_owner(
     } else {
         None
     };
+    if matches!(&source, Source::Config { .. }) {
+        let boot = boot_append.clone();
+        let live = Arc::clone(&append);
+        process::install_process_with_admission(
+            &lua,
+            &nefor,
+            callback_tx,
+            Arc::clone(processes),
+            move |lua| {
+                let acknowledged = if log_is_live(lua) {
+                    live.local_spawn_blocking(Instant::now() + append_budget)
+                } else if let Some((requests, next)) = boot
+                    .as_ref()
+                    .filter(|_| lua.app_data_ref::<SubscriptionPhase>().is_none())
+                {
+                    let (reply, result) = oneshot::channel();
+                    submit_boot(
+                        requests,
+                        next,
+                        append_budget,
+                        "local spawn",
+                        BootReply::LocalSpawn(reply),
+                        crate::ncp::executor_boot::encode_local_spawn,
+                    )?;
+                    result.blocking_recv().is_ok()
+                } else {
+                    false
+                };
+                if acknowledged {
+                    Ok(())
+                } else {
+                    Err(mlua::Error::runtime(
+                        "nefor.process.spawn: no broker ownership acknowledgement",
+                    ))
+                }
+            },
+        )?;
+    }
     install_check_frame(&lua, &engine)?;
     install_check_ncp_envelope(&lua, &engine)?;
     let raw = Arc::clone(&append);

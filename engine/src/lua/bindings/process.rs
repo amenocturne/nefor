@@ -29,7 +29,9 @@
 //! "no stdin data received" warning after a few seconds.
 
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex};
+use std::time::Duration;
 
 use mlua::{Function, Lua, RegistryKey, Table, UserData, UserDataMethods};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -39,6 +41,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// Lua work produced by an asynchronous runtime source. The broker is the
 /// only consumer and therefore the only task which invokes these handlers.
 pub enum RuntimeCallback {
+    Timer {
+        handler: RegistryKey,
+        canceled: Arc<AtomicBool>,
+    },
     ProcessLine {
         handler: Arc<RegistryKey>,
         line: String,
@@ -112,12 +118,49 @@ pub fn install_process(
     runtime_callbacks: RuntimeCallbackSender,
     runtime_processes: RuntimeProcessRegistry,
 ) -> mlua::Result<()> {
+    install_process_with_admission(lua, nefor_tbl, runtime_callbacks, runtime_processes, |_| {
+        Ok(())
+    })
+}
+
+pub(crate) fn install_process_with_admission(
+    lua: &Lua,
+    nefor_tbl: &Table,
+    runtime_callbacks: RuntimeCallbackSender,
+    runtime_processes: RuntimeProcessRegistry,
+    admit_spawn: impl Fn(&Lua) -> mlua::Result<()> + Send + 'static,
+) -> mlua::Result<()> {
     let process = lua.create_table()?;
 
     // This clone is used only while registering handler functions. Detached
     // tasks retain registry keys but never use the Lua handle itself.
+    let timer_callbacks = runtime_callbacks.clone();
+    process.set(
+        "after",
+        lua.create_function(move |lua, (delay_ms, callback): (u32, Function)| {
+            let handler = lua.create_registry_value(callback)?;
+            let canceled = Arc::new(AtomicBool::new(false));
+            let elapsed = RuntimeCallback::Timer {
+                handler,
+                canceled: Arc::clone(&canceled),
+            };
+            let callbacks = timer_callbacks.clone();
+            let at = tokio::time::Instant::now() + Duration::from_millis(u64::from(delay_ms));
+            let timer = tokio::spawn(async move {
+                tokio::time::sleep_until(at).await;
+                let _ = callbacks.send(elapsed);
+            });
+            lua.create_function(move |_, ()| {
+                // A timer can already be queued when the owner cancels it.
+                canceled.store(true, Ordering::Relaxed);
+                timer.abort();
+                Ok(())
+            })
+        })?,
+    )?;
+
     let spawn_lua = lua.clone();
-    let spawn_fn = lua.create_function(move |_, opts: Table| {
+    let spawn_fn = lua.create_function(move |lua, opts: Table| {
         let runtime_callbacks = runtime_callbacks.clone();
         let runtime_processes = Arc::clone(&runtime_processes);
         let cmd_name: String = opts.get("cmd").map_err(|e| {
@@ -178,6 +221,7 @@ pub fn install_process(
             }
         }
 
+        admit_spawn(lua)?;
         let mut child = cmd.spawn().map_err(|e| {
             mlua::Error::runtime(format!(
                 "nefor.process.spawn: failed to spawn {cmd_name:?}: {e}"
@@ -459,6 +503,16 @@ pub(crate) fn invoke_callback_turn(
 
 pub fn invoke_runtime_callback(lua: &Lua, callback: RuntimeCallback) {
     match callback {
+        RuntimeCallback::Timer { handler, canceled } => {
+            if !canceled.load(Ordering::Relaxed) {
+                let result = lua
+                    .registry_value::<Function>(&handler)
+                    .and_then(|f| f.call::<()>(()));
+                if let Err(error) = result {
+                    tracing::error!(%error, "timer callback failed");
+                }
+            }
+        }
         RuntimeCallback::ProcessLine {
             handler,
             line,
@@ -538,6 +592,29 @@ mod tests {
         .unwrap();
         lua.globals().set("nefor", nefor).unwrap();
         (lua, callback_rx)
+    }
+
+    #[tokio::test]
+    async fn timer_cancellation_suppresses_queued_owner_callback() {
+        let (lua, mut callbacks) = setup();
+        lua.load("called = 0; cancel = nefor.process.after(1, function() called = called + 1 end)")
+            .exec()
+            .unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(2), callbacks.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        lua.load("cancel(); nefor.process.after(1, function() called = called + 1 end)")
+            .exec()
+            .unwrap();
+        invoke_runtime_callback(&lua, first);
+        assert_eq!(lua.globals().get::<u32>("called").unwrap(), 0);
+        let second = tokio::time::timeout(Duration::from_secs(2), callbacks.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        invoke_runtime_callback(&lua, second);
+        assert_eq!(lua.globals().get::<u32>("called").unwrap(), 1);
     }
 
     #[tokio::test]

@@ -43,6 +43,7 @@ pub(crate) enum BootReply {
     Register(oneshot::Sender<RegisterOutcome>),
     LogTail(oneshot::Sender<usize>),
     RawAppend(oneshot::Sender<AppendOutcome>),
+    LocalSpawn(oneshot::Sender<()>),
 }
 
 type Reply = Result<AppendOutcome, BeginError>;
@@ -54,6 +55,7 @@ type LogTailReply = Result<Result<LogTailAdmission, UnknownReason>, BeginError>;
 type ShutdownReply = Result<Result<(NonZeroU64, ShutdownAdmission), UnknownReason>, BeginError>;
 
 enum Operation {
+    LocalSpawn(oneshot::Sender<bool>),
     LogTail(oneshot::Sender<LogTailReply>),
     Shutdown(i32, String, u64, bool, oneshot::Sender<ShutdownReply>),
     Append(AppendOperation, oneshot::Sender<Reply>),
@@ -152,6 +154,12 @@ impl AppendClient {
         result
             .blocking_recv()
             .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
+    }
+
+    pub(crate) fn local_spawn_blocking(&self, deadline: Instant) -> bool {
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Operation::LocalSpawn(reply), deadline).is_ok()
+            && result.blocking_recv() == Ok(true)
     }
 
     pub(crate) fn shutdown_blocking(
@@ -367,6 +375,12 @@ async fn drive_boot_request(
             }
             let _ = reply.send(receipt.outcome);
         }
+        BootReply::LocalSpawn(reply) => {
+            if super::executor_boot::decode_local_spawn_ack(&line) != Some(id) {
+                return Err(StdioEnd::BootProtocol);
+            }
+            let _ = reply.send(());
+        }
         BootReply::LogTail(reply) => {
             let receipt = LogTailReceipt::decode(&line)
                 .filter(|receipt| receipt.request_id == id)
@@ -393,6 +407,7 @@ fn boot_read_end(frame: Option<(ConnectionId, ConnectionInbound)>) -> StdioEnd {
 }
 
 enum PendingReply {
+    LocalSpawn(NonZeroU64, oneshot::Sender<bool>, Option<bool>),
     LogTail(
         NonZeroU64,
         oneshot::Sender<LogTailReply>,
@@ -427,6 +442,7 @@ impl Pending {
     fn settled(&self) -> bool {
         self.write.is_none()
             && match &self.reply {
+                PendingReply::LocalSpawn(_, _, ack) => ack.is_some(),
                 PendingReply::Append(_, outcome) => outcome.is_some(),
                 PendingReply::Deliver(_, _, outcome) => outcome.is_some(),
                 PendingReply::Plugins(_, _, outcome) => outcome.is_some(),
@@ -438,6 +454,9 @@ impl Pending {
     fn complete(self) {
         drop(self.slot);
         match self.reply {
+            PendingReply::LocalSpawn(_, reply, ack) => {
+                let _ = reply.send(ack.unwrap_or(false));
+            }
             PendingReply::Append(reply, outcome) => {
                 let _ = reply.send(Ok(
                     outcome.unwrap_or(AppendOutcome::Unknown(UnknownReason::Disconnected))
@@ -474,6 +493,8 @@ fn is_runtime_control(line: &str) -> bool {
                     | SHUTDOWN_OUTCOME
                     | LOG_TAIL
                     | LOG_TAIL_OUTCOME
+                    | super::executor_boot::LOCAL_SPAWN
+                    | super::executor_boot::LOCAL_SPAWN_ACK
             )
         )
     })
@@ -551,6 +572,7 @@ async fn drive(
                 if let Some(active) = pending.as_mut() {
                     if active.write.is_some() { break StdioEnd::WriteDeadline; }
                     match &mut active.reply {
+                        PendingReply::LocalSpawn(_, _, ack) => *ack = Some(false),
                         PendingReply::Append(_, outcome) => *outcome = matcher.expire(Instant::now().into_std()),
                         PendingReply::Deliver(_, _, outcome) => *outcome = Some(DeliveryOutcome::Unknown(UnknownReason::Deadline)),
                         PendingReply::Plugins(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
@@ -592,6 +614,12 @@ async fn drive(
                                 if let Some(response) = PluginsResponse::decode(&line).filter(|response| response.request_id == *request_id) {
                                     *outcome = Some(Ok(response.names));
                                 }
+                            }
+                        }
+                        if let Some(Pending { deadline, reply: PendingReply::LocalSpawn(request_id, _, ack), .. }) = &mut pending {
+                            if id == connection && Instant::now() < *deadline
+                                && super::executor_boot::decode_local_spawn_ack(&line) == Some(*request_id) {
+                                *ack = Some(true);
                             }
                         }
                         if let Some(Pending { deadline, reply: PendingReply::LogTail(request_id, _, outcome), .. }) = &mut pending {
@@ -661,6 +689,10 @@ async fn drive(
                     continue;
                 }
                 let (line, reply) = match operation {
+                    Operation::LocalSpawn(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, super::executor_boot::encode_local_spawn) {
+                        Ok((id, line)) => (line, PendingReply::LocalSpawn(id, reply, None)),
+                        Err(_) => { drop(slot); let _ = reply.send(false); continue; }
+                    },
                     Operation::Append(operation, reply) => match matcher.begin_operation(operation, Instant::now().into_std(), deadline.into_std()) {
                         Ok(line) => (line, PendingReply::Append(reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
@@ -706,6 +738,9 @@ async fn drive(
 
 fn refuse_closed_request(operation: Operation) {
     match operation {
+        Operation::LocalSpawn(reply) => {
+            let _ = reply.send(false);
+        }
         Operation::Append(_, reply) => {
             let _ = reply.send(Err(BeginError::Closed));
         }

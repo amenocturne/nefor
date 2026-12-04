@@ -125,7 +125,7 @@ do
     assert_eq(pattern, "*")
     observe = callback
   end }
-  nefor.process = { spawn = function() end }
+  nefor.process = { after = function() end }
   local barrier = readiness.wait { tool_gate = tool_gate, required_tools = { "read_file" } }
   local function register(from, fields)
     local entry = fields or {}

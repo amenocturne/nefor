@@ -150,6 +150,48 @@ impl RegisterReceipt {
     }
 }
 
+pub(crate) const LOCAL_SPAWN: &str = "engine.executor.local_spawn";
+pub(super) const LOCAL_SPAWN_ACK: &str = "engine.executor.local_spawn_ack";
+
+// The request carries no command or child identity. The broker only latches
+// uncertainty before the executor is allowed to create a local process.
+pub(crate) fn encode_local_spawn(id: NonZeroU64) -> Result<String, AdmissionError> {
+    let mut frame = body(LOCAL_SPAWN);
+    frame.insert("request_id".into(), id.get().into());
+    executor_line(PluginOutgoing::event(frame).to_line())
+}
+
+pub(super) fn decode_local_spawn(line: &str) -> Option<NonZeroU64> {
+    let Body::Event(frame) = PluginOutgoing::parse_line(line).ok()?.body else {
+        return None;
+    };
+    control_id(frame, LOCAL_SPAWN)
+}
+
+pub(super) fn local_spawn_ack(id: NonZeroU64) -> String {
+    let mut frame = body(LOCAL_SPAWN_ACK);
+    frame.insert("request_id".into(), id.get().into());
+    Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line()
+}
+
+pub(super) fn decode_local_spawn_ack(line: &str) -> Option<NonZeroU64> {
+    let env = Envelope::parse_line(line).ok()?;
+    if env.from != PluginName::engine() {
+        return None;
+    }
+    let Body::Event(frame) = env.body else {
+        return None;
+    };
+    control_id(frame, LOCAL_SPAWN_ACK)
+}
+
+fn control_id(frame: Map<String, Value>, kind: &str) -> Option<NonZeroU64> {
+    if frame.len() != 2 || frame.get("kind")?.as_str()? != kind {
+        return None;
+    }
+    NonZeroU64::new(frame.get("request_id")?.as_u64()?)
+}
+
 pub(super) const LOG_TAIL: &str = "engine.executor.log_tail";
 pub(super) const LOG_TAIL_RECEIPT: &str = "engine.executor.log_tail_receipt";
 

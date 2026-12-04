@@ -145,7 +145,23 @@ local mode = argv[2]
 function dispatch() end
 local peer = mode == 'forced' and 'printf "begin\\n"; exec sleep 60' or 'printf "begin\\n"; cat >/dev/null'
 nefor.plugins.spawn { name = 'status-peer', command = { '/bin/sh', '-c', peer } }
+local function run_local_child()
+  nefor.process.spawn { cmd = '/usr/bin/true', on_exit = function(code)
+    assert(code == 0)
+    os.exit(29)
+  end }
+end
+if mode == 'local-spawn-boot' then run_local_child() end
+local started = false
 function invoke_from_plugin_batch()
+  if mode == 'local-spawn-boot' then return end
+  if mode == 'local-spawn-live' then
+    if not started then
+      started = true
+      run_local_child()
+    end
+    return
+  end
   if mode == 'loss' then os.exit(0) end
   nefor.engine.shutdown { code = 0, reason = 'status fixture', grace_ms = (mode == 'forced' or mode == 'timeout') and 400 or 1000 }
   if mode == 'abnormal' then os.exit(29) end
@@ -170,6 +186,8 @@ end
 
     for (mode, requested, host_finished, expected_wait, forced) in [
         ("loss", None, false, ExitOutcome::CleanExit, false),
+        ("local-spawn-boot", None, false, ExitOutcome::ExitCode(29), false),
+        ("local-spawn-live", None, false, ExitOutcome::ExitCode(29), false),
         ("abnormal", Some(0), false, ExitOutcome::ExitCode(29), false),
         ("absent", Some(0), false, ExitOutcome::CleanExit, false),
         ("timeout", Some(0), false, ExitOutcome::Signal(libc::SIGKILL), true),
@@ -182,6 +200,17 @@ end
         assert!(matches!(&report.stop, Ok(BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
             host_finished: finished, outcome: Some(wait), forced: observed, ..
         })) if *finished == host_finished && *observed == forced && *wait == expected_wait), "{report:?}");
+        use nefor_protocol::private_executor::{Drain, ExecutorWait};
+        let status = report.status();
+        if mode.starts_with("local-spawn-") {
+            assert_eq!(status.wait, ExecutorWait::Exit(29));
+            assert_eq!(status.drain, Drain::Unknown);
+            assert!(!status.allows_replacement());
+        } else if mode == "loss" {
+            assert_eq!(status.wait, ExecutorWait::Exit(0));
+            assert_eq!(status.drain, Drain::Completed);
+            assert!(status.allows_replacement());
+        }
         assert_eq!(fixture_status(&report), None, "{report:?}");
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "entry\n");
         std::fs::remove_file(&marker).unwrap();

@@ -1391,6 +1391,25 @@ Some("owned-child-deadline") => {
         let _terminate = transport.terminate;
         let mut reads = BufReader::new(transport.reader).lines();
         let mut writer = transport.writer;
+        let registration: Value =
+            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            registration["body"],
+            json!({
+                "kind": "engine.executor.local_spawn", "request_id": 1,
+            })
+        );
+        assert!(!dir.path().join("native-pid").exists());
+        let ack = envelope(
+            PluginName::engine(),
+            json!({
+                "kind": "engine.executor.local_spawn_ack", "request_id": 1,
+            }),
+        );
+        writer
+            .write_all(format!("{ack}\n").as_bytes())
+            .await
+            .unwrap();
         let ready: Value =
             serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
@@ -2186,6 +2205,7 @@ Some("owned-child-deadline") => {
         assert_eq!(
             end,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                local_spawn_unproven: false,
                 connection,
                 host_finished: false,
                 persistence: nefor_protocol::private_executor::Persistence::NotRequested,
@@ -2311,6 +2331,7 @@ Some("owned-child-deadline") => {
         assert_eq!(
             end,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                local_spawn_unproven: false,
                 connection,
                 host_finished: false,
                 persistence: nefor_protocol::private_executor::Persistence::NotRequested,
@@ -2391,6 +2412,7 @@ Some("owned-child-deadline") => {
         assert_eq!(
             end,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                local_spawn_unproven: false,
                 connection,
                 host_finished: false,
                 persistence: nefor_protocol::private_executor::Persistence::NotRequested,

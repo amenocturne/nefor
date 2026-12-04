@@ -520,7 +520,9 @@ fn decode_executor_append(line: &str) -> Option<(NonZeroU64, AppendOperation)> {
             | REGISTER_OUTCOME
             | executor_boot::LOG_TAIL
             | executor_boot::LOG_TAIL_RECEIPT
-            | executor_boot::LOG_TAIL_OUTCOME,
+            | executor_boot::LOG_TAIL_OUTCOME
+            | executor_boot::LOCAL_SPAWN
+            | executor_boot::LOCAL_SPAWN_ACK,
         ) => None,
         _ => Some((id, AppendOperation::Event(event))),
     }
@@ -569,6 +571,7 @@ enum ActionDrain {
 }
 
 struct OwnedExecutor {
+    local_spawn_unproven: bool,
     shutdown: VoluntaryShutdown,
 
     connection: ConnectionId,
@@ -1264,6 +1267,8 @@ pub enum ConfigBootRunError {
 /// The executor wait observation and the independent result of draining peers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutorRunOutcome {
+    /// A local spawn was authorized without descendant teardown proof.
+    pub local_spawn_unproven: bool,
     /// A matching completion report from the owned host before the deadline.
     /// Neither a zero exit nor EOF supplies this evidence.
     pub host_finished: bool,
@@ -1544,6 +1549,7 @@ impl Broker {
         match self.executor.take() {
             Some(executor) => BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
                 connection: executor.connection,
+                local_spawn_unproven: executor.local_spawn_unproven,
                 outcome: executor.outcome,
                 host_finished: matches!(executor.shutdown, VoluntaryShutdown::Finished(_)),
                 persistence: executor.shutdown.persistence(),
@@ -1696,6 +1702,7 @@ impl Broker {
             if executor_boot::is_ready(&line) {
                 break;
             }
+            let local_spawn = executor_boot::decode_local_spawn(&line);
             let seed = SeedRequest::decode(&line);
             let registration = if seed.is_none() {
                 RegisterRequest::decode(&line)
@@ -1721,6 +1728,7 @@ impl Broker {
                 .or_else(|| registration.as_ref().map(|request| request.request_id))
                 .or_else(|| log_tail.as_ref().map(|request| request.request_id))
                 .or_else(|| append.as_ref().map(|(id, _)| *id))
+                .or(local_spawn)
                 .ok_or(ConfigBootFailure::WrongFrame)?;
             if last_request.is_some_and(|last| id <= last) {
                 return Err(ConfigBootFailure::WrongFrame);
@@ -1729,7 +1737,14 @@ impl Broker {
             if tokio::time::Instant::now() >= deadline {
                 return Err(ConfigBootFailure::Deadline);
             }
-            let receipt = if let Some((_, raw)) = append {
+            let receipt = if local_spawn.is_some() {
+                let executor = self
+                    .executor
+                    .as_mut()
+                    .ok_or(ConfigBootFailure::WrongFrame)?;
+                executor.local_spawn_unproven = true;
+                executor_boot::local_spawn_ack(id)
+            } else if let Some((_, raw)) = append {
                 let ts = Timestamp::now();
                 let outcome = raw_append_outcome(&self.shared, raw, &ts);
                 append_receipt(id, ts, outcome)
@@ -1904,6 +1919,7 @@ impl Broker {
             }
         });
         self.executor = Some(OwnedExecutor {
+            local_spawn_unproven: false,
             shutdown: VoluntaryShutdown::Unrequested,
             connection,
             outcome: None,
@@ -2563,7 +2579,8 @@ impl Broker {
                         kind @ (DELIVER
                         | PLUGINS
                         | executor_shutdown::SHUTDOWN
-                        | executor_boot::LOG_TAIL),
+                        | executor_boot::LOG_TAIL
+                        | executor_boot::LOCAL_SPAWN),
                     ) if self
                         .executor
                         .as_ref()
@@ -2691,6 +2708,18 @@ impl Broker {
             .replay
             .as_ref()
             .is_some_and(|replay| replay.marker_sent);
+        if kind == executor_boot::LOCAL_SPAWN {
+            if live && executor_boot::decode_local_spawn(line) == Some(request_id) {
+                executor.local_spawn_unproven = true;
+                let _ = executor
+                    .writer
+                    .send(ConnectionOutbound::SendLosslessBatch(vec![format!(
+                        "{}\n",
+                        executor_boot::local_spawn_ack(request_id)
+                    )]));
+            }
+            return;
+        }
         if kind == executor_shutdown::SHUTDOWN {
             let admission = if !live {
                 ShutdownAdmission::ReplayIncomplete
@@ -3896,6 +3925,7 @@ mod tests {
         assert_eq!(
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                local_spawn_unproven: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
@@ -3947,6 +3977,7 @@ mod tests {
         assert_eq!(
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                local_spawn_unproven: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
@@ -4024,6 +4055,7 @@ mod tests {
         assert_eq!(
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                local_spawn_unproven: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
@@ -4074,6 +4106,7 @@ mod tests {
         assert_eq!(
             stop,
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                local_spawn_unproven: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
@@ -4115,6 +4148,7 @@ mod tests {
                 .await
                 .unwrap(),
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                local_spawn_unproven: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
@@ -4142,6 +4176,7 @@ mod tests {
                 .await
                 .unwrap(),
             BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                local_spawn_unproven: false,
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
@@ -4798,6 +4833,7 @@ mod tests {
                 assert!(recv_line(&mut native).await.unwrap().contains("basic-tools.write.prepare"));
                 assert!(recv_line(&mut native).await.unwrap().contains("basic-tools.write.execute"));
                 broker.executor = Some(OwnedExecutor {
+                    local_spawn_unproven: false,
                     connection, writer, outcome: None, last_append_id: None,
                     shutdown: VoluntaryShutdown::Unrequested, config_runtime: Some(runtime),
                     replay: Some(ExecutorReplay { through:0, sent:0, marker_sent:true, in_flight:None, input:VecDeque::new(),input_bytes:0 }),
@@ -4911,6 +4947,7 @@ mod tests {
         let (connection, writer) = broker.attach_managed_transport(transport, pn("config"), true);
         lock_shared(&shared).remove_writer(&pn("config"), connection);
         broker.executor = Some(OwnedExecutor {
+            local_spawn_unproven: false,
             connection,
             writer,
             outcome: None,

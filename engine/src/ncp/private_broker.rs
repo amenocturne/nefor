@@ -33,6 +33,8 @@ impl RunReport {
                 end.outcome.as_ref(),
                 if end.forced {
                     Drain::Forced
+                } else if end.local_spawn_unproven {
+                    Drain::Unknown
                 } else {
                     Drain::Completed
                 },

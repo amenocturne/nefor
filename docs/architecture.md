@@ -657,6 +657,20 @@ can remain unresolved after safe peer teardown and an actual executor wait.
 That observation is neither a result nor a journal receipt, and it neither
 permits nor blocks replacement. Explicit resume restores recorded history only;
 unknown work is never retried.
+
+The standalone executor's `nefor.process.spawn` remains local, but must
+receive a broker acknowledgement before starting a command. The broker
+records one fact per executor connection, during boot or live operation:
+a local process group may have been created without descendant containment
+proof. Neither leader wait, pipe EOF, host finish nor an acknowledged request
+whose reply was lost clears that fact. With no containment proof the report
+uses unknown teardown rather than completed, preserving the actual executor
+wait and refusing replacement. This does not affect a generation that never
+needed local spawn admission, and adds no peer cleanup time or PID tracking. Stock startup and lead-workflow
+deadlines use the in-process `nefor.process.after(delay_ms, callback)` timer
+(returning a cancel function), not shell processes. The callback runs on
+the Lua owner just like a process callback.
+
 The stock supervised config selects finalization and the prepared-write recorder
 on this role, with Actions draining limited to registered basic-tools and
 Git-worktree waiters that use canonical replies, not private read replies.
@@ -666,7 +680,8 @@ keeps the registration until the pinned MAG process acknowledges that the
 correlated run-tool slot accepted the result. The ACK is not evidence of a
 whole-run completion or journal sync. If cutoff comes before that ACK, an
 already offered ordinary result is not sent again through the private record
-path. The drain stays incomplete; ordinary ingress stays closed.
+path. Its settlement stays incomplete, but it no longer keeps either writer
+open. Other eligible settlements keep their existing deadline.
 
 ### Asynchronous engine callbacks
 
