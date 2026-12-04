@@ -18,7 +18,11 @@ use std::{
     time::Duration,
 };
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+
+pub(super) use super::executor_classifier::Outcome;
+use super::executor_classifier::{Policy, MAX_INPUT};
+pub(super) use super::executor_classifier::{CANCEL, CLASSIFY, OUTCOME};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -27,10 +31,6 @@ use tokio::{
     time::{sleep_until, timeout, Instant},
 };
 
-pub(super) const CLASSIFY: &str = "engine.executor.classify";
-pub(super) const CANCEL: &str = "engine.executor.classify_cancel";
-pub(super) const OUTCOME: &str = "engine.executor.classify_outcome";
-const MAX_INPUT: usize = 1024 * 1024;
 const MAX_DIAGNOSTIC: usize = 4096;
 const REAP_BUDGET: Duration = Duration::from_secs(2);
 
@@ -107,12 +107,6 @@ impl Identity {
     }
 }
 
-#[derive(Deserialize)]
-pub(super) enum Policy {
-    ReadOnly,
-    Default,
-}
-
 impl Policy {
     fn args(&self) -> &'static [&'static str] {
         match self {
@@ -174,22 +168,7 @@ pub(super) fn cancellation(body: &serde_json::Value) -> Option<NonZeroU64> {
     NonZeroU64::new(body.get("classification_id")?.as_u64()?)
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub(super) enum Outcome {
-    Safe,
-    Unsure,
-    Denied,
-    Unavailable { detail: String },
-}
-
 impl Outcome {
-    pub fn unavailable(detail: impl Into<String>) -> Self {
-        Self::Unavailable {
-            detail: detail.into(),
-        }
-    }
-
     fn observe(status: ExitStatus, stderr: Vec<u8>) -> Self {
         match status.code() {
             Some(0) => Self::Safe,

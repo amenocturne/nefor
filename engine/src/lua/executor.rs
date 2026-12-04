@@ -5,13 +5,13 @@ use std::{
     collections::VecDeque,
     num::{NonZeroU64, NonZeroUsize},
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
 
-use mlua::{Function, Lua, LuaSerdeExt, Table};
+use mlua::{Function, Lua, LuaSerdeExt, RegistryKey, Table};
 use serde_json::{Map, Value};
 use tokio::{
     sync::{mpsc, oneshot},
@@ -49,6 +49,7 @@ use crate::ncp::{
         LogTailAdmission, LogTailRequest, RegisterOutcome, RegisterRequest, SeedOutcome,
         SeedRequest, SEED_UNAVAILABLE,
     },
+    executor_classifier::{Outcome as ClassifierOutcome, Policy as ClassifierPolicy, MAX_INPUT},
     executor_delivery::{
         ActionDrainFrame, ActionScope, ActionSettlement, DeliveryAdmission, DeliveryOutcome,
         DirectedDelivery, DrainSubject,
@@ -335,6 +336,7 @@ fn run_owner(
     let subscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
     let tasks = Arc::new(Mutex::new(VecDeque::new()));
     let (callback_tx, mut callbacks) = mpsc::unbounded_channel();
+    let (classification_tx, mut classifications) = mpsc::unbounded_channel();
     if matches!(&source, Source::Config { .. }) {
         install_defer(&lua, &engine, Arc::clone(&tasks))?;
     }
@@ -590,6 +592,7 @@ fn run_owner(
         if private_sessions_role {
             // Identifies the standalone host, not how its caller selected it.
             engine.set("standalone_session_finalization", true)?;
+            install_classifier(&lua, &engine, Arc::clone(&append), classification_tx)?;
             let recorder = action_recorder.clone();
             engine.set(
                 "on_private_session_finalize",
@@ -899,6 +902,7 @@ fn run_owner(
         let input = tokio::runtime::Handle::current().block_on(async {
             tokio::select! {
                 wire = deliveries.recv() => wire.map(OwnerInput::Wire),
+                Some(classification) = classifications.recv(), if callbacks_ready => Some(OwnerInput::Classification(classification)),
                 Some(callback) = callbacks.recv(), if callbacks_ready => Some(OwnerInput::Native(callback)),
                 () = std::future::ready(()), if callbacks_ready && (ran_task || catch_up) => Some(OwnerInput::Continue),
             }
@@ -910,6 +914,10 @@ fn run_owner(
             Some(OwnerInput::Wire(wire)) => wire,
             Some(OwnerInput::Native(first)) => {
                 process::invoke_callback_turn(&lua, &mut callbacks, first);
+                continue;
+            }
+            Some(OwnerInput::Classification(classification)) => {
+                classification.invoke(&lua);
                 continue;
             }
             Some(OwnerInput::Continue) => continue,
@@ -1313,9 +1321,106 @@ fn run_deferred_turn(
     Ok((shutdown, ran_task))
 }
 
+struct ClassificationDelivery {
+    callback: RegistryKey,
+    canceled: Arc<AtomicBool>,
+    outcome: ClassifierOutcome,
+}
+
+impl ClassificationDelivery {
+    fn invoke(self, lua: &Lua) {
+        if self.canceled.load(Ordering::Relaxed) {
+            return;
+        }
+        let result = lua
+            .registry_value::<Function>(&self.callback)
+            .and_then(|f| {
+                let (status, detail) = match &self.outcome {
+                    ClassifierOutcome::Safe => ("safe", None),
+                    ClassifierOutcome::Unsure => ("unsure", None),
+                    ClassifierOutcome::Denied => ("denied", None),
+                    ClassifierOutcome::Unavailable { detail } => {
+                        ("unavailable", Some(detail.as_str()))
+                    }
+                };
+                f.call::<()>((status, detail))
+            });
+        if let Err(error) = result {
+            tracing::error!(%error, "classifier completion callback failed");
+        }
+    }
+}
+
+fn install_classifier(
+    lua: &Lua,
+    engine: &Table,
+    client: Arc<AppendClient>,
+    completions: mpsc::UnboundedSender<ClassificationDelivery>,
+) -> mlua::Result<()> {
+    engine.set(
+        "classify_private_command",
+        lua.create_function(
+            move |lua, (policy, input, callback): (String, mlua::String, Function)| {
+                if !log_is_live(lua)
+                    || !matches!(VoluntaryShutdown::current(lua), VoluntaryShutdown::Idle)
+                {
+                    return Err(mlua::Error::runtime("classifier is not available"));
+                }
+                let policy = match policy.as_str() {
+                    "ReadOnly" => ClassifierPolicy::ReadOnly,
+                    "Default" => ClassifierPolicy::Default,
+                    _ => return Err(mlua::Error::runtime("invalid classifier policy")),
+                };
+                let bytes = input.as_bytes();
+                if bytes.is_empty() || bytes.len() > MAX_INPUT {
+                    return Err(mlua::Error::runtime("invalid classifier stdin length"));
+                }
+                let callback = lua.create_registry_value(callback)?;
+                let canceled = Arc::new(AtomicBool::new(false));
+                let callback_canceled = Arc::clone(&canceled);
+                let stop = Arc::new(Mutex::new(None));
+                let control = stop.clone();
+                let cancel = lua.create_function_mut(move |_, ()| {
+                    canceled.store(true, Ordering::Relaxed);
+                    if let Some(tx) = control.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                        let _ = oneshot::Sender::<()>::send(tx, ());
+                    }
+                    Ok(())
+                });
+                // Construct the Lua cancellation handle before admission can start work.
+                let cancel = cancel?;
+                let (signal, reply) = client
+                    .classify(
+                        policy,
+                        bytes.to_vec(),
+                        Instant::now() + Duration::from_secs(5),
+                    )
+                    .map_err(|err| {
+                        mlua::Error::runtime(format!("classifier request not submitted: {err:?}"))
+                    })?;
+                let completions = completions.clone();
+                let flag = Arc::clone(&callback_canceled);
+                tokio::spawn(async move {
+                    let outcome = reply.await.unwrap_or_else(|_| {
+                        ClassifierOutcome::unavailable("classifier connection closed")
+                    });
+                    let _ = completions.send(ClassificationDelivery {
+                        callback,
+                        canceled: flag,
+                        outcome,
+                    });
+                });
+                *stop.lock().unwrap_or_else(|p| p.into_inner()) = Some(signal);
+                Ok(cancel)
+            },
+        )?,
+    )
+}
+
 enum OwnerInput {
     Wire(String),
     Native(process::RuntimeCallback),
+    Classification(ClassificationDelivery),
     Continue,
 }
 

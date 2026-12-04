@@ -34,6 +34,7 @@ mod embedded_lua;
 pub mod error;
 pub mod executor_append;
 pub(crate) mod executor_boot;
+pub(crate) mod executor_classifier;
 pub(crate) mod executor_delivery;
 mod executor_membership;
 pub(crate) mod executor_replay;

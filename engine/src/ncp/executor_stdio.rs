@@ -18,6 +18,7 @@ use super::executor_boot::{
     LogTailAdmission, LogTailOutcome, LogTailReceipt, LogTailRequest, RegisterOutcome,
     RegisterReceipt, SeedOutcome, SeedReceipt, LOG_TAIL, LOG_TAIL_OUTCOME,
 };
+use super::executor_classifier::{self as classify, Outcome as ClassificationOutcome, Policy};
 use super::executor_delivery::{
     DeliveryOutcome, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER, DELIVERY_OUTCOME,
 };
@@ -54,7 +55,10 @@ type PluginsReply = Result<Result<Vec<PluginName>, UnknownReason>, BeginError>;
 type LogTailReply = Result<Result<LogTailAdmission, UnknownReason>, BeginError>;
 type ShutdownReply = Result<Result<(NonZeroU64, ShutdownAdmission), UnknownReason>, BeginError>;
 
+type ClassifyReply = oneshot::Sender<ClassificationOutcome>;
+
 enum Operation {
+    Classify(Policy, Vec<u8>, ClassifyReply, oneshot::Receiver<()>),
     LocalSpawn(oneshot::Sender<bool>),
     LogTail(oneshot::Sender<LogTailReply>),
     Shutdown(i32, String, u64, bool, oneshot::Sender<ShutdownReply>),
@@ -74,6 +78,7 @@ struct Request {
 pub struct AppendClient {
     requests: mpsc::Sender<Request>,
     slot: Arc<Semaphore>,
+    classify_slot: Arc<Semaphore>,
 }
 
 impl AppendClient {
@@ -180,6 +185,31 @@ impl AppendClient {
             .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
     }
 
+    pub(crate) fn classify(
+        &self,
+        policy: Policy,
+        input: Vec<u8>,
+        deadline: Instant,
+    ) -> Result<
+        (
+            oneshot::Sender<()>,
+            oneshot::Receiver<ClassificationOutcome>,
+        ),
+        BeginError,
+    > {
+        let slot = Arc::clone(&self.classify_slot)
+            .try_acquire_owned()
+            .map_err(|_| BeginError::Pending)?;
+        let (reply, result) = oneshot::channel();
+        let (cancel, canceled) = oneshot::channel();
+        self.send_request(
+            Operation::Classify(policy, input, reply, canceled),
+            deadline,
+            slot,
+        )?;
+        Ok((cancel, result))
+    }
+
     fn enqueue(&self, operation: Operation, deadline: Instant) -> Result<(), BeginError> {
         if self.requests.is_closed() {
             return Err(BeginError::Closed);
@@ -190,6 +220,15 @@ impl AppendClient {
                 TryAcquireError::Closed => BeginError::Closed,
                 TryAcquireError::NoPermits => BeginError::Pending,
             })?;
+        self.send_request(operation, deadline, slot)
+    }
+
+    fn send_request(
+        &self,
+        operation: Operation,
+        deadline: Instant,
+        slot: OwnedSemaphorePermit,
+    ) -> Result<(), BeginError> {
         self.requests
             .try_send(Request {
                 operation,
@@ -233,11 +272,12 @@ impl ExecutorStdio {
         writer: BoxedWriter,
         delivery_capacity: NonZeroUsize,
     ) -> (Self, AppendClient, mpsc::Receiver<String>) {
-        let (tx, requests) = mpsc::channel(1);
+        let (tx, requests) = mpsc::channel(2);
         let (deliveries, rx) = mpsc::channel(delivery_capacity.get());
         let client = AppendClient {
             requests: tx,
             slot: Arc::new(Semaphore::new(1)),
+            classify_slot: Arc::new(Semaphore::new(1)),
         };
         (
             Self {
@@ -407,6 +447,7 @@ fn boot_read_end(frame: Option<(ConnectionId, ConnectionInbound)>) -> StdioEnd {
 }
 
 enum PendingReply {
+    ClassifierWrite,
     LocalSpawn(NonZeroU64, oneshot::Sender<bool>, Option<bool>),
     LogTail(
         NonZeroU64,
@@ -434,7 +475,7 @@ enum PendingReply {
 struct Pending {
     deadline: Instant,
     reply: PendingReply,
-    slot: OwnedSemaphorePermit,
+    slot: Option<OwnedSemaphorePermit>,
     write: Option<WriteFrame>,
 }
 
@@ -442,6 +483,7 @@ impl Pending {
     fn settled(&self) -> bool {
         self.write.is_none()
             && match &self.reply {
+                PendingReply::ClassifierWrite => true,
                 PendingReply::LocalSpawn(_, _, ack) => ack.is_some(),
                 PendingReply::Append(_, outcome) => outcome.is_some(),
                 PendingReply::Deliver(_, _, outcome) => outcome.is_some(),
@@ -454,6 +496,7 @@ impl Pending {
     fn complete(self) {
         drop(self.slot);
         match self.reply {
+            PendingReply::ClassifierWrite => {}
             PendingReply::LocalSpawn(_, reply, ack) => {
                 let _ = reply.send(ack.unwrap_or(false));
             }
@@ -493,6 +536,9 @@ fn is_runtime_control(line: &str) -> bool {
                     | SHUTDOWN_OUTCOME
                     | LOG_TAIL
                     | LOG_TAIL_OUTCOME
+                    | classify::CLASSIFY
+                    | classify::CANCEL
+                    | classify::OUTCOME
                     | super::executor_boot::LOCAL_SPAWN
                     | super::executor_boot::LOCAL_SPAWN_ACK
             )
@@ -540,6 +586,14 @@ impl WriteFrame {
     }
 }
 
+struct Classification {
+    id: NonZeroU64,
+    deadline: Instant,
+    reply: ClassifyReply,
+    canceled: Option<oneshot::Receiver<()>>,
+    _slot: OwnedSemaphorePermit,
+}
+
 async fn drive(
     connection: ConnectionId,
     writer: BoxedWriter,
@@ -555,6 +609,7 @@ async fn drive(
     let mut matcher = AppendMatcher::new(connection);
     let mut pending: Option<Pending> = None;
     let mut last_runtime_id = 0;
+    let mut classification: Option<Classification> = None;
     let end = loop {
         if pending.as_ref().is_some_and(Pending::settled) {
             if let Some(active) = pending.take() {
@@ -564,6 +619,7 @@ async fn drive(
         }
         let deadline = pending.as_ref().map(|p| p.deadline);
         let accepting = pending.is_none() && writer.is_some() && requests_open;
+        let classify_active = classification.is_some();
         let write = pending.as_mut().and_then(|p| p.write.as_mut());
         let writing = write.is_some();
         tokio::select! {
@@ -572,12 +628,41 @@ async fn drive(
                 if let Some(active) = pending.as_mut() {
                     if active.write.is_some() { break StdioEnd::WriteDeadline; }
                     match &mut active.reply {
+                        PendingReply::ClassifierWrite => {},
                         PendingReply::LocalSpawn(_, _, ack) => *ack = Some(false),
                         PendingReply::Append(_, outcome) => *outcome = matcher.expire(Instant::now().into_std()),
                         PendingReply::Deliver(_, _, outcome) => *outcome = Some(DeliveryOutcome::Unknown(UnknownReason::Deadline)),
                         PendingReply::Plugins(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
                         PendingReply::LogTail(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
                         PendingReply::Shutdown(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
+                    }
+                }
+            }
+            failure = async {
+                let Some(active) = &mut classification else { return "classifier is not available"; };
+                tokio::select! {
+                    biased;
+                    _ = sleep_until(active.deadline) => "classifier deadline expired",
+                    () = async {
+                        if let Some(canceled) = active.canceled.as_mut() {
+                            if canceled.await.is_ok() { return; }
+                            active.canceled = None;
+                        }
+                        std::future::pending::<()>().await;
+                    } => "classifier canceled",
+                }
+            }, if classify_active && accepting => {
+                if let Some(active) = classification.take() {
+                    let _ = active.reply.send(ClassificationOutcome::Unavailable { detail: failure.into() });
+                    if accepted_shutdown.is_none() {
+                        if let Ok((_, line)) = begin_runtime_request(&mut last_runtime_id, Instant::now() + std::time::Duration::from_secs(2), |id| classify::cancel(id, active.id)) {
+                            // Use the ordinary serialized writer, not a second pipe writer.
+                            pending = Some(Pending {
+                                reply: PendingReply::ClassifierWrite, slot: None,
+                                deadline: Instant::now() + std::time::Duration::from_secs(2),
+                                write: Some(WriteFrame { line, offset: 0 }),
+                            });
+                        }
                     }
                 }
             }
@@ -592,6 +677,12 @@ async fn drive(
             frame = frames.recv() => match frame {
                 Some((id, ConnectionInbound::Line(line))) => {
                     if config && is_runtime_control(&line) {
+                        if let Some((request_id, outcome)) = classify::decode(&line) {
+                            if id == connection && accepted_shutdown.is_none() && classification.as_ref().is_some_and(|active| active.id == request_id && Instant::now() < active.deadline) {
+                                if let Some(active) = classification.take() { let _ = active.reply.send(outcome); }
+                            }
+                            continue;
+                        }
                         if let Some(Pending { deadline, reply: PendingReply::Deliver(request_id, _, outcome), .. }) = &mut pending {
                             if id == connection && outcome.is_none() && Instant::now() < *deadline {
                                 if let Some(response) = DeliveryResponse::decode(&line).filter(|response| response.request_id == *request_id) {
@@ -689,6 +780,23 @@ async fn drive(
                     continue;
                 }
                 let (line, reply) = match operation {
+                    Operation::Classify(policy, input, reply, canceled) => {
+                        if !config || classification.is_some() {
+                            let _ = reply.send(ClassificationOutcome::Unavailable { detail: "classifier is busy or unavailable".into() });
+                            continue;
+                        }
+                        match begin_runtime_request(&mut last_runtime_id, deadline, |id| classify::classify(id, policy, input)) {
+                            Ok((id, line)) => {
+                                classification = Some(Classification { id, deadline, reply, canceled: Some(canceled), _slot: slot });
+                                pending = Some(Pending { reply: PendingReply::ClassifierWrite, slot: None, deadline, write: Some(WriteFrame { line, offset: 0 }) });
+                                continue;
+                            }
+                            Err(err) => {
+                                let _ = reply.send(ClassificationOutcome::Unavailable { detail: format!("classifier request not submitted: {err:?}") });
+                                continue;
+                            }
+                        }
+                    }
                     Operation::LocalSpawn(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, super::executor_boot::encode_local_spawn) {
                         Ok((id, line)) => (line, PendingReply::LocalSpawn(id, reply, None)),
                         Err(_) => { drop(slot); let _ = reply.send(false); continue; }
@@ -715,7 +823,7 @@ async fn drive(
                     },
                 };
                 pending = Some(Pending {
-                    reply, slot, deadline, write: Some(WriteFrame { line, offset: 0 }),
+                    reply, slot: Some(slot), deadline, write: Some(WriteFrame { line, offset: 0 }),
                 });
             }
         }
@@ -738,6 +846,11 @@ async fn drive(
 
 fn refuse_closed_request(operation: Operation) {
     match operation {
+        Operation::Classify(_, _, reply, _) => {
+            let _ = reply.send(ClassificationOutcome::Unavailable {
+                detail: "classifier is closed".into(),
+            });
+        }
         Operation::LocalSpawn(reply) => {
             let _ = reply.send(false);
         }
