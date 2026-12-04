@@ -58,7 +58,7 @@ pub fn launch_installed() -> Result<ExitCode> {
             return match install.schema {
                 Route::Embedded => supervise(
                     Command::new(engine),
-                    Some((frontend, config, data, install)),
+                    Some(frontend),
                     ChannelArgument::Installed(initial),
                 ),
                 Route::Split => supervise_matched(
