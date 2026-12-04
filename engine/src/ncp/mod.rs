@@ -7,7 +7,8 @@
 //!   and no installation-layout discovery. Exposes a
 //!   [`Transport`](transport::Transport) to the broker.
 //! - **Broker** (`broker`) — stamps inbound lines, appends published entries to
-//!   its in-memory dispatch log, invokes the Lua `dispatch` function, and routes
+//!   its in-memory dispatch log, drives embedded dispatch or the detached
+//!   executor exchange, and routes
 //!   outbound deliveries to connection writers. It owns no session ID or
 //!   persistent session log and leaves ordinary envelope parsing, system-message
 //!   dispatch, and replay-on-attach to Lua composition. Owned executor append
@@ -26,6 +27,7 @@
 
 pub mod broker;
 pub mod connection;
+mod embedded_lua;
 pub mod error;
 pub mod executor_append;
 pub(crate) mod executor_boot;

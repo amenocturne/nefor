@@ -613,7 +613,18 @@ not engine or Lua policy, and there is no custom-PEM configuration surface.
 
 ### Asynchronous engine callbacks
 
-Detached runtime tasks never invoke Lua directly. Process stdout, stderr, and exit observations are serialized per process onto a broker-owned callback channel. Channel readiness is an explicit broker wake source: one broker turn invokes a bounded callback batch under the same single-task Lua ownership as inbound dispatch, then drains every bus event those callbacks appended before returning to the idle select loop. A queued callback is itself retained readiness, so arrivals immediately before select cannot lose their wake; dropping the broker receiver during shutdown prevents later tasks from entering a torn-down VM.
+The broker drives one event loop and owns the canonical in-memory log in both
+embedded and detached execution. The embedded Lua adapter owns the VM's dispatch
+cursor and subscription catch-up; the detached executor uses its native log
+and receipt exchange instead. Neither path owns a second canonical log.
+
+For embedded execution, runtime tasks never invoke Lua directly. Process stdout,
+stderr, and exit observations are serialized per process onto the adapter's
+callback channel. Channel readiness wakes the broker for one bounded callback
+turn on the same task as inbound dispatch. The loop drains the resulting log
+tail before selecting again. A queued callback retains readiness even if it
+arrives just before select. Shutdown stops selecting callback turns, and
+dropping the adapter drops the receiver.
 
 ## Control plane
 

@@ -1,32 +1,14 @@
 //! Broker — central state + event loop.
 //!
-//! Post-session-blind refactor the broker is a protocol-agnostic string
-//! router with no on-disk state. Its responsibilities collapse to:
-//!
-//! 1. Accept per-connection transports attached by the runner (one per
-//!    spawned plugin); own the read/write tasks and exit watcher.
-//! 2. For every inbound line: stamp `origin = Plugin(name)` + `ts = now`,
-//!    append a [`LogEntry`] to the in-memory event log, then invoke the
-//!    cached Lua dispatch hook. The hook is free to decide what (if
-//!    anything) flows out.
-//! 3. Expose a [`BrokerOps`] routing sink to the Lua VM. When the dispatch
-//!    hook calls `nefor.engine.send(payload, target?)` the broker stamps
-//!    the outbound as `origin = Step`, appends it to the same log, and
-//!    writes the line to the target writer queue (broadcast = every
-//!    connected plugin; targeted = one plugin by name).
-//! 4. Report every plugin-process termination as one typed lifecycle fact to Lua.
-//!    Reporting carries no shutdown policy; composition explicitly requests shutdown.
-//!
-//! Ordinary NCP ingress is raw and composition handles readiness, replay
-//! and publication. Only the explicitly owned executor has a private append
-//! request and outcome on its managed NCP stdio. The broker is session-blind: it
-//! does not own any session id, does not write any jsonl file, and does
-//! not know what a "session" is. Cross-run resumption / log persistence
-//! / replay are owned by `lua/libs/sessions`.
+//! Owns peer transports, process accounting, and the canonical in-memory log.
+//! Ordinary ingress stays raw until composition publishes it. In-process and
+//! detached publication share the same append point; directed delivery only
+//! enqueues a frame. Session persistence and policy are composition concerns.
 
 use std::collections::{HashMap, VecDeque};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
@@ -40,7 +22,7 @@ use super::executor_append::{
 use super::executor_boot::{
     self, LogTailReceipt, LogTailRequest, RegisterOutcome, RegisterReceipt, RegisterRequest,
     SeedOutcome, SeedReceipt, SeedRequest, BOOT_ACCEPTED, BOOT_READY, REGISTER_OUTCOME,
-    REGISTER_PEER, SEED_LOG, SEED_OUTCOME, SEED_UNAVAILABLE,
+    REGISTER_PEER, SEED_LOG, SEED_OUTCOME,
 };
 use super::executor_delivery::{
     decode_native_terminal, ActionDrainFrame, ActionScope, ActionSettlement, DeliveryAdmission,
@@ -51,9 +33,6 @@ use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGI
 use super::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG, PEER_INPUT};
 use super::executor_shutdown::{self, ShutdownAdmission, ShutdownResponse};
 use crate::event_log::{LogEntry, Origin};
-use crate::events::{EventBus, EventName, EventPayload, SHUTDOWN};
-use crate::lua::bindings::{EngineOps, SendTarget};
-use crate::lua::LuaHost;
 use crate::ncp::connection::{
     admit_frame, run_exit_watcher, run_reader, run_stderr_pump, run_writer_observed,
     AdmissionError, ConnectionId, ConnectionInbound, ConnectionOutbound, ReaderEnd, WriterEnd,
@@ -185,9 +164,7 @@ impl Default for BrokerShared {
     }
 }
 
-/// Routing sink handed to the Lua VM. Every `nefor.engine.send` call from
-/// the `dispatch` hook lands here; the sink stamps the outbound, appends
-/// it to the in-memory log, and writes it to the target connection(s).
+/// Publication and directed delivery against the broker's shared state.
 pub struct BrokerOps {
     shared: Arc<Mutex<BrokerShared>>,
 }
@@ -245,20 +222,17 @@ fn seed_empty_log(log: &mut Vec<LogEntry>, entries: Vec<LogEntry>) -> bool {
     true
 }
 
-impl EngineOps for BrokerOps {
-    fn seed_log(&self, entries: Vec<LogEntry>) -> mlua::Result<()> {
+impl BrokerOps {
+    pub(super) fn try_seed_log(&self, entries: Vec<LogEntry>) -> bool {
         let mut guard = lock_shared(&self.shared);
-        if guard.replay_declared || !seed_empty_log(&mut guard.event_log, entries) {
-            return Err(mlua::Error::runtime(SEED_UNAVAILABLE));
-        }
-        Ok(())
+        !guard.replay_declared && seed_empty_log(&mut guard.event_log, entries)
     }
 
-    fn bus_log_len(&self) -> usize {
+    pub(super) fn bus_log_len(&self) -> usize {
         lock_shared(&self.shared).event_log.len()
     }
 
-    fn request_shutdown(&self, code: i32, reason: String, grace_ms: u64) {
+    pub(super) fn request_shutdown(&self, code: i32, reason: String, grace_ms: u64) {
         let sink = {
             let guard = match self.shared.lock() {
                 Ok(g) => g,
@@ -278,7 +252,7 @@ impl EngineOps for BrokerOps {
         }
     }
 
-    fn plugins(&self) -> Vec<PluginName> {
+    pub(super) fn plugins(&self) -> Vec<PluginName> {
         // Snapshot the connected set under the lock, then drop it. Callers
         // (Lua `nefor.engine.plugins()`) iterate the snapshot without holding
         // the lock — a plugin joining or leaving mid-iteration is fine since
@@ -290,26 +264,19 @@ impl EngineOps for BrokerOps {
         guard.conns.keys().cloned().collect()
     }
 
-    fn send(&self, target: SendTarget, payload: String) -> Result<usize, AdmissionError> {
-        // Post-callback-refactor: `send` is pure emission. It appends a
-        // canonical Step entry to the bus log; routing is owned entirely by
-        // Lua wrappers (their `to_plugin` callbacks call
-        // `nefor.engine.deliver` to write the line to a peer's stdin).
-        //
-        // The wrapper-driven dispatch is fired by the broker on the next
-        // run-loop tick via `drain_pending_dispatch` (which calls
-        // `invoke_dispatch` + `dispatch_subscriptions` for the appended
-        // tail). Doing the dispatch synchronously inside `send` would
-        // deadlock if a dispatch handler in turn called `send` — it would
-        // re-enter the lock the broker holds while iterating.
-        let target = match target {
-            SendTarget::Broadcast => None,
-            SendTarget::Targeted(name) => Some(name),
-        };
+    pub(super) fn append(
+        &self,
+        target: Option<PluginName>,
+        payload: String,
+    ) -> Result<usize, AdmissionError> {
         append_step(&self.shared, target, payload, &Timestamp::now())
     }
 
-    fn deliver(&self, target: PluginName, payload: String) -> Result<(), AdmissionError> {
+    pub(super) fn deliver(
+        &self,
+        target: PluginName,
+        payload: String,
+    ) -> Result<(), AdmissionError> {
         let payload = admit_frame(payload)?;
         // Per-peer delivery — write the line to one peer's stdin without
         // appending a LogEntry. The original emission already produced its
@@ -339,7 +306,7 @@ impl EngineOps for BrokerOps {
             .map_err(|_| AdmissionError::WriterClosed(target.to_string()))
     }
 
-    fn deliver_batch(
+    pub(super) fn deliver_batch(
         &self,
         target: PluginName,
         payloads: Vec<String>,
@@ -405,17 +372,45 @@ struct ConnectionRecord {
     terminate: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
+/// Read access to the broker's canonical history. Never hold the lock while
+/// dispatching: an embedded handler can append to the same log.
+#[derive(Clone, Copy)]
+pub(super) struct DispatchLog<'a>(&'a Mutex<BrokerShared>);
+
+impl DispatchLog<'_> {
+    pub(super) fn len(self) -> usize {
+        lock_shared(self.0).event_log.len()
+    }
+
+    pub(super) fn read(
+        self,
+        range: impl std::slice::SliceIndex<[LogEntry], Output = [LogEntry]>,
+    ) -> Vec<LogEntry> {
+        lock_shared(self.0).event_log[range].to_vec()
+    }
+}
+
+/// Work the shared broker may drive in-process. Detached routing uses no hooks.
+/// Implementations must not block waiting for external work during a turn.
+pub(super) trait EmbeddedDispatch: Send + Sync {
+    fn peer_batch(&self, name: &PluginName, lines: &[String]);
+    fn dispatch_pending(&self, log: DispatchLog<'_>) -> bool;
+    fn drain_dispatch(&mut self, log: DispatchLog<'_>);
+    // Pending must not consume work; Ready means one bounded callback turn ran.
+    fn poll_callback_turn(&mut self, cx: &mut Context<'_>) -> Poll<()>;
+    fn has_deferred_work(&self) -> bool;
+    fn run_deferred_work(&self);
+    fn has_runtime_processes(&self) -> bool;
+    fn notify_shutdown(&self);
+    fn terminate_runtime_processes(&self);
+    // Used only by the embedded CLI entry point, before the loop starts.
+    fn cli_shutdown_request(&self, name: &str, args: &[String]) -> Option<ShutdownRequest>;
+}
+
 /// The broker's single event loop.
 pub struct Broker {
     shared: Arc<Mutex<BrokerShared>>,
-    host: Option<LuaHost>,
-    /// Detached runtime work is received here and executed only by this loop.
-    runtime_callbacks: crate::lua::bindings::process::RuntimeCallbackReceiver,
-    /// Handle to the engine-internal lifecycle bus. The broker emits
-    /// [`SHUTDOWN`] on this bus inside [`Broker::begin_shutdown`] so Lua
-    /// subscribers (`sessions.handle_shutdown` in example agent) fire
-    /// synchronously before plugin connections close.
-    events_bus: Arc<EventBus>,
+    pub(super) embedded: Option<Box<dyn EmbeddedDispatch>>,
     conns_by_id: HashMap<ConnectionId, ConnectionRecord>,
     executor: Option<OwnedExecutor>,
     // Once loss is observed, only this fixed FIFO prefix may reach dispatch.
@@ -435,12 +430,6 @@ pub struct Broker {
     /// broker reports them to Lua while every surviving plugin remains live.
     interrupt_rx: mpsc::Receiver<()>,
     interrupt_tx: mpsc::Sender<()>,
-    /// Count of `event_log` entries already handed to `invoke_dispatch`.
-    /// The broker clones just `event_log[mirrored_count..]` under its lock
-    /// and passes the small tail to the hook; the Lua VM appends those
-    /// into the persistent `current_log` table. Avoids the per-event O(n)
-    /// clone of the full log.
-    mirrored_count: usize,
     /// Engine-originated process lifecycle facts
     /// queued by callers outside the inbound path. Drained into the event
     /// log + dispatch pipeline before the main `select!` on each tick so
@@ -785,19 +774,16 @@ pub enum BrokerStopReason {
 }
 
 impl Broker {
-    /// Construct a new broker with default capacities. `host` must have its
-    /// dispatch function cached (see [`LuaHost::cache_dispatch`]).
-    pub fn new(shared: Arc<Mutex<BrokerShared>>, host: LuaHost) -> Self {
-        Self::with_host(shared, Some(host))
-    }
-
     /// Broker-only construction for the explicitly declared config executor.
     /// Use `run_with_config_boot` to launch it.
     pub fn new_detached(shared: Arc<Mutex<BrokerShared>>) -> Self {
-        Self::with_host(shared, None)
+        Self::with_dispatch(shared, None)
     }
 
-    fn with_host(shared: Arc<Mutex<BrokerShared>>, mut host: Option<LuaHost>) -> Self {
+    pub(super) fn with_dispatch(
+        shared: Arc<Mutex<BrokerShared>>,
+        embedded: Option<Box<dyn EmbeddedDispatch>>,
+    ) -> Self {
         // Shared inbound/exit channels sized to tolerate brief bursts from
         // many plugins. 1024 each matches §6's per-connection default.
         let (inbound_tx, inbound_rx) = mpsc::channel(1024);
@@ -820,18 +806,9 @@ impl Broker {
             });
         }
 
-        let events_bus = host
-            .as_ref()
-            .map_or_else(|| Arc::new(EventBus::new()), LuaHost::events_bus);
-        let runtime_callbacks = host.as_mut().map_or_else(
-            || mpsc::unbounded_channel().1,
-            LuaHost::take_runtime_callbacks,
-        );
         Self {
             shared,
-            host,
-            runtime_callbacks,
-            events_bus,
+            embedded,
             conns_by_id: HashMap::new(),
             executor: None,
             accepted_ingress_remaining: None,
@@ -845,7 +822,6 @@ impl Broker {
             shutdown_tx,
             interrupt_rx,
             interrupt_tx,
-            mirrored_count: 0,
             pending_engine_envelopes: Vec::new(),
             exit_code_slot,
             exit_fired,
@@ -1022,72 +998,11 @@ impl Broker {
         (id, send_tx)
     }
 
-    /// CLI-dispatch entry point. Drives the broker as in [`Broker::run`],
-    /// but invokes the named plugin's `cli` function before entering the
-    /// loop. Returns the exit code requested via `nefor.engine.shutdown`
-    /// (defaults to 0 if the cli returns naturally without calling exit
-    /// and broker shutdown happens via plugin disconnect / ctrl_c).
-    ///
-    /// Invocation ordering:
-    /// 1. Attach was already done by the caller (subprocess plugins
-    ///    spawned + transports wired).
-    /// 2. Call `invoke_cli(name, args)`. Synchronous. The cli function
-    ///    may register handlers via `nefor.bus.on_event`, send
-    ///    envelopes via `nefor.engine.send`, block on
-    ///    `nefor.io.read_line`, and finally call `nefor.engine.shutdown`.
-    /// 3. Drive the run loop. Any handlers registered by the cli
-    ///    function fire as plugin lines arrive; an `engine.shutdown` call
-    ///    (made by the cli itself or any handler) triggers shutdown.
-    pub async fn run_with_cli_dispatch(self, name: &str, args: &[String]) -> i32 {
-        // The cli function runs on the main thread, holding the Lua VM
-        // mutex. This is fine because the broker hasn't entered its run
-        // loop yet — plugin lines queue in inbound_rx and are processed
-        // once we drop into `run`.
-        let Some(host) = &self.host else {
-            tracing::error!("embedded CLI dispatch requires a Lua host");
-            return 1;
-        };
-        let cli_rc = host.invoke_cli(name, args);
-        let exit_fired_already = self.exit_fired.load(std::sync::atomic::Ordering::SeqCst);
-        match cli_rc {
-            Ok(rc) => {
-                // If the cli function returned a non-zero code without
-                // calling exit, treat that as the requested exit. The
-                // broker still runs to drain any handlers that need to
-                // observe in-flight traffic, until shutdown fires (via
-                // an exit call or peer disconnect).
-                if rc != 0 && !exit_fired_already {
-                    if let Some(sink) = lock_shared(&self.shared).shutdown_request.clone() {
-                        sink.request(ShutdownRequest {
-                            code: rc,
-                            reason: "cli returned".into(),
-                            grace_ms: 2000,
-                        });
-                    }
-                }
+    pub(super) fn request_local_shutdown_if_unset(&self, request: ShutdownRequest) {
+        if !self.exit_fired.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Some(sink) = lock_shared(&self.shared).shutdown_request.clone() {
+                sink.request(request);
             }
-            Err(e) => {
-                tracing::error!(plugin = %name, error = %e, "cli function failed");
-                if !exit_fired_already {
-                    if let Some(sink) = lock_shared(&self.shared).shutdown_request.clone() {
-                        sink.request(ShutdownRequest {
-                            code: 1,
-                            reason: "cli failed".into(),
-                            grace_ms: 2000,
-                        });
-                    }
-                }
-            }
-        }
-
-        // Snapshot the exit-code slot before consuming self in run().
-        let code_slot = Arc::clone(&self.exit_code_slot);
-        let fired_slot = Arc::clone(&self.exit_fired);
-        let _ = self.run().await;
-        if fired_slot.load(std::sync::atomic::Ordering::SeqCst) {
-            code_slot.load(std::sync::atomic::Ordering::SeqCst)
-        } else {
-            0
         }
     }
 
@@ -1672,10 +1587,9 @@ impl Broker {
             if shutdown_deadline.is_some_and(|deadline| Instant::now() >= deadline)
                 && (!self.conns_by_id.is_empty()
                     || self
-                        .host
+                        .embedded
                         .as_ref()
-                        .map_or(0, LuaHost::active_runtime_processes)
-                        != 0)
+                        .is_some_and(|host| host.has_runtime_processes()))
             {
                 escalated = true;
                 self.force_terminate_all().await;
@@ -1695,13 +1609,11 @@ impl Broker {
             // draining its tail now makes progress visible before the next
             // chunk runs.
             if let Some(host) = self
-                .host
+                .embedded
                 .as_ref()
-                .filter(|host| shutdown_grace.is_none() && host.has_cooperative_tasks())
+                .filter(|host| shutdown_grace.is_none() && host.has_deferred_work())
             {
-                if let Err(error) = host.run_one_cooperative_task() {
-                    tracing::error!(error = %error, "cooperative Lua task errored at VM level");
-                }
+                host.run_deferred_work();
                 self.drain_pending_dispatch();
             }
 
@@ -1711,11 +1623,10 @@ impl Broker {
             // only pending log delivery can defer this early return.
             if shutdown_grace.is_some()
                 && self.conns_by_id.is_empty()
-                && self
-                    .host
+                && !self
+                    .embedded
                     .as_ref()
-                    .map_or(0, LuaHost::active_runtime_processes)
-                    == 0
+                    .is_some_and(|host| host.has_runtime_processes())
                 && !dispatch_pending
             {
                 return if escalated {
@@ -1735,9 +1646,9 @@ impl Broker {
             let mut sleep_dur = if dispatch_pending
                 || (shutdown_grace.is_none()
                     && self
-                        .host
+                        .embedded
                         .as_ref()
-                        .is_some_and(LuaHost::has_cooperative_tasks))
+                        .is_some_and(|host| host.has_deferred_work()))
             {
                 Duration::ZERO
             } else if forced_exit_deadline.is_some() {
@@ -1782,8 +1693,9 @@ impl Broker {
                 if result.is_err() { self.stop_replay("writer_closed"); }
                 else if let Some(replay) = self.executor.as_mut().and_then(|executor| executor.replay.as_mut()) { replay.in_flight = None; }
             }
-            Some(callback) = self.runtime_callbacks.recv(), if shutdown_grace.is_none() => {
-                            self.handle_runtime_callbacks(callback);
+            () = std::future::poll_fn(|cx| self.embedded.as_mut().map_or(Poll::Pending, |host| host.poll_callback_turn(cx))),
+                if shutdown_grace.is_none() && self.embedded.is_some() => {
+                            self.drain_pending_dispatch();
                         }
                         Some((conn_id, msg)) = self.inbound_rx.recv() => {
                             self.handle_inbound_tick(conn_id, msg).await;
@@ -1815,12 +1727,6 @@ impl Broker {
                         }
                     }
         }
-    }
-
-    fn handle_runtime_callbacks(&mut self, first: crate::lua::bindings::process::RuntimeCallback) {
-        let Some(host) = &self.host else { return };
-        host.invoke_runtime_callback_turn(&mut self.runtime_callbacks, first);
-        self.drain_pending_dispatch();
     }
 
     // ---- inbound dispatch -------------------------------------------------
@@ -1869,7 +1775,7 @@ impl Broker {
         let mut closed_msgs: Vec<(ConnectionId, ReaderEnd)> = Vec::new();
 
         // Closing outbound delivery does not invalidate lines accepted from the reader.
-        let detached = self.host.is_none();
+        let detached = self.embedded.is_none();
         let owned_connection = self.executor.as_ref().map(|executor| executor.connection);
         let accepted = &mut self.accepted_ingress_remaining;
         // Mirror only registered terminals before the cutoff: an ordinary
@@ -1978,7 +1884,7 @@ impl Broker {
                 .as_ref()
                 .is_some_and(|exec| exec.connection == id)
             {
-                if self.host.is_some() {
+                if self.embedded.is_some() {
                     self.dispatch_plugin_lines(&name, &lines);
                 } else {
                     self.queue_executor_input(name, lines);
@@ -2120,12 +2026,10 @@ impl Broker {
     }
 
     fn dispatch_plugin_lines(&self, name: &PluginName, lines: &[String]) {
-        if lines.is_empty() {
-            return;
-        }
-        let Some(host) = &self.host else { return };
-        if let Err(e) = host.invoke_from_plugin_batch(name.as_str(), lines) {
-            tracing::error!(error = %e, peer = %name, "invoke_from_plugin_batch errored at VM level");
+        if let Some(host) = &self.embedded {
+            if !lines.is_empty() {
+                host.peer_batch(name, lines);
+            }
         }
     }
 
@@ -2399,65 +2303,15 @@ impl Broker {
         }
     }
 
-    fn pending_log_entries(&self) -> usize {
-        lock_shared(&self.shared)
-            .event_log
-            .len()
-            .saturating_sub(self.mirrored_count)
-    }
-
     fn has_pending_dispatch(&self) -> bool {
-        self.host.as_ref().is_some_and(|host| {
-            self.pending_log_entries() > 0 || host.subscriptions_pending(self.mirrored_count)
-        })
+        self.embedded
+            .as_ref()
+            .is_some_and(|host| host.dispatch_pending(DispatchLog(&self.shared)))
     }
 
-    /// Route new entries to `dispatch`, then let subscribers catch up through
-    /// that same log index. Registration alone can require another pass:
-    /// a handler added during delivery starts at zero and must not need
-    /// an unrelated append to get unstuck.
-    ///
-    /// Keep the fixed cascade cap for callbacks that keep publishing or
-    /// registering more handlers. The run loop resumes pending dispatch
-    /// even when the inbound channel is quiet.
     fn drain_pending_dispatch(&mut self) {
-        let Some(host) = &mut self.host else { return };
-        for _ in 0..8 {
-            let start = self.mirrored_count;
-            let new_entries = {
-                let guard = lock_shared(&self.shared);
-                guard.event_log[start..].to_vec()
-            };
-            let end = start + new_entries.len();
-            if !new_entries.is_empty() {
-                self.mirrored_count = end;
-                if let Err(e) = host.invoke_dispatch(&new_entries) {
-                    tracing::error!(error = %e, "dispatch invocation errored at VM level");
-                }
-            } else if !host.subscriptions_pending(end) {
-                return;
-            }
-
-            host.dispatch_subscriptions(end, |range| {
-                if range.start >= start {
-                    (&new_entries[range.start - start..range.end - start]).into()
-                } else {
-                    // Read canonical history, not the mutable Lua dispatch mirror.
-                    lock_shared(&self.shared).event_log[range].to_vec().into()
-                }
-            });
-        }
-        // Drop a breadcrumb if we hit the cascade cap so the operator
-        // notices a runaway dispatch rather than silently masking it.
-        let subscriptions_pending = host.subscriptions_pending(self.mirrored_count);
-        let pending = self.pending_log_entries();
-        if pending > 0 || subscriptions_pending {
-            tracing::warn!(
-                pending,
-                subscriptions_pending,
-                "drain_pending_dispatch: cascade cap reached; \
-                 remaining work will be drained on next tick"
-            );
+        if let Some(host) = &mut self.embedded {
+            host.drain_dispatch(DispatchLog(&self.shared));
         }
     }
 
@@ -2758,13 +2612,14 @@ impl Broker {
         // writer queue is still open. Order matters — once `force_close`
         // runs the writer tasks drain + exit and any later sessions.* event
         // would arrive after EOF.
-        self.events_bus
-            .emit(&EventName::from(SHUTDOWN), EventPayload::None);
+        if let Some(host) = &self.embedded {
+            host.notify_shutdown();
+        }
         // Lifecycle subscribers publish through `nefor.engine.send`, which
         // only appends to the bus log. Route that tail before queuing Close
         // so peers observe final session events before EOF.
         self.drain_pending_dispatch();
-        if let Some(host) = &self.host {
+        if let Some(host) = &self.embedded {
             host.terminate_runtime_processes();
         }
 
@@ -2784,7 +2639,7 @@ impl Broker {
     }
 
     async fn force_terminate_all(&mut self) {
-        if let Some(host) = &self.host {
+        if let Some(host) = &self.embedded {
             host.terminate_runtime_processes();
         }
         let ids: Vec<_> = self.conns_by_id.keys().copied().collect();
@@ -2935,6 +2790,7 @@ impl ShutdownHandle {
 mod tests {
     use super::*;
     use crate::events::EventBus;
+    use crate::lua::bindings::{EngineOps, SendTarget};
     use crate::lua::LuaHost;
     use crate::ncp::transport::Transport;
     use crate::ncp::PluginRegistry;
@@ -3418,40 +3274,32 @@ mod tests {
             for i = 1, 10 do publish(i) end
         "#,
         );
+        let lua = host.lua().clone();
         let mut broker = Broker::new(shared, host);
         broker.drain_pending_dispatch();
-        broker
-            .host
-            .as_ref()
-            .unwrap()
-            .exec_str("check.lua", "check(10, 0, 1)")
+        lua.load("check(10, 0, 1)")
+            .set_name("check.lua")
+            .exec()
             .unwrap();
-        broker
-            .host
-            .as_ref()
-            .unwrap()
-            .exec_str(
-                "register.lua",
-                r#"
+        lua.load(
+            r#"
             nefor.bus.on_event("test.event", function(entry) record(late, entry) end)
         "#,
-            )
+        )
+        .set_name("register.lua")
+        .exec()
+        .unwrap();
+        broker.drain_pending_dispatch();
+        broker.drain_pending_dispatch();
+        lua.load("check(10, 10, 1); publish(11)")
+            .set_name("check.lua")
+            .exec()
             .unwrap();
         broker.drain_pending_dispatch();
         broker.drain_pending_dispatch();
-        broker
-            .host
-            .as_ref()
-            .unwrap()
-            .exec_str("check.lua", "check(10, 10, 1); publish(11)")
-            .unwrap();
-        broker.drain_pending_dispatch();
-        broker.drain_pending_dispatch();
-        broker
-            .host
-            .as_ref()
-            .unwrap()
-            .exec_str("check.lua", "check(11, 11, 2)")
+        lua.load("check(11, 11, 2)")
+            .set_name("check.lua")
+            .exec()
             .unwrap();
     }
 
@@ -3508,21 +3356,12 @@ mod tests {
             end
             "##,
         );
+        let lua = host.lua().clone();
         let mut broker = Broker::new(Arc::clone(&shared), host);
         broker.drain_pending_dispatch();
-        broker
-            .host
-            .as_ref()
-            .unwrap()
-            .exec_str("attach.lua", "attach()")
-            .unwrap();
+        lua.load("attach()").set_name("attach.lua").exec().unwrap();
         broker.drain_pending_dispatch();
-        broker
-            .host
-            .as_ref()
-            .unwrap()
-            .exec_str("check.lua", "check()")
-            .unwrap();
+        lua.load("check()").set_name("check.lua").exec().unwrap();
 
         let log = &lock_shared(&shared).event_log;
         for (offset, row) in log.iter().enumerate() {
@@ -3584,14 +3423,10 @@ mod tests {
             end
             "#,
         );
+        let lua = host.lua().clone();
         let mut broker = Broker::new(Arc::clone(&shared), host);
         broker.drain_pending_dispatch();
-        broker
-            .host
-            .as_ref()
-            .unwrap()
-            .exec_str("check.lua", "check()")
-            .unwrap();
+        lua.load("check()").set_name("check.lua").exec().unwrap();
         let log = &lock_shared(&shared).event_log;
         assert_eq!(log.len(), 3);
         assert!(log[0].historical);
@@ -3625,40 +3460,33 @@ mod tests {
             publish(1)
         "#,
         );
+        let lua = host.lua().clone();
         let mut broker = Broker::new(shared, host);
         broker.drain_pending_dispatch();
-        broker
-            .host
-            .as_ref()
-            .unwrap()
-            .exec_str("publish.lua", "publish(2); publish(3)")
+        lua.load("publish(2); publish(3)")
+            .set_name("publish.lua")
+            .exec()
             .unwrap();
         broker.drain_pending_dispatch();
         broker.drain_pending_dispatch();
-        broker
-            .host
-            .as_ref()
-            .unwrap()
-            .exec_str(
-                "check.lua",
-                r#"
+        lua.load(
+            r#"
             assert(table.concat(order, " ") == "a1 b1 a2 b2 a3 b3 c1 c2 c3")
             publish(4)
         "#,
-            )
-            .unwrap();
+        )
+        .set_name("check.lua")
+        .exec()
+        .unwrap();
         broker.drain_pending_dispatch();
-        broker
-            .host
-            .as_ref()
-            .unwrap()
-            .exec_str(
-                "check.lua",
-                r#"
+        lua.load(
+            r#"
             assert(table.concat(order, " ") == "a1 b1 a2 b2 a3 b3 c1 c2 c3 a4 b4 c4")
         "#,
-            )
-            .unwrap();
+        )
+        .set_name("check.lua")
+        .exec()
+        .unwrap();
     }
 
     fn cascade_host(shared: &Arc<StdMutex<BrokerShared>>) -> LuaHost {
@@ -4163,15 +3991,11 @@ mod tests {
         "#,
         )
         .unwrap();
+        let lua = host.lua().clone();
         let mut broker = Broker::new(shared, host);
         broker.drain_pending_dispatch();
-        broker
-            .host
-            .as_ref()
-            .unwrap()
-            .exec_str(
-                "check.lua",
-                r#"
+        lua.load(
+            r#"
             assert(#dispatched == 4)
             for i, entry in ipairs(dispatched) do
                 assert(entry.origin == "step")
@@ -4182,8 +4006,10 @@ mod tests {
                 end
             end
         "#,
-            )
-            .unwrap();
+        )
+        .set_name("check.lua")
+        .exec()
+        .unwrap();
     }
 
     #[tokio::test]
@@ -4342,7 +4168,6 @@ mod tests {
     async fn eof_waits_for_an_overflow_detected_before_publication() {
         use std::io;
         use std::sync::mpsc::{channel, Receiver, Sender};
-        use std::task::{Context, Poll};
         use tokio::io::AsyncWrite;
 
         struct PausedSink {
@@ -4549,6 +4374,7 @@ mod tests {
         );
         let shared = shared_state();
         let host = build_host(&shared, &init);
+        let lua = host.lua().clone();
         let mut broker = Broker::new(Arc::clone(&shared), host);
         let (mut mag, transport, exit_tx) = make_transport_with_exit();
         let id = broker.attach_transport(transport, pn("mag"));
@@ -4582,12 +4408,15 @@ mod tests {
             }
             assert!(broker.inbound_rx.is_empty());
             assert!(engine_facts(&shared).is_empty());
-            broker.host.as_ref().unwrap().exec_str("release terminal", "release_terminal()").unwrap();
-            assert_eq!(broker.pending_log_entries(), 1);
+            assert!(!broker.has_pending_dispatch());
+            let before = lock_shared(&shared).event_log.len();
+            lua.load("release_terminal()").set_name("release terminal").exec().unwrap();
+            assert_eq!(lock_shared(&shared).event_log.len(), before + 1);
+            assert!(broker.has_pending_dispatch());
             // account_exit is the next broker operation, and on this clean
             // path it dispatches the buffered terminal and exit together.
             broker.account_exit(id).await;
-            broker.host.as_ref().unwrap().exec_str("verify exit tail", "verify_exit_tail()").unwrap();
+            lua.load("verify_exit_tail()").set_name("verify exit tail").exec().unwrap();
         })
         .await
         .expect("broker did not finish the stepped MAG clean exit");
