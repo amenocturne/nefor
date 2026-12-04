@@ -79,7 +79,9 @@ function M.new(opts)
     for _, entry in pairs(backend.pending) do
       remove(entry)
       retire_unresolved(entry)
-      if not reply(entry, { error = message }) then unpublished = true end
+      if not reply(entry, { error = message, error_code = entry.root_query and "backend_unavailable" or nil }) then
+        unpublished = true
+      end
     end
     if unpublished or not (opts.settle_loss and opts.settle_loss(peer)) then
       on_loss(peer, message)
@@ -154,8 +156,10 @@ function M.new(opts)
       if not spec then return settle(entry, { error = err }) end
       local backend = peers[spec.peer]
       entry.peer, entry.backend, entry.cancellable = spec.peer, backend, spec.cancellable
+      entry.root_query = body.operation == "git_worktree_root"
       if not backend or backend.state ~= "live" then
-        return settle(entry, { error = "Action backend is not ready" })
+        return settle(entry, { error = "Action backend is not ready",
+          error_code = entry.root_query and "backend_unavailable" or nil })
       end
       entry.native_id = envelope.next_id("native-action")
       entry.image_reference = body.operation == "read_image" and body.image_reference == true

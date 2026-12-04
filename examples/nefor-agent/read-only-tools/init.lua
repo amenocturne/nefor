@@ -34,30 +34,63 @@ function M.context(folders, cwd)
   return "## Available skills\n\nLoad a relevant skill by name before using its workflow: " .. table.concat(names, ", ")
 end
 
--- Startup lists both absolute and relative folders. Project notices use only
--- relative folders and appear on entry into a different scope.
-function M.project_notice(folders, startup_cwd)
-  local relative = {}
-  for _, folder in ipairs(folders) do
-    if folder:sub(1, 1) ~= "/" then relative[#relative + 1] = folder end
-  end
-  if #relative == 0 then return nil end
-  local startup_root = require("libs.instruction-files").resolve_scope(startup_cwd, nil, startup_cwd)
+local function project_notice_for(folders, startup_root)
   return function(root)
     if root == startup_root then return nil end
-    local names = skill_names(relative, root)
+    local names = skill_names(folders, root)
     if #names == 0 then return nil end
     return "Project skills for " .. root .. ": " .. table.concat(names, ", ")
       .. ". To load one, call skill with its name and this project path."
   end
 end
 
-function M.build(folders, gate, instruction_cwd)
+local function relative_folders(folders)
+  local relative = {}
+  for _, folder in ipairs(folders) do
+    if folder:sub(1, 1) ~= "/" then relative[#relative + 1] = folder end
+  end
+  return relative
+end
+
+-- Startup lists both absolute and relative folders. Project notices use only
+-- relative folders and appear on entry into a different scope.
+function M.project_notice(folders, startup_cwd)
+  local relative = relative_folders(folders)
+  if #relative == 0 then return nil end
+  local startup_root = require("libs.instruction-files").resolve_scope(startup_cwd, nil, startup_cwd)
+  return project_notice_for(relative, startup_root)
+end
+
+-- Compose the notice before providers are constructed. After live Git hello,
+-- call prepare once with gate_spec.resolve_instruction_scope. Do not admit the
+-- first prompt until prepare succeeds; on error use the startup failure path.
+function M.deferred_project_notice(folders, startup_cwd)
+  local relative = relative_folders(folders)
+  if #relative == 0 then return nil end
+  local prepared, started
+  local function prepare(resolve, done)
+    assert(not started, "Startup project scope already requested")
+    started = true
+    resolve(startup_cwd, nil, startup_cwd, function(scope, err)
+      if err then return done(nil, err) end
+      prepared = project_notice_for(relative, scope.root)
+      done(true)
+    end)
+  end
+  local function notice(root)
+    assert(prepared, "Startup project scope is not ready")
+    return prepared(root)
+  end
+  return notice, prepare
+end
+
+function M.build(folders, gate, instruction_cwd, actions)
   local skill_folders = {}
   for i, folder in ipairs(folders) do skill_folders[i] = folder end
   return require("libs.read-only-tools").build {
     gate = gate,
     instruction_cwd = instruction_cwd,
+    instruction_actions = actions or "actions",
     include = { "discover_instruction_files" },
     extra_tools = { tool.define {
       name = "skill",

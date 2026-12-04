@@ -222,4 +222,127 @@ local contract = {
 local projection = assert(display.project(contract, { path = "README.md" }, "payload bytes", false))
 assert_true(projection.label == "Read file" and projection.primary == "README.md", "display projects semantic label and primary")
 
-return true
+-- Drive the actual stock tool, Actions correlation, and the managed Git peer
+-- adapter. Only the native process's receipt is supplied by the fixture.
+do
+  local send = nefor.engine.send
+  local request, result, native
+  local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() end }
+  local tools = require("libs.compositors.tools")
+  local git = assert(tools.git_worktree_actor_spec { binary = "git-worktree", actions = actions })
+  local function event(from, body)
+    return { origin = "step", payload = nefor.json.encode({ type = "event", from = from, body = body }) }
+  end
+  nefor.engine.send = function(payload)
+    local env = nefor.json.decode(payload)
+    if env.body.kind == "action.request" then request = { origin = "step", payload = payload } end
+    if env.body.kind == "action.result" then result = { origin = "step", payload = payload } end
+    send(payload)
+  end
+  nefor.engine.deliver = function(peer, payload)
+    assert(peer == "git-worktree")
+    native = nefor.json.decode(payload).body
+  end
+  local popen = io.popen
+  io.popen = function() error("managed discovery must not shell out") end
+  local function start(id, path)
+    request, result, native = nil, nil, nil
+    example.receive_msg(event("tool-gate", {
+      kind = "read-only-tools.tool.invoke", name = "discover_instruction_files", id = id, args = { path = path },
+    }))
+    assert(not replies[id], "auto discovery returns control before settlement")
+    actions.receive_msg(assert(request), false)
+  end
+  local function finish(output, native_error)
+    git.from_plugin({ { body = { kind = "capability.result", id = assert(native).id,
+      output = output, error = native_error } } })
+    example.receive_msg(assert(result), false)
+  end
+  local root = READ_ONLY_TEST_WORKSPACE
+  start("not-ready", "nested")
+  example.receive_msg(assert(result), false)
+  assert(replies["not-ready"].error_code == "peer_unavailable" and not native)
+  git.from_plugin({ { body = { kind = "git-worktree.hello" } } })
+  start("managed-root", "nested/CLAUDE.md")
+  assert(native.capability == "git_worktree_root" and native.args.directory == root .. "/nested")
+  git.from_plugin({ { body = { kind = "capability.result", id = "other", output = { ok = true, root = root } } } })
+  assert(not result, "an unrelated native receipt cannot settle discovery")
+  finish({ ok = true, root = root })
+  local output = assert(replies["managed-root"].output)
+  assert(output:find("AGENTS.md", 1, true) < output:find("nested/CLAUDE.md", 1, true))
+  start("managed-no-root", "nested")
+  finish({ ok = false, error = { operation = "root", kind = "git-failed",
+    message = "fatal: not a git repository (or any of the parent directories): .git" } })
+  local fallback = assert(replies["managed-no-root"].output)
+  assert(fallback:find("Instruction files for " .. root .. "/nested\n", 1, true)
+    and fallback:find("- CLAUDE.md", 1, true) and not fallback:find("AGENTS.md", 1, true))
+  start("path-failure", "missing/nested")
+  finish({ ok = false, error = { operation = "root", kind = "git-failed", message = "Cannot change directory" } })
+  assert(replies["path-failure"].error_code == "git_query" and not replies["path-failure"].output)
+  start("transport-failure", "nested")
+  finish(nil, "Git response exceeded the transport budget")
+  assert(replies["transport-failure"].error_code == "transport" and not replies["transport-failure"].output)
+  local project_notice = require("read-only-tools").deferred_project_notice
+  local notice, prepare = project_notice({ "skills" }, root)
+  local gate = assert(tools.gate_spec("tool-gate", { "tool-gate" }, {
+    instruction_cwd = root, instruction_actions = actions.name,
+  }))
+  local started, forwarded = false, {}
+  nefor.engine.cwd = function() return root end
+  local deliver = nefor.engine.deliver
+  nefor.engine.deliver = function(peer, payload)
+    if peer ~= gate.name then return deliver(peer, payload) end
+    forwarded[#forwarded + 1] = nefor.json.decode(payload).body.kind
+  end
+  prepare(gate.resolve_instruction_scope, function(ok, err) started = assert(ok, err and err.message) end)
+  assert(not started and not pcall(notice, root))
+  actions.receive_msg(request, false)
+  assert(native.capability == "git_worktree_root")
+  git.from_plugin({ { body = { kind = "capability.result", id = native.id, output = { ok = true, root = root } } } })
+  gate.receive_msg(result, false)
+  assert(started and notice(root) == nil)
+
+  local seen_notice = false
+  local capture = nefor.engine.send
+  local notice_kind = require("nefor.chat_protocol").instruction_notice.kind
+  nefor.engine.send = function(payload)
+    local body = nefor.json.decode(payload).body
+    if body.kind == notice_kind then
+      assert(#forwarded == 2, "the reminder must precede invocation delivery")
+      seen_notice = true
+    end
+    capture(payload)
+  end
+  local gate_translator = require("tool-gate").translator(gate.name)
+  local run_started = require("nefor.graph_protocol").run_started.kind
+  local capability_id = "test-scope/read"
+  gate.to_plugin({
+    { type = "event", from = "reader", body = { kind = gate_translator.kinds.tool_advertise, tools = {
+      { name = "read_file", context = { folders = { { from = "file_path" } } } },
+    } } },
+    { type = "event", from = "mag", body = { kind = run_started, session_id = "test-session", run_id = "test-run",
+      scope = "test-scope", principal = "lead" } },
+    { type = "event", from = "mag", body = { kind = gate_translator.kinds.outbound_tool_invoke, name = "read_file",
+      from = "test-actor", id = capability_id, args = { path = root .. "/nested/ordinary.txt" },
+      invocation = { session_id = "test-session", run_id = "test-run", run_scope = "test-scope",
+        actor_id = "test-actor", capability_id = capability_id, principal = "lead" } } },
+    { type = "event", from = "reader", body = { kind = "later" } },
+  })
+  assert(#forwarded == 2 and not seen_notice)
+  actions.receive_msg(request, false)
+  assert(native.args.directory == root .. "/nested")
+  git.from_plugin({ { body = { kind = "capability.result", id = native.id, output = { ok = true, root = root } } } })
+  gate.receive_msg(result, false)
+  assert(seen_notice and forwarded[3] == gate_translator.kinds.outbound_tool_invoke and forwarded[4] == "later")
+  nefor.engine.send, nefor.engine.deliver = capture, deliver
+
+  start("lost-peer", "nested")
+  git.from_plugin({ { body = { kind = "git-worktree.goodbye" } } })
+  example.receive_msg(assert(result), false)
+  assert(replies["lost-peer"].error_code == "peer_unavailable" and not replies["lost-peer"].output)
+  request = nil
+  assert(invoke(example, "discover_instruction_files", { path = "nested", scope = "subfolders" }).output)
+  assert(not request, "subfolder discovery must not request Git even when the peer is lost")
+  io.popen = popen
+  nefor.engine.send, nefor.engine.deliver = send, nil
+end

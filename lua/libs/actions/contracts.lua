@@ -27,6 +27,7 @@ local specs = {
     required = { script = text, cwd = text, timeout = timeout }, optional = { stdin = text } },
   ["process.exec"] = { peer = "basic-tools", cancellable = true,
     required = { argv = argv, cwd = text, timeout = timeout }, optional = { stdin = text } },
+  git_worktree_root = { peer = "git-worktree", required = { directory = nonempty } },
   git_worktree_open = { peer = "git-worktree",
     required = { repository = text, path = text, branch = text } },
   git_worktree_create = { peer = "git-worktree",

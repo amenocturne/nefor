@@ -44,12 +44,15 @@ local function emit_result(body)
 end
 
 local function discover_instruction_files(instructions, cwd, args, call)
-  local result = instructions.discover(args.path or ".", {
+  instructions.discover_deferred(args.path or ".", {
     cwd = cwd,
     scope = args.scope or "auto",
     unread_only = args.unread_only == true,
-  })
-  call.ok(instruction_display.format_discovery(result))
+  }, function(result, err)
+    if err then return call.err(err.message, { error_code = err.kind }) end
+    call.ok(instruction_display.format_discovery(result))
+  end)
+  return tool.deferred
 end
 
 local function read_one_skill(skills_dir, raw_name)
@@ -123,7 +126,7 @@ local function base_tools(skills_dir, cwd, instructions)
         Default = { decide = "safe", describe = tool.nothing },
       },
       prepare = tool.nothing,
-      execute = function(args, call) discover_instruction_files(instructions, cwd, args, call) end,
+      execute = function(args, call) return discover_instruction_files(instructions, cwd, args, call) end,
     },
     skills_dir and tool.define {
       name = "skill",
@@ -182,7 +185,10 @@ local function build(opts)
       if err then return nil, err end
     end
   end
-  local instructions = instruction_files.new()
+  local git = opts.instruction_actions and require("libs.instruction-files.git-root").new {
+    caller = SOURCE_NAME, actions = opts.instruction_actions,
+  }
+  local instructions = instruction_files.new { git_root_query = git and git.query }
   local base_by_name = {}
   for _, definition in ipairs(base_tools(skills_dir, opts.instruction_cwd, instructions)) do
     base_by_name[definition.name] = definition
@@ -205,12 +211,18 @@ local function build(opts)
     tools[#tools + 1] = definition
   end
 
-  return tool.actor {
+  local spec = tool.actor {
     source = tool.source { name = SOURCE_NAME, tools = tools, emit = emit_result },
     gate = gate,
   }
+  if git then
+    local receive_tool = spec.receive_msg
+    spec.receive_msg = function(entry, before_attachment)
+      git.receive_msg(entry, before_attachment)
+      receive_tool(entry, before_attachment)
+    end
+  end
+  return spec
 end
 
-return {
-  build = build,
-}
+return { build = build }

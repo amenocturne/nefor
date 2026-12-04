@@ -121,21 +121,26 @@ local function nearest_ancestor_with_instructions(folder, max_up)
   return nil
 end
 
-local function resolve_scope(path, scope, base)
-  local requested = scope == "subfolders" and "subfolders" or "auto"
+local function scope_folder(path, base)
   local folder = folder_for_path(path, base)
   if folder == "" then folder = normalise(to_absolute(path or ".", base)) end
-  if requested == "auto" then
-    local root = git_root(folder, base)
-    if root then
-      return root, "git_repo", nil
-    end
+  return folder
+end
+
+local function resolved_scope(folder, scope, root)
+  if scope ~= "subfolders" then
+    if root then return normalise(root), "git_repo", nil end
     local ancestor = nearest_ancestor_with_instructions(folder, M.NON_GIT_MAX_UP)
     if ancestor then
       return ancestor, "nearest_ancestor", M.NON_GIT_MAX_DOWN
     end
   end
   return folder, "subfolders", M.NON_GIT_MAX_DOWN
+end
+
+local function resolve_scope(path, scope, base)
+  local folder = scope_folder(path, base)
+  return resolved_scope(folder, scope, scope ~= "subfolders" and git_root(folder, base) or nil)
 end
 
 local pruned = {
@@ -216,6 +221,7 @@ end
 
 function M.new(opts)
   local observer = opts and opts.record_memory
+  local query = opts and opts.git_root_query
   local reminded_scopes = {}
   local read_files = {}
   local tool_contexts = {}
@@ -249,9 +255,7 @@ function M.new(opts)
     return reads and reads[path] and "read" or "unread"
   end
 
-  function S.discover(path, discover_opts)
-    discover_opts = discover_opts or {}
-    local root, resolved_scope, max_depth = resolve_scope(path or ".", discover_opts.scope, discover_opts.cwd)
+  local function discover_at(opts, root, resolved_scope, max_depth)
     local files, total = find_instruction_files(root, max_depth)
     local result_files = {}
     for _, file_path in ipairs(files) do
@@ -273,6 +277,32 @@ function M.new(opts)
       files = result_files,
       total = total,
     }
+  end
+
+  function S.discover(path, opts)
+    assert(not query, "Use discover_deferred with a managed Git query")
+    opts = opts or {}
+    return discover_at(opts, resolve_scope(path or ".", opts.scope, opts.cwd))
+  end
+
+  function S.resolve_scope_deferred(path, scope, base, done)
+    local folder = scope_folder(path or ".", base)
+    local function finish(root, err)
+      if err then return done(nil, err) end
+      local resolved, mode, depth = resolved_scope(folder, scope, root)
+      return done({ root = resolved, scope = mode, depth = depth })
+    end
+    if scope == "subfolders" then return finish(nil) end
+    if query then return query(folder, finish) end
+    return done(nil, { kind = "peer_unavailable", message = "No managed Git worktree root query configured" })
+  end
+
+  function S.discover_deferred(path, opts, done)
+    opts = opts or {}
+    S.resolve_scope_deferred(path, opts.scope, opts.cwd, function(scope, err)
+      if err then return done(nil, err) end
+      return done(discover_at(opts, scope.root, scope.scope, scope.depth))
+    end)
   end
 
   function S.record_tool_contexts_from_advertise(body)
@@ -331,43 +361,54 @@ function M.new(opts)
     if path then S.mark_read(principal, path, cwd) end
   end
 
-  function S.emit_reminders_for_tool_call(tool_name, args, emitter, cwd)
-    if type(emitter) ~= "table" or emitter.valid() ~= true then return 0 end
+  local function reminder_work(tool_name, args, emitter, cwd)
+    if type(emitter) ~= "table" or emitter.valid() ~= true then return end
     local principal = emitter.principal_key()
-    if type(principal) ~= "string" or principal == "" then return 0 end
+    if type(principal) ~= "string" or principal == "" then return end
     S.mark_read_for_tool_call(principal, tool_name, args, cwd)
+    return principal, S.folders_for_tool_call(tool_name, args, cwd)
+  end
 
-    local folders = S.folders_for_tool_call(tool_name, args, cwd)
-    if #folders == 0 then return 0 end
-
+  local function emit_reminder(principal, emitter, result)
+    if result.total == 0 then return 0 end
     local reminders = bucket(reminded_scopes, principal)
-    if not reminders then return 0 end
+    local key = result.resolved_scope .. ":" .. result.root
+    if reminders[key] then return 0 end
+    local text = instruction_display.format_reminder(result)
+    if not text or not emitter.notice(text, {
+      notice_id = principal .. ":" .. key, path = result.root, dir = result.root,
+    }) then return 0 end
+    if not observer or observer(principal, "reminder", result.root, result.resolved_scope) ~= false then
+      reminders[key] = true
+    end
+    return 1
+  end
+
+  function S.emit_reminders_for_tool_call(tool_name, args, emitter, cwd)
+    local principal, folders = reminder_work(tool_name, args, emitter, cwd)
     local count = 0
-    for _, folder in ipairs(folders) do
-      local result = S.discover(folder, { scope = "auto", principal = principal, cwd = cwd })
-      if result.total and result.total > 0 then
-        local key = result.resolved_scope .. ":" .. result.root
-        if not reminders[key] then
-          local text = instruction_display.format_reminder(result)
-          if text then
-            local notice_id = principal .. ":" .. key
-            if emitter.notice(text, {
-              notice_id = notice_id,
-              path = result.root,
-              dir = result.root,
-            }) then
-              if not observer or observer(principal, "reminder", result.root, result.resolved_scope) ~= false then
-                reminders[key] = true
-              end
-              count = count + 1
-            end
-          end
-        end
-      end
+    for _, folder in ipairs(folders or {}) do
+      count = count + emit_reminder(principal, emitter, S.discover(folder, { cwd = cwd, principal = principal }))
     end
     return count
   end
 
+  function S.emit_reminders_deferred(tool_name, args, emitter, cwd, live, done)
+    if not live() then return done(0) end
+    local principal, folders = reminder_work(tool_name, args, emitter, cwd)
+    if not folders then return done(0) end
+    local count = 0
+    local function step(i)
+      if not folders[i] or not live() then return done(count) end
+      S.discover_deferred(folders[i], { cwd = cwd, principal = principal }, function(result, err)
+        if err then return done(count, err) end
+        if not live() then return done(count) end
+        count = count + emit_reminder(principal, emitter, result)
+        return step(i + 1)
+      end)
+    end
+    return step(1)
+  end
 
   function S._reset()
     reminded_scopes = {}

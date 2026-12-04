@@ -58,7 +58,10 @@ function M.gate_spec(gate_name, command, opts)
   local seeded_memory = {}
   local pending_memory
   local history = replay.reader()
-  local instructions = instruction_files.new { record_memory = function(principal, kind, path, scope)
+  local git = opts.instruction_actions and require("libs.instruction-files.git-root").new {
+    caller = gate_name, actions = opts.instruction_actions,
+  }
+  local instructions = instruction_files.new { git_root_query = git and git.query, record_memory = function(principal, kind, path, scope)
     -- Subagent identity is a live run identity, not a session-wide principal.
     -- Do not let a failed opening leave even a local mark that would suppress
     -- the durable observation on a later successful retry of the same session.
@@ -115,28 +118,48 @@ function M.gate_spec(gate_name, command, opts)
 
   instructions.record_tool_contexts_from_advertise { tools = opts.action_contexts }
 
-  local function publish_scope(body, operation)
+  local function report_scope_error(err)
+    if err then nefor.log.warn("Instruction scope query failed", { kind = err.kind, error = err.message }) end
+  end
+
+  local function publish_scope(body, operation, live)
     local invocation = body.invocation
     if opts.publish_action_scope and type(body.kind) == "string"
         and invocation and invocation.conversation_id then
       local seen = {}
-      for _, folder in ipairs(instructions.folders_for_tool_call(operation, body.args, nefor.engine.cwd())) do
-        local root = instruction_files.resolve_scope(folder, nil, instruction_cwd)
-        if not seen[root] then
-          seen[root] = true
-          translator.publish(tool_protocol.action_scope_entered {
-            root = root,
-            invocation = invocation,
-          }, nil)
-        end
+      local folders = instructions.folders_for_tool_call(operation, body.args, nefor.engine.cwd())
+      local function publish(root)
+        if seen[root] then return end
+        seen[root] = true
+        translator.publish(tool_protocol.action_scope_entered { root = root, invocation = invocation }, nil)
       end
+      if not git then
+        for _, folder in ipairs(folders) do publish(instruction_files.resolve_scope(folder, nil, instruction_cwd)) end
+        return
+      end
+      local function step(i)
+        if not folders[i] or not live() then return end
+        instructions.resolve_scope_deferred(folders[i], nil, instruction_cwd, function(scope, err)
+          if err then return report_scope_error(err) end
+          if not live() then return end
+          publish(scope.root)
+          return step(i + 1)
+        end)
+      end
+      step(1)
     end
+  end
 
+  local function still_live(invocation)
+    local session = active_session
+    return function()
+      return session == active_session and run_bindings.validate(invocation)
+    end
   end
 
   local function observe_tool_dispatch(body)
     if tool_protocol.has_addressed_kind(body.kind, tool_protocol.invoke) then
-      publish_scope(body, body.name)
+      publish_scope(body, body.name, still_live(body.invocation))
     end
   end
 
@@ -146,6 +169,14 @@ function M.gate_spec(gate_name, command, opts)
     if type(invocation) ~= "table" or invocation.actor_id ~= body.from
         or invocation.capability_id ~= body.id or not run_bindings.validate(invocation) then return end
     local emitter = chat_emitter.instruction(invocation, function(event_body) envelope.emit(nil, event_body) end)
+    if git then
+      local live = still_live(invocation)
+      return instructions.emit_reminders_deferred(body.operation, body.args, emitter, instruction_cwd, live,
+        function(_, err)
+          report_scope_error(err)
+          if not err and live() then publish_scope(body, body.operation, live) end
+        end)
+    end
     local ok, err = pcall(instructions.emit_reminders_for_tool_call, body.operation, body.args, emitter, instruction_cwd)
     if not ok then nefor.log.warn("Action instruction reminder failed", { error = tostring(err) }) end
     publish_scope(body, body.operation)
@@ -180,58 +211,90 @@ function M.gate_spec(gate_name, command, opts)
     end
   end
 
-  -- to_plugin: AGENTS.md hook before forwarding; skip replay +
-  -- self-emissions; framework-only fields (e.g. `replay`) stripped
-  -- before json-encoding because the protocol parser rejects them.
+  local function forward(env)
+    nefor.engine.deliver(gate_name, json.encode({ type = env.type, from = env.from, ts = env.ts, body = env.body }))
+  end
+
+  local function before_forward(env, done)
+    if type(env.body) == "table" and env.body.kind == graph_protocol.run_started.kind then
+      run_bindings.bind(env.body, env.from)
+    end
+    if type(env.body) == "table" and env.body.kind == translator.kinds.tool_advertise then
+      gate_lib.record_tool_contexts_from_advertise(instructions, env.body)
+    end
+    local invocation = type(env.body) == "table" and env.body.invocation or nil
+    if env.from ~= "mag" or (type(invocation) == "table" and (
+        invocation.actor_id ~= env.body.from
+        or invocation.capability_id ~= env.body.id
+        or not run_bindings.validate(invocation))) then
+      invocation = nil
+    end
+    local emitter = chat_emitter.instruction(invocation, function(body) envelope.emit(nil, body) end)
+    if not emitter.valid() and type(env.body) == "table" and env.body.kind == translator.kinds.tool_invoke then
+      nefor.log.warn("tool-gate: instruction notice suppressed for invalid scope", {
+        tool = env.body.name, reason = emitter.validation_error(),
+      })
+    end
+    if not git then
+      gate_lib.agents_md_emit_for_invoke(instructions, translator, env, emitter, instruction_cwd)
+    elseif translator.is_outbound_tool_invoke(env) and emitter.valid() then
+      return instructions.emit_reminders_deferred(env.body.name, env.body.args, emitter, instruction_cwd,
+        still_live(invocation), function(_, err)
+          report_scope_error(err)
+          done()
+        end)
+    end
+    done()
+  end
+
+  local queue, first, last = {}, 1, 0
+  local flushing, waiting = false, false
+  local function flush()
+    if flushing then return end
+    flushing = true
+    while not waiting and first <= last do
+      local env = queue[first]
+      queue[first], first = nil, first + 1
+      waiting = true
+      before_forward(env, function()
+        waiting = false
+        local ok, err = pcall(forward, env)
+        if not ok then nefor.log.warn("tool-gate: delivery failed", { error = tostring(err) }) end
+        flush()
+      end)
+    end
+    if first > last then first, last = 1, 0 end
+    flushing = false
+  end
+
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
       if not env.replay and env.from ~= gate_name
           and not (type(env.body) == "table" and action_protocol.is_transport(env.body.kind)) then
-        if type(env.body) == "table" and env.body.kind == graph_protocol.run_started.kind then
-          run_bindings.bind(env.body, env.from)
+        if git then
+          last = last + 1
+          queue[last] = env
+        else
+          before_forward(env, function() forward(env) end)
         end
-        if type(env.body) == "table"
-            and env.body.kind == translator.kinds.tool_advertise then
-          gate_lib.record_tool_contexts_from_advertise(instructions, env.body)
-        end
-        local invocation = type(env.body) == "table" and env.body.invocation or nil
-        if env.from ~= "mag" or (type(invocation) == "table" and (
-            invocation.actor_id ~= env.body.from
-            or invocation.capability_id ~= env.body.id
-            or not run_bindings.validate(invocation))) then
-          invocation = nil
-        end
-        local emitter = chat_emitter.instruction(
-          invocation,
-          function(body) envelope.emit(nil, body) end
-        )
-        if not emitter.valid() and type(env.body) == "table"
-            and env.body.kind == translator.kinds.tool_invoke then
-          nefor.log.warn("tool-gate: instruction notice suppressed for invalid scope", {
-            tool = env.body.name,
-            reason = emitter.validation_error(),
-          })
-        end
-        gate_lib.agents_md_emit_for_invoke(instructions, translator, env, emitter, instruction_cwd)
-        nefor.engine.deliver(gate_name, json.encode({
-          type = env.type,
-          from = env.from,
-          ts   = env.ts,
-          body = env.body,
-        }))
       end
     end
+    if git then flush() end
   end
 
   return {
-    name        = gate_name,
-    command     = command,
+    name = gate_name,
+    command = command,
     from_plugin = from_plugin,
     observe_action_scope = observe_action_scope,
-    to_plugin   = to_plugin,
+    resolve_instruction_scope = instructions.resolve_scope_deferred,
+    to_plugin = to_plugin,
     to_plugin_readonly = true,
     read_imported = true,
-    receive_msg = receive_memory,
+    receive_msg = function(entry, before_attachment)
+      receive_memory(entry)
+      if git then git.receive_msg(entry, before_attachment) end
+    end,
   }
 end
 
