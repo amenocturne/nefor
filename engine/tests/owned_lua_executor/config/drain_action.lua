@@ -5,7 +5,7 @@ local ncp, actor = require('core.ncp'), require('core.actor')
 local envelope = require('core.envelope')
 local registered
 local function mark_claim(scope, outcome)
-    assert(mode == 'drain-action-claim', 'invalid terminal reached the Actions waiter')
+    assert(mode == 'drain-action-claim' or mode == 'drain-action-gap' or mode == 'drain-action-callback-error', 'invalid terminal reached the Actions waiter')
     assert(scope.actor == 'actions' and scope.caller == 'fixture-caller')
     assert(scope.action_id == 'write-once' and scope.native_id == registered)
     assert(outcome.output == 'written' and outcome.error == nil)
@@ -13,6 +13,12 @@ local function mark_claim(scope, outcome)
     local file = assert(io.open(dir .. '/terminal-claims', 'a'))
     assert(file:write(scope.native_id, '\n'))
     assert(file:close())
+    if mode == 'drain-action-callback-error' then error('fixture callback failure') end
+    if mode == 'drain-action-gap' then
+        local release
+        repeat release = io.open(dir .. '/gap-installed', 'r') until release
+        release:close()
+    end
     return true
 end
 local actions = require('libs.actions.actor').new {
@@ -39,7 +45,7 @@ end
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
 function dispatch(log) ncp.dispatch(log, function() return false end) end
 
-local sessions = assert(require('libs.sessions').new {root = dir})
+local sessions = assert(require('libs.sessions').new {root = dir, record_action_drain = true})
 actor.spawn(sessions)
 
 local ingress = actions.bind_peer('basic-tools')
@@ -72,6 +78,9 @@ actor.spawn {
                 kind = 'action.request', executor = 'actions', id = 'write-once',
                 operation = 'write_file', args = {path = dir .. '/effect', new_string = 'written'},
             }))
+        elseif env.from == 'actions' and env.body.kind == 'action.result' and mode ~= 'drain-action-live' then
+            local file = assert(io.open(dir .. '/ordinary-result', 'w'))
+            assert(file:close())
         elseif mode == 'drain-action-live' and env.from == 'actions'
             and env.body.kind == 'action.result' and env.body.id == 'write-once' then
             assert(env.body.caller == 'fixture-caller' and env.body.output == 'written')

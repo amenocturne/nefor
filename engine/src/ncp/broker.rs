@@ -2323,17 +2323,22 @@ impl Broker {
                 return;
             }
             match append_step(&self.shared, None, payload, &ts) {
-                Ok(position) => json!({"kind": "appended", "position": position}),
+                Ok(position) => {
+                    let guard = lock_shared(&self.shared);
+                    json!({"kind": "action_recorded", "position": position, "row": guard.event_log[position - 1]})
+                }
                 Err(_) => json!({"kind": "rejected", "reason": "invalid_frame"}),
             }
         } else {
             json!({"kind": "rejected", "reason": "declined"})
         };
-        let _ = executor
-            .writer
-            .send(ConnectionOutbound::Send(with_trailing_newline(
-                append_receipt(request_id, ts, outcome),
-            )));
+        if let Ok(receipt) =
+            super::executor_append::executor_line(append_receipt(request_id, ts, outcome))
+        {
+            let _ = executor
+                .writer
+                .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]));
+        }
     }
 
     /// Private NCP event: {kind: engine.executor.append, request_id, event},
@@ -4001,7 +4006,58 @@ mod tests {
             _ => panic!("expected a terminal"),
         }
         assert!(slots(&broker).is_empty());
+        let settle = |receipt, shutdown, native, extra: Value| {
+            let mut decision =
+                json!({"shutdown_id": shutdown, "native_id": native, "record": true});
+            if !extra.is_null() {
+                decision["outcome"] = extra;
+            }
+            ConnectionInbound::Line(
+                PluginOutgoing::event(
+                    json!({
+                        "kind": ACTION_SETTLE, "request_id": receipt, "settlement": decision,
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                )
+                .to_line(),
+            )
+        };
+        for (sender, frame) in [
+            (replacement, settle(1, 10, "native-action-4", Value::Null)),
+            (connection, settle(1, 9, "native-action-4", Value::Null)),
+            (connection, settle(1, 10, "native-action-3", Value::Null)),
+            (
+                connection,
+                settle(1, 10, "native-action-4", json!("invented")),
+            ),
+        ] {
+            broker.dispatch_inbound_batch(Some((sender, frame)), 0);
+        }
         assert!(lock_shared(&shared).event_log.is_empty());
+        broker.dispatch_inbound_batch(
+            Some((connection, settle(1, 10, "native-action-4", Value::Null))),
+            0,
+        );
+        let receipt = recv_line(&mut owner).await.unwrap();
+        let receipt = serde_json::from_str::<Value>(&receipt).unwrap();
+        let row = receipt["body"]["outcome"]["row"].clone();
+        assert_eq!(receipt["body"]["outcome"]["position"], 1);
+        let stored = serde_json::from_value::<LogEntry>(row).unwrap();
+        assert_eq!(stored, lock_shared(&shared).event_log[0]);
+        let result = Envelope::parse_line(&stored.payload).unwrap();
+        assert_eq!(result.from, scope(4).actor);
+        let Body::Event(body) = result.body else {
+            panic!("expected action.result");
+        };
+        assert_eq!(body["kind"], "action.result");
+        assert_eq!(body["output"], "actual");
+        broker.dispatch_inbound_batch(
+            Some((connection, settle(2, 10, "native-action-4", Value::Null))),
+            0,
+        );
+        assert_eq!(lock_shared(&shared).event_log.len(), 1);
     }
 
     #[test]

@@ -115,6 +115,26 @@ fn open_verified_append(
 /// the Rust resolver doesn't know about).
 pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Result<()> {
     let fs_tbl = lua.create_table()?;
+    fs_tbl.set(
+        "sync_file",
+        lua.create_function(|_, path: String| {
+            let path = std::path::Path::new(&path);
+            let result = std::fs::File::open(path)
+                .and_then(|file| file.sync_all())
+                .and_then(|()| {
+                    std::fs::File::open(
+                        path.parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or_else(|| std::path::Path::new(".")),
+                    )
+                })
+                .and_then(|directory| directory.sync_all());
+            Ok(match result {
+                Ok(()) => (true, None),
+                Err(error) => (false, Some(error.to_string())),
+            })
+        })?,
+    )?;
 
     let data_root: PathBuf = data_dir.as_path().to_path_buf();
     let data_root_string = data_root.to_string_lossy().into_owned();

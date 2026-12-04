@@ -479,6 +479,9 @@ fn run_owner(
         match outcome {
             Ok(AppendOutcome::Appended(position)) => record_append(lua, position).map(Ok),
             Ok(AppendOutcome::RawRejected(error)) => Ok(Err(error)),
+            Ok(AppendOutcome::ActionRecorded { .. }) => {
+                Err(mlua::Error::runtime("unexpected action receipt"))
+            }
             Ok(AppendOutcome::Unknown(reason)) => Err(mlua::Error::runtime(format!(
                 "append admission unknown: {}",
                 reason.as_str()
@@ -492,6 +495,7 @@ fn run_owner(
         }
     })?;
     let action_terminals = lua.create_table()?;
+    let action_recorder = lua.create_table()?;
     if ready.is_some() {
         let register = action_terminals.clone();
         engine.set(
@@ -503,6 +507,18 @@ fn run_owner(
                     ));
                 }
                 register.raw_set(actor, handler)
+            })?,
+        )?;
+        let recorder = action_recorder.clone();
+        engine.set(
+            "on_recorded_action_drain",
+            lua.create_function(move |_, callback: Function| {
+                if recorder.contains_key(1)? {
+                    return Err(mlua::Error::runtime(
+                        "action drain recorder already registered",
+                    ));
+                }
+                recorder.raw_set(1, callback)
             })?,
         )?;
         let shutdown = Arc::clone(&append);
@@ -656,6 +672,9 @@ fn run_owner(
                 Ok(AppendOutcome::Unknown(reason)) => {
                     Ok((None, Some("unknown"), Some(reason.as_str().into())))
                 }
+                Ok(AppendOutcome::ActionRecorded { .. }) => {
+                    Err(mlua::Error::runtime("unexpected action receipt"))
+                }
                 Ok(AppendOutcome::RawRejected(error)) => {
                     Ok((None, Some("rejected"), Some(error.to_string())))
                 }
@@ -699,6 +718,7 @@ fn run_owner(
     // mutable dispatch table. This mirror is local to this Lua owner; it never
     // admits rows or determines attachment positions.
     let mut rows = Vec::<LogEntry>::new();
+    let mut recorded_actions = 0usize;
     loop {
         if deliveries.is_closed() {
             break;
@@ -782,8 +802,38 @@ fn run_owner(
                     };
                     let settled = append.settle_action_blocking(decision, deadline);
                     match (receipt, settled) {
-                        (Some(receipt), Ok(AppendOutcome::Appended(position))) => {
-                            receipt.call::<()>(position.get())?
+                        (Some(receipt), Ok(AppendOutcome::ActionRecorded { position, row })) => {
+                            let expected = rows
+                                .len()
+                                .checked_add(recorded_actions)
+                                .and_then(|through| through.checked_add(1));
+                            if usize::try_from(position.get()).ok() != expected
+                                || expected.is_none()
+                            {
+                                return Err(mlua::Error::runtime(
+                                    "action receipt has a journal gap",
+                                ));
+                            }
+                            if let Some(recorder) =
+                                action_recorder.raw_get::<Option<Function>>(1)?
+                            {
+                                if Instant::now() >= deadline {
+                                    return Err(mlua::Error::runtime(
+                                        "action persistence deadline elapsed",
+                                    ));
+                                }
+                                let saved = recorder.call::<bool>((
+                                    log_entry_to_lua_table(&lua, &row)?,
+                                    position.get(),
+                                ))?;
+                                if !saved || Instant::now() >= deadline {
+                                    return Err(mlua::Error::runtime(
+                                        "action persistence not confirmed",
+                                    ));
+                                }
+                            }
+                            recorded_actions += 1;
+                            receipt.call::<()>(position.get())?;
                         }
                         (None, Ok(AppendOutcome::Rejected(reason))) if reason == "declined" => {}
                         (_, Ok(AppendOutcome::Rejected(reason))) => {

@@ -602,6 +602,10 @@ Some("owned-child-deadline") => {
             );
             send(json!({"kind":"capability.stream", "id":id, "stream":"stdout", "text":"stray"}));
         }
+        if mode == "drain-action-deadline" {
+            std::fs::write(dir.join("reply-written"), id).unwrap();
+            std::future::pending::<()>().await;
+        }
         if mode != "drain-action-invalid" {
             send(json!({"kind":"capability.result", "id":id, "output":"written"}));
         }
@@ -623,6 +627,9 @@ Some("owned-child-deadline") => {
             "drain-action-cutoff",
             "drain-action-claim",
             "drain-action-invalid",
+            "drain-action-gap",
+            "drain-action-callback-error",
+            "drain-action-deadline",
         ] {
             timeout(TEST_LIMIT, async {
                 let shared = Arc::new(Mutex::new(BrokerShared::new()));
@@ -650,21 +657,44 @@ Some("owned-child-deadline") => {
                         () = wait_for_marker(dir.path(), "terminal-receipt") => {}
                     }
                 }
+                if mode == "drain-action-claim" {
+                    let journal = std::fs::read_dir(dir.path()).unwrap()
+                        .map(|entry| entry.unwrap().path())
+                        .find(|path| path.extension().is_some_and(|ext| ext == "jsonl")).unwrap();
+                    let text = std::fs::read_to_string(journal).unwrap();
+                    assert_eq!(text.matches("action.result").count(), 1, "receipt callback follows the Sessions sync, before peer release");
+                }
+                if mode == "drain-action-gap" {
+                    tokio::select! {
+                        result = &mut run => panic!("run stopped before gap was installed: {result:?}"),
+                        () = wait_for_marker(dir.path(), "terminal-claims") => {}
+                    }
+                    shared.lock().unwrap().event_log.push(LogEntry {
+                        historical: false,
+                        origin: Origin::Step,
+                        target: None,
+                        ts: Timestamp::now().to_iso8601(),
+                        payload: r#"{"type":"event","from":"fixture","body":{"kind":"fixture.missed"}}"#.into(),
+                    });
+                    std::fs::write(dir.path().join("gap-installed"), []).unwrap();
+                }
                 std::fs::write(dir.path().join("peer-exit"), []).unwrap();
-                assert!(matches!(
-                    run.await.unwrap(),
-                    BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                        outcome: Some(ExitOutcome::CleanExit),
-                        host_finished: true,
-                        forced: false,
-                        ..
-                    })
-                ));
+                let stop = run.await.unwrap();
+                let BrokerStopReason::ExecutorEnded(outcome) = stop else { panic!("{stop:?}"); };
+                let should_finish = !matches!(mode, "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
+                assert_eq!(outcome.host_finished, should_finish, "{mode}: {outcome:?}");
+                if mode == "drain-action-deadline" {
+                    assert!(outcome.forced);
+                }
+                if should_finish {
+                    assert_eq!(outcome.outcome, Some(ExitOutcome::CleanExit));
+                    assert!(!outcome.forced);
+                }
                 if mode == "drain-action-claim" {
                     let native = std::fs::read_to_string(dir.path().join("reply-written")).unwrap();
                     assert_eq!(std::fs::read_to_string(claim).unwrap(), format!("{native}\n"));
                 } else {
-                    assert!(!claim.exists());
+                    assert_eq!(claim.exists(), matches!(mode, "drain-action-gap" | "drain-action-callback-error"));
                 }
                 let state = shared.lock().unwrap();
                 let events: Vec<Value> = state
@@ -706,27 +736,32 @@ Some("owned-child-deadline") => {
                     assert_eq!(*results[0], json!({"type":"event", "from":"actions",
                         "ts":results[0]["ts"], "body":{"kind":"action.result", "caller":"fixture-caller",
                        "id":"write-once", "output":"written"}}));
-                    assert!(saved.is_empty(), "broker receipt is not a session write");
+                    assert_eq!(saved, results);
+                    assert!(!dir.path().join("ordinary-result").exists());
+                } else if mode == "drain-action-gap" {
+                    assert_eq!(results.len(), 1, "the broker receipt precedes journal gap detection");
+                    assert!(saved.is_empty());
+                    assert!(!dir.path().join("terminal-receipt").exists());
                 } else {
                     assert_eq!(saved, results);
                 }
                 if mode == "drain-action-live" {
                     assert_eq!(results.len(), 1);
                     assert_eq!(results[0]["body"]["output"], "written");
-                } else if mode != "drain-action-claim" {
+                } else if !matches!(mode, "drain-action-claim" | "drain-action-gap") {
                     assert!(
                         results.is_empty(),
                         "an unconfirmed action must not acquire a result from shutdown or OS wait"
                     );
                 }
-                assert!(events.iter().any(|env| {
+                assert!(mode == "drain-action-deadline" || events.iter().any(|env| {
                     env["body"]["kind"] == "engine.plugin_process_terminated"
                         && env["body"]["plugin"] == "basic-tools"
                         && env["body"]["outcome"] == json!({"kind":"exit_code", "code":19})
                 }));
                 println!(
-                    "ok: {mode}: write observed, {} action results, actual peer exit 19",
-                    results.len()
+                    "ok: {mode}: one write, {} broker results, {} session results; {outcome:?}",
+                    results.len(), saved.len()
                 );
             })
             .await

@@ -350,6 +350,14 @@ local function new(options, test_hooks)
     end
   end
 
+  local function write_rows(fh, rows)
+    for _, row in ipairs(rows) do
+      local written, err = append_row(fh, row)
+      if not written then return nil, err end
+    end
+    return fh:flush()
+  end
+
   local function persist_envelope(entry, kind)
     if not state.current_session_path or persistence_error then return end
     local fh = state.current_session_file
@@ -364,14 +372,7 @@ local function new(options, test_hooks)
       pending = { entry }
     end
 
-    for _, row in ipairs(pending) do
-      local written, write_error = append_row(fh, row)
-      if not written then
-        persistence_failed(write_error)
-        return
-      end
-    end
-    local flushed, flush_error = fh:flush()
+    local flushed, flush_error = write_rows(fh, pending)
     if not flushed then
       persistence_failed(flush_error)
       return
@@ -926,14 +927,33 @@ local function new(options, test_hooks)
   end
 
   local history = replay.reader()
+  local recorded_through = 0
+
+  if options.record_action_drain then
+    assert(nefor.engine.on_recorded_action_drain, "action drain requires the owned Lua executor")(function(entry, index)
+      local fh = state.current_session_file
+      if index ~= recorded_through + 1 or not fh or persistence_error or state.replay_session_id
+          or state.shutting_down then return false end
+      -- No control messages, observers or session selection from this private fold.
+      local ok, err = write_rows(fh, { entry })
+      if ok then ok, err = nefor.fs.sync_file(state.current_session_path) end
+      if not ok then
+        persistence_error = { code = "persistence_failed", message = tostring(err) }
+        return false
+      end
+      recorded_through = index
+      return true
+    end)
+  end
 
   -- receive_msg — runtime-driven inbound handler.
   ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
-  local function receive_msg(entry, before_attachment)
+  local function receive_msg(entry, before_attachment, index)
     local saved = event.decode(entry)
     local kind = saved and saved.kind
     local historical, frame = history(entry, saved and saved.decoded)
     if not historical or frame == "start" then persist_envelope(entry, kind) end
+    if index == recorded_through + 1 then recorded_through = index end
     if historical then return end
     if not saved then return end
     local decoded = saved.decoded
@@ -970,6 +990,7 @@ local function new(options, test_hooks)
     name        = "sessions",
     receive_msg = receive_msg,
     read_all_entries = true,
+    read_fold_index = options.record_action_drain,
 
     -- public Lua API
     init             = do_init,

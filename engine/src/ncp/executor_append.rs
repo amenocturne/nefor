@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 
 use super::connection::{admit_frame, AdmissionError, ConnectionId, MAX_LINE_BYTES};
 use super::executor_delivery::{ActionSettlement, ACTION_SETTLE};
+use crate::event_log::LogEntry;
 
 pub(super) const EXECUTOR_APPEND: &str = "engine.executor.append";
 pub(super) const EXECUTOR_APPEND_OUTCOME: &str = "engine.executor.append_outcome";
@@ -48,6 +49,10 @@ pub enum AppendOutcome {
     /// A one-based position in the broker's in-memory log, not a dispatch or
     /// persistence acknowledgement.
     Appended(NonZeroU64),
+    ActionRecorded {
+        position: NonZeroU64,
+        row: LogEntry,
+    },
     Rejected(String),
     RawRejected(AdmissionError),
     Unknown(UnknownReason),
@@ -95,6 +100,7 @@ pub struct Observation<'a> {
 struct Pending {
     id: u64,
     raw: bool,
+    action: bool,
     deadline: Instant,
 }
 
@@ -148,9 +154,15 @@ impl AppendMatcher {
         }
         let id = self.last_id.checked_add(1).ok_or(BeginError::Exhausted)?;
         let raw = matches!(&operation, AppendOperation::Raw(_));
+        let action = matches!(&operation, AppendOperation::ActionSettlement(_));
         let line = encode_request(id, operation)?;
         self.last_id = id;
-        self.pending = Some(Pending { id, raw, deadline });
+        self.pending = Some(Pending {
+            id,
+            raw,
+            action,
+            deadline,
+        });
         Ok(line)
     }
 
@@ -218,7 +230,7 @@ impl AppendMatcher {
 
     fn receipt(&self, line: &str) -> Option<AppendOutcome> {
         let pending = self.pending.as_ref()?;
-        decode_receipt(line, pending.id, pending.raw)
+        decode_outcome(line, pending.id, pending.raw, pending.action)
     }
 }
 
@@ -256,6 +268,10 @@ pub(crate) fn encode_request(
 }
 
 pub(super) fn decode_receipt(line: &str, id: u64, raw: bool) -> Option<AppendOutcome> {
+    decode_outcome(line, id, raw, false)
+}
+
+fn decode_outcome(line: &str, id: u64, raw: bool, action: bool) -> Option<AppendOutcome> {
     let envelope = Envelope::parse_line(line).ok()?;
     let Body::Event(body) = envelope.body else {
         return None;
@@ -268,11 +284,16 @@ pub(super) fn decode_receipt(line: &str, id: u64, raw: bool) -> Option<AppendOut
         return None;
     }
     let outcome = body.get("outcome")?.as_object()?;
+    if action && outcome.len() == 3 && outcome.get("kind")?.as_str()? == "action_recorded" {
+        let position = NonZeroU64::new(outcome.get("position")?.as_u64()?)?;
+        let row: LogEntry = serde_json::from_value(outcome.get("row")?.clone()).ok()?;
+        return Some(AppendOutcome::ActionRecorded { position, row });
+    }
     if outcome.len() != 2 {
         return None;
     }
     match outcome.get("kind")?.as_str()? {
-        "appended" => {
+        "appended" if !action => {
             NonZeroU64::new(outcome.get("position")?.as_u64()?).map(AppendOutcome::Appended)
         }
         "raw_rejected" if raw => {
