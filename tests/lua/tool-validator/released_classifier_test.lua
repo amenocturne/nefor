@@ -2,7 +2,12 @@
 -- (REAL_CLASSIFIER). Opt-in; see engine/tests/example_tool_validator_test.rs.
 
 local validator = require("libs.tool-validator").build {
-  classifier = REAL_CLASSIFIER, classifier_args = require("config.classifier"), command_fastpaths = {},
+  classifier = REAL_CLASSIFIER,
+  classifier_args = require("config.classifier"),
+  command_fastpaths = {},
+  classifier_check = function(path)
+    return require("libs.tool-validator.da").verify_version(path, "0.3.0")
+  end,
 }
 
 local function expect(policy, command, expected)
@@ -17,6 +22,7 @@ end
 -- A read is safe under both policies.
 expect("ReadOnly", "ls -la", "safe")
 expect("Default", "ls -la", "safe")
+assert(validator.classify_command("ReadOnly", "ls -la\n\n") == "safe")
 -- A write is not shown to be read-only: no rule recognises it and the
 -- ReadOnly stack does not consult the model.
 expect("ReadOnly", "touch x", "unsure")

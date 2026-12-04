@@ -63,6 +63,7 @@ local envelope     = require("core.envelope")
 local event        = require("core.event")
 local replay = require("libs.sessions.replay")
 
+local cli          = require("libs.tool-validator.cli")
 local approval     = require("nefor.tool_approval")
 local shell        = require("nefor.shell")
 
@@ -123,38 +124,7 @@ local function build(opts)
     error("tool-validator: `classifier_check` must be a function", 0)
   end
 
-  -- Resolved on first use. Holds the composition-provided package binary path
-  -- (e.g. /Users/x/.local/share/nefor/plugins/da/bin/da) when da is reachable.
-  -- nil => not probed yet.
-  local da_cmd = nil
-
-  -- Probe the composition-resolved dependency once. Package installation and
-  -- builds happen during bootstrap, never while a permission is pending.
-  local function probe_da()
-    if da_cmd ~= nil then return da_cmd end
-    if opts.classifier_check then
-      opts.classifier_check(opts.classifier)
-      da_cmd = opts.classifier
-      return da_cmd
-    end
-    local _, err = nefor.engine.exec { opts.classifier, "--version" }
-    if err then
-      error("configured command classifier is unusable at " .. opts.classifier .. ": " .. err, 0)
-    end
-    da_cmd = opts.classifier
-    return da_cmd
-  end
-
-  local args_by_policy = classifier_args(opts)
-
-  -- The seam to the classifier executable: run it on one command with one
-  -- policy's arguments and return its exit status. Everything the validator
-  -- knows about the classifier's command line is here and in `probe_da`.
-  local function run_classifier(policy, command)
-    local result, err = nefor.engine.exec({ probe_da(), table.unpack(args_by_policy[policy]) }, { stdin = command })
-    if not result or result.signal then error(err, 0) end
-    return result.code, result.stderr
-  end
+  local backend = cli.new(opts.classifier, opts.classifier_check, classifier_args(opts))
 
   local function unavailable(detail)
     error("the command could not be classified: " .. detail ..
@@ -179,16 +149,14 @@ local function build(opts)
     for _, pred in ipairs(command_fastpaths) do
       if pred(command, policy) then return approval.safe end
     end
-    local ran, code, stderr = pcall(run_classifier, policy, command)
-    if not ran then unavailable(tostring(code)) end
-    if code == 0 then return approval.safe end
-    if code == 1 then
+    local outcome, detail = backend.classify(policy, command)
+    if outcome == "safe" then return approval.safe end
+    if outcome == "unsure" then
       if policy == approval.ReadOnly then return approval.unsure, "not shown to be read-only" end
       return approval.unsure, "not shown to be safe"
     end
-    if code == 2 then return approval.denied, "forbidden by the command classifier" end
-    unavailable("the classifier exited with the unknown status " .. tostring(code) ..
-      ((stderr or "") ~= "" and ": " .. stderr or ""))
+    if outcome == "denied" then return approval.denied, "forbidden by the command classifier" end
+    unavailable(detail or "invalid classifier outcome")
   end
 
   -- The same question for a program run from an argument vector without a
@@ -241,7 +209,7 @@ local function build(opts)
 
     _internals = {
       handle_permission_request = handle_permission_request,
-      reset = function() da_cmd = nil end,
+      reset = backend.reset,
     },
   }
 end
