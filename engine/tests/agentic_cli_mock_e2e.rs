@@ -2648,6 +2648,140 @@ end }
 /// for them and a real tool outside their allowlist; both get one message
 /// listing exactly what their own request offered, in that order.
 #[test]
+fn authored_mag_is_unavailable_after_a_file_only_reopen() {
+    use serde_json::Value;
+    use std::fs;
+
+    fn stage_provider(dir: &Path) {
+        fs::write(
+            dir.join("fixture-config/mock-provider/acceptance.lua"),
+            include_str!("agentic_cli_mock_e2e/mag_source_reopen_provider.lua"),
+        )
+        .unwrap();
+    }
+
+    fn probe(dir: &Path, id: &str) -> Value {
+        let output = run(
+            dir,
+            &[
+                "--frontend",
+                "cli",
+                "--mode",
+                "yolo",
+                "--format",
+                "json",
+                "--resume",
+                id,
+                "--prompt",
+                "Preview and apply the authored workflow by path",
+            ],
+        );
+        serde_json::from_str(&success(&output)).unwrap()
+    }
+
+    fn messages(log: &str) -> impl Iterator<Item = Value> + '_ {
+        log.lines().filter_map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            row["payload"]
+                .as_str()
+                .map(|payload| serde_json::from_str(payload).unwrap())
+        })
+    }
+
+    let live = isolated_example("mag-source-live-");
+    stage_provider(&live);
+    let source = r#"import nefor.{ShellScriptParams, Timeout, compile_graph, script}
+compile_graph(script("authored-node", ShellScriptParams {
+  script: "printf original-on-disk",
+  cwd: ".",
+  timeout: Timeout.Seconds(10),
+}))
+"#;
+    let authored = run_with_env(
+        &live,
+        &[
+            "--frontend",
+            "cli",
+            "--mode",
+            "yolo",
+            "--format",
+            "json",
+            "--prompt",
+            "Write the authored workflow",
+        ],
+        &[("NEFOR_TEST_AUTHORED_MAG", source)],
+    );
+    let authored: Value = serde_json::from_str(&success(&authored)).unwrap();
+    let id = authored["session_id"].as_str().unwrap();
+    let sessions = Path::new("data/nefor/sessions");
+    let rel_log = sessions.join(format!("{id}.jsonl"));
+    let rel_workspace = sessions.join(id).join("mag/lead");
+    let live_source = live.join(&rel_workspace).join("authored.mag");
+    assert_eq!(fs::read_to_string(&live_source).unwrap(), source);
+    let seed = fs::read_to_string(live.join(&rel_log)).unwrap();
+    assert!(
+        messages(&seed).any(|env| {
+            env["body"]["kind"] == "lead-workflow.tool.invoke"
+                && env["body"]["name"] == "mag-write-file"
+                && env["body"]["args"]["file"] == "authored.mag"
+        }),
+        "session retains the authored write call"
+    );
+
+    let edited = source.replace("original-on-disk", "edited-on-disk");
+    fs::write(&live_source, &edited).unwrap();
+    let same_root = probe(&live, id);
+    let answer = same_root["answer"].as_str().unwrap();
+    let (preview, applied) = answer.split_once("\n---\n").unwrap();
+    assert!(
+        preview.contains("authored-node") && !preview.contains("[tool error]"),
+        "{preview}"
+    );
+    assert!(
+        applied.contains("edited-on-disk") && !applied.contains("[tool error]"),
+        "{applied}"
+    );
+    assert_eq!(fs::read_to_string(&live_source).unwrap(), edited);
+    fs::remove_dir_all(&live).unwrap();
+    assert!(!live_source.exists());
+
+    let cold = isolated_example("mag-source-file-only-");
+    stage_provider(&cold);
+    let cold_log = cold.join(&rel_log);
+    fs::create_dir_all(cold_log.parent().unwrap()).unwrap();
+    fs::write(&cold_log, &seed).unwrap();
+    let missing = probe(&cold, id);
+    assert_eq!(missing["session_id"], id);
+    assert!(
+        !cold.join(&rel_workspace).exists(),
+        "no source or manifest created on reopen or by-path calls"
+    );
+    let recorded = fs::read_to_string(cold_log).unwrap();
+    let appended = recorded.strip_prefix(&seed).unwrap();
+    for env in messages(appended) {
+        let body = &env["body"];
+        assert!(
+            !(env["from"] == "lead-workflow"
+                && matches!(
+                    body["kind"].as_str(),
+                    Some("mag.build" | "mag.load" | "mag.execute" | "mag.apply")
+                )),
+            "missing source must not reach compilation or execution: {env}"
+        );
+    }
+    let answer = missing["answer"].as_str().unwrap();
+    let (preview, applied) = answer.split_once("\n---\n").unwrap();
+    for (tool, feedback) in [("mag-preview", preview), ("mag-apply", applied)] {
+        assert!(
+            feedback.contains(&format!(
+                "[tool error] {tool}: source unavailable: authored.mag"
+            )),
+            "{feedback}"
+        );
+    }
+}
+
+#[test]
 fn terminating_mag_stops_a_real_action_and_settles_once() {
     let dir = isolated_example("direct-action-stop-");
     std::fs::write(dir.join("fixture-config/mock-provider/acceptance.lua"), r#"

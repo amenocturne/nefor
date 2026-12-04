@@ -3372,7 +3372,7 @@ do
 
   invoke_tool_with_metadata("agent-missing", "mag-preview", { file = "plan.mag" },
     node_call("mag-run-alpha", "reviewer.run-tool"))
-  assert_eq(tool_result("agent-missing").body.error, "mag-preview: file does not exist: plan.mag",
+  assert_eq(tool_result("agent-missing").body.error, "mag-preview: source unavailable: plan.mag",
     "a workspace that was never written is an ordinary missing file")
   assert_true(not nefor.fs.exists(session_dir .. "/runs/mag-run-alpha"),
     "reading does not create the folder")
@@ -3448,10 +3448,10 @@ do
   assert_eq(tool_result("alice-write").body.output.source_path, alice_dir .. "/secret.mag")
 
   invoke_tool_with_metadata("bob-preview", "mag-preview", { file = "secret.mag" }, bob)
-  assert_eq(tool_result("bob-preview").body.error, "mag-preview: file does not exist: secret.mag",
+  assert_eq(tool_result("bob-preview").body.error, "mag-preview: source unavailable: secret.mag",
     "another agent's file is not visible by name")
   invoke_tool_with_metadata("bob-apply", "mag-apply", { file = "secret.mag" }, bob)
-  assert_eq(tool_result("bob-apply").body.error, "mag-apply: file does not exist: secret.mag",
+  assert_eq(tool_result("bob-apply").body.error, "mag-apply: source unavailable: secret.mag",
     "another agent's file cannot be run by name")
   invoke_tool_with_metadata("bob-edit", "mag-write-file",
     { file = "secret.mag", old_string = "alice", new_string = "bob" }, bob)
@@ -3931,7 +3931,7 @@ do
       caller_id = other.capability_id, from = other.actor_id, invocation = other })
     local missing = find_call(decode_calls(), function(c)
       return c.body.kind == "tool.result" and c.body.id == "other-apply" end)
-    assert_eq(missing.body.error, "mag-apply: file does not exist: " .. refused.file,
+    assert_eq(missing.body.error, "mag-apply: source unavailable: " .. refused.file,
       "another node cannot apply a file from this node's workspace")
     assert_true(find_call(decode_calls(), function(c) return c.body.kind == "mag.load" end) == nil,
       "and nothing is compiled for it")

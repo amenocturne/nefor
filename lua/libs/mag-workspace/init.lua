@@ -234,7 +234,7 @@ end
 local function require_file(root, workspace, file)
   local path, path_error = resolve_file(root, workspace, file)
   if not path then return nil, path_error end
-  if not exists(path) then return nil, "file does not exist: " .. file end
+  if not exists(path) then return nil, "source unavailable: " .. file end
   return path
 end
 

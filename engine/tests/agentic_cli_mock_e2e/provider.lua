@@ -214,7 +214,7 @@ local function combine(request, last)
     if contains(content, "workflow_tree") and contains(content, "- note-taker") then
       return mock.tool_call("mag-preview", { file = MAG_FILE })
     end
-    if contains(content, "file does not exist: " .. MAG_FILE) then return mock.text(COMBINED_TEXT) end
+    if contains(content, "source unavailable: " .. MAG_FILE) then return mock.text(COMBINED_TEXT) end
   end
   return mock.error("unexpected tool result for combine from " .. tostring(last.name) .. ": " .. content)
 end

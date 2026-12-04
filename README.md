@@ -102,6 +102,17 @@ CLI requires an explicit prompt and prints the final whole-request answer, not
 intermediate acknowledgments. The session ID goes to stderr. See the
 [CLI reference](docs/reference/cli.md) for output, permission and exit contracts.
 
+A file-only session export (`<session-id>.jsonl`) carries the recorded history,
+including any recorded MAG write calls and file references. It is not a backup
+of authored workflows. The lead and delegated agents write separate files under
+`<sessions-root>/<session-id>/mag/` (`lead/` and `runs/`, respectively).
+Back up those workspace files separately if you want to keep the source.
+Reopening against the same sessions root leaves those files as they are,
+including any edits made outside Nefor. If you reopen from the session file
+alone and the workspace source is missing, `mag-preview` and `mag-apply` by
+path report `source unavailable`; they do not recreate or run the workflow
+from history.
+
 The example defaults to the deterministic `mock-plugin` / `mock-model`, so no
 credentials are needed. Edit the copied config to use a real provider, different
 tools, or different wiring:
