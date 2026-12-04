@@ -6,7 +6,7 @@ use crossterm::{
     style::{Print, ResetColor},
     terminal::{Clear, ClearType},
 };
-use nefor_protocol::private_executor::{ExecutorLoss, ExecutorWait};
+use nefor_protocol::private_executor::{Drain, ExecutorLoss, ExecutorWait, Settlement};
 use nefor_tui::{engine::Engine, error::TuiError};
 use std::io::{self, Write};
 
@@ -139,10 +139,20 @@ impl Parked {
             ExecutorWait::Signal(signal) => format!("Lua executor lost (OS signal {signal})."),
             ExecutorWait::Unknown => "Lua executor lost (OS wait unknown).".into(),
         };
+        let settlement = match self.loss.status.map(|status| status.settlement) {
+            Some(Settlement::Unresolved) => "Tracked settlement: unresolved.",
+            Some(Settlement::NoOutstanding) => "Tracked settlement: none outstanding.",
+            Some(Settlement::Unknown) | None => "Tracked settlement: unknown.",
+        };
+        let teardown = match self.loss.status.map(|status| status.drain) {
+            Some(Drain::Completed) => "Peer teardown: completed.",
+            Some(Drain::Forced) => "Peer teardown: forced.",
+            Some(Drain::Unknown) | None => "Peer teardown: unknown.",
+        };
         let recovery = if self.loss.allows_recovery() {
             "/new or /resume <session-id> (recorded history only; no retry)"
         } else {
-            "Recovery unavailable: no verified executor wait."
+            "Recovery unavailable for this generation."
         };
         queue!(
             tty,
@@ -152,12 +162,16 @@ impl Parked {
             MoveTo(0, 0),
             Print(reason),
             MoveTo(0, 2),
-            Print("Unconfirmed work and side effects may have occurred; outcomes are unknown."),
+            Print(teardown),
+            MoveTo(0, 3),
+            Print(settlement),
             MoveTo(0, 4),
+            Print("Unconfirmed work and side effects may have occurred; outcomes are unknown."),
+            MoveTo(0, 6),
             Print(recovery),
-            MoveTo(0, 5),
-            Print("/quit or Ctrl+C to exit."),
             MoveTo(0, 7),
+            Print("/quit or Ctrl+C to exit."),
+            MoveTo(0, 9),
             Print("> "),
             Print(&self.line)
         )?;

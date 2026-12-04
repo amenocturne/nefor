@@ -650,7 +650,13 @@ observation, no accepted finalization request, an unconfirmed request, an
 explicit no-journal confirmation, and a confirmed sync. The broker still
 publishes its observations when teardown is unconfirmed. Neither a persistence
 confirmation nor a selected exit code authorizes replacement: explicit recovery
-still requires an observed executor wait and completed drain.
+still requires an observed executor wait and completed drain. The report also
+records whether tracked settlement is unresolved, none remains outstanding, or
+no observation is available. Outstanding admitted Actions and prepared writes
+can remain unresolved after safe peer teardown and an actual executor wait.
+That observation is neither a result nor a journal receipt, and it neither
+permits nor blocks replacement. Explicit resume restores recorded history only;
+unknown work is never retried.
 The stock supervised config selects finalization and the prepared-write recorder
 on this role, with Actions draining limited to registered basic-tools and
 Git-worktree waiters that use canonical replies, not private read replies.

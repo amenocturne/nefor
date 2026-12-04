@@ -6,7 +6,7 @@ use std::{
 };
 
 use nefor_protocol::{
-    private_executor::{Drain, ExecutorWait, Persistence, Status},
+    private_executor::{Drain, ExecutorWait, Persistence, Settlement, Status},
     PluginName,
 };
 
@@ -27,7 +27,7 @@ impl RunReport {
     /// Preserve the independent observations when forwarding across the
     /// private broker-to-wrapper boundary. A boot error may still have a wait.
     pub fn status(&self) -> Status {
-        let (host_finished, wait, drain, persistence) = match &self.stop {
+        let (host_finished, wait, drain, settlement, persistence) = match &self.stop {
             Ok(BrokerStopReason::ExecutorEnded(end)) => (
                 end.host_finished,
                 end.outcome.as_ref(),
@@ -36,15 +36,23 @@ impl RunReport {
                 } else {
                     Drain::Completed
                 },
+                end.settlement,
                 end.persistence,
             ),
             Err(ConfigBootRunError::Boot(error)) => (
                 false,
                 error.outcome.as_ref(),
                 Drain::Unknown,
+                Settlement::Unknown,
                 Persistence::Unknown,
             ),
-            _ => (false, None, Drain::Unknown, Persistence::Unknown),
+            _ => (
+                false,
+                None,
+                Drain::Unknown,
+                Settlement::Unknown,
+                Persistence::Unknown,
+            ),
         };
         let wait = match wait {
             Some(ExitOutcome::CleanExit) => ExecutorWait::Exit(0),
@@ -57,6 +65,7 @@ impl RunReport {
             host_finished,
             wait,
             drain,
+            settlement,
             persistence,
         }
     }

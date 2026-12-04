@@ -71,6 +71,7 @@ actor.spawn {
         for _, env in ipairs(envs) do
             if env.body.kind == 'fixture.action_received' then
                 assert(mode ~= 'drain-action-live')
+                if mode == 'drain-action-executor-loss' then os.exit(29) end
                 shutdown()
             else
                 assert(not (mode ~= 'drain-action-live' and (env.body.kind == 'capability.result'

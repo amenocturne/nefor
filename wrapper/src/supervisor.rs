@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn report_preserves_observations_without_granting_replacement() {
         use nefor_protocol::private_executor::{
-            Drain, ExecutorLoss, ExecutorWait, Persistence, Status,
+            Drain, ExecutorLoss, ExecutorWait, Persistence, Settlement, Status,
         };
 
         let directory = tempfile::tempdir().unwrap();
@@ -735,6 +735,7 @@ mod tests {
                 wait,
                 drain,
                 persistence: Persistence::RequestedUnconfirmed,
+                settlement: Settlement::Unresolved,
             };
             fs::write(
                 &path,
@@ -766,6 +767,7 @@ mod tests {
             wait: ExecutorWait::Exit(0),
             drain: Drain::Completed,
             persistence: Persistence::Unknown,
+            settlement: Settlement::NoOutstanding,
         };
         for (persistence, expected) in [
             (Persistence::Unknown, None),
@@ -788,6 +790,13 @@ mod tests {
                 expected
             );
         }
+        let unresolved = Status {
+            settlement: Settlement::Unresolved,
+            persistence: Persistence::ConfirmedSynced,
+            ..complete
+        };
+        assert_eq!(unresolved.confirmed_shutdown(), None);
+        assert!(unresolved.allows_replacement());
         let legacy =
             r#"{"selected_status":0,"host_finished":true,"wait":{"exit":0},"drain":"completed"}"#;
         fs::write(&path, format!("{legacy}\n")).unwrap();
@@ -795,6 +804,9 @@ mod tests {
             recovery::read_status(&path).is_none(),
             "missing persistence"
         );
+        let missing_settlement = r#"{"selected_status":0,"host_finished":true,"wait":{"exit":0},"drain":"completed","persistence":"confirmed_synced"}"#;
+        fs::write(&path, format!("{missing_settlement}\n")).unwrap();
+        assert!(recovery::read_status(&path).is_none(), "missing settlement");
         fs::write(&path, serde_json::to_string(&complete).unwrap()).unwrap();
         assert!(
             recovery::read_status(&path).is_none(),

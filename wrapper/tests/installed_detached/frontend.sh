@@ -9,7 +9,7 @@ while IFS= read -r line; do
             printf '%s\n' "$line" | "$2" -ce '
                 .executor_lost as $lost
                 | select($lost.can_recover and $lost.status == {
-                    selected_status: null, host_finished: false, wait: {exit: 29}, drain: "completed", persistence: "not_requested"
+                    selected_status: null, host_finished: false, wait: {exit: 29}, drain: "completed", persistence: "not_requested", settlement: "no_outstanding"
                   })
                 | {generation: $lost.generation,
                    recover_session: {resume: "saved session", permission_mode: "auto", request_id: "loss-request"}}

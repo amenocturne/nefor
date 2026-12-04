@@ -30,6 +30,7 @@ def terminal():
         assert loss["status"] == {
             "wait": {"exit": 29}, "host_finished": False,
             "selected_status": None, "drain": "completed", "persistence": "not_requested",
+            "settlement": "no_outstanding",
         }, loss
         assert loss["can_recover"] is True
         show("executor exit 29; work outcome unknown")

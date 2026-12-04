@@ -51,6 +51,7 @@ mod unix {
 
     const TEST_LIMIT: Duration = Duration::from_secs(10);
 
+    const DRAIN_EXECUTOR_LOSS: &str = "drain-action-executor-loss";
     const DRAIN_INTERLEAVED: &str = "drain-action-interleaved";
     const DRAIN_RECEIPT_LOSS: &str = "drain-action-receipt-loss";
 
@@ -127,7 +128,7 @@ Some("owned-child-deadline") => {
                 #[cfg(feature = "private-executor")]
                 Some("private-session-finalization") => private_session_finalization().await,
                 Some("drain-action-witness") => action_drain_witness(None).await,
-                Some(mode @ (DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED)) => action_drain_witness(Some(mode)).await,
+                Some(mode @ (DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED | DRAIN_EXECUTOR_LOSS)) => action_drain_witness(Some(mode)).await,
                 Some("owned-drain-action-peer") => action_drain_peer().await,
                 Some("owned-shutdown-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
@@ -704,7 +705,7 @@ Some("owned-child-deadline") => {
         } else {
             None
         };
-        if mode != "drain-action-live" {
+        if !matches!(mode.as_str(), "drain-action-live" | DRAIN_EXECUTOR_LOSS) {
             send(json!({"kind":"fixture.action_received"}));
             assert!(read().is_empty(), "another dispatch before shutdown EOF");
         }
@@ -715,6 +716,13 @@ Some("owned-child-deadline") => {
             .unwrap()
             .write_all(b"written")
             .unwrap();
+        if mode == DRAIN_EXECUTOR_LOSS {
+            // The real executor exits only after the accepted effect. Withhold
+            // the terminal permanently, but allow the peer to drain normally.
+            send(json!({"kind":"fixture.action_received"}));
+            assert!(read().is_empty(), "another dispatch after executor loss");
+            std::process::exit(19);
+        }
         if matches!(mode.as_str(), "drain-action-claim" | "drain-action-invalid") {
             send(json!({"kind":"capability.result", "id":id, "output":"bad", "error":"also bad"}));
             send(
@@ -938,6 +946,7 @@ Some("owned-child-deadline") => {
 
     async fn action_drain_witness(selected: Option<&str>) {
         for mode in [
+            DRAIN_EXECUTOR_LOSS,
             "drain-action-live",
             "drain-action-cutoff",
             "drain-action-claim",
@@ -963,76 +972,93 @@ Some("owned-child-deadline") => {
                     Duration::from_secs(2),
                 );
                 tokio::pin!(run);
-                tokio::select! {
-                    result = &mut run => panic!("run stopped before mock peer release: {result:?}"),
-                    () = wait_for_marker(dir.path(), "reply-written") => {}
-                }
-                assert_eq!(
-                    std::fs::read_to_string(dir.path().join("effect")).unwrap(),
-                    "written"
-                );
                 let claim = dir.path().join("terminal-claims");
-                if mode == "drain-action-claim" {
+                if mode != DRAIN_EXECUTOR_LOSS {
                     tokio::select! {
-                        result = &mut run => panic!("run stopped before private Actions claim: {result:?}"),
-                        () = wait_for_marker(dir.path(), "terminal-receipt") => {}
+                        result = &mut run => panic!("run stopped before mock peer release: {result:?}"),
+                        () = wait_for_marker(dir.path(), "reply-written") => {}
                     }
+                    assert_eq!(
+                        std::fs::read_to_string(dir.path().join("effect")).unwrap(),
+                        "written"
+                    );
+                    if mode == "drain-action-claim" {
+                        tokio::select! {
+                            result = &mut run => panic!("run stopped before private Actions claim: {result:?}"),
+                            () = wait_for_marker(dir.path(), "terminal-receipt") => {}
+                        }
+                    }
+                    if mode == "drain-action-claim" {
+                        let journal = std::fs::read_dir(dir.path()).unwrap()
+                            .map(|entry| entry.unwrap().path())
+                            .find(|path| path.extension().is_some_and(|ext| ext == "jsonl")).unwrap();
+                        let text = std::fs::read_to_string(journal).unwrap();
+                        assert_eq!(text.matches("action.result").count(), 1, "receipt callback follows the Sessions sync, before peer release");
+                    }
+                    if mode == "drain-action-gap" {
+                        tokio::select! {
+                            result = &mut run => panic!("run stopped before gap was installed: {result:?}"),
+                            () = wait_for_marker(dir.path(), "terminal-claims") => {}
+                        }
+                        shared.lock().unwrap().event_log.push(LogEntry {
+                            historical: false,
+                            origin: Origin::Step,
+                            target: None,
+                            ts: Timestamp::now().to_iso8601(),
+                            payload: r#"{"type":"event","from":"fixture","body":{"kind":"fixture.missed"}}"#.into(),
+                        });
+                        std::fs::write(dir.path().join("gap-installed"), []).unwrap();
+                    }
+                    if mode == DRAIN_INTERLEAVED {
+                        tokio::select! {
+                            result = &mut run => panic!("run stopped before first receipt: {result:?}"),
+                            () = wait_for_marker(dir.path(), "terminal-receipt") => {}
+                        }
+                        std::fs::write(dir.path().join("release-exit-between"), []).unwrap();
+                        tokio::select! {
+                            result = &mut run => panic!("run stopped before interstitial exit: {result:?}"),
+                            () = async {
+                                loop {
+                                    if shared.lock().unwrap().event_log.iter().any(|row| {
+                                        let env: Value = serde_json::from_str(&row.payload).unwrap();
+                                        env["body"]["kind"] == "engine.plugin_process_terminated"
+                                            && env["body"]["plugin"] == "exit-between"
+                                    }) { break; }
+                                    tokio::task::yield_now().await;
+                                }
+                            } => {}
+                        }
+                        std::fs::write(dir.path().join("release-second"), []).unwrap();
+                        tokio::select! {
+                            result = &mut run => panic!("run stopped before second receipt: {result:?}"),
+                            () = async {
+                                while std::fs::read_to_string(dir.path().join("terminal-receipt")).unwrap().lines().count() != 2 {
+                                    tokio::task::yield_now().await;
+                                }
+                            } => {}
+                        }
+                    }
+                    std::fs::write(dir.path().join("peer-exit"), []).unwrap();
                 }
-                if mode == "drain-action-claim" {
-                    let journal = std::fs::read_dir(dir.path()).unwrap()
-                        .map(|entry| entry.unwrap().path())
-                        .find(|path| path.extension().is_some_and(|ext| ext == "jsonl")).unwrap();
-                    let text = std::fs::read_to_string(journal).unwrap();
-                    assert_eq!(text.matches("action.result").count(), 1, "receipt callback follows the Sessions sync, before peer release");
-                }
-                if mode == "drain-action-gap" {
-                    tokio::select! {
-                        result = &mut run => panic!("run stopped before gap was installed: {result:?}"),
-                        () = wait_for_marker(dir.path(), "terminal-claims") => {}
-                    }
-                    shared.lock().unwrap().event_log.push(LogEntry {
-                        historical: false,
-                        origin: Origin::Step,
-                        target: None,
-                        ts: Timestamp::now().to_iso8601(),
-                        payload: r#"{"type":"event","from":"fixture","body":{"kind":"fixture.missed"}}"#.into(),
-                    });
-                    std::fs::write(dir.path().join("gap-installed"), []).unwrap();
-                }
-                if mode == DRAIN_INTERLEAVED {
-                    tokio::select! {
-                        result = &mut run => panic!("run stopped before first receipt: {result:?}"),
-                        () = wait_for_marker(dir.path(), "terminal-receipt") => {}
-                    }
-                    std::fs::write(dir.path().join("release-exit-between"), []).unwrap();
-                    tokio::select! {
-                        result = &mut run => panic!("run stopped before interstitial exit: {result:?}"),
-                        () = async {
-                            loop {
-                                if shared.lock().unwrap().event_log.iter().any(|row| {
-                                    let env: Value = serde_json::from_str(&row.payload).unwrap();
-                                    env["body"]["kind"] == "engine.plugin_process_terminated"
-                                        && env["body"]["plugin"] == "exit-between"
-                                }) { break; }
-                                tokio::task::yield_now().await;
-                            }
-                        } => {}
-                    }
-                    std::fs::write(dir.path().join("release-second"), []).unwrap();
-                    tokio::select! {
-                        result = &mut run => panic!("run stopped before second receipt: {result:?}"),
-                        () = async {
-                            while std::fs::read_to_string(dir.path().join("terminal-receipt")).unwrap().lines().count() != 2 {
-                                tokio::task::yield_now().await;
-                            }
-                        } => {}
-                    }
-                }
-                std::fs::write(dir.path().join("peer-exit"), []).unwrap();
                 let stop = run.await.unwrap();
                 let BrokerStopReason::ExecutorEnded(outcome) = stop else { panic!("{stop:?}"); };
-                let should_finish = !matches!(mode, "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-invalid" | "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
+                let should_finish = !matches!(mode, DRAIN_EXECUTOR_LOSS | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-invalid" | "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
                 assert_eq!(outcome.host_finished, should_finish, "{mode}: {outcome:?}");
+                if mode == DRAIN_EXECUTOR_LOSS {
+                    use nefor::ncp::private_broker::RunReport;
+                    use nefor_protocol::private_executor::{Drain, ExecutorWait, Persistence, Settlement};
+                    assert!(!dir.path().join("reply-written").exists());
+                    let report = RunReport {
+                        requested_status: None,
+                        stop: Ok(BrokerStopReason::ExecutorEnded(outcome.clone())),
+                    }.status();
+                    assert_eq!(report.wait, ExecutorWait::Exit(29));
+                    assert_eq!(report.drain, Drain::Completed);
+                    assert_eq!(report.settlement, Settlement::Unresolved);
+                    assert_eq!(report.persistence, Persistence::NotRequested);
+                    assert_eq!(report.confirmed_shutdown(), None);
+                    assert!(report.allows_replacement());
+                }
                 if mode == "drain-action-deadline" {
                     assert!(outcome.forced);
                 }
@@ -1168,7 +1194,7 @@ Some("owned-child-deadline") => {
                     Vec::new()
                 };
                 drop(state);
-                if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED | "drain-action-gap" | "drain-action-deadline") {
+                if matches!(mode, DRAIN_EXECUTOR_LOSS | "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED | "drain-action-gap" | "drain-action-deadline") {
                     reopen_action_journal(dir.path(), &journal_path, &journal_text, result_payloads).await;
                 }
 
@@ -2163,6 +2189,7 @@ Some("owned-child-deadline") => {
                 connection,
                 host_finished: false,
                 persistence: nefor_protocol::private_executor::Persistence::NotRequested,
+                settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::CleanExit),
                 forced: false,
             })
@@ -2287,6 +2314,7 @@ Some("owned-child-deadline") => {
                 connection,
                 host_finished: false,
                 persistence: nefor_protocol::private_executor::Persistence::NotRequested,
+                settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::ExitCode(23)),
                 forced: false,
             })
@@ -2366,6 +2394,7 @@ Some("owned-child-deadline") => {
                 connection,
                 host_finished: false,
                 persistence: nefor_protocol::private_executor::Persistence::NotRequested,
+                settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
                 forced: true,
             })

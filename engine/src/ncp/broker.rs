@@ -12,7 +12,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use nefor_protocol::prepared_write_drain as write_drain;
-use nefor_protocol::private_executor::Persistence;
+use nefor_protocol::private_executor::{Persistence, Settlement};
 use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -587,9 +587,33 @@ struct ConfigRuntime {
     actions: ActionRegistrations,
     prepared_writes: PreparedWrites,
     settlement_incomplete: bool,
+    settlement_unresolved_on_stop: bool,
 }
 
 impl ConfigRuntime {
+    fn has_unresolved_settlement(&self, shutdown: &VoluntaryShutdown) -> bool {
+        self.settlement_unresolved_on_stop
+            || self.drain_incomplete()
+            || self
+                .actions
+                .pending
+                .values()
+                .any(|entry| entry.scope.drain_terminal)
+            || !self.actions.ready.is_empty()
+            || self.actions.offered.is_some()
+            || !self.prepared_writes.pending.is_empty()
+            || !self.prepared_writes.offered.is_empty()
+            || !self.prepared_writes.authored.is_empty()
+            || self.prepared_writes.recording.is_some()
+            || matches!(
+                shutdown,
+                VoluntaryShutdown::Awaiting {
+                    actions: ActionDrain::AwaitingReceiptConsumption(_),
+                    ..
+                }
+            )
+    }
+
     fn drain_incomplete(&self) -> bool {
         self.settlement_incomplete || self.actions.incomplete || self.prepared_writes.incomplete
     }
@@ -1238,6 +1262,7 @@ pub struct ExecutorRunOutcome {
     /// Neither a zero exit nor EOF supplies this evidence.
     pub host_finished: bool,
     pub persistence: Persistence,
+    pub settlement: Settlement,
 
     /// Identity of this launch's stdio connection, assigned by the broker.
     pub connection: ConnectionId,
@@ -1516,6 +1541,14 @@ impl Broker {
                 outcome: executor.outcome,
                 host_finished: matches!(executor.shutdown, VoluntaryShutdown::Finished(_)),
                 persistence: executor.shutdown.persistence(),
+                settlement: match executor.config_runtime {
+                    Some(state) if state.has_unresolved_settlement(&executor.shutdown) => {
+                        Settlement::Unresolved
+                    }
+                    Some(_) => Settlement::NoOutstanding,
+                    // The embedded executor test/ownership path has no scoped broker registrations.
+                    None => Settlement::NoOutstanding,
+                },
                 forced: stop == BrokerStopReason::ForcedShutdown,
             }),
             None => stop,
@@ -2914,6 +2947,7 @@ impl Broker {
         executor.last_append_id = Some(request_id);
         let outcome = if decision.record {
             if Instant::now() >= deadline {
+                state.settlement_unresolved_on_stop = true;
                 return;
             }
             match append_step(&self.shared, None, payload, &ts) {
@@ -3169,11 +3203,16 @@ impl Broker {
     }
 
     fn forget_action_peer(&mut self, id: ConnectionId) {
-        if let Some(state) = self
-            .executor
-            .as_mut()
-            .and_then(|executor| executor.config_runtime.as_mut())
-        {
+        if let Some(executor) = self.executor.as_mut() {
+            let Some(state) = executor.config_runtime.as_mut() else {
+                return;
+            };
+            if executor.connection == id {
+                // The admitted prefix has been handled. Preserve what is still
+                // outstanding before releasing peer-bound scopes; never deliver it again.
+                state.settlement_unresolved_on_stop |=
+                    state.has_unresolved_settlement(&executor.shutdown);
+            }
             state.actions.forget_peer(id);
             state.prepared_writes.forget_peer(id);
         }
@@ -3856,6 +3895,7 @@ mod tests {
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
+                settlement: Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::CleanExit),
                 forced: false,
             })
@@ -3906,6 +3946,7 @@ mod tests {
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
+                settlement: Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
                 forced: true,
             })
@@ -3982,6 +4023,7 @@ mod tests {
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
+                settlement: Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
                 forced: false,
             })
@@ -4031,6 +4073,7 @@ mod tests {
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
+                settlement: Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::ExitCode(23)),
                 forced: true,
             })
@@ -4071,6 +4114,7 @@ mod tests {
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
+                settlement: Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::ExitCode(17)),
                 forced: false,
             })
@@ -4097,6 +4141,7 @@ mod tests {
                 connection,
                 host_finished: false,
                 persistence: Persistence::NotRequested,
+                settlement: Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::ExitCode(31)),
                 forced: false,
             })

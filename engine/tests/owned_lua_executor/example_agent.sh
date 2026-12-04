@@ -75,7 +75,7 @@ for format in text json; do
         run "detached-$format" "$format" 'translate hello to japanese' 0 \
             "$engine" --private-generation-v1 "$revision" "$example" "$stage/detached-$format/data" -- 0>"$report"
         test "$(wc -l < "$report")" -eq 1
-        jq -e '. == {selected_status: 0, host_finished: true, wait: {exit: 0}, drain: "completed", persistence: "not_requested"}' "$report" >/dev/null
+        jq -e '. == {selected_status: 0, host_finished: true, wait: {exit: 0}, drain: "completed", persistence: "not_requested", settlement: "no_outstanding"}' "$report" >/dev/null
     else
         run "detached-$format" "$format" 'translate hello to japanese' 0 "$fixture" example-agent "$example/init.lua" "$engine"
     fi

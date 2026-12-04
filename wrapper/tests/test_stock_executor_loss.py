@@ -29,9 +29,14 @@ def generation():
                        session_id='fixture-new' if request_id else 'fixture-old')
         if request_id:
             assert request_id.startswith('executor-recovery-'), request_id
-            assert tail == ['--mode', 'safe'], tail
-            opening['request_id'] = request_id
+            assert tail == ['--resume', 'fixture-old', '--mode', 'safe'], tail
+            opening.update(request_id=request_id, session_id=tail[1], from_resume=True,
+                           resume_id='fixture-resume')
         send(opening)
+        if request_id:
+            send(dict(kind='sessions.resume_done', producer_id=opening['producer_id'],
+                      session_id=opening['session_id'], request_id=request_id,
+                      resume_id=opening['resume_id'], replayed=0))
         with conn.makefile() as lines:
             for line in lines:
                 frame = json.loads(line)
@@ -47,7 +52,7 @@ def generation():
         if request_id or tail != ['unknown']:
             status = dict(wait={'exit': 0 if request_id else 29}, host_finished=bool(request_id),
                           selected_status=0 if request_id else None, drain='completed',
-                          persistence='not_requested')
+                          persistence='not_requested', settlement='no_outstanding' if request_id else 'unresolved')
             Path(os.environ['NEFOR_PRIVATE_EXECUTOR_REPORT']).write_text(json.dumps(status) + '\n')
     return 0 if request_id else 19
 
@@ -72,9 +77,11 @@ def main(wrapper, tui, driver, work):
         known = variant == 'recover'
         steps = [wait('Welcome to the example config!'), *submit('lose fixture', 'paste'),
                  wait('Lua executor lost (OS exit 29).' if known else 'Lua executor lost (OS wait unknown).'),
-                 wait('outcomes are unknown.'), *submit('blocked prompt'), *submit('/new', 'paste')]
+                 wait('Tracked settlement: unresolved.' if known else 'Tracked settlement: unknown.'),
+                 wait('Peer teardown: completed.' if known else 'Peer teardown: unknown.'),
+                 wait('outcomes are unknown.'), *submit('blocked prompt'), *submit('/resume fixture-old', 'paste')]
         if known:
-            steps += [*submit('/new'), wait('Waiting for provider status…'), *submit('/quit', 'paste')]
+            steps += [*submit('/resume fixture-old'), wait('Waiting for provider status…'), *submit('/quit', 'paste')]
         else:
             steps += [*submit('/new'), wait('Recovery unavailable'), *submit('/quit')]
         steps += [dict(kind='wait_exit', timeout_ms=10000), dict(kind='assert_exit_code', expected=0)]
@@ -88,7 +95,7 @@ def main(wrapper, tui, driver, work):
         subprocess.run([driver, 'run-script', scenario, '--artifacts-dir', artifacts], env=env,
                        check=True, timeout=50)
         starts = [json.loads(row) for row in (root / 'starts').read_text().splitlines()]
-        assert starts == ([[variant], ['--mode', 'safe']] if known else [[variant]]), starts
+        assert starts == ([[variant], ['--resume', 'fixture-old', '--mode', 'safe']] if known else [[variant]]), starts
         inputs = [json.loads(row) for row in (root / 'inputs').read_text().splitlines()]
         assert [x['input']['text'] for x in inputs if x.get('input', {}).get('kind') == 'chat.input.submit'] == ['lose fixture']
         assert not any('next_session' in row for row in inputs), inputs
