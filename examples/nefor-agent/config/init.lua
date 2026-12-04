@@ -18,7 +18,11 @@ local function read_local_options()
   if not path then return {} end
   local chunk, err = loadfile(path)
   if not chunk then return nil, { code = "invalid_local_config", message = err } end
-  local options = chunk()
+  local ok, options = pcall(chunk)
+  if not ok then
+    local detail = type(options) == "string" and options or ("threw a " .. type(options) .. " error")
+    return nil, { code = "invalid_local_config", message = path .. ": " .. detail }
+  end
   if type(options) ~= "table" then
     return nil, { code = "invalid_local_config", message = path .. ": must return a table" }
   end

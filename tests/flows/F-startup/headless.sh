@@ -44,6 +44,13 @@ printf 'return false\n' > "$local_config"
 flow_assert F-startup-06 reject_local_config
 flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: must return a table" broken.err
 
+printf 'error("local override rejected", 0)\n' > "$local_config"
+flow_assert F-startup-06 reject_local_config
+flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: local override rejected" broken.err
+printf 'error(setmetatable({}, { __tostring = function() error("unexpected coercion") end }))\n' > "$local_config"
+flow_assert F-startup-06 reject_local_config
+flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: threw a table error" broken.err
+
 # The normal runs above use the real example agent's wiring. Remove just the
 # mock provider's selection callback from the disposable copy and boot again.
 printf 'return {}\n' > "$NEFOR_CONFIG_DIR/config/local.lua"
