@@ -6992,7 +6992,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     use std::fs;
 
     fn stage_actor_probe(dir: &Path, phase: &str) {
-        if phase == "cold" {
+        if matches!(phase, "cold" | "rewind") {
             stage_provider_history_cold_import(dir, true);
         }
         let config = dir.join("fixture-config");
@@ -7055,6 +7055,17 @@ end }
 
     fn report(dir: &Path) -> Value {
         read_json(dir, "actor-observation.json")
+    }
+
+    fn assert_passive(observation: &Value, phase: &str) {
+        assert_eq!(observation["submitted"], 0, "{phase}");
+        for field in ["effects", "native_work"] {
+            assert!(
+                observation[field].as_object().unwrap().is_empty(),
+                "{phase}: {field}: {}",
+                observation[field]
+            );
+        }
     }
 
     fn open_from_log(
@@ -7122,6 +7133,7 @@ end }
         .unwrap()
         .contains_key("mock-plugin"));
     assert_eq!(live["effects"]["conversation.provider.invoke"], 1);
+    assert_eq!(live["native_work"]["mock-plugin.completion.request"], 1);
     let mut differences = Vec::new();
     for phase in ["framed", "cold"] {
         let (dir, resumed) =
@@ -7227,7 +7239,7 @@ end }
         &relative_log,
         &continued_log,
         id,
-        "cold",
+        "rewind",
         "must never be submitted",
     );
     success(&reopened);
@@ -7247,7 +7259,95 @@ end }
         &reopened["manager"]["conversations"][conversation]["context"]["messages"],
         &expected,
     );
+
+    // Rewind the second real user turn. The first turn must remain in model
+    // context, and the manager must retain the now off-head edit target.
+    let rewound = read_json(&dir, "actor-after-rewind.json");
+    assert_passive(&rewound, "live rewind");
+    assert_eq!(rewound["manager"]["active"], conversation);
+    let pre = &reopened["manager"]["conversations"][conversation];
+    let before = &rewound["manager"]["conversations"][conversation];
+    let target = pre["projection"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "user" && message["text"] == prompt)
+        .unwrap();
+    assert_eq!(before["projection"]["pending_edit"]["text"], prompt);
+    assert!(target["history_id"]
+        .as_array()
+        .is_some_and(|path| !path.is_empty()));
+    assert_eq!(
+        before["projection"]["pending_edit"]["source_history_id"],
+        target["history_id"]
+    );
+    assert_ne!(
+        before["context"]["history_id"],
+        pre["context"]["history_id"]
+    );
+    assert_eq!(before["context"]["history_id"], live_context["history_id"]);
+    assert_eq!(before["watermark"], pre["watermark"].as_u64().unwrap() + 1);
+    assert_eq!(before["watermark"], rewound["rewind_sequence"]);
+    assert_eq!(
+        rewound["manager_reply"]["kind"],
+        "conversation.context.snapshot"
+    );
+    assert_eq!(rewound["manager_reply"]["found"], true);
+    assert_eq!(rewound["manager_reply"]["conversation_id"], conversation);
+    assert_eq!(
+        rewound["manager_reply"]["context"]["watermark"],
+        before["watermark"]
+    );
+    assert_semantic_messages(
+        &rewound["manager_reply"]["context"]["messages"],
+        &expected[..2],
+    );
+
+    let rewound_log = fs::read(dir.join(&relative_log)).unwrap();
+    assert!(rewound_log.starts_with(&continued_log) && rewound_log.len() > continued_log.len());
     fs::remove_dir_all(dir).unwrap();
+    for phase in ["framed", "cold"] {
+        let (dir, output) = open_from_log(
+            &relative_log,
+            &rewound_log,
+            id,
+            phase,
+            "must never be submitted",
+        );
+        success(&output);
+        let actual = report(&dir);
+        assert_eq!(actual["session_id"], id);
+        assert_ne!(actual["producer_id"], rewound["producer_id"]);
+        assert_eq!(actual["from_import"], phase == "cold");
+        assert_passive(&actual, phase);
+        assert_eq!(actual["manager"]["active"], conversation, "{phase}");
+        let reply = &actual["manager_reply"];
+        let fresh_id = format!(
+            "fixture.context:{}",
+            actual["producer_id"].as_str().unwrap()
+        );
+        assert!(!rewound_log
+            .windows(fresh_id.len())
+            .any(|window| window == fresh_id.as_bytes()));
+        assert_eq!(reply["request_id"], fresh_id, "{phase}");
+        assert_eq!(
+            reply["kind"], "conversation.context.snapshot",
+            "{phase}: {reply}"
+        );
+        assert_eq!(reply["found"], true, "{phase}: {reply}");
+        assert_eq!(reply["conversation_id"], conversation, "{phase}");
+        assert_eq!(
+            reply["context"], rewound["manager_reply"]["context"],
+            "{phase}: rewound context"
+        );
+        let restored = &actual["manager"]["conversations"][conversation];
+        assert_eq!(restored["watermark"], before["watermark"], "{phase}");
+        assert_eq!(
+            restored["projection"]["pending_edit"], before["projection"]["pending_edit"],
+            "{phase}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn assert_semantic_messages(messages: &Value, expected: &[(&str, &str)]) {
         let messages: Vec<_> = messages

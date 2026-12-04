@@ -17,12 +17,13 @@ local provider_history = require('libs.provider-history')
 local copy = require('nefor.json_copy').copy
 local actors, physical, history = {}, {}, {}
 local registrations, effects, lead_hosts = {}, {}, {}
+local native_work = {}
 local provider_at_probe = {}
 local resume_ready, lead_ready, probe_sent = false, false, false
 local opening, opened, ready, expected_opening
 local effects_at_submission
 local finish_observation
-local context_request_id, manager_reply
+local context_request_id, manager_reply, rewind_sequence
 local submitted = 0
 local latest_history
 local spawn_actor, spawn_physical = actor.spawn, nefor.plugins.spawn
@@ -35,6 +36,25 @@ nefor.plugins.spawn = function(spec)
   spawn_physical(spec)
   assert(not physical[spec.name])
   physical[spec.name] = true
+end
+local deliver = nefor.engine.deliver
+nefor.engine.deliver = function(peer, payload)
+  local env = nefor.json.decode(payload)
+  local kind = type(env.body) == 'table' and env.body.kind
+  if type(kind) == 'string' and (kind:match('%.completion%.request$') or kind:match('%.compact%.request$')
+      or kind == tool_protocol.capability_invoke.kind or tool_protocol.has_addressed_kind(kind, tool_protocol.capability_invoke)
+      or tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) or kind == tool_protocol.invoke.kind) then
+    native_work[kind] = (native_work[kind] or 0) + 1
+  end
+  return deliver(peer, payload)
+end
+
+local function query_context(label)
+  manager_reply = nil
+  context_request_id = label .. ':' .. assert(actors.sessions.producer_id())
+  emit('fixture', 'conversation-manager', conversation_protocol.context_request {
+    request_id = context_request_id, scope = 'active_lead',
+  })
 end
 local new_history = provider_history.new
 provider_history.new = function(...)
@@ -62,10 +82,7 @@ providers.spawn_spec = function(name, ...)
         provider_at_probe[name] = true
         for peer in pairs(history) do if not provider_at_probe[peer] then return end end
         nefor.engine.defer(function()
-          context_request_id = 'fixture.context:' .. assert(actors.sessions.producer_id())
-          emit('fixture', 'conversation-manager', conversation_protocol.context_request {
-            request_id = context_request_id, scope = 'active_lead',
-          })
+          query_context('fixture.context')
         end)
       end
     end
@@ -103,12 +120,32 @@ local function inspect(path)
   assert(f:write(nefor.json.encode({ session_id = recorder.current_id(), producer_id = recorder.producer_id(),
     actors = roster, native_peers = physical, source_tools = source_tools, registrations = registrations,
     manager = { active = active, conversations = conversations }, loop = { history = loop.history(), selection = loop.model_snapshot() },
-    manager_reply = manager_reply, provider_contexts = local_context, effects = effects, lead_hosts = lead_hosts, submitted = submitted, effects_at_submission = effects_at_submission }), '\n'))
+    manager_reply = manager_reply, provider_contexts = local_context, effects = effects, lead_hosts = lead_hosts, submitted = submitted, effects_at_submission = effects_at_submission,
+    from_import = opening and opening.from_import == true, native_work = native_work, rewind_sequence = rewind_sequence }), '\n'))
   assert(f:close())
 end
 
 finish_observation = function()
+  if mode == 'rewind' and rewind_sequence then
+    inspect('actor-after-rewind.json')
+    emit('fixture', 'sessions', sessions.flush_requested { request_id = 'fixture.rewind.flush' })
+    return
+  end
   inspect()
+  if mode == 'rewind' then
+    local manager = actors['conversation-manager']._internals
+    local active = assert(manager.active_conversation_id())
+    local projection = assert(manager.reader():conversation(active))
+    local target
+    for _, message in ipairs(projection.messages) do
+      if message.role == 'user' then target = message end
+    end
+    emit('fixture', 'conversation-manager', conversation_protocol.rewind_request {
+      request_id = 'fixture.rewind', conversation_id = active, expected_head = projection.history_head,
+      message_id = assert(target).id,
+    })
+    return
+  end
   if mode == 'continue' then
     ready = true
     emit('fixture', nil, { kind = 'fixture.owners_observed' })
@@ -151,6 +188,18 @@ nefor.bus.on_event('*', function(row)
     assert(not manager_reply, 'duplicate reply to fresh context request')
     manager_reply = copy(b)
     nefor.engine.defer(finish_observation)
+  end
+  if mode == 'rewind' and b.request_id == 'fixture.rewind' and decoded.decoded.from == 'conversation-manager' then
+    if b.kind == conversation_protocol.rewind_rejected.kind then
+      nefor.engine.shutdown { code = 1, reason = 'fixture rewind rejected: ' .. tostring(b.code), grace_ms = 100 }
+    elseif b.kind == conversation_protocol.rewind_committed.kind then
+      rewind_sequence = assert(b.sequence)
+      nefor.engine.defer(function() query_context('fixture.rewound-context') end)
+    end
+  elseif mode == 'rewind' and b.kind == sessions.flush_done.kind and b.request_id == 'fixture.rewind.flush'
+      and decoded.decoded.from == 'sessions' and b.producer_id == actors.sessions.producer_id()
+      and b.session_id == opening.session_id then
+    nefor.engine.shutdown { code = b.error and 1 or 0, reason = b.error and b.error.message or 'fixture rewind flushed', grace_ms = 100 }
   end
   if b.kind == tool_protocol.registered.kind and decoded.decoded.from == 'tool-gate' then
     registrations = {}
