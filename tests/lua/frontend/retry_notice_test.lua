@@ -77,6 +77,17 @@ for _, bad in ipairs { report('other'), report('round', { event = 'retry_decisio
   report('round', { delay_ms = -1 }), report('round', { provider = 'another' }) } do
   spec.to_plugin({ bad })
 end
+-- Finite but unreasonably large durations must not wrap on the TUI clock.
+assert(project(report('round', { delay_ms = math.maxinteger - 1500 })) == nil)
+local display_limit = (1 << 53) - 1
+local edge = assert(project(report('round', { delay_ms = display_limit - 1500 }))).body
+assert(edge.ttl_ms == display_limit)
+local widget = assert(loadfile(root .. '/plugins/nefor-tui/lua/widget/toast.lua'))()
+local clock = 42000
+local entry = { started_at_ms = clock, ttl_ms = edge.ttl_ms }
+assert(not widget.is_expired(entry, clock))
+assert(widget.is_expired(entry, clock + display_limit))
+
 local wrong_source, directed, saved = report('round'), report('round'), report('round')
 wrong_source.from = 'another'; directed.original_broadcast_step = false; saved.replay = true
 spec.to_plugin({ wrong_source, directed, saved })

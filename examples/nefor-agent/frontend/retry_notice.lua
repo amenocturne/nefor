@@ -5,6 +5,11 @@ local chat = require("nefor.chat_protocol")
 
 local M = {}
 
+-- Keep the display duration in the exact JSON integer range, with ample
+-- headroom for the TUI to add its process-relative clock without wrapping.
+local MAX_DISPLAY_TTL_MS = (1 << 53) - 1
+local DISPLAY_GRACE_MS = 1500
+
 function M.is_report(body)
   return type(body) == "table" and body.kind == provider.event_reported.kind
 end
@@ -14,14 +19,14 @@ function M.eligible(body)
   return body.event == "retry" and (body.phase == "attempt" or body.phase == "round")
     and type(body.request_id) == "string" and body.request_id ~= ""
     and type(body.message) == "string" and body.message ~= ""
-    and type(delay) == "number" and delay >= 0 and delay <= math.maxinteger - 1500
+    and type(delay) == "number" and delay >= 0 and delay <= MAX_DISPLAY_TTL_MS - DISPLAY_GRACE_MS
 end
 
 function M.toast(body)
   if not M.eligible(body) then return end
   return chat.toast {
     id = body.request_id, request_id = body.request_id, provider = body.provider,
-    text = body.message, level = "warn", ttl_ms = body.delay_ms + 1500,
+    text = body.message, level = "warn", ttl_ms = body.delay_ms + DISPLAY_GRACE_MS,
   }
 end
 
