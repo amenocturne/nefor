@@ -1775,6 +1775,31 @@ function M.present_cold_conversation(state, projection_state)
   return present_conversation(state, projection_state, conversation_projection.present_cold(projection_state))
 end
 
+function M.fold_cold_transcript(state, msg)
+  if msg.kind == chat_protocol.graph_result_appended.kind then
+    return (handle_graph_result_append(msg, state))
+  end
+  local projection_state, actions = conversation_projection.fold_cold_ordered(state.conversation_projection, msg)
+  return present_conversation(state, projection_state, actions)
+end
+
+function M.present_cold_transcript(state, staged)
+  -- The saved prefix can end during a turn. Flush visible blocks without
+  -- fabricating a terminal event or making an old turn active again.
+  staged = transcript.flush_graph_results(staged)
+  local entries = {}
+  for i, entry in ipairs(staged.entries) do
+    if entry.reasoning and entry.reasoning.streaming then entry = Entry.finalize_reasoning(entry) end
+    entries[i] = entry.streaming and Entry.finalize(entry) or entry
+  end
+  return shallow_merge(state, {
+    entries = entries,
+    conversation_id = staged.conversation_id or NIL_SENTINEL,
+    conversation_projection = staged.conversation_projection,
+    current_context_tokens = staged.current_context_tokens or NIL_SENTINEL,
+  })
+end
+
 local function handle_conversation_event(msg, state)
   if msg.session_id ~= nil and state.session_id ~= nil
       and msg.session_id ~= state.session_id then return state, {} end

@@ -4,6 +4,8 @@
 
 local event = require("core.event")
 local conversation = require("nefor.conversation_protocol")
+local chat = require("nefor.chat_protocol")
+local screen = "nefor-tui"
 local session = require("nefor.session_protocol")
 local replay = require("libs.sessions.replay")
 local images = require("libs.conversation-manager.image-occurrences")
@@ -25,6 +27,30 @@ local function wire_event(fact)
     return images.recorded_event(fact)
   end
   return fact
+end
+
+-- The workflow emitted this receipt for the screen, not as a raw MAG terminal.
+-- Copy only what the result block renders; never read the artifact it names.
+local function saved_graph_result(row, message, correlation)
+  local b = message.body
+  if row.target ~= screen or message.decoded.from ~= "engine"
+      or message.kind ~= chat.graph_result_appended.kind or b._restore ~= nil
+      or type(b.run_id) ~= "string" or b.run_id == "" or type(b.status) ~= "string" then return end
+  local nodes = {}
+  for _, node in ipairs(type(b.nodes) == "table" and b.nodes or {}) do
+    if type(node) == "table" and type(node.id) == "string" then
+      nodes[#nodes + 1] = { id = node.id, role = type(node.role) == "string" and node.role or nil }
+    end
+  end
+  local body = chat.graph_result_appended {
+    _restore = correlation, run_id = b.run_id, status = b.status, nodes = nodes,
+    duration_ms = type(b.duration_ms) == "number" and b.duration_ms or nil,
+  }
+  for _, key in ipairs { "run_name", "invocation_label", "invocation_kind", "error" } do
+    if type(b[key]) == "string" then body[key] = b[key] end
+  end
+  if type(b.output) == "string" and b.output:sub(1, 13) == "output_path: " then body.output = b.output end
+  return body
 end
 
 -- Prepare the private view of the same rows the recorder will seed. The
@@ -50,14 +76,17 @@ function M.prepare(rows, opening, done, json_null, prepare)
   local last
   last, err = prepare(frame(done))
   if not last then return nil, ("private resume completion rejected at session line %d: %s"):format(#rows + 1, err) end
-  local frames = { first }
+  local frames, first_graph_line = { first }, nil
   local observe_notice = recorded_notices.reader(opening.body.session_id, json_null)
   for index, row in ipairs(rows) do
-    if replay.broadcast_step(row, json_null) then
+    if replay.broadcast_step(row, json_null) or (row.origin == "step" and row.target == screen) then
       local message = event.decode(row)
       if message and message.decoded.type == "event" then
         local body
-        if message.decoded.from == "conversation-manager" and message.kind == conversation.fact_recorded.kind
+        if row.target == screen then
+          body = saved_graph_result(row, message, correlation)
+          if body then first_graph_line = first_graph_line or index + 1 end
+        elseif message.decoded.from == "conversation-manager" and message.kind == conversation.fact_recorded.kind
             and not message.body.duplicate then
           body = conversation.fact_recorded {
             _restore = correlation, session_id = message.body.session_id, event = wire_event(message.body.event),
@@ -75,6 +104,15 @@ function M.prepare(rows, opening, done, json_null, prepare)
         end
       end
     end
+  end
+  if first_graph_line then
+    local marker, reason = prepare(frame({ from = "frontend", ts = opening.ts }, {
+      kind = restore.graph_timeline, _restore = correlation,
+    }))
+    if not marker then
+      return nil, ("private graph timeline rejected at session line %d: %s"):format(first_graph_line, reason)
+    end
+    table.insert(frames, 2, marker)
   end
   frames[#frames + 1] = last
   local completed_at = done.ts

@@ -264,7 +264,7 @@ local function snapshot_actions(state, projection, actions)
   end
 end
 
-local function fold_recorded(facts, body, cold)
+local function fold_recorded(facts, body, cold, ordered)
   if body.duplicate then return end
   local event = body.event
   local id = event.conversation_id
@@ -287,13 +287,14 @@ local function fold_recorded(facts, body, cold)
     by_sequence[event.sequence] = tool_text
     facts.tool_text[id] = by_sequence
   end
-  if not cold and event.kind == "rewind_committed" then
+  if (not cold or ordered) and event.kind == "rewind_committed" then
     -- Replay can deliver later facts before this rewind's projection marker.
     -- Capture the branch at the fact, not at marker delivery.
     local rewinds = facts.rewinds[id] or {}
     rewinds[event.sequence] = canonical_projection.transcript(folded)
     facts.rewinds[id] = rewinds
   end
+  return folded, event
 end
 
 function M.fold_cold(state, body)
@@ -492,6 +493,24 @@ function M.reduce(previous, body)
     complete_tool_message(actions, message)
   end
   return state, actions
+end
+
+-- Facts already arrived in log order on the prepared private channel. Derive
+-- the same display changes locally; never publish them or replay provider work.
+function M.fold_cold_ordered(state, body)
+  local folded, event = fold_recorded(state.facts, body, true, true)
+  if not event then return state, {} end
+  if event.kind == "active_selected" then
+    local next_state, actions = M.reduce(state, conversation_protocol.active_changed { conversation_id = event.conversation_id })
+    if next_state ~= state then snapshot_actions(next_state, canonical_projection.transcript(folded), actions) end
+    return next_state, actions
+  end
+  if event.kind == "context_compaction_requested" then return state, {} end
+  return M.reduce(state, conversation_protocol.projection_delta {
+    conversation_id = event.conversation_id,
+    sequence = event.sequence,
+    change = canonical_projection.change(folded, event),
+  })
 end
 
 return M

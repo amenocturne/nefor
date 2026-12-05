@@ -35,7 +35,9 @@ local function present_notices(state, notices)
 end
 
 local function present(state, pending)
-  return present_notices(controller.present_cold_conversation(state, pending.projection), pending.notices)
+  local screen = pending.timeline and controller.present_cold_transcript(state, pending.timeline)
+    or controller.present_cold_conversation(state, pending.projection)
+  return present_notices(screen, pending.notices)
 end
 
 function M.wrap(update, slash)
@@ -116,9 +118,21 @@ function M.wrap(update, slash)
 
     if message._restore ~= nil or kind == restore.notice or kind == restore.failed then
       if pending and type(message._restore) == "table" and replay.same_opening(pending.opening, message._restore) then
-        if source == "conversation-manager" and kind == conversation.fact_recorded.kind then
-          local ok, err = pcall(projection.fold_cold, pending.projection, message)
-          if not ok then return fail("Cannot restore conversation: " .. tostring(err)) end
+        if source == "frontend" and kind == restore.graph_timeline and not pending.started then
+          pending.started = true
+          pending.timeline = { entries = {}, conversation_projection = pending.projection,
+            replay_mode = true, provider = state.provider, model = state.model }
+        elseif (source == "conversation-manager" and kind == conversation.fact_recorded.kind)
+            or (pending.timeline and source == "engine" and kind == chat.graph_result_appended.kind) then
+          pending.started = true
+          if pending.timeline then
+            local ok, next_state = pcall(controller.fold_cold_transcript, pending.timeline, message)
+            if not ok then return fail("Cannot restore conversation: " .. tostring(next_state)) end
+            pending.timeline = next_state
+          else
+            local ok, err = pcall(projection.fold_cold, pending.projection, message)
+            if not ok then return fail("Cannot restore conversation: " .. tostring(err)) end
+          end
         elseif source == "engine" and kind == restore.notice then
           pending.notices[#pending.notices + 1] = message
         elseif source == "frontend" and kind == restore.failed then
