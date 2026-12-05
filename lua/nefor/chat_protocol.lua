@@ -9,7 +9,6 @@ return {
   interrupt_all = message("chat.interrupt_all"),
   surface_ready = message("chat.surface.ready"),
   error_appended = message("chat.error.append"),
-  queue_steered = message("chat.queue.steered"),
   instruction_notice = message("chat.instruction.notice"),
   graph_result_appended = message("chat.graph_result.append"),
   popup = message("chat.popup"),

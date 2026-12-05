@@ -48,7 +48,7 @@ function M.live_routes(providers, gate)
     graph.actor_killed, graph.modification_rejected, graph.modification_noop, graph.run_complete, graph.run_failed)
   allow(from(gate), tool.registered, tool.mode_changed)
   allow(function(source) return source == gate or source == "mag" end, approval.permission_closed)
-  allow(from("engine"), chat.queue_steered, chat.instruction_notice, chat.graph_result_appended,
+  allow(from("engine"), chat.instruction_notice, chat.graph_result_appended,
     approval.permission_requested, actor.handler_failed, loop.request_completed)
   allow(from_provider, chat.models_listed, chat.auth_status, provider.context_usage)
   allow(engine_or_provider, session.model_selection_ack, session.model_selection_failed,

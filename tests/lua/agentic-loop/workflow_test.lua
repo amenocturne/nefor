@@ -1971,13 +1971,15 @@ do
   })
   calls = decode_calls()
   assert_eq(find_kind(calls, "chat.queue.steered"), nil,
-    "volatile acceptance cannot mark uncommitted text as delivered")
+    "volatile acceptance cannot emit a presentation receipt")
+  assert_eq(#agentic_loop._internals.state.pending_steer.groups, 1,
+    "volatile acceptance must retain the uncommitted group")
   manager_delta({ kind = "message_completed", message = {
     delivery_id = steer.body.packet.value.value.messages[1].delivery_id.value, turn_id = exec.body.id,
   } })
   calls = decode_calls()
-  assert(find_kind(calls, "chat.queue.steered") ~= nil,
-    "canonical receipt tells the TUI its queued entry is now live transcript")
+  assert_eq(find_kind(calls, "chat.queue.steered"), nil,
+    "canonical projection acknowledges the TUI without a separate bus event")
   assert_eq(find_call(calls, "chat.message.append"), nil,
     "accepted steer relies on canonical manager projection")
   assert_eq(agentic_loop._internals.state.pending_steer, nil,

@@ -803,10 +803,8 @@ local function new(opts, test_hooks)
   local function commit_initial_message(turn, message)
     local groups = turn.intake and turn.intake.groups
     if not groups or not groups[1] or groups[1].delivery_id ~= message.delivery_id then return end
-    local group = table.remove(groups, 1)
-    if group.kind == "human" then
-      emit("nefor-tui", chat_protocol.queue_steered { submission_ids = group.request_ids, text = group.text })
-    end
+    -- The manager's completed message is also the UI's canonical echo.
+    table.remove(groups, 1)
     if #groups == 0 then turn.intake = nil end
   end
 
@@ -823,9 +821,6 @@ local function new(opts, test_hooks)
       turn.request_ids = RequestLifecycle.copy_ids(turn.request_ids)
       for _, obligation in ipairs(group.obligations) do
         request_lifecycle:release_all(obligation.request_ids, obligation.id)
-      end
-      if group.kind == "human" then
-        emit("nefor-tui", chat_protocol.queue_steered { submission_ids = group.request_ids, text = group.text })
       end
     end
     if #pending.groups == 0 and not pending.awaiting_ack then state.pending_steer = nil end

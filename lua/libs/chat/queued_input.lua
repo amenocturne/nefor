@@ -149,8 +149,8 @@ end
 
 function M.reconcile_echo(state, submission_ids, message_id, turn_id, text)
   if type(submission_ids) ~= "table" then return state, false end
-  -- Canonical projection can precede the loop's queue receipt on the bus.
-  -- Claim only its identified prefix, never later queued submissions.
+  -- Use the manager's canonical echo to claim only the identified queue
+  -- prefix, never later queued submissions.
   local queue_idx = owned_index(state, state.queued_entry_id)
   if queue_idx and submission_ids[1] == (state.entries[queue_idx].submission_ids or {})[1] then
     state = select(1, M.accept_steered(state, submission_ids, text))

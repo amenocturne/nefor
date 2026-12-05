@@ -137,7 +137,6 @@ end
 sequence("queue echo steering", {
   { kind = "chat.input.submit", _event_source = "startup", text = "queued", submission_id = "s1" },
   { kind = "chat.input.submit", _event_source = "startup", text = "steer", submission_id = "s2" },
-  { kind = "chat.queue.steered" },
   { kind = "conversation.active.changed", conversation_id = "conversation-1" },
   { kind = "conversation.projection.delta", conversation_id = "conversation-1",
     change = { kind = "message_started", turn_id = "turn-1",

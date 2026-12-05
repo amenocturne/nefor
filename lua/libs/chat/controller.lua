@@ -1298,13 +1298,6 @@ local function handle_mag_run_started(msg, state)
   return run_panel.mag_run_started(state, run_id, msg.run_name, msg.principal, tui.now_ms()), {}
 end
 
-local function handle_queue_steered(msg, state)
-  local next_state, changed = queued_input.accept_steered(state, msg.submission_ids, msg.text)
-  if not changed then return state, {} end
-  height_cache.invalidate_all()
-  return next_state, {}
-end
-
 local function handle_mag_actor_spawned(msg, state)
   if state.replay_mode then return state, {} end
   local run_id = msg.run_id
@@ -1815,7 +1808,6 @@ local default_handlers = {
   [chat_protocol.error_appended.kind] = handle_error_append,
   [agentic_loop_protocol.request_completed.kind] = handle_request_completed,
   [actor_protocol.handler_failed.kind] = handle_actor_failure,
-  [chat_protocol.queue_steered.kind]          = handle_queue_steered,
   [chat_protocol.instruction_notice.kind]     = handle_instruction_notice,
   [chat_protocol.submitted.kind]           = handle_chat_submit,
   [conversation_protocol.tool_result_reply.kind] = inspector_results.reply,

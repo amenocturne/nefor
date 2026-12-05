@@ -2031,14 +2031,6 @@ fn single_escape_waits_then_steers_only_when_a_message_is_queued() {
         "queue is visible before delivery"
     );
 
-    dispatch_event(&mut engine, json!({ "kind": "chat.queue.steered" }));
-    let promoted = render_snapshot(&mut engine);
-    assert_eq!(
-        promoted.matches("queued").count(),
-        1,
-        "promotion moves the same optimistic row into chat without a disappearance: {promoted:?}"
-    );
-
     fixture_message_with_submissions(&mut engine, "user", "queued", &[&queued_submission]);
     let delivered = render_snapshot(&mut engine);
     assert_eq!(
@@ -12688,9 +12680,8 @@ fn queued_submit_promotes_to_canonical_next_turn_without_disappearing() {
         }),
     );
 
-    // The old turn commits, then agentic-loop promotes its queued input. The
-    // optimistic row must move after all old-turn output and become the owner
-    // awaiting canonical message acknowledgement rather than being deleted.
+    // The canonical user echo must move the queued row after intervening
+    // old-turn output without an extra steering receipt.
     dispatch_event(
         &mut engine,
         json!({
@@ -12699,7 +12690,14 @@ fn queued_submit_promotes_to_canonical_next_turn_without_disappearing() {
                 "terminal": { "model": "mock-model" } }
         }),
     );
-    dispatch_event(&mut engine, json!({ "kind": "chat.queue.steered" }));
+    append_canonical_message_with_submissions(
+        &mut engine,
+        conversation_id,
+        "queued-user-message",
+        "user",
+        "queued-causal-marker",
+        &[&queued_submission],
+    );
     let _ = render_str(&mut engine);
     let promoted = engine.snapshot();
     assert_eq!(
@@ -12712,14 +12710,6 @@ fn queued_submit_promotes_to_canonical_next_turn_without_disappearing() {
         "promoted queue must follow intervening old-turn MAG output:\n{promoted}"
     );
 
-    append_canonical_message_with_submissions(
-        &mut engine,
-        conversation_id,
-        "queued-user-message",
-        "user",
-        "queued-causal-marker",
-        &[&queued_submission],
-    );
     append_canonical_assistant_terminal(
         &mut engine,
         conversation_id,
