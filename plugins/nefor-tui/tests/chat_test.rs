@@ -2131,7 +2131,6 @@ fn accepted_steering_reconciles_indexed_entry_after_non_tail_interleaving() {
     let queued_submission = submission_id(&queued_emits).to_owned();
 
     fixture_message(&mut engine, "assistant", "interleaved-result");
-    dispatch_event(&mut engine, json!({ "kind": "chat.queue.steered" }));
     fixture_message_with_submissions(&mut engine, "user", "queued-owned", &[&queued_submission]);
 
     let out = render_snapshot(&mut engine);
@@ -2159,7 +2158,6 @@ fn accepted_steering_preserves_repeated_equal_user_text() {
     let queued_emits = engine.take_emit_queue();
     let queued_submission = submission_id(&queued_emits).to_owned();
 
-    dispatch_event(&mut engine, json!({ "kind": "chat.queue.steered" }));
     fixture_message_with_submissions(&mut engine, "user", "same-text", &[&queued_submission]);
     fixture_message(&mut engine, "user", "same-text");
 
@@ -13679,14 +13677,9 @@ fn mixed_fifo_canonical_echo_claims_only_its_queued_prefix() {
     let second_emits = engine.take_emit_queue();
     let second = submission_id(&second_emits).to_owned();
 
-    // No optimistic promotion before the canonical echo: mixed idle admission
-    // must not overwrite a single pending echo slot with a later human group.
+    // Only the canonical echo acknowledges the prefix. No UI-only steering
+    // receipt follows it; the later input must remain queued and visible.
     fixture_message_with_submissions(&mut engine, "user", "fifo-first", &[&first]);
-    dispatch_event(
-        &mut engine,
-        json!({"kind":"chat.queue.steered",
-        "submission_ids":[first], "text":"fifo-first"}),
-    );
     dispatch_event(
         &mut engine,
         json!({"kind":"conversation.context.snapshot",
@@ -13698,11 +13691,6 @@ fn mixed_fifo_canonical_echo_claims_only_its_queued_prefix() {
 
     fixture_message(&mut engine, "assistant", "between-prefixes");
     fixture_message_with_submissions(&mut engine, "user", "fifo-second", &[&second]);
-    dispatch_event(
-        &mut engine,
-        json!({"kind":"chat.queue.steered",
-        "submission_ids":[second], "text":"fifo-second"}),
-    );
     let delivered = render_snapshot(&mut engine);
     assert_eq!(delivered.matches("fifo-first").count(), 1, "{delivered:?}");
     assert_eq!(delivered.matches("fifo-second").count(), 1, "{delivered:?}");
