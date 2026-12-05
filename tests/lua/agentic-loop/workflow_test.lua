@@ -1120,7 +1120,8 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
     dispatch.group("example agent commands", { ["input.submit"] = require("chat.commands").build(require("chat.slash"), {}) }),
   } }
   local view = require("libs.chat.view").build {
-    statusline = { view = function() end }, slash = require("chat.slash"),
+    statusline = { view = function() end },
+    slash = require("chat.slash").bind({}, { max_entries = 1, hide_dotfiles = true, excluded_names = {} }),
   }
   local function count_nodes(node, field, value)
     if type(node) ~= "table" then return 0 end

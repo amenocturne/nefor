@@ -16,10 +16,11 @@ tui.scroll_reveal = function() end
 tui.virtual_scroll_invalidate = function() end
 tui.copy_to_clipboard = function() end
 
-local legacy = assert(loadfile(assert(CHAT_PRE_EXTRACTION_ORACLE)))()
+local slash = require("chat.slash").bind({}, { max_entries = 64, hide_dotfiles = true, excluded_names = {} })
+local legacy = assert(loadfile(assert(CHAT_PRE_EXTRACTION_ORACLE)))(slash)
 local controller = require("libs.chat.controller")
 local dispatch = require("libs.chat.dispatch")
-local commands = require("chat.commands").build(require("chat.slash"), {})
+local commands = require("chat.commands").build(slash, {})
 
 local current = controller.build {
   handler_groups = {
@@ -63,7 +64,7 @@ local function initial_state()
     completion = nil, last_esc_ms = nil, escape_token = nil, escape_token_seq = 0,
     escape_count = nil, last_ctrl_c_ms = nil, exit_token = nil, exit_token_seq = 0,
     toasts = {}, prompt_history = {}, history_cursor = nil,
-    command_completions = require("chat.slash").completions(),
+    command_completions = slash.completions(),
   }
 end
 

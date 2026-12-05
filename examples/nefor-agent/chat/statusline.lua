@@ -84,26 +84,11 @@ local function view(state, pane_width, usage_config)
   } }
 end
 
--- Welcome banner.
--- Painted on a truly fresh chat surface (no entries, no in-flight
--- turn). Disappears the instant the user submits.
---
--- To disable: set WELCOME_BANNER_LINES to {} (empty list). To
--- customize: edit the strings; each entry is one centered line. Style
--- is shared via STYLE.status_dim.
-
-local WELCOME_BANNER_LINES = {
-  "Welcome to the example config!",
-  "",
-  "This is your average agentic workflow, but nefor can do much more than that.",
-  "",
-  "Experiment and do whatever you want!",
-}
-
-function M.welcome_banner()
-  if #WELCOME_BANNER_LINES == 0 then return nil end
+-- Paint the configured banner on a fresh chat. Each line is centered.
+local function welcome_banner(lines)
+  if #lines == 0 then return nil end
   local rows = {}
-  for i, line in ipairs(WELCOME_BANNER_LINES) do
+  for i, line in ipairs(lines) do
     -- Each line: a 1-row-tall tui.align{center} so the line centers
     -- horizontally within the chat column. The height clamp is
     -- load-bearing — without it tui.align greedily takes the
@@ -128,7 +113,7 @@ function M.welcome_banner()
   }
 end
 
-function M.build(usage_config, private)
+function M.build(usage_config, private, welcome_lines)
   local function render(state, pane_width)
     if not private then return view(state, pane_width, usage_config) end
     local label
@@ -142,6 +127,10 @@ function M.build(usage_config, private)
     if label then return tui.text { content = label, style = STYLE.status_dim, wrap = "none" } end
     return view(state, pane_width, usage_config)
   end
-  return { welcome_banner = M.welcome_banner, input_border_style = M.input_border_style, view = render }
+  return {
+    welcome_banner = function() return welcome_banner(welcome_lines) end,
+    input_border_style = M.input_border_style,
+    view = render,
+  }
 end
 return M

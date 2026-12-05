@@ -140,19 +140,12 @@ end
 --   * walked one directory level at a time, bash-style — `@src/m`
 --     lists `src/` entries whose name starts with `m`, NOT a recursive
 --     walk from CWD;
---   * excludes hidden files (leading `.`) and the IGNORE allowlist;
+--   * uses the entry point’s hidden-file rule, exclusions, and candidate cap;
 --   * dirs-first then case-insensitive alphabetical so drill-down
 --     candidates lead the popup;
---   * cached per base_dir under a module-local closure so repeated
+--   * cached per base_dir for this chat surface so repeated
 --     keystrokes within the same dir (or back-stepping over previously
 --     visited dirs) reuse one readdir.
-
-local AT_COMPLETION_CAP = 200
-
-local AT_COMPLETION_IGNORE = {
-  [".git"] = true, ["node_modules"] = true,
-  ["target"] = true, ["__pycache__"] = true,
-}
 
 -- Split `body` (the part after `@`) into (base_dir, leaf). base_dir
 -- is everything up to and including the last `/`; leaf is the prefix
@@ -174,7 +167,7 @@ local function resolve_base_dir(base_dir)
   return "./" .. base_dir
 end
 
-local function ls_entries(dir)
+local function ls_entries(dir, options)
   local entries, err = nefor.fs.list_dir(dir)
   if entries == nil then
     -- Half-typed dir, permission denied, etc. Silently return empty
@@ -185,9 +178,9 @@ local function ls_entries(dir)
   local out = {}
   for _, e in ipairs(entries) do
     local name = e.name
-    if name:sub(1, 1) ~= "." and not AT_COMPLETION_IGNORE[name] then
+    if not (options.hide_dotfiles and name:sub(1, 1) == ".") and not options.excluded_names[name] then
       out[#out + 1] = { name = name, is_dir = e.is_dir }
-      if #out >= AT_COMPLETION_CAP then break end
+      if #out >= options.max_entries then break end
     end
   end
   table.sort(out, function(a, b)
@@ -197,16 +190,17 @@ local function ls_entries(dir)
   return out
 end
 
-local dir_cache = {}
-
-local function at_source(body)
-  local base_dir = split_body(body)
-  local cached = dir_cache[base_dir]
-  if cached == nil then
-    cached = ls_entries(resolve_base_dir(base_dir))
-    dir_cache[base_dir] = cached
+local function path_source(options)
+  local dir_cache = {}
+  return function(body)
+    local base_dir = split_body(body)
+    local cached = dir_cache[base_dir]
+    if cached == nil then
+      cached = ls_entries(resolve_base_dir(base_dir), options)
+      dir_cache[base_dir] = cached
+    end
+    return cached
   end
-  return cached
 end
 
 local function at_filter(entries, body)
@@ -262,7 +256,7 @@ end
 --                  leaf-prefix; slash also matches aliases.
 --   format_entry — fn(entry) → display string (no styling).
 --   apply        — fn(entry, body, value, token) → new input value.
-function M.completions(usage_config)
+local function completions(usage_config, at_source)
   return {
     {
       trigger      = "/",
@@ -291,10 +285,11 @@ function M.completions(usage_config)
   }
 end
 
-function M.bind(usage_config)
+function M.bind(usage_config, path_completion)
+  local at_source = path_source(path_completion)
   return {
     help = function() return M.help(usage_config) end,
-    completions = function() return M.completions(usage_config) end,
+    completions = function() return completions(usage_config, at_source) end,
     parse = function(text) return M.parse(text, usage_config) end,
   }
 end

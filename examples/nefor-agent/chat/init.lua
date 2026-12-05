@@ -180,6 +180,22 @@ local defaults = require("config.defaults")
 local preferences = require("config.preferences")
 local usage_ids = defaults.usage_ids
 local presentation = {
+  -- One centered line per entry. Use {} to hide the welcome banner.
+  welcome_banner_lines = {
+    "Welcome to the example config!",
+    "",
+    "This is your average agentic workflow, but nefor can do much more than that.",
+    "",
+    "Experiment and do whatever you want!",
+  },
+  path_completion = {
+    max_entries = 200, -- maximum candidates per directory, before prefix filtering
+    hide_dotfiles = true,
+    excluded_names = {
+      [".git"] = true, ["node_modules"] = true,
+      ["target"] = true, ["__pycache__"] = true,
+    },
+  },
   inspector_result_timeout_ms = 5000,
   usage = {
     command_ids = { usage_ids.chatgpt, usage_ids.openrouter },
@@ -203,8 +219,8 @@ local history = require("libs.chat.history")
 local raw_selector = require("libs.chat.raw_selector")
 local private_tui = tui._private_channel == true
 local usage = presentation.usage
-local statusline = require("chat.statusline").build(usage, private_tui)
-local slash = require("chat.slash").bind(usage)
+local statusline = require("chat.statusline").build(usage, private_tui, presentation.welcome_banner_lines)
+local slash = require("chat.slash").bind(usage, presentation.path_completion)
 local view = require("libs.chat.view").build { statusline = statusline, slash = slash }
 local input_submit = require("chat.commands").build(slash, usage)
 local dispatch = require("libs.chat.dispatch")

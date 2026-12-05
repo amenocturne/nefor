@@ -6349,6 +6349,60 @@ fn at_complete_fixture() -> tempfile::TempDir {
 }
 
 #[test]
+fn example_chat_preserves_banner_and_path_completion_defaults() {
+    let mut engine = Engine::new(120, 40).expect("engine");
+    load_chat_scenario(&mut engine);
+    let fresh = render_snapshot(&mut engine);
+    for line in [
+        "Welcome to the example config!",
+        "This is your average agentic workflow, but nefor can do much more than that.",
+        "Experiment and do whatever you want!",
+    ] {
+        assert!(fresh.contains(line), "missing banner text {line}: {fresh}");
+    }
+
+    let fixture = tempfile::tempdir().expect("completion fixture");
+    let many = fixture.path().join("many");
+    std::fs::create_dir(&many).unwrap();
+    for i in 0..205 {
+        std::fs::write(many.join(format!("candidate-{i:03}.txt")), b"").unwrap();
+    }
+    for name in [
+        ".git",
+        ".hidden",
+        "node_modules",
+        "target",
+        "__pycache__",
+        "visible-dir",
+    ] {
+        std::fs::create_dir(fixture.path().join(name)).unwrap();
+    }
+    let state = engine.state_table().expect("chat state");
+    let sources: mlua::Table = state
+        .get("command_completions")
+        .expect("completion sources");
+    let path_source: mlua::Function = sources
+        .sequence_values::<mlua::Table>()
+        .map(Result::unwrap)
+        .find(|candidate| candidate.get::<String>("trigger").unwrap() == "@")
+        .expect("path completion")
+        .get("source")
+        .expect("path source");
+    let root_entries: mlua::Table = path_source
+        .call(format!("{}/", fixture.path().display()))
+        .expect("list root");
+    let names = root_entries
+        .sequence_values::<mlua::Table>()
+        .map(|entry| entry.unwrap().get::<String>("name").unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["many", "visible-dir"]);
+    let capped_entries: mlua::Table = path_source
+        .call(format!("{}/", many.display()))
+        .expect("list candidate fixture");
+    assert_eq!(capped_entries.raw_len(), 200);
+}
+
+#[test]
 fn at_path_autocomplete_opens_when_typing_at_sign() {
     let fixture = at_complete_fixture();
     let _cwd = CwdSwitch::to(fixture.path());

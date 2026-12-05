@@ -11,12 +11,12 @@
 --
 -- Start here for provider declarations and approval choices. Package pins
 -- are in config/packages.lua. Both frontends select config/defaults.lua and
--- resolve machine-local choices from config/local.lua without sharing startup. The lead
--- graph is in agentic-loop/lead.mag; MAG authoring settings are grouped below.
+-- resolve machine-local choices from config/local.lua without sharing startup.
+-- The lead graph is in agentic-loop/lead.mag; MAG authoring settings are below.
 --
 -- Startup: resolve packages and binaries -> build actors -> start in
 -- startup_actors order -> register frontend observers -> open or restore the
--- the session -> admit the first prompt. The CLI submits once and exits after
+-- session -> admit the first prompt. The CLI submits once and exits after
 -- request completion and journal flush. The launcher-managed TUI uses a private
 -- connector; the CLI and direct TUI use the same session and lead actors.
 
