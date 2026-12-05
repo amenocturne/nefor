@@ -1315,69 +1315,85 @@ fn canonical_retry_preserves_progress_and_toasts_only_pending_current_requests()
     set_package_path(&lua).unwrap();
     lua.load(
         r#"
-      local spec = require("libs.compositors.provider").spawn_spec("native", {"/bin/true"}, {
-        selected_provider = function() return "native" end,
-        translator = require("openai-provider").translator,
-        conversations = {context = function()
-          return {messages={{role="user",content="hello"}},watermark=1}
-        end},
-      })
-      local function invoke(id)
-        spec.to_plugin({{type="event",from="conversation-manager",body={
-          kind="conversation.provider.invoke",provider="native",approval_policy="Default",
-          request_id=id,conversation_id="lead",watermark=1}}})
-        _test.delivered()
-      end
-      local function progress(id, phase)
+      for _, derive in ipairs({ false, true }) do
+        local spec = require("libs.compositors.provider").spawn_spec("native", {"/bin/true"}, {
+          selected_provider = function() return "native" end,
+          translator = require("openai-provider").translator,
+          derive_transport_retry_notices = derive,
+          conversations = {context = function()
+            return {messages={{role="user",content="hello"}},watermark=1}
+          end},
+        })
+        local function invoke(id)
+          spec.to_plugin({{type="event",from="conversation-manager",body={
+            kind="conversation.provider.invoke",provider="native",approval_policy="Default",
+            request_id=id,conversation_id="lead",watermark=1}}})
+          _test.delivered()
+        end
+        local function progress(id, phase)
+          spec.from_plugin({{type="event",from="native",body={kind="completion.event",
+            request_id=id,event="retry",phase=phase,round=1,max_rounds=6,
+            attempt=phase == "round" and 8 or 7,max_attempts=8,
+            next_round=phase == "round" and 2 or 1,next_attempt=phase == "round" and 1 or 8,
+            total_attempts=phase == "round" and 8 or 7,
+            delay_ms=60000,category="rate_limit",status=429,
+            message="HTTP429; round 1/6; next send in 60s"}}})
+        end
+        progress("unknown", "round")
+        assert(#_test.sent() == 0)
+        invoke("live")
+        for _, phase in ipairs({"attempt", "round"}) do
+          progress("live", phase)
+          local sent = _test.sent()
+          assert(#sent == (derive and 1 or 2))
+          local event, toast = sent[1].body, sent[2].body
+          assert(event.kind == "conversation.provider.event.reported" and event.event == "retry")
+          assert(event.phase == phase and event.max_rounds == 6 and event.max_attempts == 8)
+          assert(event.attempt == (phase == "round" and 8 or 7))
+          assert(event.total_attempts == event.attempt)
+          assert(event.next_round == (phase == "round" and 2 or 1))
+          assert(event.next_attempt == (phase == "round" and 1 or 8))
+          assert(event.category == "rate_limit" and event.status == 429)
+          if not derive then
+            assert(toast.kind == "chat.toast" and toast.id == "live" and toast.request_id == "live")
+            assert(toast.provider == "native" and toast.text == event.message and toast.ttl_ms == 61500)
+          end
+          assert(spec._internals.pending_requests().live)
+        end
+        -- ChatGPT's separate retry vocabulary has no transport-round phase;
+        -- preserve its canonical reporting without inventing a native safe toast.
         spec.from_plugin({{type="event",from="native",body={kind="completion.event",
-          request_id=id,event="retry",phase=phase,round=1,max_rounds=6,
-          attempt=phase == "round" and 8 or 7,max_attempts=8,
-          next_round=phase == "round" and 2 or 1,next_attempt=phase == "round" and 1 or 8,
-          total_attempts=phase == "round" and 8 or 7,
-          delay_ms=60000,category="rate_limit",status=429,
-          message="HTTP429; round 1/6; next send in 60s"}}})
+          request_id="live",event="retry",attempt=1,delay_ms=100,message="provider-specific"}}})
+        local other_retry = _test.sent()
+        assert(#other_retry == 1 and other_retry[1].body.kind == "conversation.provider.event.reported")
+        spec.to_plugin({{type="event",from="conversation-manager",body={
+          kind="conversation.provider.cancel",request_id="live"}}})
+        assert(spec._internals.pending_requests().live == nil)
+        progress("live", "round")
+        assert(#_test.sent() == 0)
+        invoke("old-session")
+        spec.to_plugin({{type="event",from="sessions", session_control = "sessions.session_start",body={kind="sessions.session_start",session_id="new",producer_id="fixture-producer"}}})
+        _test.sent()
+        progress("old-session", "round")
+        assert(#_test.sent() == 0)
+        invoke("finished")
+        spec.from_plugin({{type="event",from="native",body={kind="completion.event",
+          request_id="finished",event="completed",result={text="done"}}}})
+        _test.sent()
+        progress("finished", "round")
+        assert(#_test.sent() == 0)
+        if derive then
+          spec.from_plugin({{type="event",from="native",body={
+            kind="conversation.provider.event.reported", request_id="unknown", provider="native",
+            event="retry", phase="round", message="not admitted", delay_ms=10}}})
+          assert(#_test.sent() == 0, "native pipe cannot bypass admission with an already formed report")
+        end
+        spec.from_plugin({{type="event",from="native",body={
+          kind="native.stream.retry", id="legacy", message="legacy retry", delay_ms=50}}})
+        local legacy = _test.sent()
+        assert(#legacy == 1 and legacy[1].body.kind == "chat.toast")
+        assert(legacy[1].body.text == "legacy retry" and legacy[1].body.ttl_ms == 1550)
       end
-      progress("unknown", "round")
-      assert(#_test.sent() == 0)
-      invoke("live")
-      for _, phase in ipairs({"attempt", "round"}) do
-        progress("live", phase)
-        local sent = _test.sent()
-        assert(#sent == 2)
-        local event, toast = sent[1].body, sent[2].body
-        assert(event.kind == "conversation.provider.event.reported" and event.event == "retry")
-        assert(event.phase == phase and event.max_rounds == 6 and event.max_attempts == 8)
-        assert(event.attempt == (phase == "round" and 8 or 7))
-        assert(event.total_attempts == event.attempt)
-        assert(event.next_round == (phase == "round" and 2 or 1))
-        assert(event.next_attempt == (phase == "round" and 1 or 8))
-        assert(event.category == "rate_limit" and event.status == 429)
-        assert(toast.kind == "chat.toast" and toast.id == "live" and toast.request_id == "live")
-        assert(toast.provider == "native" and toast.text == event.message and toast.ttl_ms == 61500)
-        assert(spec._internals.pending_requests().live)
-      end
-      -- ChatGPT's separate retry vocabulary has no transport-round phase;
-      -- preserve its canonical reporting without inventing a native safe toast.
-      spec.from_plugin({{type="event",from="native",body={kind="completion.event",
-        request_id="live",event="retry",attempt=1,delay_ms=100,message="provider-specific"}}})
-      local other_retry = _test.sent()
-      assert(#other_retry == 1 and other_retry[1].body.kind == "conversation.provider.event.reported")
-      spec.to_plugin({{type="event",from="conversation-manager",body={
-        kind="conversation.provider.cancel",request_id="live"}}})
-      assert(spec._internals.pending_requests().live == nil)
-      progress("live", "round")
-      assert(#_test.sent() == 0)
-      invoke("old-session")
-      spec.to_plugin({{type="event",from="sessions", session_control = "sessions.session_start",body={kind="sessions.session_start",session_id="new",producer_id="fixture-producer"}}})
-      _test.sent()
-      progress("old-session", "round")
-      assert(#_test.sent() == 0)
-      invoke("finished")
-      spec.from_plugin({{type="event",from="native",body={kind="completion.event",
-        request_id="finished",event="completed",result={text="done"}}}})
-      _test.sent()
-      progress("finished", "round")
-      assert(#_test.sent() == 0)
     "#,
     )
     .exec()

@@ -54,16 +54,22 @@ end
 
 -- Input is already routed and classified by NCP. Preparation may check the
 -- resulting wire, but cannot confer provenance or choose its recipients.
-function M.routed_frame(env, admitted_wire)
+function M.routed_frame(env, admitted_wire, project)
   local kind = type(env.body) == "table" and env.body.kind
   if admitted_wire == false or kind == conversation.inspector_reply_pending.kind or kind == conversation.inspector_request_pending.kind
       or env.from == "nefor-tui" or (lifecycle[kind] and not admits_lifecycle(env, kind)) then return end
-  return admitted_wire or M.encode_event(env), env.replay == true or lifecycle[kind] == true, lifecycle[kind] and kind
+  if not admitted_wire then
+    local outgoing = env
+    if project then outgoing = project(env) end
+    if not outgoing then return end
+    admitted_wire = M.encode_event(outgoing)
+  end
+  return admitted_wire, env.replay == true or lifecycle[kind] == true, lifecycle[kind] and kind
 end
 
 -- A fresh pair of readers per candidate opening. The composition supplies
 -- the same pure route predicate used by NCP, not a second routing policy.
-function M.prepare_wires(route)
+function M.prepare_wires(route, project)
   return function()
     local readers = { step = replay.reader(), attach = replay.reader() }
     return function(payload, target, derived, check)
@@ -81,12 +87,12 @@ function M.prepare_wires(route)
           local wire
           if kind ~= ncp_protocol.delivery_failed.kind and kind ~= tool.pending_result_kind
               and route(env, "nefor-tui", origin) then
-            wire = M.routed_frame {
+            wire = M.routed_frame({
               type = env.type, from = type(env.from) == "string" and env.from or "engine",
               ts = env.ts, body = env.body, replay = historical, replay_frame = delimiter,
               session_control = replay.bus_control(row, env),
               original_broadcast_step = replay.original_broadcast_step(row),
-            }
+            }, nil, project)
             if wire then
               local description = "TUI " .. origin .. " replay frame"
               check(description, wire, "nefor-tui")
@@ -102,7 +108,7 @@ function M.prepare_wires(route)
   end
 end
 
-function M.spawn_spec(command, inspector, replay_receipts)
+function M.spawn_spec(command, inspector, replay_receipts, project)
   if type(command) ~= "table" then
     error("chat_bridge.spawn_spec: command must be a table, got " .. type(command))
   end
@@ -132,7 +138,7 @@ function M.spawn_spec(command, inspector, replay_receipts)
       else
         local admitted
         if replay_receipts then admitted = replay_receipts.wire(env) end
-        local payload, protected, control = M.routed_frame(env, admitted)
+        local payload, protected, control = M.routed_frame(env, admitted, project)
         if payload then
           if inspector and control then inspector.lifecycle(control, env.body) end
           payloads[#payloads + 1] = payload

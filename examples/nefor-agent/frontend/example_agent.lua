@@ -208,7 +208,7 @@ function M.install(options)
         local projected = active and preview(entry, msg, active.session_id)
         if projected then
           deliver(entry, projected)
-        elseif sources[kind] and sources[kind](from) then
+        elseif sources[kind] and sources[kind](from, body, entry) then
           if active then
             display(entry, msg, deliver)
           else

@@ -10,6 +10,8 @@ local tool = require("nefor.tool_protocol")
 local provider = require("nefor.provider_protocol")
 local actor = require("nefor.actor_protocol")
 local loop = require("nefor.agentic_loop_protocol")
+local replay = require("libs.sessions.replay")
+local retry_notice = require("frontend.retry_notice")
 
 local M = { inputs = {} }
 local function identity(body) return body end
@@ -51,6 +53,11 @@ function M.live_routes(providers, gate)
   allow(from("engine"), chat.instruction_notice, chat.graph_result_appended,
     approval.permission_requested, actor.handler_failed, loop.request_completed)
   allow(from_provider, chat.models_listed, chat.auth_status, provider.context_usage)
+  sources[provider.event_reported.kind] = function(source, body, entry)
+    return from_provider(source) and body.provider == source
+      and replay.original_broadcast_step(entry) and retry_notice.eligible(body)
+  end
+  display[provider.event_reported.kind] = retry_notice.toast
   allow(engine_or_provider, session.model_selection_ack, session.model_selection_failed,
     session.reasoning_selection_ack, chat.toast)
   allow(from("startup"), chat.submitted)

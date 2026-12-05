@@ -415,13 +415,16 @@ local sessions_factory = require("libs.sessions")
 local conversation_manager = require("libs.conversation-manager.runtime")
 local direct_tui = startup.frontend == "tui" and not private_channel
 local tui_bridge = direct_tui and require("libs.compositors.chat_bridge")
+local retry_notice = require("frontend.retry_notice")
+local provider_peers = {}
+local direct_projection = direct_tui and retry_notice.direct_project(provider_peers)
 local route
 local receipts
 if direct_tui then
   receipts = require("libs.sessions.replay-receipts").new(function(admit)
     local writer = require("libs.conversation-manager.service").new():writer()
     return conversation_manager.prepare_cooperative_step(writer, nefor.engine.now, admit)
-  end, tui_bridge.prepare_wires(function(...) return route(...) end))
+  end, tui_bridge.prepare_wires(function(...) return route(...) end, direct_projection))
 end
 local observe_mag_writer_row
 local sessions, sessions_err = sessions_factory.new {
@@ -450,7 +453,6 @@ local function mag_transport_lost(body)
     or body.kind == engine_protocol.plugin_delivery_lost.kind or body.kind == engine_protocol.plugin_process_terminated.kind)
 end
 local overflowed = {}
-local provider_peers = {}
 
 local function dispatch_lifecycle(current_log)
   local tail = #current_log
@@ -662,7 +664,7 @@ file_gate = tool_settings.gate
 tool_gate_argv[#tool_gate_argv + 1] = "--file-tool-source"
 tool_gate_argv[#tool_gate_argv + 1] = file_backend
 local file_route = require("config.file-approval-route")
-route = file_route.predicate(file_gate, file_backend)
+route = retry_notice.route(file_route.predicate(file_gate, file_backend))
 dispatch = file_route.dispatch(route, dispatch_lifecycle, receipts)
 
 -- Build the approval decision before spawning; the gate's first hello can
@@ -725,6 +727,7 @@ for _, p in ipairs(provider_settings) do
       {
         translator = require("openai-provider").translator,
         selected_provider = selected_provider,
+        derive_transport_retry_notices = true,
         own_history = true, import_opening = private_channel and resume_id,
         project_skill_notice = project_skills,
       }
@@ -741,6 +744,7 @@ for _, p in ipairs(provider_settings) do
         translator = require("openai-provider").translator,
         static_token = p.static_token,
         selected_provider = selected_provider,
+        derive_transport_retry_notices = true,
         own_history = true, import_opening = private_channel and resume_id,
         project_skill_notice = project_skills,
         request_additions = p.request_additions,
@@ -761,6 +765,7 @@ for _, p in ipairs(provider_settings) do
         translator = require("chatgpt-provider").translator,
         tool_gate = tool_settings.gate,
         selected_provider = selected_provider,
+        derive_transport_retry_notices = true,
         own_history = true, import_opening = private_channel and resume_id,
         project_skill_notice = project_skills,
         usage = p.usage,
@@ -976,7 +981,7 @@ if direct_tui then
     -- as mag's --lua-root). The chat script's env-based fallbacks can
     -- otherwise resolve a different tree than the one this init picked.
     "--lua-root", NEFOR_ROOT .. "/lua",
-  }, inspector_transport, receipts)
+  }, inspector_transport, receipts, direct_projection)
 end
 
 -- Start the journal and conversation reader first. Preserve the declaration

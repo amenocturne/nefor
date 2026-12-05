@@ -996,6 +996,10 @@ function M.spawn_spec(name, command, opts)
         env.body.message = env.body.message or env.body.error or "provider error"
       end
 
+      -- The example derives notices from our admitted reports, not from a
+      -- native peer's already translated lookalike.
+      if opts.derive_transport_retry_notices and type(env.body) == "table"
+          and env.body.kind == provider_protocol.event_reported.kind then goto continue end
       local translated = translator.outbound(env)
       -- Hello is process liveness, not a model-selection event. Preserve the
       -- provider-owned announcement even when the translator cannot derive a
@@ -1041,7 +1045,8 @@ function M.spawn_spec(name, command, opts)
             end
             -- Only the explicit transport-round notice contract guarantees a
             -- safe message. Other providers keep their own progress vocabulary.
-            if translated.event == "retry"
+            -- An opting-in example projects the notice from the report instead.
+            if not opts.derive_transport_retry_notices and translated.event == "retry"
                 and (translated.phase == "attempt" or translated.phase == "round") then
               emit_synthetic(name, chat_protocol.toast {
                 id = request_id,
