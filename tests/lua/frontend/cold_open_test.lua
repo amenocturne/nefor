@@ -299,6 +299,101 @@ assert(#state.entries == 4)
 apply(notice('live', 'live-run', 'New live text'), 'engine')
 assert(#state.entries == 5 and state.entries[5].kind == 'agents_md' and state.entries[5].text == 'New live text')
 
+-- Compose the real engine-side frontend and TUI-side controller. Queue all
+-- connector writes, but pause delivery just before the completion frame:
+-- the sender can be active while the receiver still has no committed view.
+do
+  local original_encode, original_scroll = nefor.json.encode, tui.scroll_into_view
+  local queued, published, history_writes = {}, {}, {}
+  local fold, ingress, next_payload
+  next_payload = 0
+  local function encode(frame)
+    next_payload = next_payload + 1
+    local key = 'wire-' .. next_payload
+    payloads[key] = frame
+    return key
+  end
+  nefor.json.encode = encode
+  nefor.engine = {
+    now = function() return 'now' end,
+    check_frame = function() return true end,
+    check_ncp_envelope = function() return true end,
+    send = function(payload, target)
+      published[#published + 1] = { envelope = nefor.json.decode(payload), target = target }
+    end,
+  }
+  nefor.log = { error = error }
+  nefor.bus = { on_fold = function(callback) fold = callback end, on_event = function() end }
+  nefor.process = { spawn = function(spec)
+    assert(spec.cmd == 'fixture-connector' and spec.args[1] == 'fixture-channel')
+    ingress = spec.on_stdout
+    return { write_stdin = function(_, line)
+      assert(line:sub(-1) == string.char(10))
+      queued[#queued + 1] = line:sub(1, -2)
+      return true
+    end }
+  end }
+  local prepare_engine = require('frontend.example_agent').install {
+    command = 'fixture-connector', channel = 'fixture-channel',
+    tool_gate = 'fixture-gate', provider_peers = {}, expected_opening = opening.body,
+    validate_import = error, shutdown = error,
+    sessions = {
+      producer_id = function() return opening.body.producer_id end,
+      current_id = function() return opening.body.session_id end,
+    },
+  }
+  local prepare_error = prepare_engine(rows, opening, done)
+  assert(prepare_error == nil, prepare_error)
+  for _, row in ipairs(rows) do fold(row) end
+  fold({ origin = 'step', payload = encode(opening) })
+  ingress(encode({ input = chat.submitted { text = 'too early at engine' } }))
+  assert(#published == 0 and #queued == 0, 'engine must not admit input before its opening commits')
+  fold({ origin = 'step', payload = encode(done) })
+  assert(#queued == #frames, 'connector must have accepted the prepared projection and completion')
+  assert(nefor.json.decode(queued[#queued]).body.kind == sessions.resume_ended.kind)
+
+  local slash = require('chat.slash')
+  local history = require('libs.chat.history')
+  local original_persist = history.persist
+  history.persist = function(values) history_writes[#history_writes + 1] = values end
+  tui.scroll_into_view = function() end
+  local reduce = require('chat.private_switch').wrap(require('libs.chat.controller').build {
+    handler_groups = { dispatch.group('stock input', {
+      ['input.submit'] = require('chat.commands').build(slash, {}),
+    }) },
+  }, slash)
+  local screen = { entries = {}, runs = {}, usage = {}, input_value = '', prompt_history = {} }
+  local function receive(payload)
+    local frame = nefor.json.decode(payload)
+    local msg = { _event_source = frame.from }
+    for key, value in pairs(frame.body) do msg[key] = value end
+    local effects
+    screen, effects = reduce(msg, screen)
+    assert(#effects == 0, 'restore must not emit ordinary input')
+  end
+  for i = 1, #queued - 1 do receive(queued[i]) end
+  assert(screen.resume_opening and #screen.entries == 0, 'partial history must not be visible')
+  local before = screen
+  local effects
+  screen, effects = reduce({ kind = 'input.submit', value = 'too early at TUI' }, screen)
+  assert(screen == before and #effects == 0 and #history_writes == 0 and #published == 0,
+    'Enter before reducer adoption must not persist, echo optimistically, or submit')
+  receive(queued[#queued])
+  assert(not screen.resume_opening and screen.entries[1].text == 'real prompt'
+    and screen.entries[2].text == 'real answer', 'selected transcript must commit before new input')
+  screen, effects = reduce({ kind = 'input.submit', value = 'fresh after restore' }, screen)
+  assert(#effects == 1 and effects[1].kind == 'send_to' and effects[1].target == 'engine')
+  assert(#history_writes == 1 and history_writes[1][1] == 'fresh after restore')
+  ingress(encode({ input = effects[1].body }))
+  assert(#published == 1 and published[1].target == nil)
+  local submitted = published[1].envelope
+  assert(submitted.from == 'nefor-tui' and submitted.body.kind == chat.submitted.kind
+    and submitted.body.text == 'fresh after restore' and submitted.body.submission_id ~= nil)
+  history.persist, tui.scroll_into_view = original_persist, original_scroll
+  nefor.json.encode, nefor.engine, nefor.bus, nefor.log, nefor.process = original_encode, nil, nil, nil, nil
+end
+print('cold_open: connector-queued restore gates Enter through TUI adoption and emits one fresh input')
+
 -- A later live rewind relies on the TUI's canonical history having been seeded.
 local body = record('lead', 'rewind_committed', { target_history_id = lead_messages()[1].history_id,
   expected_head = store:peek('lead').head })
