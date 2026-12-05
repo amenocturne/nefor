@@ -272,11 +272,19 @@ assert(#outputs == 0 and #shutdowns == 0)
 local abort = sessions.transition_failed(expected)
 abort.operation, abort.message = 'resume', 'Session reconstruction is incomplete'
 event(sessions.replay_start(expected), 'sessions')
-event(abort, 'sessions')
-assert(#outputs == 0 and #shutdowns == 0, 'chunk content was admitted as an original failure')
-event(sessions.replay_end(expected), 'sessions')
+-- The recorder never replays transition_failed. A saved or targeted
+-- lookalike is not the original broadcast abort, even with matching IDs.
+event(abort, 'sessions', { historical = true })
+event(abort, 'sessions', { target = 'nefor-tui' })
+assert(#outputs == 0 and #shutdowns == 0 and not on_timeout,
+  'non-original chunk content was admitted as an abort')
+-- Publication can fail inside a chunk. The genuine abort retires the
+-- opening without requiring a replay_end that the recorder cannot emit.
 event(abort, 'sessions')
 assert(#outputs == 1 and outputs[1].body.kind == outcomes.replacement_failed and #shutdowns == 0)
+event(sessions.replay_end(expected), 'sessions')
+event(abort, 'sessions')
+assert(#outputs == 1 and #shutdowns == 0, 'late delimiter and duplicate abort must be inert')
 on_timeout()
 assert(#shutdowns == 1 and shutdowns[1].code == 1 and #stderr == 1)
 
