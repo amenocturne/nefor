@@ -32,7 +32,7 @@ local function receipt(id)
     nodes = { { id = 'node-1', role = 'llm', last_tool_args = 'not display data' } },
     duration_ms = 25, output = 'output_path: /unused/result.output', result = 'never on the display wire' }
 end
-local function fixture(mode)
+local function fixture(mode, omit_block)
   local rows, store = {}, manager.new()
   local function fact(kind, fields)
     local value = fields or {}
@@ -46,19 +46,27 @@ local function fixture(mode)
     fact('content_chunk_appended', { message_id = id, chunk = { kind = 'text', data = content } })
     if complete then fact('message_completed', { message_id = id }) end
   end
-  fact('created', { provenance = { surface = 'lead' } })
-  fact('active_selected')
+  fact('created', { provenance = { surface = 'lead', provider = 'fixture', model = 'fixture' } })
+  if mode ~= 'selection' then fact('active_selected') end
   fact('turn_started', { turn_id = 'turn-1', run_id = 'lead-host' })
   text('first', 'user', 'first prompt', 'turn-1', true)
   text('assistant', 'assistant', 'partial answer', 'turn-1', false)
+  if mode == 'selection' then fact('active_selected') end
+  if mode == 'tools' then
+    fact('tool_exchange_started', { message_id = 'assistant', exchange_id = 'saved-exchange' })
+    fact('tool_call_completed', { exchange_id = 'saved-exchange',
+      call = { id = 'saved-call', name = 'read_file', arguments = { path = 'README.md' } } })
+    fact('tool_result_recorded', { exchange_id = 'saved-exchange', result = 'saved tool result' })
+  end
   saved(rows, 'lead-workflow', receipt('wrong-source'), 'nefor-tui')
   saved(rows, 'engine', receipt('wrong-target'), 'other-tui')
   saved(rows, 'engine', receipt('unaddressed'))
   saved(rows, 'engine', receipt('wrong-origin'), 'nefor-tui', 'plugin')
   saved(rows, 'engine', { kind = 'mag.run_result', result = 'never inspect a raw terminal' }, 'nefor-tui')
-  saved(rows, 'engine', receipt('actual'), 'nefor-tui')
+  if not omit_block then saved(rows, 'engine', receipt('actual'), 'nefor-tui') end
   if mode ~= 'unfinished' then
     fact('message_interrupted', { message_id = 'assistant' })
+    if mode == 'selection' then text('later-assistant', 'assistant', 'another round', 'turn-1', true) end
     fact('turn_interrupted', { turn_id = 'turn-1', run_id = 'lead-host', detail = { reason = 'recorded interruption' } })
     if mode == 'rewound' then
       local branch = store:peek('lead')
@@ -70,11 +78,20 @@ local function fixture(mode)
     text('next', 'user', 'next prompt', 'turn-2', true)
     fact('turn_completed', { turn_id = 'turn-2', run_id = 'lead-host' })
   end
-  return rows
+  local final = store:peek('lead')
+  if mode == 'notice' then
+    fact('context_notice_appended', { notice_id = 'diagnostic', message_id = 'diagnostic-message',
+      text = 'not a transcript message', provider = 'fixture', model = 'fixture',
+      epoch_id = manager.domain.policy_state(final).epoch_id, history_id = final.head,
+      expected_watermark = final.last_sequence, milestone_percent = 50, measured_percent = 60,
+      total_tokens = 60, regular_window = 100 })
+    final = store:peek('lead')
+  end
+  return rows, final.head
 end
 
-local function restore(mode)
-  local rows = fixture(mode)
+local function restore(mode, omit_block)
+  local rows, final_head = fixture(mode, omit_block)
   local start = session.session_start(identity); start.from_resume = true
   local done = session.resume_ended(identity); done.replayed = #rows
   local admitted = 0
@@ -111,7 +128,7 @@ local function restore(mode)
       placement[#placement + 1] = 'graph:' .. e.run_id
     elseif e.text and e.text ~= '' then placement[#placement + 1] = e.text end
   end
-  return state, table.concat(placement, ' | '), blocks
+  return state, table.concat(placement, ' | '), blocks, update, final_head
 end
 
 local state, order, blocks = restore('interrupted')
@@ -126,4 +143,25 @@ assert(not state.pending and not state.in_flight and not state.active_turn_id)
 state, order = restore('rewound')
 assert(order == 'graph:after-rewind | next prompt', order)
 assert(state.input_value == '', 'reopen must not invent or resubmit a draft')
-print('graph_result_reopen: recorded boundaries, atomic adoption, unfinished turn and rewind passed')
+state, order = restore('selection')
+assert(order == 'first prompt | partial answer | another round | graph:actual | recorded interruption | next prompt', order)
+
+local baseline = restore('tools', true)
+local function tool_entry(screen, id)
+  for _, e in ipairs(screen.entries) do if e.kind == 'tool_call' and e.id == id then return e end end
+end
+assert(tool_entry(baseline, 'saved-exchange').raw_number == 1)
+local update
+state, order, blocks, update = restore('tools')
+assert(blocks.actual and order:find('graph:actual', 1, true))
+local restored_tool = assert(tool_entry(state, 'saved-exchange'))
+assert(restored_tool.raw_number == 1 and restored_tool.output == 'saved tool result')
+state = update({ kind = conversation.projection_delta.kind, conversation_id = 'lead',
+  change = { kind = 'tool_call_completed', exchange = { id = 'live-exchange', name = 'read_file', arguments = {} } } }, state)
+assert(tool_entry(state, 'live-exchange').raw_number == 2, 'new tool must not reuse restored /raw 1')
+
+local final_head
+state, order, blocks, update, final_head = restore('notice')
+assert(blocks.actual and not order:find('not a transcript message', 1, true))
+assert(manager.domain.equal(state.conversation_projection.history_head, final_head), 'rewind must retain the actual canonical head')
+print('graph_result_reopen: recorded boundaries, atomic adoption, unfinished turn, rewind, tools and active selection passed')

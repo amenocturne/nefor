@@ -151,7 +151,7 @@ local function complete_tool_message(actions, message)
   end
 end
 
-local function snapshot_actions(state, projection, actions)
+local function snapshot_actions(state, projection, actions, ordered)
   state.messages = {}
   state.exchanges = {}
   state.turn_text = {}
@@ -210,12 +210,16 @@ local function snapshot_actions(state, projection, actions)
         local exchange = exchange_by_id[call.id] or exchange_by_call_id[call.id]
         local exchange_id = exchange and exchange.id or call.id
         state.exchanges[exchange_id] = call.status
-        action(actions, "tool_started", {
-          exchange_id = exchange_id,
-          name = call.name,
-          arguments = exchange_arguments(exchange or call),
-          turn_id = message.turn_id,
-        })
+        -- In an ordered private restore this can be a provisional unnamed
+        -- call. Wait for its recorded completion rather than invent a name.
+        if not ordered or (type(call.name) == "string" and call.name ~= "") then
+          action(actions, "tool_started", {
+            exchange_id = exchange_id,
+            name = call.name,
+            arguments = exchange_arguments(exchange or call),
+            turn_id = message.turn_id,
+          })
+        end
       end
       action(actions, "assistant_completed", {
         text = message.text or "",
@@ -502,15 +506,32 @@ function M.fold_cold_ordered(state, body)
   if not event then return state, {} end
   if event.kind == "active_selected" then
     local next_state, actions = M.reduce(state, conversation_protocol.active_changed { conversation_id = event.conversation_id })
-    if next_state ~= state then snapshot_actions(next_state, canonical_projection.transcript(folded), actions) end
+    if next_state ~= state then
+      snapshot_actions(next_state, canonical_projection.transcript(folded), actions, true)
+      for i = #folded.turns, 1, -1 do
+        local turn = folded.turns[i]
+        if turn.status == "open" then
+          action(actions, "restore_open_boundary", { turn_id = turn.id })
+          break
+        end
+      end
+    end
     return next_state, actions
   end
   if event.kind == "context_compaction_requested" then return state, {} end
-  return M.reduce(state, conversation_protocol.projection_delta {
-    conversation_id = event.conversation_id,
-    sequence = event.sequence,
-    change = canonical_projection.change(folded, event),
+  local change = canonical_projection.change(folded, event)
+  if event.kind == "tool_exchange_started"
+      and (type(change.exchange.name) ~= "string" or change.exchange.name == "") then
+    return state, {}
+  end
+  local next_state, actions = M.reduce(state, conversation_protocol.projection_delta {
+    conversation_id = event.conversation_id, sequence = event.sequence, change = change,
   })
+  -- Diagnostic messages can advance the rewind head without a display action.
+  if next_state.active_conversation_id == event.conversation_id then
+    next_state.history_head = domain.copy(folded.head)
+  end
+  return next_state, actions
 end
 
 return M

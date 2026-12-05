@@ -1557,6 +1557,13 @@ local function apply_conversation_action(state, item)
       pending_user_echo_id = NIL_SENTINEL,
     })
   end
+  if item.kind == "restore_open_boundary" then
+    local first = #(state.entries or {}) + 1
+    for index, entry in ipairs(state.entries or {}) do
+      if entry.turn_id == item.turn_id then first = index; break end
+    end
+    return shallow_merge(state, { active_turn_id = item.turn_id, active_turn_entry_start = first })
+  end
   if item.kind == "turn_started" then
     if state.active_turn_id == item.turn_id then
       return shallow_merge(state, { pending = true })
@@ -1796,7 +1803,10 @@ function M.present_cold_transcript(state, staged)
     entries = entries,
     conversation_id = staged.conversation_id or NIL_SENTINEL,
     conversation_projection = staged.conversation_projection,
+    raw_selector = staged.raw_selector or raw_selector.initial(),
     current_context_tokens = staged.current_context_tokens or NIL_SENTINEL,
+    pending = false, in_flight = NIL_SENTINEL, active_turn_id = NIL_SENTINEL,
+    active_turn_entry_start = NIL_SENTINEL, turn_started_at = NIL_SENTINEL,
   })
 end
 
