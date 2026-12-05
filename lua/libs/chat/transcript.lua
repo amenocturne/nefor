@@ -207,7 +207,7 @@ function M.finalize_assistant(state, final_text, model, duration_ms, message_id,
   })
 end
 
-function M.close_lead_unit(state)
+function M.close_lead_unit(state, preserve_unsettled_tools)
   local entries = state.entries or {}
   local closed_entries = entries
   local function close_entry(i, entry)
@@ -230,10 +230,12 @@ function M.close_lead_unit(state)
     if assistant ~= entries[in_flight] then close_entry(in_flight, assistant) end
   end
 
-  for i = 1, #entries do
-    local entry = entries[i]
-    if entry.kind == "tool_call" and entry.output == nil then
-      close_entry(i, Entry.set_output(entry, "interrupted", true))
+  if not preserve_unsettled_tools then
+    for i = 1, #entries do
+      local entry = entries[i]
+      if entry.kind == "tool_call" and entry.output == nil then
+        close_entry(i, Entry.set_output(entry, "interrupted", true))
+      end
     end
   end
   return shallow_merge(state, {

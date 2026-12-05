@@ -1503,7 +1503,7 @@ local function settle_terminal_provider_round(state, terminal)
   return transcript.close_lead_unit(next_state)
 end
 
-local function apply_conversation_action(state, item)
+local function apply_conversation_action(state, item, ordered_cold)
   if item.kind == "active_changed" then
     local entries = retain_optimistic_entries(state)
     return shallow_merge(state, {
@@ -1623,7 +1623,8 @@ local function apply_conversation_action(state, item)
       { turn_discarded_assistant = true })
   end
   if item.kind == "message_interrupted" then
-    return transcript.close_lead_unit(state)
+    -- A saved message interruption does not settle a separate tool exchange.
+    return transcript.close_lead_unit(state, ordered_cold)
   end
   if item.kind == "tool_started" then
     return select(1, handle_tool_start({
@@ -1766,10 +1767,10 @@ local function handle_rewind_rejected(msg, state)
   }), {}
 end
 
-local function present_conversation(state, projection_state, actions)
+local function present_conversation(state, projection_state, actions, ordered_cold)
   local next_state = shallow_merge(state, { conversation_projection = projection_state })
   for _, item in ipairs(actions) do
-    next_state = apply_conversation_action(next_state, item)
+    next_state = apply_conversation_action(next_state, item, ordered_cold)
   end
   return next_state
 end
@@ -1787,7 +1788,7 @@ function M.fold_cold_transcript(state, msg)
     return (handle_graph_result_append(msg, state))
   end
   local projection_state, actions = conversation_projection.fold_cold_ordered(state.conversation_projection, msg)
-  return present_conversation(state, projection_state, actions)
+  return present_conversation(state, projection_state, actions, true)
 end
 
 function M.present_cold_transcript(state, staged)

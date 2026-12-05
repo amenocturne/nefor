@@ -195,12 +195,18 @@ local function snapshot_actions(state, projection, actions, ordered)
     if hidden(message) then
       -- Hidden messages never replay into the transcript.
     elseif message.role == "assistant" then
-      if type(message.reasoning) == "string" and message.reasoning ~= "" then
+      local has_reasoning = type(message.reasoning) == "string" and message.reasoning ~= ""
+      local has_text = type(message.text) == "string" and message.text ~= ""
+      if ordered and message.status == "open" and (has_reasoning or has_text) then
+        -- Later completion can still hide this partially rendered message.
+        state.messages[message.id].streamed = true
+      end
+      if has_reasoning then
         action(actions, "reasoning_delta", {
           text = message.reasoning, message_id = message.id, turn_id = message.turn_id,
         })
       end
-      if type(message.text) == "string" and message.text ~= "" then
+      if has_text then
         action(actions, "text_delta", {
           text = message.text, message_id = message.id, turn_id = message.turn_id,
         })
@@ -209,10 +215,10 @@ local function snapshot_actions(state, projection, actions, ordered)
       for _, call in ipairs(message.tool_calls or {}) do
         local exchange = exchange_by_id[call.id] or exchange_by_call_id[call.id]
         local exchange_id = exchange and exchange.id or call.id
-        state.exchanges[exchange_id] = call.status
-        -- In an ordered private restore this can be a provisional unnamed
-        -- call. Wait for its recorded completion rather than invent a name.
-        if not ordered or (type(call.name) == "string" and call.name ~= "") then
+        -- In an ordered private restore this can be a provisional call
+        -- without its final ID or name. Wait for recorded completion.
+        if not ordered or (type(call.name) == "string" and call.name ~= "" and exchange_id ~= nil) then
+          state.exchanges[exchange_id] = call.status
           action(actions, "tool_started", {
             exchange_id = exchange_id,
             name = call.name,
@@ -221,12 +227,14 @@ local function snapshot_actions(state, projection, actions, ordered)
           })
         end
       end
-      action(actions, "assistant_completed", {
-        text = message.text or "",
-        message_id = message.id,
-        turn_id = message.turn_id,
-        terminal = message.terminal,
-      })
+      if not ordered or message.status ~= "open" then
+        action(actions, "assistant_completed", {
+          text = message.text or "",
+          message_id = message.id,
+          turn_id = message.turn_id,
+          terminal = message.terminal,
+        })
+      end
       for _, call in ipairs(message.tool_calls or {}) do
         local exchange = exchange_by_id[call.id] or exchange_by_call_id[call.id]
         local provider_call_id = type(exchange) == "table" and exchange.tool_call_id or nil

@@ -47,16 +47,18 @@ local function fixture(mode, omit_block)
     if complete then fact('message_completed', { message_id = id }) end
   end
   fact('created', { provenance = { surface = 'lead', provider = 'fixture', model = 'fixture' } })
-  if mode ~= 'selection' then fact('active_selected') end
+  if mode ~= 'selection' and mode ~= 'discard' then fact('active_selected') end
   fact('turn_started', { turn_id = 'turn-1', run_id = 'lead-host' })
   text('first', 'user', 'first prompt', 'turn-1', true)
   text('assistant', 'assistant', 'partial answer', 'turn-1', false)
-  if mode == 'selection' then fact('active_selected') end
-  if mode == 'tools' then
+  if mode == 'selection' or mode == 'discard' then fact('active_selected') end
+  if mode == 'tools' or mode == 'partial-tool' then
     fact('tool_exchange_started', { message_id = 'assistant', exchange_id = 'saved-exchange' })
     fact('tool_call_completed', { exchange_id = 'saved-exchange',
       call = { id = 'saved-call', name = 'read_file', arguments = { path = 'README.md' } } })
-    fact('tool_result_recorded', { exchange_id = 'saved-exchange', result = 'saved tool result' })
+    if mode == 'tools' then
+      fact('tool_result_recorded', { exchange_id = 'saved-exchange', result = 'saved tool result' })
+    end
   end
   saved(rows, 'lead-workflow', receipt('wrong-source'), 'nefor-tui')
   saved(rows, 'engine', receipt('wrong-target'), 'other-tui')
@@ -64,8 +66,10 @@ local function fixture(mode, omit_block)
   saved(rows, 'engine', receipt('wrong-origin'), 'nefor-tui', 'plugin')
   saved(rows, 'engine', { kind = 'mag.run_result', result = 'never inspect a raw terminal' }, 'nefor-tui')
   if not omit_block then saved(rows, 'engine', receipt('actual'), 'nefor-tui') end
-  if mode ~= 'unfinished' then
+  if mode == 'partial-tool' then
     fact('message_interrupted', { message_id = 'assistant' })
+  elseif mode ~= 'unfinished' then
+    fact('message_interrupted', { message_id = 'assistant', visibility = mode == 'discard' and 'discarded' or nil })
     if mode == 'selection' then text('later-assistant', 'assistant', 'another round', 'turn-1', true) end
     fact('turn_interrupted', { turn_id = 'turn-1', run_id = 'lead-host', detail = { reason = 'recorded interruption' } })
     if mode == 'rewound' then
@@ -159,6 +163,13 @@ assert(restored_tool.raw_number == 1 and restored_tool.output == 'saved tool res
 state = update({ kind = conversation.projection_delta.kind, conversation_id = 'lead',
   change = { kind = 'tool_call_completed', exchange = { id = 'live-exchange', name = 'read_file', arguments = {} } } }, state)
 assert(tool_entry(state, 'live-exchange').raw_number == 2, 'new tool must not reuse restored /raw 1')
+
+state, order = restore('discard')
+assert(order == 'first prompt | graph:actual | recorded interruption | next prompt', order)
+state, order, blocks = restore('partial-tool')
+assert(order == 'first prompt | partial answer | graph:actual', order)
+local unsettled = assert(tool_entry(state, 'saved-exchange'))
+assert(unsettled.output == nil and not unsettled.error, 'no invented tool outcome in an unfinished saved prefix')
 
 local final_head
 state, order, blocks, update, final_head = restore('notice')
