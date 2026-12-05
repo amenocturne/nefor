@@ -1346,7 +1346,7 @@ fn canonical_retry_preserves_progress_and_toasts_only_pending_current_requests()
           progress("live", phase)
           local sent = _test.sent()
           assert(#sent == (derive and 1 or 2))
-          local event, toast = sent[1].body, sent[2].body
+          local event = sent[1].body
           assert(event.kind == "conversation.provider.event.reported" and event.event == "retry")
           assert(event.phase == phase and event.max_rounds == 6 and event.max_attempts == 8)
           assert(event.attempt == (phase == "round" and 8 or 7))
@@ -1355,6 +1355,7 @@ fn canonical_retry_preserves_progress_and_toasts_only_pending_current_requests()
           assert(event.next_attempt == (phase == "round" and 1 or 8))
           assert(event.category == "rate_limit" and event.status == 429)
           if not derive then
+            local toast = sent[2].body
             assert(toast.kind == "chat.toast" and toast.id == "live" and toast.request_id == "live")
             assert(toast.provider == "native" and toast.text == event.message and toast.ttl_ms == 61500)
           end
