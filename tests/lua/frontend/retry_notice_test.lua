@@ -72,8 +72,7 @@ spec.to_plugin({ attempt, opening, round, legacy })
 assert(direct.protected and #direct == 4 and direct[2].body.kind == session.session_start.kind)
 check(direct[1], 'attempt'); check(direct[3], 'round')
 assert(direct[4].body == legacy.body and attempt.body.failure_message == 'private diagnostic')
-for _, bad in ipairs { report('other'), report('round', { event = 'retry_decision' }),
-  report('round', { message = '' }), report('round', { delay_ms = math.huge }),
+for _, bad in ipairs { report('round', { message = '' }), report('round', { delay_ms = math.huge }),
   report('round', { delay_ms = -1 }), report('round', { provider = 'another' }) } do
   spec.to_plugin({ bad })
 end
@@ -117,6 +116,20 @@ local cached = bridge.spawn_spec({ 'mock-tui' }, nil, { wire = function(e)
 end }, project)
 cached.to_plugin({ attempt, round })
 assert(#direct == 5); check(direct[5], 'attempt')
+
+-- This is a notice projection, not a provider traffic filter. Keep ordinary
+-- direct traffic and the legacy retry vocabulary unchanged on live or attach.
+local text_delta = report('other', { event = 'text_delta', text = 'ordinary provider output' })
+local other_retry = report('other')
+local decision = report('round', { event = 'retry_decision' })
+spec.to_plugin({ text_delta, other_retry, decision })
+assert(#direct == 8 and direct[6].body == text_delta.body
+  and direct[7].body == other_retry.body and direct[8].body == decision.body)
+for _, message in ipairs { text_delta, other_retry, decision } do
+  local wires = prepared(message)
+  assert(wires.step and wires.attach and route(message, 'nefor-tui', 'attach'))
+  assert(decode(wires.step).body == message.body and decode(wires.attach).body == message.body)
+end
 
 -- Private delivery shares live admission, keeps deferred neighbor order, and
 -- never hands the retry report (or its diagnostics) to the connector.
