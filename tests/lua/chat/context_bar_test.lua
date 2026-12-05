@@ -4,9 +4,7 @@ local root = assert(common_path:match("^(.*)/lua/libs/chat/common.lua$"))
 package.loaded["nefor-tui"] = { util = {} }
 local bar = assert(loadfile(root .. "/examples/nefor-agent/chat/context_bar.lua"))()
 package.loaded["chat.context_bar"] = bar
-package.loaded.config = { active = { usage = {
-  statusline_ids = { "fixture/quota" },
-} } }
+local usage = { statusline_ids = { "fixture/quota" } }
 tui = {
   text = function(value) return value end,
   spans = function(value) return value end,
@@ -20,7 +18,9 @@ tui = {
     return value
   end,
 }
-local footer = assert(loadfile(root .. "/examples/nefor-agent/chat/statusline.lua"))()
+local statusline = assert(loadfile(root .. "/examples/nefor-agent/chat/statusline.lua"))()
+local footer = statusline.build(usage, false, {})
+local private = statusline.build(usage, true, {})
 
 local function eq(actual, expected, reason)
   assert(actual == expected, reason .. ": expected " .. tostring(expected)
@@ -144,7 +144,6 @@ for _, child in ipairs(row.children) do
 end
 assert(#cells(row) <= 80, "representative sidebar chat width fits within 80 columns")
 assert(text(footer.view({ model = "gpt-5.4", max_tokens = 272000 })):find("?", 1, true), "footer shows unknown with known capacity")
-local private = footer.private
 local state = { provider = "fixture", model = "fixture-model", gate_mode = "safe",
   auth = { fixture = "connected" } }
 assert(text(footer.view(state)):match("^SAFE │ fixture%-model"), "direct footer does not wait for lifecycle")
