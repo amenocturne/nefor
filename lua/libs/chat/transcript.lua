@@ -57,10 +57,14 @@ function M.push_entry(state, entry)
   return shallow_merge(state, { entries = new_entries })
 end
 
+local function is_open_tool(entry)
+  return entry.kind == "tool_call" and entry.output == nil and not entry.historical_unsettled
+end
+
 local function has_open_tool(entries)
   for i = #entries, 1, -1 do
     local entry = entries[i]
-    if entry.kind == "tool_call" and entry.output == nil then return true end
+    if is_open_tool(entry) then return true end
     if entry.role == "assistant" or entry.role == "user" then return false end
   end
   return false
@@ -233,7 +237,7 @@ function M.close_lead_unit(state, preserve_unsettled_tools)
   if not preserve_unsettled_tools then
     for i = 1, #entries do
       local entry = entries[i]
-      if entry.kind == "tool_call" and entry.output == nil then
+      if is_open_tool(entry) then
         close_entry(i, Entry.set_output(entry, "interrupted", true))
       end
     end

@@ -166,10 +166,20 @@ assert(tool_entry(state, 'live-exchange').raw_number == 2, 'new tool must not re
 
 state, order = restore('discard')
 assert(order == 'first prompt | graph:actual | recorded interruption | next prompt', order)
-state, order, blocks = restore('partial-tool')
+state, order, blocks, update = restore('partial-tool')
 assert(order == 'first prompt | partial answer | graph:actual', order)
 local unsettled = assert(tool_entry(state, 'saved-exchange'))
 assert(unsettled.output == nil and not unsettled.error, 'no invented tool outcome in an unfinished saved prefix')
+local live = receipt('after-reopen')
+live._event_source = 'engine'
+state = update(live, state)
+assert(state.entries[#state.entries].run_id == 'after-reopen' and not state.pending_graph_results,
+  'an unsettled restored tool must not buffer a new live result')
+for _, change in ipairs { { kind = 'turn_started', turn_id = 'fresh-turn' },
+    { kind = 'turn_interrupted', turn_id = 'fresh-turn', terminal = { reason = 'new interruption' } } } do
+  state = update({ kind = conversation.projection_delta.kind, conversation_id = 'lead', change = change }, state)
+end
+assert(tool_entry(state, 'saved-exchange').output == nil, 'a later live turn must not invent an old tool outcome')
 
 local final_head
 state, order, blocks, update, final_head = restore('notice')

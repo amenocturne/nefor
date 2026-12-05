@@ -174,8 +174,17 @@ function M.set_turn_terminal(entry, terminal)
   return new
 end
 
+-- A cold restore can end before a tool recorded an outcome. Keep the
+-- missing outcome, but do not let the old row hold live transcript work.
+function M.mark_historical_unsettled(entry)
+  local new = copy(entry)
+  new.historical_unsettled = true
+  return new
+end
+
 function M.set_output(entry, output, err_flag, completion_delivery)
   local new = copy(entry)
+  new.historical_unsettled = nil
   new.output = output
   new.error = err_flag
   new.completion_delivery = completion_delivery

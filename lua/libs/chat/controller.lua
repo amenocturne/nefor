@@ -1798,6 +1798,7 @@ function M.present_cold_transcript(state, staged)
   local entries = {}
   for i, entry in ipairs(staged.entries) do
     if entry.reasoning and entry.reasoning.streaming then entry = Entry.finalize_reasoning(entry) end
+    if entry.kind == "tool_call" and entry.output == nil then entry = Entry.mark_historical_unsettled(entry) end
     entries[i] = entry.streaming and Entry.finalize(entry) or entry
   end
   return shallow_merge(state, {
