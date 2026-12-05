@@ -1,7 +1,8 @@
 import { localLoaderGit, useLocalClassifier } from "../../tools/example-package-fixtures";
+import { createHash } from "node:crypto";
 import {
-  accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
-  readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
+  readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, type Stats,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
@@ -152,6 +153,177 @@ function executable(path: string, hint: string): string {
   }
 }
 
+const frontends = ["tui", "headless"] as const;
+const plainTurn = "F-plain-turn";
+const warmFrontends = new Set([`${plainTurn}/tui`, `${plainTurn}/headless`]);
+const coldWitness = "F-status-and-errors/headless";
+const leadPrefix = "lead-turn-load-";
+
+function flowEnv(flow: Flow, root: string, staged: { config: string; localDa: string }, settings: {
+  target: string; bin: string; git: ReturnType<typeof localLoaderGit>;
+}) {
+  const { config, localDa } = staged;
+  const [home, data, sessions, workspace, temp] =
+    ["home", "data", "sessions", "workspace", "tmp"].map(name => join(root, name));
+  for (const dir of [home, data, sessions, workspace, temp]) mkdirSync(dir, { recursive: true });
+  const provider = join(flow.dir, "provider.lua");
+  const mock = existsSync(provider) ? provider : join(config, "mock-provider/init.lua");
+  return {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    TERM: "xterm-256color",
+    HOME: home,
+    TMPDIR: temp,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local/share"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    XDG_STATE_HOME: join(home, ".local/state"),
+    ...settings.git,
+    NEFOR_DEV_DIR: repo,
+    CARGO_TARGET_DIR: settings.target,
+    NEFOR_CONFIG_DIR: config,
+    NEFOR_DATA_DIR: data,
+    NEFOR_SESSIONS_DIR: sessions,
+    NEFOR_DEFAULT_PROVIDER: "mock-plugin",
+    NEFOR_DEFAULT_MODEL: "mock-model",
+    NEFOR_MOCK_PROVIDER_SCRIPT: mock,
+    NEFOR_FLOW_ID: flow.id,
+    NEFOR_FLOW_BIN: settings.bin,
+    NEFOR_FLOW_DIR: flow.dir,
+    NEFOR_TEST_EXAMPLE_FIXTURE: join(flows, "example-fixture.lua"),
+    NEFOR_FLOW_GATE_FIRST: process.env.NEFOR_FLOW_GATE_FIRST === "1" ? "1" : "0",
+    NEFOR_FLOW_WORKSPACE: workspace,
+    NEFOR_FLOW_DATA: data,
+    NEFOR_FLOW_DA_LINK: join(localDa, "bin/da"),
+    NEFOR_FLOW_PROVIDER: mock,
+    NEFOR_FLOW_ASSERTIONS: join(flows, "assertions.sh"),
+    NEFOR_FLOW_ASSERTION_LOG: join(root, "assertions.log"),
+  };
+}
+
+type FlowEnv = ReturnType<typeof flowEnv>;
+
+function prepareExample(root: string, files: string[], da: string) {
+  const config = join(root, "config");
+  const localDa = join(root, "local-da");
+  mkdirSync(join(localDa, "bin"), { recursive: true });
+  symlinkSync(da, join(localDa, "bin/da"));
+  stageExample(config, files, localDa);
+  return { config, localDa };
+}
+
+function freshCache(env: FlowEnv) {
+  const data = env.NEFOR_FLOW_DATA;
+  if (!lstatSync(data).isDirectory() || realpathSync(data) !== join(realpathSync(dirname(data)), "data") ||
+      readdirSync(data).includes("mag")) {
+    throw new Error(`${data}: expected private data with no MAG cache`);
+  }
+  return join(data, "mag/cache");
+}
+
+function* regularTree(root: string, allowedDaLink?: string, relative = ""): Generator<{
+  path: string; relative: string; stat: Stats;
+}> {
+  const path = join(root, relative);
+  const stat = lstatSync(path);
+  if (!stat.isDirectory() && !(stat.isFile() && stat.nlink === 1) &&
+      !(path === allowedDaLink && stat.isSymbolicLink())) {
+    throw new Error(`${path}: expected a directory or single-link regular file`);
+  }
+  yield { path, relative, stat };
+  if (stat.isDirectory()) {
+    for (const child of readdirSync(path).sort()) yield* regularTree(root, allowedDaLink, join(relative, child));
+  }
+}
+
+function sealTree(root: string, allowedDaLink?: string) {
+  if (!lstatSync(root).isDirectory()) throw new Error(`${root}: expected a real directory`);
+  const physical = realpathSync(root);
+  const entries = [...regularTree(root, allowedDaLink)].reverse();
+  for (const { path, stat } of entries) {
+    if (!stat.isSymbolicLink()) chmodSync(path, (stat.mode & 0o777) & ~0o222);
+  }
+  const inventory = () => {
+    if (realpathSync(root) !== physical) throw new Error(`${root}: directory was redirected`);
+    return [...regularTree(root, allowedDaLink)].map(({ path, relative, stat }) => [
+      relative, stat.mode, stat.dev, stat.ino, stat.mtimeMs, stat.ctimeMs,
+      stat.isFile() ? createHash("sha256").update(readFileSync(path)).digest("hex") :
+        stat.isSymbolicLink() ? readlinkSync(path) : null,
+    ]);
+  };
+  const before = inventory();
+  const check = () => {
+    if (JSON.stringify(inventory()) !== JSON.stringify(before)) throw new Error(`${root}: read-only tree changed`);
+  };
+  return {
+    check,
+    restoreDirectories() {
+      check();
+      // Do not chmod arbitrary descendants during cleanup: only these verified directories.
+      for (const { path, stat } of entries) if (stat.isDirectory()) chmodSync(path, stat.mode & 0o777);
+    },
+  };
+}
+
+function cloneSeed(source: string, dest: string) {
+  mkdirSync(dirname(dest));
+  let files = 0;
+  for (const { path, relative, stat } of regularTree(source)) {
+    const out = join(dest, relative);
+    if (stat.isDirectory()) mkdirSync(out);
+    else {
+      copyFileSync(path, out, constants.COPYFILE_EXCL);
+      files++;
+    }
+  }
+  if (!files) throw new Error(`${source}: the MISS did not publish a cache`);
+  return sealTree(dest);
+}
+
+// Observe the actual request and reply after shutdown; never inject cache evidence into the bus.
+function observeLeadBuild(env: FlowEnv, expected: "miss" | "hit", seed?: { hash: string; roots: string[] }) {
+  const cache = join(env.NEFOR_FLOW_DATA, "mag/cache");
+  const requests = [], replies = [];
+  for (const file of readdirSync(env.NEFOR_SESSIONS_DIR).filter(name => name.endsWith(".jsonl"))) {
+    for (const line of readFileSync(join(env.NEFOR_SESSIONS_DIR, file), "utf8").split("\n")) {
+      if (!line.includes(leadPrefix)) continue;
+      const row = JSON.parse(line);
+      if (typeof row.payload !== "string") continue;
+      const { from, body } = JSON.parse(row.payload);
+      if (row.target === "mag" && from === "engine" && body?.kind === "mag.build" &&
+          body.id?.startsWith(leadPrefix)) requests.push(body);
+      if (from === "mag" && body?.kind === "mag.loaded" && body.in_reply_to?.startsWith(leadPrefix)) replies.push(body);
+    }
+  }
+  const [request] = requests;
+  if (requests.length !== 1 || request.cache_dir !== cache || request.no_cache !== false ||
+      request.project_root !== env.NEFOR_CONFIG_DIR || request.entry !== "agentic-loop/lead.mag" ||
+      !Array.isArray(request.module_roots) || !request.module_roots.every(root => typeof root === "string") ||
+      (seed && JSON.stringify(request.module_roots) !== JSON.stringify(seed.roots))) {
+    throw new Error(`${cache}: expected one stock lead Build for this config and private cache`);
+  }
+  const [reply] = replies;
+  if (replies.length !== 1 || reply.in_reply_to !== request.id || reply.build?.status !== expected ||
+      typeof reply.hash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(reply.hash) ||
+      (seed && (reply.hash !== seed.hash || reply.build.publication_duration_ns !== 0))) {
+    throw new Error(`${cache}: expected correlated lead ${expected.toUpperCase()}${seed ? ` for ${seed.hash}` : ""}; ` +
+      `observed ${reply?.build?.status ?? "no reply"} ${reply?.hash ?? ""}`);
+  }
+  console.log(`  lead cache ${expected.toUpperCase()} ${reply.hash}`);
+  return { hash: reply.hash as string, roots: request.module_roots as string[] };
+}
+
+function prewarm(env: FlowEnv) {
+  const cache = freshCache(env);
+  const result = Bun.spawnSync([env.NEFOR_FLOW_BIN, "run", "--frontend", "cli",
+    "--prompt", "Remember this phrase: Indigo-42"], {
+    env, cwd: env.NEFOR_FLOW_WORKSPACE, stdout: "inherit", stderr: "inherit", timeout: 60_000,
+  });
+  if (!result.success) throw new Error(`setup turn failed (exit ${result.exitCode}, signal ${result.signalCode})`);
+  const build = observeLeadBuild(env, "miss");
+  const sealed = sealTree(cache);
+  return { cache, build, sealed };
+}
+
 function main() {
   const available = readdirSync(flows, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && flowName.test(entry.name)).map(entry => entry.name).sort();
@@ -180,64 +352,65 @@ function main() {
   const files = trackedExampleFiles();
   mkdirSync(join(repo, "tmp"), { recursive: true });
   const suite = mkdtempSync(join(repo, "tmp/check-flows."));
-  const git = localLoaderGit(repo);
+  const settings = { git: localLoaderGit(repo), target, bin };
+  const plan = selected.flatMap(flow => frontends.filter(frontend => flow[frontend]).map(frontend => ({
+    flow, frontend, key: `${flow.id}/${frontend}`,
+  })));
+  const restorable: { restoreDirectories(): void }[] = [];
+  let stock;
+  const firstWarm = plan.find(item => warmFrontends.has(item.key));
+  if (firstWarm) {
+    try {
+      console.log(`${plainTurn} (lead cache setup)`);
+      const source = join(suite, "stock");
+      const staged = prepareExample(source, files, da);
+      const config = sealTree(source, join(staged.localDa, "bin/da"));
+      const seed = prewarm(flowEnv(firstWarm.flow, join(suite, "seed"), staged, settings));
+      config.check();
+      stock = { staged, config, seed };
+      restorable.push(config, seed.sealed);
+    } catch (error) {
+      throw new Error(`lead cache setup: ${error.message}; artifacts retained in ${suite}`);
+    }
+  }
+
   let failed = 0;
-  for (const flow of selected) {
-    for (const frontend of ["tui", "headless"] as const) {
-      if (!flow[frontend]) continue;
-      console.log(`${flow.id} (${frontend})`);
-      try {
-        const root = join(suite, flow.id, frontend);
-        const [home, config, data, sessions, workspace, localDa, temp] =
-          ["home", "config", "data", "sessions", "workspace", "local-da", "tmp"].map(name => join(root, name));
-        for (const dir of [home, data, sessions, workspace, join(localDa, "bin"), temp]) {
-          mkdirSync(dir, { recursive: true });
-        }
-        const daLink = join(localDa, "bin/da");
-        symlinkSync(da, daLink);
-        stageExample(config, files, localDa);
-        const provider = join(flow.dir, "provider.lua");
-        const mock = existsSync(provider) ? provider : join(config, "mock-provider/init.lua");
-        const env = {
-          PATH: process.env.PATH ?? "/usr/bin:/bin",
-          TERM: "xterm-256color",
-          HOME: home,
-          TMPDIR: temp,
-          XDG_CONFIG_HOME: join(home, ".config"),
-          XDG_DATA_HOME: join(home, ".local/share"),
-          XDG_CACHE_HOME: join(home, ".cache"),
-          XDG_STATE_HOME: join(home, ".local/state"),
-          ...git,
-          NEFOR_DEV_DIR: repo,
-          CARGO_TARGET_DIR: target,
-          NEFOR_CONFIG_DIR: config,
-          NEFOR_DATA_DIR: data,
-          NEFOR_SESSIONS_DIR: sessions,
-          NEFOR_DEFAULT_PROVIDER: "mock-plugin",
-          NEFOR_DEFAULT_MODEL: "mock-model",
-          NEFOR_MOCK_PROVIDER_SCRIPT: mock,
-          NEFOR_FLOW_ID: flow.id,
-          NEFOR_FLOW_BIN: bin,
-          NEFOR_FLOW_DIR: flow.dir,
-          NEFOR_TEST_EXAMPLE_FIXTURE: join(flows, "example-fixture.lua"),
-          NEFOR_FLOW_GATE_FIRST: process.env.NEFOR_FLOW_GATE_FIRST === "1" ? "1" : "0",
-          NEFOR_FLOW_WORKSPACE: workspace,
-          NEFOR_FLOW_DATA: data,
-          NEFOR_FLOW_DA_LINK: daLink,
-          NEFOR_FLOW_PROVIDER: mock,
-          NEFOR_FLOW_ASSERTIONS: join(flows, "assertions.sh"),
-          NEFOR_FLOW_ASSERTION_LOG: join(root, "assertions.log"),
-        };
-        if (frontend === "tui") runTui(flow, root, env, driver!);
-        else runHeadless(flow, env);
-      } catch (error) {
-        failed++;
-        console.error(`${flow.id} (${frontend}): ${error.message}`);
+  for (const { flow, frontend, key } of plan) {
+    console.log(`${flow.id} (${frontend})`);
+    try {
+      const root = join(suite, flow.id, frontend);
+      const warm = warmFrontends.has(key) ? stock! : undefined;
+      const staged = warm?.staged ?? prepareExample(root, files, da);
+      const env = flowEnv(flow, root, staged, settings);
+      let clone;
+      if (warm) {
+        warm.config.check();
+        warm.seed.sealed.check();
+        clone = cloneSeed(warm.seed.cache, freshCache(env));
+        restorable.push(clone);
+      } else if (key === coldWitness) {
+        freshCache(env);
       }
+      if (frontend === "tui") runTui(flow, root, env, driver!);
+      else runHeadless(flow, env);
+      if (warm) {
+        clone!.check();
+        observeLeadBuild(env, "hit", warm.seed.build);
+      } else if (key === coldWitness) {
+        observeLeadBuild(env, "miss");
+      }
+    } catch (error) {
+      failed++;
+      console.error(`${flow.id} (${frontend}): ${error.message}`);
     }
   }
   if (failed) throw new Error(`${failed} frontend run(s) failed; artifacts retained in ${suite}`);
-  rmSync(suite, { recursive: true });
+  try {
+    for (const tree of restorable) tree.restoreDirectories();
+    rmSync(suite, { recursive: true });
+  } catch (error) {
+    throw new Error(`suite cleanup: ${error.message}; artifacts retained in ${suite}`);
+  }
 }
 
 try {

@@ -11,9 +11,36 @@ or download dependencies. Prepare these beforehand:
   `PATH`. TUI flows also need the environment's `tui-driver` on `PATH`.
 
 Each frontend gets its own disposable workspace, HOME, sessions, data, and
-copy of the tracked example config. Only the local classifier and mock
-provider are configured. Failures retain logs and driver artifacts under
-`tmp/check-flows.*`; a successful run removes its temp directories.
+TMPDIR. Only the local classifier and mock provider are configured. Failures
+retain logs and driver artifacts under `tmp/check-flows.*`; a successful run
+removes its temp directories.
+
+### Stock lead cache
+
+Only the base `F-plain-turn` TUI and headless cases share a read-only staged
+example config and classifier link. When the run includes them, one stock
+headless mock turn builds the lead first, with empty cache and throwaway
+writable roots. Each case then starts with a separate read-only copy of that
+cache, not the setup turn's data or session. Keep the prepared binaries,
+checkout runtime, and classifier target unchanged for the whole run: identical
+file contents in a different config directory are not an equivalent cache key.
+
+The runner checks the actual session journal after each process exits: the
+setup Build must report `MISS`, and each case must report `HIT` for the same
+lead artifact, with no cache publication or change to its copy. The headless
+`F-status-and-errors` case still starts empty and must report `MISS`. Run
+`just check-flows F-plain-turn F-status-and-errors` to exercise both paths.
+These are harness checks; the scenario assertions and deadlines are unchanged.
+
+All other cases start with their own staged config and empty cache. Variants
+never inherit eligibility, including the plain-turn pressure variants, which
+wrap the staged init. Startup, sessions, and cancellation exercise startup
+paths, lifecycle, replay or timing; approval and tools exercise policy or
+fixture overrides; input-and-skills changes config location; workflows author
+separate projects. Compaction, status/error, and other possible stock cases
+remain cold in this initial allowlist. MAG acceptance stays separate: its
+fresh authoring projects, explicit `mag.load` paths, and MISS/HIT tests cannot
+use the stock lead seed.
 
 ## Writing a flow
 
