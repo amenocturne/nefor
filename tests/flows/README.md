@@ -17,30 +17,44 @@ removes its temp directories.
 
 ### Stock lead cache
 
-Only the base `F-plain-turn` TUI and headless cases share a read-only staged
-example config and classifier link. When the run includes them, one stock
-headless mock turn builds the lead first, with empty cache and throwaway
-writable roots. Each case then starts with a separate read-only copy of that
-cache, not the setup turn's data or session. Keep the prepared binaries,
-checkout runtime, and classifier target unchanged for the whole run: identical
-file contents in a different config directory are not an equivalent cache key.
+These exact frontends share a read-only staged example config and classifier
+link. The numbers are expected engine openings per journal, not turn counts:
 
-The runner checks the actual session journal after each process exits: the
-setup Build must report `MISS`, and each case must report `HIT` for the same
-lead artifact, with no cache publication or change to its copy. The headless
-`F-status-and-errors` case still starts empty and must report `MISS`. Run
-`just check-flows F-plain-turn F-status-and-errors` to exercise both paths.
-These are harness checks; the scenario assertions and deadlines are unchanged.
+| Scenario | Frontend | Openings per journal |
+| --- | --- | --- |
+| `F-plain-turn` | TUI and headless | 1 each |
+| `F-compaction` | TUI | 1 |
+| `F-tools`, `F-tools/settlement-inspector` | TUI | 1 each |
+| `F-busy-and-cancel/slash-stop`, `F-busy-and-cancel/sidebar-stop` | TUI | 1 each |
+| `F-sessions` | headless | 2 in the resumed journal, 1 in the separate fresh journal |
+| `F-sessions/large-history` | headless | 4 in one journal |
+| `F-startup` | TUI | 2 in one journal |
 
-All other cases start with their own staged config and empty cache. Variants
-never inherit eligibility, including the plain-turn pressure variants, which
-wrap the staged init. Startup, sessions, and cancellation exercise startup
-paths, lifecycle, replay or timing; approval and tools exercise policy or
-fixture overrides; input-and-skills changes config location; workflows author
-separate projects. Compaction, status/error, and other possible stock cases
-remain cold in this initial allowlist. MAG acceptance stays separate: its
-fresh authoring projects, explicit `mag.load` paths, and MISS/HIT tests cannot
-use the stock lead seed.
+When a pack invocation selects any of them, one stock `F-plain-turn` mock CLI
+turn builds the lead from an empty cache with throwaway writable roots. Each
+selected frontend starts with its own read-only copy of that cache, not the
+setup turn's data or journal. No provider, gate, or tool results are copied.
+Keep the prepared binaries, checkout runtime, classifier target, and config
+paths unchanged for the whole run: identical contents at a different project
+path are not an equivalent cache key.
+
+In each completed opening, the runner pairs the original stock lead Build and
+its `mag.loaded` reply by request ID between matching session start and end
+rows. A saved reply in a replay frame is not evidence for the new engine.
+The setup must report `MISS`; every opted-in opening must report `HIT` for
+that artifact hash, with zero publication and an unchanged cache copy. The
+headless `F-status-and-errors` error turn still starts empty and must report
+`MISS`. Help, rejected startup, and replay checks that expect no new work are
+not compiler-miss witnesses. These checks are in addition to the unchanged
+scenario assertions, routes, and deadlines.
+
+Opt-in does not propagate to siblings or to other frontends of the same flow.
+In particular, supervised session-switching and host teardown have a different
+launch and lifecycle contract, and in-flight-tool cancellation installs an
+actor callback. Keep those, mutable init/classifier/local-pref fixtures,
+custom loader paths, and authored-workflow cases on their own config and
+initially empty cache. MAG acceptance is separate: its distinct authoring
+projects, explicit `mag.load` paths, and MISS/HIT checks do not use this seed.
 
 ## Writing a flow
 

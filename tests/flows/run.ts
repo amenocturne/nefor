@@ -155,7 +155,21 @@ function executable(path: string, hint: string): string {
 
 const frontends = ["tui", "headless"] as const;
 const plainTurn = "F-plain-turn";
-const warmFrontends = new Set([`${plainTurn}/tui`, `${plainTurn}/headless`]);
+// Each number is the count of engine openings in one journal, including
+// resumes appended to it. Journals can be listed in any filename order.
+const oneOpening = [1];
+const warmFrontends = new Map<string, readonly number[]>([
+  [`${plainTurn}/tui`, oneOpening],
+  [`${plainTurn}/headless`, oneOpening],
+  ["F-compaction/tui", oneOpening],
+  ["F-tools/tui", oneOpening],
+  ["F-tools/settlement-inspector/tui", oneOpening],
+  ["F-busy-and-cancel/slash-stop/tui", oneOpening],
+  ["F-busy-and-cancel/sidebar-stop/tui", oneOpening],
+  ["F-sessions/headless", [1, 2]],
+  ["F-sessions/large-history/headless", [4]],
+  ["F-startup/tui", [2]],
+]);
 const coldWitness = "F-status-and-errors/headless";
 const leadPrefix = "lead-turn-load-";
 
@@ -279,37 +293,73 @@ function cloneSeed(source: string, dest: string) {
   return sealTree(dest);
 }
 
-// Observe the actual request and reply after shutdown; never inject cache evidence into the bus.
-function observeLeadBuild(env: FlowEnv, expected: "miss" | "hit", seed?: { hash: string; roots: string[] }) {
+// Use only the original journal rows. A replay envelope can carry a saved
+// request/reply as data; it cannot witness a Build in the replacement engine.
+function observeLeadBuilds(env: FlowEnv, openings: readonly number[], seedHash?: string) {
+  const expected = seedHash === undefined ? "miss" : "hit";
   const cache = join(env.NEFOR_FLOW_DATA, "mag/cache");
-  const requests = [], replies = [];
-  for (const file of readdirSync(env.NEFOR_SESSIONS_DIR).filter(name => name.endsWith(".jsonl"))) {
-    for (const line of readFileSync(join(env.NEFOR_SESSIONS_DIR, file), "utf8").split("\n")) {
-      if (!line.includes(leadPrefix)) continue;
-      const row = JSON.parse(line);
-      if (typeof row.payload !== "string") continue;
-      const { from, body } = JSON.parse(row.payload);
-      if (row.target === "mag" && from === "engine" && body?.kind === "mag.build" &&
-          body.id?.startsWith(leadPrefix)) requests.push(body);
-      if (from === "mag" && body?.kind === "mag.loaded" && body.in_reply_to?.startsWith(leadPrefix)) replies.push(body);
+  const roots = JSON.stringify([join(repo, "mag/lib"), join(env.NEFOR_CONFIG_DIR, "mag/lib")]);
+  const producers = new Set<string>();
+  const builds = new Set<string>();
+  const observed: number[] = [];
+  const evidence: { producer: string; buildId: string; hash: string }[] = [];
+  for (const file of readdirSync(env.NEFOR_SESSIONS_DIR).filter(name => name.endsWith(".jsonl")).sort()) {
+    let completed = 0;
+    let active: { producer: string; buildId?: string; hash?: string } | undefined;
+    function fail(why: string): never {
+      throw new Error(`${file} opening ${completed + 1} (${active?.producer ?? "no producer"}): ${why}`);
     }
+    for (const line of readFileSync(join(env.NEFOR_SESSIONS_DIR, file), "utf8").split("\n")) {
+      if (!line.includes(leadPrefix) && !line.includes("sessions.session_") &&
+          !line.includes("mag.build") && !line.includes("mag.load")) continue;
+      const row = JSON.parse(line);
+      if (row.origin !== "step" || typeof row.payload !== "string") continue;
+      const { from, body } = JSON.parse(row.payload);
+      if (row.target == null && from === "sessions" && body?.kind === "sessions.session_start") {
+        if (active || `${body.session_id}.jsonl` !== file || typeof body.producer_id !== "string" ||
+            !body.producer_id || producers.has(body.producer_id) ||
+            (body.from_resume === true) !== (completed > 0)) fail("unexpected fresh/resume journal opening");
+        producers.add(body.producer_id);
+        active = { producer: body.producer_id };
+      } else if (row.target == null && from === "sessions" && body?.kind === "sessions.session_end") {
+        if (!active || `${body.session_id}.jsonl` !== file || body.producer_id !== active.producer) {
+          fail("unmatched session end");
+        }
+        if (!active.buildId || !active.hash) fail(`no correlated lead ${expected.toUpperCase()} before shutdown`);
+        evidence.push({ producer: active.producer, buildId: active.buildId, hash: active.hash });
+        active = undefined;
+        completed++;
+      } else if (row.target === "mag" && (body?.kind === "mag.build" || body?.kind === "mag.load")) {
+        if (!active || active.buildId || from !== "engine" || body.kind !== "mag.build" ||
+            typeof body.id !== "string" || !body.id.startsWith(leadPrefix) || builds.has(body.id) ||
+            body.cache_dir !== cache || body.no_cache !== false || body.project_root !== env.NEFOR_CONFIG_DIR ||
+            body.entry !== "agentic-loop/lead.mag" || JSON.stringify(body.module_roots) !== roots) {
+          fail(`expected only one stock lead Build per opening for ${env.NEFOR_CONFIG_DIR} and ${cache}`);
+        }
+        builds.add(body.id);
+        active.buildId = body.id;
+      } else if (row.target == null && from === "mag" &&
+                 typeof body?.in_reply_to === "string" && body.in_reply_to.startsWith(leadPrefix)) {
+        if (!active?.buildId || active.hash || body.in_reply_to !== active.buildId || body.kind !== "mag.loaded" ||
+            body.build?.status !== expected || typeof body.hash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(body.hash) ||
+            (seedHash !== undefined && (body.hash !== seedHash || body.build.publication_duration_ns !== 0))) {
+          fail(`expected correlated lead ${expected.toUpperCase()} for ${active?.buildId ?? "no request"}` +
+            `${seedHash ? ` at ${seedHash}` : ""}; observed ${body.kind} ${body.in_reply_to} ` +
+            `${body.build?.status ?? "no build status"} ${body.hash ?? ""}`);
+        }
+        active.hash = body.hash;
+      }
+    }
+    if (active) fail("session did not close");
+    observed.push(completed);
   }
-  const [request] = requests;
-  if (requests.length !== 1 || request.cache_dir !== cache || request.no_cache !== false ||
-      request.project_root !== env.NEFOR_CONFIG_DIR || request.entry !== "agentic-loop/lead.mag" ||
-      !Array.isArray(request.module_roots) || !request.module_roots.every(root => typeof root === "string") ||
-      (seed && JSON.stringify(request.module_roots) !== JSON.stringify(seed.roots))) {
-    throw new Error(`${cache}: expected one stock lead Build for this config and private cache`);
+  if (JSON.stringify(observed.sort((a, b) => a - b)) !== JSON.stringify(openings)) {
+    throw new Error(`${cache}: expected journal opening counts [${openings}], got [${observed}]`);
   }
-  const [reply] = replies;
-  if (replies.length !== 1 || reply.in_reply_to !== request.id || reply.build?.status !== expected ||
-      typeof reply.hash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(reply.hash) ||
-      (seed && (reply.hash !== seed.hash || reply.build.publication_duration_ns !== 0))) {
-    throw new Error(`${cache}: expected correlated lead ${expected.toUpperCase()}${seed ? ` for ${seed.hash}` : ""}; ` +
-      `observed ${reply?.build?.status ?? "no reply"} ${reply?.hash ?? ""}`);
+  for (const { producer, buildId, hash } of evidence) {
+    console.log(`  lead cache ${expected.toUpperCase()} ${hash} (${producer}, ${buildId})`);
   }
-  console.log(`  lead cache ${expected.toUpperCase()} ${reply.hash}`);
-  return { hash: reply.hash as string, roots: request.module_roots as string[] };
+  return evidence[0].hash;
 }
 
 function prewarm(env: FlowEnv) {
@@ -319,9 +369,9 @@ function prewarm(env: FlowEnv) {
     env, cwd: env.NEFOR_FLOW_WORKSPACE, stdout: "inherit", stderr: "inherit", timeout: 60_000,
   });
   if (!result.success) throw new Error(`setup turn failed (exit ${result.exitCode}, signal ${result.signalCode})`);
-  const build = observeLeadBuild(env, "miss");
+  const hash = observeLeadBuilds(env, oneOpening);
   const sealed = sealTree(cache);
-  return { cache, build, sealed };
+  return { cache, hash, sealed };
 }
 
 function main() {
@@ -358,14 +408,13 @@ function main() {
   })));
   const restorable: { restoreDirectories(): void }[] = [];
   let stock;
-  const firstWarm = plan.find(item => warmFrontends.has(item.key));
-  if (firstWarm) {
+  if (plan.some(item => warmFrontends.has(item.key))) {
     try {
       console.log(`${plainTurn} (lead cache setup)`);
       const source = join(suite, "stock");
       const staged = prepareExample(source, files, da);
       const config = sealTree(source, join(staged.localDa, "bin/da"));
-      const seed = prewarm(flowEnv(firstWarm.flow, join(suite, "seed"), staged, settings));
+      const seed = prewarm(flowEnv(loadFlow(plainTurn), join(suite, "seed"), staged, settings));
       config.check();
       stock = { staged, config, seed };
       restorable.push(config, seed.sealed);
@@ -379,7 +428,8 @@ function main() {
     console.log(`${flow.id} (${frontend})`);
     try {
       const root = join(suite, flow.id, frontend);
-      const warm = warmFrontends.has(key) ? stock! : undefined;
+      const openings = warmFrontends.get(key);
+      const warm = openings ? stock! : undefined;
       const staged = warm?.staged ?? prepareExample(root, files, da);
       const env = flowEnv(flow, root, staged, settings);
       let clone;
@@ -393,11 +443,11 @@ function main() {
       }
       if (frontend === "tui") runTui(flow, root, env, driver!);
       else runHeadless(flow, env);
-      if (warm) {
+      if (warm && openings) {
         clone!.check();
-        observeLeadBuild(env, "hit", warm.seed.build);
+        observeLeadBuilds(env, openings, warm.seed.hash);
       } else if (key === coldWitness) {
-        observeLeadBuild(env, "miss");
+        observeLeadBuilds(env, oneOpening);
       }
     } catch (error) {
       failed++;
