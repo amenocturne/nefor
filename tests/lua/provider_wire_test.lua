@@ -44,10 +44,12 @@ add("tool_exchange_started", { exchange_id = "exchange", message_id = "call", to
 add("tool_call_completed", { exchange_id = "exchange",
   call = { id = "image-call", name = "read_image", arguments = { path = "synthetic.png" } } })
 local image = { type = "media", media_type = "image/png", filename = "synthetic.png",
-  data = string.rep("A", 2 * 1024 * 1024) }
+  data = string.rep("A", 6 * 1024 * 1024) }
 add("tool_result_recorded", { exchange_id = "exchange", result = image })
 add("message_completed", { message_id = "call", provider_context = opaque })
-message("image", "tool", image, { tool_call_id = "image-call", tool_name = "read_image" })
+-- A tool message takes its content from the exchange's recorded settlement.
+add("message_started", { message_id = "image", role = "tool", tool_call_id = "image-call", tool_name = "read_image" })
+add("message_completed", { message_id = "image" })
 message("question", "user", "continue from this image")
 local question = domain.copy(store:peek("wire").message_by_id.question.history_id)
 
@@ -109,7 +111,7 @@ end
 
 local context = projection.context(store:peek("wire"))
 -- This fixture exceeds the real frame bound under the previous three-history
--- layout, including the media repeated in content/chunks/structured.
+-- layout. The tool message carries the media once, from its settlement.
 local redundant_bytes = #json.encode({ type = "event", from = "engine", ts = 0,
   body = { messages = context.messages, conversation_context = context } }) + 1
 assert(redundant_bytes > 16 * 1024 * 1024, "fixture must reproduce oversized delivery")
@@ -133,5 +135,5 @@ assert(rewound.compaction.request_id == "prefix")
 assert(#rewound.messages == 3)
 check(rewound, "chatgpt", true)
 check(rewound, "openai", false)
--- Rewind is append-only: the original structured media remains canonical.
-assert(store:peek("wire").message_by_id.image.chunks[1].data.data == image.data)
+-- Rewind is append-only: the original media settlement remains canonical.
+assert(store:peek("wire").exchange_by_id.exchange.result.data == image.data)
