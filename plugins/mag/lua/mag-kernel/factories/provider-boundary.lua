@@ -177,10 +177,10 @@ function M.construct(id, params, emit, options)
   -- The agent's approval policy. Its name rides on every provider request so
   -- the request's tool descriptions can say what that policy means for each
   -- tool. An agent without one cannot be constructed.
-  local approval_policy, policy_error = approval.from_mag(params.tool_approval_policy)
+  local approval_policy, approval_error = approval.from_mag(params.tool_approval_policy)
   if not approval_policy then
     return nil, string.format("%s '%s': params.tool_approval_policy: %s",
-      factory_name, tostring(id), policy_error)
+      factory_name, tostring(id), approval_error)
   end
   params.tools = json_data.copy(params.tools or {})
   params.tool_specs = json_data.copy(params.tool_specs or {})
@@ -1004,8 +1004,8 @@ function M.construct(id, params, emit, options)
           if options.prompt_only then
             for _, call in ipairs(calls) do
               local intrinsic = options.prompt_intrinsics and options.prompt_intrinsics[call.name]
-              local compaction = call.name == "self_compact" and policy.kind ~= "Disabled"
-              if not intrinsic and not compaction then
+              local self_compaction = call.name == "self_compact" and policy.kind ~= "Disabled"
+              if not intrinsic and not self_compaction then
                 state:fail("Prompt-only model requested unexpected external tool: " .. tostring(call.name))
                 return nil
               end

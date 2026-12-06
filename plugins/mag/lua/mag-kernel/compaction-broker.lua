@@ -38,8 +38,8 @@ function M.new(opts)
       local w = writes[id]
       if w and w.watch == watch then w.watch = nil end
     end
-    local ok = pcall(watch.abort)
-    if not ok and opts.observer_failed then pcall(opts.observer_failed) end
+    local aborted = pcall(watch.abort)
+    if not aborted and opts.observer_failed then pcall(opts.observer_failed) end
   end
 
   local function abort_watches(owner)
@@ -238,8 +238,8 @@ function M.new(opts)
         if watch then w.watch, watch.ids[event_id] = nil, nil end
         check_barriers()
         if watch then
-          local ok = pcall(watch.receipt, body)
-          if not ok then
+          local delivered = pcall(watch.receipt, body)
+          if not delivered then
             cancel_watch(watch)
             if opts.observer_failed then pcall(opts.observer_failed) end
           elseif not next(watch.ids) and not watch.keep_for_writer then

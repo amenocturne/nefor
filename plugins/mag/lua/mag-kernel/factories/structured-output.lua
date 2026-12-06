@@ -50,9 +50,9 @@ local DIAGNOSTIC_LIMIT = 512
 
 local function bounded(value)
   value = tostring(value or "")
-  local boundary = utf8.offset(value, DIAGNOSTIC_LIMIT + 1)
-  if not boundary then return value end
-  return value:sub(1, boundary - 1) .. "…"
+  local cut = utf8.offset(value, DIAGNOSTIC_LIMIT + 1)
+  if not cut then return value end
+  return value:sub(1, cut - 1) .. "…"
 end
 
 local function excerpt(value, position)
@@ -284,7 +284,7 @@ local function construct(id, params, emit, deps, full_turn, prompt_only)
     hold_prompts_on_error = full_turn,
     emit_turn_cancellation = deps.outputs and deps.outputs[boundary.turn_cancelled.wire],
     emit_turn_completion = deps.outputs and deps.outputs[boundary.turn_completed.wire],
-    on_turn_start = function(state)
+    on_turn_start = function(_state)
       last_output = nefor.json.decode("null")
       directory = nefor.fs.data_root() .. "/output-drafts/" .. nefor.opaque_id()
       draft = directory .. "/output.json"

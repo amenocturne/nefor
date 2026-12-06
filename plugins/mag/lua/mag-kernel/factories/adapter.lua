@@ -136,7 +136,7 @@ local function to_provider_input(activation, schema)
 end
 
 -- construct(id, params, emit, deps) -> instance
-function M.construct(id, params, emit, deps)
+function M.construct(id, params, emit, _deps)
   params = params or {}
 
   local function sign(message)

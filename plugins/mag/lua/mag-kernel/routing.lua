@@ -734,7 +734,7 @@ end
 
 -- Topology supplies complete typed inputs, including destination-owned product
 -- assembly. Firing owns activation, not a second set of route-derived joins.
-function M:machines_for(id, arrival)
+function M:machines_for(id, _arrival)
   local existing = self.machines[id]
   if existing then
     return existing

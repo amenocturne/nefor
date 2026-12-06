@@ -38,10 +38,10 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
     emit({kind=OUT, from=id, value={constructor=tag, value=value}, control_metadata=metadata}, observation, discard)
   end
   local task_occurrence, collection_candidate
-  local function start(prompt)
+  local function start(queued_prompt)
     phase = "active"
     task_occurrence = one_shot and nefor.opaque_id() or nil
-    emit({kind=OUT, from=id, value=prompt.value, messages=prompt.messages,
+    emit({kind=OUT, from=id, value=queued_prompt.value, messages=queued_prompt.messages,
       control_metadata=task_occurrence and {task_occurrence=task_occurrence}})
   end
   local function next_prompt()
@@ -124,11 +124,11 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
       if publish_cancelled then emit({kind=cancelled.wire, from=id, value=value}) end
     elseif tag == "Prompt" or tag == "Projected" then
       -- Native prompt messages carry per-message type evidence outside ProviderInput.
-      local prompt = {
+      local incoming_prompt = {
         value={constructor=tag == "Prompt" and "Start" or "Projected", value=value},
         messages=incoming.message.messages,
       }
-      if phase ~= "idle" then prompts[#prompts+1] = prompt else start(prompt) end
+      if phase ~= "idle" then prompts[#prompts+1] = incoming_prompt else start(incoming_prompt) end
     elseif tag == "Nudge" or tag == "WorkflowResult" then
       if one_shot and phase ~= "active" then
         return {status="ok"}

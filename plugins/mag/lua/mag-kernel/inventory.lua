@@ -20,8 +20,6 @@
 -- Lifecycle). Declarative operation registration belongs to the run composition in
 -- init.lua; the fold accepts only actor/message/kill deltas.
 
-local kinds = require("kinds")
-
 local M = {}
 
 -- Per-id lifecycle states. Absence from the map is the third state,
@@ -437,7 +435,7 @@ function M.new(opts)
     return M.state_of(self, id)
   end
   self.get = function(id)
-  self.take_operation_collection_seq = function(id) return M.take_operation_collection_seq(self, id) end
+  self.take_operation_collection_seq = function(seq_id) return M.take_operation_collection_seq(self, seq_id) end
     return M.get(self, id)
   end
   self.pairs = function()

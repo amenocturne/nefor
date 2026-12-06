@@ -32,7 +32,7 @@ local function endpoint(ref)
   if constructor=="ExistingActorRef" then return "actor","existing",ref.value.id end
   return nil
 end
-local function endpoint_value(kind,id)
+local function endpoint_value(_kind,id)
   return {constructor="ActorEndpoint",value={id=id}}
 end
 local function port_value(port,ids)
@@ -245,14 +245,14 @@ local function preflight(initial,operations,registry)
       for _,member in ipairs(node.members) do
         if type(member)~="table" or not slots["actor:"..tostring(member.slot)] then return nil,label.." logical member is not a local actor" end
       end
-      for index,segment in ipairs(node.path) do
+      for segment_index,segment in ipairs(node.path) do
         if type(segment)~="table" or type(segment.value)~="table" then return nil,label.." malformed template path segment" end
         if segment.constructor=="FixedPathSegment" then
           if not nonempty(segment.value.value) then return nil,label.." empty fixed path segment" end
         elseif segment.constructor=="BoundPathSegment" then
           local descriptor=expression_types[segment.value.value]
           if not descriptor or descriptor.kind~="primitive" or descriptor.name~="String" then return nil,label.." path binding requires String expression" end
-        elseif segment.constructor~="TriggerPathSegment" or index~=1 then return nil,label.." invalid trigger path segment" end
+        elseif segment.constructor~="TriggerPathSegment" or segment_index~=1 then return nil,label.." invalid trigger path segment" end
       end
       if node.path[1] and node.path[1].constructor=="TriggerPathSegment" then
         local owner

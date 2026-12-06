@@ -162,7 +162,7 @@ local function factory(config)
       return { status = "ok" }
     end
 
-    local function handle_input(one)
+    local function handle_input()
       local request_args = {}
       for key, value in pairs(config_args.request) do request_args[key] = value end
       seq = seq + 1
@@ -179,7 +179,7 @@ local function factory(config)
     function instance.deliver(activation)
       activation = activation or {}
       if activation.kind == "reply" then return handle_reply(activation) end
-      return handle_input((activation.messages or {})[1] or {})
+      return handle_input()
     end
 
     function instance.handle_kill()

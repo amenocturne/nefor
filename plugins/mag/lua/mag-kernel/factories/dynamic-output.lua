@@ -6,8 +6,6 @@ local INPUT = "nefor.dynamic.Collect"
 local OUTPUT = "nefor.dynamic.Output"
 local item = { kind = "variable", name = "T" }
 local dynamic = { kind = "named", name = "nefor.dynamic.DynamicList", arguments = { item } }
-local indexed = { kind = "named", name = "nefor.dynamic.Indexed", arguments = { item } }
-local count = { kind = "named", name = "nefor.dynamic.DynamicCount", arguments = {} }
 
 M.declaration = {
   name = "dynamic-output",

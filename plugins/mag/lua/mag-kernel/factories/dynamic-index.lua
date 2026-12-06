@@ -5,7 +5,6 @@ local M = {}
 local INPUT = "nefor.dynamic.IndexInput"
 local OUTPUT = "nefor.dynamic.Event"
 local item = { kind = "variable", name = "T" }
-local indexed = { kind = "named", name = "nefor.dynamic.Indexed", arguments = { item } }
 
 M.declaration = {
   name = "dynamic-index",

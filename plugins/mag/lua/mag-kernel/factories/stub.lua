@@ -54,7 +54,7 @@ M.declaration = {
 -- seam). The instance signs every message with `id` and confirms creation with
 -- a ready message for that id — construction happens at the first activation,
 -- so the confirm coincides with beginning work (actor-model.md, Lifecycle).
-function M.construct(id, params, emit, deps)
+function M.construct(id, params, emit, _deps)
   params = params or {}
 
   -- Sign: stamp the actor id onto every outbound message so each instance is

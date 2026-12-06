@@ -100,8 +100,8 @@ function M.new(options)
 
   local recorder = { conversation_id = conversation_id }
 
-  function recorder:create(provenance)
-    return emit("created", { provenance = provenance or {} })
+  function recorder:create(created_provenance)
+    return emit("created", { provenance = created_provenance or {} })
   end
 
   function recorder:start_turn()
@@ -311,12 +311,12 @@ function M.new(options)
     })
   end
 
-  function recorder:retry(reason, provenance)
+  function recorder:retry(reason, retry_provenance)
     retry_sequence = retry_sequence + 1
     emit("retry_started", {
       retry_id = conversation_id .. ":" .. turn_id .. ":retry:" .. tostring(retry_sequence),
       reason = reason,
-      provenance = provenance or {},
+      provenance = retry_provenance or {},
     })
   end
 

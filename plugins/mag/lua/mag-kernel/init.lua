@@ -486,11 +486,11 @@ local function new_run_context(meta)
     return collection_seq
   end
   local topo
-  local function defer_feedback(sender, wire, output, source, ordinal)
+  local function defer_feedback(sender, wire, output, arrival_source, ordinal)
     if not defer_stock_feedback or wire ~= "generic-tool.ToolHandle" then return end
     local opening = current_writer_opening
     if not opening or opening.session_id ~= ctx.session_id then return end
-    local destination = feedback_persistence.stock_right_destination(topo, inv.get, ctx.operations, sender, source.type_id)
+    local destination = feedback_persistence.stock_right_destination(topo, inv.get, ctx.operations, sender, arrival_source.type_id)
     local results = output.value and output.value.results
     if not destination or type(results) ~= "table" or #results == 0 or #results > 32 then return end
     local raw = {}
@@ -502,7 +502,7 @@ local function new_run_context(meta)
     if not captured then return end
     local handle = feedback_bank.hold(ctx, ordinal, captured)
     if not handle then return end
-    feedback_arrivals[ordinal] = source.arrival_id
+    feedback_arrivals[ordinal] = arrival_source.arrival_id
     local handoff, cancel_watch, writer_cohort, event_ids = { destination = destination }, nil, nil, {}
     local function clear_cohort()
       if writer_cohort then writer_cohort.terminal() end
@@ -542,13 +542,13 @@ local function new_run_context(meta)
       end)
       writer_cohort.revoke = handoff.fallback
       for _, id in ipairs(event_ids) do cohort_by_event[id] = writer_cohort end
-      local observer = feedback_acceptance.new({ session_id = ctx.session_id, conversation_id = conversation_id,
+      local acceptance_observer = feedback_acceptance.new({ session_id = ctx.session_id, conversation_id = conversation_id,
         turn_id = turn_id, run_id = ctx.run_id, actor_id = destination }, expected,
         writer_cohort.exact_acceptance, handoff.fallback, writer_cohort.canonical)
-      if observer then
+      if acceptance_observer then
         -- Keep abort registration through the manager-to-writer interval.
         -- The acceptance observer itself is already done in that interval.
-        cancel_watch = ctx.compaction.watch_feedback(destination, event_ids, observer.observe, handoff.fallback, true)
+        cancel_watch = ctx.compaction.watch_feedback(destination, event_ids, acceptance_observer.observe, handoff.fallback, true)
       end
       if not cancel_watch then
         handoff.fallback(); return
@@ -1374,9 +1374,9 @@ return {
     return any
   end,
 
-  canonical_event = function(source, body)
+  canonical_event = function(from, body)
     if body.kind == "sessions.session_start" or body.kind == "sessions.session_end" then
-      if not defer_stock_feedback or source ~= "sessions" or body.replay == true then return {} end
+      if not defer_stock_feedback or from ~= "sessions" or body.replay == true then return {} end
       local prior = current_writer_opening
       if body.kind == "sessions.session_end" and (not prior or prior.session_id ~= body.session_id) then return {} end
       local opening_id = body.kind == "sessions.session_start" and body.writer_opening_id
@@ -1390,7 +1390,7 @@ return {
     end
     local claimed = {}
     for run_id, ctx in pairs(runs) do
-      if ctx.compaction.event(source, body) then claimed[#claimed + 1] = run_id end
+      if ctx.compaction.event(from, body) then claimed[#claimed + 1] = run_id end
     end
     return claimed
   end,
