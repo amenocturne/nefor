@@ -365,6 +365,10 @@ local function new(options, test_hooks)
   end
 
   local function persist_envelope(entry, kind)
+    if not state.current_session_path and state.checked_pending then
+      state.checked_pending[#state.checked_pending + 1] = entry
+      return
+    end
     if not state.current_session_path or persistence_error then return end
     local fh = state.current_session_file
     local pending = state.pending
@@ -416,6 +420,7 @@ local function new(options, test_hooks)
       state.replay_file = nil
     end
     state.replay_session_id = nil
+    state.checked_pending = nil
     state.replay_generation = state.replay_generation + 1
   end
 
@@ -945,6 +950,10 @@ local function new(options, test_hooks)
     local scan, total, err = nefor.fs.open_append_scan(path)
     if not scan then return reject(err) end
     state.replay_file = scan
+    -- Boot traffic that arrives during the scan belongs to this opening, as
+    -- it would with an unchecked writer opened at boot. A rejected scan
+    -- discards it with the opening.
+    state.checked_pending = {}
     local generation = state.replay_generation
     local offset, line_number = 0, 0
     local function read_row()
@@ -982,6 +991,16 @@ local function new(options, test_hooks)
       state.current_session_file = writer
       state.writer_opening_id = identify_opening and uuid_v4() or nil
       state.should_prune_session = false
+      local early = state.checked_pending or {}
+      state.checked_pending = nil
+      if #early > 0 then
+        local written, write_error = write_rows(writer, early)
+        if written then
+          observe_flushed_rows(early, id, state.writer_opening_id)
+        else
+          persistence_failed(write_error)
+        end
+      end
       send_control(session_protocol.session_start {
         session_id = id, from_resume = true, request_id = request_id, resume_id = resume_id,
       })
