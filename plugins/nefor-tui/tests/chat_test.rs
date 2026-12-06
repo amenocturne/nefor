@@ -4762,12 +4762,14 @@ fn double_escape_stops_only_the_lead() {
         &mut engine,
         json!({ "kind": "mag.actor_busy", "run_id": "mag-run-1", "id": "n1" }),
     );
+    // Double Esc stops the lead only during its turn; while idle it opens rewind.
+    let _ = fixture_turn(&mut engine);
     let _ = engine.take_emit_queue();
 
     engine.handle_key(key("escape")).expect("first esc");
     assert!(
         engine.take_emit_queue().is_empty(),
-        "first ESC while lead is idle only arms the run-cancel rung"
+        "first ESC without a queued follow-up only arms the stop rung"
     );
 
     engine.handle_key(key("escape")).expect("second esc");
@@ -5153,11 +5155,7 @@ fn idle_rewind_third_escape_kills_active_worker_and_closes_picker() {
         .collect();
     assert_eq!(
         kinds,
-        vec![
-            "chat.interrupt",
-            "chat.workflows.terminate_requested",
-            "mag.kill_all_runs"
-        ]
+        vec!["chat.interrupt", "chat.workflows.terminate_requested"]
     );
     assert_eq!(emitted[1].1.get("scope"), Some(&json!("all")));
     assert!(!render_str(&mut engine).contains("rewind to a prompt"));
@@ -5200,11 +5198,7 @@ fn triple_escape_immediately_kills_every_workflow_including_lead() {
         .collect();
     assert_eq!(
         kinds,
-        vec![
-            "chat.interrupt",
-            "chat.workflows.terminate_requested",
-            "mag.kill_all_runs"
-        ],
+        vec!["chat.interrupt", "chat.workflows.terminate_requested"],
         "third ESC must take the unconditional global kill path"
     );
     assert_eq!(third[1].0.as_deref(), Some("engine"));
@@ -5212,7 +5206,6 @@ fn triple_escape_immediately_kills_every_workflow_including_lead() {
         third[1].1.get("scope").and_then(|v| v.as_str()),
         Some("all")
     );
-    assert_eq!(third[2].0.as_deref(), Some("mag"));
 
     type_text(&mut engine, "tail");
     let out = render_snapshot(&mut engine);
@@ -5345,6 +5338,8 @@ fn x_on_selected_lead_restores_queue_and_hard_stops_it() {
     let _ = render_str(&mut engine);
     submit_text(&mut engine, "first");
     let _ = engine.take_emit_queue();
+    // Stopping the lead from the sidebar targets its active canonical turn.
+    let _ = fixture_turn(&mut engine);
     submit_text(&mut engine, "queued");
     let _ = render_str(&mut engine);
     type_text(&mut engine, "message");
@@ -5398,11 +5393,7 @@ fn uppercase_x_terminates_all_runs_including_lead() {
         .collect();
     assert_eq!(
         kinds,
-        vec![
-            "chat.interrupt",
-            "chat.workflows.terminate_requested",
-            "mag.kill_all_runs"
-        ]
+        vec!["chat.interrupt", "chat.workflows.terminate_requested"]
     );
     assert_eq!(emits[1].0.as_deref(), Some("engine"));
     assert_eq!(
