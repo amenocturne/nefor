@@ -2445,7 +2445,7 @@ impl Broker {
             let admission = if !live {
                 ShutdownAdmission::ReplayIncomplete
             } else if let Some(request) = executor_shutdown::ShutdownRequest::decode(line)
-                .filter(|request| request.request_id == request_id && !request.reason.is_empty())
+                .filter(|request| !request.reason.is_empty())
             {
                 let finalize_session = request.finalize_session;
                 let request = ShutdownRequest {
@@ -2498,10 +2498,7 @@ impl Broker {
             return;
         }
         if kind == PLUGINS {
-            if live
-                && PluginsRequest::decode(line)
-                    .is_some_and(|request| request.request_id == request_id)
-            {
+            if live && PluginsRequest::decode(line).is_some() {
                 let names = BrokerOps::new(Arc::clone(&self.shared)).plugins();
                 if let Ok(line) = (PluginsResponse { request_id, names }).encode() {
                     let _ = executor
