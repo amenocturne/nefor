@@ -249,6 +249,10 @@ test-integration: test-release-bundle test-tui-scenarios
 lint:
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
+# Report Cargo dependencies no crate uses (needs cargo-machete; offline).
+lint-deps:
+    cargo machete
+
 # Format every Rust file with rustfmt, every markdown file with prettier.
 fmt: fmt-rust
     npx --yes prettier@latest --write '**/*.md'

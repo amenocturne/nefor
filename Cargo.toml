@@ -20,12 +20,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
-rustls = "0.23"
 tokio-util = "0.7"
 dirs = "5"
-portable-pty = "0.9"
-notify = "7"
 futures = "0.3"
 bytes = "1"
 time = { version = "0.3", features = ["formatting", "parsing", "serde", "serde-well-known", "macros"] }

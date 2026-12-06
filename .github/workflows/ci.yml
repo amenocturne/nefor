@@ -79,6 +79,13 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+
+      - name: Unused Cargo dependencies
+        run: just lint-deps
+
   source-install-linux:
     runs-on: ubuntu-24.04
     steps:

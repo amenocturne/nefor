@@ -158,7 +158,6 @@ dependencies = [
  "libc",
  "nefor-plugin-sdk",
  "nefor-protocol",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
@@ -638,7 +637,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.18",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -815,7 +813,6 @@ dependencies = [
  "nefor-plugin-sdk",
  "nefor-protocol",
  "serde_json",
- "thiserror 2.0.18",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1407,7 +1404,6 @@ dependencies = [
 name = "mag-plugin"
 version = "0.4.0"
 dependencies = [
- "clap",
  "git-worktree-plugin",
  "mag",
  "mlua",
@@ -1503,7 +1499,6 @@ dependencies = [
  "mlua",
  "nefor-plugin-sdk",
  "nefor-protocol",
- "serde",
  "serde_json",
  "thiserror 2.0.18",
  "tokio",
@@ -1533,7 +1528,6 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
- "dirs",
  "futures",
  "libc",
  "mag",
@@ -1548,7 +1542,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
@@ -1645,7 +1638,6 @@ version = "0.4.0"
 name = "nefor-tui"
 version = "0.4.0"
 dependencies = [
- "anyhow",
  "arboard",
  "crossterm",
  "futures",
@@ -1654,7 +1646,6 @@ dependencies = [
  "nefor-plugin-sdk",
  "nefor-protocol",
  "pulldown-cmark",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
@@ -2832,9 +2823,7 @@ dependencies = [
  "nefor",
  "nefor-plugin-sdk",
  "nefor-protocol",
- "serde",
  "serde_json",
- "thiserror 2.0.18",
  "tokio",
  "tracing",
  "tracing-subscriber",
