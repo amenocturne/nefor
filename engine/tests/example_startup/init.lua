@@ -48,13 +48,14 @@ if fixture == "mag-clean-exit" or fixture == "capability-loss" then
   dofile(NEFOR_CONFIG_DIR .. "/init.lua")
   local loop = specs["agentic-loop"]
   if fixture == "mag-clean-exit" then
-    -- Drive the real composition's process-fact path without a writer fault.
+    -- A clean MAG exit without a writer fault must still settle the request.
     local ids = { "request-mag-clean-exit" }
     loop.acquire_request_obligation(ids, "in-flight", session_id)
     assert(completions[ids[1]] == nil)
-    dispatch({ { origin = "engine", payload = json.encode({ type = "event", from = "engine", body = {
+    -- Lead-workflow owns MAG authority loss; deliver the engine fact to it.
+    specs["lead-workflow"].receive_msg({ origin = "engine", payload = json.encode({ type = "event", from = "engine", body = {
       kind = "engine.plugin_process_terminated", plugin = "mag", outcome = { kind = "clean_exit" },
-    } }) } })
+    } }) })
     local result = assert(completions[ids[1]], "clean exit without a transport fault must settle the request")
     assert(result.status == "error" and result.error.code == "mag_authority_lost"
       and result.error.outcome == "unknown")
