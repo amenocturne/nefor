@@ -1,6 +1,4 @@
 //! Private directed delivery on the config executor's owned stdio.
-pub(super) mod prepared;
-
 use std::num::NonZeroU64;
 
 use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
@@ -28,17 +26,12 @@ pub(crate) enum DirectedDelivery {
         settlement: SettlementScope,
         payload: String,
     },
+    /// A drain registration on the target's connection with nothing sent yet.
+    Watch {
+        settlement: SettlementScope,
+    },
     Retire {
         id: SettlementId,
-    },
-    PrepareWrite {
-        prepare: prepared::PrepareWrite,
-    },
-    DiscardWrite {
-        assessment: prepared::AssessmentId,
-    },
-    PreparedWrite {
-        execute: prepared::PreparedExecute,
     },
 }
 
@@ -48,10 +41,7 @@ impl DirectedDelivery {
             Self::Single { payload } | Self::Registered { payload, .. } => {
                 std::slice::from_mut(payload)
             }
-            Self::Retire { .. }
-            | Self::PrepareWrite { .. }
-            | Self::DiscardWrite { .. }
-            | Self::PreparedWrite { .. } => return Ok(()),
+            Self::Retire { .. } | Self::Watch { .. } => return Ok(()),
             Self::Batch { payloads } => payloads.as_mut_slice(),
         };
         for payload in payloads {
@@ -207,13 +197,22 @@ pub(crate) struct ActionSettlement {
     /// Absent with `record`, the captured peer line is appended verbatim.
     #[serde(default)]
     pub row: Option<String>,
+    /// Instead of recording the captured reply, deliver this to a watch.
+    #[serde(default)]
+    pub forward: Option<Forward>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Forward {
+    pub watch: SettlementId,
+    pub payload: String,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DrainSubject {
     Settlement(SettlementId),
-    PreparedWrite(NonZeroU64),
     ReceiptConsumed(NonZeroU64),
     /// Sessions' own end row (in `row`) after the offered prefix.
     SessionEnd {
@@ -232,10 +231,6 @@ pub(crate) enum ActionDrainFrame {
         id: SettlementId,
         peer: PluginName,
         line: String,
-    },
-    PreparedWrite {
-        sequence: NonZeroU64,
-        session_id: String,
     },
     FinalizeSession {
         request_id: NonZeroU64,

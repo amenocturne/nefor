@@ -1030,7 +1030,7 @@ function M:bus_response(response)
       and model_context.is_image_reference(response.result) then
     self.record_image_binding(response.result.occurrence, entry.image_binding)
   end
-  local completion, slot_accepted = instance.deliver({
+  local completion = instance.deliver({
     kind = "reply",
     ref = entry.ref,
     result = response.result,
@@ -1047,7 +1047,7 @@ function M:bus_response(response)
   elseif entry.early_reply then
     self:deferred_receipt(entry.early_reply, false)
   end
-  return true, entry.prepared_write_slot and not entry.deferred_output and slot_accepted == true
+  return true
 end
 
 -- A deferred reply is a separate occurrence, never a second firing settlement.

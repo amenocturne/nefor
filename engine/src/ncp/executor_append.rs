@@ -51,6 +51,8 @@ pub enum AppendOutcome {
     Appended(NonZeroU64),
     ActionRecorded(DrainRange),
     DrainReceiptConsumed,
+    /// A captured reply's payload was delivered to its watch, not recorded.
+    Forwarded,
     Rejected(String),
     RawRejected(AdmissionError),
     Unknown(UnknownReason),
@@ -349,6 +351,9 @@ fn decode_outcome(line: &str, id: u64, raw: bool, action: bool) -> Option<Append
     let outcome = body.get("outcome")?.as_object()?;
     if action && outcome.len() == 1 && outcome.get("kind")?.as_str()? == "drain_receipt_consumed" {
         return Some(AppendOutcome::DrainReceiptConsumed);
+    }
+    if action && outcome.len() == 1 && outcome.get("kind")?.as_str()? == "forwarded" {
+        return Some(AppendOutcome::Forwarded);
     }
     if action && outcome.len() == 2 && outcome.get("kind")?.as_str()? == "action_recorded" {
         let range = serde_json::from_value(outcome.get("range")?.clone()).ok()?;

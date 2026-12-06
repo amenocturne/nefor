@@ -4750,32 +4750,48 @@ fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
         // Drive the real example agent without the noninteractive frontend's auto-deny.
         let interface = "require(\"libs.cli\").start {";
         assert_eq!(original.matches(interface).count(), 1);
-        stage_write_policy_fixture(&dir, "review");
         let source = original.replace(interface, "(function() return 'fixture-frontend' end) {");
-        let backend = "file_backend = basic_tools.name";
-        assert_eq!(source.matches(backend).count(), 1);
-        let source = source.replace(backend, &format!(r#"
-local native_ingress = basic_tools.from_plugin
-basic_tools.from_plugin = function(envs)
-  for _, env in ipairs(envs) do
-    local b = env.body
-    if b.kind == 'basic-tools.write.prepared' or b.kind == 'basic-tools.write.result' then
-      local f = assert(io.open('file-loss-trace.jsonl', 'a'))
-      assert(f:write(nefor.json.encode({{kind=b.kind, id=b.id,
-        output=b.kind == 'basic-tools.write.result' and b.output or nil, error=b.error}}), '\n'))
-      assert(f:close())
-    end
-    if {case:?} == 'native-result-withheld' and b.kind == 'basic-tools.write.result' then
-      -- Fault injection at authenticated native ingress, before the stock consumer.
-      -- Do not translate, publish, or synthesize the missing result.
-      nefor.engine.shutdown {{ code = 0, reason = 'native prepared result withheld', grace_ms = 200 }}
-    else
-      native_ingress {{ env }}
+        // Trace native ingress through the example's opt-in fixture hook, not a source patch.
+        std::fs::write(
+            config.join("test-fixture.lua"),
+            format!(
+                r#"
+local policy = assert(loadfile({policy:?}))()("review")
+return function(phase, value)
+  value = policy(phase, value)
+  if phase ~= "actor-start" then return value end
+  for _, step in ipairs(value) do
+    for _, spec in ipairs(step.actors or {{}}) do
+      if spec.name == "basic-tools" then
+        local native_ingress = spec.from_plugin
+        spec.from_plugin = function(envs)
+          for _, env in ipairs(envs) do
+            local b = env.body
+            if b.kind == 'basic-tools.write.prepared' or b.kind == 'basic-tools.write.result' then
+              local f = assert(io.open('file-loss-trace.jsonl', 'a'))
+              assert(f:write(nefor.json.encode({{kind=b.kind, id=b.id,
+                output=b.kind == 'basic-tools.write.result' and b.output or nil, error=b.error}}), '\n'))
+              assert(f:close())
+            end
+            if {case:?} == 'native-result-withheld' and b.kind == 'basic-tools.write.result' then
+              -- Fault injection at authenticated native ingress, before the stock consumer.
+              -- Do not translate, publish, or synthesize the missing result.
+              nefor.engine.shutdown {{ code = 0, reason = 'native prepared result withheld', grace_ms = 200 }}
+            else
+              native_ingress {{ env }}
+            end
+          end
+        end
+      end
     end
   end
+  return value
 end
-{backend}
-"#));
+"#,
+                policy = root().join("engine/tests/file_approval_order/write_policy_fixture.lua"),
+            ),
+        )
+        .unwrap();
         std::fs::write(&init, format!("{source}\nassert(loadfile(EXAMPLE_ROOT .. '/file-loss-driver.lua'))()({case:?}, assert(sessions.current_id()), MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, agentic_loop)\n")).unwrap();
         let output = run(
             &dir,

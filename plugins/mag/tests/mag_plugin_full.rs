@@ -155,10 +155,21 @@ pub mod kernel {
                     }))
                 };
                 let native = result("assessment", json!(output));
-                let record = |bridge: &mut CapabilityBridge, invocation, body| {
-                    PreparedWriteCompletion::from_native_success(invocation, body)
-                        .and_then(|receipt| host.record_prepared_write(bridge, receipt).unwrap())
-                };
+                // The composition hands back only a successful native result; its
+                // error/shape checks live in the Lua write continuation.
+                let record =
+                    |bridge: &mut CapabilityBridge,
+                     invocation,
+                     body: &serde_json::Map<String, serde_json::Value>| {
+                        let completion = PreparedWriteCompletion::new(
+                            invocation,
+                            body.get("id").and_then(serde_json::Value::as_str).unwrap(),
+                            body.get("output")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap(),
+                        );
+                        host.record_prepared_write(bridge, completion).unwrap()
+                    };
                 assert!(
                     record(&mut bridge, invocation, &native).is_none(),
                     "not dispatched"
@@ -184,15 +195,6 @@ pub mod kernel {
                     assert!(record(&mut bridge, &wrong, &native).is_none());
                     let wrong_id = result(id, json!(output));
                     assert!(record(&mut bridge, invocation, &wrong_id).is_none());
-                    let wrong_result = result("assessment", json!({"output":output}));
-                    assert!(record(&mut bridge, invocation, &wrong_result).is_none());
-                    let mut wrong_kind = native.clone();
-                    wrong_kind.insert("kind".into(), json!("basic-tools.write.prepared"));
-                    assert!(record(&mut bridge, invocation, &wrong_kind).is_none());
-                    let ambiguous = object(
-                        json!({"kind":"basic-tools.write.result","id":"assessment","error":"write failed"}),
-                    );
-                    assert!(record(&mut bridge, invocation, &ambiguous).is_none());
                     assert!(!run_dir.join("tool-results").exists());
                     let event =
                         record(&mut bridge, invocation, &native).expect("owned write result");

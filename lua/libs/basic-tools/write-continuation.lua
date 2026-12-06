@@ -1,26 +1,67 @@
 -- Own the correlation from gate assessment to ordered MAG dispatch. Only the
 -- engine's direct plugin transport carries the backend's handle and target.
+--
+-- With `drain`, an approved write that completes after the executor's cutoff
+-- still reaches MAG's slot: the engine captures the backend's result on the
+-- connection it was delivered on, hands it back here, and forwards one record
+-- request to MAG, whose run-stamped diagnostic is then stored unchanged.
 local M = {}
 
-function M.new(name, options, lost)
-  local outer, assessment, executing = {}, {}, {}
+function M.new(name, options, lost, drain)
+  local outer, assessment, executing, draining = {}, {}, {}, {}
   local backend_live, gate_live, mag_live = false, true, true
-  local detached_stock = name == 'basic-tools' and nefor.engine.deliver_prepared_write ~= nil
+  local owner = name .. '.write'
+  drain = drain == true and nefor.engine.watch_reply ~= nil and nefor.engine.on_action_drain_terminal ~= nil
+  local function encode(fields)
+    return nefor.json.encode { type = 'event', from = name, ts = nefor.engine.now(), body = fields }
+  end
   local function send(kind, fields)
-    if detached_stock then
-      if kind == 'prepare' then
-        return pcall(nefor.engine.prepare_write, name, {
-          assessment = fields.id, args = fields.args, cwd = fields.cwd,
-        })
-      elseif kind == 'discard' then
-        return pcall(nefor.engine.discard_write, name, fields.id)
-      end
-    end
     fields.kind = name .. '.write.' .. kind
-    return pcall(function()
-      nefor.engine.deliver(name, nefor.json.encode {
-        type = 'event', from = name, ts = nefor.engine.now(), body = fields,
-      })
+    return pcall(function() nefor.engine.deliver(name, encode(fields)) end)
+  end
+
+  -- The diagnostic MAG authors for this slot, matched only by exact fields.
+  local function diagnostic_watch(id, invocation)
+    local slot = type(invocation) == 'table' and invocation.tool_slot
+    if type(slot) ~= 'table' or type(invocation.run_id) ~= 'string' or type(invocation.actor_id) ~= 'string'
+        or type(slot.firing_id) ~= 'string' or math.type(slot.index) ~= 'integer' then return nil end
+    return { owner = owner, id = id .. '/recorded', drain = true, matches = {
+      { pointer = '/kind', value = 'mag.diagnostic' },
+      { pointer = '/run_id', value = invocation.run_id },
+      { pointer = '/from', value = invocation.actor_id },
+      { pointer = '/diagnostic/reason', value = 'prepared_write_cutoff' },
+      { pointer = '/diagnostic/firing_id', value = slot.firing_id },
+      { pointer = '/diagnostic/slots/0/index', value = slot.index },
+    } }
+  end
+
+  local function retire(id)
+    local entry = draining[id]
+    if not entry then return end
+    draining[id] = nil
+    pcall(nefor.engine.retire_action, name, id)
+    pcall(nefor.engine.retire_action, 'mag', entry.watch)
+  end
+
+  if drain then
+    nefor.engine.on_action_drain_terminal(owner, function(id, peer, line)
+      local ok, frame = pcall(nefor.json.decode, line)
+      local body = ok and type(frame) == 'table' and frame.body
+      if type(body) ~= 'table' then return end
+      if peer == 'mag' then
+        -- MAG's own diagnostic for a slot we forwarded: keep it verbatim.
+        return function() end
+      end
+      local entry = draining[id]
+      if peer ~= name or not entry or body.id ~= id or body.error ~= nil
+          or type(body.output) ~= 'string' or body.output == '' then return end
+      draining[id] = nil
+      return nil, nil, { watch = entry.watch, payload = nefor.json.encode {
+        type = 'event', from = name, ts = nefor.engine.now(), body = {
+          kind = 'mag.record_prepared_write', invocation = entry.invocation,
+          assessment = id, output = body.output,
+        },
+      } }
     end)
   end
 
@@ -82,12 +123,15 @@ function M.new(name, options, lost)
     entry.source.cancel { id = entry.id }
     executing[entry.id] = call
     local request = call.request
+    local watch = drain and request.subscribed == true and diagnostic_watch(entry.id, request.invocation)
     local delivered
-    if detached_stock then
-      delivered = pcall(nefor.engine.deliver_prepared_write, name, {
-        sequence = request.sequence, invocation = request.invocation, subscribed = request.subscribed == true,
-        assessment = entry.id, handle = entry.handle, args = args,
-      })
+    if watch and pcall(nefor.engine.watch_reply, 'mag', watch) then
+      draining[entry.id] = { invocation = request.invocation, watch = watch.id }
+      local fields = { kind = name .. '.write.execute', id = entry.id, handle = entry.handle, args = args }
+      delivered = pcall(nefor.engine.deliver_action, name, { owner = owner, id = entry.id, drain = true,
+        matches = { { pointer = '/kind', value = name .. '.write.result' },
+                    { pointer = '/id', value = entry.id } } }, encode(fields))
+      if not delivered then retire(entry.id) end
     else
       delivered = send('execute', { id = entry.id, handle = entry.handle, args = args })
     end
@@ -105,6 +149,7 @@ function M.new(name, options, lost)
       -- MAG already receives ordered backend loss, after any earlier result.
       for id, call in pairs(executing) do
         executing[id] = nil
+        retire(id)
         call.err('Write service unavailable; prior effects are unknown')
       end
     elseif peer == gate or peer == 'mag' then
@@ -140,6 +185,8 @@ function M.new(name, options, lost)
         executing[body.id] = nil
         if body.error then call.err(body.error) else call.ok(body.output) end
       end
+      -- Handled live: the tool result now carries it to MAG, so nothing is left to drain.
+      retire(body.id)
       return true
     end
     return false

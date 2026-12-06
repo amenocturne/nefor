@@ -401,8 +401,8 @@ async fn run_dispatch_loop(
                             tracing::warn!(?env, "unexpected system envelope after handshake");
                         }
                         Body::Event(map) => {
-                            if map.get("kind").and_then(Value::as_str) == Some(nefor_protocol::prepared_write_drain::TERMINAL) {
-                                record_draining_write(out_tx, host, &mut bridge, env.from.as_str(), map).await?;
+                            if map.get("kind").and_then(Value::as_str) == Some(RECORD_PREPARED_WRITE) {
+                                record_draining_write(out_tx, host, &mut bridge, map).await?;
                                 continue;
                             }
                             if let Some(kind @ (LOAD_KIND | BUILD_KIND)) = map.get("kind").and_then(Value::as_str) {
@@ -452,31 +452,34 @@ async fn run_dispatch_loop(
     result
 }
 
+/// After cutoff the composition hands back a prepared write that completed
+/// but never reached the graph. MAG records it as an unused result and replies
+/// with that run-stamped diagnostic; the composition decides whether to keep it.
+const RECORD_PREPARED_WRITE: &str = "mag.record_prepared_write";
+
 async fn record_draining_write(
     out: &mpsc::Sender<PluginOutgoing>,
     host: &LuaHost,
     bridge: &mut CapabilityBridge,
-    source: &str,
     body: &Map<String, Value>,
 ) -> Result<(), MagError> {
-    use nefor_protocol::prepared_write_drain::{self as wire, Recorded, Terminal};
-    let Some(terminal) = Terminal::decode(source, body) else { return Ok(()) };
-    let invocation = Value::Object(terminal.invocation.clone());
-    let completion = bridge::PreparedWriteCompletion::from_drain(&invocation, &terminal);
+    let (Some(invocation), Some(assessment), Some(output)) = (
+        body.get("invocation").filter(|v| v.is_object()),
+        body.get("assessment").and_then(Value::as_str),
+        body.get("output").and_then(Value::as_str).filter(|o| !o.is_empty()),
+    ) else {
+        return Ok(());
+    };
+    let completion = bridge::PreparedWriteCompletion::new(invocation, assessment, output);
     let diagnostic = match host.record_prepared_write(bridge, completion) {
         Ok(Some(event)) => event,
         Ok(None) => return Ok(()),
         Err(error) => {
-            tracing::warn!(%error, "prepared write owner recording failed; not acknowledging");
+            tracing::warn!(%error, "prepared write owner recording failed; not replying");
             return Ok(());
         }
     };
-    if !terminal.deadline.open() { return Ok(()) }
-    let Some(ack) = wire::body(wire::RECORDED, Recorded {
-        sequence: terminal.sequence, assessment: terminal.assessment, diagnostic,
-    }) else { return Ok(()) };
-    // This ACK carries the run-stamped diagnostic, not a graph completion.
-    checked_send(out, PluginOutgoing::event(ack)).await?;
+    checked_send(out, PluginOutgoing::event(diagnostic)).await?;
     Ok(())
 }
 
@@ -911,9 +914,8 @@ async fn handle_event(
         }
         TOOL_RESULT_KIND if !active.is_empty() && !in_reply_to.is_some_and(|id| bridge.owns_action(id)) => {
             if let Some(id) = in_reply_to {
-                let live_ack = bridge.live_write_acceptance(source, id, body);
                 if bridge.accept_tool_result(source, id) {
-                    handle_tool_result(out_tx, body, host, active, bridge, live_ack).await?;
+                    handle_tool_result(out_tx, body, host, active, bridge).await?;
                 }
             }
             Ok(())
@@ -1986,7 +1988,6 @@ async fn handle_tool_result(
     host: &LuaHost,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
-    live_ack: Option<nefor_protocol::prepared_write_drain::LiveAccepted>,
 ) -> Result<(), MagError> {
     let id = match body.get("id").and_then(Value::as_str) {
         Some(id) => id,
@@ -1998,16 +1999,10 @@ async fn handle_tool_result(
     let completion_delivery = body.get("completion_delivery").and_then(Value::as_str);
     // The gate may already have stored the full payload before summarizing it.
     let artifact = body.get("full_tool_output_path").and_then(Value::as_str);
-    let (advanced, slot_accepted) = host.bus_response_with_tool_artifact(id, result, error, completion_delivery, artifact)?;
+    let advanced = host.bus_response_with_tool_artifact(id, result, error, completion_delivery, artifact)?;
     flush_emits(out_tx, host, bridge).await?;
     if let Some(run_id) = advanced {
         settle_run(out_tx, host, active, bridge, &run_id).await?;
-    }
-    if slot_accepted {
-        use nefor_protocol::prepared_write_drain as wire;
-        if let Some(ack) = live_ack.and_then(|ack| wire::body(wire::LIVE_ACCEPTED, ack)) {
-            checked_send(out_tx, PluginOutgoing::event(ack)).await?;
-        }
     }
     Ok(())
 }

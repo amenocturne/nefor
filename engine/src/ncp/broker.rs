@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use nefor_protocol::prepared_write_drain as write_drain;
 use nefor_protocol::private_executor::{Persistence, Settlement};
 use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde_json::{json, Map, Value};
@@ -27,9 +26,6 @@ use super::executor_boot::{
     self, LogTailReceipt, LogTailRequest, RegisterOutcome, RegisterReceipt, RegisterRequest,
     SeedOutcome, SeedReceipt, SeedRequest, BOOT_ACCEPTED, BOOT_READY, REGISTER_OUTCOME,
     REGISTER_PEER, SEED_LOG, SEED_OUTCOME,
-};
-use super::executor_delivery::prepared::{
-    self, AssessmentId, PrepareWrite, PreparedExecute, PreparedScope, PreparedTerminal,
 };
 use super::executor_delivery::{
     peer_event_body, ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryRequest,
@@ -592,7 +588,6 @@ struct OwnedExecutor {
 struct ConfigRuntime {
     last_id: Option<NonZeroU64>,
     actions: ActionRegistrations,
-    prepared_writes: PreparedWrites,
     settlement_incomplete: bool,
     settlement_unresolved_on_stop: bool,
 }
@@ -605,10 +600,6 @@ impl ConfigRuntime {
             || !self.actions.pending.is_empty()
             || !self.actions.ready.is_empty()
             || self.actions.offered.is_some()
-            || !self.prepared_writes.pending.is_empty()
-            || !self.prepared_writes.offered.is_empty()
-            || !self.prepared_writes.authored.is_empty()
-            || self.prepared_writes.recording.is_some()
             || matches!(
                 shutdown,
                 VoluntaryShutdown::Awaiting {
@@ -619,456 +610,7 @@ impl ConfigRuntime {
     }
 
     fn drain_incomplete(&self) -> bool {
-        self.settlement_incomplete || self.actions.incomplete || self.prepared_writes.incomplete
-    }
-}
-
-#[derive(Default)]
-struct PreparedWrites {
-    incomplete: bool,
-    last_dispatched: Option<NonZeroU64>,
-    pending: HashMap<AssessmentId, RegisteredWrite>,
-    preparing: HashMap<AssessmentId, WriteRoute>,
-    offered: HashMap<String, RegisteredWrite>,
-    draining_until: Option<write_drain::Deadline>,
-    authored: VecDeque<AuthoredWrite>,
-    recording: Option<AuthoredWrite>,
-}
-
-struct AuthoredWrite {
-    sequence: NonZeroU64,
-    session_id: String,
-    diagnostic: serde_json::Map<String, Value>,
-}
-
-struct RegisteredWrite {
-    scope: PreparedScope,
-    route: WriteRoute,
-    ready: Option<String>,
-    live_offered: bool,
-}
-
-impl RegisteredWrite {
-    fn matches_capability(&self, id: &str) -> bool {
-        self.scope
-            .invocation
-            .get("capability_id")
-            .and_then(Value::as_str)
-            == Some(id)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct WriteRoute {
-    backend: ConnectionId,
-    owner: ConnectionId,
-}
-
-impl PreparedWrites {
-    fn prepare(
-        &mut self,
-        shared: &Mutex<BrokerShared>,
-        target: PluginName,
-        prepare: PrepareWrite,
-    ) -> DeliveryAdmission {
-        if target.as_str() != prepared::BACKEND
-            || !prepare.assessment.valid()
-            || self.preparing.contains_key(&prepare.assessment)
-            || self.pending.contains_key(&prepare.assessment)
-            || self.preparing.len() >= DEFAULT_QUEUE_CAPACITY
-        {
-            return DeliveryAdmission::InvalidRequest;
-        }
-        let payload = match prepare.assessment.payload(
-            &target,
-            "prepare",
-            [
-                ("args".into(), prepare.args.into()),
-                ("cwd".into(), prepare.cwd.into()),
-            ],
-        ) {
-            Ok(payload) => payload,
-            Err(error) => return DeliveryAdmission::NotAdmitted { error },
-        };
-        let guard = lock_shared(shared);
-        let Some(backend) = guard.conns.get(&target) else {
-            return DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::Unavailable(target.to_string()),
-            };
-        };
-        let Some(owner) = guard
-            .conns
-            .iter()
-            .find_map(|(name, writer)| (name.as_str() == prepared::OWNER).then_some(writer))
-        else {
-            return DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::Unavailable(prepared::OWNER.into()),
-            };
-        };
-        let route = WriteRoute {
-            backend: backend.connection,
-            owner: owner.connection,
-        };
-        self.preparing.insert(prepare.assessment.clone(), route);
-        let result = Self::enqueue(&target, backend, payload);
-        if !matches!(result, DeliveryAdmission::Delivered) {
-            self.preparing.remove(&prepare.assessment);
-        }
-        result
-    }
-
-    fn discard(
-        &mut self,
-        shared: &Mutex<BrokerShared>,
-        target: PluginName,
-        assessment: AssessmentId,
-    ) -> DeliveryAdmission {
-        if target.as_str() != prepared::BACKEND || !assessment.valid() {
-            return DeliveryAdmission::InvalidRequest;
-        }
-        let Some(route) = self.preparing.remove(&assessment) else {
-            return DeliveryAdmission::Delivered;
-        };
-        let guard = lock_shared(shared);
-        let Some(backend) = guard
-            .conns
-            .get(&target)
-            .filter(|writer| writer.connection == route.backend)
-        else {
-            return DeliveryAdmission::Delivered;
-        };
-        match assessment.payload(&target, "discard", []) {
-            Ok(payload) => Self::enqueue(&target, backend, payload),
-            Err(error) => DeliveryAdmission::NotAdmitted { error },
-        }
-    }
-
-    fn enqueue(
-        target: &PluginName,
-        writer: &ConnectedWriter,
-        payload: String,
-    ) -> DeliveryAdmission {
-        match writer
-            .sender
-            .send(ConnectionOutbound::Send(with_trailing_newline(payload)))
-        {
-            Ok(()) => DeliveryAdmission::Delivered,
-            Err(_) => DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::WriterClosed(target.to_string()),
-            },
-        }
-    }
-
-    fn deliver(
-        &mut self,
-        shared: &Mutex<BrokerShared>,
-        target: PluginName,
-        execute: PreparedExecute,
-    ) -> DeliveryAdmission {
-        let subscribed = execute.subscribed;
-        let (scope, payload) = match execute.into_native(&target) {
-            Ok(Some(native)) => native,
-            Ok(None) => return DeliveryAdmission::InvalidRequest,
-            Err(error) => return DeliveryAdmission::NotAdmitted { error },
-        };
-        if Some(scope.sequence) <= self.last_dispatched
-            || self.pending.contains_key(&scope.assessment)
-            || self.pending.len() >= DEFAULT_QUEUE_CAPACITY
-        {
-            return DeliveryAdmission::InvalidRequest;
-        }
-        self.last_dispatched = Some(scope.sequence);
-        let Some(route) = self.preparing.get(&scope.assessment).copied() else {
-            return DeliveryAdmission::InvalidRequest;
-        };
-        let guard = lock_shared(shared);
-        let Some(backend) = guard
-            .conns
-            .get(&target)
-            .filter(|writer| writer.connection == route.backend)
-        else {
-            return DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::Unavailable(target.to_string()),
-            };
-        };
-        if !guard.conns.iter().any(|(name, writer)| {
-            name.as_str() == prepared::OWNER && writer.connection == route.owner
-        }) {
-            return DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::Unavailable(prepared::OWNER.into()),
-            };
-        }
-        let assessment = scope.assessment.clone();
-        self.preparing.remove(&assessment);
-        if subscribed {
-            // Install the scope before publication, against these exact routes.
-            self.pending.insert(
-                assessment.clone(),
-                RegisteredWrite {
-                    scope,
-                    route,
-                    ready: None,
-                    live_offered: false,
-                },
-            );
-        }
-        let result = Self::enqueue(&target, backend, payload);
-        if !matches!(result, DeliveryAdmission::Delivered) {
-            self.pending.remove(&assessment);
-        }
-        result
-    }
-
-    fn take_terminal(
-        &mut self,
-        peer: ConnectionId,
-        line: &str,
-    ) -> Option<(RegisteredWrite, PreparedTerminal)> {
-        if !self
-            .pending
-            .values()
-            .any(|entry| entry.route.backend == peer)
-        {
-            return None;
-        }
-        let (id, terminal) = prepared::native_terminal(line)?;
-        let entry = self.pending.get(&id)?;
-        (entry.route.backend == peer && entry.ready.is_none()).then_some(())?;
-
-        Some((self.pending.remove(&id)?, terminal))
-    }
-
-    fn observe(&mut self, peer: ConnectionId, line: &str) {
-        let Some((mut entry, terminal)) = self.take_terminal(peer, line) else {
-            return;
-        };
-        // Native writes return a short path summary, never file contents.
-        match terminal {
-            PreparedTerminal::Success(output) if output.len() <= 16 * 1024 => {
-                entry.ready = Some(output);
-                self.pending.insert(entry.scope.assessment.clone(), entry);
-            }
-            _ => self.incomplete = true,
-        }
-    }
-
-    fn offer_live_delivery(&mut self, peer: ConnectionId, line: &str) {
-        let Ok(env) = Envelope::parse_line(line.trim()) else {
-            return;
-        };
-        let Body::Event(body) = env.body else { return };
-        // MAG consumes ordinary results by correlation ID and its configured
-        // source, not by write name or output shape. The broker does not know
-        // that configuration; count any correlated result to the pinned owner.
-        if body.get("kind").and_then(Value::as_str) != Some("tool.result") {
-            return;
-        }
-        let Some(id) = body.get("id").and_then(Value::as_str) else {
-            return;
-        };
-        let strict_live_result = env.from.as_str() == prepared::BACKEND
-            && body.get("name").and_then(Value::as_str) == Some("write_file")
-            && !body.contains_key("error");
-        let incomplete = &mut self.incomplete;
-        self.pending.retain(|_, entry| {
-            if entry.route.owner != peer || !entry.matches_capability(id) {
-                return true;
-            }
-            // Enqueue rules out private re-delivery, but only a strict result
-            // can be retired by a matching positive acknowledgement.
-            if strict_live_result
-                && entry.ready.as_deref().is_some_and(|output| {
-                    Some(output) == body.get("output").and_then(Value::as_str)
-                })
-            {
-                entry.live_offered = true;
-                true
-            } else {
-                *incomplete = true;
-                false
-            }
-        });
-    }
-
-    fn acknowledge_live(
-        &mut self,
-        shared: &Mutex<BrokerShared>,
-        peer: ConnectionId,
-        ack: write_drain::LiveAccepted,
-    ) {
-        let assessment = ack.assessment.as_str();
-        if self.pending.get(assessment).is_some_and(|entry| {
-            entry.live_offered
-                && entry.route.owner == peer
-                && entry.matches_capability(&ack.capability_id)
-                && entry.ready.as_deref() == Some(ack.output.as_str())
-                && Self::current_route(&lock_shared(shared), prepared::OWNER, peer)
-        }) {
-            self.pending.remove(assessment);
-            tracing::debug!("MAG acknowledged live prepared write acceptance");
-        }
-    }
-
-    fn begin_drain(&mut self, deadline: Option<write_drain::Deadline>) {
-        // Ordinary ingress is now closed. A live offer cannot be acknowledged
-        // here, and sending it again could advance the same slot twice.
-        self.pending.retain(|_, entry| {
-            self.incomplete |= entry.live_offered;
-            !entry.live_offered
-        });
-        if !self.pending.is_empty() {
-            self.draining_until = deadline;
-        }
-    }
-
-    fn active(&self) -> bool {
-        self.draining_until.is_some_and(write_drain::Deadline::open)
-            && (!self.pending.is_empty() || !self.offered.is_empty())
-    }
-
-    fn holds(&self, id: ConnectionId) -> bool {
-        self.active()
-            && (self
-                .pending
-                .values()
-                .any(|entry| entry.route.backend == id || entry.route.owner == id)
-                || self.offered.values().any(|entry| entry.route.owner == id))
-    }
-
-    fn current_route(guard: &BrokerShared, role: &str, peer: ConnectionId) -> bool {
-        guard.conns.iter().any(|(name, writer)| {
-            name.as_str() == role && writer.connection == peer && !writer.sender.is_closed()
-        })
-    }
-
-    fn forward_ready(&mut self, shared: &Mutex<BrokerShared>) {
-        let Some(deadline) = self.draining_until.filter(|deadline| deadline.open()) else {
-            return;
-        };
-        let guard = lock_shared(shared);
-        let incomplete = &mut self.incomplete;
-        self.offered.retain(|_, entry| {
-            let keep = Self::current_route(&guard, prepared::OWNER, entry.route.owner);
-            *incomplete |= !keep;
-            keep
-        });
-        self.pending.retain(|_, entry| {
-            let owner = guard.conns.iter().find_map(|(name, writer)| {
-                (name.as_str() == prepared::OWNER
-                    && writer.connection == entry.route.owner
-                    && !writer.sender.is_closed())
-                .then_some(writer)
-            });
-            let Some(owner) = owner else {
-                *incomplete = true;
-                return false;
-            };
-            let Some(output) = entry.ready.take() else {
-                let keep = Self::current_route(&guard, prepared::BACKEND, entry.route.backend);
-                *incomplete |= !keep;
-                return keep;
-            };
-            // A captured native success no longer needs its native writer;
-            // only the pinned MAG owner can finish recording it.
-            let assessment = entry.scope.assessment.as_str().to_owned();
-            let queued = write_drain::body(
-                write_drain::TERMINAL,
-                write_drain::Terminal {
-                    sequence: entry.scope.sequence,
-                    assessment: assessment.clone(),
-                    invocation: entry.scope.invocation.clone(),
-                    output,
-                    deadline,
-                },
-            )
-            .and_then(|body| {
-                super::executor_append::executor_line(
-                    Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line(),
-                )
-                .ok()
-            })
-            .is_some_and(|line| {
-                deadline.open()
-                    && owner
-                        .sender
-                        .send(ConnectionOutbound::SendLosslessBatch(vec![line]))
-                        .is_ok()
-            });
-            if queued {
-                self.offered.insert(
-                    assessment,
-                    RegisteredWrite {
-                        scope: entry.scope.clone(),
-                        route: entry.route,
-                        ready: None,
-                        live_offered: false,
-                    },
-                );
-            } else {
-                *incomplete = true;
-            }
-            false
-        });
-    }
-
-    fn acknowledge(
-        &mut self,
-        shared: &Mutex<BrokerShared>,
-        peer: ConnectionId,
-        ack: write_drain::Recorded,
-    ) {
-        if !self.active() {
-            return;
-        }
-        let Some(entry) = self.offered.get(&ack.assessment) else {
-            return;
-        };
-        let event = &ack.diagnostic;
-        if entry.route.owner == peer
-            && Self::current_route(&lock_shared(shared), prepared::OWNER, peer)
-            && entry.scope.sequence == ack.sequence
-            && event.get("kind").and_then(Value::as_str) == Some("mag.diagnostic")
-            && event.get("run_id") == entry.scope.invocation.get("run_id")
-            && event.get("from") == entry.scope.invocation.get("actor_id")
-            && event
-                .get("diagnostic")
-                .and_then(|d| d.get("reason"))
-                .and_then(Value::as_str)
-                == Some("prepared_write_cutoff")
-        {
-            let Some(entry) = self.offered.remove(&ack.assessment) else {
-                return;
-            };
-            tracing::debug!(dispatch = %ack.sequence, "MAG acknowledged prepared write recording");
-            if let Some(session_id) = prepared::eligible_diagnostic(&entry.scope, event) {
-                self.authored.push_back(AuthoredWrite {
-                    sequence: ack.sequence,
-                    session_id: session_id.to_owned(),
-                    diagnostic: ack.diagnostic,
-                });
-            } else if entry.scope.invocation.contains_key("session_id") {
-                // Acknowledging a session-scoped write without its usable
-                // artifact does not prove a recordable settlement.
-                self.incomplete = true;
-            }
-        }
-    }
-
-    fn forget_peer(&mut self, peer: ConnectionId) {
-        let incomplete = &mut self.incomplete;
-        self.pending.retain(|_, entry| {
-            let keep =
-                entry.route.owner != peer && (entry.route.backend != peer || entry.ready.is_some());
-            *incomplete |= !keep;
-            keep
-        });
-        self.preparing
-            .retain(|_, route| route.backend != peer && route.owner != peer);
-        self.offered.retain(|_, entry| {
-            let keep = entry.route.owner != peer;
-            *incomplete |= !keep;
-            keep
-        });
+        self.settlement_incomplete || self.actions.incomplete
     }
 }
 
@@ -1091,6 +633,9 @@ struct RegisteredAction {
     peer: ConnectionId,
     name: PluginName,
     captured: bool,
+    /// Registered without a payload: the connection's writer stays open during
+    /// the drain until Lua forwards one payload to it.
+    awaiting_forward: bool,
 }
 
 /// A reply captured verbatim on its registered connection.
@@ -1106,13 +651,14 @@ impl ActionRegistrations {
         shared: &Mutex<BrokerShared>,
         target: PluginName,
         scope: SettlementScope,
-        payload: String,
+        payload: Option<String>,
     ) -> DeliveryAdmission {
-        let payload = match admit_frame(payload) {
+        let payload = match payload.map(admit_frame).transpose() {
             Ok(payload) => payload,
             Err(error) => return DeliveryAdmission::NotAdmitted { error },
         };
-        if !scope.valid() {
+        // A watch only exists to receive a forwarded payload during the drain.
+        if !scope.valid() || (payload.is_none() && !scope.drain) {
             return DeliveryAdmission::InvalidRequest;
         }
         if self.cut_off
@@ -1137,7 +683,11 @@ impl ActionRegistrations {
             peer: writer.connection,
             name: target.clone(),
             captured: false,
+            awaiting_forward: payload.is_none(),
         });
+        let Some(payload) = payload else {
+            return DeliveryAdmission::Delivered;
+        };
         if writer
             .sender
             .send(ConnectionOutbound::Send(with_trailing_newline(payload)))
@@ -1239,6 +789,41 @@ impl ActionRegistrations {
         self.ready_bytes += frame.len();
         self.ready
             .push_back((id.clone(), frame, Captured { id, peer, body }));
+    }
+
+    /// Writers the drain still needs: a watch waiting for its forwarded payload.
+    fn holds(&self, connection: ConnectionId) -> bool {
+        self.pending
+            .iter()
+            .any(|entry| entry.peer == connection && entry.awaiting_forward)
+    }
+
+    /// The one post-cutoff delivery: a payload Lua forwards, while settling a
+    /// captured reply, to the connection a watch registration bound earlier.
+    fn forward(
+        &mut self,
+        shared: &Mutex<BrokerShared>,
+        watch: &SettlementId,
+        payload: String,
+    ) -> Result<(), AdmissionError> {
+        let payload = admit_frame(payload)?;
+        let entry = self
+            .pending
+            .iter_mut()
+            .find(|entry| &entry.scope.id == watch && entry.awaiting_forward)
+            .ok_or(AdmissionError::ActionRegistrationRefused)?;
+        let guard = lock_shared(shared);
+        let writer = guard
+            .conns
+            .get(&entry.name)
+            .filter(|writer| writer.connection == entry.peer)
+            .ok_or_else(|| AdmissionError::Unavailable(entry.name.to_string()))?;
+        writer
+            .sender
+            .send(ConnectionOutbound::Send(with_trailing_newline(payload)))
+            .map_err(|_| AdmissionError::WriterClosed(entry.name.to_string()))?;
+        entry.awaiting_forward = false;
+        Ok(())
     }
 
     fn take_terminal(&mut self) -> Option<String> {
@@ -2044,46 +1629,32 @@ impl Broker {
             let Some(state) = executor.config_runtime.as_mut() else {
                 return;
             };
-            if state.actions.offered.is_some() || state.prepared_writes.recording.is_some() {
+            if state.actions.offered.is_some() {
                 return;
             }
-            let line = match state.prepared_writes.authored.pop_front() {
-                Some(authored) => {
-                    let frame = ActionDrainFrame::PreparedWrite {
-                        sequence: authored.sequence,
-                        session_id: authored.session_id.clone(),
-                    };
-                    state.prepared_writes.recording = Some(authored);
-                    frame.encode()
-                }
-                None => match state.actions.take_terminal() {
-                    Some(line) => Ok(line),
-                    None if !state.drain_incomplete()
-                        && state.actions.pending.is_empty()
-                        && state.prepared_writes.pending.is_empty()
-                        && state.prepared_writes.offered.is_empty() =>
-                    {
-                        if finalize_session {
-                            *actions = ActionDrain::FinalizeOffered {
-                                after: receipt_through,
-                            };
-                            ActionDrainFrame::FinalizeSession {
-                                request_id,
-                                through,
-                                after: receipt_through,
-                            }
-                            .encode()
-                        } else {
-                            *actions = ActionDrain::EndSent;
-                            ActionDrainFrame::End {
-                                request_id,
-                                through,
-                            }
-                            .encode()
+            let line = match state.actions.take_terminal() {
+                Some(line) => Ok(line),
+                None if !state.drain_incomplete() && state.actions.pending.is_empty() => {
+                    if finalize_session {
+                        *actions = ActionDrain::FinalizeOffered {
+                            after: receipt_through,
+                        };
+                        ActionDrainFrame::FinalizeSession {
+                            request_id,
+                            through,
+                            after: receipt_through,
                         }
+                        .encode()
+                    } else {
+                        *actions = ActionDrain::EndSent;
+                        ActionDrainFrame::End {
+                            request_id,
+                            through,
+                        }
+                        .encode()
                     }
-                    None => return,
-                },
+                }
+                None => return,
             };
             (line, None)
         } else {
@@ -2156,9 +1727,6 @@ impl Broker {
         }
         self.accepted_ingress_remaining
             .get_or_insert_with(|| self.inbound_rx.len());
-        if let Some(state) = executor.config_runtime.as_mut() {
-            state.prepared_writes.draining_until = None;
-        }
         Some(executor)
     }
 
@@ -2471,27 +2039,9 @@ impl Broker {
                     if let Some((state, deadline)) = &mut drain_input {
                         if deadline.is_none_or(|at| Instant::now() < at) {
                             state.actions.observe(id, line);
-                            if let Some(ack) = prepared::recorded(line) {
-                                state.prepared_writes.acknowledge(&self.shared, id, ack);
-                                return;
-                            }
-                            if deadline.is_none() && record.name.as_str() == prepared::OWNER {
-                                if let Some(ack) = prepared::live_accepted(line) {
-                                    state
-                                        .prepared_writes
-                                        .acknowledge_live(&self.shared, id, ack);
-                                    return;
-                                }
-                            }
-                            state.prepared_writes.observe(id, line);
                         }
                     }
                 }
-            }
-            if (detached || record.name.as_str() == prepared::OWNER)
-                && matches!(&msg, ConnectionInbound::Line(line) if prepared::private_line(line))
-            {
-                return;
             }
             match msg {
                 ConnectionInbound::Line(line)
@@ -2954,40 +2504,10 @@ impl Broker {
             };
             match delivery {
                 DirectedDelivery::Single { payload } => {
-                    if target.as_str() == prepared::OWNER
-                        && !state.prepared_writes.pending.is_empty()
-                    {
-                        let peer = lock_shared(&self.shared)
-                            .conns
-                            .get(&target)
-                            .map(|writer| writer.connection);
-                        let result = ordinary.deliver(target, payload.clone());
-                        if let (Ok(()), Some(peer)) = (&result, peer) {
-                            state.prepared_writes.offer_live_delivery(peer, &payload);
-                        }
-                        admission(result)
-                    } else {
-                        admission(ordinary.deliver(target, payload))
-                    }
+                    admission(ordinary.deliver(target, payload))
                 }
                 DirectedDelivery::Batch { payloads } => {
-                    if target.as_str() == prepared::OWNER
-                        && !state.prepared_writes.pending.is_empty()
-                    {
-                        let peer = lock_shared(&self.shared)
-                            .conns
-                            .get(&target)
-                            .map(|writer| writer.connection);
-                        let result = ordinary.deliver_batch(target, payloads.clone());
-                        if let (Ok(()), Some(peer)) = (&result, peer) {
-                            for payload in &payloads {
-                                state.prepared_writes.offer_live_delivery(peer, payload);
-                            }
-                        }
-                        admission(result)
-                    } else {
-                        admission(ordinary.deliver_batch(target, payloads))
-                    }
+                    admission(ordinary.deliver_batch(target, payloads))
                 }
 
                 DirectedDelivery::Registered {
@@ -2995,17 +2515,11 @@ impl Broker {
                     payload,
                 } => state
                     .actions
-                    .deliver(&self.shared, target, settlement, payload),
-                DirectedDelivery::PrepareWrite { prepare } => {
-                    state.prepared_writes.prepare(&self.shared, target, prepare)
-                }
-                DirectedDelivery::DiscardWrite { assessment } => {
+                    .deliver(&self.shared, target, settlement, Some(payload)),
+                DirectedDelivery::Watch { settlement } => {
                     state
-                        .prepared_writes
-                        .discard(&self.shared, target, assessment)
-                }
-                DirectedDelivery::PreparedWrite { execute } => {
-                    state.prepared_writes.deliver(&self.shared, target, execute)
+                        .actions
+                        .deliver(&self.shared, target, settlement, None)
                 }
                 DirectedDelivery::Retire { id } => {
                     state.actions.retire(&target, &id);
@@ -3049,6 +2563,7 @@ impl Broker {
                 subject: DrainSubject::SessionEnd { after },
                 record,
                 row,
+                ..
             } => {
                 if let (true, Some(row)) = (record, row) {
                     self.handle_session_end(id, request_id, shutdown_id, after, row);
@@ -3099,6 +2614,42 @@ impl Broker {
             return;
         };
         let ts = Timestamp::now();
+        if let (DrainSubject::Settlement(id), Some(forward)) = (&decision.subject, decision.forward)
+        {
+            // The captured reply is not recorded; its payload goes to a watch.
+            if !state
+                .actions
+                .offered
+                .as_ref()
+                .is_some_and(|captured| captured.id == *id)
+            {
+                return;
+            }
+            state.actions.offered = None;
+            executor.last_append_id = Some(request_id);
+            let outcome = match state
+                .actions
+                .forward(&self.shared, &forward.watch, forward.payload)
+            {
+                Ok(()) => json!({"kind": "forwarded"}),
+                Err(_) => {
+                    state.settlement_incomplete = true;
+                    json!({"kind": "rejected", "reason": "forward_refused"})
+                }
+            };
+            if !super::executor_append::executor_line(append_receipt(request_id, ts, outcome))
+                .ok()
+                .is_some_and(|receipt| {
+                    executor
+                        .writer
+                        .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]))
+                        .is_ok()
+                })
+            {
+                state.settlement_incomplete = true;
+            }
+            return;
+        }
         let payload = match &decision.subject {
             DrainSubject::Settlement(id) => {
                 let offered = &mut state.actions.offered;
@@ -3110,19 +2661,6 @@ impl Broker {
                 offered.take().map(|captured| match decision.row.clone() {
                     Some(row) => row,
                     None => Envelope::event(captured.peer, ts.clone(), captured.body).to_line(),
-                })
-            }
-            DrainSubject::PreparedWrite(sequence) => {
-                let offered = &mut state.prepared_writes.recording;
-                if !offered
-                    .as_ref()
-                    .is_some_and(|authored| authored.sequence == *sequence)
-                {
-                    return;
-                }
-                offered.take().and_then(|authored| {
-                    let owner = PluginName::new(prepared::OWNER).ok()?;
-                    Some(Envelope::event(owner, ts.clone(), authored.diagnostic).to_line())
                 })
             }
             DrainSubject::SessionEnd { .. } | DrainSubject::ReceiptConsumed(_) => return,
@@ -3396,7 +2934,6 @@ impl Broker {
                     state.has_unresolved_settlement(&executor.shutdown);
             }
             state.actions.forget_peer(id);
-            state.prepared_writes.forget_peer(id);
         }
     }
 
@@ -3630,7 +3167,6 @@ impl Broker {
                     return None;
                 }
                 let grace = Duration::from_millis(request.grace_ms);
-                let wire_deadline = write_drain::Deadline::after(grace);
                 let Some(deadline) = Instant::now().checked_add(grace) else {
                     self.reply_executor_shutdown(
                         connection,
@@ -3646,10 +3182,7 @@ impl Broker {
                     .filter(|exec| exec.connection == connection)?;
                 let draining_actions = executor.config_runtime.as_mut().is_some_and(|state| {
                     state.settlement_unresolved_on_stop |= state.actions.begin_drain();
-                    state.prepared_writes.begin_drain(wire_deadline);
-                    state.drain_incomplete()
-                        || !state.actions.pending.is_empty()
-                        || !state.prepared_writes.pending.is_empty()
+                    state.drain_incomplete() || !state.actions.pending.is_empty()
                 });
                 let draining_actions = draining_actions || finalize_session;
                 executor.shutdown = VoluntaryShutdown::Awaiting {
@@ -3711,13 +3244,6 @@ impl Broker {
     }
 
     fn close_unneeded_drain_writers(&mut self) {
-        if let Some(state) = self
-            .executor
-            .as_mut()
-            .and_then(|exec| exec.config_runtime.as_mut())
-        {
-            state.prepared_writes.forward_ready(&self.shared);
-        }
         // Close every connection's writer channel. Writer tasks drain their
         // queues, flush, and exit. The shutdown-grace deadline in the run
         // loop force-closes anything still alive.
@@ -3731,7 +3257,7 @@ impl Broker {
                         || exec
                             .config_runtime
                             .as_ref()
-                            .is_some_and(|state| state.prepared_writes.holds(id)))
+                            .is_some_and(|state| state.actions.holds(id)))
             }) {
                 self.force_close(id);
             }
@@ -4727,369 +4253,80 @@ mod tests {
         lua.load("check_cascade()").exec().unwrap();
     }
 
-    #[tokio::test]
-    async fn prepared_write_registration_pins_both_connections_and_consumes_one_terminal() {
-        let shared = Arc::new(Mutex::new(BrokerShared::default()));
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let backend = pn("basic-tools");
-        let mag = pn("mag");
-        let (_, transport) = make_transport();
-        let (native, _) = broker.attach_managed_transport(transport, backend.clone(), false);
-        let (_, transport) = make_transport();
-        let (owner, _) = broker.attach_managed_transport(transport, mag.clone(), false);
-        let (_, transport) = make_transport();
-        let (other, _) = broker.attach_managed_transport(transport, pn("other"), false);
-        let mut writes = PreparedWrites::default();
-        let prepare = |id: &str| {
+    #[test]
+    fn drain_forward_reaches_only_its_watch_writer_once() {
+        let shared = shared_state();
+        let writer = |name: &str| {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            let connection = ConnectionId::next();
+            lock_shared(&shared)
+                .conns
+                .insert(pn(name), ConnectedWriter { connection, sender });
+            (connection, receiver)
+        };
+        let (backend, mut backend_rx) = writer("backend");
+        let (owner, mut owner_rx) = writer("owner");
+        let scope = |id: &str, kind: &str, drain: bool| -> SettlementScope {
             serde_json::from_value(json!({
-                "assessment": format!("file-assessment/{id}"), "args": {"path":"x"}, "cwd": "/"
+                "owner": "writes", "id": id, "drain": drain,
+                "matches": [{"pointer": "/kind", "value": kind}, {"pointer": "/id", "value": id}],
             }))
             .unwrap()
         };
-        let execute = |sequence, id: &str| {
-            serde_json::from_value(json!({
-            "sequence": sequence, "subscribed": true,
-            "invocation": {"capability_id":id,"actor_id":"actor","run_id":"original-run"},
-            "assessment": format!("file-assessment/{id}"), "handle":"handle", "args":{"path":"x"}
-        })).unwrap()
+        let line = |kind: &str, id: &str| {
+            PluginOutgoing::event(json!({"kind": kind, "id": id}).as_object().unwrap().clone())
+                .to_line()
         };
-        let line = |id: &str, body: Value| {
-            let mut body = body.as_object().unwrap().clone();
-            body.insert("id".into(), format!("file-assessment/{id}").into());
-            body.insert("kind".into(), "basic-tools.write.result".into());
-            PluginOutgoing::event(body).to_line()
-        };
+        let mut regs = ActionRegistrations::default();
+        // A watch exists only to receive a forwarded payload during the drain.
         assert!(matches!(
-            writes.prepare(&shared, backend.clone(), prepare("first")),
-            DeliveryAdmission::Delivered
-        ));
-        assert!(matches!(
-            writes.deliver(&shared, backend.clone(), execute(1, "first")),
-            DeliveryAdmission::Delivered
-        ));
-        let terminal = line("first", json!({"output":"wrote file"}));
-        assert!(writes.take_terminal(other, &terminal).is_none());
-        assert!(writes
-            .take_terminal(native, &line("unrelated", json!({"output":"wrote file"})))
-            .is_none());
-        let (entry, terminal_outcome) = writes.take_terminal(native, &terminal).unwrap();
-        assert_eq!(entry.route.owner, owner);
-        assert_eq!(entry.scope.invocation["run_id"], "original-run");
-        assert_eq!(
-            terminal_outcome,
-            PreparedTerminal::Success("wrote file".into())
-        );
-        assert!(writes.take_terminal(native, &terminal).is_none());
-        assert!(matches!(
-            writes.deliver(&shared, backend.clone(), execute(1, "first")),
+            regs.deliver(&shared, pn("owner"), scope("w", "recorded", false), None),
             DeliveryAdmission::InvalidRequest
         ));
         assert!(matches!(
-            writes.prepare(&shared, backend.clone(), prepare("second")),
+            regs.deliver(&shared, pn("owner"), scope("w", "recorded", true), None),
             DeliveryAdmission::Delivered
         ));
+        assert!(owner_rx.try_recv().is_err(), "a watch sends nothing");
+        assert!(regs.holds(owner) && !regs.holds(backend));
         assert!(matches!(
-            writes.deliver(&shared, backend.clone(), execute(2, "second")),
+            regs.deliver(
+                &shared,
+                pn("backend"),
+                scope("x", "result", true),
+                Some(line("execute", "x"))
+            ),
             DeliveryAdmission::Delivered
         ));
-        let ambiguous = line(
-            "second",
-            json!({"output":"wrote file","error":"sync failed"}),
-        );
-        assert_eq!(
-            writes.take_terminal(native, &ambiguous).unwrap().1,
-            PreparedTerminal::Unknown
-        );
-        assert!(writes
-            .take_terminal(native, &line("second", json!({"output":"wrote file"})))
-            .is_none());
-        assert!(matches!(
-            writes.prepare(&shared, backend.clone(), prepare("owner-replaced")),
-            DeliveryAdmission::Delivered
-        ));
-        broker.force_close(owner);
-        let (_, transport) = make_transport();
-        broker.attach_managed_transport(transport, mag, false);
-        assert!(matches!(
-            writes.deliver(&shared, backend.clone(), execute(3, "owner-replaced")),
-            DeliveryAdmission::NotAdmitted { .. }
-        ));
-        assert!(matches!(
-            writes.prepare(&shared, backend.clone(), prepare("backend-replaced")),
-            DeliveryAdmission::Delivered
-        ));
-        broker.force_close(native);
-        let (_, transport) = make_transport();
-        let (replacement, _) = broker.attach_managed_transport(transport, backend.clone(), false);
-        assert!(matches!(
-            writes.deliver(&shared, backend, execute(4, "backend-replaced")),
-            DeliveryAdmission::NotAdmitted { .. }
-        ));
-        assert!(writes
-            .take_terminal(
-                replacement,
-                &line("backend-replaced", json!({"output":"wrote file"}))
-            )
-            .is_none());
-    }
+        assert!(backend_rx.try_recv().is_ok());
+        assert!(!regs.begin_drain(), "both registrations can still settle");
 
-    #[tokio::test]
-    async fn prepared_write_live_recognition_is_broader_than_positive_ack() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (mut native, transport) = make_transport();
-        let (backend, _) = broker.attach_managed_transport(transport, pn("basic-tools"), false);
-        let (_mag, transport) = make_transport();
-        let (owner, _) = broker.attach_managed_transport(transport, pn("mag"), false);
-        let (_other, transport) = make_transport();
-        let (other, _) = broker.attach_managed_transport(transport, pn("other"), false);
-        for (strict, cut_off) in [(false, false), (true, false), (true, true)] {
-            let mut writes = PreparedWrites::default();
-            let prepare = serde_json::from_value(json!({
-                "assessment":"file-assessment/one", "args":{}, "cwd":"/"
-            }))
+        regs.observe(owner, &line("result", "x"));
+        assert!(regs.ready.is_empty(), "a reply binds to its own connection");
+        regs.observe(backend, &line("result", "x"));
+        assert!(regs.take_terminal().is_some());
+        assert!(regs
+            .forward(&shared, &scope("x", "", true).id, "p".into())
+            .is_err());
+        regs.forward(&shared, &scope("w", "", true).id, "payload".into())
             .unwrap();
-            let execute = serde_json::from_value(json!({
-                "sequence":1,"subscribed":true,"assessment":"file-assessment/one","handle":"fixture",
-                "invocation":{"capability_id":"one","actor_id":"actor","run_id":"run"}, "args":{}
-            })).unwrap();
-            assert!(matches!(
-                writes.prepare(&shared, pn("basic-tools"), prepare),
-                DeliveryAdmission::Delivered
-            ));
-            assert!(matches!(
-                writes.deliver(&shared, pn("basic-tools"), execute),
-                DeliveryAdmission::Delivered
-            ));
-            assert!(recv_line(&mut native)
-                .await
-                .unwrap()
-                .contains("basic-tools.write.prepare"));
-            assert!(recv_line(&mut native)
-                .await
-                .unwrap()
-                .contains("basic-tools.write.execute"));
-            let line = |source, body: Value| {
-                Envelope::event(
-                    pn(source),
-                    Timestamp::now(),
-                    body.as_object().unwrap().clone(),
-                )
-                .to_line()
-            };
-            let terminal = json!({
-                "kind":"basic-tools.write.result", "id":"file-assessment/one", "output":"wrote file"
-            });
-            writes.observe(
-                backend,
-                &PluginOutgoing::event(terminal.as_object().unwrap().clone()).to_line(),
-            );
-            assert_eq!(
-                writes.pending.values().next().unwrap().ready.as_deref(),
-                Some("wrote file")
-            );
-            let (source, name) = if strict {
-                ("basic-tools", "write_file")
-            } else {
-                ("tool-source", "generic")
-            };
-            let result = format!(
-                "{}\n",
-                line(
-                    source,
-                    json!({
-                        "kind":"tool.result","id":"one","name":name,"output":"wrote file"
-                    })
-                )
-            );
-            let ack = |output: &str| write_drain::LiveAccepted {
-                assessment: "file-assessment/one".into(),
-                capability_id: "one".into(),
-                output: output.into(),
-            };
-            writes.offer_live_delivery(other, &result);
-            writes.acknowledge_live(&shared, owner, ack("wrote file"));
-            assert_eq!(writes.pending.len(), 1, "not offered to the pinned owner");
-            assert!(!writes.incomplete);
-            writes.offer_live_delivery(owner, &result);
-            if strict {
-                assert_eq!(writes.pending.len(), 1, "enqueue is not an ACK");
-                writes.acknowledge_live(&shared, other, ack("wrote file"));
-                writes.acknowledge_live(&shared, owner, ack("different"));
-                assert_eq!(
-                    writes.pending.len(),
-                    1,
-                    "ACK must match the pinned owner and output"
-                );
-            }
-            if cut_off {
-                let mut cutoff = PreparedWrites {
-                    pending: std::mem::take(&mut writes.pending),
-                    ..PreparedWrites::default()
-                };
-                let deadline = write_drain::Deadline::after(Duration::from_secs(2));
-                cutoff.begin_drain(deadline);
-                assert!(cutoff.incomplete);
-                assert!(!cutoff.holds(owner));
-                assert!(!cutoff.holds(backend));
-                cutoff.acknowledge_live(&shared, owner, ack("wrote file"));
-                cutoff.forward_ready(&shared);
-                assert!(cutoff.incomplete, "no acceptance inferred at cutoff");
-                assert!(cutoff.offered.is_empty(), "no private redelivery");
-                continue;
-            }
-            writes.acknowledge_live(&shared, owner, ack("wrote file"));
-            assert!(writes.pending.is_empty());
-            assert_eq!(
-                writes.incomplete, !strict,
-                "ordinary consumption cannot verify settlement"
-            );
-            writes.draining_until = write_drain::Deadline::after(Duration::from_secs(2));
-            writes.forward_ready(&shared);
-            assert!(writes.offered.is_empty(), "no private redelivery");
-        }
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[tokio::test]
-    async fn prepared_write_drain_closes_only_after_the_pinned_terminal_and_ack() {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            enum End {
-                Ack,
-                NativeEof,
-                MagEof,
-                Ambiguous,
-                ArtifactFailure,
-            }
-            for (terminal_before_cutoff, end) in [
-                (true, End::Ack), (false, End::Ack), (false, End::NativeEof),
-                (false, End::MagEof), (true, End::Ambiguous), (false, End::ArtifactFailure),
-            ] {
-                let shared = shared_state();
-                let mut broker = Broker::new_detached(Arc::clone(&shared));
-                let (mut executor_peer, transport) = make_transport();
-                let (connection, writer) = broker.attach_managed_transport(transport, pn("config"), true);
-                lock_shared(&shared).remove_writer(&pn("config"), connection);
-                let (mut native, transport) = make_transport();
-                let (backend, _) = broker.attach_managed_transport(transport, pn("basic-tools"), false);
-                let (mut mag, transport) = make_transport();
-                let (owner, _) = broker.attach_managed_transport(transport, pn("mag"), false);
-                let (mut other, transport) = make_transport();
-                let (other_id, _) = broker.attach_managed_transport(transport, pn("other"), false);
-                let mut runtime = ConfigRuntime::default();
-                let prepare: PrepareWrite = serde_json::from_value(json!({
-                    "assessment":"file-assessment/one", "args":{}, "cwd":"/"
-                })).unwrap();
-                let mut invocation = json!({"capability_id":"one","actor_id":"actor","run_id":"run"});
-                if matches!(end, End::ArtifactFailure) {
-                    invocation["session_id"] = json!("session");
-                    invocation["conversation_id"] = json!("chat");
-                    invocation["tool_slot"] = json!({"firing_id":"firing", "index":1});
-                }
-                let execute: PreparedExecute = serde_json::from_value(json!({
-                    "sequence":1, "subscribed":true, "assessment":"file-assessment/one", "handle":"fixture",
-                    "invocation": invocation, "args":{}
-                })).unwrap();
-                assert!(matches!(runtime.prepared_writes.prepare(&shared, pn("basic-tools"), prepare), DeliveryAdmission::Delivered));
-                assert!(matches!(runtime.prepared_writes.deliver(&shared, pn("basic-tools"), execute), DeliveryAdmission::Delivered));
-                assert!(recv_line(&mut native).await.unwrap().contains("basic-tools.write.prepare"));
-                assert!(recv_line(&mut native).await.unwrap().contains("basic-tools.write.execute"));
-                broker.executor = Some(OwnedExecutor {
-                    local_spawn_unproven: false,
-                    connection, writer, outcome: None, last_append_id: None,
-                    shutdown: VoluntaryShutdown::Unrequested, config_runtime: Some(runtime),
-                    replay: Some(ExecutorReplay { through:0, sent:0, marker_sent:true, in_flight:None, input:VecDeque::new(),input_bytes:0 }),
-                });
-                let inbound = |body: Value| ConnectionInbound::Line(PluginOutgoing::event(body.as_object().unwrap().clone()).to_line());
-                let terminal = || inbound(json!({"kind":"basic-tools.write.result","id":"file-assessment/one","output":"wrote file"}));
-                if matches!(end, End::Ambiguous) {
-                    let failure = inbound(json!({"kind":"basic-tools.write.result",
-                        "id":"file-assessment/one","error":"sync failed"}));
-                    broker.dispatch_inbound_batch(Some((backend, failure)), 0);
-                } else if terminal_before_cutoff {
-                    broker.dispatch_inbound_batch(Some((backend, terminal())), 0);
-                }
-                assert!(broker.accept_shutdown(ShutdownSignal::Executor {
-                    finalize_session: false,
-                connection, request_id: NonZeroU64::MIN,
-                    request: ShutdownRequest { code:0, reason:"test".into(), grace_ms:4000 },
-                }).is_some());
-                assert!(matches!(ShutdownResponse::decode(&recv_line(&mut executor_peer).await.unwrap()).unwrap().admission, ShutdownAdmission::AcceptedDrainingActions));
-                broker.begin_shutdown();
-                assert_eq!(recv_line(&mut other).await, None);
-                let assert_incomplete = |broker: &mut Broker| {
-                    broker.pump_replay();
-                    let owned = broker.executor.as_ref().unwrap();
-                    assert!(owned.config_runtime.as_ref().unwrap().drain_incomplete());
-                    assert!(matches!(owned.shutdown, VoluntaryShutdown::Awaiting {
-                        actions:ActionDrain::Waiting { .. }, ..
-                    }));
-                    assert!(owned.replay.as_ref().unwrap().in_flight.is_none());
-                    assert!(lock_shared(&broker.shared).event_log.is_empty());
-                };
-                if matches!(end, End::Ambiguous) {
-                    assert_incomplete(&mut broker);
-                    continue;
-                }
-                if matches!(end, End::NativeEof) {
-                    broker.handle_reader_closed(backend, ReaderEnd::Eof).await;
-                    assert_incomplete(&mut broker);
-                    continue;
-                }
-                assert!(!broker.conns_by_id[&owner].closing);
-                assert_eq!(broker.conns_by_id[&backend].closing, terminal_before_cutoff);
-                broker.dispatch_inbound_batch(Some((other_id, terminal())), 0);
-                if !terminal_before_cutoff {
-                    broker.close_unneeded_drain_writers();
-                    assert!(!broker.conns_by_id[&backend].closing);
-                    broker.dispatch_inbound_batch(Some((backend, terminal())), 0);
-                }
-                broker.close_unneeded_drain_writers();
-                assert_eq!(recv_line(&mut native).await, None, "no second native call");
-                let env = Envelope::parse_line(&recv_line(&mut mag).await.unwrap()).unwrap();
-                let Body::Event(body) = env.body else { panic!("expected private terminal") };
-                let receipt = write_drain::Terminal::decode(env.from.as_str(), &body).unwrap();
-                assert_eq!(receipt.output, "wrote file");
-                assert_eq!(receipt.invocation["run_id"], "run");
-                if matches!(end, End::MagEof) {
-                    // Without recording acknowledgement this slot remains
-                    // unresolved, even if the native terminal was received.
-                    broker.pump_replay();
-                    assert!(broker.executor.as_ref().unwrap().replay.as_ref().unwrap().in_flight.is_none());
-                    broker.handle_reader_closed(owner, ReaderEnd::Eof).await;
-                    assert_incomplete(&mut broker);
-                    continue;
-                }
-                if matches!(end, End::ArtifactFailure) {
-                    broker.dispatch_inbound_batch(Some((owner, inbound(json!({
-                        "kind":write_drain::RECORDED,"sequence":1,"assessment":"file-assessment/one",
-                        "diagnostic":{"kind":"mag.diagnostic","run_id":"run","from":"actor",
-                            "observation_seq":1,"at_ms":1,"diagnostic":{"kind":"unused_tool_results",
-                            "reason":"prepared_write_cutoff","firing_id":"firing","slots":[{
-                                "index":1,"id":"one","conversation_id":"chat","name":"write_file",
-                                "status":"ok","artifact_error":"unavailable"
-                            }]}}
-                    })))), 0);
-                    assert_incomplete(&mut broker);
-                    continue;
-                }
-                let ack = |seq| inbound(json!({"kind":write_drain::RECORDED,"sequence":seq,"assessment":"file-assessment/one",
-                    "diagnostic":{"kind":"mag.diagnostic","run_id":"run","from":"actor","diagnostic":{"reason":"prepared_write_cutoff"}}}));
-                broker.dispatch_inbound_batch(Some((backend, terminal())), 0);
-                broker.dispatch_inbound_batch(Some((other_id, ack(1))), 0);
-                broker.dispatch_inbound_batch(Some((owner, ack(2))), 0);
-                broker.close_unneeded_drain_writers();
-                assert!(!broker.conns_by_id[&owner].closing, "neither wrong peer nor wrong sequence may settle ownership");
-                broker.dispatch_inbound_batch(Some((owner, ack(1))), 0);
-                broker.dispatch_inbound_batch(Some((owner, ack(1))), 0);
-                broker.close_unneeded_drain_writers();
-                assert_eq!(recv_line(&mut mag).await, None, "one terminal only");
-                assert!(lock_shared(&shared).event_log.is_empty(), "owner ACK alone does not append or complete the run");
-                broker.pump_replay();
-                let end = recv_line(&mut executor_peer).await.unwrap();
-                assert!(matches!(ActionDrainFrame::decode(&end), Some(ActionDrainFrame::End { through:0, .. })));
-            }
-        }).await.unwrap();
+        assert!(
+            matches!(owner_rx.try_recv(), Ok(ConnectionOutbound::Send(sent)) if sent == "payload\n")
+        );
+        assert!(
+            !regs.holds(owner),
+            "the writer is released after one forward"
+        );
+        assert!(regs
+            .forward(&shared, &scope("w", "", true).id, "again".into())
+            .is_err());
+        regs.observe(owner, &line("recorded", "w"));
+        let frame = regs.take_terminal().unwrap();
+        assert!(matches!(
+            ActionDrainFrame::decode(&frame),
+            Some(ActionDrainFrame::Captured { peer, .. }) if peer == pn("owner")
+        ));
+        assert!(regs.pending.is_empty() && !regs.incomplete);
     }
 
     #[tokio::test]

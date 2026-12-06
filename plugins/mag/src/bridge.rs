@@ -47,9 +47,8 @@ enum FilePhase {
 
 struct FileAssessmentId(String);
 
-/// Private owner input, not an NCP message. The cutoff transport must bind
-/// the expected native connection before enqueueing execute, and only pass
-/// an authenticated terminal from that connection here inside cutoff.
+/// A completed prepared write the composition hands back after cutoff. The
+/// slot accepts it only while dispatched with the same invocation and preparation.
 pub(crate) struct PreparedWriteCompletion<'a> {
     invocation: &'a Value,
     assessment: FileAssessmentId,
@@ -57,34 +56,12 @@ pub(crate) struct PreparedWriteCompletion<'a> {
 }
 
 impl<'a> PreparedWriteCompletion<'a> {
-    pub(crate) fn from_drain(
-        invocation: &'a Value,
-        terminal: &'a nefor_protocol::prepared_write_drain::Terminal,
-    ) -> Self {
+    pub(crate) fn new(invocation: &'a Value, assessment: &str, output: &'a str) -> Self {
         Self {
             invocation,
-            assessment: FileAssessmentId(terminal.assessment.clone()),
-            output: &terminal.output,
-        }
-    }
-
-    #[allow(dead_code, reason = "fixture for the native terminal correlation")]
-    pub(crate) fn from_native_success(
-        invocation: &'a Value,
-        body: &'a Map<String, Value>,
-    ) -> Option<Self> {
-        // Native errors are unclassified strings, including I/O errors after
-        // mutation. They cannot establish a determinate write outcome here.
-        if body.len() != 3 || body.get("kind")?.as_str()? != "basic-tools.write.result" {
-            return None;
-        }
-        let id = body.get("id")?.as_str()?.to_owned();
-        let output = body.get("output")?.as_str().filter(|s| !s.is_empty())?;
-        Some(Self {
-            invocation,
-            assessment: FileAssessmentId(id),
+            assessment: FileAssessmentId(assessment.to_owned()),
             output,
-        })
+        }
     }
 }
 
@@ -341,34 +318,6 @@ impl CapabilityBridge {
             self.files.remove(id);
         }
         recorded
-    }
-
-    pub(crate) fn live_write_acceptance(
-        &self,
-        source: &str,
-        id: &str,
-        body: &Map<String, Value>,
-    ) -> Option<nefor_protocol::prepared_write_drain::LiveAccepted> {
-        let file = self.files.get(id)?;
-        let FilePhase::Dispatched { assessment } = &file.phase else {
-            return None;
-        };
-        if Some(source) != self.file_source.as_deref()
-            || file.name != "write_file"
-            || body.get("name")?.as_str()? != "write_file"
-            || body.contains_key("error")
-        {
-            return None;
-        }
-        let output = body.get("output")?.as_str()?;
-        if output.is_empty() || output.len() > 16 * 1024 {
-            return None;
-        }
-        Some(nefor_protocol::prepared_write_drain::LiveAccepted {
-            assessment: assessment.0.clone(),
-            capability_id: id.into(),
-            output: output.into(),
-        })
     }
 
     pub fn accept_tool_result(&mut self, source: &str, id: &str) -> bool {

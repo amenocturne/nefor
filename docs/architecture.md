@@ -656,7 +656,7 @@ an environment variable alone cannot enable the stock recording policy.
 
 A composition can additionally select `libs.sessions.new { ..., finalize_on_private_shutdown = true }`
 in the standalone private executor role. At voluntary shutdown, the broker
-closes ordinary ingress and settles eligible Actions and prepared writes first.
+closes ordinary ingress and settles registered replies first (see below).
 One private finalization offer follows the cutoff prefix and confirmed
 consumption of the settlement receipts. The Sessions owner authors the end for its active journal, and
 folds and syncs the broker's positional receipt through that same writer.
@@ -718,17 +718,28 @@ unknown work. Completed peer teardown does not prove that outstanding effects
 settled, and says nothing about subprocesses launched by arbitrary trusted native
 modules.
 
-The stock supervised config selects finalization and the prepared-write recorder
-on this role, with Actions draining limited to registered basic-tools and
-Git-worktree waiters that use canonical replies, not private read replies.
+Drain settlement is a Lua-declared contract; the broker knows no plugin names
+or message kinds. When Lua delivers work whose reply must survive cutoff, it
+registers an opaque settlement id with exact JSON-pointer = value predicates on
+the reply body, and the broker binds the registration to the connection it
+delivered on. After cutoff, the first matching line from that connection is
+captured verbatim and handed back to Lua, which settles it one of four ways:
+record the reply unchanged under the peer's stamp, record a row Lua authors as
+one of its own actors, decline it, or forward one payload to a *watch* (a
+registration made earlier without a payload, whose connection writer the
+broker keeps open for that single post-cutoff delivery). Sessions authors its
+own `session_end`; the broker only checks that engine process facts follow the
+offered prefix and appends the row unchanged. Accepted registrations still
+waiting at cutoff that cannot settle count as unresolved settlement.
 
-For an ordinarily delivered subscribed prepared-write result, the broker
-keeps the registration until the pinned MAG process acknowledges that the
-correlated run-tool slot accepted the result. The ACK is not evidence of a
-whole-run completion or journal sync. If cutoff comes before that ACK, an
-already offered ordinary result is not sent again through the private record
-path. Its settlement stays incomplete, but it no longer keeps either writer
-open. Other eligible settlements keep their existing deadline.
+The stock supervised config uses this for Actions (the live Actions code builds
+the `action.result` row) limited to registered basic-tools and Git-worktree
+waiters that use canonical replies, and for prepared writes: a subscribed write
+registers on the backend's result and watches MAG's run-stamped
+`mag.diagnostic` for that slot. A result handled live retires both, since the
+tool result then carries it to MAG. A result captured after cutoff is forwarded
+to MAG as `mag.record_prepared_write`, and MAG's diagnostic reply is stored
+unchanged.
 
 ### Asynchronous engine callbacks
 

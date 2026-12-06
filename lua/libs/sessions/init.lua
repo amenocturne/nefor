@@ -141,8 +141,7 @@ local function new(options, test_hooks)
 
   local finalize_session = options.finalize_on_private_shutdown == true
   local record_actions = options.record_action_drain
-  local record_prepared = options.record_prepared_write_drain
-  local record_drain = finalize_session or record_actions or record_prepared
+  local record_drain = finalize_session or record_actions
   local observe_flushed_tool_row = options.observe_flushed_tool_row
   if type(observe_flushed_tool_row) ~= "function" then observe_flushed_tool_row = nil end
   local identify_opening = observe_flushed_tool_row or finalize_session
@@ -1059,11 +1058,8 @@ local function new(options, test_hooks)
           and opening == state.writer_opening_id
       end
       local bound = after == ordinary_through and same_active_writer()
-      local function record(entries, prepared_session_id)
-        if prepared_session_id then
-          if not record_prepared or session_id ~= prepared_session_id
-            or state.should_prune_session then return false end
-        elseif not record_actions then
+      local function record(entries)
+        if not record_actions then
           return true -- No Actions persistence was selected by composition.
         end
         if not bound or not same_active_writer() then return false end

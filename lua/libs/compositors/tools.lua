@@ -346,7 +346,7 @@ function M.capability_tools_spec(opts)
   end
 
   local writes = opts.prepared_writes and require('libs.basic-tools.write-continuation').new(name,
-    opts.prepared_writes, on_capability_lost)
+    opts.prepared_writes, on_capability_lost, opts.drain_prepared_writes)
   local source
   local capability = {}
   if writes then
@@ -598,6 +598,7 @@ function M.basic_actor_spec(options)
   return M.capability_tools_spec {
     name = 'basic-tools', command = command,
     prepared_writes = options.prepared_writes,
+    drain_prepared_writes = options.drain_prepared_writes,
     gate = gate,
     ordered_file_approval = options.ordered_file_approval,
     private_ordered_read_replies = options.private_ordered_read_replies,

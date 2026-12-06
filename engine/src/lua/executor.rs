@@ -52,7 +52,7 @@ use crate::ncp::{
     executor_classifier::{Outcome as ClassifierOutcome, Policy as ClassifierPolicy, MAX_INPUT},
     executor_delivery::{
         ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryOutcome, DirectedDelivery,
-        DrainSubject,
+        DrainSubject, Forward,
     },
     executor_replay::{LogFrame, PeerInput, ReplayCursor},
     executor_shutdown::{SessionEndSynced, ShutdownAdmission, ShutdownFinished},
@@ -540,9 +540,11 @@ fn run_owner(
         match outcome {
             Ok(AppendOutcome::Appended(position)) => record_append(lua, position).map(Ok),
             Ok(AppendOutcome::RawRejected(error)) => Ok(Err(error)),
-            Ok(AppendOutcome::ActionRecorded(_) | AppendOutcome::DrainReceiptConsumed) => {
-                Err(mlua::Error::runtime("unexpected action receipt"))
-            }
+            Ok(
+                AppendOutcome::ActionRecorded(_)
+                | AppendOutcome::DrainReceiptConsumed
+                | AppendOutcome::Forwarded,
+            ) => Err(mlua::Error::runtime("unexpected action receipt")),
             Ok(AppendOutcome::Unknown(reason)) => Err(mlua::Error::runtime(format!(
                 "append admission unknown: {}",
                 reason.as_str()
@@ -722,47 +724,17 @@ fn run_owner(
                 },
             )?,
         )?;
-        let prepare = submit.clone();
+        let watch = submit.clone();
         engine.set(
-            "prepare_write",
-            lua.create_function(move |lua, (target, fields): (String, mlua::Value)| {
+            "watch_reply",
+            lua.create_function(move |lua, (target, scope): (String, mlua::Value)| {
                 let target =
                     nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
-                prepare(
+                watch(
                     lua,
                     target,
-                    DirectedDelivery::PrepareWrite {
-                        prepare: lua.from_value(fields)?,
-                    },
-                )
-            })?,
-        )?;
-        let discard = submit.clone();
-        engine.set(
-            "discard_write",
-            lua.create_function(move |lua, (target, id): (String, mlua::Value)| {
-                let target =
-                    nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
-                discard(
-                    lua,
-                    target,
-                    DirectedDelivery::DiscardWrite {
-                        assessment: lua.from_value(id)?,
-                    },
-                )
-            })?,
-        )?;
-        let prepared_write = submit.clone();
-        engine.set(
-            "deliver_prepared_write",
-            lua.create_function(move |lua, (target, execute): (String, mlua::Value)| {
-                let target =
-                    nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
-                prepared_write(
-                    lua,
-                    target,
-                    DirectedDelivery::PreparedWrite {
-                        execute: lua.from_value(execute)?,
+                    DirectedDelivery::Watch {
+                        settlement: lua.from_value(scope)?,
                     },
                 )
             })?,
@@ -813,9 +785,11 @@ fn run_owner(
                 Ok(AppendOutcome::Unknown(reason)) => {
                     Ok((None, Some("unknown"), Some(reason.as_str().into())))
                 }
-                Ok(AppendOutcome::ActionRecorded(_) | AppendOutcome::DrainReceiptConsumed) => {
-                    Err(mlua::Error::runtime("unexpected action receipt"))
-                }
+                Ok(
+                    AppendOutcome::ActionRecorded(_)
+                    | AppendOutcome::DrainReceiptConsumed
+                    | AppendOutcome::Forwarded,
+                ) => Err(mlua::Error::runtime("unexpected action receipt")),
                 Ok(AppendOutcome::RawRejected(error)) => {
                     Ok((None, Some("rejected"), Some(error.to_string())))
                 }
@@ -977,16 +951,33 @@ fn run_owner(
                     // The owner interprets the verbatim reply. A receipt callback
                     // records it, as the owner's own row when one is returned.
                     let handler = action_terminals.raw_get::<Function>(owner.as_str())?;
-                    let (receipt, row) = handler.call::<(Option<Function>, Option<String>)>((
-                        lua.to_value(&id)?,
-                        peer.as_str(),
-                        line,
-                    ))?;
+                    // A third result forwards a payload to a watch instead of recording.
+                    let (receipt, row, forward) =
+                        handler.call::<(Option<Function>, Option<String>, mlua::Value)>((
+                            lua.to_value(&id)?,
+                            peer.as_str(),
+                            line,
+                        ))?;
+                    let forward: Option<Forward> = lua.from_value(forward)?;
+                    if let Some(forward) = forward {
+                        let decision = ActionSettlement {
+                            shutdown_id: expected,
+                            subject: DrainSubject::Settlement(id),
+                            record: false,
+                            row: None,
+                            forward: Some(forward),
+                        };
+                        match append.settle_action_blocking(decision, deadline) {
+                            Ok(AppendOutcome::Forwarded) => continue,
+                            _ => return Err(mlua::Error::runtime("drain forward not confirmed")),
+                        }
+                    }
                     let decision = ActionSettlement {
                         shutdown_id: expected,
                         subject: DrainSubject::Settlement(id),
                         record: receipt.is_some(),
                         row: receipt.is_some().then_some(row).flatten(),
+                        forward: None,
                     };
                     let settled = append.settle_action_blocking(decision, deadline);
                     match (receipt, settled) {
@@ -996,7 +987,6 @@ fn run_owner(
                                 consumed_through,
                                 recorder.as_ref(),
                                 &range,
-                                None,
                                 deadline,
                             )?;
                             receipt.call::<()>(range.through.get())?;
@@ -1011,54 +1001,6 @@ fn run_owner(
                             )))
                         }
                         _ => return Err(mlua::Error::runtime("action settlement not confirmed")),
-                    }
-                }
-                ActionDrainFrame::PreparedWrite {
-                    sequence,
-                    session_id,
-                } => {
-                    let Some(DrainPrefix {
-                        consumed_through,
-                        recorder,
-                        ..
-                    }) = drain_prefix.as_mut()
-                    else {
-                        return Err(mlua::Error::runtime("missing prepared-write drain prefix"));
-                    };
-                    let eligible = recorder
-                        .as_ref()
-                        .map(|writer| writer.call::<bool>((mlua::Value::Nil, session_id.as_str())))
-                        .transpose()?
-                        .unwrap_or(false);
-                    let decision = ActionSettlement {
-                        shutdown_id: expected,
-                        subject: DrainSubject::PreparedWrite(sequence),
-                        record: eligible,
-                        row: None,
-                    };
-                    match append.settle_action_blocking(decision, deadline) {
-                        Ok(AppendOutcome::ActionRecorded(range)) if eligible => {
-                            persist_drain_range(
-                                &lua,
-                                consumed_through,
-                                recorder.as_ref(),
-                                &range,
-                                Some(&session_id),
-                                deadline,
-                            )?;
-                            if drain_finalization_selected(&action_recorder)? {
-                                confirm_drain_receipt(&append, expected, range.through, deadline)?;
-                            }
-                            tracing::debug!(%sequence, "MAG diagnostic journal sync confirmed");
-                        }
-                        Ok(AppendOutcome::Rejected(reason))
-                            if !eligible && reason == "declined" =>
-                        {
-                            tracing::debug!(%sequence, "MAG diagnostic append declined: no eligible writer");
-                        }
-                        _ => {
-                            return Err(mlua::Error::runtime("MAG diagnostic append not confirmed"))
-                        }
                     }
                 }
                 ActionDrainFrame::FinalizeSession {
@@ -1108,6 +1050,7 @@ fn run_owner(
                         subject: DrainSubject::SessionEnd { after },
                         record: true,
                         row: Some(row.clone()),
+                        forward: None,
                     };
                     let Ok(AppendOutcome::ActionRecorded(range)) =
                         append.settle_action_blocking(decision, deadline)
@@ -1129,7 +1072,6 @@ fn run_owner(
                         &mut consumed_through,
                         Some(&sync),
                         &range,
-                        None,
                         deadline,
                     )?;
                     return Ok(Some(ShutdownFinished {
@@ -1258,6 +1200,7 @@ fn confirm_drain_receipt(
         subject: DrainSubject::ReceiptConsumed(through),
         record: true,
         row: None,
+        forward: None,
     };
     if matches!(
         append.settle_action_blocking(decision, deadline),
@@ -1276,7 +1219,6 @@ fn persist_drain_range(
     consumed_through: &mut usize,
     recorder: Option<&Function>,
     range: &crate::ncp::executor_append::DrainRange,
-    session_id: Option<&str>,
     deadline: Instant,
 ) -> mlua::Result<()> {
     if !range.follows(*consumed_through) {
@@ -1290,7 +1232,7 @@ fn persist_drain_range(
         if Instant::now() >= deadline {
             return Err(mlua::Error::runtime("drain persistence deadline elapsed"));
         }
-        if !recorder.call::<bool>((entries, session_id))? {
+        if !recorder.call::<bool>(entries)? {
             return Err(mlua::Error::runtime("drain persistence not confirmed"));
         }
     }

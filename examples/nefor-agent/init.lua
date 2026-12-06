@@ -482,7 +482,6 @@ local sessions, sessions_err = sessions_factory.new {
   allow_empty_handoff = private_channel ~= nil,
   finalize_on_private_shutdown = scoped_shutdown,
   record_action_drain = scoped_shutdown,
-  record_prepared_write_drain = scoped_shutdown,
   validate_resume = direct_tui and conversation_manager.validate_import or nil,
   replay_receipts = receipts,
   observe_flushed_tool_row = runtime_settings.defer_stock_tool_feedback and function(receipt)
@@ -725,6 +724,7 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   observe_file_dispatch = function(env) observe_action_scope(env) end,
   max_read_bytes = model_context_policy.item_limit,
   prepared_writes = write_policy.prepared_writes,
+  drain_prepared_writes = scoped_shutdown,
   decide_write = write_policy.decide_write,
   ordered_file_approval = true,
   private_ordered_read_replies = true,

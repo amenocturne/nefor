@@ -1419,10 +1419,9 @@ return {
   -- to settle exactly the run the response advanced.
   bus_response = function(response)
     for run_id, ctx in pairs(runs) do
-      local correlated, write_slot_accepted = ctx.router:bus_response(response)
-      if correlated then
+      if ctx.router:bus_response(response) then
         ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology()
-        return run_id, write_slot_accepted == true
+        return run_id
       end
     end
     return nil
