@@ -102,10 +102,11 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         "mag-plugin",
         "nefor-tui",
     ] {
-        let path = target.join("debug").join(plugin);
-        std::fs::write(&path, "").expect("placeholder plugin");
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-            .expect("mark placeholder executable for startup validation");
+        // Under the executor, peers registered during boot start before the
+        // session opens, so they must be the real binaries.
+        let built = std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name(plugin);
+        std::os::unix::fs::symlink(built, target.join("debug").join(plugin))
+            .expect("link built plugin");
     }
     let mut command = tokio::process::Command::new(
         std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
