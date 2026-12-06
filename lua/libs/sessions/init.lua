@@ -420,7 +420,7 @@ local function new(options, test_hooks)
     state.replay_generation = state.replay_generation + 1
   end
 
-  local function replay_chunks(fh, total, session_id, report_progress, snapshot, fail)
+  local function replay_chunks(fh, total, session_id, report_progress, snapshot, fail, read_row)
     local row_index = 0
     local function cursor()
       if snapshot then return snapshot.offsets[row_index] end
@@ -438,6 +438,7 @@ local function new(options, test_hooks)
       if chunk_start == nil then return end
       local replay_entries = {}
       local chunk_producer_id = source_producer_id
+      local scanned = 0
       while #replay_entries < REPLAY_CHUNK_ENTRIES do
         local offset = cursor()
         if offset == nil then return end
@@ -450,15 +451,21 @@ local function new(options, test_hooks)
           kind, value, payload = operation.kind, operation.value, operation.payload
         else
           local decoded
-          local line, read_error = fh:read("*l")
-          if line == nil then
-            fail(read_error and ("reader failed: " .. tostring(read_error))
-              or "unexpected EOF before sampled session size")
-            return
-          end
-          if line:sub(1, 12) ~= [[{"_session":]] then
-            local ok, row = pcall(json.decode, line)
-            if ok then decoded = row end
+          if read_row then
+            local ok, row = pcall(read_row)
+            if not ok then fail(row); return end
+            decoded = row
+          else
+            local line, read_error = fh:read("*l")
+            if line == nil then
+              fail(read_error and ("reader failed: " .. tostring(read_error))
+                or "unexpected EOF before sampled session size")
+              return
+            end
+            if line:sub(1, 12) ~= [[{"_session":]] then
+              local ok, row = pcall(json.decode, line)
+              if ok then decoded = row end
+            end
           end
           kind, value = replay_step(decoded, session_id)
           if kind == "send" then payload = decoded.payload end
@@ -479,7 +486,8 @@ local function new(options, test_hooks)
         elseif kind == "send" then
           replay_entries[#replay_entries + 1] = { payload = payload, target = value, line = snapshot and row_index + 1 }
         end
-        if after - chunk_start >= REPLAY_CHUNK_BYTES then break end
+        scanned = scanned + 1
+        if after - chunk_start >= REPLAY_CHUNK_BYTES or (read_row and scanned >= REPLAY_CHUNK_ENTRIES) then break end
       end
 
       local replayed = cursor()
@@ -520,7 +528,7 @@ local function new(options, test_hooks)
     return true
   end
 
-  local function begin_replay(fh, total, session_id, request_id, resume_id, report_progress, generation, finish, plan)
+  local function begin_replay(fh, total, session_id, request_id, resume_id, report_progress, generation, finish, plan, next_chunk)
     state.replay_session_id = session_id
     state.replay_file = fh
     local function fail(message)
@@ -528,8 +536,9 @@ local function new(options, test_hooks)
       transition_failed("resume", request_id, session_id,
         "Session reconstruction is incomplete: " .. tostring(message), resume_id)
     end
-    local next_chunk
-    if not plan then next_chunk = replay_chunks(fh, total, session_id, report_progress, nil, fail) end
+    if not plan and not next_chunk then
+      next_chunk = replay_chunks(fh, total, session_id, report_progress, nil, fail)
+    end
     local index, delivered = 0, 0
     local function step()
       if generation ~= state.replay_generation then return end
@@ -621,6 +630,13 @@ local function new(options, test_hooks)
     end
   end
 
+  local function decode_jsonl_row(line, index)
+    if line:sub(-1) ~= "\n" then error("unterminated session JSONL line " .. index, 0) end
+    local decoded, row = pcall(json.decode, line)
+    if not decoded then error("invalid JSON at session line " .. index, 0) end
+    return row
+  end
+
   local function read_import(reader, total, target_session_id, validate_import, cooperative, verify_append)
     local ok, snapshot = pcall(function()
       -- The append-only writer assumes a complete, newline-terminated prefix.
@@ -628,11 +644,8 @@ local function new(options, test_hooks)
       local function read_row(index)
         local line = reader:read("*L")
         if not line then error("cannot read session JSONL line " .. index, 0) end
-        if line:sub(-1) ~= "\n" then error("unterminated session JSONL line " .. index, 0) end
         if journal then journal[index] = line end
-        local decoded, row = pcall(json.decode, line)
-        if not decoded then error("invalid JSON at session line " .. index, 0) end
-        return row
+        return decode_jsonl_row(line, index)
       end
       local header = read_row(1)
       if type(header) ~= "table" or header._session ~= true or header.session_id ~= target_session_id then
@@ -907,6 +920,86 @@ local function new(options, test_hooks)
     if state.should_prune_session then close_and_prune_if_empty() end
   end
 
+  -- CLI admission stages only the existing reconstruction projection, not
+  -- the journal or decoded payloads. No replay frame is visible until the
+  -- complete scan and byte verification have succeeded.
+  local function open_checked(id, request_id, resume_id, activate)
+    if not valid_opening_ids("resume", id, request_id, resume_id) then
+      state.initialised = false
+      return
+    end
+    resume_id = resume_id or uuid_v4()
+    local function reject(message)
+      cancel_replay()
+      state.initialised = false
+      transition_failed("resume", request_id, id, "Session import failed: " .. tostring(message), resume_id, true)
+    end
+    if not valid_session_id(id) then return reject(string.format("invalid session id %q", tostring(id))) end
+    local path = session_path_for(id)
+    local scan, total, err = nefor.fs.open_append_scan(path)
+    if not scan then return reject(err) end
+    state.replay_file = scan
+    local generation = state.replay_generation
+    local offset, line_number = 0, 0
+    local function read_row()
+      local line, read_error = scan:read_line()
+      line_number = line_number + 1
+      if not line then error(read_error or ("cannot read session JSONL line " .. line_number), 0) end
+      offset = offset + #line
+      local row = decode_jsonl_row(line, line_number)
+      if line_number == 1 and type(row) == "table" and row._session == true then
+        if row.session_id ~= id then error("invalid session header", 0) end
+        return nil
+      end
+      -- Legacy headerless journals still project their first row.
+      return row
+    end
+    if total == 0 then return reject("cannot read session JSONL line 1") end
+    local next_chunk = replay_chunks({ seek = function() return offset end }, total, id, true, nil, reject, read_row)
+    local chunks = {}
+    local index = 0
+    local function staged_chunk()
+      index = index + 1
+      local chunk = chunks[index]
+      chunks[index] = nil
+      return chunk.entries, chunk.source, chunk.complete, chunk.progress
+    end
+    local function verify()
+      if generation ~= state.replay_generation then return end
+      local done, writer, failure = scan:verify_append()
+      if done == nil then return reject(failure) end
+      if not done then return nefor.engine.defer(verify) end
+      scan:close()
+      state.replay_file = nil
+      state.current_session_id = id
+      state.current_session_path = path
+      state.current_session_file = writer
+      state.writer_opening_id = identify_opening and uuid_v4() or nil
+      state.should_prune_session = false
+      send_control(session_protocol.session_start {
+        session_id = id, from_resume = true, request_id = request_id, resume_id = resume_id,
+      })
+      send_control(session_protocol.resume_loading { session_id = id, request_id = request_id, resume_id = resume_id })
+      begin_replay(nil, total, id, request_id, resume_id, true, generation, function(replayed)
+        state.replay_session_id = nil
+        send_control(session_protocol.resume_ended {
+          session_id = id, request_id = request_id, replayed = replayed, resume_id = resume_id,
+        })
+      end, nil, staged_chunk)
+      activate(id)
+    end
+    local function step()
+      if generation ~= state.replay_generation then return end
+      local entries, source, complete, progress = next_chunk()
+      if not entries then return end
+      if #entries > 0 or progress or complete then
+        chunks[#chunks + 1] = { entries = entries, source = source, complete = complete, progress = progress }
+      end
+      nefor.engine.defer(complete and verify or step)
+    end
+    nefor.engine.defer(step)
+  end
+
   ---@param target_session_id string|nil
   ---@param request_id string|nil
   ---@param resume_id string|nil
@@ -1073,6 +1166,11 @@ local function new(options, test_hooks)
 
     -- public Lua API
     init             = do_init,
+    init_checked     = function(id, request_id, resume_id, activate)
+      if state.initialised or state.shutting_down then return end
+      state.initialised = true
+      open_checked(id, request_id, resume_id, activate)
+    end,
     check_import     = check_import,
     init_import      = function(id, request_id, resume_id, validate_import, prepare_import, defer_activation)
       assert(type(validate_import) == "function", "init_import requires a session import validator")

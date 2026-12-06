@@ -3119,6 +3119,106 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
 }
 
 #[test]
+fn cold_cli_rejects_bad_jsonl_without_opening_a_session() {
+    use serde_json::Value;
+
+    let dir = isolated_example("cold-cli-invalid-");
+    let init = dir.join("fixture-config/init.lua");
+    let original = std::fs::read_to_string(&init).unwrap();
+    std::fs::write(
+        &init,
+        format!(
+            "{original}\n{}",
+            r#"
+nefor.bus.on_event("*", function(entry)
+  local ok, env = pcall(nefor.json.decode, entry.payload)
+  if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
+  local kind = env.body.kind
+  if kind == "sessions.session_start" or kind == "sessions.resume_loading"
+      or kind == "chat.input.submit" or tostring(kind):match("%.completion%.request$") then
+    local f = assert(io.open("boundary-trace.jsonl", "a"))
+    f:write(nefor.json.encode({body=env.body}), "\n"); f:close()
+  end
+end)
+"#
+        ),
+    )
+    .unwrap();
+    let root = dir.join("data/nefor/sessions");
+    std::fs::create_dir_all(&root).unwrap();
+    let journal = root.join("corrupt.jsonl");
+    let header = "{\"_session\":true,\"session_id\":\"corrupt\"}\n";
+    let valid = format!(
+        "{header}{}",
+        "{\"origin\":\"plugin\",\"payload\":\"ignored\",\"ts\":0}\n".repeat(130)
+    );
+    for (bytes, message) in [
+        (
+            "{not valid json\n".to_owned(),
+            "invalid JSON at session line 1",
+        ),
+        (
+            format!("{valid}{{bad\n"),
+            "invalid JSON at session line 132",
+        ),
+        (
+            format!("{valid}{{}}"),
+            "unterminated session JSONL line 132",
+        ),
+    ] {
+        std::fs::write(&journal, &bytes).unwrap();
+        let trace = dir.join("boundary-trace.jsonl");
+        std::fs::write(&trace, "").unwrap();
+        let out = run(
+            &dir,
+            &[
+                "--frontend",
+                "cli",
+                "--format",
+                "json",
+                "--resume",
+                "corrupt",
+                "--prompt",
+                "MUST_NOT_SUBMIT_CORRUPT_SESSION",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["status"], "error");
+        assert_eq!(result["error"]["code"], "session_failure");
+        assert!(result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(message));
+        assert!(result["session_id"].is_null());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("session_id:"));
+        assert_eq!(std::fs::read(&journal).unwrap(), bytes.as_bytes());
+        let entries = std::fs::read_dir(&root)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path(), journal);
+        let lines = std::fs::read_to_string(trace).unwrap();
+        let mut rows = lines
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let failure = rows.next().expect("correlated rejection");
+        assert_eq!(failure["body"]["kind"], "sessions.transition_failed");
+        assert_eq!(failure["body"]["request_id"], result["request_id"]);
+        assert_eq!(failure["body"]["session_id"], "corrupt");
+        assert_eq!(failure["body"]["before_activation"], true);
+        assert!(failure["body"]["resume_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
+        assert!(
+            rows.next().is_none(),
+            "unexpected boundary traffic: {lines}"
+        );
+    }
+}
+
+#[test]
 fn routed_replay_reader_fault_closes_cli_and_reader_without_submission() {
     let dir = isolated_example("routed-replay-fault-");
     let first = run(
@@ -3133,27 +3233,17 @@ fn routed_replay_reader_fault_closes_cli_and_reader_without_submission() {
     // The real sessions handler and NCP/CLI routing remain untouched.
     let shim = r#"
 if os.getenv("REPLAY_READER_FAULT") == "1" then
-  local open = io.open
-  io.open = function(path, mode)
-    local fh, err = open(path, mode)
-    if not fh or mode ~= "r" or not tostring(path):match("%.jsonl$") then return fh,err end
-    local sampled = false
+  local open = nefor.fs.open_append_scan
+  nefor.fs.open_append_scan = function(path)
+    local scan, total, err = open(path)
+    if not scan then return scan, total, err end
     return {
-      seek = function(_, whence, offset)
-        if whence == "end" then sampled = true end
-        return fh:seek(whence, offset)
+      read_line = function() return nil, "deterministic replay EIO" end,
+      close = function()
+        scan:close()
+        local proof = assert(io.open("reader-closed", "a")); proof:write("closed\n"); proof:close()
       end,
-      read = function(_, ...)
-        if sampled then return nil, "deterministic replay EIO" end
-        return fh:read(...)
-      end,
-      close = function(_)
-        if sampled then
-          local proof = assert(open("reader-closed", "a")); proof:write("closed\n"); proof:close()
-        end
-        return fh:close()
-      end,
-    }
+    }, total
   end
 end
 "#;
@@ -3210,23 +3300,11 @@ end
         .iter()
         .any(|row| row["body"]["kind"] == "sessions.resume_done"));
     assert_eq!(failures[0]["body"]["request_id"], result["request_id"]);
-    assert_eq!(
-        rows.iter()
-            .filter(|row| row["body"]["kind"] == "sessions.flush_done"
-                && row["body"]["request_id"] == result["request_id"])
-            .count(),
-        1
-    );
-    let evidence = serde_json::json!({
-        "cli_request_id": result["request_id"], "cli_status": result["status"],
-        "transition_request_id": failures[0]["body"]["request_id"],
-        "correlated_flush_done": rows.iter().any(|row| row["body"]["kind"] == "sessions.flush_done" && row["body"]["request_id"] == result["request_id"]),
-    });
-    std::fs::write(
-        dir.join("replay-loss-evidence.json"),
-        serde_json::to_vec_pretty(&evidence).unwrap(),
-    )
-    .unwrap();
+    assert_eq!(failures[0]["body"]["before_activation"], true);
+    assert!(rows
+        .iter()
+        .all(|row| row["body"]["kind"] != "sessions.flush_request"
+            && row["body"]["kind"] != "sessions.flush_done"));
     let recovered = run(
         &dir,
         &[

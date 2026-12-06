@@ -1374,6 +1374,20 @@ fn headless_persistence_preserves_advertisements_and_reports_flush_failure() {
 }
 
 #[test]
+fn checked_cold_resume_projects_each_occurrence_once_after_validation() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("stub");
+    set_package_path(&lua).expect("paths");
+    lua.load(include_str!(
+        "../../tests/lua/sessions/checked_resume_test.lua"
+    ))
+    .exec()
+    .expect("checked cold resume contract");
+}
+
+#[test]
 fn replay_reader_faults_settle_and_release_continuations() {
     let tempdir = tempfile::tempdir().expect("tempdir");
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());

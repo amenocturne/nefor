@@ -1209,8 +1209,16 @@ local function open_session()
   return sessions.init(startup.session_id, startup_request_id, resume_id)
 end
 
+local function open_and_activate()
+  if startup.frontend == "cli" and startup.session_id and not private_channel then
+    sessions.init_checked(startup.session_id, startup_request_id, resume_id, activate_startup)
+  else
+    activate_startup(open_session())
+  end
+end
+
 if not git_startup then
-  activate_startup(open_session())
+  open_and_activate()
 elseif import_before_declarations then
   -- A private replay must seed before the broker starts peers. Publish the
   -- opening only after the live Git query, not as part of the boot handshake.
@@ -1224,5 +1232,5 @@ elseif import_before_declarations then
     activate_startup(id)
   end, discard)
 else
-  git_startup.then_activate(function() activate_startup(open_session()) end)
+  git_startup.then_activate(open_and_activate)
 end
