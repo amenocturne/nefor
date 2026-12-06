@@ -432,6 +432,39 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    fn output(code: i32, stdout: &str, stderr: &str) -> Output {
+        use std::os::unix::process::ExitStatusExt;
+        Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        }
+    }
+
+    #[test]
+    fn only_complete_no_repository_diagnostics_mean_no_worktree() {
+        let plain = "fatal: not a git repository (or any of the parent directories): .git\n";
+        let mount = "fatal: not a git repository (or any parent up to mount point /Volumes/x)\n\
+                     Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n";
+        assert!(completed_without_repository(&output(128, "", plain)));
+        assert!(completed_without_repository(&output(128, "", mount)));
+        // Other status-128 failures and partial or extended text stay Git failures.
+        assert!(!completed_without_repository(&output(1, "", plain)));
+        assert!(!completed_without_repository(&output(128, "x", plain)));
+        assert!(!completed_without_repository(&output(
+            128,
+            "",
+            "fatal: detected dubious ownership in repository at '/r'\n"
+        )));
+        assert!(!completed_without_repository(&output(
+            128,
+            "",
+            &format!("{plain}extra\n")
+        )));
+        let relative = mount.replace("/Volumes/x", "Volumes/x");
+        assert!(!completed_without_repository(&output(128, "", &relative)));
+    }
+
     struct Fixture {
         _temp: TempDir,
         repository: PathBuf,

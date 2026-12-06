@@ -97,6 +97,7 @@ test-fast:
     {{test_guard}} cargo build --bins -p mag-plugin -p mock-plugin -p basic-tools-plugin -p tool-gate-plugin
     {{test_guard}} cargo test -p nefor --test capability_tools_test
     {{test_guard}} cargo test -p tool-gate-plugin
+    {{test_guard}} cargo test -p git-worktree-plugin
     {{test_guard}} cargo test -p nefor-tui --test chat_smoke_test chat_lua_loads_and_renders_initial_frame -- --exact
 
 # Exercise the installed external HTTP stack inside an explicit engine and Lua tree.

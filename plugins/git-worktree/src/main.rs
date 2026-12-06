@@ -279,7 +279,7 @@ mod tests {
         }
         let no_root = invoke(ROOT_CAPABILITY, json!({ "directory": temp.path() }));
         assert_eq!(no_root["ok"], false, "{no_root}");
-        assert_eq!(no_root["error"]["kind"], "git-failed");
+        assert_eq!(no_root["error"]["kind"], "no-worktree");
         assert!(no_root.get("root").is_none());
     }
 

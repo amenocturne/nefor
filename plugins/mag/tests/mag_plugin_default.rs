@@ -1296,7 +1296,8 @@ mod project_build_tests {
         LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
             &[root.join("../../lua")],
-            root.display().to_string(),
+            // Kernel factories write drafts under the data root; keep them out of the source tree.
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
             None,
         )
         .unwrap()
@@ -1674,7 +1675,8 @@ mod output_admission_tests {
         LuaHost::load_kernel(
             &root.join("lua/mag-kernel/init.lua"),
             &[root.join("../../lua")],
-            root.display().to_string(),
+            // Kernel factories write drafts under the data root; keep them out of the source tree.
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
             None,
         )
         .unwrap()
