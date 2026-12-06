@@ -232,6 +232,8 @@ Some("owned-child-deadline") => {
                         println!("ok: {mode} leaves attachment unknown, with no retry or readiness");
                     }
                     timeout(TEST_LIMIT, real_live_subscription()).await.expect("live subscription did not settle");
+                    timeout(TEST_LIMIT, real_cascade()).await.expect("handler cascade did not settle");
+                    println!("ok: a handler cascade, including a late subscriber, runs to the end without more peer traffic");
                     println!("ok: live attachment catches up identical occurrences at their canonical cutoffs");
                     for mode in ["subscription-refused", "subscription-timeout", "subscription-eof"] {
                         timeout(TEST_LIMIT, unconfirmed_live_subscription(mode)).await.expect("live attachment outcome did not settle");
@@ -397,6 +399,8 @@ Some("owned-child-deadline") => {
                 "ingress.lua"
             } else if mode == "membership" {
                 "membership.lua"
+            } else if mode == "cascade" {
+                "cascade.lua"
             } else {
                 "init.lua"
             });
@@ -545,6 +549,43 @@ Some("owned-child-deadline") => {
             assert_eq!(rows[0].payload, rows[1].payload);
             assert_eq!(rows[1].payload, rows[3].payload);
             assert_eq!(rows[2].payload, "fence");
+        }
+        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
+        assert!(matches!(
+            end.unwrap(),
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                outcome: Some(ExitOutcome::CleanExit),
+                forced: false,
+                ..
+            })
+        ));
+    }
+
+    async fn real_cascade() {
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
+        let shutdown = broker.shutdown_handle();
+        let dir = tempfile::tempdir().unwrap();
+        let run = broker.run_with_config_boot(
+            name("config-lua"),
+            delivery_config(dir.path(), "cascade"),
+            vec![],
+            Duration::from_secs(2),
+        );
+        tokio::pin!(run);
+        tokio::select! {
+            end = &mut run => panic!("broker stopped before the cascade ended: {end:?}"),
+            () = wait_for_marker(dir.path(), "cascade-done") => {}
+        }
+        {
+            let state = shared.lock().unwrap();
+            let cascade = state
+                .event_log
+                .iter()
+                .filter(|row| row.payload.contains("test.cascade"))
+                .count();
+            // Seq 7 comes only from the late subscriber catching up on test.start.
+            assert_eq!(cascade, 20);
         }
         let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
         assert!(matches!(

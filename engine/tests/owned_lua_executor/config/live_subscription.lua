@@ -27,7 +27,7 @@ end
 local repeated = '{"body":{"kind":"fixture.same"}}'
 nefor.engine.seed_log({{ts = '2026-04-23T12:00:00.000Z', origin = 'saved', payload = repeated}})
 nefor.plugins.spawn({name = 'subscription-peer', command = {fixture, 'owned-subscription-peer', dir}})
-local first, second, nested = {}, {}, {}
+local first, second, nested, raised = {}, {}, {}, {}
 local in_lua = false
 function invoke_from_plugin_batch(source, lines)
     assert(source == 'subscription-peer' and #lines == 1 and lines[1] == 'begin')
@@ -51,6 +51,11 @@ function dispatch(log)
             assert(not in_lua and not row.historical and row.payload == repeated)
             first[#first + 1] = tostring(before)
         end)) == 0)
+        -- A raising handler stays registered, and later handlers still run.
+        assert(select('#', nefor.bus.on_event('fixture.same', function(row)
+            raised[#raised + 1] = row.payload
+            if #raised == 1 then error('registration survives a raising handler') end
+        end)) == 0)
         assert(nefor.engine.try_send_indexed(repeated) == 4)
         assert(select('#', nefor.bus.on_entry(function(row, before)
             assert(not in_lua and not row.historical)
@@ -64,6 +69,7 @@ function dispatch(log)
                         assert(table.concat(first, ',') == 'true,false')
                         assert(table.concat(second, '|') == repeated .. ':true|fence:true|' .. repeated .. ':true')
                         assert(table.concat(nested, ',') == 'true,true')
+                        assert(#raised == 2, 'raising handler saw ' .. #raised .. ' rows')
                         mark('caught-up-without-append')
                     end
                 end)) == 0)
