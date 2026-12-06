@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::ffi::{OsStr, OsString};
 use std::sync::{Mutex, MutexGuard};
 
