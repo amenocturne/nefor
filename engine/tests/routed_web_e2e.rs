@@ -88,9 +88,11 @@ actor.spawn(actor.identity_spec("tool-gate", {{
 
 local OUTER_ID = "r1/capability-outer"
 local state = {{ advertised = false, connected = false, invoked = false, inner_id = nil }}
+-- The gate accepts MAG invocation provenance only from MAG, so the driver
+-- stands in for it.
 local function emit(body)
   nefor.engine.send(nefor.json.encode({{
-    type = "event", from = "test-driver", ts = nefor.engine.now(), body = body,
+    type = "event", from = "mag", ts = nefor.engine.now(), body = body,
   }}))
 end
 local function maybe_invoke()
@@ -116,7 +118,7 @@ local function maybe_invoke()
 end
 
 actor.spawn({{
-  name = "test-driver",
+  name = "mag",
   receive_msg = function(entry)
     local ok, envelope = pcall(nefor.json.decode, entry.payload)
     local body = ok and type(envelope) == "table" and envelope.body or nil
