@@ -56,7 +56,7 @@ fn example_startup_parser_and_mode_application() {
 }
 
 async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
-    use std::{os::unix::fs::PermissionsExt, process::Stdio, time::Duration};
+    use std::{process::Stdio, time::Duration};
 
     let root = repo_root();
     let scratch = tempfile::tempdir().expect("startup scratch");
