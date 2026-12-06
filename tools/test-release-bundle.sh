@@ -28,7 +28,10 @@ actual="$bundle_tmp/actual"
 "$repo_root/tools/plugin-binaries.sh" > "$expected"
 for plugin_path in "$dist_dir/share/nefor/plugins/"*; do
   [ -f "$plugin_path" ] || continue
-  basename "$plugin_path"
+  case $(basename "$plugin_path") in
+    nefor | nefor-engine | nefor-private-broker | nefor-lua-executor) ;;
+    *) basename "$plugin_path" ;;
+  esac
 done | LC_ALL=C sort > "$actual"
 
 diff -u "$expected" "$dist_dir/share/nefor/plugins.manifest"
@@ -43,7 +46,12 @@ if grep -qx 'mag' "$expected"; then
   echo "compiler CLI 'mag' must not be packaged as a runtime plugin" >&2
   exit 1
 fi
-test -x "$dist_dir/bin/nefor"
+# The public launcher and the broker, executor and engine identity it runs.
+test -L "$dist_dir/bin/nefor"
+test "$(readlink "$dist_dir/bin/nefor")" = ../share/nefor/plugins/nefor
+for name in nefor nefor-engine nefor-private-broker nefor-lua-executor nefor-tui; do
+  test -x "$dist_dir/share/nefor/plugins/$name"
+done
 test -x "$dist_dir/bin/mag"
 test -f "$dist_dir/share/nefor/examples/nefor-agent/init.lua"
 commit=$(git -C "$repo_root" rev-parse --verify HEAD)

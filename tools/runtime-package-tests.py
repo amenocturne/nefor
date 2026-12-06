@@ -152,7 +152,7 @@ class ProducerTests(unittest.TestCase):
                                  if host == (producer.platform.system(), producer.platform.machine()))
             c_source = root / "fixture.c"
             c_source.write_text('#include <stdio.h>\nint main(void) { puts("nefor fixture-g' + pin + '"); }\n')
-            for name in ["nefor", "mag", *plugins]:
+            for name in ["nefor", "mag", "nefor-engine", "nefor-private-broker", "nefor-lua-executor", *plugins]:
                 binary = binaries / name
                 subprocess.run(["cc", str(c_source), "-o", str(binary)], check=True)
                 if native_target == producer.TARGET:

@@ -5,7 +5,7 @@ mkdir -p "$repo/tmp"
 root=$(mktemp -d "$repo/tmp/install-routes.XXXXXX")
 trap 'rm -rf "$root"' EXIT
 checkout="$root/checkout"
-mkdir -p "$checkout/tools" "$checkout/lua" "$checkout/plugins" "$root/bin"
+mkdir -p "$checkout/tools" "$checkout/lua" "$checkout/plugins" "$checkout/mag" "$root/bin"
 cp "$repo/justfile" "$checkout/"
 cp "$repo/tools/stamp-example-packages.sh" "$checkout/tools/"
 cp -R "$repo/examples" "$checkout/"
@@ -19,7 +19,7 @@ export HOME="$root/home" PREFIX="$root/prefix with space" XDG_CONFIG_HOME="$root
 export FIXTURE="$root"
 mkdir -p "$HOME"
 # Use only local fixtures, even on hosts with Homebrew installed.
-for command in cat chmod dirname sh bash just git awk basename cp grep head install mkdir mktemp mv rm sed tar gzip tr uname; do
+for command in ln readlink cat chmod dirname sh bash just git awk basename cp grep head install mkdir mktemp mv rm sed tar gzip tr uname; do
   ln -s "$(command -v "$command")" "$root/bin/$command"
 done
 export PATH="$root/bin"
@@ -40,8 +40,9 @@ stub "$root/bin/cargo" <<'STUB'
 set -eu
 mkdir -p target/release
 printf '#!/usr/bin/env bash\necho "nefor 0.4.0 commit-g%s"\n' "$NEFOR_BUILD_REVISION" > target/release/nefor
-cp target/release/nefor target/release/mag
-cp target/release/nefor target/release/mock-plugin
+for name in mag mock-plugin nefor-engine nefor-private-broker nefor-lua-executor; do
+  cp target/release/nefor "target/release/$name"
+done
 chmod +x target/release/*
 STUB
 assert_pin() { grep -Fxq "local nefor_commit = \"$1\" -- installed nefor commit" "$XDG_CONFIG_HOME/nefor/$packages"; }
@@ -50,6 +51,13 @@ just install source
 assert_pin "$source_pin"
 assert_layout user-install
 test -x "$HOME/.local/share/nefor/bin/mock-plugin"
+assert_launcher() {
+  test "$(readlink "$PREFIX/bin/nefor")" = "$HOME/.local/share/nefor/bin/nefor"
+  for name in nefor nefor-engine nefor-private-broker nefor-lua-executor; do
+    test -x "$HOME/.local/share/nefor/bin/$name"
+  done
+}
+assert_launcher
 grep -Fxq 'local nefor_commit = nil -- installed nefor commit' "examples/nefor-agent/$packages"
 target="$(uname -m)-unknown-linux-gnu"
 case "$(uname -s)/$(uname -m)" in
@@ -61,11 +69,14 @@ bundle="$root/nefor-$target"
 example="$bundle/share/nefor/runtime/examples/nefor-agent"
 mkdir -p "$bundle/bin" "$bundle/share/nefor/plugins" "$(dirname "$example")"
 cp -R examples/nefor-agent "$example"
-stub "$bundle/bin/nefor" <<STUB
+stub "$bundle/share/nefor/plugins/nefor" <<STUB
 echo "nefor fixture-g$artifact_pin"
 STUB
-cp "$bundle/bin/nefor" "$bundle/bin/mag"
-cp "$bundle/bin/nefor" "$bundle/share/nefor/plugins/mock-plugin"
+for name in mock-plugin nefor-engine nefor-private-broker nefor-lua-executor; do
+  cp "$bundle/share/nefor/plugins/nefor" "$bundle/share/nefor/plugins/$name"
+done
+cp "$bundle/share/nefor/plugins/nefor" "$bundle/bin/mag"
+ln -s ../share/nefor/plugins/nefor "$bundle/bin/nefor"
 tar -czf "$root/bad.tar.gz" -C "$root" "nefor-$target"
 tools/stamp-example-packages.sh "$example/$packages" "$artifact_pin"
 tar -czf "$root/good.tar.gz" -C "$root" "nefor-$target"
@@ -88,6 +99,7 @@ ARTIFACT=good just install nightly force
 assert_pin "$artifact_pin"
 assert_layout user-install
 test -x "$HOME/.local/share/nefor/bin/mock-plugin"
+assert_launcher
 mkdir "$bundle/share/nefor/examples"
 cp -R "$example" "$bundle/share/nefor/examples/"
 export KEG="$bundle"

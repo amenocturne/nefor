@@ -33,6 +33,9 @@ def inventory(root):
     files = []
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root).as_posix()
+        # The public launcher runs its broker and executor beside its canonical path.
+        if relative == "bin/nefor" and path.is_symlink() and os.readlink(path) == LAUNCHER_LINK:
+            continue
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise ValueError(f"non-regular bundle entry: {relative}")
         if any(c in relative for c in "\n\r\t\\") or any(p in (".", "..") for p in relative.split("/")):
@@ -116,7 +119,11 @@ def finalize(stage):
     plugins = (stage / "share/nefor/plugins.manifest").read_text().splitlines()
     if plugins != run(str(source / "tools/plugin-binaries.sh")).splitlines():
         raise ValueError("source plugin manifest differs")
-    for binary in [stage / "bin/nefor", stage / "bin/mag", *(stage / "share/nefor/plugins" / name for name in plugins)]:
+    launch = ["nefor", "nefor-engine", "nefor-private-broker", "nefor-lua-executor"]
+    if os.readlink(stage / "bin/nefor") != LAUNCHER_LINK:
+        raise ValueError("bin/nefor must link to the launcher beside its executor")
+    for binary in [stage / "bin/nefor", stage / "bin/mag",
+                   *(stage / "share/nefor/plugins" / name for name in [*plugins, *launch])]:
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise ValueError(f"missing release executable: {binary}")
     if not plugins or len(set(plugins)) != len(plugins):
@@ -151,6 +158,7 @@ PLATFORMS = {
     "aarch64-unknown-linux-gnu": ("Linux", "aarch64"),
 }
 REPO = Path(__file__).resolve().parent.parent
+LAUNCHER_LINK = "../share/nefor/plugins/nefor"
 
 
 def verify_elf(root, target):
@@ -237,6 +245,8 @@ def package(target, output, revision="HEAD"):
                            cwd=repo, env=env, check=True)
             if target == TARGET:
                 for path in [*(stage / "bin").iterdir(), *(stage / "share/nefor/plugins").iterdir()]:
+                    if path.is_symlink():
+                        continue
                     subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
             subprocess.run([str(repo / "tools/archive-release.sh"), str(stage)], cwd=repo, env=env, check=True)
             metadata = json.loads((stage / "RUNTIME.json").read_text())

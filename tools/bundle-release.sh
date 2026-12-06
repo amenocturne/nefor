@@ -16,10 +16,15 @@ if [ -e "$dist_dir" ]; then
   echo "distribution path already exists: $dist_dir" >&2
   exit 2
 fi
-if [ ! -x "$target_bin/nefor" ]; then
-  echo "missing engine binary: $target_bin/nefor" >&2
-  exit 1
-fi
+# The public `nefor` runs the broker and the Lua executor beside its own
+# canonical path; bin/nefor is a symlink into that directory.
+private_bins="nefor nefor-engine nefor-private-broker nefor-lua-executor"
+for name in $private_bins; do
+  if [ ! -x "$target_bin/$name" ]; then
+    echo "missing launch binary: $target_bin/$name" >&2
+    exit 1
+  fi
+done
 
 lua_dependencies=${NEFOR_LUA_DEPENDENCIES_ROOT:-"$target_bin/../lua-dependencies"}
 if [ ! -f "$lua_dependencies/dependencies.lock" ]; then
@@ -31,7 +36,10 @@ plugin_dir="$dist_dir/share/nefor/plugins"
 manifest="$dist_dir/share/nefor/plugins.manifest"
 runtime_root="$dist_dir/share/nefor/runtime"
 mkdir -p "$dist_dir/bin" "$plugin_dir" "$dist_dir/share/nefor/examples/nefor-agent" "$runtime_root/lua" "$runtime_root/plugins" "$runtime_root/mag"
-cp "$target_bin/nefor" "$dist_dir/bin/nefor"
+for name in $private_bins; do
+  cp "$target_bin/$name" "$plugin_dir/$name"
+done
+ln -s ../share/nefor/plugins/nefor "$dist_dir/bin/nefor"
 if [ ! -x "$target_bin/mag" ]; then
   echo "missing compiler binary: $target_bin/mag" >&2
   exit 1

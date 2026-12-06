@@ -364,19 +364,17 @@ version:
 install channel="source" mode="safe":
     #!/usr/bin/env bash
     set -eu
-    if [[ "$1" == source && "$2" == safe && -n ${NEFOR_PRIVATE_SOURCE_REVISION:-} ]]; then
-      just install-nefor source safe
-      echo "Make sure ${PREFIX:-$HOME/.local}/bin is on PATH."
-      exit 0
-    fi
     just install-nefor "$1"
     if [[ "$1" == latest ]] && command -v brew >/dev/null 2>&1; then
-      keg=$(brew --prefix amenocturne/tap/nefor)
-      just install-example "$2" "$keg/bin/nefor" "$keg/share/nefor/examples/nefor-agent"
+      nefor="$(brew --prefix amenocturne/tap/nefor)/bin/nefor"
+      just install-example "$2" "$nefor" "$(brew --prefix amenocturne/tap/nefor)/share/nefor/examples/nefor-agent"
     else
+      nefor="${PREFIX:-$HOME/.local}/bin/nefor"
       just install-example "$2"
       echo "Make sure ${PREFIX:-$HOME/.local}/bin is on PATH."
     fi
+    # The Lua executor consumes only prepared packages; prepare them once here.
+    "$nefor" run --prepare-packages
 
 # Install nefor for `channel`: source (cargo build) | latest (brew if available, else stable tarball) | nightly (rolling tarball). Plugins land in ~/.local/share/nefor/bin; only `nefor` goes on PATH (or wherever brew puts it). Cleans up binaries left by older install layouts.
 [positional-arguments]
@@ -416,10 +414,11 @@ install-nefor channel="source" source_config="":
       done
     }
 
-    descriptor="$LIBEXEC_ROOT/.nefor-private-install.json"
-    example="$LIBEXEC_ROOT/runtime/examples/nefor-agent"
-    revoke_private_source() {
-      rm -f "$descriptor" "$example/.nefor-private-tui"
+    # The launcher runs the broker and Lua executor beside its canonical path.
+    link_launcher() {
+      rm -f "$PREFIX/bin/nefor"
+      ln -s "$LIBEXEC_BIN/nefor" "$PREFIX/bin/nefor"
+      echo "  $PREFIX/bin/nefor -> $LIBEXEC_BIN/nefor"
     }
 
     install_tarball() {
@@ -452,11 +451,7 @@ install-nefor channel="source" source_config="":
         "$bundle/share/nefor/runtime/examples/nefor-agent/config/packages.lua"
       remove_old_layout_bins
       mkdir -p "$PREFIX/bin" "$LIBEXEC_BIN"
-      revoke_private_source
-      if [[ -L "$PREFIX/bin/nefor" ]]; then rm -f "$PREFIX/bin/nefor"; fi
-      install -m 0755 "$tmp/nefor-${target}/bin/nefor" "$PREFIX/bin/nefor"
       install -m 0755 "$tmp/nefor-${target}/bin/mag" "$PREFIX/bin/mag"
-      echo "  $PREFIX/bin/nefor"
       echo "  $PREFIX/bin/mag"
       rm -rf "$LIBEXEC_ROOT/runtime"
       cp -R "$tmp/nefor-${target}/share/nefor/runtime" "$LIBEXEC_ROOT/runtime"
@@ -467,108 +462,43 @@ install-nefor channel="source" source_config="":
         installed="$installed $(basename "$bin")"
       done
       prune_libexec_bin $installed
+      link_launcher
     }
 
     case "{{channel}}" in
       source)
-        revoke_private_source
         just preflight-source-install
         cd "$repo"
         revision=$(git rev-parse --verify HEAD)
-        config=${XDG_CONFIG_HOME:-$HOME/.config}/nefor
-        private_revision=
-        # Never opt a retained config in, even if it is byte-identical old stock.
-        if [[ "${2:-}" == safe && -z ${NEFOR_CONFIG_DIR:-} && ! -e "$config" && ! -L "$config" ]]; then
-          private_revision=${NEFOR_PRIVATE_SOURCE_REVISION:-}
-        fi
-        if [[ -n "$private_revision" && "$private_revision" != "$revision" ]]; then
-          echo "Private source opt-in does not match HEAD $revision." >&2
-          exit 1
-        fi
         just prepare-distribution-lua-dependencies "target/lua-dependencies"
         NEFOR_BUILD_REVISION="$revision" cargo build --workspace --release --locked --target-dir target
-        if [[ -n "$private_revision" ]]; then
-          NEFOR_BUILD_REVISION="$revision" cargo build -p nefor --release --locked --target-dir target \
-            --no-default-features --features private-broker --bin nefor-private-broker
-        fi
         mkdir -p "$repo/tmp"
         stage=$(mktemp -d "$repo/tmp/source-install.XXXXXX")
-        cache= metadata= entry= marking=
-        trap 'if [[ -n "$marking" ]]; then rm -f "$config/.nefor-private-tui" "$example/.nefor-private-tui"; fi
-              rm -rf "$stage" ${cache:+"$cache"} ${metadata:+"$metadata"} ${entry:+"$entry"}' EXIT
+        trap 'rm -rf "$stage"' EXIT
         plugins=$(tools/plugin-binaries.sh)
-        if [[ -n "$private_revision" ]]; then
-          data=${NEFOR_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/nefor}
-          if [[ $HOME != /* || $PREFIX != /* || $config != /* || $config == *[';?']* ||
-                $data != /* || $data == *[';?']* ]]; then
-            echo 'Private source install requires absolute HOME, PREFIX and a supported config path.' >&2
-            exit 1
-          fi
-          mkdir -p "$data"
-          cache=$(mktemp -d "$data/.prepare-private-source.XXXXXX")
-          bash tools/prepare-private-source-install.sh "$revision" "$stage" target/release "$data" "$cache" $plugins
-        else
-          cp -R examples/nefor-agent "$stage/nefor-agent"
-          rm -f "$stage/nefor-agent/.nefor-private-tui"
-          tools/stamp-example-packages.sh "$stage/nefor-agent/config/packages.lua" "$revision"
-          tools/stamp-example-packages.sh --check "$stage/nefor-agent/config/packages.lua" target/release/nefor
-          tools/stamp-example-packages.sh --user-install "$stage/nefor-agent/config/packages.lua"
-        fi
+        cp -R examples/nefor-agent "$stage/nefor-agent"
+        tools/stamp-example-packages.sh "$stage/nefor-agent/config/packages.lua" "$revision"
+        tools/stamp-example-packages.sh --check "$stage/nefor-agent/config/packages.lua" target/release/nefor
+        tools/stamp-example-packages.sh --user-install "$stage/nefor-agent/config/packages.lua"
         remove_old_layout_bins
         mkdir -p "$PREFIX/bin" "$LIBEXEC_BIN"
-        if [[ -L "$PREFIX/bin/nefor" ]]; then rm -f "$PREFIX/bin/nefor"; fi
-        install -m 0755 "target/release/nefor" "$PREFIX/bin/nefor"
         install -m 0755 "target/release/mag" "$PREFIX/bin/mag"
-        echo "  $PREFIX/bin/nefor"
         echo "  $PREFIX/bin/mag"
         # Derive runtime plugins from packages physically under plugins/.
         # Target names, not crate directories, are authoritative: the MAG
         # runtime directory is `mag`, while its binary is `mag-plugin`.
         rm -rf "$LIBEXEC_ROOT/runtime"
-        mkdir -p "$LIBEXEC_ROOT/runtime"
-        if [[ -n "$private_revision" ]]; then
-          cp -R "$stage/references/"{lua,mag,plugins} "$LIBEXEC_ROOT/runtime/"
-        else
-          cp -R lua plugins "$LIBEXEC_ROOT/runtime/"
-        fi
         mkdir -p "$LIBEXEC_ROOT/runtime/examples"
+        cp -R lua plugins mag "$LIBEXEC_ROOT/runtime/"
         cp -R "$stage/nefor-agent" "$LIBEXEC_ROOT/runtime/examples/"
         cp -R "target/lua-dependencies" "$LIBEXEC_ROOT/runtime/lua-dependencies"
-        if [[ -n "$private_revision" ]]; then
-          for file in "$stage/private-bin/"*; do
-            install -m 0755 "$file" "$LIBEXEC_BIN/$(basename "$file")"
-          done
-          prune_libexec_bin $plugins nefor-engine nefor-connector nefor-launcher nefor-private-broker nefor-lua-executor
-          just install-example fresh "$PREFIX/bin/nefor" "$example"
-          chmod -R u+w "$config"
-          diff -r "$example" "$config"
-
-          # Reserve both namespaces without replacing anything user-owned.
-          mkdir "$data/package-loader"
-          if ! mkdir "$data/packages"; then rmdir "$data/package-loader"; exit 1; fi
-          mv "$cache/package-loader/commit-$revision" "$data/package-loader/"
-          for path in "$cache/packages/"*; do mv "$path" "$data/packages/"; done
-
-          metadata=$(mktemp -d "$LIBEXEC_ROOT/.publish-source.XXXXXX")
-          entry=$(mktemp -d "$PREFIX/bin/.publish-source.XXXXXX")
-          install -m 0444 "$stage/.nefor-private-install.json" "$metadata/descriptor"
-          ln -s "$LIBEXEC_BIN/nefor-launcher" "$entry/nefor"
-          marking=1
-          (set -C; printf 'nefor-private-tui/v1\n' > "$example/.nefor-private-tui")
-          chmod 0444 "$example/.nefor-private-tui"
-          (set -C; printf 'nefor-private-tui/v1\n' > "$config/.nefor-private-tui")
-          # The descriptor is the final gate. Until it exists the launcher execs raw.
-          mv -f "$entry/nefor" "$PREFIX/bin/nefor"
-          mv -f "$metadata/descriptor" "$descriptor"
-          marking=
-        else
-          for name in $plugins; do
-            install -m 0755 "target/release/$name" "$LIBEXEC_BIN/$name"
-            echo "  $LIBEXEC_BIN/$name"
-          done
-          prune_libexec_bin $plugins
-          if [[ "${2:-}" == safe ]]; then just install-example safe; fi
-        fi
+        launch="nefor nefor-engine nefor-private-broker nefor-lua-executor"
+        for name in $plugins $launch; do
+          install -m 0755 "target/release/$name" "$LIBEXEC_BIN/$name"
+          echo "  $LIBEXEC_BIN/$name"
+        done
+        prune_libexec_bin $plugins $launch
+        link_launcher
         ;;
       latest)
         if command -v brew >/dev/null 2>&1; then
@@ -612,11 +542,6 @@ install-example mode="safe" engine="" example="":
     fi
     test -f "$example/init.lua" || { echo "Missing installed example agent at $example. Run 'just install source' or use a matching release bundle." >&2; exit 1; }
     "{{justfile_directory()}}/tools/stamp-example-packages.sh" --check "$example/config/packages.lua" "$engine"
-    # Standalone copies must not carry a previously published activation marker.
-    if [[ -e "$example/.nefor-private-tui" || -L "$example/.nefor-private-tui" ]]; then
-      echo 'Refusing to copy an activated template; run a fresh source install.' >&2
-      exit 1
-    fi
     if [[ "$1" = force ]]; then rm -rf "$DEST"; fi
     if [[ "$1" == fresh ]]; then
       mkdir -p "$(dirname "$DEST")"
