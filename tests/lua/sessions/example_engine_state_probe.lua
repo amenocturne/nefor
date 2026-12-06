@@ -302,6 +302,8 @@ nefor.bus.on_event('*', function(row)
     local fact = sender == 'conversation-manager' and b.kind == 'conversation.fact.recorded' and b.event
     if fact and fact.kind == 'context_compaction_requested' then
       accepted_id = fact.request_id
+    elseif fact and fact.kind == 'context_compaction_failed' then
+      nefor.engine.shutdown { code = 1, reason = nefor.json.encode(fact.error), grace_ms = 100 }
     elseif fact and fact.kind == 'context_compaction_completed' then
       assert(accepted_id and fact.request_id == accepted_id)
       compaction_sequence = assert(fact.sequence)

@@ -1653,8 +1653,8 @@ do
     "canonical history never enters MAG overlays")
 end
 
--- Structured manager/provider failures complete the manual lifecycle with a
--- deterministic diagnostic instead of leaking Lua table identities.
+-- A manager/provider failure settles the manual lifecycle from its canonical
+-- delta; the frontends display that delta, so the loop adds no receipt.
 do
   fresh_loop()
   local first = begin_bound_turn("before failed compaction", "r31")
@@ -1673,12 +1673,13 @@ do
         message = "no model configured", detail = { field = "model" } },
     },
   })
-  local failed = find_kind(decode_calls(), "chat.compaction.failed")
-  assert(failed ~= nil, "manual compaction pending lifecycle fails")
-  assert_eq(failed.body.message,
-    "provider_compaction_failed: no model configured (field=model)")
-  assert(not failed.body.message:find("table: 0x", 1, true),
-    "structured errors never leak Lua table addresses")
+  assert_eq(agentic_loop._internals.state.pending_compaction, nil, "manual compaction settles from its manager delta")
+  assert_eq(find_kind(decode_calls(), "chat.compaction.failed"), nil, "canonical failure needs no TUI receipt")
+  _test.calls_clear()
+  send_to_loop("nefor-tui", { kind = "chat.compaction.request", trigger = "manual" })
+  answer_manual_compaction_context()
+  assert(find_kind(decode_calls(), "conversation.context.compact.request") ~= nil,
+    "a failed compaction leaves the loop ready for the next one")
 end
 
 -- (universal context projection) manager-projected tool exchanges are seeded

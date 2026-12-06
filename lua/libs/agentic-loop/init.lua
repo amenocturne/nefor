@@ -1480,11 +1480,8 @@ local function new(opts, test_hooks)
         -- The loop only needs to refresh its context before taking more work.
         request_context("compaction-completed")
       elseif change.kind == "context_compaction_failed" then
+        -- Both frontends display the manager's canonical failure as well.
         state.pending_compaction = nil
-        local detail = type(change.compaction) == "table" and change.compaction.error
-          or change.error
-        compaction_failure(error_value.display(detail, "context_compaction_failed",
-          "context compaction failed"), pending)
         flush_pending_user_inputs()
         flush_deferred()
       end

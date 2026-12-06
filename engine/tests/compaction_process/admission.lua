@@ -153,7 +153,7 @@ return function(service)
   actor.spawn(loop)
   actor.spawn(sessions)
 
-  local conversation_id, failed_turn, compaction_failure, stage
+  local conversation_id, failed_turn, stage
   local query_kind, snapshots, rejections = {}, {}, {}
   local history_id, terminal_id, model_id, compaction_id, compaction_delta, compaction_completed, compaction_refresh
   local seed_writer = native_oversized and service:writer()
@@ -291,7 +291,6 @@ return function(service)
       failed_turn = b.event
     elseif b.kind == "conversation.fact.recorded" and b.event.kind == "context_compaction_failed" then
       assert(b.event.request_id == compaction_id)
-      compaction_failure = b.event.error
     elseif b.kind == "agentic_loop.request_completed" then
       if b.request_id == "initial" then
         assert(b.status == "success" and b.answer == "mock answer" and snapshots[model_id], nefor.json.encode(b))
@@ -315,17 +314,29 @@ return function(service)
         assert(snapshots[history_id])
         finish()
       end
-    elseif b.kind == "chat.compaction.failed" then
-      assert(native_oversized and not facet_case and stage == "seeded", nefor.json.encode(b))
-      assert(snapshots[history_id] and not rejections[history_id] and compaction_delta == compaction_id)
+    elseif b.kind == "conversation.projection.delta" and b.change.kind == "context_compaction_failed" then
+      -- The failure both frontends display; the loop publishes no receipt of its own.
+      local op = assert(b.change.compaction)
+      assert(native_oversized and stage == "seeded" and b.conversation_id == conversation_id
+        and op.request_id == compaction_id and compaction_delta == compaction_id and op.status == "failed",
+        nefor.json.encode(b))
       local canonical = reader:context(conversation_id, { view = "model" })
       assert(not canonical.pending_compaction and not canonical.compaction)
-      finish(b.message, assert(compaction_failure).code)
-    elseif b.kind == "chat.compaction.commit" and message.from == "engine"
+      if not facet_case then
+        assert(snapshots[history_id] and not rejections[history_id])
+        local error = assert(op.error)
+        finish(error.message, error.code)
+      end
+    elseif (b.kind == "chat.compaction.commit" or b.kind == "chat.compaction.failed") and message.from == "engine"
         and entry.origin == "step" and entry.target == "nefor-tui" and not entry.historical then
       -- Actor handlers catch Lua errors. Fail the actual process, not only
-      -- this callback, if the retired engine receipt becomes live again.
-      nefor.engine.shutdown { code = 1, reason = "duplicate loop compaction success receipt", grace_ms = 1000 }
+      -- this callback, if a retired engine receipt becomes live again. The
+      -- canonical failure arrives first and may already have requested a
+      -- clean shutdown, so also overwrite the result the test reads.
+      local reason = "duplicate loop compaction receipt " .. b.kind
+      local f = assert(io.open(DIR .. "/result.json", "w"))
+      f:write(nefor.json.encode { case = reason, diagnostic = reason, code = reason }); f:close()
+      nefor.engine.shutdown { code = 1, reason = reason, grace_ms = 1000 }
     end
   end }
   sessions.init()
