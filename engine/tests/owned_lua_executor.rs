@@ -19,7 +19,6 @@ mod unix {
     };
 
     use nefor::{
-        event_log::{LogEntry, Origin},
         events::EventBus,
         lua::{
             bindings::{EngineOps, SendTarget},
@@ -36,7 +35,10 @@ mod unix {
         },
         paths::DataDir,
     };
-    use nefor_protocol::{Envelope, PluginName, Timestamp};
+    use nefor_protocol::{
+        event_log::{LogEntry, Origin},
+        Envelope, PluginName, Timestamp,
+    };
     use serde_json::{json, Value};
     use tokio::{
         io::{duplex, split, AsyncBufReadExt, AsyncWriteExt, BufReader},

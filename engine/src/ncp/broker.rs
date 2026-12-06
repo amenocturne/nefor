@@ -19,31 +19,33 @@ use tokio::sync::{mpsc, oneshot};
 #[cfg(all(unix, feature = "private-broker"))]
 use super::classifier;
 use super::connection::run_framed_reader;
-use super::executor_append::{
-    AppendOperation, RawAppend, EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME,
-};
-use super::executor_boot::{
-    self, LogTailReceipt, LogTailRequest, RegisterOutcome, RegisterReceipt, RegisterRequest,
-    SeedOutcome, SeedReceipt, SeedRequest, BOOT_ACCEPTED, BOOT_READY, REGISTER_OUTCOME,
-    REGISTER_PEER, SEED_LOG, SEED_OUTCOME,
-};
-use super::executor_delivery::{
-    peer_event_body, ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryRequest,
-    DeliveryResponse, DirectedDelivery, DrainSubject, SettlementId, SettlementScope, ACTION_DRAIN,
-    ACTION_SETTLE, DELIVER, DELIVERY_OUTCOME,
-};
-use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
-use super::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG, PEER_INPUT};
-use super::executor_shutdown::{self, ShutdownAdmission, ShutdownResponse};
-use crate::event_log::{LogEntry, Origin};
 use crate::ncp::connection::{
-    admit_frame, run_exit_watcher, run_reader, run_stderr_pump, run_writer_observed,
-    AdmissionError, ConnectionId, ConnectionInbound, ConnectionOutbound, ReaderEnd, WriterEnd,
-    DEFAULT_QUEUE_CAPACITY,
+    run_exit_watcher, run_reader, run_stderr_pump, run_writer_observed, ConnectionId,
+    ConnectionInbound, ConnectionOutbound, ReaderEnd, WriterEnd, DEFAULT_QUEUE_CAPACITY,
 };
 use crate::ncp::runner::{self, ExecutorIo};
 use crate::ncp::transport::{ExitOutcome, Transport};
 use crate::ncp::{spawn_plugin, BrokerError, PluginKind, PluginSpec, TerminalMode};
+use nefor_protocol::event_log::{LogEntry, Origin};
+use nefor_protocol::executor_append::{
+    AppendOperation, RawAppend, EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME,
+};
+use nefor_protocol::executor_boot::{
+    self, LogTailReceipt, LogTailRequest, RegisterOutcome, RegisterReceipt, RegisterRequest,
+    SeedOutcome, SeedReceipt, SeedRequest, BOOT_ACCEPTED, BOOT_READY, REGISTER_OUTCOME,
+    REGISTER_PEER, SEED_LOG, SEED_OUTCOME,
+};
+use nefor_protocol::executor_delivery::{
+    peer_event_body, ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryRequest,
+    DeliveryResponse, DirectedDelivery, DrainSubject, SettlementId, SettlementScope, ACTION_DRAIN,
+    ACTION_SETTLE, DELIVER, DELIVERY_OUTCOME,
+};
+use nefor_protocol::executor_membership::{
+    PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME,
+};
+use nefor_protocol::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG, PEER_INPUT};
+use nefor_protocol::executor_shutdown::{self, ShutdownAdmission, ShutdownResponse};
+use nefor_protocol::frame::{admit_frame, AdmissionError};
 
 /// State the broker and the [`BrokerOps`] share: the engine's single source
 /// of truth for the bus-wide event log and the outbound-writer handle for
@@ -783,7 +785,7 @@ impl ActionRegistrations {
         let frame = match frame.encode() {
             Ok(frame)
                 if self.ready_bytes.saturating_add(frame.len())
-                    <= crate::ncp::connection::MAX_LINE_BYTES =>
+                    <= nefor_protocol::frame::MAX_LINE_BYTES =>
             {
                 frame
             }
@@ -2286,7 +2288,7 @@ impl Broker {
             return;
         };
         const MAX_BATCHES: usize = 32;
-        const MAX_BYTES: usize = crate::ncp::connection::MAX_LINE_BYTES;
+        const MAX_BYTES: usize = nefor_protocol::frame::MAX_LINE_BYTES;
         let bytes = lines.iter().fold(0usize, |total, line| {
             total
                 .saturating_add(line.len())
@@ -2652,15 +2654,16 @@ impl Broker {
                     json!({"kind": "rejected", "reason": "forward_refused"})
                 }
             };
-            if !super::executor_append::executor_line(append_receipt(request_id, ts, outcome))
-                .ok()
-                .is_some_and(|receipt| {
-                    executor
-                        .writer
-                        .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]))
-                        .is_ok()
-                })
-            {
+            if !nefor_protocol::executor_append::executor_line(append_receipt(
+                request_id, ts, outcome,
+            ))
+            .ok()
+            .is_some_and(|receipt| {
+                executor
+                    .writer
+                    .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]))
+                    .is_ok()
+            }) {
                 state.settlement_incomplete = true;
             }
             return;
@@ -2698,7 +2701,7 @@ impl Broker {
             match append_step(&self.shared, None, payload, &ts) {
                 Ok(position) => {
                     let guard = lock_shared(&self.shared);
-                    let Some(range) = super::executor_append::DrainRange::from_log(
+                    let Some(range) = nefor_protocol::executor_append::DrainRange::from_log(
                         &guard.event_log,
                         receipt_through,
                         position,
@@ -2724,7 +2727,7 @@ impl Broker {
         } else {
             json!({"kind": "rejected", "reason": "declined"})
         };
-        if !super::executor_append::executor_line(append_receipt(request_id, ts, outcome))
+        if !nefor_protocol::executor_append::executor_line(append_receipt(request_id, ts, outcome))
             .ok()
             .is_some_and(|receipt| {
                 executor
@@ -2770,7 +2773,7 @@ impl Broker {
         let Ok(receipt_through) = usize::try_from(position.get()) else {
             return;
         };
-        let Ok(receipt) = super::executor_append::executor_line(append_receipt(
+        let Ok(receipt) = nefor_protocol::executor_append::executor_line(append_receipt(
             request_id,
             Timestamp::now(),
             json!({"kind": "drain_receipt_consumed"}),
@@ -2829,7 +2832,10 @@ impl Broker {
             || !lock_shared(&self.shared)
                 .event_log
                 .get(after..)
-                .is_some_and(|tail| tail.iter().all(super::executor_append::is_process_fact))
+                .is_some_and(|tail| {
+                    tail.iter()
+                        .all(nefor_protocol::executor_append::is_process_fact)
+                })
             || Instant::now() >= deadline
         {
             return;
@@ -2838,14 +2844,14 @@ impl Broker {
         let Ok(position) = append_step(&self.shared, None, row, &ts) else {
             return;
         };
-        let Some(range) = super::executor_append::DrainRange::from_log(
+        let Some(range) = nefor_protocol::executor_append::DrainRange::from_log(
             &lock_shared(&self.shared).event_log,
             after,
             position,
         ) else {
             return;
         };
-        let Ok(receipt) = super::executor_append::executor_line(append_receipt(
+        let Ok(receipt) = nefor_protocol::executor_append::executor_line(append_receipt(
             request_id,
             ts,
             json!({"kind": "action_recorded", "range": range}),
@@ -3051,7 +3057,7 @@ impl Broker {
         lock_shared(&self.shared).remove_writer(&name, id);
         let mut reason = serde_json::json!({ "kind": kind });
         if kind == "frame_too_large" {
-            reason["limit_bytes"] = crate::ncp::connection::MAX_LINE_BYTES.into();
+            reason["limit_bytes"] = nefor_protocol::frame::MAX_LINE_BYTES.into();
         }
         self.queue_engine_envelope(serde_json::json!({
             "kind": "engine.plugin_transport_failed", "plugin": name.as_str(),
@@ -4833,7 +4839,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let env: Value = serde_json::from_str(&line).unwrap();
-        let mut range: super::super::executor_append::DrainRange =
+        let mut range: nefor_protocol::executor_append::DrainRange =
             serde_json::from_value(env["body"]["outcome"]["range"].clone()).unwrap();
         assert!(range.follows(1));
         assert_eq!(range.through.get(), 3);
@@ -4898,7 +4904,7 @@ mod tests {
 
     #[test]
     fn admission_precedes_publication_and_batch_enqueue() {
-        use crate::ncp::connection::MAX_LINE_BYTES;
+        use nefor_protocol::frame::MAX_LINE_BYTES;
         let shared = shared_state();
         let ops = BrokerOps::new(Arc::clone(&shared));
         let (tx, mut rx) = mpsc::unbounded_channel();

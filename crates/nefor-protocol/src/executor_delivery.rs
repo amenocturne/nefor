@@ -1,20 +1,21 @@
 //! Private directed delivery on the config executor's owned stdio.
 use std::num::NonZeroU64;
 
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
+use crate::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-#[cfg(feature = "embedded-lua")]
-use super::{connection::admit_frame, executor_append::UnknownReason};
-use super::{connection::AdmissionError, executor_append::executor_line};
+use crate::{
+    executor_append::{executor_line, UnknownReason},
+    frame::{admit_frame, AdmissionError},
+};
 
-pub(super) const DELIVER: &str = "engine.executor.deliver";
-pub(super) const DELIVERY_OUTCOME: &str = "engine.executor.delivery_outcome";
+pub const DELIVER: &str = "engine.executor.deliver";
+pub const DELIVERY_OUTCOME: &str = "engine.executor.delivery_outcome";
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum DirectedDelivery {
+pub enum DirectedDelivery {
     Single {
         payload: String,
     },
@@ -35,8 +36,7 @@ pub(crate) enum DirectedDelivery {
 }
 
 impl DirectedDelivery {
-    #[cfg(feature = "embedded-lua")]
-    pub(crate) fn normalize(&mut self) -> Result<(), AdmissionError> {
+    pub fn normalize(&mut self) -> Result<(), AdmissionError> {
         let payloads = match self {
             Self::Single { payload } | Self::Registered { payload, .. } => {
                 std::slice::from_mut(payload)
@@ -56,7 +56,7 @@ impl DirectedDelivery {
 /// JSON-pointer predicates; it knows no plugin names or message kinds.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SettlementScope {
+pub struct SettlementScope {
     /// The Lua actor that settles a captured reply.
     pub owner: PluginName,
     pub id: SettlementId,
@@ -68,12 +68,12 @@ pub(crate) struct SettlementScope {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct SettlementId(String);
+pub struct SettlementId(String);
 
 /// Exact match of one value in the reply body; nothing else is interpreted.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Predicate {
+pub struct Predicate {
     pub pointer: String,
     pub value: Value,
 }
@@ -81,7 +81,7 @@ pub(crate) struct Predicate {
 const MAX_PREDICATES: usize = 16;
 
 impl SettlementScope {
-    pub(super) fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         !self.id.0.is_empty()
             && self.id.0.len() <= 16 * 1024
             && !self.matches.is_empty()
@@ -93,7 +93,7 @@ impl SettlementScope {
     }
 
     /// Whether `body` (the reply's event body) satisfies every predicate.
-    pub(super) fn matches(&self, body: &Value) -> bool {
+    pub fn matches(&self, body: &Value) -> bool {
         self.matches
             .iter()
             .all(|p| body.pointer(&p.pointer) == Some(&p.value))
@@ -102,15 +102,14 @@ impl SettlementScope {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DeliveryRequest {
+pub struct DeliveryRequest {
     pub request_id: NonZeroU64,
     pub target: String,
     pub delivery: DirectedDelivery,
 }
 
 impl DeliveryRequest {
-    #[cfg(feature = "embedded-lua")]
-    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> Result<String, AdmissionError> {
         let body = Map::from_iter([
             ("kind".into(), DELIVER.into()),
             ("request_id".into(), self.request_id.get().into()),
@@ -120,7 +119,7 @@ impl DeliveryRequest {
         executor_line(PluginOutgoing::event(body).to_line())
     }
 
-    pub(super) fn decode(line: &str) -> Option<Self> {
+    pub fn decode(line: &str) -> Option<Self> {
         let Body::Event(mut body) = PluginOutgoing::parse_line(line).ok()?.body else {
             return None;
         };
@@ -133,7 +132,7 @@ impl DeliveryRequest {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum DeliveryAdmission {
+pub enum DeliveryAdmission {
     // Admission to the existing writer queue, not proof of peer consumption.
     Delivered,
     NotAdmitted { error: AdmissionError },
@@ -141,21 +140,20 @@ pub(crate) enum DeliveryAdmission {
     ReplayIncomplete,
 }
 
-#[cfg(feature = "embedded-lua")]
-pub(crate) enum DeliveryOutcome {
+pub enum DeliveryOutcome {
     Admission(DeliveryAdmission),
     Unknown(UnknownReason),
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DeliveryResponse {
+pub struct DeliveryResponse {
     pub request_id: NonZeroU64,
     pub admission: DeliveryAdmission,
 }
 
 impl DeliveryResponse {
-    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> Result<String, AdmissionError> {
         let body = Map::from_iter([
             ("kind".into(), DELIVERY_OUTCOME.into()),
             ("request_id".into(), self.request_id.get().into()),
@@ -164,8 +162,7 @@ impl DeliveryResponse {
         executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
     }
 
-    #[cfg(feature = "embedded-lua")]
-    pub(super) fn decode(line: &str) -> Option<Self> {
+    pub fn decode(line: &str) -> Option<Self> {
         let envelope = Envelope::parse_line(line).ok()?;
         if envelope.from != PluginName::engine() {
             return None;
@@ -181,18 +178,18 @@ impl DeliveryResponse {
 }
 
 /// The event body of a peer line, for predicate matching.
-pub(super) fn peer_event_body(line: &str) -> Option<Map<String, Value>> {
+pub fn peer_event_body(line: &str) -> Option<Map<String, Value>> {
     match PluginOutgoing::parse_line(line).ok()?.body {
         Body::Event(body) => Some(body),
         _ => None,
     }
 }
 
-pub(super) const ACTION_SETTLE: &str = "engine.executor.action_settle";
+pub const ACTION_SETTLE: &str = "engine.executor.action_settle";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ActionSettlement {
+pub struct ActionSettlement {
     pub shutdown_id: NonZeroU64,
     pub subject: DrainSubject,
     pub record: bool,
@@ -207,14 +204,14 @@ pub(crate) struct ActionSettlement {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Forward {
+pub struct Forward {
     pub watch: SettlementId,
     pub payload: String,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum DrainSubject {
+pub enum DrainSubject {
     Settlement(SettlementId),
     ReceiptConsumed(NonZeroU64),
     /// Sessions' own end row (in `row`) after the offered prefix.
@@ -223,11 +220,11 @@ pub(crate) enum DrainSubject {
     },
 }
 
-pub(super) const ACTION_DRAIN: &str = "engine.executor.action_drain";
+pub const ACTION_DRAIN: &str = "engine.executor.action_drain";
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum ActionDrainFrame {
+pub enum ActionDrainFrame {
     /// A reply captured on a registered connection, verbatim.
     Captured {
         owner: PluginName,
@@ -247,7 +244,7 @@ pub(crate) enum ActionDrainFrame {
 }
 
 impl ActionDrainFrame {
-    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> Result<String, AdmissionError> {
         let body = Map::from_iter([
             ("kind".into(), ACTION_DRAIN.into()),
             ("drain".into(), serde_json::json!(self)),
@@ -255,8 +252,7 @@ impl ActionDrainFrame {
         executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
     }
 
-    #[cfg(feature = "embedded-lua")]
-    pub(crate) fn decode(line: &str) -> Option<Self> {
+    pub fn decode(line: &str) -> Option<Self> {
         let env = Envelope::parse_line(line).ok()?;
         let Body::Event(mut body) = env.body else {
             return None;

@@ -10,24 +10,29 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tokio::time::{sleep_until, timeout_at, Instant};
 
+pub mod matcher;
+
 use super::connection::{run_framed_reader, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd};
-use super::executor_append::{
-    AppendMatcher, AppendOperation, AppendOutcome, BeginError, RawAppend, UnknownReason,
-};
-use super::executor_boot::{
+use super::transport::{BoxedReader, BoxedWriter};
+use matcher::{AppendMatcher, BeginError};
+use nefor_protocol::executor_append::{AppendOperation, AppendOutcome, RawAppend, UnknownReason};
+use nefor_protocol::executor_boot::{
     LogTailAdmission, LogTailOutcome, LogTailReceipt, LogTailRequest, RegisterOutcome,
     RegisterReceipt, SeedOutcome, SeedReceipt, LOG_TAIL, LOG_TAIL_OUTCOME,
 };
-use super::executor_classifier::{self as classify, Outcome as ClassificationOutcome, Policy};
-use super::executor_delivery::{
+use nefor_protocol::executor_classifier::{
+    self as classify, Outcome as ClassificationOutcome, Policy,
+};
+use nefor_protocol::executor_delivery::{
     DeliveryOutcome, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER, DELIVERY_OUTCOME,
 };
-use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
-use super::executor_shutdown::{
+use nefor_protocol::executor_membership::{
+    PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME,
+};
+use nefor_protocol::executor_shutdown::{
     ShutdownAdmission, ShutdownFinished, ShutdownRequest, ShutdownResponse, SHUTDOWN,
     SHUTDOWN_OUTCOME,
 };
-use super::transport::{BoxedReader, BoxedWriter};
 
 pub(crate) struct BootRequest {
     pub(crate) id: NonZeroU64,
@@ -110,7 +115,7 @@ impl AppendClient {
 
     pub(crate) fn settle_action_blocking(
         &self,
-        decision: super::executor_delivery::ActionSettlement,
+        decision: nefor_protocol::executor_delivery::ActionSettlement,
         deadline: Instant,
     ) -> Reply {
         self.submit_blocking(AppendOperation::ActionSettlement(decision), deadline)
@@ -342,7 +347,7 @@ impl ExecutorStdio {
                 }
                 drop(boot_requests);
                 let mut frame = WriteFrame {
-                    line: super::executor_boot::ready_line() + "\n",
+                    line: nefor_protocol::executor_boot::ready_line() + "\n",
                     offset: 0,
                 };
                 if let Err(error) = frame.send(&mut writer).await {
@@ -350,7 +355,8 @@ impl ExecutorStdio {
                 }
                 match rx.recv().await {
                     Some((id, ConnectionInbound::Line(line)))
-                        if id == connection && super::executor_boot::is_accepted(&line) => {}
+                        if id == connection
+                            && nefor_protocol::executor_boot::is_accepted(&line) => {}
                     other => return boot_read_end(other),
                 }
             }
@@ -401,7 +407,7 @@ async fn drive_boot_request(
     }
     match reply {
         BootReply::RawAppend(reply) => {
-            let outcome = super::executor_append::decode_receipt(&line, id.get(), true)
+            let outcome = nefor_protocol::executor_append::decode_receipt(&line, id.get(), true)
                 .ok_or(StdioEnd::BootProtocol)?;
             let _ = reply.send(outcome);
         }
@@ -416,7 +422,7 @@ async fn drive_boot_request(
             let _ = reply.send(receipt.outcome);
         }
         BootReply::LocalSpawn(reply) => {
-            if super::executor_boot::decode_local_spawn_ack(&line) != Some(id) {
+            if nefor_protocol::executor_boot::decode_local_spawn_ack(&line) != Some(id) {
                 return Err(StdioEnd::BootProtocol);
             }
             let _ = reply.send(());
@@ -539,8 +545,8 @@ fn is_runtime_control(line: &str) -> bool {
                     | classify::CLASSIFY
                     | classify::CANCEL
                     | classify::OUTCOME
-                    | super::executor_boot::LOCAL_SPAWN
-                    | super::executor_boot::LOCAL_SPAWN_ACK
+                    | nefor_protocol::executor_boot::LOCAL_SPAWN
+                    | nefor_protocol::executor_boot::LOCAL_SPAWN_ACK
             )
         )
     })
@@ -549,7 +555,7 @@ fn is_runtime_control(line: &str) -> bool {
 fn begin_runtime_request(
     last_id: &mut u64,
     deadline: Instant,
-    encode: impl FnOnce(NonZeroU64) -> Result<String, super::connection::AdmissionError>,
+    encode: impl FnOnce(NonZeroU64) -> Result<String, nefor_protocol::frame::AdmissionError>,
 ) -> Result<(NonZeroU64, String), BeginError> {
     if Instant::now() >= deadline {
         return Err(BeginError::Expired);
@@ -709,7 +715,7 @@ async fn drive(
                         }
                         if let Some(Pending { deadline, reply: PendingReply::LocalSpawn(request_id, _, ack), .. }) = &mut pending {
                             if id == connection && Instant::now() < *deadline
-                                && super::executor_boot::decode_local_spawn_ack(&line) == Some(*request_id) {
+                                && nefor_protocol::executor_boot::decode_local_spawn_ack(&line) == Some(*request_id) {
                                 *ack = Some(true);
                             }
                         }
@@ -797,7 +803,7 @@ async fn drive(
                             }
                         }
                     }
-                    Operation::LocalSpawn(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, super::executor_boot::encode_local_spawn) {
+                    Operation::LocalSpawn(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, nefor_protocol::executor_boot::encode_local_spawn) {
                         Ok((id, line)) => (line, PendingReply::LocalSpawn(id, reply, None)),
                         Err(_) => { drop(slot); let _ = reply.send(false); continue; }
                     },

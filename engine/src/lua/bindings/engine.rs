@@ -5,7 +5,7 @@
 //!
 //! * [`send`](EngineOps::send) — **emission**. The Lua caller is publishing
 //!   a new envelope onto the bus. The broker stamps it as `Origin::Step`,
-//!   appends a [`LogEntry`](crate::event_log::LogEntry), and writes the line
+//!   appends a [`LogEntry`](nefor_protocol::event_log::LogEntry), and writes the line
 //!   to the target peer (broadcast = every connected peer). One emission,
 //!   one log entry. Lua exposes this as `nefor.engine.send(payload, target?)`
 //!   or `nefor.engine.try_send(payload, target?)` to return admission errors as values.
@@ -35,12 +35,12 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use crate::ncp::connection::{admit_frame, AdmissionError};
 use mlua::{Lua, RegistryKey, Table, Value};
+use nefor_protocol::frame::{admit_frame, AdmissionError};
 
 pub type CooperativeTasks = Arc<Mutex<VecDeque<RegistryKey>>>;
-use crate::event_log::LogEntry;
 use mlua::LuaSerdeExt;
+use nefor_protocol::event_log::LogEntry;
 use nefor_protocol::{Envelope, PluginName, Timestamp};
 
 /// Outbound routing decision produced by a dispatch call.
@@ -663,7 +663,7 @@ mod tests {
     #[test]
     fn check_frame_uses_native_wire_admission_without_publication() {
         let (lua, ops) = setup();
-        let limit = crate::ncp::connection::MAX_LINE_BYTES;
+        let limit = nefor_protocol::frame::MAX_LINE_BYTES;
         lua.globals().set("line_limit", limit).unwrap();
         lua.load(
             r#"

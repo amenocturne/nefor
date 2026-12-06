@@ -20,9 +20,9 @@ use std::{
 
 use serde::Deserialize;
 
-pub(super) use super::executor_classifier::Outcome;
-use super::executor_classifier::{Policy, MAX_INPUT};
-pub(super) use super::executor_classifier::{CANCEL, CLASSIFY, OUTCOME};
+pub(super) use nefor_protocol::executor_classifier::Outcome;
+use nefor_protocol::executor_classifier::{Policy, MAX_INPUT};
+pub(super) use nefor_protocol::executor_classifier::{CANCEL, CLASSIFY, OUTCOME};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -107,27 +107,25 @@ impl Identity {
     }
 }
 
-impl Policy {
-    fn args(&self) -> &'static [&'static str] {
-        match self {
-            Self::ReadOnly => &[
-                "--read-only",
-                "--macos-only",
-                "--help-bypass",
-                "--git",
-                "read",
-            ],
-            Self::Default => &[
-                "--read-only",
-                "--macos-only",
-                "--help-bypass",
-                "--git",
-                "read,add,commit,restore-staged,tag,fetch,pull,push",
-                "--cargo",
-                "local",
-                "--ml",
-            ],
-        }
+fn policy_args(policy: Policy) -> &'static [&'static str] {
+    match policy {
+        Policy::ReadOnly => &[
+            "--read-only",
+            "--macos-only",
+            "--help-bypass",
+            "--git",
+            "read",
+        ],
+        Policy::Default => &[
+            "--read-only",
+            "--macos-only",
+            "--help-bypass",
+            "--git",
+            "read,add,commit,restore-staged,tag,fetch,pull,push",
+            "--cargo",
+            "local",
+            "--ml",
+        ],
     }
 }
 
@@ -168,28 +166,26 @@ pub(super) fn cancellation(body: &serde_json::Value) -> Option<NonZeroU64> {
     NonZeroU64::new(body.get("classification_id")?.as_u64()?)
 }
 
-impl Outcome {
-    fn observe(status: ExitStatus, stderr: Vec<u8>) -> Self {
-        match status.code() {
-            Some(0) => Self::Safe,
-            Some(1) => Self::Unsure,
-            Some(2) => Self::Denied,
-            other => {
-                let mut detail = other.map_or_else(
-                    || {
-                        format!(
-                            "the classifier was terminated by signal {}",
-                            status.signal().unwrap_or_default()
-                        )
-                    },
-                    |code| format!("the classifier exited with the unknown status {code}"),
-                );
-                if !stderr.is_empty() {
-                    detail.push_str(": ");
-                    detail.push_str(&String::from_utf8_lossy(&stderr));
-                }
-                Self::unavailable(detail)
+fn observe(status: ExitStatus, stderr: Vec<u8>) -> Outcome {
+    match status.code() {
+        Some(0) => Outcome::Safe,
+        Some(1) => Outcome::Unsure,
+        Some(2) => Outcome::Denied,
+        other => {
+            let mut detail = other.map_or_else(
+                || {
+                    format!(
+                        "the classifier was terminated by signal {}",
+                        status.signal().unwrap_or_default()
+                    )
+                },
+                |code| format!("the classifier exited with the unknown status {code}"),
+            );
+            if !stderr.is_empty() {
+                detail.push_str(": ");
+                detail.push_str(&String::from_utf8_lossy(&stderr));
             }
+            Outcome::unavailable(detail)
         }
     }
 }
@@ -245,7 +241,7 @@ impl Service {
         // Both children inherit the broker's launch cwd and environment. In
         // particular the action's cwd is not part of this private exchange.
         let child = Command::new(&self.artifact.path)
-            .args(request.policy.args())
+            .args(policy_args(request.policy))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -336,7 +332,7 @@ async fn run_child(
             }
         }
         Ok::<_, io::Error>(match stderr {
-            Ok(stderr) => Outcome::observe(status, stderr),
+            Ok(stderr) => observe(status, stderr),
             Err(e) => Outcome::unavailable(format!("reading classifier stderr: {e}")),
         })
     };

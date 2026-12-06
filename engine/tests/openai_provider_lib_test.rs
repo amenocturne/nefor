@@ -100,8 +100,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
             _ => return Ok(()),
         };
         let wire_bytes = payload.len() + 1;
-        let payload =
-            nefor::ncp::connection::admit_frame(payload).map_err(mlua::Error::external)?;
+        let payload = nefor_protocol::frame::admit_frame(payload).map_err(mlua::Error::external)?;
         let json: Table = lua.globals().get::<Table>("nefor")?.get::<Table>("json")?;
         let decode: Function = json.get("decode")?;
         let decoded: Value = decode.call(lua.create_string(&payload)?)?;

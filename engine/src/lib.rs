@@ -8,7 +8,6 @@
 //! private. `paths` is exposed so test harnesses can build the
 //! `DataDir` newtype that `LuaHost::new` requires.
 
-pub mod event_log;
 pub mod events;
 #[cfg(feature = "embedded-lua")]
 pub mod lua;

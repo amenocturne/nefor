@@ -7,12 +7,12 @@ use nefor_protocol::PluginName;
 use super::broker::{
     Broker, BrokerOps, BrokerShared, DispatchLog, EmbeddedDispatch, ShutdownRequest,
 };
-use super::connection::AdmissionError;
-use super::executor_boot::SEED_UNAVAILABLE;
-use crate::event_log::LogEntry;
 use crate::events::{EventName, EventPayload, SHUTDOWN};
 use crate::lua::bindings::{process::RuntimeCallbackReceiver, EngineOps, SendTarget};
 use crate::lua::LuaHost;
+use nefor_protocol::event_log::LogEntry;
+use nefor_protocol::executor_boot::SEED_UNAVAILABLE;
+use nefor_protocol::frame::AdmissionError;
 
 impl EngineOps for BrokerOps {
     fn seed_log(&self, entries: Vec<LogEntry>) -> mlua::Result<()> {

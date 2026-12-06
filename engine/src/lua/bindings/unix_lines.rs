@@ -1,8 +1,8 @@
 //! A local line stream owned entirely by the Lua host, not a subprocess.
 use std::{io, path::PathBuf, sync::Arc};
 
-use crate::ncp::connection::MAX_LINE_BYTES as MAX_FRAME_BYTES;
 use mlua::{Function, Lua, Table};
+use nefor_protocol::frame::MAX_LINE_BYTES as MAX_FRAME_BYTES;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,

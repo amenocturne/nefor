@@ -19,7 +19,6 @@ use tokio::{
 };
 
 use crate::{
-    event_log::LogEntry,
     events::{EventBus, EventName, EventPayload, SHUTDOWN},
     paths::DataDir,
 };
@@ -42,8 +41,8 @@ use super::{
     },
 };
 
-use crate::ncp::{
-    connection::admit_frame,
+use nefor_protocol::{
+    event_log::LogEntry,
     executor_append::{encode_request, AppendOperation, AppendOutcome, RawAppend},
     executor_boot::{
         LogTailAdmission, LogTailRequest, RegisterOutcome, RegisterRequest, SeedOutcome,
@@ -56,6 +55,10 @@ use crate::ncp::{
     },
     executor_replay::{LogFrame, PeerInput, ReplayCursor},
     executor_shutdown::{SessionEndSynced, ShutdownAdmission, ShutdownFinished},
+    frame::admit_frame,
+};
+
+use crate::ncp::{
     executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd},
     transport::{BoxedReader, BoxedWriter},
 };
@@ -280,7 +283,7 @@ fn submit_boot(
     budget: Duration,
     operation: &str,
     reply: BootReply,
-    encode: impl FnOnce(NonZeroU64) -> Result<String, crate::ncp::connection::AdmissionError>,
+    encode: impl FnOnce(NonZeroU64) -> Result<String, nefor_protocol::frame::AdmissionError>,
 ) -> mlua::Result<()> {
     let id = next
         .load(Ordering::Relaxed)
@@ -479,7 +482,7 @@ fn run_owner(
                         append_budget,
                         "local spawn",
                         BootReply::LocalSpawn(reply),
-                        crate::ncp::executor_boot::encode_local_spawn,
+                        nefor_protocol::executor_boot::encode_local_spawn,
                     )?;
                     result.blocking_recv().is_ok()
                 } else {
@@ -1218,7 +1221,7 @@ fn persist_drain_range(
     lua: &Lua,
     consumed_through: &mut usize,
     recorder: Option<&Function>,
-    range: &crate::ncp::executor_append::DrainRange,
+    range: &nefor_protocol::executor_append::DrainRange,
     deadline: Instant,
 ) -> mlua::Result<()> {
     if !range.follows(*consumed_through) {

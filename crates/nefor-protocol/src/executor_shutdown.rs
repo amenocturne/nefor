@@ -1,18 +1,18 @@
 //! Private runtime shutdown request. Authority comes from the owned stdio connection.
 use std::num::NonZeroU64;
 
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
+use crate::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use super::{connection::AdmissionError, executor_append::executor_line};
+use crate::{executor_append::executor_line, frame::AdmissionError};
 
-pub(super) const SHUTDOWN: &str = "engine.executor.shutdown";
-pub(super) const SHUTDOWN_OUTCOME: &str = "engine.executor.shutdown_outcome";
+pub const SHUTDOWN: &str = "engine.executor.shutdown";
+pub const SHUTDOWN_OUTCOME: &str = "engine.executor.shutdown_outcome";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ShutdownRequest {
+pub struct ShutdownRequest {
     pub request_id: NonZeroU64,
     pub code: i32,
     pub reason: String,
@@ -22,8 +22,7 @@ pub(super) struct ShutdownRequest {
 }
 
 impl ShutdownRequest {
-    #[cfg(feature = "embedded-lua")]
-    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> Result<String, AdmissionError> {
         let mut body = Map::from_iter([
             ("kind".into(), SHUTDOWN.into()),
             ("request_id".into(), self.request_id.get().into()),
@@ -37,7 +36,7 @@ impl ShutdownRequest {
         executor_line(PluginOutgoing::event(body).to_line())
     }
 
-    pub(super) fn decode(line: &str) -> Option<Self> {
+    pub fn decode(line: &str) -> Option<Self> {
         let Body::Event(mut body) = PluginOutgoing::parse_line(line).ok()?.body else {
             return None;
         };
@@ -50,7 +49,7 @@ impl ShutdownRequest {
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ShutdownAdmission {
+pub enum ShutdownAdmission {
     Accepted,
     AcceptedDrainingActions,
     InvalidRequest,
@@ -60,13 +59,13 @@ pub(crate) enum ShutdownAdmission {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ShutdownResponse {
+pub struct ShutdownResponse {
     pub request_id: NonZeroU64,
     pub admission: ShutdownAdmission,
 }
 
 impl ShutdownResponse {
-    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> Result<String, AdmissionError> {
         let body = Map::from_iter([
             ("kind".into(), SHUTDOWN_OUTCOME.into()),
             ("request_id".into(), self.request_id.get().into()),
@@ -75,8 +74,7 @@ impl ShutdownResponse {
         executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
     }
 
-    #[cfg(feature = "embedded-lua")]
-    pub(super) fn decode(line: &str) -> Option<Self> {
+    pub fn decode(line: &str) -> Option<Self> {
         let envelope = Envelope::parse_line(line).ok()?;
         if envelope.from != PluginName::engine() {
             return None;
@@ -91,25 +89,24 @@ impl ShutdownResponse {
     }
 }
 
-pub(super) const SHUTDOWN_FINISHED: &str = "engine.executor.shutdown_finished";
+pub const SHUTDOWN_FINISHED: &str = "engine.executor.shutdown_finished";
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SessionEndSynced {
+pub struct SessionEndSynced {
     pub position: NonZeroU64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ShutdownFinished {
+pub struct ShutdownFinished {
     pub request_id: NonZeroU64,
     pub session_end_synced: Option<SessionEndSynced>,
     pub no_session_journal_after: Option<usize>,
 }
 
 impl ShutdownFinished {
-    #[cfg(feature = "embedded-lua")]
-    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> Result<String, AdmissionError> {
         let mut body = Map::from_iter([
             ("kind".into(), SHUTDOWN_FINISHED.into()),
             ("request_id".into(), self.request_id.get().into()),
@@ -123,7 +120,7 @@ impl ShutdownFinished {
         executor_line(PluginOutgoing::event(body).to_line())
     }
 
-    pub(super) fn decode(line: &str) -> Option<Self> {
+    pub fn decode(line: &str) -> Option<Self> {
         let Body::Event(mut body) = PluginOutgoing::parse_line(line).ok()?.body else {
             return None;
         };

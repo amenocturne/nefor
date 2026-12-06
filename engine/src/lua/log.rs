@@ -15,7 +15,7 @@
 
 use mlua::{Lua, Table, Value};
 
-use crate::event_log::{LogEntry, Origin};
+use nefor_protocol::event_log::{LogEntry, Origin};
 
 /// Convert a single [`LogEntry`] to a Lua table with the canonical field
 /// layout described in the module doc.

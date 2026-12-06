@@ -7,7 +7,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use nefor_protocol::PluginName;
+use crate::PluginName;
 
 /// Where a given line in the log came from.
 ///
@@ -72,7 +72,7 @@ pub struct LogEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nefor_protocol::Timestamp;
+    use crate::Timestamp;
 
     fn mk_plugin(name: &str) -> PluginName {
         PluginName::new(name).expect("valid plugin name")

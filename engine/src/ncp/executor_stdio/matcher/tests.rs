@@ -2,6 +2,9 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use nefor_protocol::executor_append::RawAppend;
+use nefor_protocol::{Envelope, PluginName};
+
 use super::*;
 
 fn effect() -> Map<String, Value> {

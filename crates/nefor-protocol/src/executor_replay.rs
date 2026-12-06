@@ -3,30 +3,28 @@
 
 use std::num::NonZeroUsize;
 
-#[cfg(feature = "embedded-lua")]
-use nefor_protocol::Body;
-use nefor_protocol::{Envelope, PluginName, Timestamp};
+use crate::{Body, Envelope, PluginName, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
 use crate::event_log::LogEntry;
 
-use super::{connection::AdmissionError, executor_append::executor_line};
+use crate::{executor_append::executor_line, frame::AdmissionError};
 
-pub(crate) const EXECUTOR_LOG: &str = "engine.executor.log";
-pub(super) const PEER_INPUT: &str = "engine.executor.peer_input";
+pub const EXECUTOR_LOG: &str = "engine.executor.log";
+pub const PEER_INPUT: &str = "engine.executor.peer_input";
 
 /// Live ingress, not a row. `through` is the canonical log tail at admission.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PeerInput {
-    pub(crate) source: PluginName,
-    pub(crate) through: usize,
-    pub(crate) lines: Vec<String>,
+pub struct PeerInput {
+    pub source: PluginName,
+    pub through: usize,
+    pub lines: Vec<String>,
 }
 
 impl PeerInput {
-    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> Result<String, AdmissionError> {
         executor_line(
             Envelope::event(
                 PluginName::engine(),
@@ -40,8 +38,7 @@ impl PeerInput {
         )
     }
 
-    #[cfg(feature = "embedded-lua")]
-    pub(crate) fn decode(line: &str) -> Option<Self> {
+    pub fn decode(line: &str) -> Option<Self> {
         let env = Envelope::parse_line(line).ok()?;
         let Body::Event(mut body) = env.body else {
             return None;
@@ -59,7 +56,7 @@ impl PeerInput {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum LogFrame {
+pub enum LogFrame {
     Historical {
         position: NonZeroUsize,
         // Pre-launch position alone does not imply a seeded row. LogEntry
@@ -78,7 +75,7 @@ pub(crate) enum LogFrame {
 }
 
 impl LogFrame {
-    pub(super) fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> Result<String, AdmissionError> {
         executor_line(
             Envelope::event(
                 PluginName::engine(),
@@ -93,8 +90,7 @@ impl LogFrame {
         )
     }
 
-    #[cfg(feature = "embedded-lua")]
-    pub(crate) fn decode(line: &str) -> Option<Self> {
+    pub fn decode(line: &str) -> Option<Self> {
         let env = Envelope::parse_line(line).ok()?;
         let Body::Event(mut body) = env.body else {
             return None;
@@ -112,8 +108,7 @@ impl LogFrame {
 /// The executor retains only validation state, never another log. Poison the
 /// cursor on a discontinuity so catching a Lua error cannot reopen admission.
 #[derive(Default)]
-#[cfg(feature = "embedded-lua")]
-pub(crate) enum ReplayCursor {
+pub enum ReplayCursor {
     #[default]
     Start,
     Historical(usize),
@@ -121,10 +116,8 @@ pub(crate) enum ReplayCursor {
     Failed,
 }
 
-#[cfg(feature = "embedded-lua")]
 impl ReplayCursor {
-    #[cfg(feature = "embedded-lua")]
-    pub(crate) fn observe(&mut self, frame: Option<&LogFrame>) -> bool {
+    pub fn observe(&mut self, frame: Option<&LogFrame>) -> bool {
         let next = match (&*self, frame) {
             (Self::Start, Some(LogFrame::SnapshotEnd { through: 0 })) => Self::Live(0),
             (Self::Historical(last), Some(LogFrame::SnapshotEnd { through }))
@@ -151,13 +144,11 @@ impl ReplayCursor {
         !matches!(self, Self::Failed)
     }
 
-    #[cfg(feature = "embedded-lua")]
-    pub(crate) fn at_live_tail(&self, through: usize) -> bool {
+    pub fn at_live_tail(&self, through: usize) -> bool {
         matches!(self, Self::Live(last) if *last == through)
     }
 
-    #[cfg(feature = "embedded-lua")]
-    pub(crate) fn is_live(&self) -> bool {
+    pub fn is_live(&self) -> bool {
         matches!(self, Self::Live(_))
     }
 }

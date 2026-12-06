@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Lua, RegistryKey, Table, Value};
 
-use crate::event_log::LogEntry;
+use nefor_protocol::event_log::LogEntry;
 
 use super::super::log::log_entry_to_lua_table;
 

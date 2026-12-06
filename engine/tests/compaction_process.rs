@@ -540,7 +540,7 @@ fn full_conversation_admission_settles_waiters() {
 
 #[test]
 fn continuation_image_completion_fits_live_and_replay() {
-    use nefor::ncp::connection::MAX_LINE_BYTES;
+    use nefor_protocol::frame::MAX_LINE_BYTES;
 
     let (dir, replay, native) = run_case_with_resume("admission-image", true);
     let live: Value =
@@ -631,7 +631,7 @@ fn oversized_native_compaction_input_settles_waiters() {
 
 #[test]
 fn manual_compaction_beyond_old_frame_limit() {
-    use nefor::ncp::connection::MAX_LINE_BYTES;
+    use nefor_protocol::frame::MAX_LINE_BYTES;
 
     let (dir, result, native) = run_case("large-session");
     for key in [
@@ -699,7 +699,7 @@ fn manual_compaction_beyond_old_frame_limit() {
 
 #[test]
 fn history_free_rewind_retains_prefix_beyond_frame_limit() {
-    use nefor::ncp::connection::MAX_LINE_BYTES;
+    use nefor_protocol::frame::MAX_LINE_BYTES;
 
     let (dir, result, native) = run_case_with_resume("rewind-admission", true);
     assert!(
