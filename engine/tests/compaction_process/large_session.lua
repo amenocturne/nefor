@@ -134,7 +134,8 @@ function M.start(reader)
 
   local refresh_id
   actor.spawn { name = "large-session-driver", receive_msg = function(entry)
-    local b = nefor.json.decode(entry.payload).body
+    local message = nefor.json.decode(entry.payload)
+    local b = message.body
     if b.kind == "mag.hello" then
       submit("initial")
     elseif b.kind == "conversation.context.compact.request" then
@@ -174,8 +175,11 @@ function M.start(reader)
       elseif committed and b.event.kind == "turn_completed" then
         continued = b.event.turn_id
       end
-    elseif b.kind == "chat.compaction.commit" then
-      error("the canonical compaction projection must not emit a duplicate UI success")
+    elseif b.kind == "chat.compaction.commit" and message.from == "engine"
+        and entry.origin == "step" and entry.target == "nefor-tui" and not entry.historical then
+      -- Actor handlers catch Lua errors. Fail the actual process, not only
+      -- this callback, if the retired engine receipt becomes live again.
+      nefor.engine.shutdown { code = 1, reason = "duplicate loop compaction success receipt", grace_ms = 1000 }
     elseif b.kind == "agentic_loop.request_completed" then
       assert(b.status == "success" and b.answer == "mock answer", nefor.json.encode(b))
       if b.request_id == "initial" then

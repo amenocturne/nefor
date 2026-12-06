@@ -318,8 +318,11 @@ return function(service)
       local canonical = reader:context(conversation_id, { view = "model" })
       assert(not canonical.pending_compaction and not canonical.compaction)
       finish(b.message, assert(compaction_failure).code)
-    elseif b.kind == "chat.compaction.commit" then
-      error("the canonical compaction projection must not emit a duplicate UI success")
+    elseif b.kind == "chat.compaction.commit" and message.from == "engine"
+        and entry.origin == "step" and entry.target == "nefor-tui" and not entry.historical then
+      -- Actor handlers catch Lua errors. Fail the actual process, not only
+      -- this callback, if the retired engine receipt becomes live again.
+      nefor.engine.shutdown { code = 1, reason = "duplicate loop compaction success receipt", grace_ms = 1000 }
     end
   end }
   sessions.init()
