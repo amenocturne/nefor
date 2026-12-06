@@ -3499,7 +3499,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "embedded-lua")]
     use std::pin::Pin;
     use std::sync::Mutex as StdMutex;
     use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -5193,7 +5192,6 @@ mod tests {
         assert_eq!(bodies[4]["outcome"]["kind"], "clean_exit");
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn eof_waits_for_an_overflow_detected_before_publication() {
         use std::io;
@@ -5233,8 +5231,7 @@ mod tests {
         }
 
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(log) end");
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (_peer, mut transport) = make_transport();
         let (writing, started) = channel();
         let (finish_write, resume_write) = channel();
@@ -5339,13 +5336,11 @@ mod tests {
             .any(|entry| entry.payload == "overflow observed by dispatch"));
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn overflow_is_reported_before_forced_termination() {
         for global_shutdown in [false, true] {
             let shared = shared_state();
-            let host = build_host(&shared, "function dispatch(log) end");
-            let mut broker = Broker::new(Arc::clone(&shared), host);
+            let mut broker = Broker::new_detached(Arc::clone(&shared));
             let (_peer, mut transport, exit) = make_transport_with_exit();
             let (terminate, mut termination) = oneshot::channel();
             transport.terminate = Some(terminate);
@@ -5455,12 +5450,10 @@ mod tests {
         .expect("broker did not finish the stepped MAG clean exit");
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn overflow_is_reported_before_an_already_pending_process_exit() {
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(log) end");
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (_peer, transport, _watcher) = make_transport_with_exit();
         let id = broker.attach_transport(transport, pn("slow"));
         let ops = BrokerOps::new(Arc::clone(&shared));
@@ -5636,12 +5629,10 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn broker_exits_when_no_plugins_configured() {
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(c) end");
-        let broker = Broker::new(shared, host);
+        let broker = Broker::new_detached(shared);
         let outcome = tokio::time::timeout(Duration::from_secs(2), broker.run())
             .await
             .expect("broker should exit quickly");
@@ -6149,7 +6140,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_reports_cooperative_child_exit() {
@@ -6162,21 +6152,18 @@ mod tests {
         assert_eq!(stop, BrokerStopReason::Shutdown);
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_reports_global_deadline_escalation() {
         assert_forced_shutdown(50).await;
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_reports_connection_deadline_escalation() {
         assert_forced_shutdown(10_000).await;
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     async fn assert_forced_shutdown(grace_ms: u64) {
         let (stop, outcome) = shutdown_real_peer("kill -STOP $$", grace_ms).await;
@@ -6187,7 +6174,6 @@ mod tests {
         assert_eq!(stop, BrokerStopReason::ForcedShutdown);
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     async fn shutdown_real_peer(
         script: &str,
@@ -6196,8 +6182,7 @@ mod tests {
         use nefor_protocol::spawn::{PluginKind, PluginSpec, TerminalMode};
 
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(current) end");
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let spec = PluginSpec {
             name: pn("observed-child"),
             terminal: TerminalMode::Detached,
@@ -6217,14 +6202,11 @@ mod tests {
         (stop, facts[0]["outcome"].clone())
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn shutdown_closes_peer_connections() {
         // An explicit shutdown request closes peer connections within the grace window.
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(c) end");
-
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (_pa, ta) = make_transport();
         let (pb, tb) = make_transport();
         broker.attach_transport(ta, pn("a"));
@@ -6250,7 +6232,6 @@ mod tests {
         assert_eq!(n, 0, "expected EOF after shutdown, got {line:?}");
     }
 
-    #[cfg(feature = "embedded-lua")]
     /// Build a transport pair whose broker side has a caller-controllable
     /// exit watcher. Returning the `oneshot::Sender` lets a test fire a
     /// specific `ExitOutcome` to drive `handle_exit`.
@@ -6286,12 +6267,10 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn first_shutdown_request_owns_exit_code_and_grace() {
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(current) end");
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (_plugin, transport) = make_transport();
         broker.attach_transport(transport, pn("a"));
         let (code, fired) = broker.requested_exit_code_handle();
