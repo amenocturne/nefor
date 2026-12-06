@@ -4564,12 +4564,14 @@ fn detached_worker_result_does_not_stop_the_lead() {
         .collect();
     assert_eq!(completions.len(), 1);
     assert_eq!(completions[0]["error"], result["error"]);
-    assert!(
-        !bodies
-            .iter()
-            .any(|body| { body["kind"] == "chat.error.append" && body["non_terminal"] == true }),
-        "the detached result's live notice must not be persisted alongside the request outcome"
-    );
+    // The session file records the live bus, so the notice is in it once;
+    // resume does not project it back (sessions replay filter).
+    let notices: Vec<_> = bodies
+        .iter()
+        .filter(|body| body["kind"] == "chat.error.append" && body["non_terminal"] == true)
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["title"], "Detached result undeliverable");
     assert!(
         !bodies.iter().any(|body| {
             body["kind"] == "conversation.fact.recorded"
