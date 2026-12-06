@@ -1154,7 +1154,7 @@ impl Broker {
         (id, send_tx)
     }
 
-    #[cfg(feature = "embedded-lua")]
+    #[cfg(any(test, feature = "embedded-lua"))]
     pub(super) fn request_local_shutdown_if_unset(&self, request: ShutdownRequest) {
         if !self.exit_fired.load(std::sync::atomic::Ordering::SeqCst) {
             if let Some(sink) = lock_shared(&self.shared).shutdown_request.clone() {
@@ -3443,15 +3443,18 @@ impl ShutdownHandle {
     }
 }
 
-#[cfg(all(test, feature = "embedded-lua"))]
+#[cfg(test)]
 mod tests {
     #[cfg(all(unix, feature = "private-broker"))]
     include!("classifier_tests.rs");
     use super::*;
     use crate::ncp::transport::Transport;
     use crate::ncp::PluginRegistry;
+    #[cfg(feature = "embedded-lua")]
     use nefor_lua_executor::events::EventBus;
+    #[cfg(feature = "embedded-lua")]
     use nefor_lua_executor::lua::bindings::{EngineOps, SendTarget};
+    #[cfg(feature = "embedded-lua")]
     use nefor_lua_executor::lua::LuaHost;
 
     #[test]
@@ -3496,6 +3499,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     use std::pin::Pin;
     use std::sync::Mutex as StdMutex;
     use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -3551,6 +3555,7 @@ mod tests {
         PluginName::new(s).expect("valid plugin name")
     }
 
+    #[cfg(feature = "embedded-lua")]
     fn build_host(shared: &Arc<StdMutex<BrokerShared>>, init_src: &str) -> LuaHost {
         let bus = Arc::new(EventBus::new());
         let plugins = Arc::new(StdMutex::new(PluginRegistry::new()));
@@ -3568,11 +3573,13 @@ mod tests {
         Arc::new(StdMutex::new(BrokerShared::new()))
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     fn shell_argv(script: &str) -> Vec<String> {
         vec!["/bin/sh".into(), "-c".into(), script.into()]
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_append_receipt_names_the_authoritative_row() {
@@ -3658,6 +3665,7 @@ mod tests {
         assert!(matches!(envelope.body, Body::Event(ref body) if body["kind"] == "fixture.effect"));
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_append_lost_reply_leaves_one_row_and_unknown() {
@@ -3713,6 +3721,7 @@ mod tests {
         assert!(matches!(envelope.body, Body::Event(ref body) if body["kind"] == "fixture.effect"));
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_loss_drains_accepted_delivery_but_drops_post_cutoff_input() {
@@ -3798,6 +3807,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_keeps_real_exit_code_when_survivor_needs_force() {
@@ -3848,6 +3858,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_runner_cleans_up_its_own_group() {
@@ -3877,6 +3888,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_eof_is_not_an_exit_status() {
@@ -3907,6 +3919,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_declaration_rejects_reuse_and_failed_spawn_is_not_wait() {
@@ -3934,6 +3947,7 @@ mod tests {
 
     // --- tests ---------------------------------------------------------
 
+    #[cfg(feature = "embedded-lua")]
     #[test]
     fn bus_subscriber_replays_an_already_delivered_log_then_follows_live() {
         let shared = shared_state();
@@ -3993,6 +4007,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[test]
     fn append_receipts_match_the_ordered_fold_and_mirrored_log() {
         let shared = shared_state();
@@ -4068,6 +4083,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[test]
     fn seeded_rows_keep_original_fields_and_have_a_separate_effect_path() {
         let shared = shared_state();
@@ -4124,6 +4140,7 @@ mod tests {
         assert!(recorded.get("historical").is_none());
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[test]
     fn bus_subscriber_registered_inside_handler_catches_up_without_an_append() {
         let shared = shared_state();
@@ -4179,6 +4196,7 @@ mod tests {
         .unwrap();
     }
 
+    #[cfg(feature = "embedded-lua")]
     fn cascade_host(shared: &Arc<StdMutex<BrokerShared>>) -> LuaHost {
         build_host(
             shared,
@@ -4213,6 +4231,7 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn bus_cascade_resumes_without_more_traffic() {
         let shared = shared_state();
@@ -4237,6 +4256,7 @@ mod tests {
         run.await.unwrap();
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn bus_cascade_completes_after_last_plugin_exit() {
         let shared = shared_state();
@@ -4258,6 +4278,7 @@ mod tests {
         lua.load("check_cascade()").exec().unwrap();
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn bus_cascade_completes_on_normal_shutdown() {
         let shared = shared_state();
@@ -4902,6 +4923,7 @@ mod tests {
         assert_eq!(lock_shared(&shared).event_log.len(), 3);
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[test]
     fn admission_precedes_publication_and_batch_enqueue() {
         use nefor_protocol::frame::MAX_LINE_BYTES;
@@ -4949,6 +4971,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[test]
     fn lua_admission_errors_have_a_stable_classifier() {
         let shared = shared_state();
@@ -4968,6 +4991,7 @@ mod tests {
         assert!(lock_shared(&shared).event_log.is_empty());
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[test]
     fn lua_try_send_returns_admission_errors_without_publishing() {
         let shared = shared_state();
@@ -5026,6 +5050,7 @@ mod tests {
         .unwrap();
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn overflow_reports_a_transport_failure_to_composition() {
         let shared = shared_state();
@@ -5081,6 +5106,7 @@ mod tests {
         run.await.unwrap();
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn accepted_terminal_reaches_composition_before_writer_failure() {
         let shared = shared_state();
@@ -5178,6 +5204,7 @@ mod tests {
         assert_eq!(bodies[4]["outcome"]["kind"], "clean_exit");
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn eof_waits_for_an_overflow_detected_before_publication() {
         use std::io;
@@ -5265,6 +5292,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn overflow_survives_eof_from_the_last_transport_without_a_watcher() {
         let shared = shared_state();
@@ -5322,6 +5350,7 @@ mod tests {
             .any(|entry| entry.payload == "overflow observed by dispatch"));
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn overflow_is_reported_before_forced_termination() {
         for global_shutdown in [false, true] {
@@ -5373,6 +5402,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn lead_folds_buffered_mag_terminal_before_native_clean_exit_in_same_tail() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -5436,6 +5466,7 @@ mod tests {
         .expect("broker did not finish the stepped MAG clean exit");
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn overflow_is_reported_before_an_already_pending_process_exit() {
         let shared = shared_state();
@@ -5462,6 +5493,7 @@ mod tests {
         assert_eq!(facts[1]["outcome"]["kind"], "clean_exit");
     }
 
+    #[cfg(feature = "embedded-lua")]
     fn engine_facts(shared: &Arc<StdMutex<BrokerShared>>) -> Vec<serde_json::Value> {
         lock_shared(shared)
             .event_log
@@ -5478,6 +5510,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn stubborn_process_transport_failure_is_local_and_reaped_with_actual_os_fact() {
@@ -5615,6 +5648,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn broker_exits_when_no_plugins_configured() {
         let shared = shared_state();
@@ -5626,6 +5660,7 @@ mod tests {
         assert_eq!(outcome, BrokerStopReason::AllPluginsGone);
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn inbound_line_invokes_from_plugin_hook() {
         // Post-callback-refactor: inbound plugin lines fire the Lua
@@ -5663,6 +5698,7 @@ mod tests {
         assert_eq!(first, "test:hello from test");
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn inbound_line_does_not_auto_log() {
         // Inbound plugin lines no longer auto-append to the event log —
@@ -5700,6 +5736,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn engine_send_appends_log_and_fires_dispatch() {
         // `nefor.engine.send` is pure emission. After the refactor the
@@ -5759,6 +5796,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn idle_process_callback_wakes_broker_and_routes_grace_ack() {
         let shared = shared_state();
@@ -5810,6 +5848,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn process_callback_queued_before_run_is_not_lost() {
         let shared = shared_state();
@@ -5849,6 +5888,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn callback_without_send_allows_shutdown_and_discards_late_callbacks() {
         let shared = shared_state();
@@ -5921,6 +5961,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn engine_deliver_writes_to_peer_without_log_entry() {
         // `nefor.engine.deliver` writes to one peer's stdin without
@@ -5972,6 +6013,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn lua_broadcast_send_fires_every_dispatch_callback() {
         // Post-callback-refactor invariant: a Lua-side broadcast
@@ -6029,6 +6071,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn engine_deliver_to_unknown_peer_surfaces_error_to_lua() {
         // deliver to a non-connected peer raises a typed Lua error so
@@ -6069,6 +6112,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn event_log_records_outbound_only() {
         // After the refactor the bus log carries only what was published
@@ -6117,6 +6161,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_reports_cooperative_child_exit() {
@@ -6129,18 +6174,21 @@ mod tests {
         assert_eq!(stop, BrokerStopReason::Shutdown);
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_reports_global_deadline_escalation() {
         assert_forced_shutdown(50).await;
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_reports_connection_deadline_escalation() {
         assert_forced_shutdown(10_000).await;
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     async fn assert_forced_shutdown(grace_ms: u64) {
         let (stop, outcome) = shutdown_real_peer("kill -STOP $$", grace_ms).await;
@@ -6151,6 +6199,7 @@ mod tests {
         assert_eq!(stop, BrokerStopReason::ForcedShutdown);
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     async fn shutdown_real_peer(
         script: &str,
@@ -6180,6 +6229,7 @@ mod tests {
         (stop, facts[0]["outcome"].clone())
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn shutdown_closes_peer_connections() {
         // An explicit shutdown request closes peer connections within the grace window.
@@ -6212,6 +6262,7 @@ mod tests {
         assert_eq!(n, 0, "expected EOF after shutdown, got {line:?}");
     }
 
+    #[cfg(feature = "embedded-lua")]
     /// Build a transport pair whose broker side has a caller-controllable
     /// exit watcher. Returning the `oneshot::Sender` lets a test fire a
     /// specific `ExitOutcome` to drive `handle_exit`.
@@ -6247,6 +6298,7 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn first_shutdown_request_owns_exit_code_and_grace() {
         let shared = shared_state();
@@ -6278,6 +6330,7 @@ mod tests {
         assert_eq!(code.load(std::sync::atomic::Ordering::SeqCst), 7);
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn external_interrupt_reports_fact_without_initiating_shutdown() {
         let shared = shared_state();
@@ -6314,6 +6367,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn process_exit_reports_fact_without_initiating_shutdown() {
         let shared = shared_state();
@@ -6355,6 +6409,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn clean_exit_reports_the_same_closed_fact_shape() {
         let shared = shared_state();
@@ -6391,6 +6446,7 @@ mod tests {
 
     // ---- Phase B inbound batching (#44) -------------------------------
 
+    #[cfg(feature = "embedded-lua")]
     /// Multi-line burst from one peer in one dispatch tick reaches the
     /// `invoke_from_plugin_batch` Lua hook as a single invocation with
     /// every line in the batch — the inbound mirror of Phase A's
@@ -6468,6 +6524,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embedded-lua")]
     /// One stdin line on a tick still fires one `invoke_from_plugin_batch`
     /// invocation with a 1-element list — the no-burst case is identical
     /// to the pre-batching behaviour, just with a list-shaped argument.
@@ -6505,6 +6562,7 @@ mod tests {
         assert_eq!(size, 1, "one-line tick → one-element batch");
     }
 
+    #[cfg(feature = "embedded-lua")]
     /// A dispatch tick with no inbound lines does NOT fire
     /// `invoke_from_plugin_batch([])`. The broker only invokes the hook
     /// when there's at least one line to deliver. (The `select!` arm
