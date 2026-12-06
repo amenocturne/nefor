@@ -231,15 +231,19 @@ async fn chatgpt_projects_stale_allowlist_and_returns_tool_result_through_gate()
         &mut gate_in,
         "mag",
         object(json!({
-            "kind": "tool-gate.tool.invoke", "id": "blocked-probe", "name": "write_file",
-            "args": {"path": "must-not-exist.txt", "content": "blocked"},
+            "kind": "tool-gate.tool.invoke", "id": "tool-run/blocked-probe", "name": "write_file",
+            "from": "answer", "args": {"path": "must-not-exist.txt", "content": "blocked"},
             "allowlist": ["read_file"],
-            "invocation": {"run_id": "tool-run", "node_id": "answer"}
+            // Complete MAG provenance, so the gate reaches its allowlist check.
+            "invocation": {"session_id": "tool-session", "run_id": "tool-run",
+                "run_scope": "tool-run", "actor_id": "answer",
+                "capability_id": "tool-run/blocked-probe", "principal": "subagent"}
         })),
     )
     .await;
-    let denied = expect_denial_without_source_invocation(&mut gate_out, "blocked-probe").await;
-    assert_eq!(denied["id"], "blocked-probe");
+    let denied =
+        expect_denial_without_source_invocation(&mut gate_out, "tool-run/blocked-probe").await;
+    assert_eq!(denied["id"], "tool-run/blocked-probe");
     assert_eq!(
         denied["error"],
         "unknown tool `write_file`; available tools: read_file"
@@ -319,10 +323,12 @@ nefor.artifact.compile(topology)
             "thin invoke has no system prompt"
         );
         assert!(
-            request["tool_specs"]
-                .as_array()
-                .unwrap()
-                .iter()
+            // With compaction disabled no intrinsic is advertised at all.
+            request
+                .get("tool_specs")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
                 .all(|spec| spec["name"] == "self_compact" && spec["owner"] == "mag-runtime"),
             "ordinary tool schemas stay provider-owned; only runtime self_compact is intrinsic"
         );
@@ -444,14 +450,14 @@ nefor.artifact.compile(topology)
             let source_invoke = next_kind(&mut gate_out, "basic-tools.tool.invoke").await;
             assert_eq!(source_invoke["name"], "read_file");
             assert_eq!(source_invoke["args"]["path"], "fixture.txt");
-            assert_eq!(source_invoke["from"], "answer.run-tool");
+            assert_eq!(source_invoke["from"], "answer.tools");
             assert_eq!(
                 source_invoke["allowlist"],
                 json!(["read_file", "unavailable_fixture_tool"])
             );
             assert_eq!(source_invoke["invocation"]["session_id"], "tool-session");
             assert_eq!(source_invoke["invocation"]["run_id"], "tool-run");
-            assert_eq!(source_invoke["invocation"]["actor_id"], "answer.run-tool");
+            assert_eq!(source_invoke["invocation"]["actor_id"], "answer.tools");
             assert_eq!(
                 source_invoke["invocation"]["conversation_id"],
                 companion_conversation_id
@@ -463,7 +469,8 @@ nefor.artifact.compile(topology)
                 source_invoke["invocation"]["root_conversation_id"],
                 "chatgpt-tools-conversation"
             );
-            assert_eq!(source_invoke["invocation"]["provider"], "provider");
+            // The tools actor takes provider and model from the model's own batch.
+            assert_eq!(source_invoke["invocation"]["provider"], PROVIDER);
             assert_eq!(source_invoke["invocation"]["model"], "test-model");
             assert_eq!(
                 source_invoke.get("caller_id").and_then(Value::as_str),
@@ -620,9 +627,9 @@ nefor.artifact.compile(topology)
         ) && body
             .get("id")
             .and_then(Value::as_str)
-            .is_some_and(|id| id.contains("run-tool"))
+            .is_some_and(|id| id.ends_with(".tools"))
         {
-            panic!("provider-executed observation activated run-tool: {body:?}");
+            panic!("provider-executed observation activated the tools actor: {body:?}");
         }
         manager.service(&body, &mut mag_in, &mut |_| true).await;
         if kind == Some("conversation.fact.append") {
