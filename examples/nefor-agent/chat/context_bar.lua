@@ -39,13 +39,13 @@ local function regions(regular, maximum)
   return out, capacity
 end
 
-local function widths(regions, capacity, requested)
+local function widths(zones, capacity, requested)
   local minimum, prior, duplicate = 0, 0, {}
-  for _, region in ipairs(regions) do
+  for _, region in ipairs(zones) do
     region.label = count(region.limit)
     duplicate[region.label] = (duplicate[region.label] or 0) + 1
   end
-  for _, region in ipairs(regions) do
+  for _, region in ipairs(zones) do
     -- Nearby capacities must not look like duplicate thresholds after humanizing.
     if duplicate[region.label] > 1 then region.label = tostring(region.limit) end
     minimum = minimum + #region.label
@@ -53,9 +53,9 @@ local function widths(regions, capacity, requested)
   -- 28 colored cells fits the 272k/740k/872k example (9/15/4).
   -- One window uses 30 (the same width including dividers). Narrow requests
   -- stop at label-fit minimum; labels never cross a divider. Dividers add n-1 cells.
-  local target = math.max(minimum, math.floor(requested or (30 - (#regions - 1))))
+  local target = math.max(minimum, math.floor(requested or (30 - (#zones - 1))))
   local allocated = 0
-  for _, region in ipairs(regions) do
+  for _, region in ipairs(zones) do
     region.width = math.max(#region.label,
       math.floor(target * (region.limit - prior) / capacity + 0.5))
     prior = region.limit
@@ -65,7 +65,7 @@ local function widths(regions, capacity, requested)
   -- room. Geometry depends only on capacities, never on the moving usage.
   while allocated ~= target do
     local chosen, room = nil, -1
-    for _, region in ipairs(regions) do
+    for _, region in ipairs(zones) do
       local available = region.width - #region.label
       if available > room then chosen, room = region, available end
     end

@@ -3,8 +3,6 @@
 
 local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
-local tui_lib = require("nefor-tui")
-local W = tui_lib.widget
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local common = require("libs.chat.common")
