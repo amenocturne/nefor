@@ -6334,7 +6334,7 @@ fn compact_submission_id(engine: &mut Engine) -> String {
 }
 
 fn loop_rejects_compaction(engine: &mut Engine, submission_id: &str, message: &str) {
-    chat_harness::dispatch_event_from(
+    dispatch_event_from(
         engine,
         "engine",
         json!({ "kind": "chat.compaction.failed", "submission_id": submission_id,
