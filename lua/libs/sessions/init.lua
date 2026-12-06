@@ -935,6 +935,13 @@ local function new(options, test_hooks)
     end
     if not valid_session_id(id) then return reject(string.format("invalid session id %q", tostring(id))) end
     local path = session_path_for(id)
+    -- A missing session is an acquisition error, reported as on the unchecked path.
+    if not session_file_exists(path) then
+      cancel_replay()
+      state.initialised = false
+      return transition_failed("resume", request_id, id,
+        string.format("session '%s' does not exist", id), resume_id, true)
+    end
     local scan, total, err = nefor.fs.open_append_scan(path)
     if not scan then return reject(err) end
     state.replay_file = scan
