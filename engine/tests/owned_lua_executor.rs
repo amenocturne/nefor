@@ -175,6 +175,12 @@ Some("owned-child-deadline") => {
                     line.clear();
                     stdin.read_line(&mut line).unwrap();
                     assert_eq!(line.trim_end(), "finish");
+                    // A lone line must still reach Lua as a one-element batch.
+                    println!("{}", json!({"type":"event", "body":{"kind":"fixture.input", "seq":3}}));
+                    io::stdout().flush().unwrap();
+                    line.clear();
+                    stdin.read_line(&mut line).unwrap();
+                    assert_eq!(line.trim_end(), "done");
                     std::process::exit(19);
                 }
                 Some("owned-membership-peer") => {

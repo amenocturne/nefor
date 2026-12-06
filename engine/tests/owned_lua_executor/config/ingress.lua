@@ -5,6 +5,8 @@ local ncp = require('core.ncp')
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
 
 local next_seq, historic, in_callback = 1, false, false
+-- Every batch reaches Lua in stdin order and none is empty; seq 3, written
+-- alone after `finish`, arrives as a one-element batch.
 function dispatch(log)
     historic = log[1] and log[1].historical
     assert(not in_callback, 'owner reentered Lua during synchronous admission')
@@ -16,11 +18,15 @@ ncp.spawn({
     command = {fixture, 'owned-ingress-peer'},
     from_plugin = function(envs)
         assert(historic and not in_callback)
+        assert(#envs > 0, "empty batch reached Lua")
+        assert(envs[1].body.seq ~= 3 or #envs == 1, "the lone line arrived batched with others")
         in_callback = true
         for _, env in ipairs(envs) do
             assert(env.from == 'ingress-peer' and env.body.kind == 'fixture.input')
             assert(env.body.seq == next_seq)
-            assert(nefor.engine.try_send_indexed('effect-' .. next_seq) == next_seq + 1)
+            if next_seq < 3 then
+                assert(nefor.engine.try_send_indexed('effect-' .. next_seq) == next_seq + 1)
+            end
             next_seq = next_seq + 1
         end
         if next_seq == 3 then
@@ -29,6 +35,8 @@ ncp.spawn({
                 assert(nefor.engine.try_send_indexed('deferred') == 4)
                 nefor.engine.deliver('ingress-peer', 'finish')
             end)
+        elseif next_seq == 4 then
+            nefor.engine.deliver('ingress-peer', 'done')
         end
         in_callback = false
     end,

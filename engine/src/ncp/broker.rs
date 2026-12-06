@@ -6365,158 +6365,81 @@ mod tests {
 
     // ---- Phase B inbound batching (#44) -------------------------------
 
-    #[cfg(feature = "embedded-lua")]
-    /// Multi-line burst from one peer in one dispatch tick reaches the
-    /// `invoke_from_plugin_batch` Lua hook as a single invocation with
-    /// every line in the batch — the inbound mirror of Phase A's
-    /// outbound `to_plugin(envs)` shape.
-    ///
-    /// Pre-batching the broker fired `invoke_from_plugin(source, payload)`
-    /// once per stdin line, so a 5-line burst reached the wrapper as 5
-    /// 1-element batches. Now the broker accumulates the per-tick burst
-    /// and the wrapper sees one 5-element batch.
-    #[tokio::test]
-    async fn multi_line_burst_reaches_wrapper_as_one_batch() {
+    /// A detached broker with one ordinary peer and an owned executor whose
+    /// replay is live, so the peer's input is queued as `PeerInput` frames.
+    fn executor_with_live_replay(peer: &str) -> (Broker, MockPlugin, MockPlugin, ConnectionId) {
         let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            invocations = {}
-            function dispatch(current) end
-            function invoke_from_plugin(source, payload) end
-            function invoke_from_plugin_batch(source, payloads)
-                invocations[#invocations + 1] = {
-                    source = source,
-                    count  = #payloads,
-                    first  = payloads[1],
-                    last   = payloads[#payloads],
-                }
-            end
-            "#,
-        );
-        let lua = host.lua().clone();
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
+        let (peer_side, transport) = make_transport();
+        let peer_id = broker.attach_transport(transport, pn(peer));
+        let (owner, transport) = make_transport();
+        let (connection, writer) = broker.attach_managed_transport(transport, pn("config"), true);
+        lock_shared(&shared).remove_writer(&pn("config"), connection);
+        broker.executor = Some(OwnedExecutor {
+            local_spawn_unproven: false,
+            connection,
+            writer,
+            outcome: None,
+            shutdown: VoluntaryShutdown::Unrequested,
+            last_append_id: None,
+            config_runtime: Some(ConfigRuntime::default()),
+            replay: Some(ExecutorReplay {
+                through: 0,
+                sent: 0,
+                marker_sent: true,
+                in_flight: None,
+                input: VecDeque::new(),
+                input_bytes: 0,
+            }),
+        });
+        (broker, owner, peer_side, peer_id)
+    }
 
-        let mut broker = Broker::new(Arc::clone(&shared), host);
-        let (mut p, t) = make_transport();
-        broker.attach_transport(t, pn("burst"));
-
-        // Queue all 5 lines into the channel BEFORE the broker run loop
-        // starts ticking. The reader task is already running (spawned by
-        // `attach_transport`), so its bounded pushes onto `inbound_tx`
-        // happen here while the broker is still parked. Once `run()`
-        // ticks, the first inbound message wakes `select!` and the
-        // remaining 4 drain via `try_recv` in the same tick.
-        for i in 0..5u32 {
-            send_line(&mut p, &format!("line-{i}")).await;
+    /// Feed `lines` from one peer, let them all queue on the inbound channel,
+    /// run one inbound tick, and return the `PeerInput` frames the executor
+    /// would receive, in order.
+    async fn peer_inputs_after_one_tick(lines: &[&str]) -> Vec<PeerInput> {
+        let (mut broker, mut owner, mut peer, id) = executor_with_live_replay("burst");
+        for line in lines {
+            send_line(&mut peer, line).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
-        let handle = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        handle.shutdown(50).await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), run).await;
-
-        let invocations: mlua::Table = lua.globals().get("invocations").unwrap();
-        let len = invocations.len().unwrap();
-        assert_eq!(
-            len, 1,
-            "5-line burst should reach the wrapper as ONE batched invocation; got {len}"
-        );
-        let entry: mlua::Table = invocations.get(1).unwrap();
-        let count: i64 = entry.get("count").unwrap();
-        assert_eq!(
-            count, 5,
-            "the single batched invocation must carry all 5 lines; got {count}"
-        );
-        let source: String = entry.get("source").unwrap();
-        assert_eq!(source, "burst", "source name preserved on the batch");
-        let first: String = entry.get("first").unwrap();
-        let last: String = entry.get("last").unwrap();
-        assert_eq!(
-            first, "line-0",
-            "first line preserves stdin order within a peer's batch"
-        );
-        assert_eq!(
-            last, "line-4",
-            "last line preserves stdin order within a peer's batch"
-        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while broker.inbound_rx.len() < lines.len() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("every line must be queued before the tick");
+        let (first_id, msg) = broker.inbound_rx.try_recv().unwrap();
+        assert_eq!(first_id, id);
+        broker.handle_inbound_tick(first_id, msg).await;
+        let replay = broker.executor.as_mut().unwrap().replay.as_mut().unwrap();
+        let mut inputs: Vec<PeerInput> = replay.input.drain(..).map(|(_, input)| input).collect();
+        // Frames already handed to the executor writer count too.
+        while let Ok(Some(line)) =
+            tokio::time::timeout(Duration::from_millis(50), recv_line(&mut owner)).await
+        {
+            inputs.extend(PeerInput::decode(&line));
+        }
+        inputs
     }
 
-    #[cfg(feature = "embedded-lua")]
-    /// One stdin line on a tick still fires one `invoke_from_plugin_batch`
-    /// invocation with a 1-element list — the no-burst case is identical
-    /// to the pre-batching behaviour, just with a list-shaped argument.
+    /// A burst read in one tick reaches the executor as one `PeerInput`
+    /// batch, in stdin order. The executor calls `invoke_from_plugin_batch`
+    /// once per frame; owned_lua_executor's ingress mode checks that side.
     #[tokio::test]
-    async fn single_line_reaches_wrapper_as_one_element_batch() {
-        let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            sizes = {}
-            function dispatch(current) end
-            function invoke_from_plugin(source, payload) end
-            function invoke_from_plugin_batch(source, payloads)
-                sizes[#sizes + 1] = #payloads
-            end
-            "#,
-        );
-        let lua = host.lua().clone();
-
-        let mut broker = Broker::new(Arc::clone(&shared), host);
-        let (mut p, t) = make_transport();
-        broker.attach_transport(t, pn("solo"));
-        let handle = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-
-        send_line(&mut p, "alone").await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        handle.shutdown(50).await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), run).await;
-
-        let sizes: mlua::Table = lua.globals().get("sizes").unwrap();
-        let len = sizes.len().unwrap();
-        assert_eq!(len, 1, "exactly one batched invocation for one line");
-        let size: i64 = sizes.get(1).unwrap();
-        assert_eq!(size, 1, "one-line tick → one-element batch");
+    async fn multi_line_burst_reaches_the_executor_as_one_batch() {
+        let lines = ["line-0", "line-1", "line-2", "line-3", "line-4"];
+        let inputs = peer_inputs_after_one_tick(&lines).await;
+        assert_eq!(inputs.len(), 1, "one tick, one batch");
+        assert_eq!(inputs[0].source, pn("burst"));
+        assert_eq!(inputs[0].lines, lines);
     }
 
-    #[cfg(feature = "embedded-lua")]
-    /// A dispatch tick with no inbound lines does NOT fire
-    /// `invoke_from_plugin_batch([])`. The broker only invokes the hook
-    /// when there's at least one line to deliver. (The `select!` arm
-    /// only fires when an inbound message arrives, so an empty-batch
-    /// invocation could only come from an internal bug.)
     #[tokio::test]
-    async fn no_lines_no_invocation() {
-        let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            calls = 0
-            function dispatch(current) end
-            function invoke_from_plugin(source, payload)
-                calls = calls + 1
-            end
-            function invoke_from_plugin_batch(source, payloads)
-                calls = calls + 1
-            end
-            "#,
-        );
-        let lua = host.lua().clone();
-
-        let mut broker = Broker::new(Arc::clone(&shared), host);
-        let (_p, t) = make_transport();
-        broker.attach_transport(t, pn("idle"));
-        let handle = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-
-        // No `send_line` — the peer is silent for this test.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        handle.shutdown(50).await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), run).await;
-
-        let calls: i64 = lua.globals().get("calls").unwrap();
-        assert_eq!(calls, 0, "no inbound lines → no hook invocation");
+    async fn single_line_reaches_the_executor_as_one_element_batch() {
+        let inputs = peer_inputs_after_one_tick(&["alone"]).await;
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].lines, ["alone"]);
     }
 }
