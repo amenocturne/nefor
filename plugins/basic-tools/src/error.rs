@@ -9,7 +9,7 @@
 /// `capability.result { id, error: "<message>" }`. The variant carries enough
 /// context to format a useful diagnostic without leaking internal types.
 #[derive(Debug, thiserror::Error)]
-pub enum ToolError {
+pub(crate) enum ToolError {
     /// The path didn't resolve to a file.
     #[error("file not found: {path}")]
     NotFound {

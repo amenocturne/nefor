@@ -3,7 +3,7 @@ use crate::authored::{self, AuthoringError};
 use crate::diagnostic::SourceSnapshot;
 use crate::error::MagError;
 
-pub fn compile_source(
+pub(crate) fn compile_source(
     source: &SourceSnapshot,
     profiler: Option<&crate::profile::CompileProfiler>,
     role: crate::frontend::SourceRole,
@@ -27,7 +27,7 @@ pub fn compile_source(
     Ok(lower_module(&expressions))
 }
 
-pub fn lower_module(expressions: &[ast::Expr]) -> authored::Module {
+pub(crate) fn lower_module(expressions: &[ast::Expr]) -> authored::Module {
     authored::Module {
         forms: expressions.iter().map(lower_top_level).collect(),
     }
@@ -157,7 +157,7 @@ fn lower_declaration_body(expression: &ast::Expr) -> authored::TypeDeclarationBo
     authored::TypeDeclarationBody::Adt(constructors)
 }
 
-pub fn lower_block_item(expression: &ast::Expr) -> authored::BlockItem {
+pub(crate) fn lower_block_item(expression: &ast::Expr) -> authored::BlockItem {
     if let ast::Expr::List(items) = expression {
         if matches!(items.first().and_then(ast::Expr::as_symbol), Some("let")) {
             return match items.as_slice() {

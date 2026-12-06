@@ -26,14 +26,14 @@ use std::collections::HashSet;
 
 /// The permission mode the user selected for the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GateMode {
+pub(crate) enum GateMode {
     Safe,
     Auto,
     Yolo,
 }
 
 impl GateMode {
-    pub fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         match s {
             "safe" | "normal" => Some(Self::Safe),
             "auto" => Some(Self::Auto),
@@ -42,7 +42,7 @@ impl GateMode {
         }
     }
 
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Safe => "safe",
             Self::Auto => "auto",
@@ -54,13 +54,13 @@ impl GateMode {
 /// What the calling agent may do with its tools, by its wire name. The names
 /// are the constructors of MAG's `ToolApprovalPolicy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApprovalPolicy {
+pub(crate) enum ApprovalPolicy {
     ReadOnly,
     Default,
 }
 
 impl ApprovalPolicy {
-    pub fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         match s {
             "ReadOnly" => Some(Self::ReadOnly),
             "Default" => Some(Self::Default),
@@ -68,7 +68,7 @@ impl ApprovalPolicy {
         }
     }
 
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::ReadOnly => "ReadOnly",
             Self::Default => "Default",
@@ -78,14 +78,14 @@ impl ApprovalPolicy {
 
 /// A tool's account of one call under the caller's approval policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Assessment {
+pub(crate) enum Assessment {
     Safe,
     Unsure,
     Denied,
 }
 
 impl Assessment {
-    pub fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         match s {
             "safe" => Some(Self::Safe),
             "unsure" => Some(Self::Unsure),
@@ -97,14 +97,14 @@ impl Assessment {
 
 /// What the gate does with a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
+pub(crate) enum Verdict {
     Run,
     Ask,
     Deny,
 }
 
 /// The decision table: policy first, mode second.
-pub fn verdict(policy: ApprovalPolicy, mode: GateMode, assessment: Assessment) -> Verdict {
+pub(crate) fn verdict(policy: ApprovalPolicy, mode: GateMode, assessment: Assessment) -> Verdict {
     match (policy, assessment, mode) {
         (_, Assessment::Safe, _) => Verdict::Run,
         (ApprovalPolicy::ReadOnly, Assessment::Unsure | Assessment::Denied, _) => Verdict::Deny,
@@ -121,22 +121,22 @@ pub fn verdict(policy: ApprovalPolicy, mode: GateMode, assessment: Assessment) -
 
 /// The tools an operator denied with `--deny`.
 #[derive(Debug, Clone, Default)]
-pub struct Denied {
+pub(crate) struct Denied {
     tools: HashSet<String>,
 }
 
 impl Denied {
-    pub fn deny(&mut self, tool: impl Into<String>) {
+    pub(crate) fn deny(&mut self, tool: impl Into<String>) {
         self.tools.insert(tool.into());
     }
 
-    pub fn contains(&self, tool: &str) -> bool {
+    pub(crate) fn contains(&self, tool: &str) -> bool {
         self.tools.contains(tool)
     }
 }
 
 /// Why a tool the operator set to `--deny` is denied.
-pub const DENIED_BY_SETTING: &str = "the gate is configured to deny this tool";
+pub(crate) const DENIED_BY_SETTING: &str = "the gate is configured to deny this tool";
 
 #[cfg(test)]
 mod tests {

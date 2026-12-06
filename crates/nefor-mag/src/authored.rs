@@ -3,13 +3,13 @@ use std::fmt;
 /// A lexically authored name path. Segments are retained so punctuation inside
 /// a quoted name remains one segment rather than being reinterpreted as qualification.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NamePath {
+pub(crate) struct NamePath {
     segments: Vec<String>,
     qualified: String,
 }
 
 impl NamePath {
-    pub fn single(name: impl Into<String>) -> Self {
+    pub(crate) fn single(name: impl Into<String>) -> Self {
         let name = name.into();
         Self {
             qualified: name.clone(),
@@ -17,7 +17,7 @@ impl NamePath {
         }
     }
 
-    pub fn from_segments(segments: Vec<String>) -> Self {
+    pub(crate) fn from_segments(segments: Vec<String>) -> Self {
         debug_assert!(!segments.is_empty());
         let qualified = segments.join(".");
         Self {
@@ -26,19 +26,19 @@ impl NamePath {
         }
     }
 
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.qualified
     }
 
-    pub fn segments(&self) -> &[String] {
+    pub(crate) fn segments(&self) -> &[String] {
         &self.segments
     }
 
-    pub fn last(&self) -> &str {
+    pub(crate) fn last(&self) -> &str {
         self.segments.last().map(String::as_str).unwrap_or("")
     }
 
-    pub fn owner(&self) -> Option<Self> {
+    pub(crate) fn owner(&self) -> Option<Self> {
         (self.segments.len() > 1)
             .then(|| Self::from_segments(self.segments[..self.segments.len() - 1].to_vec()))
     }
@@ -83,12 +83,12 @@ impl From<&str> for NamePath {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Module {
+pub(crate) struct Module {
     pub forms: Vec<Form>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Form {
+pub(crate) enum Form {
     Require(Require),
     Type(TypeDeclaration),
     Block(BlockItem),
@@ -96,13 +96,13 @@ pub enum Form {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Require {
+pub(crate) struct Require {
     pub module: String,
     pub exposure: ImportExposure,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum ImportExposure {
+pub(crate) enum ImportExposure {
     Open,
     Qualified,
     Selective(Vec<ImportSelector>),
@@ -110,20 +110,20 @@ pub enum ImportExposure {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ImportSelector {
+pub(crate) struct ImportSelector {
     pub export: String,
     pub local: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct TypeDeclaration {
+pub(crate) struct TypeDeclaration {
     pub name: String,
     pub params: Vec<String>,
     pub body: TypeDeclarationBody,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum TypeDeclarationBody {
+pub(crate) enum TypeDeclarationBody {
     Fields(Vec<(String, Type)>),
     TransparentAlias(Type),
     Newtype(Type),
@@ -131,7 +131,7 @@ pub enum TypeDeclarationBody {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ConstructorDeclaration {
+pub(crate) struct ConstructorDeclaration {
     pub name: String,
     pub payload: Type,
     /// Declared as a bare name, with no payload. Its payload type is `Unit`,
@@ -140,14 +140,14 @@ pub struct ConstructorDeclaration {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum BlockItem {
+pub(crate) enum BlockItem {
     Let { name: String, value: Expr },
     Expr(Expr),
     Invalid(AuthoringError),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Expr {
+pub(crate) enum Expr {
     Unit,
     Str(String),
     Int(i64),
@@ -198,7 +198,7 @@ pub enum Expr {
 /// Constructor arguments as written. The checker shapes them into the payload
 /// once the constructor's declared payload type is known.
 #[derive(Debug, Clone, PartialEq)]
-pub enum ConstructorArguments {
+pub(crate) enum ConstructorArguments {
     Positional(Vec<Expr>),
     Named(Vec<(String, Expr)>),
     /// The payload value itself, with no argument sugar (the Lisp
@@ -209,13 +209,13 @@ pub enum ConstructorArguments {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum TypeArgument {
+pub(crate) enum TypeArgument {
     Explicit(Type),
     Infer,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct MatchArm {
+pub(crate) struct MatchArm {
     pub pattern: NamePath,
     /// The payload binding; absent for `case Constructor =>`.
     pub binding: Option<String>,
@@ -223,7 +223,7 @@ pub struct MatchArm {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Function {
+pub(crate) struct Function {
     pub type_params: Vec<String>,
     pub params: Vec<Parameter>,
     pub result: Type,
@@ -231,13 +231,13 @@ pub struct Function {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Parameter {
+pub(crate) struct Parameter {
     pub name: String,
     pub ty: Type,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Type {
+pub(crate) enum Type {
     Name(NamePath),
     Product(Vec<Type>),
     Tag(Box<Type>),
@@ -253,14 +253,14 @@ pub enum Type {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum AuthoringError {
+pub(crate) enum AuthoringError {
     Type(String),
     Eval(String),
     Arity { expected: usize, got: usize },
 }
 
 impl AuthoringError {
-    pub fn into_mag_error(self) -> crate::error::MagError {
+    pub(crate) fn into_mag_error(self) -> crate::error::MagError {
         match self {
             Self::Type(message) => crate::error::MagError::Type(message),
             Self::Eval(message) => crate::error::MagError::Eval(message),

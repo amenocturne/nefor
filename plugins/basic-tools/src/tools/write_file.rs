@@ -12,8 +12,8 @@ use tokio::io::AsyncWriteExt;
 
 use crate::error::ToolError;
 
-pub const NAME: &str = "write_file";
-pub async fn run(args: &Value) -> Result<String, ToolError> {
+pub(crate) const NAME: &str = "write_file";
+pub(crate) async fn run(args: &Value) -> Result<String, ToolError> {
     let parsed = parse_args(args)?;
     match parsed.old_string {
         Some(old_string) => edit_text_file(parsed.path, old_string, parsed.new_string).await,

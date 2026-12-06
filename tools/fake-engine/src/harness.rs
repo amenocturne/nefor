@@ -22,7 +22,7 @@ use crate::log;
 use crate::script::ScriptStep;
 
 /// Version string reported in `ready_ok.engine_version`.
-pub const ENGINE_VERSION: &str = "fake-0.1.0";
+pub(crate) const ENGINE_VERSION: &str = "fake-0.1.0";
 /// Grace window for the ctrl-c triggered shutdown.
 const CTRL_C_GRACE: Duration = Duration::from_millis(2000);
 
@@ -33,7 +33,7 @@ const CTRL_C_GRACE: Duration = Duration::from_millis(2000);
 /// Returns the plugin's exit status code on normal exit; `anyhow::Result`
 /// wraps unrecoverable harness-side failures (spawn failed, handshake
 /// rejected).
-pub async fn run(plugin_path: &Path, script: Option<Vec<ScriptStep>>) -> Result<i32> {
+pub(crate) async fn run(plugin_path: &Path, script: Option<Vec<ScriptStep>>) -> Result<i32> {
     let mut child = spawn_plugin(plugin_path)?;
     let stdin = child
         .stdin
@@ -270,7 +270,7 @@ async fn play_script(steps: Vec<ScriptStep>, stdin: &Arc<Mutex<ChildStdin>>) -> 
 ///
 /// Exposed for unit tests; callers inside the harness use it via
 /// [`play_script`].
-pub fn stamp(out: PluginOutgoing) -> Envelope {
+pub(crate) fn stamp(out: PluginOutgoing) -> Envelope {
     // The fake-engine is impersonating an engine; §3 reserves
     // from:"engine" for engine-authored messages, which is exactly the
     // role we're playing from the plugin's perspective.

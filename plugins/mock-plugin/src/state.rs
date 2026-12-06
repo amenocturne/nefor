@@ -9,7 +9,7 @@
 /// Encoded as an enum (not two booleans) so "ready but also shutting down"
 /// is unrepresentable. The wire name is the snake_case variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PluginState {
+pub(crate) enum PluginState {
     /// `ready` has been sent; `ready_ok` has not yet arrived. Events
     /// received in this window are buffered or dropped (see ncp.rs);
     /// `nefor.emit` is an error.
@@ -24,7 +24,7 @@ pub enum PluginState {
 
 impl PluginState {
     /// Wire / Lua-facing name. Stable — tests and scripts may match on it.
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             PluginState::AwaitingReadyOk => "awaiting_ready_ok",
             PluginState::Ready => "ready",

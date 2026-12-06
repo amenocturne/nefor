@@ -68,3 +68,6 @@ tempfile = "3"
 name = "compaction_process"
 path = "tests/compaction_process.rs"
 required-features = ["full-tests"]
+
+[lints]
+workspace = true

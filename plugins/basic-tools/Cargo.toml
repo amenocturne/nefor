@@ -41,3 +41,6 @@ path = "tests/basic_tools_default.rs"
 name = "basic_tools_full"
 path = "tests/basic_tools_full.rs"
 required-features = ["full-tests"]
+
+[lints]
+workspace = true

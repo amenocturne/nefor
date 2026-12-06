@@ -140,7 +140,7 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
         host.lua.load("captured={}; local k=require('init'); assert(k.end_run('paired')); local snapshot=assert(require('nefor.model_snapshot').copy(source_snapshot)); assert(k.begin_run({run_id='root-check',run_name='root-check',conversation_id='root',model_snapshot=snapshot}).ok); assert(k.start('root-check',root_graph).ok); local n=0; for _,c in pairs(captured) do n=n+1; assert(c.root and c.params.compaction_policy.kind=='Disabled') end; assert(n==5)").exec().unwrap();
     }
 
-    pub fn fixture(path: &std::path::Path) {
+    pub(crate) fn fixture(path: &std::path::Path) {
         run(path)
     }
     fn run(path: &std::path::Path) {

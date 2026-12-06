@@ -11,11 +11,11 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-pub const ACTION_CLASS: &str = "action";
-pub const ACTION_REQUEST: &str = "action.request";
-pub const ACTION_CANCEL: &str = "action.cancel";
-pub const ACTION_RESULT: &str = "action.result";
-pub const ACTION_STREAM: &str = "action.stream";
+pub(crate) const ACTION_CLASS: &str = "action";
+pub(crate) const ACTION_REQUEST: &str = "action.request";
+pub(crate) const ACTION_CANCEL: &str = "action.cancel";
+pub(crate) const ACTION_RESULT: &str = "action.result";
+pub(crate) const ACTION_STREAM: &str = "action.stream";
 
 const TOOL_INVOKE: &str = "tool.invoke";
 const TOOL_CANCEL: &str = "tool.cancel";
@@ -24,7 +24,7 @@ const PROVIDER_CANCEL_REQUEST: &str = "conversation.provider.cancel.request";
 const PROVIDER_EVENT: &str = "conversation.provider.event";
 const CONVERSATION_MANAGER: &str = "conversation-manager";
 
-pub const FILE_ALLOWED: &str = "tool.file_allowed";
+pub(crate) const FILE_ALLOWED: &str = "tool.file_allowed";
 
 // A node's right to dispatch once outlives its subscription. No Lua actor,
 // run context, or original argument payload is retained here.
@@ -47,7 +47,7 @@ struct PendingProvider {
 }
 
 /// A terminal provider response ready for `kernel.bus_response`.
-pub struct ProviderReply {
+pub(crate) struct ProviderReply {
     pub request_id: String,
     pub result: Option<Value>,
     pub error: Option<String>,
@@ -55,7 +55,7 @@ pub struct ProviderReply {
 
 /// Provider request ownership keyed by canonical correlation id, plus the
 /// composition-owned tool-gate and actions targets.
-pub struct CapabilityBridge {
+pub(crate) struct CapabilityBridge {
     pending_providers: HashMap<String, PendingProvider>,
     gate: String,
     actions: String,
@@ -70,7 +70,7 @@ pub struct CapabilityBridge {
 }
 
 impl CapabilityBridge {
-    pub fn new(gate: impl Into<String>, actions: impl Into<String>) -> Self {
+    pub(crate) fn new(gate: impl Into<String>, actions: impl Into<String>) -> Self {
         Self {
             pending_providers: HashMap::new(),
             gate: gate.into(),
@@ -86,21 +86,21 @@ impl CapabilityBridge {
         }
     }
 
-    pub fn forget(&mut self, request_id: &str) {
+    pub(crate) fn forget(&mut self, request_id: &str) {
         self.pending_providers.remove(request_id);
         self.pending_actions.remove(request_id);
         self.gate_calls.remove(request_id);
         self.files.remove(request_id);
     }
 
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.pending_providers.clear();
         self.pending_actions.clear();
         self.gate_calls.clear();
         self.files.clear();
     }
 
-    pub fn translate_emit(
+    pub(crate) fn translate_emit(
         &mut self,
         body: Map<String, Value>,
     ) -> Result<Vec<Map<String, Value>>, &'static str> {
@@ -183,7 +183,7 @@ impl CapabilityBridge {
     }
 
     // The gate selects the current advertised owner for this occurrence.
-    pub fn select_file(
+    pub(crate) fn select_file(
         &mut self,
         source: &str,
         kind: &str,
@@ -214,7 +214,7 @@ impl CapabilityBridge {
         None
     }
 
-    pub fn file_allowed(
+    pub(crate) fn file_allowed(
         &mut self,
         source: &str,
         body: &Map<String, Value>,
@@ -254,7 +254,7 @@ impl CapabilityBridge {
         Some(command)
     }
 
-    pub fn accept_tool_result(&mut self, source: &str, id: &str) -> bool {
+    pub(crate) fn accept_tool_result(&mut self, source: &str, id: &str) -> bool {
         let Some(file) = self.files.get(id) else {
             if self.gate_calls.contains(id) {
                 return source == self.gate && self.gate_calls.remove(id);
@@ -272,7 +272,7 @@ impl CapabilityBridge {
         subscribed
     }
 
-    pub fn file_service_lost(&mut self, peer: &str) -> Vec<(String, bool, bool)> {
+    pub(crate) fn file_service_lost(&mut self, peer: &str) -> Vec<(String, bool, bool)> {
         if peer == self.gate {
             self.gate_lost = true;
         }
@@ -313,11 +313,11 @@ impl CapabilityBridge {
         vec![body]
     }
 
-    pub fn owns_action(&self, id: &str) -> bool {
+    pub(crate) fn owns_action(&self, id: &str) -> bool {
         self.pending_actions.contains(id)
     }
 
-    pub fn action_reply(
+    pub(crate) fn action_reply(
         &mut self,
         source: &str,
         caller: &str,
@@ -437,7 +437,7 @@ impl CapabilityBridge {
     /// Identify an event belonging to an open provider request. This uses the
     /// exact event channel derived from request ownership, not provider-specific
     /// event suffixes.
-    pub fn provider_request_id<'a>(
+    pub(crate) fn provider_request_id<'a>(
         &'a self,
         source: &str,
         kind: &str,
@@ -453,7 +453,7 @@ impl CapabilityBridge {
 
     /// Inclusion is reported by the registered provider edge after lowering,
     /// not by the manager's normal response relay. It never closes a request.
-    pub fn context_inclusion_request_id<'a>(
+    pub(crate) fn context_inclusion_request_id<'a>(
         &'a self,
         source: &str,
         kind: &str,
@@ -469,7 +469,7 @@ impl CapabilityBridge {
         .then_some(request_id)
     }
 
-    pub fn is_structured_request(&self, request_id: &str) -> bool {
+    pub(crate) fn is_structured_request(&self, request_id: &str) -> bool {
         self.pending_providers
             .get(request_id)
             .is_some_and(|pending| pending.structured_output)
@@ -477,7 +477,11 @@ impl CapabilityBridge {
 
     /// Record non-terminal provider data or consume a terminal event. Unknown,
     /// late, and cross-provider events are ignored.
-    pub fn take_reply(&mut self, kind: &str, body: &Map<String, Value>) -> Option<ProviderReply> {
+    pub(crate) fn take_reply(
+        &mut self,
+        kind: &str,
+        body: &Map<String, Value>,
+    ) -> Option<ProviderReply> {
         let request_id = self
             .provider_request_id(CONVERSATION_MANAGER, kind, body)?
             .to_owned();

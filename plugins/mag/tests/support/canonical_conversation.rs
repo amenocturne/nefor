@@ -2,7 +2,7 @@ use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
-pub fn install(lua: &Lua) {
+pub(crate) fn install(lua: &Lua) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let package: Table = lua.globals().get("package").unwrap();
     let current: String = package.get("path").unwrap();
@@ -12,7 +12,7 @@ pub fn install(lua: &Lua) {
         .unwrap();
 }
 
-pub fn handle(lua: &Lua, body: &Map<String, Value>, translator: &str) -> Value {
+pub(crate) fn handle(lua: &Lua, body: &Map<String, Value>, translator: &str) -> Value {
     let f: mlua::Function = lua.globals().get("canonical_test_handle").unwrap();
     let output: LuaValue = f
         .call(("mag", lua.to_value(body).unwrap(), translator))

@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use crate::error::ToolError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreviewChunk {
+pub(crate) struct PreviewChunk {
     pub bytes: Vec<u8>,
     /// Raw source bytes lost immediately before `bytes`, since the last drain.
     /// Zero means this span is contiguous with the preceding drain.
@@ -20,7 +20,7 @@ pub struct PreviewChunk {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StreamChunk {
+pub(crate) enum StreamChunk {
     Stdout(PreviewChunk),
     Stderr(PreviewChunk),
 }
@@ -29,12 +29,12 @@ pub enum StreamChunk {
 /// suffixes are deferred; invalid complete sequences retain the terminal
 /// result's whole-buffer lossy replacement policy.
 #[derive(Default)]
-pub struct StreamDecoder {
+pub(crate) struct StreamDecoder {
     pending: Vec<u8>,
 }
 
 impl StreamDecoder {
-    pub fn push(&mut self, bytes: &[u8]) -> String {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
         self.pending.extend_from_slice(bytes);
         let mut output = String::new();
         let mut consumed = 0;
@@ -64,12 +64,12 @@ impl StreamDecoder {
 
     /// End the contiguous segment before rendering a gap. Never feed omission
     /// markers into this decoder: a pending suffix belongs to the old segment.
-    pub fn discontinuity(&mut self) -> String {
+    pub(crate) fn discontinuity(&mut self) -> String {
         self.finish()
     }
 
     /// Flush a partial EOF suffix lossily once; subsequent calls are empty.
-    pub fn finish(&mut self) -> String {
+    pub(crate) fn finish(&mut self) -> String {
         let output = String::from_utf8_lossy(&self.pending).into_owned();
         self.pending.clear();
         output
@@ -77,20 +77,20 @@ impl StreamDecoder {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Timeout {
+pub(crate) enum Timeout {
     Unbounded,
     Bounded(Duration),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Request {
+pub(crate) struct Request {
     pub argv: Vec<String>,
     pub cwd: String,
     pub timeout: Timeout,
     pub stdin: Option<String>,
 }
 
-pub fn parse_timeout(tool: &str, value: Option<&Value>) -> Result<Timeout, ToolError> {
+pub(crate) fn parse_timeout(tool: &str, value: Option<&Value>) -> Result<Timeout, ToolError> {
     let value = value.ok_or_else(|| bad_args(tool, "missing required object field `timeout`"))?;
     let object = value
         .as_object()
@@ -122,7 +122,7 @@ pub fn parse_timeout(tool: &str, value: Option<&Value>) -> Result<Timeout, ToolE
     }
 }
 
-pub fn parse_common(
+pub(crate) fn parse_common(
     tool: &str,
     object: &serde_json::Map<String, Value>,
 ) -> Result<(String, Timeout, Option<String>), ToolError> {
@@ -141,7 +141,7 @@ pub fn parse_common(
     Ok((cwd, timeout, stdin))
 }
 
-pub async fn execute(
+pub(crate) async fn execute(
     request: Request,
     cancel: Option<oneshot::Receiver<()>>,
     preview: Option<Arc<LivePreview>>,
@@ -336,7 +336,7 @@ where
 
 /// Unforwarded live output kept per stream between preview drains; older
 /// bytes are skipped and reported by count.
-pub const PREVIEW_WINDOW_BYTES: usize = 16 * 1024;
+pub(crate) const PREVIEW_WINDOW_BYTES: usize = 16 * 1024;
 
 /// Live process output that a consumer drains on its own schedule. The child
 /// never waits on it, and its memory stays bounded however fast the child
@@ -345,7 +345,7 @@ pub const PREVIEW_WINDOW_BYTES: usize = 16 * 1024;
 /// Vec capacities, decoding/serialization temporaries, RSS and concurrency are
 /// separate from these per-stream logical bounds.
 #[derive(Default)]
-pub struct LivePreview {
+pub(crate) struct LivePreview {
     stdout: Mutex<PreviewBuffer>,
     stderr: Mutex<PreviewBuffer>,
 }
@@ -356,7 +356,7 @@ impl LivePreview {
     }
 
     /// Output written since the previous call, at most one chunk per stream.
-    pub fn take(&self) -> Vec<StreamChunk> {
+    pub(crate) fn take(&self) -> Vec<StreamChunk> {
         let stdout = lock(&self.stdout).take().map(StreamChunk::Stdout);
         let stderr = lock(&self.stderr).take().map(StreamChunk::Stderr);
         stdout.into_iter().chain(stderr).collect()
@@ -412,7 +412,7 @@ fn lock(buffer: &Mutex<PreviewBuffer>) -> MutexGuard<'_, PreviewBuffer> {
 /// Bytes of each stream kept from the start and from the end of the output.
 /// This is a raw payload bound, not full-frame admission: IDs, escaping and
 /// the outer envelope remain the checked publisher's responsibility.
-pub const RETAINED_EDGE_BYTES: usize = 512 * 1024;
+pub(crate) const RETAINED_EDGE_BYTES: usize = 512 * 1024;
 
 /// Head and tail of one output stream; the middle of an oversized stream is
 /// dropped with an exact raw-byte count. Cuts may split UTF-8 characters.
@@ -527,7 +527,7 @@ fn termination(status: &ExitStatus) -> Value {
     json!({ "kind": "unknown" })
 }
 
-pub fn bad_args(tool: &str, message: impl Into<String>) -> ToolError {
+pub(crate) fn bad_args(tool: &str, message: impl Into<String>) -> ToolError {
     ToolError::BadArgs {
         tool: tool.into(),
         message: message.into(),

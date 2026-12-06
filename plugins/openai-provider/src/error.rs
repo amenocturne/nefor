@@ -4,7 +4,7 @@ use openai_provider::state::ChatsError;
 
 /// All failure modes inside openai-provider.
 #[derive(Debug, thiserror::Error)]
-pub enum LlmError {
+pub(crate) enum LlmError {
     #[error("provider task failed: {0}")]
     Task(String),
     #[error(transparent)]

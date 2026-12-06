@@ -11,3 +11,6 @@ description = "Lua bindings for MAG semantic descriptors and typed JSON"
 mag = { workspace = true }
 mlua = { workspace = true }
 serde_json = { workspace = true }
+
+[lints]
+workspace = true

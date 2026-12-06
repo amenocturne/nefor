@@ -19,7 +19,7 @@ pub mod kernel {
         /// and emit `mag.run_started`. Run identity is injected, never ambient
         /// (docs/ir.md). The outcome carries the stale run ids the kernel reaped
         /// at the session boundary; a duplicate live `run_id` rejects.
-        pub fn begin_run(
+        pub(crate) fn begin_run(
             &self,
             run_id: &str,
             run_name: &str,
@@ -36,7 +36,7 @@ pub mod kernel {
             })
         }
 
-        pub fn start(
+        pub(crate) fn start(
             &self,
             run_id: &str,
             modification: &JsonValue,
@@ -44,7 +44,7 @@ pub mod kernel {
             self.start_program(run_id, modification, &[])
         }
 
-        pub fn start_program(
+        pub(crate) fn start_program(
             &self,
             run_id: &str,
             modification: &JsonValue,

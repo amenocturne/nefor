@@ -4,14 +4,14 @@ use crate::canonical_conversation::{handle, install};
 use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Map, Value};
 
-pub struct CanonicalConversation {
+pub(crate) struct CanonicalConversation {
     lua: Lua,
     translator: &'static str,
     pub native_request: Option<Map<String, Value>>,
 }
 
 impl CanonicalConversation {
-    pub fn new(translator: &'static str) -> Self {
+    pub(crate) fn new(translator: &'static str) -> Self {
         let lua = Lua::new();
         let nefor = lua.create_table().unwrap();
         let json = lua.create_table().unwrap();
@@ -63,7 +63,7 @@ impl CanonicalConversation {
         }
     }
 
-    pub async fn service(
+    pub(crate) async fn service(
         &mut self,
         body: &Map<String, Value>,
         stdin: &mut tokio::process::ChildStdin,

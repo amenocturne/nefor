@@ -13,7 +13,7 @@
 use nefor_protocol::{Body, Envelope, MessageKind, SystemBody};
 
 /// Format an envelope as a single human-readable line (no trailing newline).
-pub fn format_envelope(env: &Envelope) -> String {
+pub(crate) fn format_envelope(env: &Envelope) -> String {
     let type_str = match env.kind {
         MessageKind::System => "system",
         MessageKind::Event => "event",
@@ -30,7 +30,7 @@ pub fn format_envelope(env: &Envelope) -> String {
 /// Format a raw (not-yet-parsed) line for the "couldn't parse" case. The
 /// harness still shows the line so developers can see what the plugin
 /// emitted.
-pub fn format_unparseable(raw: &str, reason: &str) -> String {
+pub(crate) fn format_unparseable(raw: &str, reason: &str) -> String {
     format!("<unparseable> {reason}: {raw}")
 }
 

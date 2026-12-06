@@ -17,7 +17,7 @@ use nefor::paths::{ConfigDir, DataDir};
 
 /// Typed errors produced during directory resolution.
 #[derive(Debug, thiserror::Error)]
-pub enum ConfigError {
+pub(crate) enum ConfigError {
     /// Neither a CLI flag, env var, nor a usable XDG root was found.
     #[error("could not determine XDG config directory (is $HOME set?)")]
     NoXdgConfigDir,
@@ -29,7 +29,7 @@ pub enum ConfigError {
 /// Read-only view of the process environment used by the resolve functions. A
 /// trait so unit tests can inject a deterministic env without mutating the
 /// real one (which would require `serial_test` for race-free concurrent tests).
-pub trait EnvReader {
+pub(crate) trait EnvReader {
     fn get(&self, key: &str) -> Option<String>;
     /// Return the XDG config-home root (`$XDG_CONFIG_HOME` or `~/.config`).
     fn xdg_config_home(&self) -> Option<PathBuf>;
@@ -38,7 +38,7 @@ pub trait EnvReader {
 }
 
 /// [`EnvReader`] backed by the real process environment.
-pub struct SystemEnv;
+pub(crate) struct SystemEnv;
 
 impl EnvReader for SystemEnv {
     fn get(&self, key: &str) -> Option<String> {
@@ -62,7 +62,10 @@ impl EnvReader for SystemEnv {
 }
 
 /// Resolve the config directory from CLI args + environment. Pure.
-pub fn resolve_config_from(cli: &Cli, env: &impl EnvReader) -> Result<ConfigDir, ConfigError> {
+pub(crate) fn resolve_config_from(
+    cli: &Cli,
+    env: &impl EnvReader,
+) -> Result<ConfigDir, ConfigError> {
     if let Some(dir) = &cli.config {
         return Ok(ConfigDir::new(dir.clone()));
     }
@@ -74,7 +77,7 @@ pub fn resolve_config_from(cli: &Cli, env: &impl EnvReader) -> Result<ConfigDir,
 }
 
 /// Resolve the data directory from CLI args + environment. Pure.
-pub fn resolve_data_from(cli: &Cli, env: &impl EnvReader) -> Result<DataDir, ConfigError> {
+pub(crate) fn resolve_data_from(cli: &Cli, env: &impl EnvReader) -> Result<DataDir, ConfigError> {
     if let Some(dir) = &cli.data_dir {
         return Ok(DataDir::new(dir.clone()));
     }
@@ -88,7 +91,7 @@ pub fn resolve_data_from(cli: &Cli, env: &impl EnvReader) -> Result<DataDir, Con
 /// Resolve the aggregate logging destination. Explicit stderr mode has highest
 /// precedence, followed by the CLI file path, the environment file path, and
 /// finally `<data-dir>/logs/nefor.log`.
-pub fn resolve_log_destination_from(
+pub(crate) fn resolve_log_destination_from(
     cli: &Cli,
     env: &impl EnvReader,
     data_dir: &DataDir,
@@ -109,17 +112,17 @@ pub fn resolve_log_destination_from(
 }
 
 /// Resolve the config directory using the real process environment.
-pub fn resolve_config(cli: &Cli) -> Result<ConfigDir, ConfigError> {
+pub(crate) fn resolve_config(cli: &Cli) -> Result<ConfigDir, ConfigError> {
     resolve_config_from(cli, &SystemEnv)
 }
 
 /// Resolve the data directory using the real process environment.
-pub fn resolve_data(cli: &Cli) -> Result<DataDir, ConfigError> {
+pub(crate) fn resolve_data(cli: &Cli) -> Result<DataDir, ConfigError> {
     resolve_data_from(cli, &SystemEnv)
 }
 
 /// Resolve the aggregate logging destination using the real process environment.
-pub fn resolve_log_destination(cli: &Cli, data_dir: &DataDir) -> LogDestination {
+pub(crate) fn resolve_log_destination(cli: &Cli, data_dir: &DataDir) -> LogDestination {
     resolve_log_destination_from(cli, &SystemEnv, data_dir)
 }
 

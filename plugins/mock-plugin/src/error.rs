@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 /// All failure modes inside mock-plugin.
 #[derive(Debug, thiserror::Error)]
-pub enum MockError {
+pub(crate) enum MockError {
     #[error("stdin ended during script execution; accepted effects may have occurred")]
     InputEnded,
 

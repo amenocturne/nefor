@@ -26,3 +26,6 @@ full-tests = []
 name = "native_trust"
 path = "tests/native_trust.rs"
 required-features = ["full-tests"]
+
+[lints]
+workspace = true

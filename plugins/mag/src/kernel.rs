@@ -30,7 +30,7 @@ const EMIT_QUEUE: &str = "__mag_emit_queue";
 /// The fold's verdict on one applied modification (`{ ok, error }` from the
 /// kernel's `start` / `apply` seams).
 #[derive(Debug, Clone)]
-pub struct ApplyOutcome {
+pub(crate) struct ApplyOutcome {
     pub ok: bool,
     pub error: Option<String>,
 }
@@ -40,13 +40,13 @@ pub struct ApplyOutcome {
 /// a previous session's never-terminated runs) — the host fails their
 /// still-pending execute replies.
 #[derive(Debug, Clone)]
-pub struct BeginRunOutcome {
+pub(crate) struct BeginRunOutcome {
     pub ok: bool,
     pub error: Option<String>,
     pub reaped: Vec<String>,
 }
 
-pub struct RunMetadata<'a> {
+pub(crate) struct RunMetadata<'a> {
     pub run_id: &'a str,
     pub run_name: &'a str,
     pub session_id: Option<&'a str>,
@@ -65,7 +65,7 @@ fn required_compaction_policy<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ExecutionResolvedModel {
+pub(crate) struct ExecutionResolvedModel {
     pub provider: String,
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -127,7 +127,7 @@ impl ExecutionResolvedModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ExecutionModelSnapshot {
+pub(crate) struct ExecutionModelSnapshot {
     pub provider: String,
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,7 +141,7 @@ pub struct ExecutionModelSnapshot {
 }
 
 impl ExecutionModelSnapshot {
-    pub fn validate(self) -> Result<Self, String> {
+    pub(crate) fn validate(self) -> Result<Self, String> {
         ExecutionResolvedModel {
             provider: self.provider.clone(),
             model: self.model.clone(),
@@ -169,7 +169,7 @@ impl ExecutionModelSnapshot {
 /// The kernel's fourth reason, `reaped` (session-boundary sweep), is minted
 /// Lua-side inside `begin_run` and never passes through here.
 #[derive(Debug, Clone, Copy)]
-pub enum TeardownReason {
+pub(crate) enum TeardownReason {
     RunComplete,
     RunFailed,
     Killed,
@@ -191,7 +191,7 @@ impl TeardownReason {
 /// plane consumes the result itself (the lead relays it to the model), so
 /// the result rides here; everything mid-run stays paths-only (docs/ir.md).
 #[derive(Debug, Clone)]
-pub struct RunCompletion {
+pub(crate) struct RunCompletion {
     pub output_path: Option<String>,
     pub persisted: bool,
     pub result: Option<JsonValue>,
@@ -202,7 +202,7 @@ pub struct RunCompletion {
 ///
 /// Kept alive for the whole session: the VM is the kernel's entire world
 /// (per the actor model), so dropping it would tear the kernel down.
-pub struct LuaHost {
+pub(crate) struct LuaHost {
     kernel: Table,
     lua: Lua,
 }
@@ -219,7 +219,7 @@ impl LuaHost {
     /// a [`MagError::KernelNotTable`]. The kernel may call `nefor.log(msg)`
     /// during load; those messages route to the plugin's tracing subscriber
     /// (stderr), never stdout — stdout is the NCP wire.
-    pub fn load_kernel(
+    pub(crate) fn load_kernel(
         path: &Path,
         lua_trees: &[PathBuf],
         data_root: String,
@@ -256,7 +256,7 @@ impl LuaHost {
     }
 
     /// The kernel table's `name` field, if it exposed one.
-    pub fn kernel_name(&self) -> Option<String> {
+    pub(crate) fn kernel_name(&self) -> Option<String> {
         kernel_name(&self.kernel)
     }
 
@@ -264,7 +264,7 @@ impl LuaHost {
     /// truth the control plane validates reasoner types against (replaces the
     /// lead's hand-synced allowlist). Empty when the kernel predates the
     /// `registry_names` surface.
-    pub fn registry_names(&self) -> Result<Vec<String>, MagError> {
+    pub(crate) fn registry_names(&self) -> Result<Vec<String>, MagError> {
         let f: Option<Function> = self.kernel.get("registry_names")?;
         match f {
             Some(f) => Ok(f.call::<Vec<String>>(())?),
@@ -274,7 +274,7 @@ impl LuaHost {
 
     /// What each factory's nodes mean for approval, by factory identity: the
     /// factories' own declarations, passed through as plain data.
-    pub fn registry_approvals(&self) -> Result<JsonValue, MagError> {
+    pub(crate) fn registry_approvals(&self) -> Result<JsonValue, MagError> {
         let f: Function = self.kernel.get("registry_approvals")?;
         let value: Value = f.call(())?;
         let mut approvals: JsonValue = self.lua.from_value(value)?;
@@ -285,7 +285,7 @@ impl LuaHost {
     /// Serializable factory declarations for MAG library validation. This is
     /// plain immutable data: no Lua constructor or other runtime capability
     /// crosses the evaluation boundary.
-    pub fn registry_contracts(&self) -> Result<JsonValue, MagError> {
+    pub(crate) fn registry_contracts(&self) -> Result<JsonValue, MagError> {
         let f: Option<Function> = self.kernel.get("registry_contracts")?;
         match f {
             Some(f) => {
@@ -300,7 +300,7 @@ impl LuaHost {
         }
     }
 
-    pub fn begin_run_with_metadata(
+    pub(crate) fn begin_run_with_metadata(
         &self,
         run: RunMetadata<'_>,
     ) -> Result<BeginRunOutcome, MagError> {
@@ -338,7 +338,7 @@ impl LuaHost {
     /// contract, so a synchronous program runs to completion inside this call;
     /// an async one (a provider round-trip pending) progresses via
     /// [`LuaHost::bus_response`].
-    pub fn preflight_program(
+    pub(crate) fn preflight_program(
         &self,
         initial: &JsonValue,
         operations: &[JsonValue],
@@ -346,7 +346,7 @@ impl LuaHost {
         self.preflight(initial, operations, false, None)
     }
 
-    pub fn preflight_execute(
+    pub(crate) fn preflight_execute(
         &self,
         initial: &JsonValue,
         operations: &[JsonValue],
@@ -369,7 +369,7 @@ impl LuaHost {
         apply_outcome(&res)
     }
 
-    pub fn start_bound_program(
+    pub(crate) fn start_bound_program(
         &self,
         run_id: &str,
         modification: &JsonValue,
@@ -390,14 +390,18 @@ impl LuaHost {
     /// `{ kills = [...] }` modification unroutes the target, hands it its final
     /// kill message (the factory's abort envelope reaches the bus), and drops
     /// its correlations. Returns the fold's verbatim `{ ok, error }`.
-    pub fn apply(&self, run_id: &str, modification: &JsonValue) -> Result<ApplyOutcome, MagError> {
+    pub(crate) fn apply(
+        &self,
+        run_id: &str,
+        modification: &JsonValue,
+    ) -> Result<ApplyOutcome, MagError> {
         let mod_val = self.lua.to_value(modification)?;
         let f: Function = self.kernel.get("apply")?;
         let res: Table = f.call::<Table>((run_id, mod_val))?;
         apply_outcome(&res)
     }
 
-    pub fn host_input(
+    pub(crate) fn host_input(
         &self,
         run_id: &str,
         session_id: &str,
@@ -411,7 +415,7 @@ impl LuaHost {
         apply_outcome(&res)
     }
 
-    pub fn steer_run(
+    pub(crate) fn steer_run(
         &self,
         run_id: &str,
         actor_id: &str,
@@ -422,7 +426,7 @@ impl LuaHost {
         Ok(f.call::<bool>((run_id, actor_id, message))?)
     }
 
-    pub fn resume_actor(
+    pub(crate) fn resume_actor(
         &self,
         run_id: &str,
         actor_id: &str,
@@ -440,22 +444,22 @@ impl LuaHost {
     /// completed run's bookkeeping sweep from a real termination
     /// (docs/actor-model.md, Kill reasons). Returns whether a live context
     /// existed.
-    pub fn end_run(&self, run_id: &str, reason: TeardownReason) -> Result<bool, MagError> {
+    pub(crate) fn end_run(&self, run_id: &str, reason: TeardownReason) -> Result<bool, MagError> {
         let f: Function = self.kernel.get("end_run")?;
         Ok(f.call::<bool>((run_id, reason.as_str()))?)
     }
 
-    pub fn run_ids(&self) -> Result<Vec<String>, MagError> {
+    pub(crate) fn run_ids(&self) -> Result<Vec<String>, MagError> {
         let f: Function = self.kernel.get("run_ids")?;
         Ok(f.call(())?)
     }
 
-    pub fn fail_output(&self, run_id: &str) -> Result<bool, MagError> {
+    pub(crate) fn fail_output(&self, run_id: &str) -> Result<bool, MagError> {
         let f: Function = self.kernel.get("fail_output")?;
         Ok(f.call(run_id)?)
     }
 
-    pub fn output_evidence(&self, run_id: &str) -> Result<RunCompletion, MagError> {
+    pub(crate) fn output_evidence(&self, run_id: &str) -> Result<RunCompletion, MagError> {
         let f: Function = self.kernel.get("output_evidence")?;
         let path: Option<String> = f.call(run_id)?;
         Ok(RunCompletion {
@@ -466,7 +470,7 @@ impl LuaHost {
         })
     }
 
-    pub fn output_failed(&self, run_id: &str) -> Result<bool, MagError> {
+    pub(crate) fn output_failed(&self, run_id: &str) -> Result<bool, MagError> {
         let f: Function = self.kernel.get("output_failed")?;
         Ok(f.call(run_id)?)
     }
@@ -478,13 +482,13 @@ impl LuaHost {
     /// route through normal actor paths, so the run remains alive and may wind
     /// down to a final answer. Terminating sub-runs use [`LuaHost::end_run`]
     /// directly; actor reaping owns their cancellation.
-    pub fn interrupt_run(&self, run_id: &str, failure: &str) -> Result<u64, MagError> {
+    pub(crate) fn interrupt_run(&self, run_id: &str, failure: &str) -> Result<u64, MagError> {
         let f: Function = self.kernel.get("interrupt_run")?;
         let res: Table = f.call::<Table>((run_id, failure))?;
         Ok(res.get::<Option<u64>>("interrupted")?.unwrap_or(0))
     }
 
-    pub fn bus_observation(
+    pub(crate) fn bus_observation(
         &self,
         id: &str,
         operation: &str,
@@ -505,7 +509,7 @@ impl LuaHost {
     /// Correlation ids are run-scoped, so the kernel dispatches to the owning
     /// run context and returns its run_id — the caller settles exactly that
     /// run. `None` means the id names no open correlation of ours.
-    pub fn bus_response(
+    pub(crate) fn bus_response(
         &self,
         id: &str,
         result: Option<&JsonValue>,
@@ -549,7 +553,10 @@ impl LuaHost {
 
     /// Take a run's completion signal, if that run has finished.
     /// One-shot: clears the slot.
-    pub fn take_run_complete(&self, run_id: &str) -> Result<Option<RunCompletion>, MagError> {
+    pub(crate) fn take_run_complete(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<RunCompletion>, MagError> {
         let f: Option<Function> = self.kernel.get("take_run_complete")?;
         let f = match f {
             Some(f) => f,
@@ -580,7 +587,7 @@ impl LuaHost {
     /// a run failure (an unrouted failure tag — routing.lua apply_completion →
     /// `mag.run_failed`). One-shot: clears the slot. Returns the failure detail
     /// the run's terminal reply surfaces.
-    pub fn take_run_failed(&self, run_id: &str) -> Result<Option<String>, MagError> {
+    pub(crate) fn take_run_failed(&self, run_id: &str) -> Result<Option<String>, MagError> {
         let f: Option<Function> = self.kernel.get("take_run_failed")?;
         let f = match f {
             Some(f) => f,
@@ -600,7 +607,7 @@ impl LuaHost {
 
     /// Drain everything the kernel emitted since the last drain (bus + lifecycle
     /// events), converting each to an NCP event body. The queue is reset atomically.
-    pub fn canonical_event(
+    pub(crate) fn canonical_event(
         &self,
         source: &str,
         body: &Map<String, JsonValue>,
@@ -609,7 +616,7 @@ impl LuaHost {
         Ok(f.call((source, self.lua.to_value(body)?))?)
     }
 
-    pub fn pump_feedback_artifacts(&self) -> Result<bool, MagError> {
+    pub(crate) fn pump_feedback_artifacts(&self) -> Result<bool, MagError> {
         let pump: Option<Function> = self.kernel.get("pump_feedback_artifacts")?;
         match pump {
             Some(pump) => Ok(pump.call(())?),
@@ -617,7 +624,7 @@ impl LuaHost {
         }
     }
 
-    pub fn drain_emits(&self) -> Result<Vec<Map<String, JsonValue>>, MagError> {
+    pub(crate) fn drain_emits(&self) -> Result<Vec<Map<String, JsonValue>>, MagError> {
         let pump: Option<Function> = self.kernel.get("pump_commands")?;
         if let Some(pump) = pump {
             pump.call::<()>(())?;

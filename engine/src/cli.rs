@@ -35,7 +35,7 @@ use clap::{Parser, Subcommand};
                   Logs: $NEFOR_LOG_FILE or $NEFOR_DATA_DIR/logs/nefor.log; NEFOR_LOG_STDERR selects stderr.\n\
                   CLI flags --config/--data-dir/--log-file override env vars."
 )]
-pub struct Cli {
+pub(crate) struct Cli {
     /// Override the config directory (highest precedence; beats `NEFOR_CONFIG_DIR`).
     #[arg(long, value_name = "DIR", global = true)]
     pub config: Option<PathBuf>,
@@ -60,7 +60,7 @@ pub struct Cli {
 
 /// Subcommand selection.
 #[derive(Debug, Subcommand)]
-pub enum Command {
+pub(crate) enum Command {
     /// Run the engine in serve mode with trailing args passed verbatim
     /// to Lua composition code as `nefor.runtime.argv`.
     Run {
@@ -87,10 +87,10 @@ pub enum Command {
 // EngineMode lives in `nefor::lua::mode` so it can be referenced by the
 // binding modules (which are part of the lib surface) without having
 // `cli` (binary-only) on their import path.
-pub use nefor::lua::mode::EngineMode;
+pub(crate) use nefor::lua::mode::EngineMode;
 
 /// Derive the engine mode from a parsed [`Cli`].
-pub fn engine_mode_from_cli(cli: &Cli) -> EngineMode {
+pub(crate) fn engine_mode_from_cli(cli: &Cli) -> EngineMode {
     match &cli.command {
         None => EngineMode::Serve,
         Some(Command::Run { .. }) => EngineMode::Serve,
@@ -106,7 +106,7 @@ pub fn engine_mode_from_cli(cli: &Cli) -> EngineMode {
 }
 
 /// Opaque argv exposed to Lua composition code.
-pub fn runtime_argv_from_cli(cli: &Cli) -> Vec<String> {
+pub(crate) fn runtime_argv_from_cli(cli: &Cli) -> Vec<String> {
     match &cli.command {
         Some(Command::Run { args }) => args.clone(),
         _ => Vec::new(),
@@ -114,7 +114,7 @@ pub fn runtime_argv_from_cli(cli: &Cli) -> Vec<String> {
 }
 
 /// Parse CLI arguments from the current process' `argv`.
-pub fn parse() -> Cli {
+pub(crate) fn parse() -> Cli {
     Cli::parse()
 }
 

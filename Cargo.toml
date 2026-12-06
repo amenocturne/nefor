@@ -31,6 +31,9 @@ bytes = "1"
 time = { version = "0.3", features = ["formatting", "parsing", "serde", "serde-well-known", "macros"] }
 semver = "1"
 
+[workspace.lints.rust]
+unreachable_pub = "warn"
+
 [profile.dev]
 # Keep routine builds smaller and faster. Opt in with
 # CARGO_PROFILE_DEV_DEBUG=line-tables-only or CARGO_PROFILE_DEV_DEBUG=2.

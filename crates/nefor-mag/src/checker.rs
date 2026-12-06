@@ -211,7 +211,7 @@ fn infer_fn_signature_scoped(
     Ok(MagType::Function(params, Box::new(result)))
 }
 
-pub fn check_call(
+pub(crate) fn check_call(
     env: &Env,
     function: &crate::ast::FnValue,
     args: &[Value],
@@ -254,7 +254,7 @@ pub fn check_call(
     Ok((substitute(&function.return_type, &subst), subst))
 }
 
-pub fn check_resolved_call(
+pub(crate) fn check_resolved_call(
     env: &Env,
     function: &crate::ast::FnValue,
     resolved: &MagType,
@@ -2558,7 +2558,10 @@ fn finalize_block_equality_requirements(
 /// Resolves a source block into typed expressions whose authored references
 /// point at stable binding identities. Evaluation never has to repeat name or
 /// overload resolution.
-pub fn compile_block(env: &Env, expressions: &[BlockItem]) -> Result<CheckedBlock, MagError> {
+pub(crate) fn compile_block(
+    env: &Env,
+    expressions: &[BlockItem],
+) -> Result<CheckedBlock, MagError> {
     compile_block_in(env, &[], expressions, None)
 }
 

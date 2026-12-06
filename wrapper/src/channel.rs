@@ -17,7 +17,7 @@ const WRITE_STALL: Duration = Duration::from_secs(5);
 const ACK: &[u8] = b"{\"accepted\":true}\n";
 const QUIT: &[u8] = b"{\"frontend_quit\":true}\n";
 
-pub enum End {
+pub(crate) enum End {
     Closed,
     Handoff(Session),
     FrontendExitedDuringHandoff(Result<()>),
@@ -118,7 +118,7 @@ async fn read_or_peek(
 // The engine uses the same connector for display, input and handoff. The
 // wrapper acknowledges the requested arguments but does not replace the child
 // until the child has exited successfully.
-pub async fn relay<E, I, O>(
+pub(crate) async fn relay<E, I, O>(
     engine: E,
     mut frontend_in: I,
     // The TUI survives handoff; so does any input prefix already consumed.

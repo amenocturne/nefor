@@ -16,18 +16,18 @@ use tokio::io::AsyncReadExt;
 use crate::error::ToolError;
 
 /// Wire name for this tool.
-pub const NAME: &str = "read_image";
+pub(crate) const NAME: &str = "read_image";
 
 /// Hard cap on the source image read. Larger files are probably not a
 /// pasted screenshot and should fail instead of loading into memory.
-pub const MAX_INPUT_BYTES: u64 = 50 * 1024 * 1024;
+pub(crate) const MAX_INPUT_BYTES: u64 = 50 * 1024 * 1024;
 
 /// Target cap for the media bytes returned to the provider. Larger
 /// source images are downscaled/re-encoded before base64 wrapping.
-pub const TARGET_OUTPUT_BYTES: usize = 5 * 1024 * 1024;
+pub(crate) const TARGET_OUTPUT_BYTES: usize = 5 * 1024 * 1024;
 
 /// Execute `read_image` with the given args.
-pub async fn run(args: &Value) -> Result<Value, ToolError> {
+pub(crate) async fn run(args: &Value) -> Result<Value, ToolError> {
     let request = parse_args(args)?;
     read_image_file(request).await
 }

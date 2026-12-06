@@ -6,13 +6,13 @@ use tokio::sync::oneshot;
 use crate::error::ToolError;
 use crate::tools::process::{self, LivePreview, Request};
 
-pub const NAME: &str = "process.exec";
+pub(crate) const NAME: &str = "process.exec";
 
-pub async fn run(args: &Value) -> Result<Value, ToolError> {
+pub(crate) async fn run(args: &Value) -> Result<Value, ToolError> {
     run_cancellable_streaming(args, None, None).await
 }
 
-pub async fn run_cancellable_streaming(
+pub(crate) async fn run_cancellable_streaming(
     args: &Value,
     cancel: Option<oneshot::Receiver<()>>,
     preview: Option<Arc<LivePreview>>,

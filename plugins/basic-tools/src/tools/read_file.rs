@@ -23,12 +23,12 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use crate::error::ToolError;
 
 /// Wire name for this tool.
-pub const NAME: &str = "read_file";
+pub(crate) const NAME: &str = "read_file";
 
 /// The maximum is supplied by composition at process startup.
 static CONFIGURED_MAX_BYTES: OnceLock<u64> = OnceLock::new();
 
-pub fn configure_max_bytes(max_read_bytes: u64) -> Result<(), String> {
+pub(crate) fn configure_max_bytes(max_read_bytes: u64) -> Result<(), String> {
     if max_read_bytes == 0 {
         return Err("read_file maximum must be positive".into());
     }
@@ -42,11 +42,11 @@ pub(crate) fn configured_max_bytes() -> Option<u64> {
 }
 
 /// First N bytes inspected for a NUL byte to flag binary content.
-pub const BINARY_PROBE_BYTES: usize = 8 * 1024;
+pub(crate) const BINARY_PROBE_BYTES: usize = 8 * 1024;
 
 /// Execute `read_file` with the given args. See module docs for rejection
 /// rules.
-pub async fn run(args: &Value, max_read_bytes: Option<u64>) -> Result<String, ToolError> {
+pub(crate) async fn run(args: &Value, max_read_bytes: Option<u64>) -> Result<String, ToolError> {
     let max_read_bytes = max_read_bytes.ok_or_else(|| ToolError::BadArgs {
         tool: NAME.into(),
         message: "read_file maximum is not configured".into(),

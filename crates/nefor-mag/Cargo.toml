@@ -28,3 +28,6 @@ toml = "0.8"
 nefor-mag-bench-support = { path = "../nefor-mag-bench-support" }
 mlua = { workspace = true }
 pretty_assertions = "1"
+
+[lints]
+workspace = true

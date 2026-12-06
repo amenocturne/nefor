@@ -10,3 +10,6 @@ description = "Small Server-Sent Events frame decoder shared by nefor providers.
 [dependencies]
 bytes = { workspace = true }
 thiserror = { workspace = true }
+
+[lints]
+workspace = true

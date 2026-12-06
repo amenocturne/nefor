@@ -17,3 +17,6 @@ nefor-mag = { path = "../nefor-mag" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
+
+[lints]
+workspace = true

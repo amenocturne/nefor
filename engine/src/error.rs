@@ -10,7 +10,7 @@ use nefor::ncp::BrokerError;
 
 /// Top-level error for the nefor binary.
 #[derive(Debug, thiserror::Error)]
-pub enum NeforError {
+pub(crate) enum NeforError {
     /// Argument parsing failed — clap already formats the user-facing message.
     #[error(transparent)]
     Cli(#[from] clap::Error),

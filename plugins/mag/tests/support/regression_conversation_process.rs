@@ -6,9 +6,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::process::Child;
 
 /// MAG's outgoing envelopes after the canonical conversation has serviced them.
-pub type ProcessStream = BufReader<DuplexStream>;
+pub(crate) type ProcessStream = BufReader<DuplexStream>;
 
-pub fn attach(
+pub(crate) fn attach(
     child: &mut Child,
     translator: &'static str,
     root_conversation: Option<&'static str>,
@@ -16,7 +16,7 @@ pub fn attach(
     attach_with_backend(child, translator, root_conversation, |_| {})
 }
 
-pub fn attach_with_backend(
+pub(crate) fn attach_with_backend(
     child: &mut Child,
     translator: &'static str,
     root_conversation: Option<&'static str>,
@@ -27,7 +27,7 @@ pub fn attach_with_backend(
     })
 }
 
-pub fn attach_with_routing(
+pub(crate) fn attach_with_routing(
     child: &mut Child,
     translator: &'static str,
     root_conversation: Option<&'static str>,

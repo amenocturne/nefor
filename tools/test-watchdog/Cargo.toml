@@ -18,5 +18,8 @@ name = "watchdog_full"
 path = "tests/watchdog_full.rs"
 required-features = ["full-tests"]
 
+[lints.rust]
+unreachable_pub = "warn"
+
 [lints.clippy]
 pedantic = "warn"

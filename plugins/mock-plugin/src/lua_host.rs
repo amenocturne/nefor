@@ -41,7 +41,7 @@ use crate::state::PluginState;
 
 /// Shared Lua host. Cheap to clone (Arc-backed).
 #[derive(Clone)]
-pub struct LuaHost {
+pub(crate) struct LuaHost {
     inner: Arc<LuaHostInner>,
 }
 
@@ -68,7 +68,7 @@ struct Handlers {
 impl LuaHost {
     /// Build a new host. Installs the `nefor.*` surface but does not yet
     /// load any script — call [`LuaHost::exec_script`] for that.
-    pub fn new(
+    pub(crate) fn new(
         name: impl Into<String>,
         out_tx: mpsc::Sender<PluginOutgoing>,
     ) -> Result<Self, MockError> {
@@ -88,12 +88,12 @@ impl LuaHost {
 
     /// Borrow the underlying Lua VM. Clones are cheap (Arc-like).
     #[cfg(test)]
-    pub fn lua(&self) -> &Lua {
+    pub(crate) fn lua(&self) -> &Lua {
         &self.inner.lua
     }
 
     /// Prepend `<root>/?.lua;<root>/?/init.lua` to `package.path`.
-    pub fn prepend_package_path(&self, root: &std::path::Path) -> Result<(), MockError> {
+    pub(crate) fn prepend_package_path(&self, root: &std::path::Path) -> Result<(), MockError> {
         let package: Table = self.inner.lua.globals().get("package")?;
         let current: String = package.get("path")?;
         let root = root.display();
@@ -102,7 +102,7 @@ impl LuaHost {
     }
 
     /// Execute the user script.
-    pub async fn exec_script(&self, name: &str, source: &str) -> Result<(), MockError> {
+    pub(crate) async fn exec_script(&self, name: &str, source: &str) -> Result<(), MockError> {
         self.inner
             .lua
             .load(source)
@@ -114,7 +114,7 @@ impl LuaHost {
 
     /// Transition to [`PluginState::Ready`] and fire the registered
     /// `on_ready_ok` handler if any.
-    pub async fn on_ready_ok(&self) -> Result<(), MockError> {
+    pub(crate) async fn on_ready_ok(&self) -> Result<(), MockError> {
         set_state(&self.inner.state, PluginState::Ready);
         let key = {
             let h = lock(&self.inner.handlers);
@@ -128,7 +128,7 @@ impl LuaHost {
     }
 
     /// Transition to [`PluginState::ShuttingDown`] and fire `on_shutdown`.
-    pub async fn on_shutdown(&self) -> Result<(), MockError> {
+    pub(crate) async fn on_shutdown(&self) -> Result<(), MockError> {
         set_state(&self.inner.state, PluginState::ShuttingDown);
         let key = {
             let h = lock(&self.inner.handlers);
@@ -142,7 +142,7 @@ impl LuaHost {
     }
 
     /// Dispatch an event envelope to the registered handlers.
-    pub async fn dispatch_event(&self, env: &Envelope) -> Result<(), MockError> {
+    pub(crate) async fn dispatch_event(&self, env: &Envelope) -> Result<(), MockError> {
         let (body_map, envelope_table) = match envelope_as_event(&self.inner.lua, env)? {
             Some(pair) => pair,
             None => return Ok(()),
@@ -177,7 +177,7 @@ impl LuaHost {
 
     /// Reclaim Lua-held publisher clones before draining the stdout writer.
     /// Task ownership must already have been joined by the caller.
-    pub fn release_script(&self) -> Result<(), MockError> {
+    pub(crate) fn release_script(&self) -> Result<(), MockError> {
         *lock(&self.inner.handlers) = Handlers::default();
         self.inner.lua.globals().clear()?;
         self.inner.lua.expire_registry_values();

@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::error::ToolError;
 
 /// Every capability this plugin executes.
-pub const CAPABILITIES: &[&str] = &[
+pub(crate) const CAPABILITIES: &[&str] = &[
     read_file::NAME,
     read_image::NAME,
     write_file::NAME,
@@ -20,7 +20,7 @@ pub const CAPABILITIES: &[&str] = &[
 
 /// Run a non-process capability by name. Process capabilities go through
 /// their cancellable streaming entry points instead.
-pub async fn run_capability(name: &str, args: &Value) -> Result<Value, ToolError> {
+pub(crate) async fn run_capability(name: &str, args: &Value) -> Result<Value, ToolError> {
     match name {
         read_file::NAME => read_file::run(args, read_file::configured_max_bytes())
             .await

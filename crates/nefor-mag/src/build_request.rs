@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{load_inputs, path_diagnostic, Diagnostic};
 
-pub struct ProjectBuildRequest {
+pub(crate) struct ProjectBuildRequest {
     pub project_root: PathBuf,
     pub entry: String,
     pub module_roots: Vec<PathBuf>,
@@ -15,7 +15,7 @@ pub struct ProjectBuildRequest {
 }
 
 impl ProjectBuildRequest {
-    pub fn as_file_request(&self) -> FileCompileRequest<'_> {
+    pub(crate) fn as_file_request(&self) -> FileCompileRequest<'_> {
         FileCompileRequest {
             source_dir: &self.project_root,
             entry: &self.entry,
@@ -26,10 +26,10 @@ impl ProjectBuildRequest {
     }
 }
 
-pub use nefor_mag::project_cache::CachePolicy;
+pub(crate) use nefor_mag::project_cache::CachePolicy;
 
 #[allow(clippy::result_large_err)]
-pub fn prepare(
+pub(crate) fn prepare(
     cwd: &Path,
     project: Option<&Path>,
     entry: String,

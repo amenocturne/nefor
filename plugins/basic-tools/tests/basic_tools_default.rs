@@ -4,14 +4,14 @@ mod error {
 
 mod tools {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub mod write_preparations {
+    pub(crate) mod write_preparations {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/tools/write_preparations.rs"
         ));
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub mod prepared_write {
+    pub(crate) mod prepared_write {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/tools/prepared_write.rs"
@@ -19,11 +19,11 @@ mod tools {
         include!("support/prepared_write_tests.rs");
     }
 
-    pub mod process {
+    pub(crate) mod process {
         include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/tools/process.rs"));
     }
 
-    pub mod process_exec {
+    pub(crate) mod process_exec {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/tools/process_exec.rs"
@@ -48,7 +48,7 @@ mod tools {
         }
     }
 
-    pub mod read_file {
+    pub(crate) mod read_file {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/tools/read_file.rs"
@@ -446,7 +446,7 @@ mod tools {
         }
     }
 
-    pub mod read_image {
+    pub(crate) mod read_image {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/tools/read_image.rs"
@@ -597,14 +597,14 @@ mod tools {
         }
     }
 
-    pub mod shell_script {
+    pub(crate) mod shell_script {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/tools/shell_script.rs"
         ));
     }
 
-    pub mod write_file {
+    pub(crate) mod write_file {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/tools/write_file.rs"

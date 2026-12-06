@@ -18,7 +18,7 @@ use nefor_protocol::{Envelope, PluginOutgoing};
 
 /// One step in a parsed script.
 #[derive(Debug)]
-pub enum ScriptStep {
+pub(crate) enum ScriptStep {
     /// Send a pre-stamped envelope verbatim.
     SendVerbatim(Envelope),
     /// Send a plugin-outgoing message, stamping `from` and `ts` at send time.
@@ -29,7 +29,7 @@ pub enum ScriptStep {
 
 /// Failure modes from [`parse_script`].
 #[derive(Debug, thiserror::Error)]
-pub enum ScriptParseError {
+pub(crate) enum ScriptParseError {
     /// A line was non-empty, non-comment, but was not valid JSON and not a
     /// recognizable pragma.
     #[error("line {line}: {source}")]
@@ -44,7 +44,7 @@ pub enum ScriptParseError {
 
 /// Detailed per-line error.
 #[derive(Debug, thiserror::Error)]
-pub enum LineError {
+pub(crate) enum LineError {
     /// A `# sleep ...` pragma could not be understood.
     #[error("invalid sleep pragma {raw:?}: {reason}")]
     BadSleep {
@@ -64,7 +64,7 @@ pub enum LineError {
 /// Parse a full script source into steps. Blank lines and comment lines are
 /// skipped. Sleep pragmas become [`ScriptStep::Sleep`]. Everything else must
 /// parse as either a fully-stamped envelope or a plugin-outgoing message.
-pub fn parse_script(source: &str) -> Result<Vec<ScriptStep>, ScriptParseError> {
+pub(crate) fn parse_script(source: &str) -> Result<Vec<ScriptStep>, ScriptParseError> {
     let mut steps = Vec::new();
     for (index, raw_line) in source.lines().enumerate() {
         let line_no = index + 1;
@@ -130,7 +130,7 @@ fn parse_json_step(line: &str) -> Result<ScriptStep, LineError> {
 }
 
 /// Parse a duration like `500ms`, `2s`, `1500ms`. Only `ms` and `s` units.
-pub fn parse_duration(text: &str) -> Result<Duration, String> {
+pub(crate) fn parse_duration(text: &str) -> Result<Duration, String> {
     if text.is_empty() {
         return Err("empty duration".into());
     }

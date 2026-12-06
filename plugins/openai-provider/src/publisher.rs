@@ -8,11 +8,11 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-pub const ADMISSION_FAILURE: &str =
+pub(crate) const ADMISSION_FAILURE: &str =
     "provider output admission failed; earlier or external effects may have occurred";
 
 #[derive(Debug, thiserror::Error)]
-pub enum OutputFailure {
+pub(crate) enum OutputFailure {
     #[error(transparent)]
     Transport(#[from] TransportError),
     #[error("invocation output publisher full")]
@@ -20,7 +20,7 @@ pub enum OutputFailure {
 }
 
 impl OutputFailure {
-    pub fn recoverable(&self) -> bool {
+    pub(crate) fn recoverable(&self) -> bool {
         matches!(
             self,
             Self::Full
@@ -29,13 +29,13 @@ impl OutputFailure {
                 )
         )
     }
-    pub fn category(&self) -> &'static str {
+    pub(crate) fn category(&self) -> &'static str {
         match self {
             Self::Full => "output_backpressure",
             Self::Transport(_) => "output_admission",
         }
     }
-    pub fn into_transport(self) -> TransportError {
+    pub(crate) fn into_transport(self) -> TransportError {
         match self {
             Self::Transport(error) => error,
             Self::Full => {
@@ -48,7 +48,7 @@ impl OutputFailure {
 type Item = (PluginOutgoing, Option<oneshot::Sender<()>>);
 
 #[derive(Clone)]
-pub struct Publisher {
+pub(crate) struct Publisher {
     queue: mpsc::Sender<Item>,
     overflow: CancellationToken,
     abort: CancellationToken,
@@ -56,7 +56,7 @@ pub struct Publisher {
 }
 
 impl Publisher {
-    pub fn new(capacity: usize) -> (Self, mpsc::Receiver<Item>) {
+    pub(crate) fn new(capacity: usize) -> (Self, mpsc::Receiver<Item>) {
         let (queue, rx) = mpsc::channel(capacity);
         (
             Self {
@@ -69,7 +69,7 @@ impl Publisher {
         )
     }
 
-    pub fn for_invocation(
+    pub(crate) fn for_invocation(
         capacity: usize,
         parent: &CancellationToken,
         abandoned: &CancellationToken,
@@ -80,15 +80,15 @@ impl Publisher {
         (publisher, rx)
     }
 
-    pub fn abandonment_token(&self) -> CancellationToken {
+    pub(crate) fn abandonment_token(&self) -> CancellationToken {
         self.abandoned.clone()
     }
 
-    pub fn cancellation_token(&self) -> CancellationToken {
+    pub(crate) fn cancellation_token(&self) -> CancellationToken {
         self.abort.clone()
     }
 
-    pub fn try_send(&self, message: PluginOutgoing) -> Result<(), ()> {
+    pub(crate) fn try_send(&self, message: PluginOutgoing) -> Result<(), ()> {
         if self.overflow.is_cancelled() || self.queue.try_send((message, None)).is_err() {
             self.overflow.cancel();
             self.abort.cancel();
@@ -98,7 +98,7 @@ impl Publisher {
         }
     }
 
-    pub async fn send(&self, message: PluginOutgoing) -> Result<(), ()> {
+    pub(crate) async fn send(&self, message: PluginOutgoing) -> Result<(), ()> {
         let (tx, rx) = oneshot::channel();
         if self.queue.send((message, Some(tx))).await.is_err() || rx.await.is_err() {
             // The owner handles the failure. Never let a caller ignoring this
@@ -108,7 +108,7 @@ impl Publisher {
         Ok(())
     }
 
-    pub async fn run<F: Future<Output = ()>>(
+    pub(crate) async fn run<F: Future<Output = ()>>(
         &self,
         wire: &mpsc::Sender<PluginOutgoing>,
         mut rx: mpsc::Receiver<Item>,
@@ -147,20 +147,20 @@ impl Publisher {
 }
 
 #[derive(Default)]
-pub struct Tasks {
+pub(crate) struct Tasks {
     tasks: Mutex<JoinSet<Result<(), TransportError>>>,
     pub stop: CancellationToken,
 }
 
 tokio::task_local! { pub static TASKS: Arc<Tasks>; }
 
-pub fn shutdown_token() -> CancellationToken {
+pub(crate) fn shutdown_token() -> CancellationToken {
     TASKS
         .try_with(|tasks| tasks.stop.clone())
         .unwrap_or_default()
 }
 
-pub fn spawn(work: impl Future<Output = Result<(), TransportError>> + Send + 'static) {
+pub(crate) fn spawn(work: impl Future<Output = Result<(), TransportError>> + Send + 'static) {
     let mut work = Some(work);
     if TASKS
         .try_with(|tasks| match tasks.tasks.lock() {
@@ -179,7 +179,7 @@ pub fn spawn(work: impl Future<Output = Result<(), TransportError>> + Send + 'st
     }
 }
 
-pub async fn terminal(
+pub(crate) async fn terminal(
     wire: &mpsc::Sender<PluginOutgoing>,
     stop: &CancellationToken,
     abandoned: &CancellationToken,
@@ -201,7 +201,7 @@ pub async fn terminal(
 }
 
 impl Tasks {
-    pub async fn monitor(&self) -> Result<(), super::error::LlmError> {
+    pub(crate) async fn monitor(&self) -> Result<(), super::error::LlmError> {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(10));
         loop {
             tick.tick().await;
@@ -209,7 +209,7 @@ impl Tasks {
         }
     }
 
-    pub fn reap(&self) -> Result<(), super::error::LlmError> {
+    pub(crate) fn reap(&self) -> Result<(), super::error::LlmError> {
         let mut tasks = match self.tasks.lock() {
             Ok(tasks) => tasks,
             Err(_) => panic!("provider task registry poisoned"),
@@ -220,7 +220,7 @@ impl Tasks {
         Ok(())
     }
 
-    pub async fn shutdown(&self) -> Result<(), super::error::LlmError> {
+    pub(crate) async fn shutdown(&self) -> Result<(), super::error::LlmError> {
         self.stop.cancel();
         let mut tasks = match self.tasks.lock() {
             Ok(mut tasks) => std::mem::take(&mut *tasks),

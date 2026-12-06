@@ -72,3 +72,6 @@ required-features = ["full-tests"]
 name = "routed_web_integration"
 path = "tests/routed_web_integration.rs"
 required-features = ["full-tests"]
+
+[lints]
+workspace = true

@@ -6,7 +6,7 @@
 
 /// Errors the mag plugin can fail with.
 #[derive(Debug, thiserror::Error)]
-pub enum MagError {
+pub(crate) enum MagError {
     /// NCP stdio transport failure (handshake, reader/writer tasks).
     #[error(transparent)]
     Transport(#[from] nefor_plugin_sdk::TransportError),

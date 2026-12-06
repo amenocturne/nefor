@@ -79,3 +79,6 @@ required-features = ["full-tests"]
 [[test]]
 name = "compaction_bridge"
 path = "tests/compaction_bridge.rs"
+
+[lints]
+workspace = true
