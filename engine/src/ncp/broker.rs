@@ -3573,7 +3573,6 @@ mod tests {
         Arc::new(StdMutex::new(BrokerShared::new()))
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     fn shell_argv(script: &str) -> Vec<String> {
         vec!["/bin/sh".into(), "-c".into(), script.into()]
@@ -3665,13 +3664,11 @@ mod tests {
         assert!(matches!(envelope.body, Body::Event(ref body) if body["kind"] == "fixture.effect"));
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_append_lost_reply_leaves_one_row_and_unknown() {
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(log) end");
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let connection = broker
             .declare_lua_executor(
                 pn("worker"),
@@ -3807,13 +3804,11 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_keeps_real_exit_code_when_survivor_needs_force() {
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(log) end");
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let spec = PluginSpec {
             name: pn("survivor"),
             terminal: TerminalMode::Detached,
@@ -3858,13 +3853,11 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_runner_cleans_up_its_own_group() {
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(log) end");
-        let mut broker = Broker::new(shared, host);
+        let mut broker = Broker::new_detached(shared);
         // The helper inherits stdout. The ordinary runner must close that
         // pipe by cleaning up the owned group, not by broker grace expiry.
         let connection = broker
@@ -3888,13 +3881,11 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_eof_is_not_an_exit_status() {
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(log) end");
-        let mut broker = Broker::new(shared, host);
+        let mut broker = Broker::new_detached(shared);
         let connection = broker
             .declare_lua_executor(
                 pn("executor"),
@@ -3919,13 +3910,11 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_declaration_rejects_reuse_and_failed_spawn_is_not_wait() {
         let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(log) end");
-        let mut broker = Broker::new(shared, host);
+        let mut broker = Broker::new_detached(shared);
         let (peer, transport) = make_transport();
         broker.attach_transport(transport, pn("lua-executor"));
         assert!(
@@ -5493,7 +5482,6 @@ mod tests {
         assert_eq!(facts[1]["outcome"]["kind"], "clean_exit");
     }
 
-    #[cfg(feature = "embedded-lua")]
     fn engine_facts(shared: &Arc<StdMutex<BrokerShared>>) -> Vec<serde_json::Value> {
         lock_shared(shared)
             .event_log
