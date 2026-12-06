@@ -70,6 +70,7 @@ If no `init.lua` is found, the engine prints a friendly error pointing at the RE
 - No YAML/TOML/JSON config schema in core — config is `init.lua`.
 - Plugins are separate OS processes communicating via NCP (see `docs/protocol.md`).
 - Comments only for non-obvious _why_; code is self-documenting for _what_.
+- No `#[allow(dead_code)]` once a feature is implemented: delete the dead code instead. Unfinished work in progress may carry it temporarily, but it must be gone before the change lands.
 
 ## Commands
 
