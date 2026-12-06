@@ -5,6 +5,7 @@ end
 local function fails(call, needle, ...)
     local ok, err = pcall(call, ...)
     assert(not ok and tostring(err):find(needle, 1, true), tostring(err))
+    return err
 end
 local send, batch = nefor.engine.deliver, nefor.engine.deliver_batch
 fails(send, 'not submitted', 'delivery-peer', 'boot')
@@ -20,7 +21,8 @@ function dispatch(log)
             assert(i == 1)
             active = true
             if mode == 'delivery-real' then
-                fails(send, 'unavailable', 'missing', 'undelivered')
+                local missing = fails(send, 'unavailable', 'missing', 'undelivered')
+                assert(nefor.engine.error_kind(missing) == 'unavailable')
                 fails(send, 'unavailable', 'config-lua', 'undelivered')
                 fails(batch, 'invalid_framing', 'delivery-peer', {'not even the first', 'bad\nline'})
                 fails(send, 'frame_too_large', 'delivery-peer', string.rep('x', 16 * 1024 * 1024))

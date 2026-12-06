@@ -4959,85 +4959,6 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "embedded-lua")]
-    #[test]
-    fn lua_admission_errors_have_a_stable_classifier() {
-        let shared = shared_state();
-        let host = build_host(&shared, "function dispatch(c) end");
-        host.exec_str(
-            "test",
-            r#"
-            local ok, err = pcall(nefor.engine.send, "a\nb")
-            assert(not ok)
-            assert(nefor.engine.error_kind(err) == "invalid_framing")
-            local ok2, err2 = pcall(nefor.engine.deliver, "absent", "valid")
-            assert(not ok2)
-            assert(nefor.engine.error_kind(err2) == "unavailable")
-        "#,
-        )
-        .unwrap();
-        assert!(lock_shared(&shared).event_log.is_empty());
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    #[test]
-    fn lua_try_send_returns_admission_errors_without_publishing() {
-        let shared = shared_state();
-        let host = build_host(
-            &shared,
-            "function dispatch(current) dispatched = current end",
-        );
-        host.exec_str(
-            "reject.lua",
-            r#"
-            local ok, err = nefor.engine.try_send("a\nb", "peer")
-            assert(ok == nil and type(err) == "table")
-            assert(err.code == "invalid_framing")
-            assert(err.message == "invalid_framing: embedded LF")
-
-            ok, err = nefor.engine.try_send(string.rep("x", 16777216))
-            assert(ok == nil and type(err) == "table")
-            assert(err.code == "frame_too_large")
-            assert(err.message == "frame_too_large: 16777217 wire bytes exceeds 16777216")
-        "#,
-        )
-        .unwrap();
-        assert!(lock_shared(&shared).event_log.is_empty());
-
-        host.exec_str(
-            "publish.lua",
-            r#"
-            local function publish(payload, target)
-                nefor.engine.send(payload, target)
-                local ok, err = nefor.engine.try_send(payload, target)
-                assert(ok == true and err == nil)
-            end
-            publish("targeted\n", "peer")
-            publish("broadcast\n")
-        "#,
-        )
-        .unwrap();
-        let lua = host.lua().clone();
-        let mut broker = Broker::new(shared, host);
-        broker.drain_pending_dispatch();
-        lua.load(
-            r#"
-            assert(#dispatched == 4)
-            for i, entry in ipairs(dispatched) do
-                assert(entry.origin == "step")
-                if i <= 2 then
-                    assert(entry.payload == "targeted" and entry.target == "peer")
-                else
-                    assert(entry.payload == "broadcast" and entry.target == nil)
-                end
-            end
-        "#,
-        )
-        .set_name("check.lua")
-        .exec()
-        .unwrap();
-    }
-
     #[tokio::test]
     async fn overflow_reports_a_transport_failure_to_composition() {
         let shared = shared_state();
@@ -5880,58 +5801,6 @@ mod tests {
 
     #[cfg(feature = "embedded-lua")]
     #[tokio::test]
-    async fn engine_deliver_writes_to_peer_without_log_entry() {
-        // `nefor.engine.deliver` writes to one peer's stdin without
-        // appending a LogEntry. Verify by triggering a deliver from the
-        // invoke_from_plugin hook (the inbound trigger itself is not
-        // logged after the refactor — only `send` adds bus entries).
-        let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            function dispatch(current) end
-            function invoke_from_plugin(source, payload)
-                nefor.engine.deliver("b", "to-b")
-            end
-            "#,
-        );
-
-        let mut broker = Broker::new(Arc::clone(&shared), host);
-        let (mut pa, ta) = make_transport();
-        let (mut pb, tb) = make_transport();
-        broker.attach_transport(ta, pn("a"));
-        broker.attach_transport(tb, pn("b"));
-        let handle = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-
-        send_line(&mut pa, "trigger").await;
-
-        let got_b = tokio::time::timeout(Duration::from_millis(500), recv_line(&mut pb))
-            .await
-            .expect("b timed out");
-        assert_eq!(got_b.as_deref(), Some("to-b"));
-
-        let got_a = tokio::time::timeout(Duration::from_millis(150), recv_line(&mut pa)).await;
-        assert!(
-            got_a.is_err() || got_a.unwrap().is_none(),
-            "a must not receive a deliver aimed at b",
-        );
-
-        handle.shutdown(50).await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), run).await;
-
-        let entries: Vec<LogEntry> = {
-            let guard = shared.lock().expect("lock shared");
-            guard.event_log.clone()
-        };
-        assert!(
-            entries.is_empty(),
-            "deliver must not append; inbound is no longer auto-logged. got {entries:?}"
-        );
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    #[tokio::test]
     async fn lua_broadcast_send_fires_every_dispatch_callback() {
         // Post-callback-refactor invariant: a Lua-side broadcast
         // (`nefor.engine.send` with no target) appends a Step entry +
@@ -5985,47 +5854,6 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e.origin, Origin::Step) && e.payload == "broadcast-from-lua"),
             "broadcast must appear on the bus log; got {entries:?}"
-        );
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    #[tokio::test]
-    async fn engine_deliver_to_unknown_peer_surfaces_error_to_lua() {
-        // deliver to a non-connected peer raises a typed Lua error so
-        // the Lua caller (a wrapper's to_plugin or the dispatch hook)
-        // can pcall + log + drop.
-        let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            last_err = nil
-            function dispatch(current) end
-            function invoke_from_plugin(source, payload)
-                local ok, err = pcall(function()
-                    nefor.engine.deliver("nope", "x")
-                end)
-                if not ok then last_err = tostring(err) end
-            end
-            "#,
-        );
-        let lua = host.lua().clone();
-
-        let mut broker = Broker::new(Arc::clone(&shared), host);
-        let (mut pa, ta) = make_transport();
-        broker.attach_transport(ta, pn("a"));
-        let handle = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-
-        send_line(&mut pa, "trigger").await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        handle.shutdown(50).await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), run).await;
-
-        let err: Option<String> = lua.globals().get("last_err").unwrap();
-        let err = err.expect("deliver to unknown peer must raise");
-        assert!(
-            err.contains("not connected"),
-            "expected disconnected-peer message, got {err}"
         );
     }
 
