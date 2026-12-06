@@ -23,7 +23,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let lua_root_str = lua_root.display().to_string();
     let script = format!(
         r#"
-        ROLE_FIXTURE = "{example}/../../tests/lua/lead-workflow/fixtures/prompts"
+        ROLE_FIXTURE = "{example}/prompts"
         package.path = table.concat({{
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
