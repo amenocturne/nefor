@@ -3935,137 +3935,52 @@ mod tests {
 
     // --- tests ---------------------------------------------------------
 
-    #[cfg(feature = "embedded-lua")]
+    /// Seeding and appending keep exactly the recorded fields: the saved
+    /// row's origin and payload verbatim, `historical` only in memory, and a
+    /// target only when one was given. Lua's view of the same rows (receipt
+    /// positions, fold flags, seed refusals) is checked in owned_lua_executor.
     #[test]
-    fn append_receipts_match_the_ordered_fold_and_mirrored_log() {
+    fn seeded_and_appended_rows_keep_only_their_recorded_fields() {
         let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r##"
-            local engine, bus = nefor.engine, nefor.bus
-            local payload = [[{"type":"event","body":{"kind":"same"}}]]
-            local saved_ts = "2026-04-23T12:00:00+00:00"
-            engine.seed_log({{ts = saved_ts, origin = "step", payload = payload}})
-            local early, late, arities = {}, {}, {}
-            local function observe(list)
-                bus.on_fold(function(entry, attached, index)
-                    list[#list + 1] = {entry, attached, index}
-                end, true)
-            end
-            observe(early)
-            bus.on_fold(function(...) arities[#arities + 1] = select("#", ...) end)
-            local mirror
-            function dispatch(log) mirror = log end
-            local first, first_err = engine.try_send_indexed(payload .. "\n")
-            assert(first == 2 and first_err == nil)
-            assert(select("#", engine.send(payload)) == 0)
-            local legacy = table.pack(engine.try_send("other"))
-            assert(legacy.n == 2 and legacy[1] == true and legacy[2] == nil)
-            local bad, err = engine.try_send_indexed("two\nlines", "peer")
-            assert(bad == nil and err.code == "invalid_framing")
-            assert(not pcall(engine.try_send_indexed, payload, false))
-            local last, last_err = engine.try_send_indexed(payload, "peer")
-            assert(last == 5 and last_err == nil)
-            function attach()
-                observe(late)
-                assert(engine.try_send_indexed(payload) == 6)
-            end
-            function check()
-                assert(#mirror == 6 and #early == 6 and #late == 6 and #arities == 6)
-                for i = 1, 6 do
-                    assert(arities[i] == 2)
-                    for _, list in ipairs({early, late}) do
-                        local entry, attached, index = table.unpack(list[i])
-                        local row = mirror[i]
-                        assert(index == i and entry.historical == row.historical)
-                        assert(attached == (i <= (list == early and 1 or 5)))
-                        for k, v in pairs(entry) do assert(row[k] == v) end
-                        for k, v in pairs(row) do assert(entry[k] == v) end
-                        assert(entry.index == nil and row.index == nil)
-                    end
-                    assert(mirror[i].payload == (i == 4 and "other" or payload))
-                end
-                assert(mirror[first].target == nil and mirror[last].target == "peer")
-            end
-            "##,
+        let saved = LogEntry {
+            ts: "2026-04-23T12:00:00+00:00".into(),
+            historical: true,
+            origin: Origin::Plugin(pn("old-peer")),
+            target: None,
+            payload: " opaque ".into(),
+        };
+        assert!(seed_empty_log(
+            &mut lock_shared(&shared).event_log,
+            vec![saved.clone()]
+        ));
+        assert!(!seed_empty_log(
+            &mut lock_shared(&shared).event_log,
+            vec![saved]
+        ));
+        let ts = Timestamp::now();
+        assert_eq!(
+            append_step(&shared, Some(pn("peer")), "targeted\n".into(), &ts).unwrap(),
+            2
         );
-        let lua = host.lua().clone();
-        let mut broker = Broker::new(Arc::clone(&shared), host);
-        broker.drain_pending_dispatch();
-        lua.load("attach()").set_name("attach.lua").exec().unwrap();
-        broker.drain_pending_dispatch();
-        lua.load("check()").set_name("check.lua").exec().unwrap();
-
-        let log = &lock_shared(&shared).event_log;
-        for (offset, row) in log.iter().enumerate() {
-            let expected = serde_json::json!({
-                "ts": row.ts,
-                "origin": "step",
-                "payload": row.payload,
-            });
-            let mut expected = expected;
-            if offset == 4 {
-                expected["target"] = serde_json::json!("peer");
-            }
-            assert_eq!(serde_json::to_value(row).unwrap(), expected);
-        }
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    #[test]
-    fn seeded_rows_keep_original_fields_and_have_a_separate_effect_path() {
-        let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            local saved = {
-                ts = "2026-04-23T12:00:00+00:00", origin = "engine", target = "old-peer",
-                payload = [[ {"body":{"kind":"effect"}} ]],
-            }
-            local raw = { ts = saved.ts, origin = "old-peer", payload = " opaque " }
-            assert(not pcall(nefor.engine.seed_log, {saved, {payload = "invalid"}}))
-            nefor.engine.seed_log({saved, raw})
-            assert(not pcall(nefor.engine.seed_log, {saved}))
-            local function observe(list)
-                nefor.bus.on_fold(function(entry, attached)
-                    list[#list + 1] = { entry = entry, attached = attached }
-                end)
-            end
-            early, late, effects, live_entries = {}, {}, 0, 0
-            observe(early)
-            nefor.bus.on_event("effect", function() effects = effects + 1 end)
-            nefor.bus.on_entry(function() live_entries = live_entries + 1 end)
-            function dispatch(log)
-                assert(log[1].historical and log[2].historical and not log[3].historical)
-                observe(late)
-            end
-            nefor.engine.send(saved.payload)
-            function check()
-                assert(effects == 1 and live_entries == 1)
-                assert(#early == 3 and #late == 3)
-                for _, list in ipairs({early, late}) do
-                    for i, original in ipairs({saved, raw}) do
-                        local entry = list[i].entry
-                        assert(entry.historical and list[i].attached)
-                        for _, field in ipairs({"ts", "origin", "target", "payload"}) do
-                            assert(entry[field] == original[field], field)
-                        end
-                    end
-                    assert(not list[3].entry.historical and list[3].entry.payload == saved.payload)
-                end
-                assert(not early[3].attached and late[3].attached)
-            end
-            "#,
+        assert_eq!(
+            append_step(&shared, None, "broadcast".into(), &ts).unwrap(),
+            3
         );
-        let lua = host.lua().clone();
-        let mut broker = Broker::new(Arc::clone(&shared), host);
-        broker.drain_pending_dispatch();
-        lua.load("check()").set_name("check.lua").exec().unwrap();
         let log = &lock_shared(&shared).event_log;
-        assert_eq!(log.len(), 3);
-        assert!(log[0].historical);
-        let recorded = serde_json::to_value(&log[0]).unwrap();
-        assert!(recorded.get("historical").is_none());
+        assert!(log[0].historical && !log[1].historical && !log[2].historical);
+        let rows: Vec<_> = log
+            .iter()
+            .map(|row| serde_json::to_value(row).unwrap())
+            .collect();
+        let ts = ts.to_iso8601();
+        assert_eq!(
+            rows,
+            [
+                json!({"ts": "2026-04-23T12:00:00+00:00", "origin": "old-peer", "payload": " opaque "}),
+                json!({"ts": ts, "origin": "step", "target": "peer", "payload": "targeted"}),
+                json!({"ts": ts, "origin": "step", "payload": "broadcast"}),
+            ]
+        );
     }
 
     #[test]
