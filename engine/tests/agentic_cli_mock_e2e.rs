@@ -4291,10 +4291,6 @@ fn example_orders_a_deferred_result_that_overtakes_its_gate_response() {
     verify_deferred_worker(true);
 }
 
-/// The fixture name of the hook point before the example starts its actors.
-const ACTOR_START: &str =
-    "local fixture_ok, fixture_error = pcall(require(\"config.fixture\").run, \"actor-start\", startup_actors)";
-
 fn verify_deferred_worker(overtake: bool) {
     let dir = isolated_example(if overtake {
         "overtake-worker-"
@@ -4304,16 +4300,11 @@ fn verify_deferred_worker(overtake: bool) {
     let config = dir.join("fixture-config");
     let provider = include_str!("agentic_cli_mock_e2e/deferred_worker_provider.lua");
     if overtake {
-        let init = config.join("init.lua");
-        let source = std::fs::read_to_string(&init).unwrap();
-        assert_eq!(source.matches(ACTOR_START).count(), 1);
-        let hook = include_str!("agentic_cli_mock_e2e/deferred_worker_overtake.lua");
+        // The example's opt-in fixture hook (config/fixture.lua) runs this at
+        // actor start; stock startup has no hook.
         std::fs::write(
-            &init,
-            source.replace(
-                ACTOR_START,
-                &format!("(function()\n{hook}\nend)()(mag, tool_settings.gate)\n{ACTOR_START}"),
-            ),
+            config.join("test-fixture.lua"),
+            include_str!("agentic_cli_mock_e2e/deferred_worker_overtake.lua"),
         )
         .unwrap();
         assert_eq!(provider.matches("sleep 4").count(), 1);

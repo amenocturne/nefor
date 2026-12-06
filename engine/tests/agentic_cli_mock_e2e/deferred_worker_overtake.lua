@@ -1,5 +1,7 @@
--- Installed only in the copied example composition by the overtake test.
-return function(mag, gate)
+-- Example fixture hook for the overtake test: at actor start, wrap the MAG
+-- actor's transport so the worker's async gate response is held until the
+-- child's real relay has reached MAG.
+local function install(mag, gate)
   local to_mag, from_mag = mag.to_plugin, mag.from_plugin
   local action_id, action_result, worker_id, ack, released
   local prefix = "test-overtake:"
@@ -63,4 +65,22 @@ return function(mag, gate)
     end
     from_mag(envs)
   end
+end
+
+local function actor(steps, name)
+  for _, step in ipairs(steps) do
+    for _, spec in ipairs(step.actors or {}) do
+      if spec.name == name then return spec end
+    end
+  end
+  error("overtake fixture cannot find actor: " .. name, 0)
+end
+
+return function(phase, steps)
+  if phase == "actor-start" then
+    local gate = "tool-gate"
+    actor(steps, gate) -- the gate identity this composition starts
+    install(actor(steps, "mag"), gate)
+  end
+  return steps
 end
