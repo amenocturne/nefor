@@ -63,7 +63,8 @@ local function make(policy, tokens, capability, local_specs, full_turn, prompt_o
   assert(actor, err)
   transport.wrap(actor)
   local function start()
-    local message = prompt_only and { value = "go" } or full_turn and { value = { constructor = "Left", value = "go" } } or { text = "go" }
+    -- Full-turn and prompt-only models share the typed turn input.
+    local message = (full_turn or prompt_only) and { value = { constructor = "Left", value = "go" } } or { text = "go" }
     actor.deliver({ messages = { { message = message } } })
   end
   local function reply(result)

@@ -188,7 +188,7 @@ end
 do
   local t = make(thresholds, 60, nil, nil, true, true)
   t.start(); t.include()
-  t.actor.deliver({ messages = { { message = { value = "queued" } } } })
+  t.actor.deliver({ messages = { { message = { value = { constructor = "Left", value = "queued" } } } } })
   t.reply(calls("self_compact"))
   eq(count(t.out, "nefor.tools.ToolCalls"), 0)
   eq(t.op().trigger, "self")
