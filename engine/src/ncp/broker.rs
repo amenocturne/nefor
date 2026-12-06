@@ -339,8 +339,8 @@ pub struct Broker {
     /// [`Broker::queue_engine_envelope`].
     pending_engine_envelopes: Vec<LogEntry>,
     /// Exit-code slot updated by `nefor.engine.shutdown { code, reason, grace_ms }` via
-    /// [`ShutdownRequestSink`]. Read by [`Broker::requested_exit_code`] after
-    /// `run()` returns so the dispatch path can propagate the code.
+    /// [`ShutdownRequestSink`]. Shared through [`Broker::requested_exit_code_handle`]
+    /// so the dispatch path can propagate the code after `run()` returns.
     exit_code_slot: Arc<std::sync::atomic::AtomicI32>,
     /// Latch: true once `nefor.engine.shutdown` fired at least once.
     exit_fired: Arc<std::sync::atomic::AtomicBool>,

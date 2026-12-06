@@ -64,7 +64,7 @@ informational; no code change is needed for that path. Paths are repo-relative.
 | `AGENTS.md` | Keep and update: Remove the retired virtual CLI description. |
 | `README.md` | Keep unchanged. |
 | `crates/nefor-mag/benches/mag_compile.rs` | Keep unchanged. |
-| `crates/nefor-mag/benches/support/cache_scenarios.rs` | Keep unchanged. |
+| `crates/nefor-mag/benches/support/cache_scenarios.rs` | Keep unchanged; later moved to `crates/nefor-mag-bench-support/src/cache_scenarios.rs`. |
 | `docs/architecture.md` | Keep and update: Remove the plan-gate and legacy chat extension descriptions. |
 | `docs/glossary.md` | Keep and update: Remove the example agent plan-gate description. |
 | `docs/index.md` | Keep unchanged. |

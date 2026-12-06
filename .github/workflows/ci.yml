@@ -81,7 +81,7 @@ jobs:
 
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-machete
+          tool: cargo-machete@0.9.1
 
       - name: Unused Cargo dependencies
         run: just lint-deps

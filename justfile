@@ -252,7 +252,7 @@ lint:
 # Lint every tracked Lua file with selene (selene.toml, nefor.yml); needs selene
 # built with Lua 5.4 support: cargo install selene --locked --version 0.33.0 --features selene-lib/lua52,selene-lib/lua53,selene-lib/lua54
 lint-lua:
-    git ls-files -z '*.lua' | xargs -0 selene --quiet --no-summary
+    git ls-files -z '*.lua' | xargs -0 -r selene --quiet --no-summary
 
 # Report Cargo dependencies no crate uses (needs cargo-machete; offline).
 lint-deps:
