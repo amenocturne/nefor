@@ -42,3 +42,9 @@ opt-level = 3
 
 [profile.dev.package.nefor-mag]
 opt-level = 3
+
+# A cold CLI resume hashes the whole session journal twice before activation
+# (scan and append-descriptor verification). Unoptimized SHA-256 runs about
+# 15x slower and pushes a large history past the startup readiness deadline.
+[profile.dev.package.sha2]
+opt-level = 3
