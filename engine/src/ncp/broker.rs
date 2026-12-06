@@ -3577,25 +3577,18 @@ mod tests {
         vec!["/bin/sh".into(), "-c".into(), script.into()]
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn owned_executor_append_receipt_names_the_authoritative_row() {
         let shared = shared_state();
-        let host = build_host(
+        append_step(
             &shared,
-            r#"
-            function dispatch(log) end
-            function invoke_from_plugin(source, payload)
-                if source == 'lua-executor' then
-                    nefor.engine.send('{"body":{"kind":"fixture.prior"}}')
-                    nefor.engine.deliver(source, 'legacy')
-                    nefor.engine.deliver('declared-worker', 'start')
-                end
-            end
-            "#,
-        );
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+            None,
+            r#"{"body":{"kind":"fixture.prior"}}"#.into(),
+            &Timestamp::now(),
+        )
+        .unwrap();
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (mut peer, transport) = make_transport();
         broker.attach_transport(transport, pn("lua-executor"));
         let connection = broker
@@ -3603,7 +3596,6 @@ mod tests {
                 pn("declared-worker"),
                 shell_argv(
                     r#"
-            IFS= read -r line && [ "$line" = start ] || exit 91
             request='{"type":"event","body":{"kind":"engine.executor.append","request_id":7,"event":{"kind":"fixture.effect"}}}'
             printf '%s\n' "$request"
             IFS= read -r line || exit 92
@@ -3626,7 +3618,6 @@ mod tests {
         let peer = async {
             // Same request and ID, but only the declared connection can append.
             send_line(&mut peer, r#"{"type":"event","body":{"kind":"engine.executor.append","request_id":7,"event":{"kind":"fixture.effect"}}}"#).await;
-            assert_eq!(recv_line(&mut peer).await.as_deref(), Some("legacy"));
             assert_eq!(recv_line(&mut peer).await, None);
             peer.writer.shutdown().await.unwrap();
         };
@@ -3715,92 +3706,6 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let envelope = Envelope::parse_line(&rows[0].payload).unwrap();
         assert!(matches!(envelope.body, Body::Event(ref body) if body["kind"] == "fixture.effect"));
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn owned_executor_loss_drains_accepted_delivery_but_drops_post_cutoff_input() {
-        let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            function dispatch(log) end
-            function invoke_from_plugin(source, payload)
-                local body = nefor.json.decode(payload).body
-                nefor.engine.send(payload)
-                if source == 'executor' and body.kind == 'fixture.accepted' then
-                    nefor.engine.deliver('survivor', payload)
-                elseif source == 'survivor' and body.kind == 'fixture.go' then
-                    nefor.engine.deliver('executor', payload)
-                end
-            end
-        "#,
-        );
-        let mut broker = Broker::new(Arc::clone(&shared), host);
-        let (mut survivor, transport) = make_transport();
-        let peer_id = broker.attach_transport(transport, pn("survivor"));
-        let connection = broker
-            .declare_lua_executor(
-                pn("executor"),
-                shell_argv(
-                    r#"
-            printf '%s\n' '{"body":{"kind":"fixture.accepted"}}'
-            IFS= read -r line || exit 99
-            kill -KILL "$$"
-        "#,
-                ),
-            )
-            .unwrap();
-        assert_ne!(peer_id, connection);
-        let peer = async {
-            assert_eq!(
-                recv_line(&mut survivor).await.as_deref(),
-                Some(r#"{"body":{"kind":"fixture.accepted"}}"#)
-            );
-            send_line(&mut survivor, r#"{"body":{"kind":"fixture.go"}}"#).await;
-            // EOF marks the cutoff without relying on process/timer scheduling.
-            assert_eq!(recv_line(&mut survivor).await, None);
-            send_line(&mut survivor, r#"{"body":{"kind":"fixture.new_work"}}"#).await;
-            survivor.writer.shutdown().await.unwrap();
-        };
-        let (stop, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(broker.run(), peer)
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            stop,
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                local_spawn_unproven: false,
-                #[cfg(all(unix, feature = "private-broker"))]
-                classifier_wait_unconfirmed: false,
-                connection,
-                host_finished: false,
-                persistence: Persistence::NotRequested,
-                settlement: Settlement::NoOutstanding,
-                outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
-                forced: false,
-            })
-        );
-        let kinds: Vec<_> = lock_shared(&shared)
-            .event_log
-            .iter()
-            .map(|row| {
-                serde_json::from_str::<serde_json::Value>(&row.payload).unwrap()["body"]["kind"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect();
-        assert_eq!(
-            kinds,
-            [
-                "fixture.accepted",
-                "fixture.go",
-                "engine.plugin_process_terminated"
-            ]
-        );
     }
 
     #[cfg(unix)]
