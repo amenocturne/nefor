@@ -196,7 +196,7 @@ end
 
 -- Apply the cursor-selected completion entry. Returns the new input
 -- value or nil when there's nothing to apply.
-function M.apply_completion(opts, state)
+function M.apply_completion(_opts, state)
   local c = state and state.completion
   if c == nil then return nil end
   local entry = c.matches and c.matches[c.cursor or 1]

@@ -248,10 +248,10 @@ function M.dump(chat_id, call_id, output, args)
   local dump_dir = scope_dir .. "/" .. reserved.stdout:gsub("\n$", "")
   local stem = dump_dir .. "/" .. cid
   local path = stem .. ".txt"
-  local ok, err = write_file(path, payload)
+  local ok, write_err = write_file(path, payload)
   if not ok then
     nefor.fs.remove_dir_all(dump_dir)
-    return nil, nil, err
+    return nil, nil, write_err
   end
 
   if type(args) == "table" then
