@@ -21,8 +21,6 @@
 //! - [`transport`] — `AsyncRead` / `AsyncWrite` traits and the stdio
 //!   implementation.
 //! - [`runner`] — subprocess spawner (binary + args → `Transport`).
-//! - [`spawn`] — [`PluginSpec`] + [`PluginRegistry`] (populated from Lua
-//!   `nefor.plugins.spawn`).
 //! - [`error`] — engine-side error enum.
 
 pub mod broker;
@@ -39,10 +37,11 @@ pub mod executor_stdio;
 #[doc(hidden)]
 pub mod private_broker;
 pub mod runner;
-pub mod spawn;
 pub mod transport;
 
 pub use broker::{Broker, BrokerOps, BrokerShared};
 pub use error::BrokerError;
+pub use nefor_protocol::spawn::{
+    PluginKind, PluginRegistry, PluginSpec, SharedPluginRegistry, TerminalMode,
+};
 pub use runner::spawn_plugin;
-pub use spawn::{PluginKind, PluginRegistry, PluginSpec, SharedPluginRegistry, TerminalMode};

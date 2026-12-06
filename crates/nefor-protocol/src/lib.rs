@@ -60,3 +60,5 @@ pub mod executor_replay;
 pub mod executor_shutdown;
 #[doc(hidden)]
 pub mod frame;
+#[doc(hidden)]
+pub mod spawn;

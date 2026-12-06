@@ -12,7 +12,8 @@ use tokio::time::{sleep_until, timeout_at, Instant};
 
 pub mod matcher;
 
-use super::connection::{run_framed_reader, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd};
+use super::connection::run_framed_reader;
+
 use super::transport::{BoxedReader, BoxedWriter};
 use matcher::{AppendMatcher, BeginError};
 use nefor_protocol::executor_append::{AppendOperation, AppendOutcome, RawAppend, UnknownReason};
@@ -33,6 +34,7 @@ use nefor_protocol::executor_shutdown::{
     ShutdownAdmission, ShutdownFinished, ShutdownRequest, ShutdownResponse, SHUTDOWN,
     SHUTDOWN_OUTCOME,
 };
+use nefor_protocol::frame::{ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd};
 
 pub(crate) struct BootRequest {
     pub(crate) id: NonZeroU64,

@@ -13,7 +13,7 @@ use nefor_protocol::executor_delivery::ACTION_SETTLE;
 use nefor_protocol::frame::AdmissionError;
 use serde_json::{Map, Value};
 
-use crate::ncp::connection::ConnectionId;
+use nefor_protocol::frame::ConnectionId;
 
 /// These errors are local: no frame was produced and nothing was submitted.
 #[derive(Debug, thiserror::Error)]

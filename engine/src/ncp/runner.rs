@@ -10,8 +10,8 @@ use tokio::process::Command;
 use tokio::sync::oneshot;
 
 use crate::ncp::error::BrokerError;
-use crate::ncp::spawn::{PluginSpec, TerminalMode};
 use crate::ncp::transport::{BoxedReader, BoxedStderr, BoxedWriter, ExitOutcome, Transport};
+use nefor_protocol::spawn::{PluginSpec, TerminalMode};
 #[cfg(unix)]
 use std::os::fd::AsRawFd as _;
 
@@ -311,7 +311,7 @@ mod tests {
         let spec = PluginSpec {
             name: PluginName::new("echo-plugin").expect("valid"),
             terminal: TerminalMode::Detached,
-            kind: crate::ncp::spawn::PluginKind::Command(vec!["echo".into()]),
+            kind: nefor_protocol::spawn::PluginKind::Command(vec!["echo".into()]),
         };
         assert!(spawn_plugin(&spec).is_ok());
     }
@@ -321,7 +321,7 @@ mod tests {
         let spec = PluginSpec {
             name: PluginName::new("virtual").expect("valid"),
             terminal: TerminalMode::Detached,
-            kind: crate::ncp::spawn::PluginKind::Cli,
+            kind: nefor_protocol::spawn::PluginKind::Cli,
         };
         match spawn_plugin(&spec) {
             Err(BrokerError::Spawn { source, .. }) => {
@@ -465,7 +465,7 @@ mod tests {
         let spec = PluginSpec {
             name: PluginName::new("terminal-test-plugin").expect("valid"),
             terminal: TerminalMode::Foreground,
-            kind: crate::ncp::spawn::PluginKind::Command(command),
+            kind: nefor_protocol::spawn::PluginKind::Command(command),
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

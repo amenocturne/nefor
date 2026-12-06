@@ -17,7 +17,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use nefor_protocol::PluginName;
+use crate::PluginName;
 
 /// A single plugin launch config.
 #[derive(Debug, Clone)]

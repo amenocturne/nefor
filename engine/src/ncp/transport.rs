@@ -7,17 +7,13 @@
 
 use std::pin::Pin;
 
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::AsyncRead;
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::oneshot;
 
-/// A boxed `AsyncRead + Send + Unpin`. This is the broker's read half of a
-/// plugin connection — stdout for stdio transports, or a
-/// `tokio::io::DuplexStream` half in unit tests.
-pub type BoxedReader = Pin<Box<dyn AsyncRead + Send + Unpin>>;
-
-/// A boxed `AsyncWrite + Send + Unpin`. Write half paired with [`BoxedReader`].
-pub type BoxedWriter = Pin<Box<dyn AsyncWrite + Send + Unpin>>;
+// The broker's read half of a plugin connection is stdout for stdio
+// transports, or a `tokio::io::DuplexStream` half in unit tests.
+pub use nefor_protocol::frame::{BoxedReader, BoxedWriter};
 
 /// A transport's stderr channel. `None` for transports that don't carry one
 /// (e.g. in-memory test transports). Stderr is piped to `tracing` at INFO

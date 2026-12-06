@@ -27,7 +27,6 @@ mod unix {
         },
         ncp::{
             broker::{BrokerStopReason, ConfigBootFailure, ConfigBootRunError, ExecutorRunOutcome},
-            connection::ReaderEnd,
             executor_stdio::StdioEnd,
             runner::spawn_plugin,
             transport::{BoxedReader, BoxedWriter, ExitOutcome},
@@ -37,6 +36,7 @@ mod unix {
     };
     use nefor_protocol::{
         event_log::{LogEntry, Origin},
+        frame::ReaderEnd,
         Envelope, PluginName, Timestamp,
     };
     use serde_json::{json, Value};

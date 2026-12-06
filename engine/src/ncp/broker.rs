@@ -20,9 +20,10 @@ use tokio::sync::{mpsc, oneshot};
 use super::classifier;
 use super::connection::run_framed_reader;
 use crate::ncp::connection::{
-    run_exit_watcher, run_reader, run_stderr_pump, run_writer_observed, ConnectionId,
-    ConnectionInbound, ConnectionOutbound, ReaderEnd, WriterEnd, DEFAULT_QUEUE_CAPACITY,
+    run_exit_watcher, run_reader, run_stderr_pump, run_writer_observed, ConnectionOutbound,
+    DEFAULT_QUEUE_CAPACITY,
 };
+
 use crate::ncp::runner::{self, ExecutorIo};
 use crate::ncp::transport::{ExitOutcome, Transport};
 use crate::ncp::{spawn_plugin, BrokerError, PluginKind, PluginSpec, TerminalMode};
@@ -46,6 +47,7 @@ use nefor_protocol::executor_membership::{
 use nefor_protocol::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG, PEER_INPUT};
 use nefor_protocol::executor_shutdown::{self, ShutdownAdmission, ShutdownResponse};
 use nefor_protocol::frame::{admit_frame, AdmissionError};
+use nefor_protocol::frame::{ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd};
 
 /// State the broker and the [`BrokerOps`] share: the engine's single source
 /// of truth for the bus-wide event log and the outbound-writer handle for
@@ -5481,7 +5483,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stubborn_process_transport_failure_is_local_and_reaped_with_actual_os_fact() {
-        use crate::ncp::spawn::{PluginKind, PluginSpec, TerminalMode};
+        use nefor_protocol::spawn::{PluginKind, PluginSpec, TerminalMode};
         for (mode, script, phase, kind) in [
             (
                 "giant",
@@ -6156,7 +6158,7 @@ mod tests {
         script: &str,
         grace_ms: u64,
     ) -> (BrokerStopReason, serde_json::Value) {
-        use crate::ncp::spawn::{PluginKind, PluginSpec, TerminalMode};
+        use nefor_protocol::spawn::{PluginKind, PluginSpec, TerminalMode};
 
         let shared = shared_state();
         let host = build_host(&shared, "function dispatch(current) end");
