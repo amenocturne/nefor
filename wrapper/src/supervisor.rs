@@ -479,6 +479,15 @@ async fn run_engines(
                 next = Some(replacement);
                 None
             }
+            // Before the startup boundary no terminal or session exists: the
+            // config ended during boot, and its own status is the result.
+            Ok(None) if !matches!(frontend, Frontend::Running(..)) => {
+                let wait = child.try_wait()?.context("missing broker wait")?;
+                if !wait.success() {
+                    return Err(EngineExit(wait).into());
+                }
+                None
+            }
             Ok(None) if detached && confirmed.is_none() => Some(None),
             Ok(None) if detached => {
                 let wait = child.try_wait()?.context("missing broker wait")?;

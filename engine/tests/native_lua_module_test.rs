@@ -37,7 +37,7 @@ fn composition_loads_independent_native_module_through_standard_lua_loaders() {
         r#"
             assert(type(debug) == "table" and type(debug.getinfo) == "function")
             assert(_VERSION == "Lua 5.4")
-            assert(nefor.engine.refuse_sync_processes == nil)
+            assert(type(nefor.engine.refuse_sync_processes) == "function")
             local root = assert(os.getenv("NATIVE_FIXTURE_ROOT"))
             package.cpath = root .. "/?.so"
             package.path = ""
@@ -48,22 +48,23 @@ fn composition_loads_independent_native_module_through_standard_lua_loaders() {
             assert(open().value == module.value)
             local missing, reason = package.loadlib(root .. "/absent.so", "luaopen_absent")
             assert(missing == nil and type(reason) == "string")
-            function dispatch(_) end
             print("native module contract passed")
+            os.exit(0)
         "#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_nefor"))
-        .arg("--config")
-        .arg(&config)
-        .arg("--data-dir")
-        .arg(root.path().join("data"))
-        .arg("plugin")
-        .env("NATIVE_FIXTURE_ROOT", &modules)
-        .env_remove("NEFOR_LOG_STDERR")
-        .env_remove("NEFOR_LOG_FILE")
-        .output()
-        .expect("run engine with independent composition");
+    let output =
+        Command::new(Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"))
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(root.path().join("data"))
+            .arg("run")
+            .env("NATIVE_FIXTURE_ROOT", &modules)
+            .env_remove("NEFOR_LOG_STDERR")
+            .env_remove("NEFOR_LOG_FILE")
+            .output()
+            .expect("run engine with independent composition");
     assert!(
         output.status.success(),
         "native module composition failed: {}",
@@ -85,11 +86,11 @@ async fn standalone_sync_process_refusal_is_opt_in_and_pre_effect() {
         time::Duration,
     };
 
-    let executor = Path::new(env!("CARGO_BIN_EXE_nefor"))
+    let executor = Path::new(env!("CARGO_BIN_EXE_nefor-engine"))
         .with_file_name("nefor-lua-executor")
         .canonicalize()
         .unwrap();
-    let engine = Path::new(env!("CARGO_BIN_EXE_nefor"))
+    let engine = Path::new(env!("CARGO_BIN_EXE_nefor-engine"))
         .canonicalize()
         .unwrap();
     for mode in ["guarded", "compatibility"] {

@@ -1,14 +1,19 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+// The public launcher, built beside the engine in the same target directory.
+fn nefor() -> std::path::PathBuf {
+    Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor")
+}
+
 fn write_config(root: &Path) -> std::path::PathBuf {
     let config = root.join("config");
     std::fs::create_dir_all(&config).expect("create config");
     std::fs::write(
         config.join("init.lua"),
         r#"
-            function dispatch(_) end
             nefor.log.error("runtime-error-sentinel")
+            os.exit(0)
         "#,
     )
     .expect("write init.lua");
@@ -23,9 +28,9 @@ fn run_nefor(config: &Path, data: &Path, extra_args: &[&str]) -> Output {
         data.to_str().expect("utf-8 data path"),
     ];
     args.extend_from_slice(extra_args);
-    args.push("plugin");
+    args.push("run");
 
-    Command::new(env!("CARGO_BIN_EXE_nefor"))
+    Command::new(nefor())
         .args(args)
         .env_remove("NEFOR_LOG_STDERR")
         .env_remove("NEFOR_LOG_FILE")
@@ -96,13 +101,13 @@ fn environment_log_file_is_used_exactly() {
     let data = root.path().join("data");
     let selected = root.path().join("environment/custom.log");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_nefor"))
+    let output = Command::new(nefor())
         .args([
             "--config",
             config.to_str().expect("utf-8 config path"),
             "--data-dir",
             data.to_str().expect("utf-8 data path"),
-            "plugin",
+            "run",
         ])
         .env_remove("NEFOR_LOG_STDERR")
         .env("NEFOR_LOG_FILE", &selected)
@@ -125,7 +130,7 @@ fn stderr_mode_beats_explicit_log_file() {
     let data = root.path().join("data");
     let selected = root.path().join("selected.log");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_nefor"))
+    let output = Command::new(nefor())
         .args([
             "--config",
             config.to_str().expect("utf-8 config path"),
@@ -133,7 +138,7 @@ fn stderr_mode_beats_explicit_log_file() {
             data.to_str().expect("utf-8 data path"),
             "--log-file",
             selected.to_str().expect("utf-8 log path"),
-            "plugin",
+            "run",
         ])
         .env("NEFOR_LOG_STDERR", "1")
         .env_remove("NEFOR_LOG_FILE")
