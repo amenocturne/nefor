@@ -4280,12 +4280,54 @@ end)
 
 #[test]
 fn example_relays_a_bounded_deferred_result_to_its_worker() {
-    let dir = isolated_example("deferred-worker-");
-    std::fs::copy(
-        root().join("engine/tests/agentic_cli_mock_e2e/deferred_worker_provider.lua"),
-        dir.join("fixture-config/mock-provider/acceptance.lua"),
-    )
-    .unwrap();
+    verify_deferred_worker(false);
+}
+
+/// The child job finishes and its relay reaches MAG while the worker's own
+/// async gate response ("Started") is still held in transit. The worker must
+/// still see Started first and then exactly one completion nudge.
+#[test]
+fn example_orders_a_deferred_result_that_overtakes_its_gate_response() {
+    verify_deferred_worker(true);
+}
+
+/// The fixture name of the hook point before the example starts its actors.
+const ACTOR_START: &str =
+    "local fixture_ok, fixture_error = pcall(require(\"config.fixture\").run, \"actor-start\", startup_actors)";
+
+fn verify_deferred_worker(overtake: bool) {
+    let dir = isolated_example(if overtake {
+        "overtake-worker-"
+    } else {
+        "deferred-worker-"
+    });
+    let config = dir.join("fixture-config");
+    let provider = include_str!("agentic_cli_mock_e2e/deferred_worker_provider.lua");
+    if overtake {
+        let init = config.join("init.lua");
+        let source = std::fs::read_to_string(&init).unwrap();
+        assert_eq!(source.matches(ACTOR_START).count(), 1);
+        let hook = include_str!("agentic_cli_mock_e2e/deferred_worker_overtake.lua");
+        std::fs::write(
+            &init,
+            source.replace(
+                ACTOR_START,
+                &format!("(function()\n{hook}\nend)()(mag, tool_settings.gate)\n{ACTOR_START}"),
+            ),
+        )
+        .unwrap();
+        assert_eq!(provider.matches("sleep 4").count(), 1);
+        assert_eq!(provider.matches(", {delay_ms = 2500}").count(), 1);
+        std::fs::write(
+            config.join("mock-provider/acceptance.lua"),
+            provider
+                .replace("sleep 4", "true")
+                .replace(", {delay_ms = 2500}", ""),
+        )
+        .unwrap();
+    } else {
+        std::fs::write(config.join("mock-provider/acceptance.lua"), provider).unwrap();
+    }
     let output = run(
         &dir,
         &[
@@ -4355,6 +4397,69 @@ fn example_relays_a_bounded_deferred_result_to_its_worker() {
     let nudge = nudges[0];
     assert_eq!(nudge["run_id"], owner["run_id"]);
     assert_eq!(nudge["role"], "user");
+    if overtake {
+        let cap = relay["id"].as_str().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("overtake-trace")).unwrap(),
+            format!("hold {cap}\nrelay {cap}\nrelease {cap}\n")
+        );
+        let ack = bodies
+            .iter()
+            .find(|row| {
+                row["kind"] == "tool.result"
+                    && row["id"] == cap
+                    && row["completion_delivery"] == "async"
+            })
+            .unwrap();
+        let job = &ack["output"]["run_id"];
+        assert!(job.is_string());
+        let terminal = bodies
+            .iter()
+            .position(|row| row["kind"] == "mag.run_result" && row["run_id"] == *job)
+            .unwrap();
+        let early_relay = bodies
+            .iter()
+            .position(|row| std::ptr::eq(row, relay))
+            .unwrap();
+        let barrier = bodies
+            .iter()
+            .position(|row| {
+                row["kind"] == "mag.pong" && row["in_reply_to"] == format!("test-overtake:{cap}")
+            })
+            .unwrap();
+        let receipts: Vec<_> = bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row["kind"] == "mag.deferred_reply_received" && row["id"] == cap)
+            .collect();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].1["accepted"], true);
+        assert!(terminal < early_relay && early_relay < barrier && barrier < receipts[0].0);
+        let started: Vec<_> = bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                let event = &row["event"];
+                row["kind"] == "conversation.fact.recorded"
+                    && event["kind"] == "tool_result_recorded"
+                    && event["completion_delivery"] == "async"
+                    && event["conversation_id"] == owner["conversation_id"]
+                    && event["run_id"] == owner["run_id"]
+                    && event["result"]
+                        .as_str()
+                        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                        .is_some_and(|result| {
+                            result["run_id"] == *job && result["status"] == "executing"
+                        })
+            })
+            .collect();
+        assert_eq!(started.len(), 1);
+        let consumed = bodies
+            .iter()
+            .position(|row| std::ptr::eq(&row["event"], nudge))
+            .unwrap();
+        assert!(barrier < started[0].0 && started[0].0 < consumed);
+    }
     assert!(bodies.iter().any(|row| {
         row["kind"] == "conversation.fact.recorded"
             && row["event"]["message_id"] == nudge["message_id"]
