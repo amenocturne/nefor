@@ -15,7 +15,7 @@ fn repo_root() -> PathBuf {
 fn conversation_manager_domain_laws() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
 
     let root = repo_root();
@@ -43,7 +43,7 @@ fn conversation_manager_domain_laws() {
 fn conversation_manager_shared_service_contract() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
 
     let root = repo_root();
@@ -71,7 +71,7 @@ fn conversation_manager_shared_service_contract() {
 fn conversation_manager_runtime_contract() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
 
     let root = repo_root();
@@ -99,7 +99,7 @@ fn conversation_manager_runtime_contract() {
 fn conversation_manager_compaction_contract() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
 
     let root = repo_root();
@@ -140,7 +140,7 @@ fn conversation_manager_compaction_contract() {
 fn conversation_manager_async_wire_contract() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
 
     let root = repo_root();
@@ -168,7 +168,7 @@ fn conversation_manager_async_wire_contract() {
 fn conversation_manager_provider_operation_contract() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
 
     let root = repo_root();
@@ -196,7 +196,7 @@ fn conversation_manager_provider_operation_contract() {
 fn conversation_manager_provider_history_contract() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
 
     let root = repo_root();
@@ -224,7 +224,7 @@ fn conversation_manager_provider_history_contract() {
 fn conversation_manager_tool_result_lookup_contract() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
 
     let root = repo_root();
@@ -278,7 +278,7 @@ fn conversation_manager_tool_result_lookup_contract() {
 fn image_producer_scenario(scenario: &str) {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
     lua.load(format!(
         r#"package.path = "{0}/?.lua;{0}/?/init.lua"
@@ -345,10 +345,10 @@ fn image_producer_cold_duplicate_unused_token_is_still_global() {
 fn full_queries_reject_oversized_replies_without_blocking_small_queries() {
     use std::sync::{Arc, Mutex};
 
-    use nefor::events::EventBus;
-    use nefor::lua::LuaHost;
     use nefor::ncp::{BrokerOps, BrokerShared, PluginRegistry};
-    use nefor::paths::DataDir;
+    use nefor_lua_executor::events::EventBus;
+    use nefor_lua_executor::lua::LuaHost;
+    use nefor_lua_executor::paths::DataDir;
     use serde_json::Value;
 
     let root = repo_root();
@@ -423,10 +423,10 @@ fn full_queries_reject_oversized_replies_without_blocking_small_queries() {
 
 #[test]
 fn inspection_availability_uses_native_filesystem_without_changing_canonical_preview() {
-    use nefor::events::EventBus;
-    use nefor::lua::LuaHost;
     use nefor::ncp::{BrokerOps, BrokerShared, PluginRegistry};
-    use nefor::paths::DataDir;
+    use nefor_lua_executor::events::EventBus;
+    use nefor_lua_executor::lua::LuaHost;
+    use nefor_lua_executor::paths::DataDir;
     use std::sync::{Arc, Mutex};
 
     let data = tempfile::TempDir::new().expect("isolated engine data");

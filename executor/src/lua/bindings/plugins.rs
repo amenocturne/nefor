@@ -3,7 +3,7 @@
 //! The engine knows which plugin binaries to launch from the shared
 //! [`PluginRegistry`]. `init.lua` fills that registry via this binding;
 //! the actual spawn happens after `init.lua` returns, when the engine
-//! enters its run phase (see `crate::ncp::runner`).
+//! enters its run phase (see the engine's `ncp::runner`).
 //!
 //! A spawn entry must declare at least one of:
 //! - `command` — array of strings; an OS subprocess to launch and broker.
@@ -44,7 +44,7 @@
 use mlua::{Lua, Table, Value};
 use nefor_protocol::PluginName;
 
-use crate::ncp::{PluginKind, PluginSpec, SharedPluginRegistry, TerminalMode};
+use nefor_protocol::spawn::{PluginKind, PluginSpec, SharedPluginRegistry, TerminalMode};
 
 /// Lua global holding the per-plugin CLI dispatch table. Populated by
 /// `nefor.plugins.spawn` and read by the engine when running
@@ -251,7 +251,7 @@ pub(crate) fn install_boot_plugins(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ncp::PluginRegistry;
+    use nefor_protocol::spawn::PluginRegistry;
     use std::sync::{Arc, Mutex};
 
     fn setup() -> (Lua, SharedPluginRegistry) {

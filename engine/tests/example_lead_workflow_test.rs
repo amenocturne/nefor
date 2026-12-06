@@ -130,7 +130,7 @@ fn workspace_manifest_initialization_uses_native_no_clobber() {
 fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
 
-    nefor::lua::bindings::install_json(lua, &nefor)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
 
     // nefor.fs — lead-workflow's `compute_data_root` + plan-file mkdir
     // call into this binding. We snapshot NEFOR_DATA_DIR from the env
@@ -139,7 +139,11 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let data_dir = std::env::var("NEFOR_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/var/empty/lead-workflow-test"));
-    nefor::lua::bindings::install_fs(lua, &nefor, nefor::paths::DataDir::new(data_dir))?;
+    nefor_lua_executor::lua::bindings::install_fs(
+        lua,
+        &nefor,
+        nefor_lua_executor::paths::DataDir::new(data_dir),
+    )?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;

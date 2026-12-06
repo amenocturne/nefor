@@ -6016,7 +6016,7 @@ fn assert_standalone_image_terminal(direct: bool) {
 
     let lua = mlua::Lua::new();
     let runtime = lua.create_table().unwrap();
-    nefor::lua::bindings::install_json(&lua, &runtime).unwrap();
+    nefor_lua_executor::lua::bindings::install_json(&lua, &runtime).unwrap();
     lua.globals().set("nefor", runtime).unwrap();
     let read: mlua::Function = lua.load(format!(
         "package.path = {path:?} .. ';' .. package.path; return require('libs.mag-run-result').read",

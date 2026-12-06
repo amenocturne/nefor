@@ -24,7 +24,7 @@ clap = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 mlua = { workspace = true }
-nefor = { path = "../../engine" }
+nefor-lua-executor = { path = "../../executor" }
 
 [lints]
 workspace = true

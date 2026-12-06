@@ -61,7 +61,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
 
     // nefor.json (real binding).
-    nefor::lua::bindings::install_json(lua, &nefor)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
 
     // nefor.log — silent no-ops.
     let log_tbl = lua.create_table()?;

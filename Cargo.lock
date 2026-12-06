@@ -1533,6 +1533,7 @@ dependencies = [
  "mag",
  "mlua",
  "nefor-launch",
+ "nefor-lua-executor",
  "nefor-protocol",
  "nefor-tui",
  "serde",
@@ -1561,6 +1562,23 @@ dependencies = [
  "anyhow",
  "thiserror 2.0.18",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "nefor-lua-executor"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "mlua",
+ "nefor-launch",
+ "nefor-protocol",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2833,7 +2851,7 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "mlua",
- "nefor",
+ "nefor-lua-executor",
  "nefor-plugin-sdk",
  "nefor-protocol",
  "serde_json",

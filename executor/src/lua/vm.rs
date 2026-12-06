@@ -19,9 +19,9 @@ use crate::lua::bindings::{
 use crate::lua::error::LuaError;
 use crate::lua::log::log_entry_to_lua_table;
 use crate::lua::mode::EngineMode;
-use crate::ncp::SharedPluginRegistry;
 use crate::paths::DataDir;
 use nefor_protocol::event_log::LogEntry;
+use nefor_protocol::spawn::SharedPluginRegistry;
 
 pub(crate) fn run_one_cooperative_task(
     lua: &Lua,
@@ -218,7 +218,7 @@ impl LuaHost {
         })
     }
 
-    pub(crate) fn invoke_runtime_callback_turn(
+    pub fn invoke_runtime_callback_turn(
         &self,
         callbacks: &mut bindings::process::RuntimeCallbackReceiver,
         first: bindings::process::RuntimeCallback,
@@ -430,7 +430,7 @@ impl LuaHost {
         Ok(())
     }
 
-    pub(crate) fn subscriptions_pending(&self, end: usize) -> bool {
+    pub fn subscriptions_pending(&self, end: usize) -> bool {
         self.subscription_registry()
             .next_entry()
             .is_some_and(|next| next < end)
@@ -440,7 +440,7 @@ impl LuaHost {
         self.subscriptions.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub(crate) fn dispatch_subscriptions<'a>(
+    pub fn dispatch_subscriptions<'a>(
         &self,
         end: usize,
         load_entries: impl FnOnce(std::ops::Range<usize>) -> std::borrow::Cow<'a, [LogEntry]>,
@@ -567,8 +567,8 @@ pub(super) fn new_composition_lua() -> Lua {
 mod tests {
     use super::*;
     use crate::lua::bindings::SendTarget;
-    use crate::ncp::PluginRegistry;
     use nefor_protocol::event_log::Origin;
+    use nefor_protocol::spawn::PluginRegistry;
     use nefor_protocol::{PluginName, Timestamp};
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -772,7 +772,7 @@ mod tests {
         fs::write(
             &config,
             concat!(
-                include_str!("../../tests/owned_lua_executor/local_surface.lua"),
+                include_str!("../../tests/fixtures/local_surface.lua"),
                 r#"
                 assert(nefor.fs.is_dir(NEFOR_CONFIG_DIR))
                 assert(nefor.runtime.argv[1] == "--literal" and nefor.runtime.argv[2] == "a b")

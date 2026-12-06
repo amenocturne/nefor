@@ -24,7 +24,7 @@ fn run_lua_test(lua: &Lua, path: &std::path::Path) {
 fn example_startup_parser_and_mode_application() {
     let lua = Lua::new();
     let nefor = lua.create_table().unwrap();
-    nefor::lua::bindings::install_json(&lua, &nefor).unwrap();
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
     lua.globals().set("nefor", nefor).unwrap();
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();

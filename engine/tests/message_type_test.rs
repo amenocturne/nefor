@@ -20,7 +20,7 @@ fn typed_actor_dispatch_over_core_runtime() -> mlua::Result<()> {
     let package: mlua::Table = lua.globals().get("package")?;
     package.set("path", format!("{}/?.lua", lua_root.display()))?;
     let nefor = lua.create_table()?;
-    nefor::lua::bindings::install_json(&lua, &nefor)?;
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor)?;
     lua.globals().set("nefor", nefor)?;
     lua.load(include_str!("../../tests/lua/nefor/actor_test.lua"))
         .set_name("tests/lua/nefor/actor_test.lua")

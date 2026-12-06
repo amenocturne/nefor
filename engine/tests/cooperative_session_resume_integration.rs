@@ -2,12 +2,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nefor::events::EventBus;
-use nefor::lua::bindings::EngineOps;
-use nefor::lua::LuaHost;
 use nefor::ncp::transport::Transport;
 use nefor::ncp::{Broker, BrokerOps, BrokerShared, PluginRegistry};
-use nefor::paths::DataDir;
+use nefor_lua_executor::events::EventBus;
+use nefor_lua_executor::lua::bindings::EngineOps;
+use nefor_lua_executor::lua::LuaHost;
+use nefor_lua_executor::paths::DataDir;
 use nefor_protocol::{Envelope, PluginName};
 use nefor_tui::engine::Engine as TuiEngine;
 use serde_json::{json, Map as JsonMap, Value as JsonValue};

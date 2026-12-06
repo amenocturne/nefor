@@ -32,7 +32,7 @@ da=$data/packages/da/tag-v0%2e3%2e0/bin
 mkdir -p "$prefix/bin" "$prefix/share/nefor/plugins" "$loader" "$runtime" "$da" \
     "$area/home" "$area/cwd" "$area/config" "$area/cache"
 cp "$classifier" "$da/da"
-cp "$release/nefor" "$release/nefor-private-broker" "$release/nefor-private-executor" "$prefix/bin/"
+cp "$release/nefor" "$release/nefor-private-broker" "$release/nefor-lua-executor" "$prefix/bin/"
 for bin in mock-plugin mag-plugin basic-tools git-worktree tool-gate nefor-connector; do
     cp "$release/$bin" "$prefix/share/nefor/plugins/"
 done
@@ -49,7 +49,7 @@ tui-driver session start --socket "$control" --artifacts-dir "$area/pty" \
     XDG_CONFIG_HOME="$area/config" XDG_DATA_HOME="$data" XDG_CACHE_HOME="$area/cache" \
     GIT_ALLOW_PROTOCOL=file FIXTURE_STOCK_CONFIG="$example" FIXTURE_RUNTIME="$runtime" \
     FIXTURE_TUI="$release/nefor-tui" FIXTURE_DATA="$data" FIXTURE_REVISION="$revision" \
-    FIXTURE_BROKER="$prefix/bin/nefor-private-broker" FIXTURE_EXECUTOR="$prefix/bin/nefor-private-executor" \
+    FIXTURE_BROKER="$prefix/bin/nefor-private-broker" FIXTURE_EXECUTOR="$prefix/bin/nefor-lua-executor" \
     FIXTURE_ENGINE="$prefix/bin/nefor" \
     "$release/examples/installed-detached-supervisor-fixture" >"$area/driver.log" 2>&1 &
 driver_pid=$!
@@ -76,7 +76,7 @@ for _ in $(seq 1 50); do
 done
 grep -q 'agentic_loop.request_completed' "$journal"
 broker=$(pids "$prefix/bin/nefor-private-broker" "$data")
-executor=$(pids "$prefix/bin/nefor-private-executor" "$data")
+executor=$(pids "$prefix/bin/nefor-lua-executor" "$data")
 tui=$(pids "$release/nefor-tui" "$example/chat/init.lua")
 test "$(ps -o ppid= -p "$executor" | tr -d ' ')" = "$broker"
 test "$(ps -o ppid= -p "$broker" | tr -d ' ')" = "$(ps -o ppid= -p "$tui" | tr -d ' ')"
@@ -91,13 +91,13 @@ submit paste "/resume $session"
 ui wait --idle 500 --timeout 5000
 wait_text 'Lua executor lost (OS signal 9).'
 test -z "$(pids "$prefix/bin/nefor-private-broker" "$data")"
-test -z "$(pids "$prefix/bin/nefor-private-executor" "$data")"
+test -z "$(pids "$prefix/bin/nefor-lua-executor" "$data")"
 test "$tui" = "$(pids "$release/nefor-tui" "$example/chat/init.lua")"
 cmp "$area/before.jsonl" "$journal"
 submit type "/resume $session"
 wait_text 'secret key is now'
 test "$tui" = "$(pids "$release/nefor-tui" "$example/chat/init.lua")"
-test -n "$(pids "$prefix/bin/nefor-private-executor" "$data")"
+test -n "$(pids "$prefix/bin/nefor-lua-executor" "$data")"
 submit paste '/quit'
 ui wait --exit --timeout 10000 > "$area/exit.json"
 jq -e '.ok and .exit_code == 0' "$area/exit.json" >/dev/null

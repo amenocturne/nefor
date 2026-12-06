@@ -183,7 +183,7 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     engine_tbl.set("now", now_fn)?;
 
     nefor_tbl.set("engine", engine_tbl)?;
-    nefor::lua::bindings::install_json(lua, &nefor_tbl)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor_tbl)?;
 
     // Stub `nefor.log` so the example agent modules' `nefor.log.info(...)`
     // diagnostic calls don't blow up at test time. Tests don't inspect

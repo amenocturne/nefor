@@ -62,16 +62,25 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
 
 fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
-    nefor::lua::bindings::install_json(lua, &nefor)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
 
     // nefor.fs — real binding, snapshotting NEFOR_DATA_DIR from the env
     // (test sets it before calling install_stub_nefor).
     let data_dir = std::env::var("NEFOR_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/var/empty/nefor-test-data"));
-    nefor::lua::bindings::install_fs(lua, &nefor, nefor::paths::DataDir::new(data_dir))?;
+    nefor_lua_executor::lua::bindings::install_fs(
+        lua,
+        &nefor,
+        nefor_lua_executor::paths::DataDir::new(data_dir),
+    )?;
     let (callback_tx, _callback_rx) = tokio::sync::mpsc::unbounded_channel();
-    nefor::lua::bindings::install_process(lua, &nefor, callback_tx, Default::default())?;
+    nefor_lua_executor::lua::bindings::install_process(
+        lua,
+        &nefor,
+        callback_tx,
+        Default::default(),
+    )?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
@@ -82,7 +91,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     nefor.set("log", log_tbl)?;
 
     let engine_tbl = lua.create_table()?;
-    nefor::lua::bindings::install_exec(lua, &engine_tbl)?;
+    nefor_lua_executor::lua::bindings::install_exec(lua, &engine_tbl)?;
     let send_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     engine_tbl.set("send", send_fn)?;
     let deliver_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;

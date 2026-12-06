@@ -18,7 +18,7 @@ fn repo_root() -> PathBuf {
 fn capability_tools_advertise_validate_and_forward() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("json");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("json");
     let log = lua.create_table().expect("log table");
     let no_op: Function = lua
         .create_function(|_, _: mlua::Variadic<Value>| Ok(()))

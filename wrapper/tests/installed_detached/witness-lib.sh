@@ -15,7 +15,7 @@ witness_signed_install() (
         (.binaries | length > 0 and all(to_entries[];
             (.key | test("^[A-Za-z0-9-]+$")) and (.value | test("^[a-f0-9]{64}$")))) and
         (if $schema == "nefor-private-source/split-v2" then
-            [.binaries["nefor-private-broker", "nefor-private-executor", "nefor-engine",
+            [.binaries["nefor-private-broker", "nefor-lua-executor", "nefor-engine",
                        "nefor-tui", "nefor-connector", "nefor-launcher"]] |
             all(. != null) and (unique | length == 6)
         else $schema == "nefor-private-source/argv-v1" end)

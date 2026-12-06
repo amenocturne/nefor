@@ -192,7 +192,7 @@ provenance and select this plan before calling it.
 
 For local macOS release fixtures, use one release directory containing the
 matched `nefor-private-broker` (built without default features),
-`nefor-private-executor`, `nefor`, and the matching mock plugin, MAG, basic
+`nefor-lua-executor`, `nefor`, and the matching mock plugin, MAG, basic
 tools, tool gate, and Git worktree binaries. Add the wrapper fixture, connector,
 watchdog, and TUI from a checkout with the supervisor change:
 

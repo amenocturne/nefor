@@ -28,8 +28,11 @@ fn read_only_tools_include_seam() {
     let lua = Lua::new();
     set_package_path(&lua).expect("set package.path");
     let fixture = tempfile::tempdir().expect("tool fixture");
-    install_test_nefor(&lua, nefor::paths::DataDir::new(fixture.path().into()))
-        .expect("install nefor fixture");
+    install_test_nefor(
+        &lua,
+        nefor_lua_executor::paths::DataDir::new(fixture.path().into()),
+    )
+    .expect("install nefor fixture");
     let skill_dir = fixture.path().join("skills/example");
     let workspace = fixture.path().join("workspace");
     std::fs::create_dir_all(&skill_dir).expect("skill directory");
@@ -69,10 +72,10 @@ fn read_only_tools_include_seam() {
     }
 }
 
-fn install_test_nefor(lua: &Lua, data_dir: nefor::paths::DataDir) -> mlua::Result<()> {
+fn install_test_nefor(lua: &Lua, data_dir: nefor_lua_executor::paths::DataDir) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
-    nefor::lua::bindings::install_json(lua, &nefor)?;
-    nefor::lua::bindings::install_fs(lua, &nefor, data_dir)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
+    nefor_lua_executor::lua::bindings::install_fs(lua, &nefor, data_dir)?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;

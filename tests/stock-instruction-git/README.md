@@ -2,8 +2,8 @@
 
 The focused `test-stock-instruction-git` recipe takes a directory of matching
 binaries, the actual pinned `da 0.3.0` executable and a prepared native Lua
-library tree. Build the Lua-free `nefor-private-broker`, the
-`nefor-private-executor` and `nefor` with the `private-executor` feature, and the
+library tree. Build the Lua-free `nefor-private-broker`, `nefor-lua-executor`,
+`nefor`, and the
 headless plugins from this checkout. Use locked offline builds. Run the recipe
 on Apple Silicon macOS.
 

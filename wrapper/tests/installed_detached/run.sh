@@ -19,7 +19,7 @@ for case in handoff loss; do
     /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*) (allow network* (local unix-socket)) (allow network* (remote unix-socket))' \
         env -i HOME="$area/home" PATH=/usr/bin:/bin TMPDIR="$socket_root" \
         FIXTURE_CASE="$case" FIXTURE_ENGINE="$release/nefor" FIXTURE_CONNECTOR="$release/nefor-connector" \
-        FIXTURE_BROKER="$release/nefor-private-broker" FIXTURE_EXECUTOR="$release/nefor-private-executor" \
+        FIXTURE_BROKER="$release/nefor-private-broker" FIXTURE_EXECUTOR="$release/nefor-lua-executor" \
         FIXTURE_DATA="$area/data" FIXTURE_REVISION="$revision" FIXTURE_JQ="$jq" \
         NEFOR_PRIVATE_EXECUTOR_REPORT="$area/data/ambient-report" NEFOR_PRIVATE_SESSION_REQUEST_ID=ambient \
         "$release/nefor-test-watchdog" --phase "$case" --timeout-seconds 25 --artifact-root "$area/watchdog" -- \

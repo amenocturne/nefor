@@ -58,10 +58,8 @@ use nefor_protocol::{
     frame::admit_frame,
 };
 
-use crate::ncp::{
-    executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd},
-    transport::{BoxedReader, BoxedWriter},
-};
+use crate::executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd};
+use nefor_protocol::frame::{BoxedReader, BoxedWriter};
 
 #[derive(Debug)]
 pub enum LuaExecutorEnd {
@@ -443,7 +441,7 @@ fn run_owner(
                         request_id: id,
                         name: name.as_str().into(),
                         command,
-                        foreground: terminal == crate::ncp::TerminalMode::Foreground,
+                        foreground: terminal == nefor_protocol::spawn::TerminalMode::Foreground,
                     }
                     .encode()
                 },

@@ -85,7 +85,8 @@ async fn standalone_sync_process_refusal_is_opt_in_and_pre_effect() {
         time::Duration,
     };
 
-    let executor = Path::new(env!("CARGO_BIN_EXE_nefor-private-executor"))
+    let executor = Path::new(env!("CARGO_BIN_EXE_nefor"))
+        .with_file_name("nefor-lua-executor")
         .canonicalize()
         .unwrap();
     let engine = Path::new(env!("CARGO_BIN_EXE_nefor"))
@@ -105,7 +106,7 @@ async fn standalone_sync_process_refusal_is_opt_in_and_pre_effect() {
         let command = vec![
             executor.to_str().unwrap().into(),
             "--private-executor-child-v1".into(),
-            env!("NEFOR_PRIVATE_REVISION").into(),
+            nefor_launch::version::PRIVATE_REVISION.into(),
             engine.to_str().unwrap().into(),
             root.to_str().unwrap().into(),
             root.to_str().unwrap().into(),

@@ -30,9 +30,6 @@ pub mod connection;
 #[cfg(feature = "embedded-lua")]
 mod embedded_lua;
 pub mod error;
-// The executor side of the stdio exchange; the broker never drives it.
-#[cfg(feature = "embedded-lua")]
-pub mod executor_stdio;
 #[cfg(unix)]
 #[doc(hidden)]
 pub mod private_broker;

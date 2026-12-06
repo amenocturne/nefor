@@ -87,6 +87,8 @@ fmt-check:
 # Core confidence set for engine, example Lua, and tool plumbing changes.
 test-fast:
     {{test_guard}} cargo test -p nefor --lib
+    {{test_guard}} cargo test -p nefor-lua-executor --lib
+    {{test_guard}} cargo test -p nefor-launch -p nefor-protocol --features nefor-protocol/io
     {{test_guard}} cargo test -p nefor --test conversation_manager_test
     {{test_guard}} cargo test -p nefor --test message_type_test
     {{test_guard}} cargo test -p nefor --test example_tool_gate_test
@@ -484,8 +486,6 @@ install-nefor channel="source" source_config="":
         if [[ -n "$private_revision" ]]; then
           NEFOR_BUILD_REVISION="$revision" cargo build -p nefor --release --locked --target-dir target \
             --no-default-features --features private-broker --bin nefor-private-broker
-          NEFOR_BUILD_REVISION="$revision" cargo build -p nefor --release --locked --target-dir target \
-            --features private-executor --bin nefor-private-executor
         fi
         mkdir -p "$repo/tmp"
         stage=$(mktemp -d "$repo/tmp/source-install.XXXXXX")
@@ -534,7 +534,7 @@ install-nefor channel="source" source_config="":
           for file in "$stage/private-bin/"*; do
             install -m 0755 "$file" "$LIBEXEC_BIN/$(basename "$file")"
           done
-          prune_libexec_bin $plugins nefor-engine nefor-connector nefor-launcher nefor-private-broker nefor-private-executor
+          prune_libexec_bin $plugins nefor-engine nefor-connector nefor-launcher nefor-private-broker nefor-lua-executor
           just install-example fresh "$PREFIX/bin/nefor" "$example"
           chmod -R u+w "$config"
           diff -r "$example" "$config"

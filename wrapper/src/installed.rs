@@ -21,7 +21,7 @@ const ABI: &[u8] = b"nefor-private-tui/v1\n";
 const INSTALLATION: &str = ".nefor-private-install.json";
 
 const BROKER: &str = "nefor-private-broker";
-const EXECUTOR: &str = "nefor-private-executor";
+const EXECUTOR: &str = "nefor-lua-executor";
 
 // The schema assigns executable roles to fixed names, never to descriptor paths.
 #[derive(Deserialize)]

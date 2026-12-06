@@ -77,7 +77,7 @@ fn deferred_mag_result_text() {
 fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
 
-    nefor::lua::bindings::install_json(lua, &nefor)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
 
     // nefor.fs — sessions module (transitively required) calls
     // nefor.fs.data_root() at load time. Capture NEFOR_DATA_DIR from
@@ -86,7 +86,11 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let data_dir = std::env::var("NEFOR_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/var/empty/agentic-workflow-test"));
-    nefor::lua::bindings::install_fs(lua, &nefor, nefor::paths::DataDir::new(data_dir))?;
+    nefor_lua_executor::lua::bindings::install_fs(
+        lua,
+        &nefor,
+        nefor_lua_executor::paths::DataDir::new(data_dir),
+    )?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;

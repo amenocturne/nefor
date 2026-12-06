@@ -18,19 +18,19 @@ mod unix {
         time::Duration,
     };
 
-    use nefor::{
+    use nefor::ncp::{
+        broker::{BrokerStopReason, ConfigBootFailure, ConfigBootRunError, ExecutorRunOutcome},
+        runner::spawn_plugin,
+        transport::{BoxedReader, BoxedWriter, ExitOutcome},
+        Broker, BrokerOps, BrokerShared, PluginKind, PluginRegistry, PluginSpec, TerminalMode,
+    };
+    use nefor_lua_executor::{
         events::EventBus,
+        executor_stdio::StdioEnd,
         lua::{
             bindings::{EngineOps, SendTarget},
             executor::{self, ExecutorConfig, LuaExecutorEnd},
             LuaHost,
-        },
-        ncp::{
-            broker::{BrokerStopReason, ConfigBootFailure, ConfigBootRunError, ExecutorRunOutcome},
-            executor_stdio::StdioEnd,
-            runner::spawn_plugin,
-            transport::{BoxedReader, BoxedWriter, ExitOutcome},
-            Broker, BrokerOps, BrokerShared, PluginKind, PluginRegistry, PluginSpec, TerminalMode,
         },
         paths::DataDir,
     };
@@ -789,12 +789,13 @@ Some("owned-child-deadline") => {
             let path = |value: &Path| value.to_str().unwrap().to_owned();
             let command = vec![
                 path(
-                    &Path::new(env!("CARGO_BIN_EXE_nefor-private-executor"))
+                    &Path::new(env!("CARGO_BIN_EXE_nefor"))
+                        .with_file_name("nefor-lua-executor")
                         .canonicalize()
                         .unwrap(),
                 ),
                 "--private-executor-child-v1".into(),
-                env!("NEFOR_PRIVATE_REVISION").into(),
+                nefor_launch::version::PRIVATE_REVISION.into(),
                 path(
                     &Path::new(env!("CARGO_BIN_EXE_nefor"))
                         .canonicalize()
@@ -2095,7 +2096,7 @@ Some("owned-child-deadline") => {
         let dir = tempfile::tempdir().unwrap();
         let source = format!(
             "{}\n{source}",
-            include_str!("owned_lua_executor/local_surface.lua")
+            include_str!("../../executor/tests/fixtures/local_surface.lua")
         );
         executor::run(
             Box::pin(reader),

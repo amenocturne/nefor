@@ -17,7 +17,7 @@ fn repo_root() -> PathBuf {
 fn public_modules_and_toolsets_render_from_configured_files() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json");
     lua.globals().set("nefor", nefor).expect("set nefor");
     let scratch = tempfile::tempdir().expect("scratch directory");
     lua.globals()

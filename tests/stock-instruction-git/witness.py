@@ -28,7 +28,7 @@ assert subprocess.check_output([classifier, '--version'], text=True).strip() == 
 prefix = area / 'prefix'
 bin_dir = prefix / 'bin'
 bin_dir.mkdir(parents=True)
-for name in ('nefor', 'nefor-private-broker', 'nefor-private-executor'):
+for name in ('nefor', 'nefor-private-broker', 'nefor-lua-executor'):
     shutil.copy2(bins / name, bin_dir)
 example = prefix / 'share/nefor/examples/nefor-agent'
 shutil.copytree(root / 'examples/nefor-agent', example)
@@ -113,7 +113,7 @@ def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
                            FIXTURE_LINKED_FILE=str(linked / 'sub/payload.txt'), FIXTURE_LINKED_DIR=str(linked / 'sub'))
     environment.update(extra or {})
     with (folder / 'report').open('wb') as report, (folder / 'stderr').open('wb') as err, (folder / 'stdout').open('wb') as out:
-        proc = subprocess.run([*run_local, bin_dir / 'nefor-private-broker', bin_dir / 'nefor-private-executor',
+        proc = subprocess.run([*run_local, bin_dir / 'nefor-private-broker', bin_dir / 'nefor-lua-executor',
                                '--private-executor-child-v1', revision, bin_dir / 'nefor', example, data,
                                '--', '--frontend', 'cli', '--format', 'json', '--prompt', 'translate hello to japanese'],
                               stdin=report, stdout=out, stderr=err, cwd=cwd, env=environment, timeout=35)

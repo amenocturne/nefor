@@ -12,8 +12,8 @@
 use std::path::PathBuf;
 
 use crate::cli::Cli;
-use nefor::paths::{ConfigDir, DataDir};
 use nefor_launch::log::LogDestination;
+use nefor_lua_executor::paths::{ConfigDir, DataDir};
 
 /// Typed errors produced during directory resolution.
 #[derive(Debug, thiserror::Error)]

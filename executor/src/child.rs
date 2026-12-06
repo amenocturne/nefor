@@ -6,13 +6,13 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{ensure, Context, Result};
-use nefor::{
+use crate::{
     lua::executor::{ExecutorConfig, LuaExecutorEnd},
     paths::DataDir,
 };
+use anyhow::{ensure, Context, Result};
 
-pub(super) fn run<F>(
+pub fn run<F>(
     start: impl FnOnce(PathBuf, Vec<String>, ExecutorConfig) -> F,
     runtime: &tokio::runtime::Runtime,
     engine_executable: PathBuf,
@@ -21,7 +21,7 @@ pub(super) fn run<F>(
     argv: &[String],
 ) -> Result<i32>
 where
-    F: std::future::Future<Output = Result<LuaExecutorEnd, nefor::lua::executor_child::ChildError>>,
+    F: std::future::Future<Output = Result<LuaExecutorEnd, crate::lua::executor_child::ChildError>>,
 {
     let end = runtime.block_on(start(
         config_dir.join("init.lua"),

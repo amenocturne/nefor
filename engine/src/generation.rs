@@ -1,14 +1,13 @@
 //! Private role dispatch; neither role is selected by the process environment.
 
 mod broker;
-mod child;
 
 use nefor_launch::launch::{self, CHILD};
 
 use std::env;
 
 use anyhow::{ensure, Context, Result};
-use nefor::paths::DataDir;
+use nefor_lua_executor::paths::DataDir;
 
 const BROKER: &str = "--private-generation-v1";
 
@@ -78,8 +77,8 @@ impl Entry {
             command.extend(self.args);
             broker::run_command(&runtime, command, output)
         } else {
-            child::run(
-                nefor::lua::executor_child::run,
+            nefor_lua_executor::child::run(
+                nefor_lua_executor::lua::executor_child::run,
                 &runtime,
                 engine_executable,
                 inputs.config,

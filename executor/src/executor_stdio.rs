@@ -12,10 +12,8 @@ use tokio::time::{sleep_until, timeout_at, Instant};
 
 pub mod matcher;
 
-use super::connection::run_framed_reader;
-
-use super::transport::{BoxedReader, BoxedWriter};
 use matcher::{AppendMatcher, BeginError};
+use nefor_protocol::executor_append::MAX_EXECUTOR_LINE_BYTES;
 use nefor_protocol::executor_append::{AppendOperation, AppendOutcome, RawAppend, UnknownReason};
 use nefor_protocol::executor_boot::{
     LogTailAdmission, LogTailOutcome, LogTailReceipt, LogTailRequest, RegisterOutcome,
@@ -34,6 +32,7 @@ use nefor_protocol::executor_shutdown::{
     ShutdownAdmission, ShutdownFinished, ShutdownRequest, ShutdownResponse, SHUTDOWN,
     SHUTDOWN_OUTCOME,
 };
+use nefor_protocol::frame::{read_frames, BoxedReader, BoxedWriter};
 use nefor_protocol::frame::{ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd};
 
 pub(crate) struct BootRequest {
@@ -327,7 +326,7 @@ impl ExecutorStdio {
         let config = boot.is_some();
         let connection = ConnectionId::next();
         let (tx, rx) = mpsc::channel(1);
-        let read = run_framed_reader(connection, reader, tx);
+        let read = read_frames(connection, reader, tx, true, MAX_EXECUTOR_LINE_BYTES);
         let drive = async {
             let mut rx = rx;
             if let Some((mut ready, mut boot_requests)) = boot {

@@ -103,12 +103,12 @@ fn the_example_agents_flags_classify_with_a_released_classifier() {
 
 fn install_real_exec(lua: &Lua) -> mlua::Result<()> {
     let nefor: Table = lua.globals().get("nefor")?;
-    nefor::lua::bindings::install_exec(lua, &nefor.get("engine")?)
+    nefor_lua_executor::lua::bindings::install_exec(lua, &nefor.get("engine")?)
 }
 
 fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
-    nefor::lua::bindings::install_json(lua, &nefor)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;

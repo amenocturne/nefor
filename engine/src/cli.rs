@@ -84,10 +84,10 @@ pub(crate) enum Command {
     },
 }
 
-// EngineMode lives in `nefor::lua::mode` so it can be referenced by the
+// EngineMode lives in `nefor_lua_executor::lua::mode` so it can be referenced by the
 // binding modules (which are part of the lib surface) without having
 // `cli` (binary-only) on their import path.
-pub(crate) use nefor::lua::mode::EngineMode;
+pub(crate) use nefor_lua_executor::lua::mode::EngineMode;
 
 /// Derive the engine mode from a parsed [`Cli`].
 pub(crate) fn engine_mode_from_cli(cli: &Cli) -> EngineMode {

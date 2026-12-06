@@ -5,8 +5,8 @@
 //! `Error` enum; [`NeforError`] aggregates them for the binary's return type.
 
 use crate::config::ConfigError;
-use nefor::lua::LuaError;
 use nefor::ncp::BrokerError;
+use nefor_lua_executor::lua::LuaError;
 
 /// Top-level error for the nefor binary.
 #[derive(Debug, thiserror::Error)]

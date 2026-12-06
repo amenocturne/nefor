@@ -11,7 +11,7 @@ pub(super) async fn example_agent_child() {
         .with_ansi(false)
         .with_max_level(tracing::Level::WARN)
         .init();
-    let result = nefor::lua::executor_child::run(
+    let result = nefor_lua_executor::lua::executor_child::run(
         init,
         args.collect(),
         ExecutorConfig {

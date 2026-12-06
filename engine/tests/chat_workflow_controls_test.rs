@@ -16,7 +16,7 @@ fn run_pure_chat_fixture(filename: &str) {
     let lua = Lua::new();
     // The controller loads the inspector, which uses the host envelope helpers.
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
@@ -174,7 +174,7 @@ fn usage_reset_display_contract() {
 fn conversation_projection_surface_contract() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
@@ -201,7 +201,7 @@ fn conversation_projection_surface_contract() {
 fn semantic_projection_oracle_contract() {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("create nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor global");
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();

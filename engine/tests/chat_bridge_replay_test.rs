@@ -64,7 +64,7 @@ fn setup() -> (Lua, Arc<Deliveries>) {
         )
         .unwrap();
     nefor.set("engine", engine).unwrap();
-    nefor::lua::bindings::install_json(&lua, &nefor).unwrap();
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
     lua.globals().set("nefor", nefor).unwrap();
 
     let lua_root = repo_root().join("lua");

@@ -2,15 +2,14 @@
 //! composition identity, not a command to invoke or the Lua ABI host.
 
 #[cfg(unix)]
-#[path = "../src/generation/child.rs"]
-mod child;
-#[cfg(unix)]
 use nefor_launch::{identity, launch, log};
+#[cfg(unix)]
+use nefor_lua_executor::child;
 
 #[cfg(unix)]
 fn run() -> anyhow::Result<i32> {
     use anyhow::ensure;
-    use nefor::paths::DataDir;
+    use nefor_lua_executor::paths::DataDir;
     use std::{env, path::Path};
 
     let args = launch::utf8_args(launch::private_args())?;
@@ -32,7 +31,7 @@ fn run() -> anyhow::Result<i32> {
         .enable_all()
         .build()?;
     child::run(
-        nefor::lua::executor_child::run_composition,
+        nefor_lua_executor::lua::executor_child::run_composition,
         &runtime,
         engine.to_path_buf(),
         inputs.config,

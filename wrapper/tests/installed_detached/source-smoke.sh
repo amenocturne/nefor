@@ -55,7 +55,7 @@ awk -v cmd="$bin/nefor-tui" '$3 == cmd && $4 == "--private-channel" {n++} END {e
 if [[ $schema == nefor-private-source/argv-v1 ]]; then
     awk -v bin="$bin" '$3 == bin "/nefor-engine" {engine++} $3 ~ /\/nefor-private-(broker|executor)$/ {split_role++} END {exit engine != 1 || split_role != 0}' "$area/processes"
 else
-    awk -v bin="$bin" '$3 == bin "/nefor-private-broker" {broker=$1; bn++} $3 == bin "/nefor-private-executor" {parent=$2; en++} END {exit !(bn == 1 && en == 1 && parent == broker)}' "$area/processes"
+    awk -v bin="$bin" '$3 == bin "/nefor-private-broker" {broker=$1; bn++} $3 == bin "/nefor-lua-executor" {parent=$2; en++} END {exit !(bn == 1 && en == 1 && parent == broker)}' "$area/processes"
 fi
 witness_ui paste 'the secret key is installed-source-pty'
 witness_ui key Enter

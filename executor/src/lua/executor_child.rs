@@ -30,7 +30,6 @@ pub async fn run(
 }
 
 /// Standalone composition entry with the same standard libraries as the public host.
-#[cfg(feature = "private-executor")]
 pub async fn run_composition(
     init: PathBuf,
     argv: Vec<String>,

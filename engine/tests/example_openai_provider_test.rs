@@ -749,7 +749,7 @@ fn provider_adapter_cancels_private_request_without_publishing_native_control() 
 
 fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
-    nefor::lua::bindings::install_json(lua, &nefor)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
 
     // log.* — no-op
     let log_tbl = lua.create_table()?;

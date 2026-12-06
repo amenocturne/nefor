@@ -30,7 +30,7 @@ for name in "${plugins[@]}"; do
   [[ $name =~ ^[a-zA-Z0-9-]+$ && ! -e "$stage/private-bin/$name" ]] || fail "invalid or duplicate plugin name: $name"
   install -m 0755 "$target/$name" "$stage/private-bin/$name"
 done
-for name in nefor-engine nefor-connector nefor-launcher nefor-private-broker nefor-private-executor; do
+for name in nefor-engine nefor-connector nefor-launcher nefor-private-broker nefor-lua-executor; do
   [[ ! -e "$stage/private-bin/$name" ]] || fail "unexpected plugin name: $name"
   build_name=$name
   if [[ $name == nefor-engine ]]; then build_name=nefor; fi

@@ -87,7 +87,7 @@ fn install_mocks(lua: &Lua, shared: std::sync::Arc<Shared>) -> mlua::Result<()> 
     engine_tbl.set("now", now_fn)?;
 
     nefor_tbl.set("engine", engine_tbl)?;
-    nefor::lua::bindings::install_json(lua, &nefor_tbl)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor_tbl)?;
 
     // Stub `nefor.log.*` — the libs themselves don't log, but loaded
     // dependencies (core.envelope, etc.) might.

@@ -32,9 +32,9 @@ fn lua_dir() -> PathBuf {
 ///   - `nefor.fs.*` (used at install time and for lockfile IO)
 fn install_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
-    nefor::lua::bindings::install_json(lua, &nefor)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
     let engine = lua.create_table()?;
-    nefor::lua::bindings::install_exec(lua, &engine)?;
+    nefor_lua_executor::lua::bindings::install_exec(lua, &engine)?;
     nefor.set("engine", engine)?;
     // pm's data_root() now delegates to `nefor.fs.data_root()` — capture
     // the resolved value from NEFOR_DATA_DIR (the DataDirGuard sets it
@@ -44,7 +44,11 @@ fn install_nefor(lua: &Lua) -> mlua::Result<()> {
     let data_dir_path = std::env::var("NEFOR_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/var/empty/nefor-pm-test-data"));
-    nefor::lua::bindings::install_fs(lua, &nefor, nefor::paths::DataDir::new(data_dir_path))?;
+    nefor_lua_executor::lua::bindings::install_fs(
+        lua,
+        &nefor,
+        nefor_lua_executor::paths::DataDir::new(data_dir_path),
+    )?;
     lua.globals().set("nefor", nefor)?;
     Ok(())
 }

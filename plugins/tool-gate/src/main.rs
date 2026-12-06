@@ -2043,7 +2043,7 @@ mod tests {
     fn production_lua() -> Lua {
         let lua = Lua::new();
         let nefor = lua.create_table().expect("nefor table");
-        nefor::lua::bindings::install_json(&lua, &nefor).expect("real json binding");
+        nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("real json binding");
 
         let log = lua.create_table().expect("log table");
         let no_op: Function = lua

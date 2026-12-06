@@ -1194,7 +1194,7 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
-    nefor::lua::bindings::install_json(lua, &nefor)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
 
     // nefor.fs — real binding, with data_dir captured from the env var
     // set by the test. Tests mutate NEFOR_DATA_DIR before calling
@@ -1203,7 +1203,11 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let data_dir = std::env::var("NEFOR_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/var/empty/nefor-test-data"));
-    nefor::lua::bindings::install_fs(lua, &nefor, nefor::paths::DataDir::new(data_dir.clone()))?;
+    nefor_lua_executor::lua::bindings::install_fs(
+        lua,
+        &nefor,
+        nefor_lua_executor::paths::DataDir::new(data_dir.clone()),
+    )?;
 
     // log.* — no-op
     let log_tbl = lua.create_table()?;

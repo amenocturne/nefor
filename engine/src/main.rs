@@ -37,12 +37,12 @@ use anyhow::Context as _;
 
 use crate::cli::{engine_mode_from_cli, runtime_argv_from_cli, EngineMode};
 use crate::error::NeforError;
-use nefor::events::EventBus;
-use nefor::lua::bindings::EngineOps;
-use nefor::lua::LuaHost;
 use nefor::ncp::{
     spawn_plugin, Broker, BrokerOps, BrokerShared, PluginRegistry, PluginSpec, SharedPluginRegistry,
 };
+use nefor_lua_executor::events::EventBus;
+use nefor_lua_executor::lua::bindings::EngineOps;
+use nefor_lua_executor::lua::LuaHost;
 
 #[cfg(unix)]
 mod generation;
@@ -263,7 +263,7 @@ async fn run_plugin_dispatch(
     // Bridge the binary's stdin into nefor.io.read_line. Done before
     // the broker takes ownership of the host so the read_line binding
     // sees the pump receiver before the cli function ever runs.
-    let stdin_rx = nefor::lua::bindings::spawn_stdin_pump();
+    let stdin_rx = nefor_lua_executor::lua::bindings::spawn_stdin_pump();
     host.attach_stdin_pump(stdin_rx);
 
     let mut broker = Broker::new(Arc::clone(&shared), host);

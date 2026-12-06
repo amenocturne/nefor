@@ -3451,11 +3451,11 @@ mod tests {
     #[cfg(all(unix, feature = "private-broker"))]
     include!("classifier_tests.rs");
     use super::*;
-    use crate::events::EventBus;
-    use crate::lua::bindings::{EngineOps, SendTarget};
-    use crate::lua::LuaHost;
     use crate::ncp::transport::Transport;
     use crate::ncp::PluginRegistry;
+    use nefor_lua_executor::events::EventBus;
+    use nefor_lua_executor::lua::bindings::{EngineOps, SendTarget};
+    use nefor_lua_executor::lua::LuaHost;
 
     #[test]
     fn boot_registration_keeps_caller_then_acceptance_order() {
@@ -3558,8 +3558,9 @@ mod tests {
         let bus = Arc::new(EventBus::new());
         let plugins = Arc::new(StdMutex::new(PluginRegistry::new()));
         let ops: Arc<dyn EngineOps> = Arc::new(BrokerOps::new(Arc::clone(shared)));
-        let data_dir =
-            crate::paths::DataDir::new(std::path::PathBuf::from("/var/empty/broker-test"));
+        let data_dir = nefor_lua_executor::paths::DataDir::new(std::path::PathBuf::from(
+            "/var/empty/broker-test",
+        ));
         let mut host = LuaHost::new(bus, plugins, ops, data_dir).expect("host ok");
         host.exec_str("init.lua", init_src).expect("exec init");
         host.cache_dispatch().expect("cache dispatch");

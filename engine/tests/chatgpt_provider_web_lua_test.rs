@@ -14,7 +14,7 @@ fn repo_root() -> PathBuf {
 fn lua_with_adapter() -> Lua {
     let lua = Lua::new();
     let nefor = lua.create_table().expect("nefor table");
-    nefor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).expect("install json binding");
     lua.globals().set("nefor", nefor).expect("set nefor");
     // Source-emitted results are recorded so tests can read what reached the bus.
     lua.load(
@@ -330,13 +330,22 @@ fn large_web_result_uses_generic_gate_persistence_with_retrievable_full_payload(
     let temp = tempfile::tempdir().expect("tempdir");
     let lua = lua_with_adapter();
     let nefor: Table = lua.globals().get("nefor").expect("nefor table");
-    nefor::lua::bindings::install_fs(&lua, &nefor, nefor::paths::DataDir::new(temp.path().into()))
-        .expect("install fs");
+    nefor_lua_executor::lua::bindings::install_fs(
+        &lua,
+        &nefor,
+        nefor_lua_executor::paths::DataDir::new(temp.path().into()),
+    )
+    .expect("install fs");
     let (callback_tx, _callback_rx) = tokio::sync::mpsc::unbounded_channel();
-    nefor::lua::bindings::install_process(&lua, &nefor, callback_tx, Default::default())
-        .expect("install process");
+    nefor_lua_executor::lua::bindings::install_process(
+        &lua,
+        &nefor,
+        callback_tx,
+        Default::default(),
+    )
+    .expect("install process");
     let engine: Table = nefor.get("engine").expect("engine table");
-    nefor::lua::bindings::install_exec(&lua, &engine).expect("install exec");
+    nefor_lua_executor::lua::bindings::install_exec(&lua, &engine).expect("install exec");
 
     let rewritten: Table = lua
         .load(

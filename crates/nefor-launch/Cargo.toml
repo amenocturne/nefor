@@ -11,3 +11,6 @@ description = "Private launch contract shared by the nefor engine and the Lua ex
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

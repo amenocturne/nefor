@@ -19,6 +19,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 futures = { workspace = true }
 mlua = { workspace = true, optional = true }
+nefor-lua-executor = { path = "../executor", optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"
@@ -28,8 +29,10 @@ sha2 = { version = "0.10", optional = true }
 
 [features]
 default = ["embedded-lua"]
-embedded-lua = ["dep:mlua", "dep:sha2"]
+embedded-lua = ["dep:mlua", "dep:nefor-lua-executor"]
 private-broker = ["dep:sha2"]
+# Also run the tests that launch the separately built `nefor-lua-executor`
+# (build it first with `cargo build -p nefor-lua-executor`).
 private-executor = ["embedded-lua"]
 full-tests = ["embedded-lua"]
 
@@ -37,13 +40,6 @@ full-tests = ["embedded-lua"]
 name = "nefor-private-broker"
 path = "private/broker.rs"
 required-features = ["private-broker"]
-test = false
-bench = false
-
-[[bin]]
-name = "nefor-private-executor"
-path = "private/executor.rs"
-required-features = ["private-executor"]
 test = false
 bench = false
 

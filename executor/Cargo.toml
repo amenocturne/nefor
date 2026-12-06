@@ -1,0 +1,34 @@
+[package]
+name = "nefor-lua-executor"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "nefor Lua executor — runs the Lua config as a peer of the engine over NCP stdio."
+
+[lib]
+name = "nefor_lua_executor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nefor-lua-executor"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+nefor-protocol = { path = "../crates/nefor-protocol", features = ["io"] }
+nefor-launch = { path = "../crates/nefor-launch" }
+mlua = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+serde_json = { workspace = true }
+libc = "0.2"
+sha2 = "0.10"
+tempfile = "3"
+
+[lints]
+workspace = true

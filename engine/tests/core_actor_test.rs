@@ -70,7 +70,7 @@ fn install_mocks(lua: &Lua, shared: std::sync::Arc<Shared>) -> mlua::Result<()> 
     engine_tbl.set("now", now_fn)?;
 
     nefor_tbl.set("engine", engine_tbl)?;
-    nefor::lua::bindings::install_json(lua, &nefor_tbl)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor_tbl)?;
 
     let log_tbl = lua.create_table()?;
     let no_op = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;

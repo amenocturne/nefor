@@ -11,8 +11,5 @@ fn main() {
     };
     if let Some(flag) = export_dynamic {
         println!("cargo:rustc-link-arg-bin=nefor={flag}");
-        if std::env::var_os("CARGO_FEATURE_PRIVATE_EXECUTOR").is_some() {
-            println!("cargo:rustc-link-arg-bin=nefor-private-executor={flag}");
-        }
     }
 }

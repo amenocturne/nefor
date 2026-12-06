@@ -19,8 +19,11 @@ fn repo_root() -> PathBuf {
 fn instruction_files_discovery() {
     let lua = Lua::new();
     let data = tempfile::tempdir().expect("data directory");
-    install_test_nefor(&lua, nefor::paths::DataDir::new(data.path().into()))
-        .expect("install nefor fixture");
+    install_test_nefor(
+        &lua,
+        nefor_lua_executor::paths::DataDir::new(data.path().into()),
+    )
+    .expect("install nefor fixture");
     set_package_path(&lua).expect("set package.path");
 
     let test_path = repo_root().join("tests/lua/instruction-files/discover_test.lua");
@@ -36,10 +39,10 @@ fn instruction_files_discovery() {
     }
 }
 
-fn install_test_nefor(lua: &Lua, data_dir: nefor::paths::DataDir) -> mlua::Result<()> {
+fn install_test_nefor(lua: &Lua, data_dir: nefor_lua_executor::paths::DataDir) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
-    nefor::lua::bindings::install_json(lua, &nefor)?;
-    nefor::lua::bindings::install_fs(lua, &nefor, data_dir)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
+    nefor_lua_executor::lua::bindings::install_fs(lua, &nefor, data_dir)?;
 
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
