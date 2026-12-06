@@ -1763,13 +1763,14 @@ import nefor
 import core.map.{}
 let resolver: fn(String) -> AuthoredModel = |model| => AuthoredModel.ResolvedModel(ResolvedModel {compaction_policy: disabled_compaction, provider: "test", model: model, reasoning_effort: no_reasoning_effort})
 let policies = [ToolApprovalPolicy.ReadOnly, ToolApprovalPolicy.Default]
-let config: fn(ToolApprovalPolicy) -> AgentConfig<String> = |policy| => AgentConfig<String> {model: "test", system: "", toolset: Toolset {policy: policy, tools: []}}
+let config: fn(ToolApprovalPolicy) -> AgentConfig<String> = |policy| => AgentConfig<String> {model: "test", system: "", toolset: Toolset {policy: policy, tools: ["lookup"]}}
 let configs = map(config, policies)
 let nodes = map(((|settings| => agent<String, String, TextAnswer>("worker", resolver, WorkerConfig<String> {agent: settings, workflow_start: WorkflowStart.Disabled})): fn(AgentConfig<String>) -> Node<String, core.types.Result<AgentError, TextAnswer>>), configs)
 artifact {configs: configs, actors: map(((|node| => get(node, "actors")): fn(Node<String, core.types.Result<AgentError, TextAnswer>>) -> List<nefor.graph.Actor>), nodes)}
 "#.replace("import core.map.{}", "import core.map.{}\nimport core.types.{}\nimport nefor.graph.{}").as_str(), json!({}));
     // The policy is one value from authoring to the actor that makes the
     // agent's tool calls: nothing normalizes or reinterprets it on the way.
+    // Only an agent with tools has that run-tool actor.
     for (index, name) in ["ReadOnly", "Default"].into_iter().enumerate() {
         let policy = json!({"constructor": name, "value": null});
         assert_eq!(result["configs"][index]["toolset"]["policy"], policy);
@@ -1803,7 +1804,7 @@ fn nefor_facade_exports_exact_authoring_allowlist() {
             Some(name.to_owned())
         })
         .collect();
-    let expected: std::collections::BTreeSet<_> = "Graph output add_edges compile_topology Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity compile_graph Into AgentConfig WorkerConfig WorkflowStart agent llm AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ToolCall ToolCalls ToolHandle tool_call tools ProviderInput TextAnswer ProviderError AgentErrorReason AgentError RetryGateConfig retry_gate RetryDecision node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** choose +++ sequence lift and_then >=> result_map_named result_map map_error_named map_error DynamicList traverse context Timeout ProcessExecParams exec ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
+    let expected: std::collections::BTreeSet<_> = "Graph output add_edges compile_topology Node NodeType NamedNode PortSpec InputPort OutputPort port node_type node subgraph whole_input whole_output wire_output input_alternative input_port output_port edge edge_into source identity compile_graph Into AgentConfig WorkerConfig WorkflowStart agent llm ModelPorts Round Cancelled GenerationSelection options NudgeRelease NudgeTiming PersonNudge nudges nudges_until_completion edge_case round_edge prompt_projection AuthoredModel ResolvedModel CompactionPolicy CompactionThresholds disabled_compaction ModelProfile model_profile OptionalReasoningEffort reasoning_effort no_reasoning_effort read_only_tools general_tools ToolApprovalPolicy Toolset ToolCall ToolCalls ToolHandle tool_call tools ProviderInput TextAnswer ProviderError AgentErrorReason AgentError RetryGateConfig retry_gate RetryDecision node_named rename compose >>> discard then *> keep_left before <* fanout &&& parallel *** choose +++ sequence lift and_then >=> result_map_named result_map map_error_named map_error DynamicList traverse context Timeout ProcessExecParams exec ShellScriptParams script ProcessExited ProcessSignaled ProcessTermination ProcessResult cwd CreateSpec OpenSpec Worktree WorktreeError create open join".split_whitespace().map(str::to_owned).collect();
     assert_eq!(actual, expected);
     for name in [
         "Task",
@@ -2134,7 +2135,7 @@ type Answer {answer: String}
 let thresholds = CompactionThresholds {soft_percent: 60.0, step_percent: 10.0, hard_percent: 90.0}
 let policy = CompactionPolicy.Thresholds(thresholds)
 let resolve: fn(String) -> AuthoredModel = |model| => AuthoredModel.ResolvedModel(ResolvedModel {provider: "p", model: model, reasoning_effort: no_reasoning_effort, compaction_policy: policy})
-let config = WorkerConfig<String> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<String> {model: "m", system: "", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: []}}}
+let config = WorkerConfig<String> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<String> {model: "m", system: "", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["lookup"]}}}
 let ordinary = agent<String, String, TextAnswer>("ordinary", resolve, config)
 let structured = agent<String, String, Answer>("structured", resolve, config)
 let dynamic = agent<String, String, DynamicList<Answer>>("dynamic", resolve, config)
@@ -2153,7 +2154,7 @@ artifact {ordinary: ordinary, structured: structured, dynamic: dynamic, relocate
         assert_eq!(model["params"]["value"]["compaction_policy"], policy);
         let tools = actors
             .iter()
-            .find(|actor| actor["id"] == format!("{key}.run-tool"))
+            .find(|actor| actor["id"] == format!("{key}.tools"))
             .unwrap();
         assert!(tools["params"]["value"].get("compaction_policy").is_none());
     }
