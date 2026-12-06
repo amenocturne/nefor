@@ -71,11 +71,19 @@ pub(super) async fn example_agent(tui: bool) {
         assert!(rows.next().is_none(), "duplicate {kind}");
         row
     };
-    if !tui {
-        let (completed_at, completed) = once("agentic_loop.request_completed");
+    let (completed_at, completed) = once("agentic_loop.request_completed");
+    assert!(completed["request_id"].is_string());
+    if tui {
+        // The TUI run also flushes for its own openings; the turn's completion
+        // must still be followed by the flush for that same request.
+        assert!(
+            bodies[completed_at + 1..].iter().any(|body| body["kind"] == "sessions.flush_done"
+                && body["request_id"] == completed["request_id"]),
+            "no flush for the completed TUI request"
+        );
+    } else {
         let (flushed_at, flushed) = once("sessions.flush_done");
         assert!(completed_at < flushed_at);
-        assert!(completed["request_id"].is_string());
         assert_eq!(completed["request_id"], flushed["request_id"]);
     }
     let plugins = [
@@ -163,7 +171,7 @@ function invoke_from_plugin_batch()
     return
   end
   if mode == 'loss' then os.exit(0) end
-  nefor.engine.shutdown { code = 0, reason = 'status fixture', grace_ms = (mode == 'forced' or mode == 'timeout') and 400 or 1000 }
+  nefor.engine.shutdown { code = 0, reason = 'status fixture', grace_ms = (mode == 'forced' or mode == 'timeout') and 250 or 1000 }
   if mode == 'abnormal' then os.exit(29) end
   if mode == 'absent' then os.exit(0) end
   if mode == 'timeout' then while true do end end

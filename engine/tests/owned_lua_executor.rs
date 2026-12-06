@@ -428,11 +428,7 @@ Some("owned-child-deadline") => {
                         Duration::from_secs(2)
                     },
                     delivery_capacity: NonZeroUsize::new(8).unwrap(),
-                    shutdown_grace: if mode == "shutdown-real" || mode == "shutdown-native-eof" {
-                        Duration::from_secs(1)
-                    } else {
-                        Duration::from_millis(250)
-                    },
+                    shutdown_grace: Duration::from_millis(250),
                 },
             )
         };

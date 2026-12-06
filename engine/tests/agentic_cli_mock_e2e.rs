@@ -3131,7 +3131,9 @@ fn cold_cli_rejects_bad_jsonl_without_opening_a_session() {
             "{}\n{original}",
             r#"
 do
-  -- Keep unrelated boot traffic (including tool registration) in the shared trace.
+  -- Record only what a rejected resume must not produce: session lifecycle,
+  -- prompt submission, completion requests and replayed rows. Unrelated boot
+  -- traffic such as tool registration is left out so one rejection is exact.
   local open = io.open
   local function record(body)
     local f = assert(open("cold-resume-trace.jsonl", "a"))
