@@ -57,6 +57,12 @@ nefor.bus.on_entry(function(row)
             finished = a.status, missing = b.status, losses = losses,
             finished_body = a.canonical_body, missing_body = b.canonical_body,
         }
-        if body.kind == 'engine.plugin_process_terminated' then verify() end
+        if body.kind == 'engine.plugin_process_terminated' then
+            -- By the time the lead folds the exit, MAG is no longer a recipient.
+            for _, peer in ipairs(nefor.engine.plugins()) do
+                assert(peer ~= 'mag', 'MAG still listed when its exit is folded')
+            end
+            verify()
+        end
     end
 end)
