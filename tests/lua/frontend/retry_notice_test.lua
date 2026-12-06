@@ -26,11 +26,11 @@ nefor = {
     end,
   },
   bus = { on_fold = function(callback) fold = callback end, on_event = function() end },
-  process = { spawn = function(spec)
-    assert(spec.cmd == 'connector' and spec.args[1] == 'channel')
-    return { write_stdin = function(_, line)
+  process = { connect_unix_lines = function(channel)
+    assert(channel == 'channel')
+    return function(line)
       private[#private + 1] = decode(line:sub(1, -2)); return true
-    end }
+    end
   end },
 }
 local notices = require('frontend.retry_notice')
@@ -134,7 +134,7 @@ end
 -- Private delivery shares live admission, keeps deferred neighbor order, and
 -- never hands the retry report (or its diagnostics) to the connector.
 require('frontend.example_agent').install {
-  command = 'connector', channel = 'channel', provider_peers = providers, tool_gate = 'gate',
+  channel = 'channel', provider_peers = providers, tool_gate = 'gate',
   validate_import = error, shutdown = error,
   sessions = { producer_id = function() return 'recorder' end, current_id = function() return 's' end },
 }

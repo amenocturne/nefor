@@ -324,17 +324,17 @@ do
   }
   nefor.log = { error = error }
   nefor.bus = { on_fold = function(callback) fold = callback end, on_event = function() end }
-  nefor.process = { spawn = function(spec)
-    assert(spec.cmd == 'fixture-connector' and spec.args[1] == 'fixture-channel')
-    ingress = spec.on_stdout
-    return { write_stdin = function(_, line)
+  nefor.process = { connect_unix_lines = function(channel, receive)
+    assert(channel == 'fixture-channel')
+    ingress = receive
+    return function(line)
       assert(line:sub(-1) == string.char(10))
       queued[#queued + 1] = line:sub(1, -2)
       return true
-    end }
+    end
   end }
   local prepare_engine = require('frontend.example_agent').install {
-    command = 'fixture-connector', channel = 'fixture-channel',
+    channel = 'fixture-channel',
     tool_gate = 'fixture-gate', provider_peers = {}, expected_opening = opening.body,
     validate_import = error, shutdown = error,
     sessions = {
