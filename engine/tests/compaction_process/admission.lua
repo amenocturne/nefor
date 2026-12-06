@@ -19,7 +19,7 @@ local function image_admission(reader, sessions)
   -- Base64 size for a 4 MiB read_image payload: even three copies exceed 16 MiB.
   local data = string.rep("a", 5592405) .. "A=="
   local media = { type = "media", media_type = "image/png", filename = "fixture.png", data = data }
-  local completion, canonical, settlement, requested, ready, provider_ready
+  local completion, canonical, settlement, requested, ready, provider_ready, live_lane
   local occurrences = require("libs.conversation-manager.image-occurrences").new()
   local function seed()
     local function append(id, kind, fields)
@@ -50,18 +50,21 @@ local function image_admission(reader, sessions)
   actor.spawn { name = "image-admission-driver", receive_msg = function(entry)
     local env = nefor.json.decode(entry.payload)
     local b = env.body
-    local source_occurrence = occurrences:observe(b, env.from)
+    -- One evidence lane per process phase. In the resume phase it also folds
+    -- the replayed rows, which is enough for this driver's single image.
+    live_lane = live_lane or { requests = {}, routes = {}, actions = {}, pending = {} }
+    local source_occurrence = occurrences:observe(live_lane, b, env.from)
     if source_occurrence and not b.fact.sequence then canonical = #entry.payload + 1 end
     if b.kind == "conversation.fact.rejected" and b.image_acceptance then
       assert(b.code == "sequence_manager_owned")
-      assert(not occurrences:reject(b))
+      assert(not occurrences:reject(live_lane, b))
     end
     if b.kind == "sessions.session_start" then
       session_id = b.session_id
       if not resuming then seed() end
     elseif b.kind == "conversation.fact.recorded" and b.event.event_id == "media" then
       assert(b.event.result.data == nil and #entry.payload < 4096)
-      assert(assert(occurrences:resolve(b)).result.data == data)
+      assert(assert(occurrences:resolve(live_lane, b)).result.data == data)
     elseif b.kind == "conversation.projection.delta" and b.conversation_id == conversation_id then
       if b.change.kind == "tool_result_recorded" then
         settlement = #entry.payload + 1
