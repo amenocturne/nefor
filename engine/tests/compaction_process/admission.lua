@@ -243,7 +243,7 @@ return function(service)
         and op.status == "pending" and op.trigger == "manual")
       compaction_delta = b.change.request_id
     elseif b.kind == "conversation.projection.delta" and b.change.kind == "context_compaction_completed" then
-      assert((model_case or recovery_case) and not compaction_completed and b.conversation_id == conversation_id
+      assert((model_case or recovery_case or facet_case) and not compaction_completed and b.conversation_id == conversation_id
         and b.change.request_id == compaction_id and b.change.request_id == compaction_delta)
       compaction_completed = b.change.request_id
     elseif b.kind == "conversation.fact.recorded" and b.event.event_id == "seed/done" then

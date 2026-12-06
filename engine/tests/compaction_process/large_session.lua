@@ -159,7 +159,8 @@ function M.start(reader)
         assert(not committed and b.conversation_id == conversation_id and c.request_id == pending and not c.context)
         committed = c.request_id
       end
-    elseif b.kind == "conversation.context.request" and committed and not refresh_id then
+    elseif b.kind == "conversation.context.request" and committed and not refresh_id
+        and b.request_id:match("^conversation%-context%-") then
       assert(b.view == "model" and b.conversation_id == conversation_id)
       refresh_id = b.request_id
     elseif b.kind == "conversation.context.snapshot" and refresh_id and b.request_id == refresh_id then
