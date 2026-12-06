@@ -371,16 +371,42 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
 
     let temp_root = std::env::temp_dir().join(format!("mag-corpus-{}", std::process::id()));
     fs::create_dir_all(&temp_root).expect("create MAG corpus temp directory");
-    let synthetic = libraries
+    // A top-level convenience module such as `nefor` re-exports names like
+    // `nefor.llm` that share a path with its child modules, so the two cannot be
+    // imported into one scope. Each compiles in its own entrypoint, as consumers
+    // use it.
+    let library_names = libraries
         .iter()
-        .map(|path| format!("import {}.{{}}", module_name(&lib_root, path)))
-        .chain(std::iter::once(
-            "nefor.artifact.delta(nefor.graph.delta([], [], [], []))".to_owned(),
-        ))
+        .map(|path| module_name(&lib_root, path))
+        .collect::<Vec<_>>();
+    let is_parent = |name: &String| {
+        !name.contains('.')
+            && library_names
+                .iter()
+                .any(|other| other.starts_with(&format!("{name}.")))
+    };
+    let delta = "nefor.artifact.delta(nefor.graph.delta([], [], [], []))";
+    let synthetic = library_names
+        .iter()
+        .filter(|name| !is_parent(name))
+        .map(|name| format!("import {name}.{{}}"))
+        .chain(std::iter::once(delta.to_owned()))
         .collect::<Vec<_>>()
         .join("\n");
     fs::write(temp_root.join("all-libraries.mag"), synthetic)
         .expect("write synthetic MAG library entrypoint");
+    let parents = library_names
+        .iter()
+        .filter(|name| is_parent(name))
+        .cloned()
+        .collect::<Vec<_>>();
+    for (index, parent) in parents.iter().enumerate() {
+        fs::write(
+            temp_root.join(format!("parent-library-{index}.mag")),
+            format!("import {parent}.{{}}\nimport nefor.artifact.{{}}\nimport nefor.graph.{{}}\n{delta}"),
+        )
+        .expect("write synthetic MAG parent library entrypoint");
+    }
 
     let mut child = spawn_mag(&temp_root).await;
     let mut stdin = child.stdin.take().expect("mag stdin");
@@ -424,6 +450,23 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         Some("mag.loaded"),
         "shipped MAG libraries failed to compile: {library_result:#?}"
     );
+    for (index, parent) in parents.iter().enumerate() {
+        let id = format!("corpus-parent-library-{index}");
+        let parent_result = load(
+            &mut reader,
+            &mut stdin,
+            &id,
+            &temp_root,
+            Path::new(&format!("parent-library-{index}.mag")),
+            &module_roots,
+        )
+        .await;
+        assert_eq!(
+            parent_result.get("kind").and_then(Value::as_str),
+            Some("mag.loaded"),
+            "shipped MAG library {parent} failed to compile: {parent_result:#?}"
+        );
+    }
 
     fs::write(
         temp_root.join("task-source.mag"),
@@ -1188,7 +1231,38 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         );
     }
 
-    for (index, path) in test_programs.iter().enumerate() {
+    // Some test programs read the tool arguments their harness writes as
+    // `args.json` (`mag_plugin_full` writes `{}`); supply the same data here.
+    let test_data_root = temp_root.join("test-program-data");
+    fs::create_dir_all(&test_data_root).expect("create test program data directory");
+    fs::write(test_data_root.join("args.json"), "{}").expect("write test program args");
+    let mut test_program_roots = module_roots.clone();
+    test_program_roots.push(test_data_root);
+    // `idle-typed-run.mag` evaluates to a record of artifacts that its harness
+    // compiles through the library API. MAG only loads a program or delta, so
+    // reaching that check proves the source compiled and evaluated. Any other
+    // test program returning a record still fails.
+    const NOT_AN_ENVELOPE: &str = "MAG requires a nefor.mag program or delta envelope";
+    let artifact_records = [root.join("plugins/mag/tests/fixtures/idle-typed-run.mag")];
+    // Acceptance splices these into `model-node/main.mag` or expects their
+    // build errors, so they are not standalone programs.
+    let acceptance_parts = [
+        "bad-feedback.mag",
+        "missing-feedback.mag",
+        "missing-staged-answer.mag",
+        "project-answer.mag",
+        "split-ports.mag",
+    ]
+    .map(|name| {
+        root.join("plugins/mag/tests/fixtures/model-node")
+            .join(name)
+    });
+    let mut failed_programs = Vec::new();
+    for (index, path) in test_programs
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| !acceptance_parts.contains(path))
+    {
         let directory = path.parent().expect("test program directory");
         let entry = path.strip_prefix(directory).expect("test program name");
         let result = load(
@@ -1197,16 +1271,21 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             &format!("corpus-test-program-{index}"),
             directory,
             entry,
-            &module_roots,
+            &test_program_roots,
         )
         .await;
-        assert_eq!(
-            result.get("kind").and_then(Value::as_str),
-            Some("mag.loaded"),
-            "integration test program {} failed to compile: {result:#?}",
-            path.display()
-        );
+        let loaded = result.get("kind").and_then(Value::as_str) == Some("mag.loaded");
+        let evaluated = artifact_records.contains(path)
+            && result.get("message").and_then(Value::as_str) == Some(NOT_AN_ENVELOPE);
+        if !loaded && !evaluated {
+            failed_programs.push(format!("{}: {result:#?}", path.display()));
+        }
     }
+    assert!(
+        failed_programs.is_empty(),
+        "integration test programs failed to compile:\n{}",
+        failed_programs.join("\n")
+    );
 
     for (index, path) in fixtures.iter().enumerate() {
         let expected = fs::read_to_string(path.with_extension("error"))
