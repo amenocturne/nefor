@@ -117,11 +117,10 @@ impl CapabilityBridge {
             }
             Some(TOOL_INVOKE) if is_provider_invoke(&body) => self.translate_provider_invoke(body),
             Some(TOOL_INVOKE) => {
-                if self.file_source.is_some()
-                    && body
-                        .get("args")
-                        .and_then(Value::as_object)
-                        .is_some_and(|request| request.contains_key(RETIRED_MARKER))
+                if body
+                    .get("args")
+                    .and_then(Value::as_object)
+                    .is_some_and(|request| request.contains_key(RETIRED_MARKER))
                 {
                     return Err(REJECTION);
                 }
