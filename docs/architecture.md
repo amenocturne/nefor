@@ -635,6 +635,12 @@ not engine or Lua policy, and there is no custom-PEM configuration surface.
 
 ### Opt-in standalone Lua executor
 
+The Lua executor is its own crate (`executor/`, binary `nefor-lua-executor`).
+It shares the executor stdio codec, line framing and plugin spawn specs with
+the engine through `nefor-protocol`, and the private launch contract (build
+identity, argv, executable checks, logging) through `nefor-launch`; it does
+not depend on the engine crate.
+
 The standalone private broker used by the opt-in source installation takes an explicit child command:
 `<executor> --private-executor-child-v1 <revision> <engine> <config> <data> -- <lua argv…>`.
 The caller stages and vets the binaries and sets the cwd and environment. The

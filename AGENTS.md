@@ -6,9 +6,11 @@ Agent harness substrate. Pure string-bus engine + separate-process plugins (NCP 
 
 ## Layout
 
-- `engine/` — direct and embedded engine entries plus the private standalone broker and Lua executor. The broker owns transport and the canonical in-memory log; the selected Lua host owns composition dispatch.
+- `engine/` — the broker (transport and the canonical in-memory log), the private standalone broker entry, and the embedded `nefor` entry that still links the Lua host in-process until that path is removed.
+- `executor/` — the Lua executor (`nefor-lua-executor`): Lua VMs, the actor runtime, the `nefor.*` API a config sees, and its owned NCP stdio client. Owns composition dispatch; reaches the engine only over that stdio connection. In-process Lua test targets live in `executor/tests/`.
 - `wrapper/` — supervises terminal generations and selects the matched standalone pair on the opt-in installed route.
-- `crates/nefor-protocol/` — shared NCP envelope and system-body types, including private engine and wrapper contracts.
+- `crates/nefor-protocol/` — shared NCP envelope and system-body types, including private engine and wrapper contracts, the executor stdio codec, line framing and plugin spawn specs shared by the engine and the executor.
+- `crates/nefor-launch/` — private launch contract shared by the engine and the executor: build identity, private argv, executable identity checks and log setup.
 - `plugins/nefor-tui/` — declarative TUI plugin (Rust): reconciler + line-diff renderer + Lua VM + 15 layout primitives. Hosts the chat surface as a Lua composition (`examples/nefor-agent/chat/init.lua`).
 - `plugins/generic-provider/` — passive type-registry hub for provider types such as `ProviderRequest`, `ProviderInput`, and `ChatHistory`. The tool wire types (`ToolCalls`, `ToolResults`) are declared in `lua/libs/generic-tool/`.
 - `plugins/openai-provider/` — generic OpenAI-compatible provider. The compositor uses request-scoped `<prefix>.completion.request` and `<prefix>.completion.event` messages. Configurable base URL + model. Declares `Into` against `generic-provider` types.
