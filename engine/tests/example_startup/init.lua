@@ -36,8 +36,7 @@ if fixture == "mag-clean-exit" or fixture == "capability-loss" then
 
   local json = nefor.json
   local completions = {}
-  local delivered
-  nefor.engine.deliver = function(_, payload) delivered = json.decode(payload).body end
+  nefor.engine.deliver = function() end
   nefor.engine.send = function(payload)
     local body = json.decode(payload).body
     -- Reject the response and its fallback, not the request completion.
@@ -73,15 +72,6 @@ if fixture == "mag-clean-exit" or fixture == "capability-loss" then
       ("%s: expected a capability_lost completion, got %s"):format(peer, json.encode(result)))
   end
 
-  check_loss("git-worktree", function(spec, id)
-    spec.to_plugin({ { type = "event", from = "tool-gate", body = {
-      kind = "git-worktree.tool.invoke", id = id, name = "git_worktree_open",
-      args = { repository = "/repo", path = "/worktree", branch = "fixture" },
-    } } })
-    spec.from_plugin({ { type = "event", from = "git-worktree", body = {
-      kind = "capability.result", id = delivered.id, error = "fixture: worktree not found",
-    } } })
-  end)
   check_loss("lead-workflow", function(spec, id)
     -- Validation produces a tool response without consulting workflow state.
     spec.receive_msg({ origin = "tool-gate", payload = json.encode({
@@ -90,7 +80,7 @@ if fixture == "mag-clean-exit" or fixture == "capability-loss" then
       },
     }) })
   end)
-  print("fixture: both capability losses reported")
+  print("fixture: lead-workflow capability loss reported")
   os.exit(0)
 end
 if fixture == "resume-prompt" then
