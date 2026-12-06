@@ -193,7 +193,7 @@ Major boundaries get their own versioned artifact (spec, combinator laws, capabi
 - `docs/plugin-authoring.md` — people writing plugins.
 - `docs/glossary.md` — anyone wanting a fast term lookup.
 - `docs/principles.md` — contributors editing anything in the repo.
-- `CLAUDE.md` / `AGENTS.md` — AI agents working in this repo.
+- `AGENTS.md` — AI agents working in this repo.
 - `README.md` — humans landing on the repo.
 
 When a file's audience drifts, split it.

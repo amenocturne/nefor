@@ -61,7 +61,7 @@ informational; no code change is needed for that path. Paths are repo-relative.
 | --- | --- |
 | `.github/workflows/release.yml` | Keep unchanged. |
 | `CHANGELOG.md` | Keep and update: Remove the old plan-gate claim. |
-| `CLAUDE.md` | Keep and update: Remove the retired virtual CLI description. |
+| `AGENTS.md` | Keep and update: Remove the retired virtual CLI description. |
 | `README.md` | Keep unchanged. |
 | `crates/nefor-mag/benches/mag_compile.rs` | Keep unchanged. |
 | `crates/nefor-mag/benches/support/cache_scenarios.rs` | Keep unchanged. |
