@@ -5,10 +5,6 @@
 //! NCP messages brokered by [`crate::ncp`] instead. This bus is for engine
 //! subsystems (Lua VM, scheduler hooks) that share a process.
 
-#![allow(unused_imports)]
-
 pub mod bus;
 
-pub use bus::{
-    EventBus, EventHandler, EventName, EventPayload, SubscriptionId, SHUTDOWN, STARTUP, TICK,
-};
+pub use bus::{EventBus, EventHandler, EventName, EventPayload, SubscriptionId, SHUTDOWN, TICK};

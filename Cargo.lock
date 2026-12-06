@@ -1565,12 +1565,23 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "mlua",
+ "nefor-mag-bench-support",
  "pretty_assertions",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.18",
  "toml",
+]
+
+[[package]]
+name = "nefor-mag-bench-support"
+version = "0.4.0"
+dependencies = [
+ "nefor-mag",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

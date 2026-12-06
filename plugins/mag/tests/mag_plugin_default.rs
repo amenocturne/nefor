@@ -492,6 +492,10 @@ pub mod kernel {
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
 
+fn artifact_modification(artifact: &Value) -> Result<Value, String> {
+    artifact_program(artifact).map(|program| program.initial)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

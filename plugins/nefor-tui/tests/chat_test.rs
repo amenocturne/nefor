@@ -41,7 +41,9 @@ use serde_json::{json, Map as JsonMap, Value as JsonValue};
 mod chat_harness;
 
 fn ensure_test_data_home() {
-    chat_harness::ensure_test_data_home();
+    if std::env::var_os("NEFOR_DATA_DIR").is_none() {
+        std::env::set_var("NEFOR_DATA_DIR", chat_harness::default_test_data_home());
+    }
 }
 
 fn chat_lua_source() -> String {
@@ -49,7 +51,39 @@ fn chat_lua_source() -> String {
 }
 
 fn canonical_chat_lua_source_for_config(config_dir: &std::path::Path) -> String {
-    chat_harness::canonical_chat_lua_source_for_config(config_dir)
+    let data_home = std::env::var_os("NEFOR_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| chat_harness::default_test_data_home().to_path_buf());
+    let root = chat_harness::repository_root();
+    let source = std::fs::read_to_string(root.join("examples/nefor-agent/chat/init.lua"))
+        .expect("read canonical chat entry");
+    format!(
+        r#"
+        local real_getenv = os.getenv
+        local overrides = {{
+          NEFOR_DATA_DIR = {data:?},
+          NEFOR_CONFIG_DIR = {config:?},
+          NEFOR_EXAMPLE_CONFIG_DIR = {config:?},
+          NEFOR_EXAMPLE_CHAT_DIR = {chat:?},
+          NEFOR_LOCAL_DIR = {repo:?},
+          NEFOR_TUI_LUA_DIR = {tui:?},
+          NEFOR_LUA_DIR = {lua:?},
+        }}
+        os.getenv = function(name)
+          if name == "NEFOR_DEFAULT_PROVIDER" or name == "NEFOR_DEFAULT_MODEL" then return nil end
+          if overrides[name] ~= nil then return overrides[name] end
+          return real_getenv(name)
+        end
+        os.execute = function() return true end
+        {source}
+        "#,
+        data = data_home.display().to_string(),
+        config = config_dir.display().to_string(),
+        chat = root.join("examples/nefor-agent/chat").display().to_string(),
+        repo = root.display().to_string(),
+        tui = root.join("plugins/nefor-tui/lua").display().to_string(),
+        lua = root.join("lua").display().to_string(),
+    )
 }
 
 fn load_chat_scenario(engine: &mut Engine) {
@@ -57,11 +91,27 @@ fn load_chat_scenario(engine: &mut Engine) {
 }
 
 fn render_str(engine: &mut Engine) -> String {
-    chat_harness::render_str(engine)
+    engine
+        .render_if_dirty()
+        .expect("render")
+        .map(|bytes| String::from_utf8(bytes).expect("ansi is utf-8"))
+        .unwrap_or_default()
+}
+
+fn dispatch_event_from(engine: &mut Engine, source: &str, body: JsonValue) {
+    let map: JsonMap<String, JsonValue> = body.as_object().expect("event body").clone();
+    engine
+        .dispatch_envelope_from(&map, source)
+        .expect("dispatch event");
 }
 
 fn dispatch_event(engine: &mut Engine, body: JsonValue) {
-    chat_harness::dispatch_event(engine, body);
+    let source = match body.get("kind").and_then(JsonValue::as_str) {
+        Some("mag.run_started") => "mag",
+        Some("chat.instruction.notice") => "engine",
+        _ => "test",
+    };
+    dispatch_event_from(engine, source, body);
 }
 
 fn load_private_chat_scenario(engine: &mut Engine) {
@@ -112,7 +162,7 @@ fn fixture_session_start(engine: &mut Engine, session: &str) {
 }
 
 fn inject_recorder_frame(engine: &mut Engine, body: JsonValue) {
-    chat_harness::dispatch_event_from(engine, "sessions", body);
+    dispatch_event_from(engine, "sessions", body);
 }
 
 fn fixture_session_end(engine: &mut Engine, session: &str) {
@@ -141,7 +191,10 @@ fn accept_new_session(engine: &mut Engine, old: &str, new: &str, request_id: &st
 }
 
 fn activate_conversation(engine: &mut Engine, conversation_id: &str) {
-    chat_harness::activate_conversation(engine, conversation_id);
+    dispatch_event(
+        engine,
+        json!({ "kind": "conversation.active.changed", "conversation_id": conversation_id }),
+    );
 }
 
 #[derive(Clone)]
@@ -2072,7 +2125,7 @@ fn mag_overflow_discards_the_queued_row_and_leaves_turn_controls_idle() {
     assert!(before.contains("discarded-follow-up"), "{before}");
     assert!(before.contains("[thinking...]"), "{before}");
 
-    chat_harness::dispatch_event_from(
+    dispatch_event_from(
         &mut engine,
         "example-agent",
         json!({
@@ -2623,7 +2676,7 @@ fn session_acquisition_is_single_flight_and_releases_on_acceptance_or_failure() 
         json!({ "kind": "input.submit", "value": "/resume missing" }),
     );
     let missing_request = take_private_switch(&mut engine, Some("missing"));
-    chat_harness::dispatch_event_from(
+    dispatch_event_from(
         &mut engine,
         "frontend",
         json!({ "kind": "frontend.switch_preflight_rejected", "producer_id": "replacement-recorder", "session_id": "missing",
@@ -13619,7 +13672,7 @@ fn startup_input_thinks_until_pre_dispatch_catalog_error() {
     let mut engine = Engine::new(120, 30).expect("engine");
     load_chat_scenario(&mut engine);
     let _ = render_str(&mut engine);
-    chat_harness::dispatch_event_from(
+    dispatch_event_from(
         &mut engine,
         "startup",
         json!({"kind":"chat.input.submit",

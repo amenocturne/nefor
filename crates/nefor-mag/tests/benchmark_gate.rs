@@ -1,9 +1,5 @@
-#[allow(dead_code)]
-#[path = "../benches/bench_support.rs"]
-mod bench_support;
-
-use bench_support::*;
 use nefor_mag::profile::OperationCounters;
+use nefor_mag_bench_support::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;

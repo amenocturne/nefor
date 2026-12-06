@@ -113,12 +113,6 @@ pub struct LuaHost {
     /// — including any synthetic `Engine::advance_time` offset tests
     /// install. No Lua-side `os.time()` round-trip; one source of truth.
     now_ms: Arc<AtomicU64>,
-    /// Per-scrollable-key geometry caches for `tui.virtual_scroll_prepare`.
-    /// Separate from the reconciled instance state — the geo cache is
-    /// purely a Lua-side helper for virtual-scroll widgets that estimate
-    /// heights on the Lua side and delegate the math to Rust.
-    #[allow(dead_code)]
-    geo_caches: Arc<Mutex<HashMap<String, GeoCache>>>,
     /// Terminal dimensions the engine writes after each resize.
     /// Lua reads via `tui.dimensions()`.
     term_width: Arc<AtomicU16>,
@@ -146,7 +140,7 @@ impl LuaHost {
             Arc::clone(&scroll_positions),
             Arc::clone(&emit_queue),
             Arc::clone(&now_ms),
-            Arc::clone(&geo_caches),
+            geo_caches,
             Arc::clone(&term_width),
             Arc::clone(&term_height),
         )?;
@@ -192,7 +186,6 @@ impl LuaHost {
             scroll_positions,
             emit_queue,
             now_ms,
-            geo_caches,
             term_width,
             term_height,
         })

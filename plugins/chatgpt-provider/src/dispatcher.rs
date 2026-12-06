@@ -4106,10 +4106,6 @@ async fn run_turn(
         let mut iterations: u32 = 0;
         let mut final_text = String::new();
         let mut final_reasoning = String::new();
-        // Every loop path assigns this before break; the initial value
-        // is unused but the linter can't see that across the loop,
-        // so suppress the false positive.
-        #[allow(unused_assignments)]
         let mut final_finish_reason: Option<String> = None;
         // The failure detail of an errored turn, threaded into the terminal
         // chat.complete.result so its single consumer sees why the round died

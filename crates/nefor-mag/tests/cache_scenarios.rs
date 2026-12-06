@@ -1,11 +1,6 @@
-#[allow(dead_code)]
-#[path = "../benches/bench_support.rs"]
-mod bench_support;
-#[allow(dead_code)]
-#[path = "../benches/support/cache_scenarios.rs"]
-mod cache_scenarios;
+use nefor_mag_bench_support as bench_support;
 
-use cache_scenarios::*;
+use bench_support::cache_scenarios::*;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -69,7 +64,7 @@ fn artifact_only_baseline_scenarios_report_only_cold_compilations() {
         if definition.name == "cold-shipped-lead-turn" {
             continue;
         }
-        let sample = run_sample(&root, &definition.name);
+        let sample = run_sample(&root, &definition.name, load_runtime_contracts);
         assert!(
             sample.compile_profile.total_duration_ns > 0,
             "{}",
@@ -91,7 +86,12 @@ fn artifact_only_baseline_scenarios_report_only_cold_compilations() {
 
 #[test]
 fn repeat_setup_is_outside_the_single_profiled_target_operation() {
-    let (samples, raw_batch_ns) = run_batch(&source_root(), "identical-repeat-module-chain", 2);
+    let (samples, raw_batch_ns) = run_batch(
+        &source_root(),
+        "identical-repeat-module-chain",
+        2,
+        load_runtime_contracts,
+    );
     assert_eq!(samples.len(), 2);
     for sample in &samples {
         assert_eq!(sample.session_stats.file_compile_requests, 2);
@@ -112,7 +112,11 @@ fn repeat_setup_is_outside_the_single_profiled_target_operation() {
 
 #[test]
 fn identical_failure_is_recomputed_without_caching() {
-    let sample = run_sample(&source_root(), "identical-repeat-broken-module");
+    let sample = run_sample(
+        &source_root(),
+        "identical-repeat-broken-module",
+        load_runtime_contracts,
+    );
     assert_eq!(sample.session_stats.file_compile_requests, 2);
     assert_eq!(sample.session_stats.failed_compilations, 2);
     assert_eq!(sample.session_stats.cold_compilations, 2);
@@ -122,7 +126,7 @@ fn identical_failure_is_recomputed_without_caching() {
 #[test]
 fn worker_compatibility_rejects_protocol_and_catalog_mismatch() {
     let definition = definitions().remove(0);
-    let sample = run_sample(&source_root(), &definition.name);
+    let sample = run_sample(&source_root(), &definition.name, load_runtime_contracts);
     let manifest = CacheScenarioManifest {
         definition_fingerprint: definition_fingerprint(&definition),
         definition,
@@ -162,6 +166,6 @@ fn worker_compatibility_rejects_protocol_and_catalog_mismatch() {
 #[test]
 fn project_storage_preserves_every_catalog_scenario() {
     for definition in definitions() {
-        run_project_sample(&source_root(), &definition.name);
+        run_project_sample(&source_root(), &definition.name, load_runtime_contracts);
     }
 }

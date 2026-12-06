@@ -1521,7 +1521,6 @@ fn spawn_turn(
 
             // Outcome used to emit `stream.end`.
             let mut final_text = String::new();
-            #[allow(unused_assignments)]
             let mut final_finish_reason: Option<String> = None;
             let mut final_tool_calls: Vec<ToolCall> = Vec::new();
             // Reasoning trace for `chat.complete.result`.

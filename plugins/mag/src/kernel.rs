@@ -300,28 +300,6 @@ impl LuaHost {
         }
     }
 
-    /// Create the run's kernel context (inventory, router, modlog, observer)
-    /// and emit `mag.run_started`. Run identity is injected, never ambient
-    /// (docs/ir.md). The outcome carries the stale run ids the kernel reaped
-    /// at the session boundary; a duplicate live `run_id` rejects.
-    #[cfg(all(test, feature = "full-tests"))]
-    pub fn begin_run(
-        &self,
-        run_id: &str,
-        run_name: &str,
-        session_id: Option<&str>,
-    ) -> Result<BeginRunOutcome, MagError> {
-        self.begin_run_with_metadata(RunMetadata {
-            run_id,
-            run_name,
-            session_id,
-            principal: None,
-            conversation_id: None,
-            model_snapshot: None,
-            parent_run_id: None,
-        })
-    }
-
     pub fn begin_run_with_metadata(
         &self,
         run: RunMetadata<'_>,
@@ -389,22 +367,6 @@ impl LuaHost {
         let f: Function = self.kernel.get("preflight_program")?;
         let res: Table = f.call::<Table>((initial, operations, execution, binding))?;
         apply_outcome(&res)
-    }
-
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub fn start(&self, run_id: &str, modification: &JsonValue) -> Result<ApplyOutcome, MagError> {
-        self.start_program(run_id, modification, &[])
-    }
-
-    #[cfg(test)]
-    pub fn start_program(
-        &self,
-        run_id: &str,
-        modification: &JsonValue,
-        operations: &[JsonValue],
-    ) -> Result<ApplyOutcome, MagError> {
-        self.start_bound_program(run_id, modification, operations, None)
     }
 
     pub fn start_bound_program(

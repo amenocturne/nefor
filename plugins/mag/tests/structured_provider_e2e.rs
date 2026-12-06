@@ -25,6 +25,8 @@ use tokio::time::timeout;
 
 #[path = "support/canonical_conversation.rs"]
 mod canonical_conversation;
+#[path = "support/canonical_conversation_service.rs"]
+mod canonical_conversation_service;
 mod support;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(90);
@@ -261,7 +263,7 @@ async fn next_provider_request_with_facts(
     reader: &mut BufReader<ChildStdout>,
     provider: &str,
     stdin: &mut ChildStdin,
-    manager: &mut canonical_conversation::CanonicalConversation,
+    manager: &mut canonical_conversation_service::CanonicalConversation,
 ) -> (Map<String, Value>, Vec<Value>) {
     let mut facts = Vec::new();
     loop {
@@ -665,7 +667,7 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
     )
     .await;
 
-    let mut manager = canonical_conversation::CanonicalConversation::new(match kind {
+    let mut manager = canonical_conversation_service::CanonicalConversation::new(match kind {
         ProviderKind::OpenAi => "openai-provider",
         ProviderKind::ChatGpt => "chatgpt-provider",
     });

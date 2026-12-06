@@ -31,9 +31,6 @@ use crate::ncp::SharedPluginRegistry;
 pub struct LuaHost {
     lua: Lua,
     bus: Arc<EventBus>,
-    /// Held to keep the `Arc` alive for Lua closures that captured a clone.
-    #[allow(dead_code)]
-    plugins: SharedPluginRegistry,
     /// Registry key for the global `dispatch` function, populated by
     /// [`LuaHost::cache_dispatch`] after `init.lua` runs. `None` until
     /// then; [`LuaHost::invoke_dispatch`] errors with
@@ -107,7 +104,7 @@ impl LuaHost {
         install_nefor_surface(
             &lua,
             Arc::clone(&bus),
-            Arc::clone(&plugins),
+            plugins,
             Arc::clone(&engine_ops),
             Arc::clone(&subscriptions),
             EngineMode::Serve,
@@ -121,7 +118,6 @@ impl LuaHost {
         Ok(Self {
             lua,
             bus,
-            plugins,
             dispatch: None,
             invoke_from_plugin: None,
             invoke_from_plugin_batch: None,
@@ -248,7 +244,6 @@ impl LuaHost {
     }
 
     /// Borrow the inner Lua VM. Exposed for follow-up bindings and tests.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn lua(&self) -> &Lua {
         &self.lua
     }
@@ -306,7 +301,6 @@ impl LuaHost {
     }
 
     /// Load and execute an in-memory Lua source string under a synthetic name.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn exec_str(&self, name: &str, source: &str) -> Result<(), LuaError> {
         let name_buf = std::path::PathBuf::from(name);
         match self.lua.load(source).set_name(name).exec() {
@@ -600,7 +594,7 @@ fn install_nefor_surface(
     nefor.set("version", env!("NEFOR_VERSION"))?;
     bindings::install_engine(lua, &nefor, Arc::clone(&engine_ops), cooperative_tasks)?;
     bindings::install_events(lua, &nefor, Arc::clone(&bus))?;
-    bindings::fs::install_fs(lua, &nefor, data_dir)?;
+    bindings::install_fs(lua, &nefor, data_dir)?;
     bindings::install_json(lua, &nefor)?;
     bindings::install_log(lua, &nefor)?;
     bindings::install_process(lua, &nefor, runtime_callbacks, runtime_processes)?;

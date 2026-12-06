@@ -113,7 +113,6 @@ fn open_verified_append(
 /// at startup — without re-evaluating env vars on the Lua side (which
 /// historically drifted: Lua-side helpers invented a `NEFOR_DATA_HOME`
 /// the Rust resolver doesn't know about).
-#[allow(dead_code)]
 pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Result<()> {
     let fs_tbl = lua.create_table()?;
 

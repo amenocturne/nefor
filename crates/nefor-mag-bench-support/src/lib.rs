@@ -1,3 +1,8 @@
+//! Report, gate, and cache-scenario support for the `mag_compile` benchmark,
+//! shared with the tests that check its statistics and gate decisions.
+
+pub mod cache_scenarios;
+
 use nefor_mag::error::MagError;
 use nefor_mag::profile::{CompileProfile, OperationCounters, PhaseDurations};
 use serde::{Deserialize, Serialize};
@@ -1167,7 +1172,6 @@ fn source_identity(report: &Report) -> SourceIdentity {
     }
 }
 
-#[allow(dead_code)]
 pub fn identities_gate_compatible(left: &ReportIdentity, right: &ReportIdentity) -> bool {
     left.report_schema_version == right.report_schema_version
         && left.workload_catalog_version == right.workload_catalog_version
@@ -1176,11 +1180,6 @@ pub fn identities_gate_compatible(left: &ReportIdentity, right: &ReportIdentity)
         && left.oracle_fingerprint == right.oracle_fingerprint
         && left.profiler_schema_version == right.profiler_schema_version
         && left.statistics_policy_version == right.statistics_policy_version
-}
-
-#[allow(dead_code)]
-pub fn reports_gate_compatible(baseline: &Report, candidate: &Report) -> bool {
-    compatibility_failures(baseline, candidate).is_empty()
 }
 
 fn compatibility_failures(baseline: &Report, candidate: &Report) -> Vec<String> {
@@ -1849,7 +1848,6 @@ pub fn observations_match(left: &SemanticOutcome, right: &SemanticOutcome) -> bo
     left == right
 }
 
-#[allow(dead_code)]
 pub fn next_escalation_sample_count(current: usize, inconclusive: bool) -> Option<usize> {
     if !inconclusive {
         return None;

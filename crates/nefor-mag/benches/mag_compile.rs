@@ -1,10 +1,6 @@
-mod bench_support;
-#[path = "support/cache_scenarios.rs"]
-mod cache_scenarios;
-
-use bench_support::*;
-use cache_scenarios::*;
 use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
+use nefor_mag_bench_support::cache_scenarios::*;
+use nefor_mag_bench_support::*;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -399,7 +395,7 @@ fn cache_worker_main(args: &[String]) -> Result<(), String> {
     validate_embedded_build_source(&source_identity)?;
     let executable_identity =
         executable_identity(&std::env::current_exe().map_err(|error| error.to_string())?)?;
-    let cases = manifests(&root);
+    let cases = manifests(&root, load_runtime_contracts);
     let hello = CacheWorkerHello {
         protocol_version: CACHE_SCENARIO_PROTOCOL_VERSION.into(),
         catalog_version: CACHE_SCENARIO_CATALOG_VERSION.into(),
@@ -421,8 +417,12 @@ fn cache_worker_main(args: &[String]) -> Result<(), String> {
             .iter()
             .find(|case| case.definition_fingerprint == request.scenario_fingerprint)
             .ok_or("missing cache scenario")?;
-        let (samples, raw_batch_ns) =
-            run_batch(&root, &manifest.definition.name, request.batch_count);
+        let (samples, raw_batch_ns) = run_batch(
+            &root,
+            &manifest.definition.name,
+            request.batch_count,
+            load_runtime_contracts,
+        );
         let response = CacheWorkerResponse {
             sequence: request.sequence,
             scenario_name: manifest.definition.name.clone(),

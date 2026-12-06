@@ -2183,72 +2183,97 @@ fn unpack_operations(operations: &mut [Value]) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(dead_code)]
-#[derive(Clone, Debug, serde::Deserialize)]
+// Shape-only schemas: deserializing validates stored topology, and no field is
+// read afterwards, so every field carries a leading underscore.
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ActorEndpointValue { id: ActorId }
-
-#[allow(dead_code)]
-#[derive(Clone, Debug, serde::Deserialize)]
-#[serde(tag = "constructor", content = "value", deny_unknown_fields)]
-enum Endpoint { ActorEndpoint(ActorEndpointValue) }
-
-#[allow(dead_code)]
-#[derive(Clone, Debug, serde::Deserialize)]
-#[serde(transparent)]
-struct ActorId(String);
-
-#[allow(dead_code)]
-#[derive(Clone, Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredPort {
-    endpoint: Endpoint,
-    #[serde(rename = "type")]
-    semantic_type: Value,
-    type_id: String,
-    wire: String,
+struct ActorEndpointValue {
+    #[serde(rename = "id")]
+    _id: String,
 }
 
-#[allow(dead_code)]
-#[derive(Clone, Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BoundaryLeaf { port: StoredPort, steps: Vec<Value> }
+#[derive(serde::Deserialize)]
+enum EndpointConstructor {
+    ActorEndpoint,
+}
 
-#[allow(dead_code)]
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Flow { steps: Vec<Value> }
+struct Endpoint {
+    #[serde(rename = "constructor")]
+    _constructor: EndpointConstructor,
+    #[serde(rename = "value")]
+    _value: ActorEndpointValue,
+}
 
-#[allow(dead_code)]
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredPort {
+    #[serde(rename = "endpoint")]
+    _endpoint: Endpoint,
+    #[serde(rename = "type")]
+    _semantic_type: Value,
+    #[serde(rename = "type_id")]
+    _type_id: String,
+    #[serde(rename = "wire")]
+    _wire: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundaryLeaf {
+    #[serde(rename = "port")]
+    _port: StoredPort,
+    #[serde(rename = "steps")]
+    _steps: Vec<Value>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Flow {
+    #[serde(rename = "steps")]
+    _steps: Vec<Value>,
+}
+
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredBoundary {
     #[serde(rename = "type")]
-    semantic_type: Value,
-    type_id: String,
-    leaves: Vec<BoundaryLeaf>,
-    through: Vec<Flow>,
+    _semantic_type: Value,
+    #[serde(rename = "type_id")]
+    _type_id: String,
+    #[serde(rename = "leaves")]
+    _leaves: Vec<BoundaryLeaf>,
+    #[serde(rename = "through")]
+    _through: Vec<Flow>,
 }
 
-#[allow(dead_code)]
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TopologyRoute {
-    id: String,
-    from: StoredPort,
-    to: StoredPort,
-    transforms: Vec<Value>,
+    #[serde(rename = "id")]
+    _id: String,
+    #[serde(rename = "from")]
+    _from: StoredPort,
+    #[serde(rename = "to")]
+    _to: StoredPort,
+    #[serde(rename = "transforms")]
+    _transforms: Vec<Value>,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, serde::Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TopologyMessage {
-    to: StoredPort,
-    transforms: Vec<Value>,
-    semantic_type: Value,
-    semantic_type_id: String,
-    content: Value,
+    #[serde(rename = "to")]
+    _to: StoredPort,
+    #[serde(rename = "transforms")]
+    _transforms: Vec<Value>,
+    #[serde(rename = "semantic_type")]
+    _semantic_type: Value,
+    #[serde(rename = "semantic_type_id")]
+    _semantic_type_id: String,
+    #[serde(rename = "content")]
+    _content: Value,
 }
 
 fn validate_topology_shapes(modification: &Value, context: &str) -> Result<(), String> {
@@ -2382,12 +2407,6 @@ fn artifact_delta(artifact: &Value) -> Result<Value, String> {
     unpack_modification(&mut delta, "mag.apply delta")?;
     validate_topology_shapes(&delta, "mag.apply delta")?;
     Ok(delta)
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn artifact_modification(artifact: &Value) -> Result<Value, String> {
-    artifact_program(artifact).map(|program| program.initial)
 }
 
 /// Terminal run reply on success: status, the declared boundary result INLINE

@@ -7,7 +7,11 @@ use nefor_tui::engine::Engine;
 fn chat_lua_loads_and_renders_initial_frame() {
     let mut engine = Engine::new(80, 24).expect("engine");
     chat_harness::load_chat_scenario(&mut engine);
-    let out = chat_harness::render_str(&mut engine);
+    let out = engine
+        .render_if_dirty()
+        .expect("render")
+        .map(|bytes| String::from_utf8(bytes).expect("ansi is utf-8"))
+        .unwrap_or_default();
     assert!(
         out.contains("mock-model"),
         "initial statusline should show configured default model: {out:?}"

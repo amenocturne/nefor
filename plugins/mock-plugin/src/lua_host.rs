@@ -87,7 +87,7 @@ impl LuaHost {
     }
 
     /// Borrow the underlying Lua VM. Clones are cheap (Arc-like).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn lua(&self) -> &Lua {
         &self.inner.lua
     }

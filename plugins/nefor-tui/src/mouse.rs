@@ -398,12 +398,6 @@ impl SelectionRange {
     }
 }
 
-/// Whether a description carries a user-supplied `key`. Used in tests.
-#[allow(dead_code)]
-pub(crate) fn user_key(desc: &WidgetDescription) -> Option<&str> {
-    desc.user_key()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

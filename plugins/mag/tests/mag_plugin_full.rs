@@ -14,6 +14,46 @@ mod error {
 pub mod kernel {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/kernel.rs"));
 
+    impl LuaHost {
+        /// Create the run's kernel context (inventory, router, modlog, observer)
+        /// and emit `mag.run_started`. Run identity is injected, never ambient
+        /// (docs/ir.md). The outcome carries the stale run ids the kernel reaped
+        /// at the session boundary; a duplicate live `run_id` rejects.
+        pub fn begin_run(
+            &self,
+            run_id: &str,
+            run_name: &str,
+            session_id: Option<&str>,
+        ) -> Result<BeginRunOutcome, MagError> {
+            self.begin_run_with_metadata(RunMetadata {
+                run_id,
+                run_name,
+                session_id,
+                principal: None,
+                conversation_id: None,
+                model_snapshot: None,
+                parent_run_id: None,
+            })
+        }
+
+        pub fn start(
+            &self,
+            run_id: &str,
+            modification: &JsonValue,
+        ) -> Result<ApplyOutcome, MagError> {
+            self.start_program(run_id, modification, &[])
+        }
+
+        pub fn start_program(
+            &self,
+            run_id: &str,
+            modification: &JsonValue,
+            operations: &[JsonValue],
+        ) -> Result<ApplyOutcome, MagError> {
+            self.start_bound_program(run_id, modification, operations, None)
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -4377,6 +4417,10 @@ nefor.artifact.compile_graph(operation)"#;
 }
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
+
+fn artifact_modification(artifact: &Value) -> Result<Value, String> {
+    artifact_program(artifact).map(|program| program.initial)
+}
 
 #[cfg(test)]
 mod tests {

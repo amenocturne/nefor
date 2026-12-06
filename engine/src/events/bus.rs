@@ -22,8 +22,6 @@
 //! Unsubscribing during dispatch, likewise, does not cancel an already-
 //! scheduled handler within the same emit.
 
-#![allow(dead_code)]
-
 use std::any::Any;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,9 +30,6 @@ use std::sync::{Arc, Mutex};
 // Lifecycle events carried by the internal bus. Post-NCP the bus is
 // engine-internal only (plugins never see it); terminal input/resize events
 // live in whichever plugin owns the terminal, not here.
-
-/// Lifecycle event: binary finished startup, plugins loaded.
-pub const STARTUP: &str = "startup";
 
 /// Lifecycle event: binary is about to exit cleanly.
 pub const SHUTDOWN: &str = "shutdown";

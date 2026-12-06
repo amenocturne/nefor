@@ -432,20 +432,6 @@ impl Broker {
         )
     }
 
-    /// Read the exit code requested by `nefor.engine.shutdown`. Returns 0 if
-    /// no exit was requested (e.g. broker exited because all plugins
-    /// disconnected). Used by the CLI dispatch path to propagate the
-    /// requested code to `std::process::exit`.
-    #[allow(dead_code)]
-    pub fn requested_exit_code(&self) -> i32 {
-        if self.exit_fired.load(std::sync::atomic::Ordering::SeqCst) {
-            self.exit_code_slot
-                .load(std::sync::atomic::Ordering::SeqCst)
-        } else {
-            0
-        }
-    }
-
     pub fn queue_process_fact(&mut self, plugin: PluginName, outcome: ExitOutcome) {
         self.queue_engine_envelope(process_fact_body(plugin.as_str().to_owned(), outcome));
     }

@@ -44,13 +44,11 @@ impl std::fmt::Display for LuaSourceLocation {
 /// pre-populated list. Every binding that can fail has a variant that carries
 /// the fact it failed *and* enough context for the user to fix it.
 ///
-/// Some variants (`InvalidEventName`, `MissingHandler`, `InvalidLogLevel`,
-/// `Other`) are the Rust-side classification of errors the bindings raise
-/// into Lua via `mlua::Error::runtime(...)`. They're produced by
+/// Some variants (`InvalidEventName`, `MissingHandler`, `Other`) are the
+/// Rust-side classification of errors the bindings raise into Lua via
+/// `mlua::Error::runtime(...)`. They're produced by
 /// [`LuaError::classify_runtime_error`] when a binding error escapes back
-/// into Rust — the `classify_*` path may only be exercised from tests in
-/// this commit, but the variant set is the stable public contract callers
-/// branch on, so the enum is `#[allow(dead_code)]` until more callers arrive.
+/// into Rust.
 #[derive(Debug, thiserror::Error)]
 pub enum LuaError {
     /// Construction of the [`mlua::Lua`] state itself failed. Rare — usually
@@ -98,17 +96,6 @@ pub enum LuaError {
     MissingHandler {
         /// The API surface that rejected the call, e.g. `"nefor.events.on"`.
         kind: &'static str,
-    },
-
-    /// `nefor.log.<level>(...)` was called with an unknown level. This is
-    /// currently unreachable from Lua since we install one Lua function per
-    /// level, but exists as a defensive variant for future dynamic-level
-    /// paths (e.g., a plugin-level dispatch from a string).
-    #[allow(dead_code)]
-    #[error("invalid log level {got:?}")]
-    InvalidLogLevel {
-        /// What was passed.
-        got: String,
     },
 
     /// `init.lua` loaded but did not define a global `dispatch` function.
@@ -173,7 +160,6 @@ impl LuaError {
     /// and bubbles back to Rust (e.g., via `load_init`), this helper turns
     /// it back into the typed variant the rest of the binary can branch on.
     /// Unmatched shapes fall through to [`LuaError::Other`].
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn classify_runtime_error(err: mlua::Error) -> LuaError {
         let msg = match &err {
             mlua::Error::RuntimeError(m) => m.clone(),

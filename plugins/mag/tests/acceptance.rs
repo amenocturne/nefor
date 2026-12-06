@@ -52,11 +52,11 @@ use tokio::process::Child;
 
 #[path = "support/canonical_conversation.rs"]
 mod canonical_conversation;
-// Fact-round collection is used by lead_turn; acceptance observes raw events.
-#[allow(dead_code)]
+#[path = "support/canonical_conversation_service.rs"]
+mod canonical_conversation_service;
 #[path = "support/regression_conversation_process.rs"]
 mod regression_conversation_process;
-use regression_conversation_process::ProcessReader;
+use regression_conversation_process::ProcessStream as ProcessReader;
 use tokio::time::timeout;
 
 fn binary_path() -> PathBuf {

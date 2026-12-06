@@ -31,12 +31,6 @@ impl ConnectionId {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
-
-    /// Inner value — useful for log tagging only.
-    #[allow(dead_code)]
-    pub fn as_u64(self) -> u64 {
-        self.0
-    }
 }
 
 impl std::fmt::Display for ConnectionId {

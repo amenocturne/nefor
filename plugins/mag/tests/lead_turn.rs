@@ -13,9 +13,49 @@ use tokio::process::Child;
 
 #[path = "support/canonical_conversation.rs"]
 mod canonical_conversation;
+#[path = "support/canonical_conversation_service.rs"]
+mod canonical_conversation_service;
 #[path = "support/regression_conversation_process.rs"]
 mod regression_conversation_process;
-use regression_conversation_process::ProcessReader;
+use regression_conversation_process::ProcessStream;
+
+/// The process stream plus the conversation facts seen on it, retained
+/// across interleaved actor requests until a provider round consumes them.
+struct ProcessReader {
+    stream: ProcessStream,
+    facts: Vec<Value>,
+}
+impl std::ops::Deref for ProcessReader {
+    type Target = ProcessStream;
+    fn deref(&self) -> &Self::Target {
+        &self.stream
+    }
+}
+impl std::ops::DerefMut for ProcessReader {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.stream
+    }
+}
+impl ProcessReader {
+    fn new((stdin, stream): (ChildStdin, ProcessStream)) -> (ChildStdin, Self) {
+        let facts = Vec::new();
+        (stdin, Self { stream, facts })
+    }
+
+    // Barrier acknowledgements interleave actors. Retain unconsumed facts for
+    // other conversations, but return each round's facts only once.
+    fn facts_for(&mut self, request: &Map<String, Value>) -> Vec<Value> {
+        let (selected, pending) =
+            std::mem::take(&mut self.facts)
+                .into_iter()
+                .partition(|fact: &Value| {
+                    fact["conversation_id"] == request["conversation_id"]
+                        && fact["run_id"] == request["invocation"]["run_id"]
+                });
+        self.facts = pending;
+        selected
+    }
+}
 use tokio::time::timeout;
 
 const GATE: &str = "tool-gate";
@@ -320,11 +360,11 @@ async fn typed_task_contract_lowers_and_corrects_mock_provider_json() {
     std::fs::remove_dir_all(&data_dir).ok();
     std::fs::create_dir_all(&data_dir).expect("mkdir data dir");
     let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
+    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
         "openai-provider",
         Some(CONVERSATION_ID),
-    );
+    ));
     handshake(&mut reader, &mut stdin).await;
 
     let artifact = load_typed_task_program(&mut reader, &mut stdin).await;
@@ -443,11 +483,11 @@ async fn whole_agent_error_union_can_drive_a_recovery_agent() {
     std::fs::remove_dir_all(&data_dir).ok();
     std::fs::create_dir_all(&data_dir).expect("mkdir data dir");
     let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
+    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
         "openai-provider",
         Some(CONVERSATION_ID),
-    );
+    ));
     handshake(&mut reader, &mut stdin).await;
 
     send_event(
@@ -984,11 +1024,11 @@ async fn dynamic_tasks_real_agents_complete_out_of_order_and_preserve_planner_or
     std::fs::remove_dir_all(&data_dir).ok();
     std::fs::create_dir_all(&data_dir).unwrap();
     let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
+    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
         "openai-provider",
         Some(CONVERSATION_ID),
-    );
+    ));
     handshake(&mut reader, &mut stdin).await;
     let assert_snapshot = |request: &Map<String, Value>| {
         assert_eq!(
@@ -1279,11 +1319,11 @@ async fn dynamic_tasks_zero_uses_empty_collection_identity_and_reaches_summarize
     std::fs::remove_dir_all(&data_dir).ok();
     std::fs::create_dir_all(&data_dir).unwrap();
     let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
+    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
         "openai-provider",
         Some(CONVERSATION_ID),
-    );
+    ));
     handshake(&mut reader, &mut stdin).await;
     let loaded = load_dynamic_program(&mut reader, &mut stdin, "zero-load").await;
     send_event(
@@ -1358,11 +1398,11 @@ async fn dynamic_tasks_one_runs_one_real_worker_and_static_summarizer() {
     std::fs::remove_dir_all(&data_dir).ok();
     std::fs::create_dir_all(&data_dir).unwrap();
     let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
+    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
         "openai-provider",
         Some(CONVERSATION_ID),
-    );
+    ));
     handshake(&mut reader, &mut stdin).await;
     let loaded = load_dynamic_program(&mut reader, &mut stdin, "one-load").await;
     let artifact = loaded["artifact"].clone();
@@ -1443,11 +1483,12 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
     std::fs::create_dir_all(&data_dir).expect("create data dir");
 
     let mut compiler_process = spawn_mag(&data_dir).await;
-    let (mut compiler_stdin, mut compiler_reader) = regression_conversation_process::attach(
-        &mut compiler_process,
-        "openai-provider",
-        Some(CONVERSATION_ID),
-    );
+    let (mut compiler_stdin, mut compiler_reader) =
+        ProcessReader::new(regression_conversation_process::attach(
+            &mut compiler_process,
+            "openai-provider",
+            Some(CONVERSATION_ID),
+        ));
     handshake(&mut compiler_reader, &mut compiler_stdin).await;
     std::fs::write(root.join("source/mag.toml"), "version = 1\n").unwrap();
     let mut retained = None;
@@ -1480,11 +1521,11 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
     std::fs::remove_dir_all(root.join("cache")).expect("dispose build cache");
 
     let mut runtime_process = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
+    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut runtime_process,
         "openai-provider",
         Some(CONVERSATION_ID),
-    );
+    ));
     handshake(&mut reader, &mut stdin).await;
     for run_id in ["retained-a", "retained-b"] {
         send_event(
@@ -1622,11 +1663,11 @@ async fn dynamic_tasks_invalid_planner_spawns_nothing_and_returns_typed_error() 
     std::fs::remove_dir_all(&data_dir).ok();
     std::fs::create_dir_all(&data_dir).unwrap();
     let mut child = spawn_mag(&data_dir).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
+    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
         "openai-provider",
         Some(CONVERSATION_ID),
-    );
+    ));
     handshake(&mut reader, &mut stdin).await;
     let loaded = load_dynamic_program(&mut reader, &mut stdin, "invalid-load").await;
     send_event(
@@ -1749,12 +1790,13 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
     let data = tempfile::tempdir_in(scratch).unwrap();
     let mut child = spawn_mag(data.path()).await;
     let (tx, mut native) = tokio::sync::mpsc::unbounded_channel();
-    let (mut stdin, mut reader) = regression_conversation_process::attach_with_backend(
-        &mut child,
-        "openai-provider",
-        Some(CONVERSATION_ID),
-        move |request| tx.send(request["messages"].clone()).unwrap(),
-    );
+    let (mut stdin, mut reader) =
+        ProcessReader::new(regression_conversation_process::attach_with_backend(
+            &mut child,
+            "openai-provider",
+            Some(CONVERSATION_ID),
+            move |request| tx.send(request["messages"].clone()).unwrap(),
+        ));
     handshake(&mut reader, &mut stdin).await;
     let started = start_lead(&mut reader, &mut stdin, RUN).await;
     let prefix = format!("{}/", started["scope"].as_str().unwrap());
@@ -2027,31 +2069,32 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     let (receipt_tx, receipt_rx) = tokio::sync::oneshot::channel();
     let mut receipt_tx = Some(receipt_tx);
     let (settled_tx, mut settled_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (mut stdin, mut reader) = regression_conversation_process::attach_with_routing(
-        &mut child,
-        "openai-provider",
-        Some(CONVERSATION_ID),
-        |_| {},
-        move |event| {
-            let body = &event["body"];
-            if body["kind"] == "conversation.fact.recorded"
-                && matches!(
-                    body["event"]["kind"].as_str(),
-                    Some("tool_result_recorded" | "tool_error_recorded")
-                )
-            {
-                settled_tx.send(body["event"].clone()).unwrap();
-            }
-            if body["kind"] == "conversation.fact.recorded"
-                && body["event"]["kind"] == "turn_interrupted"
-                && body["event"]["turn_id"] == "turn-a"
-            {
-                receipt_tx.take().unwrap().send(event.clone()).unwrap();
-                return false;
-            }
-            true
-        },
-    );
+    let (mut stdin, mut reader) =
+        ProcessReader::new(regression_conversation_process::attach_with_routing(
+            &mut child,
+            "openai-provider",
+            Some(CONVERSATION_ID),
+            |_| {},
+            move |event| {
+                let body = &event["body"];
+                if body["kind"] == "conversation.fact.recorded"
+                    && matches!(
+                        body["event"]["kind"].as_str(),
+                        Some("tool_result_recorded" | "tool_error_recorded")
+                    )
+                {
+                    settled_tx.send(body["event"].clone()).unwrap();
+                }
+                if body["kind"] == "conversation.fact.recorded"
+                    && body["event"]["kind"] == "turn_interrupted"
+                    && body["event"]["turn_id"] == "turn-a"
+                {
+                    receipt_tx.take().unwrap().send(event.clone()).unwrap();
+                    return false;
+                }
+                true
+            },
+        ));
     handshake(&mut reader, &mut stdin).await;
     start_lead(&mut reader, &mut stdin, RUN).await;
 
@@ -2313,11 +2356,11 @@ async fn terminating_interrupt_cancels_active_tool_before_terminal() {
 async fn check_lead_teardown(terminate: bool) {
     let data = tempfile::tempdir_in(example_dir().join("../../tmp")).unwrap();
     let mut child = spawn_mag(data.path()).await;
-    let (mut stdin, mut reader) = regression_conversation_process::attach(
+    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
         &mut child,
         "openai-provider",
         Some(CONVERSATION_ID),
-    );
+    ));
     handshake(&mut reader, &mut stdin).await;
     start_lead(&mut reader, &mut stdin, RUN).await;
     admit(

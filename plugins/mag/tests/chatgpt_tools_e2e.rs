@@ -24,6 +24,8 @@ use tokio::time::timeout;
 
 #[path = "support/canonical_conversation.rs"]
 mod canonical_conversation;
+#[path = "support/canonical_conversation_service.rs"]
+mod canonical_conversation_service;
 mod support;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(90);
@@ -163,7 +165,7 @@ fn object(value: Value) -> Map<String, Value> {
 async fn next_mag_kind(
     reader: &mut BufReader<ChildStdout>,
     stdin: &mut ChildStdin,
-    manager: &mut canonical_conversation::CanonicalConversation,
+    manager: &mut canonical_conversation_service::CanonicalConversation,
     kind: &str,
 ) -> Map<String, Value> {
     loop {
@@ -294,7 +296,7 @@ nefor.artifact.compile(topology)
         "artifact": artifact, "params_overlay": {"actor:10:answer.llm": {"provider": PROVIDER}}
     }))).await;
 
-    let mut manager = canonical_conversation::CanonicalConversation::new("openai-provider");
+    let mut manager = canonical_conversation_service::CanonicalConversation::new("openai-provider");
     let mut companion_conversation_id = None;
     for round in 0..2 {
         let request = next_mag_kind(
@@ -574,7 +576,7 @@ nefor.artifact.compile(topology)
     )
     .await;
 
-    let mut manager = canonical_conversation::CanonicalConversation::new("openai-provider");
+    let mut manager = canonical_conversation_service::CanonicalConversation::new("openai-provider");
     let request = next_mag_kind(
         &mut mag_out,
         &mut mag_in,

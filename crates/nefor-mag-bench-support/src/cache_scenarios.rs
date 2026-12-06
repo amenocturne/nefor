@@ -1,6 +1,4 @@
-use crate::bench_support::{
-    fingerprint, SemanticOutcome, WorkerExecutableIdentity, WorkerSourceIdentity,
-};
+use crate::{fingerprint, SemanticOutcome, WorkerExecutableIdentity, WorkerSourceIdentity};
 use nefor_mag::error::MagError;
 use nefor_mag::profile::{CompileProfile, CompileProfiler};
 use nefor_mag::{CompilerOptions, CompilerSession, CompilerSessionStats, FileCompileRequest};
@@ -175,20 +173,27 @@ pub fn cache_catalog_fingerprint() -> String {
     fingerprint(&serde_json::to_vec(&definitions()).expect("serialize cache scenario catalog"))
 }
 
-pub fn run_sample(source_root: &Path, name: &str) -> CacheScenarioSample {
-    let mut prepared = PreparedScenario::new(source_root, name);
+/// Loads the shipped MAG runtime factory contracts from the kernel registry
+/// path; the benchmark loads the real registry, tests may supply a fixture.
+pub type RuntimeContracts = fn(&Path) -> Value;
+
+pub fn run_sample(
+    source_root: &Path,
+    name: &str,
+    runtime_contracts: RuntimeContracts,
+) -> CacheScenarioSample {
+    let mut prepared = PreparedScenario::new(source_root, name, runtime_contracts);
     prepared.setup(name);
     execute_prepared(&prepared, name)
 }
 
 /// Exercise the historical semantic catalog against actual project storage,
 /// leaving the cold worker protocol and its measurements unchanged.
-#[allow(dead_code)]
-pub fn run_project_sample(source_root: &Path, name: &str) {
+pub fn run_project_sample(source_root: &Path, name: &str, runtime_contracts: RuntimeContracts) {
     use nefor_mag::project_cache::{
         build_with_identity, CachePolicy, CacheStatus, CompilerBuildId,
     };
-    let mut prepared = PreparedScenario::new(source_root, name);
+    let mut prepared = PreparedScenario::new(source_root, name, runtime_contracts);
     prepared.project_cache = true;
     prepared.write("mag.toml", "");
     if !prepared.module_roots.contains(&prepared.source_dir) {
@@ -234,10 +239,11 @@ pub fn run_batch(
     source_root: &Path,
     name: &str,
     batch_count: u64,
+    runtime_contracts: RuntimeContracts,
 ) -> (Vec<CacheScenarioSample>, u64) {
     let prepared = (0..batch_count)
         .map(|_| {
-            let mut sample = PreparedScenario::new(source_root, name);
+            let mut sample = PreparedScenario::new(source_root, name, runtime_contracts);
             sample.setup(name);
             sample
         })
@@ -270,12 +276,15 @@ fn execute_prepared(prepared: &PreparedScenario, name: &str) -> CacheScenarioSam
     sample
 }
 
-pub fn manifests(source_root: &Path) -> Vec<CacheScenarioManifest> {
+pub fn manifests(
+    source_root: &Path,
+    runtime_contracts: RuntimeContracts,
+) -> Vec<CacheScenarioManifest> {
     definitions()
         .into_iter()
         .map(|definition| {
             eprintln!("cache scenario prepare: {}", definition.name);
-            let baseline_sample = run_sample(source_root, &definition.name);
+            let baseline_sample = run_sample(source_root, &definition.name, runtime_contracts);
             CacheScenarioManifest {
                 definition_fingerprint: definition_fingerprint(&definition),
                 definition,
@@ -348,7 +357,7 @@ struct PreparedScenario {
 }
 
 impl PreparedScenario {
-    fn new(source_root: &Path, name: &str) -> Self {
+    fn new(source_root: &Path, name: &str, runtime_contracts: RuntimeContracts) -> Self {
         let root = std::env::temp_dir().join(format!(
             "nefor-mag-cache-scenario-{name}-{}-{}",
             std::process::id(),
@@ -366,11 +375,11 @@ impl PreparedScenario {
             session: CompilerSession::new(),
             project_cache: false,
         };
-        this.seed(source_root, name);
+        this.seed(source_root, name, runtime_contracts);
         this
     }
 
-    fn seed(&mut self, source_root: &Path, name: &str) {
+    fn seed(&mut self, source_root: &Path, name: &str, runtime_contracts: RuntimeContracts) {
         match name {
             "cold-shipped-lead-turn" => {
                 fs::copy(
@@ -382,9 +391,8 @@ impl PreparedScenario {
                     source_root.join("mag/lib"),
                     source_root.join("examples/nefor-agent/mag/lib"),
                 ];
-                let contracts = crate::load_runtime_contracts(
-                    &source_root.join("plugins/mag/lua/mag-kernel/init.lua"),
-                );
+                let contracts =
+                    runtime_contracts(&source_root.join("plugins/mag/lua/mag-kernel/init.lua"));
                 self.inputs = json!({"factory_contracts": contracts});
             }
             "read-target-changed" => {

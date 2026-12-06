@@ -146,7 +146,6 @@ impl PluginRegistry {
     }
 
     /// All registered specs, in registration order.
-    #[allow(dead_code)]
     pub fn list(&self) -> &[PluginSpec] {
         &self.specs
     }
@@ -163,7 +162,6 @@ impl PluginRegistry {
 
     /// Look up a spec by name. Used by CLI dispatch to confirm a plugin
     /// exists before invoking its `cli` function.
-    #[allow(dead_code)]
     pub fn find(&self, name: &str) -> Option<&PluginSpec> {
         self.specs.iter().find(|s| s.name.as_str() == name)
     }

@@ -1,8 +1,9 @@
-#![allow(dead_code)]
 #[path = "../src/bridge.rs"]
 mod bridge;
 #[path = "../src/error.rs"]
 mod error;
+// The runtime is the kernel and bridge consumer, as in the plugin binary.
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
 mod kernel {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/kernel.rs"));
     #[test]

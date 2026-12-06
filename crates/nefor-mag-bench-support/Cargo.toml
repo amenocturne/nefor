@@ -1,0 +1,19 @@
+[package]
+name = "nefor-mag-bench-support"
+description = "Report, gate, and cache-scenario support shared by the nefor-mag compile benchmark and its tests"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+nefor-mag = { path = "../nefor-mag" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
