@@ -6297,22 +6297,10 @@ mod tests {
         assert_eq!(code.load(std::sync::atomic::Ordering::SeqCst), 7);
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn external_interrupt_reports_fact_without_initiating_shutdown() {
         let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            facts = {}
-            function dispatch(current)
-                local last = current[#current]
-                if last.origin == "engine" then facts[#facts + 1] = last.payload end
-            end
-        "#,
-        );
-        let lua = host.lua().clone();
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (_plugin, transport) = make_transport();
         broker.attach_transport(transport, pn("a"));
         let interrupt = broker.interrupt_handle();
@@ -6322,8 +6310,7 @@ mod tests {
         interrupt.interrupt().await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!run.is_finished(), "interrupt fact must leave peers live");
-        let facts: mlua::Table = lua.globals().get("facts").unwrap();
-        let fact: String = facts.get(1).unwrap();
+        let fact = engine_facts(&shared)[0].to_string();
         assert!(fact.contains("engine.interrupt_requested"));
         assert!(fact.contains("SIGINT"));
 
@@ -6334,22 +6321,10 @@ mod tests {
             .unwrap();
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn process_exit_reports_fact_without_initiating_shutdown() {
         let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            facts = {}
-            function dispatch(current)
-                local last = current[#current]
-                if last.origin == "engine" then facts[#facts + 1] = last.payload end
-            end
-        "#,
-        );
-        let lua = host.lua().clone();
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (_a, ta, exit_a) = make_transport_with_exit();
         let (_b, tb) = make_transport();
         broker.attach_transport(ta, pn("a"));
@@ -6363,8 +6338,7 @@ mod tests {
             !run.is_finished(),
             "reporting a fact must not shut down siblings"
         );
-        let facts: mlua::Table = lua.globals().get("facts").unwrap();
-        let fact: String = facts.get(1).unwrap();
+        let fact = engine_facts(&shared)[0].to_string();
         assert!(fact.contains("engine.plugin_process_terminated"));
         assert!(fact.contains("\"plugin\":\"a\""));
         assert!(fact.contains("\"kind\":\"exit_code\""));
@@ -6376,22 +6350,10 @@ mod tests {
             .unwrap();
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn clean_exit_reports_the_same_closed_fact_shape() {
         let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            facts = {}
-            function dispatch(current)
-                local last = current[#current]
-                if last.origin == "engine" then facts[#facts + 1] = last.payload end
-            end
-        "#,
-        );
-        let lua = host.lua().clone();
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (_a, ta, exit_a) = make_transport_with_exit();
         let (_b, tb) = make_transport();
         broker.attach_transport(ta, pn("a"));
@@ -6401,8 +6363,7 @@ mod tests {
         drop(_a);
         exit_a.send(ExitOutcome::CleanExit).unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let facts: mlua::Table = lua.globals().get("facts").unwrap();
-        let fact: String = facts.get(1).unwrap();
+        let fact = engine_facts(&shared)[0].to_string();
         assert!(fact.contains("\"kind\":\"clean_exit\""));
         shutdown.shutdown(0).await;
         tokio::time::timeout(Duration::from_secs(1), run)
