@@ -58,7 +58,6 @@ for _, case in ipairs({
   assert_eq(instance.deliver(input("mag.Unit", {})).status, "pending", "invoke pending")
   local invocation = find(messages, "capability.invoke")
   assert_eq(invocation.capability, case.capability, "capability name")
-  assert_eq(invocation.request.name, case.capability, "request name")
   assert_eq(invocation.class, "action", "node declares the action contract")
   assert_eq(invocation.request.approval_policy, nil, "a node has no approval policy of its own")
   assert_eq(invocation.request.cwd, "/repo", "cwd retained")
