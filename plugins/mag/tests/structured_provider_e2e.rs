@@ -79,13 +79,15 @@ impl AnswerCase {
         assert!(request.get("output_schema").is_none());
         let specs = request.get("tool_specs").and_then(Value::as_array);
         if matches!(self, Self::Text) {
-            assert_eq!(
-                specs
-                    .expect("self compaction is always advertised")
-                    .iter()
-                    .map(|spec| spec["name"].as_str().unwrap())
-                    .collect::<Vec<_>>(),
-                ["self_compact"]
+            // The program disables compaction, so no self_compact is advertised.
+            let names = specs
+                .into_iter()
+                .flatten()
+                .map(|spec| spec["name"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(
+                names.is_empty(),
+                "text answer advertises no tools: {names:?}"
             );
             return;
         }
@@ -294,6 +296,9 @@ fn context_messages(facts: &[Value]) -> Vec<Value> {
     let mut messages = Vec::<Message>::new();
     let mut message_indexes = HashMap::<String, usize>::new();
     let mut exchange_messages = HashMap::<String, String>::new();
+    // A tool message takes its content from its exchange's recorded settlement.
+    let mut exchange_calls = HashMap::<String, Value>::new();
+    let mut settlements = Vec::<(Value, Value)>::new();
 
     for fact in facts {
         let Some(kind) = fact.get("kind").and_then(Value::as_str) else {
@@ -329,6 +334,10 @@ fn context_messages(facts: &[Value]) -> Vec<Value> {
                 let id = &exchange_messages[fact["exchange_id"].as_str().unwrap()];
                 let index = message_indexes[id];
                 let call = &fact["call"];
+                exchange_calls.insert(
+                    fact["exchange_id"].as_str().unwrap().into(),
+                    call["tool_call_id"].clone(),
+                );
                 messages[index].tool_calls.push(json!({"id": call["tool_call_id"], "type": "function", "function": {"name": call["name"], "arguments": call["arguments"].to_string()}}));
             }
             "content_chunk_appended" => {
@@ -354,6 +363,14 @@ fn context_messages(facts: &[Value]) -> Vec<Value> {
                     _ => {}
                 }
             }
+            "tool_result_recorded" => {
+                if let Some(call_id) = fact["exchange_id"]
+                    .as_str()
+                    .and_then(|id| exchange_calls.get(id))
+                {
+                    settlements.push((call_id.clone(), fact["result"].clone()));
+                }
+            }
             "message_completed" => {
                 let Some(index) = fact["message_id"]
                     .as_str()
@@ -374,7 +391,16 @@ fn context_messages(facts: &[Value]) -> Vec<Value> {
             if !message.completed {
                 return None;
             }
-            let content = if !message.text.is_empty() {
+            let settled = message.tool_call_id.as_ref().and_then(|id| {
+                settlements
+                    .iter()
+                    .rev()
+                    .find(|(call_id, _)| call_id == id)
+                    .map(|(_, result)| result.clone())
+            });
+            let content = if let Some(result) = settled {
+                result
+            } else if !message.text.is_empty() {
                 Value::String(message.text)
             } else if message.structured.is_empty() {
                 Value::String(String::new())
