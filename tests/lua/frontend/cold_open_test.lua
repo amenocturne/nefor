@@ -159,7 +159,7 @@ local function apply(body, source)
   local msg = { _event_source = source }
   for key, value in pairs(body) do msg[key] = value end
   local effects
-  state, effects = update(message, state)
+  state, effects = update(msg, state)
   assert(#effects == 0, 'restoration and notices are display-only')
 end
 local receipt = restore.identity(opening.body)
