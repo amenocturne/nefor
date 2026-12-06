@@ -3128,18 +3128,61 @@ fn cold_cli_rejects_bad_jsonl_without_opening_a_session() {
     std::fs::write(
         &init,
         format!(
-            "{original}\n{}",
+            "{}\n{original}",
             r#"
-nefor.bus.on_event("*", function(entry)
-  local ok, env = pcall(nefor.json.decode, entry.payload)
-  if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
-  local kind = env.body.kind
-  if kind == "sessions.session_start" or kind == "sessions.resume_loading"
-      or kind == "chat.input.submit" or tostring(kind):match("%.completion%.request$") then
-    local f = assert(io.open("boundary-trace.jsonl", "a"))
-    f:write(nefor.json.encode({body=env.body}), "\n"); f:close()
+do
+  -- Keep unrelated boot traffic (including tool registration) in the shared trace.
+  local open = io.open
+  local function record(body)
+    local f = assert(open("cold-resume-trace.jsonl", "a"))
+    assert(f:write(nefor.json.encode(body), "\n"))
+    assert(f:close())
   end
-end)
+
+  nefor.bus.on_event("*", function(entry)
+    local ok, env = pcall(nefor.json.decode, entry.payload)
+    if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
+    local kind = tostring(env.body.kind)
+    if kind == "sessions.transition_failed" or kind == "sessions.session_start"
+        or kind == "sessions.session_end" or kind == "sessions.resume_loading"
+        or kind == "sessions.resume_done" or kind:match("^sessions%.replay%.")
+        or kind == "sessions.flush_request" or kind == "sessions.flush_done"
+        or kind == "chat.input.submit" or kind:match("%.completion%.request$")
+        or env.replay == true then
+      record(env.body)
+    end
+  end)
+
+  -- A writer can be opened before it is announced on the bus. Observe the
+  -- writer paths independently; opening the read-only scan is expected.
+  for _, name in ipairs({"open_append", "open_verified_append"}) do
+    local append = nefor.fs[name]
+    nefor.fs[name] = function(path, ...)
+      record({kind = name, path = path})
+      return append(path, ...)
+    end
+  end
+  local open_scan = nefor.fs.open_append_scan
+  nefor.fs.open_append_scan = function(path)
+    local scan, total, err = open_scan(path)
+    if not scan then return scan, total, err end
+    return {
+      read_line = function() return scan:read_line() end,
+      close = function() return scan:close() end,
+      verify_append = function()
+        record({kind = "verify_append", path = path})
+        return scan:verify_append()
+      end,
+    }, total
+  end
+  io.open = function(path, mode)
+    if (mode == "a" or mode == "w" or mode == "a+" or mode == "w+" or mode == "r+")
+        and tostring(path):match("/sessions/[^/]+%.jsonl$") then
+      record({kind = "journal_write_open", path = path})
+    end
+    return open(path, mode)
+  end
+end
 "#
         ),
     )
@@ -3167,7 +3210,7 @@ end)
         ),
     ] {
         std::fs::write(&journal, &bytes).unwrap();
-        let trace = dir.join("boundary-trace.jsonl");
+        let trace = dir.join("cold-resume-trace.jsonl");
         std::fs::write(&trace, "").unwrap();
         let out = run(
             &dir,
@@ -3200,21 +3243,23 @@ end)
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path(), journal);
         let lines = std::fs::read_to_string(trace).unwrap();
-        let mut rows = lines
+        let rows: Vec<Value> = lines
             .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap());
-        let failure = rows.next().expect("correlated rejection");
-        assert_eq!(failure["body"]["kind"], "sessions.transition_failed");
-        assert_eq!(failure["body"]["request_id"], result["request_id"]);
-        assert_eq!(failure["body"]["session_id"], "corrupt");
-        assert_eq!(failure["body"]["before_activation"], true);
-        assert!(failure["body"]["resume_id"]
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 1, "expected only one rejection: {lines}");
+        let failure = &rows[0];
+        assert_eq!(failure["kind"], "sessions.transition_failed");
+        assert_eq!(failure["operation"], "resume");
+        assert!(result["request_id"]
             .as_str()
             .is_some_and(|id| !id.is_empty()));
-        assert!(
-            rows.next().is_none(),
-            "unexpected boundary traffic: {lines}"
-        );
+        assert_eq!(failure["request_id"], result["request_id"]);
+        assert_eq!(failure["session_id"], "corrupt");
+        assert_eq!(failure["before_activation"], true);
+        assert!(failure["resume_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
     }
 }
 

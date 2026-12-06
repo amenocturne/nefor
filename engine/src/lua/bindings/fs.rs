@@ -246,6 +246,8 @@ impl AppendScan {
                     return Err(changed());
                 }
                 let metadata = file.metadata()?;
+                // The path must still resolve to this file; a symlink to the
+                // same inode is allowed. This check is not a lock.
                 if !same_version(&self.initial, &metadata)
                     || !same_version(&metadata, &fs::metadata(path)?)
                     || digest.finalize_reset() != self.digest.clone().finalize()
@@ -671,7 +673,9 @@ mod tests {
     #[test]
     fn append_scan_verifies_across_steps_and_rejects_replaced_or_changed_files() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("file");
+        let active = tmp.path().join("active");
+        fs::create_dir(&active).unwrap();
+        let path = active.join("file");
         let bytes = b"alpha\n".repeat(60_000);
         let scan_file = || {
             let mut scan = AppendScan::open(path.to_str().unwrap().to_owned()).unwrap();
@@ -714,6 +718,41 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
         assert!(scan.verify().is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
+
+        let mut scan = AppendScan::open(path.to_str().unwrap().to_owned()).unwrap();
+        // Truncate before the reader buffers any of the sampled bytes.
+        fs::write(&path, b"alpha\n").unwrap();
+        let mut line = Vec::new();
+        scan.read_line(&mut line).unwrap();
+        assert_eq!(line, b"alpha\n");
+        line.clear();
+        let error = scan.read_line(&mut line).unwrap_err();
+        assert_eq!(error.to_string(), "unexpected EOF before sampled file size");
+        assert!(scan.verify().is_err());
+
+        fs::write(&path, &bytes).unwrap();
+        let mut scan = scan_file();
+        assert!(!scan.verify().unwrap().0);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"beta\n")
+            .unwrap();
+        assert!(scan.verify().is_err());
+        assert_eq!(fs::read(&path).unwrap(), [&bytes[..], b"beta\n"].concat());
+
+        fs::write(&path, &bytes).unwrap();
+        let mut scan = scan_file();
+        assert!(!scan.verify().unwrap().0);
+        // Replace the named path without renaming the verifier's file itself.
+        let retired = tmp.path().join("retired");
+        fs::rename(&active, &retired).unwrap();
+        fs::create_dir(&active).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(scan.verify().is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read(retired.join("file")).unwrap(), bytes);
     }
 
     #[test]
