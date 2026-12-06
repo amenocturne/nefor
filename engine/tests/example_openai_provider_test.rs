@@ -637,14 +637,14 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         -- Malformed durable data poisons replay and later valid records cannot heal it.
         local replayed = provider.spawn_spec("meter", { "/bin/true" }, options())
         _test.sent()
-        replayed.to_plugin({{ type = "event", replay = true, from = "foreign", body = {
+        replayed.to_plugin({{ type = "event", replay = true, original_broadcast_step = true, from = "foreign", body = {
           kind = "meter.usage.a.recorded", usage_id = "meter/a",
           contribution_id = "foreign", amount = "9", currency = "USD" } }})
         assert(replayed._internals.usage_value("meter/a").kind == "unknown")
-        replayed.to_plugin({{ type = "event", replay = true, from = "meter", body = {
+        replayed.to_plugin({{ type = "event", replay = true, original_broadcast_step = true, from = "meter", body = {
           kind = "meter.usage.a.recorded", usage_id = "meter/a",
           contribution_id = "bad", amount = "1e-7", currency = "USD" } }})
-        replayed.to_plugin({{ type = "event", replay = true, from = "meter", body = {
+        replayed.to_plugin({{ type = "event", replay = true, original_broadcast_step = true, from = "meter", body = {
           kind = "meter.usage.a.recorded", usage_id = "meter/a",
           contribution_id = "good", amount = "0.5", currency = "USD" } }})
         assert(replayed._internals.usage_value("meter/a").reason
