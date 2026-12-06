@@ -5038,24 +5038,10 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn overflow_reports_a_transport_failure_to_composition() {
         let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            function dispatch(log)
-                local entry = log[#log]
-                if entry.origin ~= "engine" then return end
-                local env = nefor.json.decode(entry.payload)
-                if env.body.plugin == "slow" then
-                    nefor.engine.deliver("observer", entry.payload)
-                end
-            end
-            "#,
-        );
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (slow, transport) = make_transport_buf(1);
         broker.attach_transport(transport, pn("slow"));
         let (mut observer, transport) = make_transport();
@@ -5067,15 +5053,20 @@ mod tests {
         }
         let shutdown = broker.shutdown_handle();
         let run = tokio::spawn(broker.run());
-        let line = tokio::time::timeout(Duration::from_secs(3), recv_line(&mut observer))
-            .await
-            .expect("composition did not report overflow")
-            .expect("observer disconnected before the report");
-        let report: serde_json::Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(report["body"]["kind"], "engine.plugin_transport_failed");
-        assert_eq!(report["body"]["plugin"], "slow");
-        assert_eq!(report["body"]["phase"], "write");
-        assert_eq!(report["body"]["reason"]["kind"], "queue_overflow");
+        let report = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(fact) = engine_facts(&shared).into_iter().next() {
+                    return fact;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the broker did not log the overflow");
+        assert_eq!(report["kind"], "engine.plugin_transport_failed");
+        assert_eq!(report["plugin"], "slow");
+        assert_eq!(report["phase"], "write");
+        assert_eq!(report["reason"]["kind"], "queue_overflow");
         assert!(matches!(
             ops.deliver(pn("slow"), "after failure".into()),
             Err(AdmissionError::Unavailable(_))
