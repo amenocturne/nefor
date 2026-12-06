@@ -475,35 +475,52 @@ fn success(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
 }
 
+/// The example verifies its classifier's release version at first use,
+/// before the first command is classified (nefor-pm README, since the
+/// starter's packages stopped carrying a startup verifier in 6218053a).
+/// Even yolo mode cannot dispatch a command a wrong-version classifier
+/// would have judged.
 #[test]
-fn example_rejects_wrong_classifier_version_before_starting_actors() {
+fn example_rejects_wrong_classifier_version_before_classifying() {
     if std::env::var_os("NEFOR_TEST_REAL_DA").is_some() {
         return; // The injected wrong-version fixture is intentionally synthetic.
     }
-    std::fs::create_dir_all(root().join("tmp")).unwrap();
-    let dir = tempfile::Builder::new()
-        .prefix("wrong-version-")
-        .tempdir_in(root().join("tmp"))
-        .unwrap();
-    for name in ["home", "config", "data", "cache", "bin"] {
-        std::fs::create_dir_all(dir.path().join(name)).unwrap();
-    }
+    let dir = isolated_example("wrong-version-");
+    std::fs::write(
+        dir.join("fixture-config/mock-provider/acceptance.lua"),
+        include_str!("agentic_cli_mock_e2e/uncertain_call_provider.lua"),
+    )
+    .unwrap();
     let output = run_with_env(
-        dir.path(),
-        &["--frontend", "cli", "--prompt", "must not run"],
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--mode",
+            "yolo",
+            "--format",
+            "json",
+            "--prompt",
+            "workflow",
+        ],
         &[("NEFOR_TEST_CLASSIFIER_VERSION", "0.2.0")],
     );
-    assert!(!output.status.success());
-    let error = String::from_utf8_lossy(&output.stderr);
+    let response: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+    let answer = response["answer"].as_str().unwrap();
     assert!(
-        error.contains("expected da 0.3.0") && error.contains("da 0.2.0"),
-        "{error}"
+        answer.contains("expected da 0.3.0") && answer.contains("da 0.2.0"),
+        "{answer}"
     );
+    let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
     assert!(
-        !dir.path().join("data/nefor/sessions").exists(),
-        "verification precedes sessions and actor startup"
+        !trace.lines().any(|line| {
+            let body = &serde_json::from_str::<serde_json::Value>(line).unwrap()["body"];
+            body["kind"] == "action.request"
+                || (body["kind"] == "mag.execute" && body["invocation_kind"] == "apply")
+        }),
+        "a command was dispatched without a verified classifier"
     );
-    assert!(output.stdout.is_empty());
+    assert!(!dir.join("uncertain-marker.txt").exists());
 }
 
 fn change_startup_toolsets(dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
