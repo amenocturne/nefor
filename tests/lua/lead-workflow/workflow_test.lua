@@ -717,6 +717,7 @@ do
   execute_mag("system-overlay-execute", "system-overlay.mag")
   local modification = read_only_modification()
   modification.actors[2].factory = "structured-output"
+  modification.actors[2].params.tools = { "read_file", "mag-preview" }
   local loaded_artifact = artifact_from_modification(modification)
   feed_loaded(modification,
     { "adapter", "structured-output", "run-tool", "sink", "stub", "tool-result" })
@@ -757,6 +758,44 @@ do
   local run = lw._internals.state.active_runs[exec.body.run_id]
   assert_eq(run.nodes["worker.llm"].reasoner, "nefor.factory.structured-output",
     "run metadata uses the artifact factory identity")
+end
+
+-- An agent without MAG tools gets only its authored system and the trailing
+-- context; any one MAG tool brings the whole MAG context.
+do
+  fresh()
+  local mag_root = _repo_root .. "/mag"
+  local context = require("libs.mag-context").new {
+    reasoner_intro = "# Reasoner mental model\n\nFixture introduction.",
+    guides = { { title = "MAG in Five Minutes", path = mag_root .. "/book/01. core/00. MAG in Five Minutes.md" } },
+    book_path = mag_root .. "/book/README.md",
+    trailing_sections = { "NESTED TRAILING CONTEXT" },
+  }
+  lw._internals.configure({
+    compose_context = function(base, opts) return context:compose(base, opts) end,
+    agent_system = "universal composed prompt",
+  })
+  write_mag_file("ordinary-write", "ordinary.mag", READ_ONLY_MAG)
+  _test.calls_clear()
+  execute_mag("ordinary-execute", "ordinary.mag")
+  local modification = read_only_modification()
+  modification.actors[3] = { id = "status.llm", factory = "llm", params = {
+    system = "Report run status.", provider = "chatgpt", model = "gpt-5.6-sol",
+    reasoning_effort = "medium", tools = { "read_file", "mag-status" },
+  } }
+  feed_loaded(modification, { "adapter", "llm", "run-tool", "sink", "stub", "tool-result" })
+  local exec = find_call(decode_calls(), function(c)
+    return c.body.kind == "mag.execute" and c.target == "mag"
+  end)
+  assert_true(exec ~= nil, "the workflow is dispatched")
+  assert_eq(exec.body.params_overlay["actor:10:worker.llm"].system,
+    "universal composed prompt\n\n---\n\nAnswer the task.\n\n---\n\nNESTED TRAILING CONTEXT",
+    "an agent with only read_file is not taught MAG")
+  local status = exec.body.params_overlay["actor:10:status.llm"].system
+  assert_true(status:find("# Reasoner mental model", 1, true) ~= nil
+      and status:find("# MAG in Five Minutes", 1, true) ~= nil
+      and status:find("# MAG workspace", 1, true) ~= nil,
+    "an agent with mag-status is taught MAG")
 end
 
 -- Control decoding removes exactly the explicit compiler wrapper;
@@ -3536,7 +3575,9 @@ end
 -- new run, and a materialized agent's folder follows its declared node path.
 do
   fresh()
+  local composed_with = {}
   lw._internals.configure({ agent_system = "agent base", compose_context = function(base, opts)
+      composed_with[base] = opts
       return base .. "|workspace=" .. tostring(opts.workspace)
         .. "|parent=" .. tostring(opts.workspace_parent)
   end })
@@ -3564,7 +3605,7 @@ do
         actors = {
           { id = "source", factory = "nefor.factory.stub", type_arguments = {}, params = packed({}) },
           { id = "worker.llm", factory = "nefor.factory.llm", type_arguments = {},
-            params = packed({ system = "worker system" }) },
+            params = packed({ system = "worker system", tools = { "mag-write-file" } }) },
           { id = "worker.run-tool", factory = "nefor.factory.run-tool", type_arguments = {},
             params = packed({ conversation_peer = "worker.llm",
               tool_approval_policy = { constructor = "Default" } }) },
@@ -3576,8 +3617,14 @@ do
       operations = { {
         id = "expand", on = actor_port("source", {}, "result"),
         captures = {}, expressions = {}, template = {
-          actors = { { slot = "item", factory = "nefor.factory.llm", type_arguments = {}, parameter_bindings = {},
-            params = packed({ system = "item system" }) } },
+          -- `item` has a MAG tool and is told where its folder will be; `plain`,
+          -- with only read_file, is not taught MAG and gets no run folder.
+          actors = {
+            { slot = "item", factory = "nefor.factory.llm", type_arguments = {}, parameter_bindings = {},
+              params = packed({ system = "item system", tools = { "mag-write-file" } }) },
+            { slot = "plain", factory = "nefor.factory.llm", type_arguments = {}, parameter_bindings = {},
+              params = packed({ system = "plain system", tools = { "read_file" } }) },
+          },
           messages = {}, kills = {}, nodes = {},
         },
       } },
@@ -3595,6 +3642,9 @@ do
   assert_eq(exec.body.params_overlay["operation:6:expand:template:4:item"].system,
     "agent base\n\n---\n\nitem system|workspace=nil|parent=" .. inner_dir,
     "a template agent's prompt names the run folder its workspace will sit under")
+  local plain = composed_with["agent base\n\n---\n\nplain system"]
+  assert_true(plain and plain.mag_context == false and plain.workspace == nil and plain.workspace_parent == nil,
+    "a template agent without MAG tools is composed without MAG context or run folder")
 
   invoke_tool_with_metadata("inner-write", "mag-write-file",
     { file = "notes.mag", new_string = "worker" }, node_call(inner_id, "worker.run-tool"))

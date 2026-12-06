@@ -1,6 +1,6 @@
-//! Rendering tests for `lua/libs/mag-context`. Assertions live in
-//! `tests/lua/mag-context/`; this harness provides the engine JSON binding, a
-//! scratch directory, and `package.path`.
+//! Tests for `lua/libs/mag-context`. Assertions live in `tests/lua/mag-context/`;
+//! this harness provides the engine JSON binding, a scratch directory, and
+//! `package.path`.
 
 use std::path::PathBuf;
 
@@ -29,7 +29,29 @@ fn public_modules_and_toolsets_render_from_configured_files() {
     ))
     .exec()
     .expect("set package.path");
-    let path = repo_root().join("tests/lua/mag-context/render_test.lua");
+    run(&lua, "render_test.lua");
+}
+
+/// The selection test replaces `nefor` with its own mock-provider host stubs.
+#[test]
+fn worker_first_request_carries_mag_context_only_when_selected() {
+    let lua = Lua::new();
+    let root = repo_root().display().to_string();
+    let lua_root = format!("{root}/lua");
+    let kernel = format!("{root}/plugins/mag/lua/mag-kernel");
+    lua.globals()
+        .set("_repo_root", root)
+        .expect("set repo root");
+    lua.load(format!(
+        r#"package.path = "{lua_root}/?.lua;{lua_root}/?/init.lua;{kernel}/?.lua;{kernel}/?/init.lua;" .. package.path"#
+    ))
+    .exec()
+    .expect("set package.path");
+    run(&lua, "selection_test.lua");
+}
+
+fn run(lua: &Lua, name: &str) {
+    let path = repo_root().join("tests/lua/mag-context").join(name);
     let source =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     if let Err(error) = lua
@@ -37,6 +59,6 @@ fn public_modules_and_toolsets_render_from_configured_files() {
         .set_name(path.display().to_string())
         .exec()
     {
-        panic!("render_test.lua failed:\n{error}");
+        panic!("{name} failed:\n{error}");
     }
 }

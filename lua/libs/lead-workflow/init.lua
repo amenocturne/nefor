@@ -378,13 +378,29 @@ local function new(opts, test_hooks)
     return workspace_store.node_workspace(session_id, workspace_key(invocation), path)
   end
 
-  local function compose_agent_system(base, positional_overlay, workspace)
+  local function compose_agent_system(base, positional_overlay, context_opts)
     local authored = base
     if type(positional_overlay) == "string" and positional_overlay:match("%S") then
       authored = base .. "\n\n---\n\n" .. positional_overlay
     end
     if compose_context == nil then return authored end
-    return compose_context(authored, workspace)
+    return compose_context(authored, context_opts)
+  end
+
+  -- Only an agent given one of this module's MAG tools is taught MAG. A
+  -- template's tools bound at run time are unknown here, so it may be given one.
+  -- No artifact binds them yet: the creator ceiling rejects an index in a
+  -- binding path, and the kernel a binding of the whole list.
+  local function has_mag_tools(actor, params)
+    for _, binding in ipairs(type(actor.parameter_bindings) == "table" and actor.parameter_bindings or {}) do
+      if type(binding) == "table" and type(binding.path) == "table" and binding.path[1] == "tools" then
+        return true
+      end
+    end
+    for _, name in ipairs(type(params.tools) == "table" and params.tools or {}) do
+      if tool_source.get(name) then return true end
+    end
+    return false
   end
 
   local terminal_history = TerminalHistory.new(run_registry.terminal_limit, function(artifact)
@@ -440,14 +456,16 @@ local function new(opts, test_hooks)
       local actor = entry.actor
       local params = type(actor.params) == "table" and actor.params or {}
       if is_llm_actor(actor) then
-        local workspace = {}
-        if entry.kind == "initial" then
-          workspace.workspace = node_workspace(session_id, run, invocation_of(actor.id))
+        local context_opts
+        if not has_mag_tools(actor, params) then
+          context_opts = { mag_context = false }
+        elseif entry.kind == "initial" then
+          context_opts = { workspace = node_workspace(session_id, run, invocation_of(actor.id)) }
         else
-          workspace.workspace_parent = workspace_store.run_dir(session_id, workspace_key(invocation_of(nil)))
+          context_opts = { workspace_parent = workspace_store.run_dir(session_id, workspace_key(invocation_of(nil))) }
         end
         overlay[entry.address] = {
-          system = compose_agent_system(agent_system, params.system, workspace),
+          system = compose_agent_system(agent_system, params.system, context_opts),
         }
       end
     end

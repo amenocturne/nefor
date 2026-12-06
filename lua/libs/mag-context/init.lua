@@ -19,6 +19,10 @@
 -- `compose(base, opts)` names the composing caller's own writable source
 -- directory: `opts.workspace` when its path is known, or `opts.workspace_parent`
 -- (the folder its workspace will sit under) when only that is.
+-- `opts.mag_context = false` is for an agent without MAG tools: it keeps the
+-- authored system and the trailing sections and omits every MAG section (the
+-- reasoner introduction, guides, references, and workspace), so it takes no
+-- workspace.
 --
 -- Only public modules are named in the prompt. Every other module under the
 -- roots stays importable but is not advertised.
@@ -276,11 +280,29 @@ local function headed_guide(guide)
   return "# " .. guide.title .. "\n\n" .. guide.content
 end
 
+local function with_trailing(self, parts, opts)
+  for _, section in ipairs(self.trailing_sections) do append_nonempty(parts, section) end
+  for _, section in ipairs(dense_list(opts.trailing_sections or {},
+      "mag-context compose trailing_sections")) do
+    append_nonempty(parts, section)
+  end
+  return table.concat(parts, "\n\n---\n\n")
+end
+
 function Context:compose(base_system, opts)
   opts = opts or {}
   if type(opts) ~= "table" then error("mag-context compose options must be a table", 2) end
+  if opts.mag_context ~= nil and type(opts.mag_context) ~= "boolean" then
+    error("mag-context compose mag_context must be a boolean", 2)
+  end
   local parts = {}
   append_nonempty(parts, base_system)
+  if opts.mag_context == false then
+    if opts.workspace ~= nil or opts.workspace_parent ~= nil then
+      error("mag-context compose without MAG context takes no workspace", 2)
+    end
+    return with_trailing(self, parts, opts)
+  end
   parts[#parts + 1] = self.reasoner_intro
 
   for _, guide in ipairs(self.guides) do
@@ -309,12 +331,7 @@ function Context:compose(base_system, opts)
       opts.workspace_parent .. "`, at your node's path in the workflow tree.\n\n" .. WORKSPACE_RULES
   end
 
-  for _, section in ipairs(self.trailing_sections) do append_nonempty(parts, section) end
-  for _, section in ipairs(dense_list(opts.trailing_sections or {},
-      "mag-context compose trailing_sections")) do
-    append_nonempty(parts, section)
-  end
-  return table.concat(parts, "\n\n---\n\n")
+  return with_trailing(self, parts, opts)
 end
 
 function M.new(opts)

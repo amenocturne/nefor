@@ -132,6 +132,16 @@ local function mag_prompt_problem(request, role, authored_system)
   end
 end
 
+-- An agent without MAG tools is not taught MAG: no section of the MAG context.
+local function ordinary_prompt_problem(request, role, authored_system)
+  local system = request.system
+  if not contains(system, authored_system) then return role .. " prompt lacks its authored system" end
+  for _, marker in ipairs({ "# Reasoner mental model", "# MAG in Five Minutes", "# MAG references",
+    "## Public modules", "## Toolsets", "# MAG workspace" }) do
+    if contains(system, marker) then return role .. " has no MAG tools but its prompt has " .. marker end
+  end
+end
+
 local function text_of(content)
   if type(content) == "string" then return content end
   return nefor.json.encode(content)
@@ -238,8 +248,16 @@ end
 local function respond(request)
   local last = request.messages[#request.messages]
   if contains(request.system, OCTOPUS_SYSTEM) then return author(request, last, OCTOPUS_SYSTEM, false) end
-  if contains(request.system, LIGHTHOUSE_SYSTEM) then return typed_result(last, { content = LIGHTHOUSE_TEXT }) end
-  if contains(request.system, PLANNER_SYSTEM) then return typed_result(last, { "write and preview a note" }) end
+  for _, ordinary in ipairs({
+    { LIGHTHOUSE_SYSTEM, "lighthouse worker", { content = LIGHTHOUSE_TEXT } },
+    { PLANNER_SYSTEM, "planner", { "write and preview a note" } },
+  }) do
+    if contains(request.system, ordinary[1]) then
+      local problem = ordinary_prompt_problem(request, ordinary[2], ordinary[1])
+      if problem then return mock.error(problem) end
+      return typed_result(last, ordinary[3])
+    end
+  end
   if contains(request.system, TEMPLATE_SYSTEM) then return author(request, last, TEMPLATE_SYSTEM, true) end
   if contains(request.system, COMBINE_SYSTEM) then
     local problem = mag_prompt_problem(request, "static text worker", COMBINE_SYSTEM)
