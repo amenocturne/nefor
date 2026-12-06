@@ -2213,6 +2213,7 @@ Some("owned-child-deadline") => {
                 settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::CleanExit),
                 forced: false,
+                #[cfg(feature = "private-broker")]
                 classifier_wait_unconfirmed: false,
             })
         );
@@ -2340,6 +2341,7 @@ Some("owned-child-deadline") => {
                 settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::ExitCode(23)),
                 forced: false,
+                #[cfg(feature = "private-broker")]
                 classifier_wait_unconfirmed: false,
             })
         );
@@ -2422,6 +2424,7 @@ Some("owned-child-deadline") => {
                 settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
                 forced: true,
+                #[cfg(feature = "private-broker")]
                 classifier_wait_unconfirmed: false,
             })
         );
