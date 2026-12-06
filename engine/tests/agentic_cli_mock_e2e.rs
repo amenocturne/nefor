@@ -1825,9 +1825,26 @@ fn headless_example_request_resume_tools_and_failures() {
             && run_dir.join("combine/mag.toml").is_file(),
         "a workspace is its run and node path, and is its own project"
     );
+    // Outputs are named by arrival (`@arrival-<ordinal>.output`), not by node.
+    let combined_output = std::fs::read_dir(run_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("@arrival-") && name.ends_with(".output")
+        })
+        .any(|path| {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("steadfast lighthouse")
+        });
     assert!(
-        run_dir.join("combine.llm.output").is_file() && !session_mag.join("agents").exists(),
+        combined_output,
         "the run's folder holds both its outputs and its nodes' source"
+    );
+    assert!(
+        !session_mag.join("agents").exists(),
+        "no session-level agents folder"
     );
 
     let error = run(
