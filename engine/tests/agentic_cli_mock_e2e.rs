@@ -4875,7 +4875,7 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
         (
             "unterminated",
             good.to_string(),
-            "unterminated session JSONL row",
+            "unterminated session JSONL line 3",
             2,
         ),
     ];
