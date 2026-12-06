@@ -9,7 +9,12 @@ use std::{
 };
 
 use anyhow::{ensure, Context, Result};
-use nefor::ncp::{private_broker, BrokerShared};
+use nefor::ncp::{
+    broker::{ConfigBootError, ConfigBootFailure, ConfigBootRunError},
+    private_broker,
+    transport::ExitOutcome,
+    BrokerShared,
+};
 use nefor_protocol::PluginName;
 
 pub(super) fn run_command(
@@ -35,6 +40,21 @@ pub(super) fn shared_report(report: private_broker::RunReport, mut output: File)
     output
         .write_all(&line)
         .context("publishing private generation status")?;
+    // Peers registered during boot start only after it completes, so an
+    // executor that exits during boot leaves nothing to tear down. Its own
+    // status is the result: a startup error or a finished one-shot command.
+    if let Err(ConfigBootRunError::Boot(ConfigBootError {
+        reason: ConfigBootFailure::Disconnected,
+        outcome: Some(outcome),
+        ..
+    })) = &report.stop
+    {
+        match outcome {
+            ExitOutcome::CleanExit => return Ok(0),
+            ExitOutcome::ExitCode(code) => return Ok(*code),
+            _ => {}
+        }
+    }
     ensure!(
         status.allows_replacement(),
         "private generation teardown unconfirmed: {report:?}"

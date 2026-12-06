@@ -1,33 +1,22 @@
 # Staged wrapper handoff (Unix)
 
-## Installed launcher (fresh source opt-in)
+## The public `nefor`
 
-`nefor-launcher` adds a native entry point that reuses the staged supervisor and
-connector. A bare launch or `run` can use supervision on the controlling
-foreground terminal. With `run`, you can pass `--frontend tui`, `--prompt TEXT`,
-one of `--mode safe`, `--mode auto`, `--mode yolo`, or `--yolo`, and an explicit
-session ID via `--resume ID` or `--session ID`. Recognized options may appear
-in any order; repeated selectors must name the same ID. The initial startup
-arguments are passed unchanged to the first engine only. Other argument
-shapes, including CLI/headless, help, redirects and subcommands, go directly
-to the sibling `nefor-engine` via `exec`; the engine and example agent still own
-their diagnostics.
-Supervision requires a matching stock marker, read-only install descriptor,
-example agent tree, prepared runtime and binaries; no environment variable can opt
-into it. If those checks fail, the launcher executes the engine directly.
+`nefor` (`src/bin/nefor.rs`) is the only public entry point. Every launch runs
+`nefor-private-broker` with `nefor-lua-executor` and passes `nefor-engine` as the
+composition identity; all three must sit beside the launcher's canonical path
+(installers link `bin/nefor` to it). A missing sibling is an error that names the
+path; there is no other route to a Lua host.
 
-Only a fresh stock source install can publish the launcher and its descriptor
-and marker: set `NEFOR_PRIVATE_SOURCE_REVISION` to the exact checkout commit
-and run `just install source safe` with no existing example config or config
-override. This is an install-time opt-in, not a launch-time switch. Ordinary
-source installs, retained configs, release bundles, and Homebrew installs
-remain unmarked and use the engine directly. Fresh opted-in installs publish the
-split descriptor last. It binds the full build revision and complete executable
-inventory, including the separate Lua-free broker, standalone Lua child, legacy
-engine, TUI, connector, and launcher. On Darwin the installer signs and verifies
-the staged binaries before hashing. The old embedded descriptor still selects
-its original route. Once a split launch is selected, startup or generation
-failure never relaunches the embedded engine.
+It reads `--config`, `--data-dir` and `--log-file` (before `run`), resolves them
+like the engine did (flags, then `NEFOR_CONFIG_DIR`/`NEFOR_DATA_DIR`, then XDG),
+and passes every token after `run` to the config unchanged. The CLI frontend
+(`--frontend cli`) and `--prepare-packages` run one generation without a terminal
+or recovery; the broker inherits stdout and stderr and its exit status is the
+result. Every other launch starts `nefor-tui` on the private channel, with
+recovery after executor loss. The TUI reads the runtime from `NEFOR_RUNTIME_ROOT`,
+then `NEFOR_DEV_DIR`, then the prepared package of the build's commit. In a Cargo
+target directory the same layout holds, so tests run `target/debug/nefor`.
 
 ## Stock startup PTY witness
 

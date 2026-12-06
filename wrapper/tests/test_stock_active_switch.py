@@ -47,7 +47,7 @@ def has_completion(journal, before):
 def check(launcher, root, profile):
     home = Path(os.environ['HOME']).resolve()
     assert home.is_relative_to(REPO / 'tmp'), 'use a disposable stock installation'
-    assert launcher.is_symlink() and launcher.resolve() == home / '.local/share/nefor/bin/nefor-launcher'
+    assert launcher.is_symlink() and launcher.resolve() == home / '.local/share/nefor/bin/nefor'
     root.mkdir()
     work = root / 'workspace'
     work.mkdir()

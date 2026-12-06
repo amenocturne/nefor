@@ -75,7 +75,7 @@ def main(launcher, driver, root):
     home = Path(os.environ['HOME']).resolve()
     assert root.is_relative_to(REPO / 'tmp'), 'use a disposable checkout-local fixture'
     assert home.is_relative_to(REPO / 'tmp'), 'do not use a personal installation'
-    assert launcher.is_symlink() and launcher.resolve() == home / '.local/share/nefor/bin/nefor-launcher'
+    assert launcher.is_symlink() and launcher.resolve() == home / '.local/share/nefor/bin/nefor'
     root.mkdir()
     workspace = root / 'workspace'
     workspace.mkdir()

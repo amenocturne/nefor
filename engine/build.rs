@@ -10,6 +10,6 @@ fn main() {
         _ => None,
     };
     if let Some(flag) = export_dynamic {
-        println!("cargo:rustc-link-arg-bin=nefor={flag}");
+        println!("cargo:rustc-link-arg-bin=nefor-engine={flag}");
     }
 }

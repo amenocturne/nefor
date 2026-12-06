@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "nefor engine — NCP broker and Lua plugin host."
-default-run = "nefor"
+default-run = "nefor-engine"
 
 [dependencies]
 nefor-protocol = { path = "../crates/nefor-protocol", features = ["io"] }
@@ -28,7 +28,7 @@ tiny_http = "0.12"
 sha2 = { version = "0.10", optional = true }
 
 [features]
-default = ["embedded-lua"]
+default = ["embedded-lua", "private-broker"]
 embedded-lua = ["dep:mlua", "dep:nefor-lua-executor"]
 private-broker = ["dep:sha2"]
 # Also run the tests that launch the separately built `nefor-lua-executor`
@@ -36,10 +36,15 @@ private-broker = ["dep:sha2"]
 private-executor = ["embedded-lua"]
 full-tests = ["embedded-lua"]
 
+# The Lua host of this binary is the embedded path that the executor replaced;
+# it remains only as the composition identity passed to the executor.
+[[bin]]
+name = "nefor-engine"
+path = "src/main.rs"
+
 [[bin]]
 name = "nefor-private-broker"
 path = "private/broker.rs"
-required-features = ["private-broker"]
 test = false
 bench = false
 

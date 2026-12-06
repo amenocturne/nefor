@@ -140,16 +140,15 @@ pub fn launch_staging() -> Result<ExitCode> {
 
 pub(crate) enum ChannelArgument<'a> {
     Staging(&'a [OsString]),
-    Installed(&'a [OsString]),
     DetachedStaging(&'a [OsString]),
 }
 
-/// Inputs already vetted as one installation by the caller. The legacy
-/// executable is composition identity only, never a fallback command.
+/// Sibling executables of one build. The engine executable is composition
+/// identity only, never a command the wrapper runs.
 pub(crate) struct MatchedArtifacts<'a> {
     pub(crate) broker: &'a Path,
     pub(crate) executor: &'a Path,
-    pub(crate) legacy: &'a Path,
+    pub(crate) engine: &'a Path,
     pub(crate) revision: &'a str,
     pub(crate) config: &'a Path,
     pub(crate) data: &'a Path,
@@ -163,7 +162,7 @@ pub(crate) fn supervise_matched(
     for path in [
         artifacts.broker,
         artifacts.executor,
-        artifacts.legacy,
+        artifacts.engine,
         artifacts.config,
         artifacts.data,
         Path::new(frontend.get_program()),
@@ -183,6 +182,65 @@ pub(crate) fn supervise_matched(
         "matched launch requires a full build revision"
     );
     supervise_plan(Plan::Matched(artifacts, initial_args), Some(frontend))
+}
+
+fn broker_command(artifacts: &MatchedArtifacts<'_>) -> Command {
+    let mut command = Command::new(artifacts.broker);
+    command
+        .arg(artifacts.executor)
+        .args(["--private-executor-child-v1", artifacts.revision])
+        .arg(artifacts.engine)
+        .arg(artifacts.config)
+        .arg(artifacts.data)
+        .arg("--")
+        .env_remove(recovery::REPORT_ENV)
+        .env_remove(SESSION_REQUEST_ENV)
+        .kill_on_drop(true);
+    command
+}
+
+/// One generation with no terminal and no recovery: the CLI frontend and
+/// package preparation. The broker inherits stdout and stderr; its numeric
+/// exit status is the result.
+pub(crate) fn supervise_headless(
+    artifacts: MatchedArtifacts<'_>,
+    argv: &[String],
+) -> Result<ExitCode> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let directory = tempfile::Builder::new()
+                .prefix("nefor-")
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .tempdir()?;
+            let mut command = broker_command(&artifacts);
+            command
+                .args(argv)
+                .stdin(matched_report(&directory.path().join("executor-status"))?);
+            let mut child = command.spawn().context("launching the private broker")?;
+            let mut signals = ShutdownSignals {
+                terminate: signal(SignalKind::terminate())?,
+                interrupt: signal(SignalKind::interrupt())?,
+            };
+            let status = loop {
+                tokio::select! {
+                    status = child.wait() => break status?,
+                    _ = signals.recv() => {
+                        // The broker reports SIGINT to Lua; the config decides.
+                        if let Some(pid) = child.id() {
+                            request_engine_interrupt(pid)?;
+                        }
+                    }
+                }
+            };
+            Ok(
+                match status.code().and_then(|code| u8::try_from(code).ok()) {
+                    Some(code) => ExitCode::from(code),
+                    None => ExitCode::FAILURE,
+                },
+            )
+        })
 }
 
 enum Plan<'a> {
@@ -232,10 +290,7 @@ async fn run(frontend: Option<std::process::Command>, plan: &Plan<'_>) -> Result
         terminate: signal(SignalKind::terminate())?,
         interrupt: signal(SignalKind::interrupt())?,
     };
-    let socket_root = if matches!(
-        plan,
-        Plan::Existing(_, ChannelArgument::Installed(_)) | Plan::Matched(..)
-    ) {
+    let socket_root = if matches!(plan, Plan::Matched(..)) {
         env::temp_dir()
     } else {
         env::var_os("TMPDIR").map_or_else(|| "/tmp".into(), Into::into)
@@ -336,16 +391,8 @@ async fn run_engines(
         let report_path = directory.path().join("executor-status");
         let (mut command, initial_args) = match plan {
             Plan::Matched(artifacts, initial_args) => {
-                let mut command = Command::new(artifacts.broker);
-                command
-                    .arg(artifacts.executor)
-                    .args(["--private-executor-child-v1", artifacts.revision])
-                    .arg(artifacts.legacy)
-                    .arg(artifacts.config)
-                    .arg(artifacts.data)
-                    .arg("--")
-                    .env_remove(recovery::REPORT_ENV)
-                    .stdin(matched_report(&report_path)?);
+                let mut command = broker_command(artifacts);
+                command.stdin(matched_report(&report_path)?);
                 (command, initial_args)
             }
             Plan::Existing(engine, channel) => {
@@ -358,7 +405,6 @@ async fn run_engines(
                     command.env(recovery::REPORT_ENV, &report_path);
                 }
                 let (ChannelArgument::Staging(initial_args)
-                | ChannelArgument::Installed(initial_args)
                 | ChannelArgument::DetachedStaging(initial_args)) = channel;
                 (command, initial_args)
             }

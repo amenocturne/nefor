@@ -14,7 +14,7 @@ use supervisor::{supervise_matched, MatchedArtifacts};
 fn main() -> anyhow::Result<()> {
     let broker = path("FIXTURE_BROKER")?;
     let executor = path("FIXTURE_EXECUTOR")?;
-    let legacy = path("FIXTURE_ENGINE")?;
+    let engine = path("FIXTURE_ENGINE")?;
     let revision = env::var("FIXTURE_REVISION")?;
     let data = path("FIXTURE_DATA")?;
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/installed_detached");
@@ -22,7 +22,7 @@ fn main() -> anyhow::Result<()> {
     let artifacts = MatchedArtifacts {
         broker: &broker,
         executor: &executor,
-        legacy: &legacy,
+        engine: &engine,
         revision: &revision,
         config: stock_config.as_deref().unwrap_or(&config),
         data: &data,
