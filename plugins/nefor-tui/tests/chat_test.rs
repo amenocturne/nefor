@@ -6293,6 +6293,124 @@ fn slash_compact_replaces_pending_entry_with_failure() {
 }
 
 #[test]
+fn slash_compact_failure_renders_structured_error_readably() {
+    let mut engine = Engine::new(160, 24).expect("engine");
+    load_chat_scenario(&mut engine);
+    let _ = render_str(&mut engine);
+
+    submit_text(&mut engine, "/compact");
+    fixture_compaction(
+        &mut engine,
+        "failed",
+        json!({
+                "request_id": "fixture-compaction",
+                "status": "failed",
+                "trigger": "manual",
+                "error": { "code": "provider_compaction_failed",
+                    "message": "no model configured", "detail": { "field": "model" } },
+        }),
+    );
+
+    let out = render_str(&mut engine);
+    assert!(
+        out.contains("provider_compaction_failed: no model configured (field=model)"),
+        "a structured failure renders as code, message and detail: {out:?}"
+    );
+    assert!(
+        !out.contains("{\"code\"") && !out.contains("table: 0x"),
+        "a structured failure is not shown as raw JSON or a Lua table: {out:?}"
+    );
+}
+
+fn compact_submission_id(engine: &mut Engine) -> String {
+    submit_text(engine, "/compact");
+    let emits = engine.take_emit_queue();
+    assert_eq!(emits.len(), 1, "expected one compaction request: {emits:?}");
+    assert_eq!(emits[0].1["kind"], "chat.compaction.request");
+    emits[0].1["submission_id"]
+        .as_str()
+        .expect("compaction request names its submission")
+        .to_owned()
+}
+
+fn loop_rejects_compaction(engine: &mut Engine, submission_id: &str, message: &str) {
+    chat_harness::dispatch_event_from(
+        engine,
+        "engine",
+        json!({ "kind": "chat.compaction.failed", "submission_id": submission_id,
+            "trigger": "manual", "message": message }),
+    );
+}
+
+#[test]
+fn slash_compact_settles_pending_entry_when_the_loop_refuses_it() {
+    let mut engine = Engine::new(100, 24).expect("engine");
+    load_chat_scenario(&mut engine);
+    let _ = render_str(&mut engine);
+
+    let first = compact_submission_id(&mut engine);
+    loop_rejects_compaction(&mut engine, "some-other-request", "nothing to compact");
+    let out = render_str(&mut engine);
+    assert!(
+        out.contains("context compacting...") && !out.contains("nothing to compact"),
+        "a refusal of another request leaves this entry pending: {out:?}"
+    );
+
+    loop_rejects_compaction(&mut engine, &first, "nothing to compact");
+    let out = render_str(&mut engine);
+    assert!(
+        out.contains("context compaction failed") && out.contains("nothing to compact"),
+        "the loop's refusal settles the matching entry: {out:?}"
+    );
+    assert!(
+        !out.contains("context compacting..."),
+        "a refused compaction must not stay pending: {out:?}"
+    );
+
+    // The second request is refused while the first is still settling; only
+    // the second entry changes.
+    let second = compact_submission_id(&mut engine);
+    assert_ne!(first, second);
+    loop_rejects_compaction(
+        &mut engine,
+        &second,
+        "conversation context operation is already in progress",
+    );
+    let out = render_str(&mut engine);
+    assert!(
+        out.contains("already in progress") && !out.contains("context compacting..."),
+        "each refusal settles its own entry: {out:?}"
+    );
+}
+
+#[test]
+fn reopened_pending_compaction_without_terminal_is_not_in_progress() {
+    let mut engine = Engine::new(100, 24).expect("engine");
+    load_chat_scenario(&mut engine);
+    let _ = render_str(&mut engine);
+
+    begin_fixture_replay(&mut engine, "fixture-replay");
+    fixture_compaction(
+        &mut engine,
+        "pending",
+        json!({ "request_id": "stale-compaction", "status": "pending", "trigger": "manual" }),
+    );
+    // A recorded refusal is not replayed onto the restored screen.
+    loop_rejects_compaction(&mut engine, "chat-local-entry-1", "nothing to compact");
+    end_fixture_replay(&mut engine, "fixture-replay");
+
+    let out = render_str(&mut engine);
+    assert!(
+        out.contains("context compaction interrupted"),
+        "a restored pending compaction is shown as interrupted: {out:?}"
+    );
+    assert!(
+        !out.contains("context compacting...") && !out.contains("nothing to compact"),
+        "a restored compaction is not shown as in progress: {out:?}"
+    );
+}
+
+#[test]
 fn typing_slash_keeps_cursor_after_slash() {
     // Regression: when the user typed `/` from an empty input, the
     // appearance of the slash autocomplete dropdown shifted main_column's

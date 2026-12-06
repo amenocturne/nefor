@@ -106,6 +106,7 @@ function M.compaction(opts)
   log.log("entry", "create kind=compaction request_id=%s v=%d", opts.request_id or "?", v)
   return {
     kind = "compaction", role = "system",
+    submission_id = opts.submission_id,
     request_id = opts.request_id,
     conversation_id = opts.conversation_id,
     provider = opts.provider,

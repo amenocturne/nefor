@@ -389,6 +389,27 @@ do
   local submitted = published[1].envelope
   assert(submitted.from == 'nefor-tui' and submitted.body.kind == chat.submitted.kind
     and submitted.body.text == 'fresh after restore' and submitted.body.submission_id ~= nil)
+
+  -- The loop's refusal of a /compact reaches the private TUI live, settles
+  -- the entry it names, and a saved copy is never forwarded.
+  screen, effects = reduce({ kind = 'input.submit', value = '/compact' }, screen)
+  local compact = effects[1].body
+  assert(#effects == 1 and compact.kind == chat.compaction_requested.kind and compact.submission_id)
+  local pending_entry = screen.entries[#screen.entries]
+  assert(pending_entry.kind == 'compaction' and pending_entry.status == 'pending'
+    and pending_entry.submission_id == compact.submission_id)
+  local refusal = envelope('engine', chat.compaction_failed {
+    submission_id = compact.submission_id, trigger = 'manual', message = 'nothing to compact' })
+  local forwarded = #queued
+  fold({ origin = 'step', target = 'nefor-tui', payload = encode(refusal), historical = true })
+  fold({ origin = 'step', target = 'nefor-tui', payload = encode(envelope('mag', refusal.body)) })
+  assert(#queued == forwarded, 'saved or foreign refusals are not forwarded')
+  fold({ origin = 'step', target = 'nefor-tui', payload = encode(refusal) })
+  assert(#queued == forwarded + 1)
+  receive(queued[#queued])
+  local settled = screen.entries[#screen.entries]
+  assert(settled.kind == 'compaction' and settled.status == 'failed'
+    and settled.display_summary == 'nothing to compact', 'the refusal settles the optimistic entry')
   history.persist, tui.scroll_into_view = original_persist, original_scroll
   nefor.json.encode, nefor.engine, nefor.bus, nefor.log, nefor.process = original_encode, nil, nil, nil, nil
 end
@@ -513,3 +534,19 @@ assert(output(actual, 'picture') == '[Image result: image/png]')
 assert(type(output(expected, 'sibling')) == 'string')
 assert(output(actual, 'sibling') == output(expected, 'sibling'))
 print('cold_open: resolved and metadata-only continuation images render alike without reading image data')
+
+-- A reopened engine cannot finish a compaction its predecessor started: a
+-- restored pending entry without a terminal fact is not shown as in progress.
+do
+  local controller = require('libs.chat.controller')
+  local Entry = require('libs.chat.entry')
+  local stale = Entry.compaction({ request_id = 'stale', status = 'pending', trigger = 'manual' })
+  local done_entry = Entry.compaction({ request_id = 'done', status = 'complete' })
+  local staged = { entries = { done_entry, stale }, conversation_projection = display.new() }
+  local shown = controller.present_cold_transcript({ entries = {} }, staged)
+  assert(shown.entries[1] == done_entry and shown.entries[2].status == 'interrupted'
+    and shown.entries[2].request_id == 'stale')
+  shown = controller.present_cold_conversation({ entries = { stale } }, display.new())
+  assert(shown.entries[1].status == 'interrupted')
+end
+print('cold_open: restored pending compaction without a terminal is shown as interrupted')

@@ -1678,6 +1678,29 @@ do
     "a failed compaction leaves the loop ready for the next one")
 end
 
+-- A /compact the loop refuses before the manager settles it is the loop's own
+-- fact, naming the TUI's submission so only that optimistic entry settles.
+do
+  fresh_loop()
+  _test.calls_clear()
+  send_to_loop("nefor-tui", { kind = "chat.compaction.request", trigger = "manual", submission_id = "local-7" })
+  local refused = find_kind(decode_calls(), "chat.compaction.failed")
+  assert(refused ~= nil, "an empty conversation refuses compaction")
+  assert_eq(refused.body.submission_id, "local-7")
+  assert_eq(refused.body.message, "nothing to compact")
+  assert_eq(find_kind(decode_calls(), "conversation.context.request"), nil)
+
+  local first = begin_bound_turn("before refused compaction", "r32")
+  answer(first.body, "remember this")
+  _test.calls_clear()
+  send_to_loop("nefor-tui", { kind = "chat.compaction.request", trigger = "manual", submission_id = "local-8" })
+  answer_manual_compaction_context(0)
+  refused = find_kind(decode_calls(), "chat.compaction.failed")
+  assert(refused ~= nil, "no safe prefix refuses compaction after the context read")
+  assert_eq(refused.body.submission_id, "local-8")
+  assert_eq(find_kind(decode_calls(), "conversation.context.compact.request"), nil)
+end
+
 -- (universal context projection) manager-projected tool exchanges are seeded
 -- into the next turn exactly as the model-visible neutral context.
 do

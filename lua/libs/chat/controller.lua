@@ -36,6 +36,7 @@ local model_selection = require("libs.chat.model_selection")
 local dispatch      = require("libs.chat.dispatch")
 local mag_run_bindings = require("libs.mag-run-bindings")
 local raw_selector = require("libs.chat.raw_selector")
+local error_value  = require("nefor.error")
 
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL
@@ -707,12 +708,31 @@ local function handle_replay_end(msg, state)
   return shallow_merge(state, { replay_chunk_active = NIL_SENTINEL }), {}
 end
 
+-- A reopened session cannot finish a compaction its old engine started, so a
+-- restored pending entry without a terminal fact is shown as interrupted.
+local function interrupt_restored_compactions(state)
+  local entries, changed = {}, false
+  for i, entry in ipairs(state.entries or {}) do
+    if type(entry) == "table" and entry.kind == "compaction" and entry.status == "pending" then
+      local copy = {}
+      for k, v in pairs(entry) do copy[k] = v end
+      copy.status = "interrupted"
+      entries[i] = Entry.compaction(copy)
+      changed = true
+    else
+      entries[i] = entry
+    end
+  end
+  if not changed then return state end
+  return shallow_merge(state, { entries = entries })
+end
+
 local function handle_resume_done(msg, state)
   if state.replay_chunk_active or not matches_opening(msg, state) then return state, {} end
   -- The loop publishes restored generation after the recorder finishes replay.
   local patch = clear_opening()
   patch.completed_resume_id = msg.resume_id
-  return shallow_merge(state, patch), {}
+  return shallow_merge(interrupt_restored_compactions(state), patch), {}
 end
 
 -- ── inbound chat-contract events ──────────────────────────────────────
@@ -1416,6 +1436,16 @@ local function display_value(value)
   return ok and encoded or tostring(value)
 end
 
+-- Canonical failures carry structured errors ({code, message, detail}).
+local function compaction_error_text(value)
+  if type(value) == "string" then return value end
+  if type(value) ~= "table" then return "Context compaction failed." end
+  local normalized = error_value.normalize(value, "context_compaction_failed", "Context compaction failed.")
+  local detail = normalized.detail
+  if type(detail) == "table" and next(detail) == nil then detail = nil end
+  return error_value.display({ code = normalized.code, message = normalized.message, detail = detail })
+end
+
 local function replace_pending_compaction(state, compaction, status)
   compaction = compaction or {}
   local entries = {}
@@ -1425,6 +1455,7 @@ local function replace_pending_compaction(state, compaction, status)
         and entry.status == "pending"
         and (entry.request_id == nil or entry.request_id == compaction.request_id) then
       entries[i] = Entry.compaction({
+        submission_id = entry.submission_id,
         request_id = compaction.request_id,
         conversation_id = state.conversation_id,
         status = status,
@@ -1435,7 +1466,7 @@ local function replace_pending_compaction(state, compaction, status)
         metadata = compaction.metadata,
         display_summary = status == "complete"
             and (compaction.display_summary or "Context compacted.")
-          or display_value(compaction.error or "Context compaction failed."),
+          or compaction_error_text(compaction.error),
       })
       replaced = true
     else
@@ -1454,7 +1485,7 @@ local function replace_pending_compaction(state, compaction, status)
     metadata = compaction.metadata,
     display_summary = status == "complete"
         and (compaction.display_summary or "Context compacted.")
-      or display_value(compaction.error or "Context compaction failed."),
+      or compaction_error_text(compaction.error),
   }))
 end
 
@@ -1722,6 +1753,7 @@ local function apply_conversation_action(state, item, ordered_cold)
         if entry.request_id == compaction.request_id then return state end
         if entry.request_id == nil then
           entries[i] = Entry.compaction({
+            submission_id = entry.submission_id,
             request_id = compaction.request_id,
             conversation_id = state.conversation_id,
             status = "pending",
@@ -1767,6 +1799,39 @@ local function handle_rewind_rejected(msg, state)
   }), {}
 end
 
+-- The lead loop refuses some /compact requests before the conversation
+-- manager sees them. Its rejection names the request by the submission id
+-- the TUI sent, and settles only that optimistic entry, live only.
+local function handle_compaction_rejected(msg, state)
+  local submission_id = msg.submission_id
+  if state.replay_mode or msg._event_source ~= "engine"
+      or type(submission_id) ~= "string" or submission_id == "" then
+    return state, {}
+  end
+  local entries = {}
+  local settled = false
+  for i, entry in ipairs(state.entries or {}) do
+    if not settled and type(entry) == "table" and entry.kind == "compaction"
+        and entry.status == "pending" and entry.submission_id == submission_id then
+      entries[i] = Entry.compaction({
+        submission_id = submission_id,
+        request_id = entry.request_id,
+        conversation_id = entry.conversation_id or state.conversation_id,
+        status = "failed",
+        provider = msg.provider,
+        model = msg.model,
+        trigger = msg.trigger or entry.trigger,
+        display_summary = compaction_error_text(msg.message),
+      })
+      settled = true
+    else
+      entries[i] = entry
+    end
+  end
+  if not settled then return state, {} end
+  return shallow_merge(state, { entries = entries }), {}
+end
+
 local function present_conversation(state, projection_state, actions, ordered_cold)
   local next_state = shallow_merge(state, { conversation_projection = projection_state })
   for _, item in ipairs(actions) do
@@ -1780,7 +1845,8 @@ function M.present_cold_terminal_runs(state, rows)
 end
 
 function M.present_cold_conversation(state, projection_state)
-  return present_conversation(state, projection_state, conversation_projection.present_cold(projection_state))
+  return interrupt_restored_compactions(
+    present_conversation(state, projection_state, conversation_projection.present_cold(projection_state)))
 end
 
 function M.fold_cold_transcript(state, msg)
@@ -1801,7 +1867,7 @@ function M.present_cold_transcript(state, staged)
     if entry.kind == "tool_call" and entry.output == nil then entry = Entry.mark_historical_unsettled(entry) end
     entries[i] = entry.streaming and Entry.finalize(entry) or entry
   end
-  return shallow_merge(state, {
+  return interrupt_restored_compactions(shallow_merge(state, {
     entries = entries,
     conversation_id = staged.conversation_id or NIL_SENTINEL,
     conversation_projection = staged.conversation_projection,
@@ -1809,7 +1875,7 @@ function M.present_cold_transcript(state, staged)
     current_context_tokens = staged.current_context_tokens or NIL_SENTINEL,
     pending = false, in_flight = NIL_SENTINEL, active_turn_id = NIL_SENTINEL,
     active_turn_entry_start = NIL_SENTINEL, turn_started_at = NIL_SENTINEL,
-  })
+  }))
 end
 
 local function handle_conversation_event(msg, state)
@@ -1864,6 +1930,7 @@ local default_handlers = {
   [chat_protocol.graph_result_appended.kind] = handle_graph_result_append,
   [chat_protocol.popup.kind] = handle_popup,
   [chat_protocol.toast.kind] = handle_toast,
+  [chat_protocol.compaction_failed.kind] = handle_compaction_rejected,
   [session_protocol.model_selection_ack.kind] = handle_model_set_ack,
   [session_protocol.model_selection_failed.kind] = handle_model_set_failed,
   [session_protocol.reasoning_selection_ack.kind] = handle_reasoning_set_ack,

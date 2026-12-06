@@ -852,9 +852,12 @@ local function new(opts, test_hooks)
     }
   end
 
+  -- The loop's own fact about a /compact it refused before the conversation
+  -- manager settled it. Frontends settle the request named by submission_id.
   local function compaction_failure(message, pending)
     pending = pending or {}
     emit("nefor-tui", chat_protocol.compaction_failed {
+      submission_id = pending.submission_id,
       provider = pending.provider or state.config.provider,
       model = pending.model or state.config.model,
       trigger = pending.trigger or "manual",
@@ -863,25 +866,28 @@ local function new(opts, test_hooks)
   end
 
   local function handle_chat_compaction_request(body)
+    local submission_id = type(body.submission_id) == "string" and body.submission_id ~= ""
+      and body.submission_id or nil
+    local pending = { trigger = body.trigger or "manual", submission_id = submission_id }
     if state.pending_compaction ~= nil or state.pending_context_request ~= nil then
-      compaction_failure("conversation context operation is already in progress")
+      compaction_failure("conversation context operation is already in progress", pending)
       return
     end
     if state.current_run_id ~= nil then
-      compaction_failure("cannot compact context while a lead turn is running")
+      compaction_failure("cannot compact context while a lead turn is running", pending)
       return
     end
     if state.conversation:history_length() == 0 then
-      compaction_failure("nothing to compact")
+      compaction_failure("nothing to compact", pending)
       return
     end
 
     if not conversation_ready() then
-      compaction_failure("conversation context is not ready")
+      compaction_failure("conversation context is not ready", pending)
       return
     end
     local request_id = "conversation-compaction-" .. envelope.uuid_lite()
-    local pending = { request_id = request_id, trigger = body.trigger or "manual" }
+    pending.request_id = request_id
     local run_model_snapshot, snapshot_error = resolve_run_model_snapshot()
     if snapshot_error ~= nil then
       compaction_failure(snapshot_error, pending)

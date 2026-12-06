@@ -116,6 +116,13 @@ local function apply(label, msg)
       and #(msg.text or "") > 0 then
     next_legacy.pending = true
   end
+  -- /compact now names its submission so the loop's refusal can settle it.
+  -- Settlement is covered by the chat and frontend compaction tests.
+  if msg.kind == "input.submit" and msg.value == "/compact" then
+    local submission_id = next_current.entries[#next_current.entries].submission_id
+    next_legacy.entries[#next_legacy.entries].submission_id = submission_id
+    legacy_effects[1].body.submission_id = submission_id
+  end
   local legacy_state_view = stable(next_legacy)
   local current_state_view = stable(next_current)
   assert(legacy_state_view == current_state_view,

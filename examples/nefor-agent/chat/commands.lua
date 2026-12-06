@@ -233,12 +233,17 @@ local function submit(slash, usage_config, msg, state)
     }
   end
   if cmd == "compact" then
+    -- The loop names this request by its submission id if it refuses it
+    -- before the conversation manager sees it.
+    local submission_id = Entry.next_submission_id()
     local body = chat_protocol.compaction_requested {
       trigger  = "manual",
+      submission_id = submission_id,
     }
     local next_state = transcript.push_entry(
       shallow_merge(state, { input_value = "", completion = NIL_SENTINEL }),
       Entry.compaction({
+        submission_id = submission_id,
         trigger = "manual",
         status = "pending",
       })

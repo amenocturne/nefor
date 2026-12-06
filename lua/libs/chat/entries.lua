@@ -355,6 +355,8 @@ local function compaction_label(entry, glyph)
     title = "context compacting..."
   elseif entry.status == "failed" then
     title = "context compaction failed"
+  elseif entry.status == "interrupted" then
+    title = "context compaction interrupted"
   end
   local parts = { glyph .. title }
   if type(entry.trigger) == "string" and #entry.trigger > 0 then

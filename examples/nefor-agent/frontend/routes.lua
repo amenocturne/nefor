@@ -52,6 +52,9 @@ function M.live_routes(providers, gate)
   allow(function(source) return source == gate or source == "mag" end, approval.permission_closed)
   allow(from("engine"), chat.instruction_notice, chat.graph_result_appended,
     approval.permission_requested, actor.handler_failed, loop.request_completed)
+  -- The loop's refusal of a /compact it never forwarded (targeted, live only:
+  -- the fold drops historical rows and cold open does not stage it).
+  allow(from("engine"), chat.compaction_failed)
   allow(from_provider, chat.models_listed, chat.auth_status, provider.context_usage)
   sources[provider.event_reported.kind] = function(source, body, entry)
     return from_provider(source) and body.provider == source
