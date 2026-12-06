@@ -1,5 +1,17 @@
 //! Unpublished broker-to-wrapper status. This is not a bus message.
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// After executor loss the broker gives peers this long to stop on their own.
+const LOSS_TEARDOWN_GRACE_MS: u64 = 2000;
+/// After any cooperative window the broker forces termination and waits at most this long.
+const FORCED_EXIT_MS: u64 = 2000;
+pub const LOSS_TEARDOWN_GRACE: Duration = Duration::from_millis(LOSS_TEARDOWN_GRACE_MS);
+pub const FORCED_EXIT: Duration = Duration::from_millis(FORCED_EXIT_MS);
+/// The wrapper's single drain bound covers the broker's whole loss teardown
+/// plus its own reap, so the two sides cannot race on independent constants.
+pub const WRAPPER_DRAIN_LIMIT: Duration =
+    Duration::from_millis(LOSS_TEARDOWN_GRACE_MS + FORCED_EXIT_MS + 1000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -92,6 +104,9 @@ pub struct ExecutorLoss {
     pub generation: String,
     pub status: Option<Status>,
     pub can_recover: bool,
+    /// What the wrapper itself observed when the generation did not end cleanly,
+    /// for example a relay error or a failed replacement boot.
+    pub wrapper_error: Option<String>,
 }
 
 impl ExecutorLoss {

@@ -25,7 +25,7 @@ use tokio::{
 
 const SESSION_REQUEST_ENV: &str = "NEFOR_PRIVATE_SESSION_REQUEST_ID";
 
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+const SHUTDOWN_GRACE: Duration = nefor_protocol::private_executor::WRAPPER_DRAIN_LIMIT;
 const REAP_LIMIT: Duration = Duration::from_secs(1);
 
 async fn kill_and_reap(child: &mut Child) -> Result<()> {
@@ -78,6 +78,18 @@ impl fmt::Display for EngineExit {
 }
 
 impl std::error::Error for EngineExit {}
+
+/// A wrapper signal ended the generation; the person asked to stop, so never park.
+#[derive(Debug)]
+struct Interrupted(&'static str);
+
+impl fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Interrupted {}
 
 pub fn launch_staging() -> Result<ExitCode> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -383,7 +395,7 @@ async fn run_engines(
         check_teardown_deadline(replacement_deadline)?;
         tokio::select! {
             biased;
-            reason = signals.recv() => anyhow::bail!("{reason}"),
+            reason = signals.recv() => return Err(Interrupted(reason).into()),
             () = ready(()) => {},
         }
         let mut child = command.spawn().context("launching private engine")?;
@@ -395,53 +407,63 @@ async fn run_engines(
                 eprintln!("private engine cleanup: {error:#}");
             }
         }
-        let generation = result?;
         let status = if detached {
             recovery::read_status(&report_path)
         } else {
             None
         };
-        next = match generation {
-            Some(replacement) => {
-                ensure!(
-                    !detached || status.and_then(|status| status.confirmed_shutdown()) == Some(0),
-                    "detached engine did not confirm the requested handoff shutdown"
-                );
-                Some(replacement)
-            }
-            None if detached
-                && status
-                    .and_then(|status| status.confirmed_shutdown())
-                    .is_none() =>
+        let confirmed = status.and_then(|status| status.confirmed_shutdown());
+        // In a detached generation every ending other than a confirmed handoff
+        // or a confirmed clean exit is executor loss. With a terminal open, the
+        // wrapper parks it with a report instead of exiting under it.
+        let lost = match result {
+            // Before a terminal exists (startup rejection) the original error is the report.
+            Err(error)
+                if error.is::<Interrupted>()
+                    || !detached
+                    || !matches!(frontend, Frontend::Running(..)) =>
             {
-                let Frontend::Running(tui, input, output, partial) = frontend else {
-                    return Ok(());
-                };
-                let token = directory
-                    .path()
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .context("missing recovery generation token")?;
-                let session = tokio::select! {
-                    biased;
-                    reason = signals.recv() => anyhow::bail!("{reason}"),
-                    result = recovery::park(tui, input, output, partial, token, status) => result?,
-                };
-                // The old engine has already been waited. Recovery is a new
-                // request, not completion of old-generation teardown.
-                session.map(|session| Replacement {
-                    session,
-                    deadline: Instant::now() + SHUTDOWN_GRACE,
-                })
+                return Err(error)
             }
-            None => {
-                if detached {
-                    let wait = child.try_wait()?.context("missing broker wait")?;
-                    ensure!(wait.success(), EngineExit(wait));
-                }
+            Err(error) => Some(Some(format!("{error:#}"))),
+            Ok(Some(_)) if detached && confirmed != Some(0) => Some(Some(
+                "the engine did not confirm the requested handoff shutdown".to_owned(),
+            )),
+            Ok(Some(replacement)) => {
+                next = Some(replacement);
                 None
             }
+            Ok(None) if detached && confirmed.is_none() => Some(None),
+            Ok(None) if detached => {
+                let wait = child.try_wait()?.context("missing broker wait")?;
+                (!wait.success()).then(|| Some(EngineExit(wait).to_string()))
+            }
+            Ok(None) => None,
         };
+        if let Some(wrapper_error) = lost {
+            let Frontend::Running(tui, input, output, partial) = frontend else {
+                anyhow::bail!(
+                    "private engine generation ended without a confirmed shutdown{}",
+                    wrapper_error.map(|e| format!(": {e}")).unwrap_or_default()
+                );
+            };
+            let token = directory
+                .path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("missing recovery generation token")?;
+            let session = tokio::select! {
+                biased;
+                reason = signals.recv() => return Err(Interrupted(reason).into()),
+                result = recovery::park(tui, input, output, partial, token, status, wrapper_error) => result?,
+            };
+            // The old engine has already been waited. Recovery is a new
+            // request, not completion of old-generation teardown.
+            next = session.map(|session| Replacement {
+                session,
+                deadline: Instant::now() + SHUTDOWN_GRACE,
+            });
+        }
         if next.is_none() {
             return Ok(());
         }
@@ -555,7 +577,7 @@ async fn run_bounded_generation(
                 let _ = tokio::time::timeout_at(at, child.wait()).await;
             }
         }
-        anyhow::bail!("{reason}");
+        return Err(Interrupted(reason).into());
     }
     result
 }
@@ -750,6 +772,7 @@ mod tests {
                 generation: "fixture".into(),
                 status: observed,
                 can_recover: true,
+                wrapper_error: None,
             };
             assert_eq!(notice.allows_recovery(), allowed);
             assert_eq!(

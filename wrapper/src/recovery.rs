@@ -47,6 +47,7 @@ pub(crate) async fn park(
     partial: &mut Vec<u8>,
     generation: &str,
     status: Option<Status>,
+    wrapper_error: Option<String>,
 ) -> Result<Option<Session>> {
     if let Some(wait) = tui.try_wait()? {
         ensure!(wait.success(), "terminal frontend exited with {wait}");
@@ -56,6 +57,7 @@ pub(crate) async fn park(
         generation: generation.to_owned(),
         status,
         can_recover: status.is_some_and(Status::allows_replacement),
+        wrapper_error,
     };
     let allow = loss.allows_recovery();
     let mut notice = serde_json::to_vec(&TerminalControl::ExecutorLost(loss))?;

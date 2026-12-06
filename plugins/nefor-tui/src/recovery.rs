@@ -149,6 +149,15 @@ impl Parked {
             Some(Drain::Forced) => "Peer teardown: forced.",
             Some(Drain::Unknown) | None => "Peer teardown: unknown.",
         };
+        // One line of what the wrapper itself saw, e.g. a relay error or a failed boot.
+        let observed = self.loss.wrapper_error.as_deref().map(|error| {
+            let line: String = error
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .take(300)
+                .collect();
+            format!("Wrapper: {line}")
+        });
         let recovery = if self.loss.allows_recovery() {
             "/new or /resume <session-id> (recorded history only; no retry)"
         } else {
@@ -161,6 +170,8 @@ impl Parked {
             Clear(ClearType::All),
             MoveTo(0, 0),
             Print(reason),
+            MoveTo(0, 1),
+            Print(observed.unwrap_or_default()),
             MoveTo(0, 2),
             Print(teardown),
             MoveTo(0, 3),

@@ -88,7 +88,8 @@ write or flush with no progress for five seconds fails the channel explicitly;
 it does not drop a frame and carry on. Idle connections have no write timer.
 
 Once a handoff, channel EOF, frontend stdout EOF, successful engine exit,
-or a wrapper-directed SIGINT or SIGTERM starts teardown, the wrapper allows up to five seconds to finish the generation.
+or a wrapper-directed SIGINT or SIGTERM starts teardown, the wrapper allows up to five seconds (the broker's two-second
+loss grace, its two-second forced exit and one second to reap) to finish the generation.
 A success observed at or after the cutoff cannot authorize replacement, even
 if the generation and timer become ready together. The wrapper also checks
 again immediately before calling spawn. On final exit the frontend gets a
@@ -159,7 +160,17 @@ directory and is consumed only after the wrapper waits for the broker. The
 record keeps the executor's actual wait, selected shutdown, host completion,
 and forced drain separate. A missing executor wait cannot authorize opening a
 new writer; a broker exit, channel EOF, or a requested shutdown isn't a wait
-for Lua. Relay failures and in-progress handoffs keep their fail-closed paths.
+for Lua. With a terminal open, every other ending of a detached generation
+parks that terminal with the loss report instead of exiting under it: a relay
+error, a drain timeout, a handoff the engine did not confirm, an unsuccessful
+broker exit, or a replacement that fails before its connector connects. The
+report then also carries the wrapper's own observation (`wrapper_error`). Only
+a wrapper signal, or a failure before any terminal exists, still exits. The
+drain bound is derived from the broker's loss-teardown grace plus its forced
+exit window (`nefor_protocol::private_executor::WRAPPER_DRAIN_LIMIT`), so the
+two sides do not race on separate constants. Check these endings with
+`uv run --offline --no-project wrapper/tests/test_loss_parking.py` after building
+the wrapper.
 
 The recovery-aware frontend stays alive across a drained connection and gets
 an `executor_lost` control frame. While parked, only a `recover_session` request

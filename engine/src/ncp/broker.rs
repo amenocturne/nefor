@@ -2158,9 +2158,9 @@ impl Broker {
                 executor_drain_started = true;
                 self.handle_reader_closes(closed).await;
                 if shutdown_grace.is_none() {
-                    const GRACE_MS: u64 = 2000;
-                    shutdown_grace = Some(GRACE_MS);
-                    shutdown_deadline = Some(Instant::now() + Duration::from_millis(GRACE_MS));
+                    let grace = nefor_protocol::private_executor::LOSS_TEARDOWN_GRACE;
+                    shutdown_grace = Some(grace.as_millis() as u64);
+                    shutdown_deadline = Some(Instant::now() + grace);
                     self.begin_shutdown();
                 }
             }
@@ -2207,7 +2207,8 @@ impl Broker {
                 escalated = true;
                 self.force_terminate_all().await;
                 shutdown_deadline = None;
-                forced_exit_deadline = Some(Instant::now() + Duration::from_secs(2));
+                forced_exit_deadline =
+                    Some(Instant::now() + nefor_protocol::private_executor::FORCED_EXIT);
             }
             if forced_exit_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 while let Ok((id, outcome)) = self.exit_rx.try_recv() {
