@@ -49,8 +49,8 @@ if source then
   assert(source ~= REAL_CLASSIFIER, "the differential requires two distinct executables")
   require("libs.tool-validator.da").verify_version(source, "0.3.0")
   local function run(path, flags, input)
-    local result, err = nefor.engine.exec({ path, table.unpack(flags) }, { stdin = input })
-    assert(result, err)
+    local result, exec_err = nefor.engine.exec({ path, table.unpack(flags) }, { stdin = input })
+    assert(result, exec_err)
     return result
   end
   local function compare(flags, input)

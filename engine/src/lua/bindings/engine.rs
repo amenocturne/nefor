@@ -186,7 +186,7 @@ pub(crate) fn install_local_engine(
     engine: &Table,
     engine_executable: impl Fn() -> std::io::Result<std::path::PathBuf> + Send + Sync + 'static,
 ) -> mlua::Result<()> {
-    super::exec::install_exec(lua, &engine)?;
+    super::exec::install_exec(lua, engine)?;
     let version = lua.create_function(|_, _: ()| Ok(env!("NEFOR_FULL_VERSION")))?;
     engine.set("version", version)?;
     engine.set(
@@ -507,13 +507,13 @@ pub(crate) fn install_engine_ops(
     )?;
 
     let ops_for_plugins = Arc::clone(&ops);
-    install_plugin_list(lua, &engine, move |_| Ok(ops_for_plugins.plugins()))?;
+    install_plugin_list(lua, engine, move |_| Ok(ops_for_plugins.plugins()))?;
 
     // nefor.engine.shutdown { code, reason, grace_ms } — composition-owned
     // shutdown policy. All fields are explicit; the broker applies first-request
     // semantics to the complete request.
     let ops_for_shutdown = Arc::clone(&ops);
-    install_shutdown(lua, &engine, move |_, code, reason, grace_ms| {
+    install_shutdown(lua, engine, move |_, code, reason, grace_ms| {
         ops_for_shutdown.request_shutdown(code, reason, grace_ms);
         Ok(())
     })?;

@@ -106,7 +106,7 @@ if fixture == "mag-clean-exit" or fixture == "capability-loss" then
       },
     }) })
   end)
-  print("fixture: lead-workflow capability loss reported")
+  print("fixture: both capability losses reported")
   os.exit(0)
 end
 if fixture == "resume-prompt" then

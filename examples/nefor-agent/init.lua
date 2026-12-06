@@ -616,8 +616,8 @@ local function compose_context(base, opts)
   return mag_docs:compose(base, opts)
 end
 
-local function resolve_model_snapshot(selection)
-  return require("model-profiles").snapshot(selection)
+local function resolve_model_snapshot(model_selection)
+  return require("model-profiles").snapshot(model_selection)
 end
 
 local agentic_loop, loop_err = require("libs.agentic-loop").new {

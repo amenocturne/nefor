@@ -57,7 +57,7 @@ mod unix {
 
     const RAW_API: &str = include_str!("owned_lua_executor/raw_api.lua");
 
-    pub fn run() {
+    pub(crate) fn run() {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             match std::env::args().nth(1).as_deref() {
                 Some("owned-child-committed") => {
@@ -683,7 +683,7 @@ Some("owned-child-deadline") => {
         assert_eq!(body["kind"], "basic-tools.capability.invoke");
         assert_eq!(body["capability"], "write_file");
         let id = body["id"].as_str().filter(|id| !id.is_empty()).unwrap();
-        std::fs::write(dir.join("peer-invocation"), &request.to_string()).unwrap();
+        std::fs::write(dir.join("peer-invocation"), request.to_string()).unwrap();
         let path = dir.join("effect");
         assert_eq!(body["args"]["path"], path.to_str().unwrap());
         assert_eq!(body["args"]["new_string"], "written");
@@ -894,10 +894,7 @@ Some("owned-child-deadline") => {
                 .iter()
                 .find(|env| env["body"]["kind"] == "sessions.session_start")
                 .unwrap();
-            for observed in [
-                persisted.iter().cloned().collect::<Vec<_>>(),
-                live.collect(),
-            ] {
+            for observed in [persisted.to_vec(), live.collect()] {
                 let ends: Vec<_> = observed
                     .iter()
                     .enumerate()
@@ -1070,9 +1067,9 @@ Some("owned-child-deadline") => {
                 } else if mode != DRAIN_INTERLEAVED {
                     assert_eq!(claim.exists(), matches!(mode, "drain-action-gap" | "drain-action-callback-error"));
                 }
-                let state = shared.lock().unwrap();
-                let events: Vec<Value> = state
-                    .event_log
+                // Snapshot the log so no guard is held across the reopen below.
+                let event_log = shared.lock().unwrap().event_log.clone();
+                let events: Vec<Value> = event_log
                     .iter()
                     .map(|row| serde_json::from_str(&row.payload).unwrap())
                     .collect();
@@ -1136,7 +1133,7 @@ Some("owned-child-deadline") => {
                     assert_eq!(saved, results);
                     let journal_rows: Vec<Value> = journal_text.lines().skip(1)
                         .map(|line| serde_json::from_str(line).unwrap()).collect();
-                    let expected_rows: Vec<Value> = state.event_log[first - 1..second].iter()
+                    let expected_rows: Vec<Value> = event_log[first - 1..second].iter()
                         .map(|row| serde_json::to_value(row).unwrap()).collect();
                     assert!(journal_rows.ends_with(&expected_rows));
                     assert!(!dir.path().join("ordinary-result").exists());
@@ -1157,7 +1154,7 @@ Some("owned-child-deadline") => {
                     let recorded = &lost["receipt"]["outcome"];
                     let range = &recorded["range"];
                     let position = usize::try_from(range["through"].as_u64().unwrap()).unwrap();
-                    assert_eq!(range["rows"].as_array().unwrap().last().unwrap()["entry"], serde_json::to_value(&state.event_log[position - 1]).unwrap());
+                    assert_eq!(range["rows"].as_array().unwrap().last().unwrap()["entry"], serde_json::to_value(&event_log[position - 1]).unwrap());
                     assert_eq!(results, [&events[position - 1]]);
                     assert_eq!(*results[0], json!({"type":"event", "from":"actions",
                         "ts":results[0]["ts"], "body":{"kind":"action.result", "caller":"fixture-caller",
@@ -1192,13 +1189,12 @@ Some("owned-child-deadline") => {
                     results.len(), saved.len()
                 );
                 let result_payloads = if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_INTERLEAVED) {
-                    state.event_log.iter().filter(|row| {
+                    event_log.iter().filter(|row| {
                         serde_json::from_str::<Value>(&row.payload).unwrap()["body"]["kind"] == "action.result"
                     }).map(|row| row.payload.clone()).collect()
                 } else {
                     Vec::new()
                 };
-                drop(state);
                 if matches!(mode, DRAIN_EXECUTOR_LOSS | "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED | "drain-action-gap" | "drain-action-deadline") {
                     reopen_action_journal(dir.path(), &journal_path, &journal_text, result_payloads).await;
                 }
@@ -2217,6 +2213,7 @@ Some("owned-child-deadline") => {
                 settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::CleanExit),
                 forced: false,
+                classifier_wait_unconfirmed: false,
             })
         );
         let embedded = embedded.lock().unwrap();
@@ -2343,6 +2340,7 @@ Some("owned-child-deadline") => {
                 settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::ExitCode(23)),
                 forced: false,
+                classifier_wait_unconfirmed: false,
             })
         );
         let state = shared.lock().unwrap();
@@ -2424,6 +2422,7 @@ Some("owned-child-deadline") => {
                 settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
                 outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
                 forced: true,
+                classifier_wait_unconfirmed: false,
             })
         );
         let state = shared.lock().unwrap();

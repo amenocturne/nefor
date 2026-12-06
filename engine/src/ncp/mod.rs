@@ -39,6 +39,8 @@ pub(crate) mod executor_delivery;
 mod executor_membership;
 pub(crate) mod executor_replay;
 pub(crate) mod executor_shutdown;
+// The executor side of the stdio exchange; the broker never drives it.
+#[cfg(feature = "embedded-lua")]
 pub mod executor_stdio;
 #[cfg(unix)]
 #[doc(hidden)]

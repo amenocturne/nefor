@@ -90,7 +90,7 @@ pub(crate) fn init(destination: &LogDestination) -> Result<(), LogInitError> {
     Ok(())
 }
 
-pub fn resolve(
+pub(crate) fn resolve(
     cli_file: Option<&std::path::Path>,
     data_dir: &std::path::Path,
     get_env: impl Fn(&str) -> Option<String>,

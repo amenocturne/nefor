@@ -227,15 +227,18 @@ fn seed_empty_log(log: &mut Vec<LogEntry>, entries: Vec<LogEntry>) -> bool {
 }
 
 impl BrokerOps {
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn try_seed_log(&self, entries: Vec<LogEntry>) -> bool {
         let mut guard = lock_shared(&self.shared);
         !guard.replay_declared && seed_empty_log(&mut guard.event_log, entries)
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn bus_log_len(&self) -> usize {
         lock_shared(&self.shared).event_log.len()
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn request_shutdown(&self, code: i32, reason: String, grace_ms: u64) {
         let sink = {
             let guard = match self.shared.lock() {
@@ -268,6 +271,7 @@ impl BrokerOps {
         guard.conns.keys().cloned().collect()
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn append(
         &self,
         target: Option<PluginName>,
@@ -378,14 +382,18 @@ struct ConnectionRecord {
 
 /// Read access to the broker's canonical history. Never hold the lock while
 /// dispatching: an embedded handler can append to the same log.
+#[cfg(feature = "embedded-lua")]
 #[derive(Clone, Copy)]
 pub(super) struct DispatchLog<'a>(&'a Mutex<BrokerShared>);
 
+#[cfg(feature = "embedded-lua")]
 impl DispatchLog<'_> {
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn len(self) -> usize {
         lock_shared(self.0).event_log.len()
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn read(
         self,
         range: impl std::slice::SliceIndex<[LogEntry], Output = [LogEntry]>,
@@ -398,7 +406,9 @@ impl DispatchLog<'_> {
 /// Implementations must not block waiting for external work during a turn.
 pub(super) trait EmbeddedDispatch: Send + Sync {
     fn peer_batch(&self, name: &PluginName, lines: &[String]);
+    #[cfg(feature = "embedded-lua")]
     fn dispatch_pending(&self, log: DispatchLog<'_>) -> bool;
+    #[cfg(feature = "embedded-lua")]
     fn drain_dispatch(&mut self, log: DispatchLog<'_>);
     // Pending must not consume work; Ready means one bounded callback turn ran.
     fn poll_callback_turn(&mut self, cx: &mut Context<'_>) -> Poll<()>;
@@ -408,6 +418,7 @@ pub(super) trait EmbeddedDispatch: Send + Sync {
     fn notify_shutdown(&self);
     fn terminate_runtime_processes(&self);
     // Used only by the embedded CLI entry point, before the loop starts.
+    #[cfg(feature = "embedded-lua")]
     fn cli_shutdown_request(&self, name: &str, args: &[String]) -> Option<ShutdownRequest>;
 }
 
@@ -1139,6 +1150,7 @@ impl Broker {
         (id, send_tx)
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn request_local_shutdown_if_unset(&self, request: ShutdownRequest) {
         if !self.exit_fired.load(std::sync::atomic::Ordering::SeqCst) {
             if let Some(sink) = lock_shared(&self.shared).shutdown_request.clone() {
@@ -1584,10 +1596,10 @@ impl Broker {
         let Some(replay) = &mut executor.replay else {
             return;
         };
-        if !self
+        if self
             .conns_by_id
             .get(&executor.connection)
-            .is_some_and(|record| !record.closing)
+            .is_none_or(|record| record.closing)
         {
             return;
         }
@@ -2004,10 +2016,10 @@ impl Broker {
         // Mirror only registered terminals before the cutoff: an ordinary
         // peer batch already queued to Lua may be suppressed by shutdown.
         let mut drain_input = self.executor.as_mut().and_then(|executor| {
-            if !self
+            if self
                 .conns_by_id
                 .get(&executor.connection)
-                .is_some_and(|record| !record.closing)
+                .is_none_or(|record| record.closing)
             {
                 return None;
             }
@@ -2098,10 +2110,10 @@ impl Broker {
         // event log — symmetric for plugin-emitted and Lua-emitted bus
         // events.
         for (id, name, lines) in batched_lines {
-            if !self
+            if self
                 .executor
                 .as_ref()
-                .is_some_and(|exec| exec.connection == id)
+                .is_none_or(|exec| exec.connection != id)
             {
                 if self.embedded.is_some() {
                     self.dispatch_plugin_lines(&name, &lines);
@@ -2395,10 +2407,10 @@ impl Broker {
             return;
         };
         if self.accepted_ingress_remaining.is_some()
-            || !self
+            || self
                 .conns_by_id
                 .get(&id)
-                .is_some_and(|record| !record.closing)
+                .is_none_or(|record| record.closing)
         {
             return;
         }
@@ -2429,7 +2441,7 @@ impl Broker {
             let admission = if !live {
                 ShutdownAdmission::ReplayIncomplete
             } else if let Some(request) = executor_shutdown::ShutdownRequest::decode(line)
-                .filter(|request| !request.reason.is_empty())
+                .filter(|request| request.request_id == request_id && !request.reason.is_empty())
             {
                 let finalize_session = request.finalize_session;
                 let request = ShutdownRequest {
@@ -2482,7 +2494,10 @@ impl Broker {
             return;
         }
         if kind == PLUGINS {
-            if live && PluginsRequest::decode(line).is_some() {
+            if live
+                && PluginsRequest::decode(line)
+                    .is_some_and(|request| request.request_id == request_id)
+            {
                 let names = BrokerOps::new(Arc::clone(&self.shared)).plugins();
                 if let Ok(line) = (PluginsResponse { request_id, names }).encode() {
                     let _ = executor
@@ -2586,10 +2601,10 @@ impl Broker {
         let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
             return;
         };
-        if !self
+        if self
             .conns_by_id
             .get(&id)
-            .is_some_and(|record| !record.closing)
+            .is_none_or(|record| record.closing)
             || Some(request_id) <= executor.last_append_id
         {
             return;
@@ -2660,7 +2675,7 @@ impl Broker {
                 // peer reply is stored verbatim under that peer's stamp.
                 offered.take().map(|captured| match decision.row.clone() {
                     Some(row) => row,
-                    None => Envelope::event(captured.peer, ts.clone(), captured.body).to_line(),
+                    None => Envelope::event(captured.peer, ts, captured.body).to_line(),
                 })
             }
             DrainSubject::SessionEnd { .. } | DrainSubject::ReceiptConsumed(_) => return,
@@ -2745,10 +2760,10 @@ impl Broker {
             || *actions != ActionDrain::AwaitingReceiptConsumption(position)
             || Some(request_id) <= executor.last_append_id
             || Instant::now() >= deadline
-            || !self
+            || self
                 .conns_by_id
                 .get(&id)
-                .is_some_and(|record| !record.closing)
+                .is_none_or(|record| record.closing)
         {
             return;
         }
@@ -2797,10 +2812,10 @@ impl Broker {
             || Some(request_id) <= executor.last_append_id
             || *actions != (ActionDrain::FinalizeOffered { after })
             || Instant::now() >= deadline
-            || !self
+            || self
                 .conns_by_id
                 .get(&id)
-                .is_some_and(|record| !record.closing)
+                .is_none_or(|record| record.closing)
         {
             return;
         }
@@ -2883,7 +2898,7 @@ impl Broker {
                 json!({"kind": "rejected", "reason": "replay_incomplete"})
             }
             Some(AppendOperation::Event(event)) => {
-                let payload = Envelope::event(record.name.clone(), ts.clone(), event).to_line();
+                let payload = Envelope::event(record.name.clone(), ts, event).to_line();
                 match append_step(&self.shared, None, payload, &ts) {
                     Ok(position) => json!({"kind": "appended", "position": position}),
                     Err(_) => json!({"kind": "rejected", "reason": "invalid_frame"}),
@@ -2910,17 +2925,28 @@ impl Broker {
         }
     }
 
+    // Only an embedded Lua host has dispatch to drain.
+    #[cfg(feature = "embedded-lua")]
     fn has_pending_dispatch(&self) -> bool {
         self.embedded
             .as_ref()
             .is_some_and(|host| host.dispatch_pending(DispatchLog(&self.shared)))
     }
 
+    #[cfg(not(feature = "embedded-lua"))]
+    fn has_pending_dispatch(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "embedded-lua")]
     fn drain_pending_dispatch(&mut self) {
         if let Some(host) = &mut self.embedded {
             host.drain_dispatch(DispatchLog(&self.shared));
         }
     }
+
+    #[cfg(not(feature = "embedded-lua"))]
+    fn drain_pending_dispatch(&mut self) {}
 
     fn forget_action_peer(&mut self, id: ConnectionId) {
         if let Some(executor) = self.executor.as_mut() {
@@ -3159,10 +3185,10 @@ impl Broker {
                 finalize_session,
             } => {
                 if self.accepted_ingress_remaining.is_some()
-                    || !self
+                    || self
                         .conns_by_id
                         .get(&connection)
-                        .is_some_and(|record| !record.closing)
+                        .is_none_or(|record| record.closing)
                 {
                     return None;
                 }
@@ -4811,26 +4837,27 @@ mod tests {
             serde_json::from_value(env["body"]["outcome"]["range"].clone()).unwrap();
         assert!(range.follows(1));
         assert_eq!(range.through.get(), 3);
-        let guard = lock_shared(&shared);
-        assert_eq!(range.rows[0].entry, guard.event_log[1]);
-        assert!(range.rows[0]
-            .entry
-            .payload
-            .contains("engine.plugin_process_terminated"));
-        assert_eq!(range.rows[1].entry, guard.event_log[2]);
-        // Verbatim: the captured reply under the peer's own stamp.
-        let verbatim = Envelope::parse_line(&range.rows[1].entry.payload).unwrap();
-        assert_eq!(verbatim.from, pn("peer"));
-        let Body::Event(body) = verbatim.body else {
-            panic!("expected the captured event")
-        };
-        assert_eq!(
-            Value::Object(body),
-            json!({"kind": "capability.result", "id": "native-action-5", "output": "second"})
-        );
-        range.rows.remove(0);
-        assert!(!range.follows(1), "a receipt cannot skip the exit fact");
-        drop(guard);
+        {
+            let guard = lock_shared(&shared);
+            assert_eq!(range.rows[0].entry, guard.event_log[1]);
+            assert!(range.rows[0]
+                .entry
+                .payload
+                .contains("engine.plugin_process_terminated"));
+            assert_eq!(range.rows[1].entry, guard.event_log[2]);
+            // Verbatim: the captured reply under the peer's own stamp.
+            let verbatim = Envelope::parse_line(&range.rows[1].entry.payload).unwrap();
+            assert_eq!(verbatim.from, pn("peer"));
+            let Body::Event(body) = verbatim.body else {
+                panic!("expected the captured event")
+            };
+            assert_eq!(
+                Value::Object(body),
+                json!({"kind": "capability.result", "id": "native-action-5", "output": "second"})
+            );
+            range.rows.remove(0);
+            assert!(!range.follows(1), "a receipt cannot skip the exit fact");
+        }
         let replay = broker.executor.as_mut().unwrap().replay.as_mut().unwrap();
         replay.in_flight.take().unwrap().flushed.await.unwrap();
         broker.confirm_drain_receipt_consumed(

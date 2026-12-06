@@ -22,6 +22,7 @@ pub(super) struct ShutdownRequest {
 }
 
 impl ShutdownRequest {
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn encode(&self) -> Result<String, AdmissionError> {
         let mut body = Map::from_iter([
             ("kind".into(), SHUTDOWN.into()),
@@ -74,6 +75,7 @@ impl ShutdownResponse {
         executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn decode(line: &str) -> Option<Self> {
         let envelope = Envelope::parse_line(line).ok()?;
         if envelope.from != PluginName::engine() {
@@ -106,6 +108,7 @@ pub(crate) struct ShutdownFinished {
 }
 
 impl ShutdownFinished {
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn encode(&self) -> Result<String, AdmissionError> {
         let mut body = Map::from_iter([
             ("kind".into(), SHUTDOWN_FINISHED.into()),

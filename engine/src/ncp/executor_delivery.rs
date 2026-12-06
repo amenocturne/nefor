@@ -5,10 +5,9 @@ use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{
-    connection::{admit_frame, AdmissionError},
-    executor_append::{executor_line, UnknownReason},
-};
+#[cfg(feature = "embedded-lua")]
+use super::{connection::admit_frame, executor_append::UnknownReason};
+use super::{connection::AdmissionError, executor_append::executor_line};
 
 pub(super) const DELIVER: &str = "engine.executor.deliver";
 pub(super) const DELIVERY_OUTCOME: &str = "engine.executor.delivery_outcome";
@@ -36,6 +35,7 @@ pub(crate) enum DirectedDelivery {
 }
 
 impl DirectedDelivery {
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn normalize(&mut self) -> Result<(), AdmissionError> {
         let payloads = match self {
             Self::Single { payload } | Self::Registered { payload, .. } => {
@@ -109,6 +109,7 @@ pub(super) struct DeliveryRequest {
 }
 
 impl DeliveryRequest {
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn encode(&self) -> Result<String, AdmissionError> {
         let body = Map::from_iter([
             ("kind".into(), DELIVER.into()),
@@ -140,6 +141,7 @@ pub(crate) enum DeliveryAdmission {
     ReplayIncomplete,
 }
 
+#[cfg(feature = "embedded-lua")]
 pub(crate) enum DeliveryOutcome {
     Admission(DeliveryAdmission),
     Unknown(UnknownReason),
@@ -162,6 +164,7 @@ impl DeliveryResponse {
         executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn decode(line: &str) -> Option<Self> {
         let envelope = Envelope::parse_line(line).ok()?;
         if envelope.from != PluginName::engine() {
@@ -252,6 +255,7 @@ impl ActionDrainFrame {
         executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn decode(line: &str) -> Option<Self> {
         let env = Envelope::parse_line(line).ok()?;
         let Body::Event(mut body) = env.body else {

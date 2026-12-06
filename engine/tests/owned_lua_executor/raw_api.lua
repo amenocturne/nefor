@@ -6,6 +6,8 @@ local function raised(fn, message, ...)
     assert(tostring(result[2]):find(message, 1, true), tostring(result[2]))
     return result[2]
 end
+-- The Rust harness appends the call after this prefix.
+-- selene: allow(unused_variable)
 local function sends()
     -- Publication preflight must check native framing without appending or delivering.
     local checked = table.pack(engine.check_frame(payload .. '\n', 'peer'))

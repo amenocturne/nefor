@@ -1,9 +1,10 @@
 //! Private, non-journaled classifier control frames.
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroU64;
+#[cfg(feature = "embedded-lua")]
 use {
     super::connection::{admit_frame, AdmissionError},
     serde_json::json,
+    std::num::NonZeroU64,
 };
 
 pub(crate) const CLASSIFY: &str = "engine.executor.classify";
@@ -26,13 +27,14 @@ pub(crate) enum Outcome {
 }
 
 impl Outcome {
-    pub fn unavailable(detail: impl Into<String>) -> Self {
+    pub(crate) fn unavailable(detail: impl Into<String>) -> Self {
         Self::Unavailable {
             detail: detail.into(),
         }
     }
 }
 
+#[cfg(feature = "embedded-lua")]
 pub(super) fn classify(
     id: NonZeroU64,
     policy: Policy,
@@ -41,16 +43,19 @@ pub(super) fn classify(
     encode(json!({"kind": CLASSIFY, "request_id": id, "policy": policy, "stdin": stdin}))
 }
 
+#[cfg(feature = "embedded-lua")]
 pub(super) fn cancel(id: NonZeroU64, target: NonZeroU64) -> Result<String, AdmissionError> {
     encode(json!({"kind": CANCEL, "request_id": id, "classification_id": target}))
 }
 
+#[cfg(feature = "embedded-lua")]
 fn encode(body: serde_json::Value) -> Result<String, AdmissionError> {
     let mut line = admit_frame(json!({"type":"event", "body":body}).to_string())?;
     line.push('\n');
     Ok(line)
 }
 
+#[cfg(feature = "embedded-lua")]
 pub(super) fn decode(line: &str) -> Option<(NonZeroU64, Outcome)> {
     let envelope: serde_json::Value = serde_json::from_str(line).ok()?;
     if envelope["type"] != "event"

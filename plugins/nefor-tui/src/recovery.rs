@@ -19,7 +19,7 @@ pub(super) struct Request {
 
 impl Request {
     // Use the ordinary stock startup correlation, not an old-writer handoff.
-    pub fn seed(&self, engine: &mut Engine) -> Result<(), TuiError> {
+    pub(crate) fn seed(&self, engine: &mut Engine) -> Result<(), TuiError> {
         let pending = engine.lua().create_table()?;
         pending.set("request_id", self.id.as_str())?;
         pending.set(
@@ -52,7 +52,7 @@ pub(super) struct Parked {
 }
 
 impl Parked {
-    pub fn new(loss: ExecutorLoss, engine: &Engine) -> Self {
+    pub(crate) fn new(loss: ExecutorLoss, engine: &Engine) -> Self {
         let mode = match engine
             .state_table()
             .and_then(|state| Ok(state.raw_get::<String>("gate_mode")?))
@@ -70,7 +70,7 @@ impl Parked {
         }
     }
 
-    pub fn event(&mut self, event: Event) -> Action {
+    pub(crate) fn event(&mut self, event: Event) -> Action {
         if quits(&event) {
             return Action::Quit;
         }
@@ -133,7 +133,7 @@ impl Parked {
         Action::None
     }
 
-    pub fn paint(&self, tty: &mut impl Write) -> io::Result<()> {
+    pub(crate) fn paint(&self, tty: &mut impl Write) -> io::Result<()> {
         let reason = match self.loss.wait() {
             ExecutorWait::Exit(code) => format!("Lua executor lost (OS exit {code})."),
             ExecutorWait::Signal(signal) => format!("Lua executor lost (OS signal {signal})."),

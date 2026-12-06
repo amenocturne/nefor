@@ -255,7 +255,7 @@ function M.new(opts)
     return reads and reads[path] and "read" or "unread"
   end
 
-  local function discover_at(opts, root, resolved_scope, max_depth)
+  local function discover_at(discover_opts, root, resolved, max_depth)
     local files, total = find_instruction_files(root, max_depth)
     local result_files = {}
     for _, file_path in ipairs(files) do
@@ -271,7 +271,7 @@ function M.new(opts)
     end
     return {
       scope = discover_opts.scope == "subfolders" and "subfolders" or "auto",
-      resolved_scope = resolved_scope,
+      resolved_scope = resolved,
       root = root,
       status = status_for(total, #files),
       files = result_files,
@@ -279,10 +279,10 @@ function M.new(opts)
     }
   end
 
-  function S.discover(path, opts)
+  function S.discover(path, discover_opts)
     assert(not query, "Use discover_deferred with a managed Git query")
-    opts = opts or {}
-    return discover_at(opts, resolve_scope(path or ".", opts.scope, opts.cwd))
+    discover_opts = discover_opts or {}
+    return discover_at(discover_opts, resolve_scope(path or ".", discover_opts.scope, discover_opts.cwd))
   end
 
   function S.resolve_scope_deferred(path, scope, base, done)
@@ -297,11 +297,11 @@ function M.new(opts)
     return done(nil, { kind = "peer_unavailable", message = "No managed Git worktree root query configured" })
   end
 
-  function S.discover_deferred(path, opts, done)
-    opts = opts or {}
-    S.resolve_scope_deferred(path, opts.scope, opts.cwd, function(scope, err)
+  function S.discover_deferred(path, discover_opts, done)
+    discover_opts = discover_opts or {}
+    S.resolve_scope_deferred(path, discover_opts.scope, discover_opts.cwd, function(scope, err)
       if err then return done(nil, err) end
-      return done(discover_at(opts, scope.root, scope.scope, scope.depth))
+      return done(discover_at(discover_opts, scope.root, scope.scope, scope.depth))
     end)
   end
 

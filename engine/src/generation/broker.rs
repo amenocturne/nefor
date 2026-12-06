@@ -28,40 +28,7 @@ pub(super) fn run_command(
     )
 }
 
-#[cfg(feature = "private-broker")]
-pub(super) fn run_prepared_command(
-    runtime: &tokio::runtime::Runtime,
-    command: Vec<String>,
-    output: File,
-    data: &std::path::Path,
-) -> Result<i32> {
-    let packages = data.join("packages");
-    let lock = packages.join("prepared.lock");
-    match lock.symlink_metadata() {
-        // Generic standalone staging callers have no prepared package contract.
-        // The stock private configuration independently requires and verifies it.
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return run_command(runtime, command, output);
-        }
-        Err(err) => return Err(err).context("reading prepared package lock metadata"),
-        Ok(meta) => ensure!(meta.is_file(), "expected a regular prepared package lock"),
-    }
-    let path = packages.join("da/tag-v0%2e3%2e0/bin/da");
-    let classifier = private_broker::VerifiedDa::from_package(&path)
-        .with_context(|| format!("verifying prepared classifier {}", path.display()))?;
-    shared_report(
-        runtime.block_on(private_broker::run_with_classifier(
-            Arc::new(Mutex::new(BrokerShared::new())),
-            PluginName::new("config-lua")?,
-            command,
-            Duration::from_secs(30),
-            classifier,
-        )),
-        output,
-    )
-}
-
-fn shared_report(report: private_broker::RunReport, mut output: File) -> Result<i32> {
+pub(super) fn shared_report(report: private_broker::RunReport, mut output: File) -> Result<i32> {
     let status = report.status();
     let mut line = serde_json::to_vec(&status)?;
     line.push(b'\n');

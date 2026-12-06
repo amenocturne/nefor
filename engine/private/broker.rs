@@ -16,6 +16,41 @@ mod identity;
 #[path = "../src/generation/launch.rs"]
 mod launch;
 
+// The prepared package contract belongs to this entry alone, not to the embedded generation.
+#[cfg(unix)]
+fn run_prepared_command(
+    runtime: &tokio::runtime::Runtime,
+    command: Vec<String>,
+    output: std::fs::File,
+    data: &std::path::Path,
+) -> anyhow::Result<i32> {
+    use anyhow::{ensure, Context};
+    let packages = data.join("packages");
+    let lock = packages.join("prepared.lock");
+    match lock.symlink_metadata() {
+        // Generic standalone staging callers have no prepared package contract.
+        // The stock private configuration independently requires and verifies it.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return broker::run_command(runtime, command, output);
+        }
+        Err(err) => return Err(err).context("reading prepared package lock metadata"),
+        Ok(meta) => ensure!(meta.is_file(), "expected a regular prepared package lock"),
+    }
+    let path = packages.join("da/tag-v0%2e3%2e0/bin/da");
+    let classifier = nefor::ncp::private_broker::VerifiedDa::from_package(&path)
+        .with_context(|| format!("verifying prepared classifier {}", path.display()))?;
+    broker::shared_report(
+        runtime.block_on(nefor::ncp::private_broker::run_with_classifier(
+            std::sync::Arc::new(std::sync::Mutex::new(nefor::ncp::BrokerShared::new())),
+            nefor_protocol::PluginName::new("config-lua")?,
+            command,
+            std::time::Duration::from_secs(30),
+            classifier,
+        )),
+        output,
+    )
+}
+
 #[cfg(unix)]
 fn run() -> anyhow::Result<i32> {
     use anyhow::ensure;
@@ -45,7 +80,7 @@ fn run() -> anyhow::Result<i32> {
         .enable_all()
         .build()?;
     let data = inputs.data.to_path_buf();
-    broker::run_prepared_command(&runtime, command, report, &data)
+    run_prepared_command(&runtime, command, report, &data)
 }
 
 #[cfg(unix)]

@@ -4,14 +4,19 @@
 //! arrival order. Only the broker assigns an authoritative log position.
 
 use std::num::NonZeroU64;
-use std::time::Instant;
 
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing};
+use nefor_protocol::{Body, Envelope, PluginName};
 use serde_json::{Map, Value};
 
-use super::connection::{admit_frame, AdmissionError, ConnectionId, MAX_LINE_BYTES};
-use super::executor_delivery::{ActionSettlement, ACTION_SETTLE};
+use super::connection::{AdmissionError, MAX_LINE_BYTES};
 use crate::event_log::{LogEntry, Origin};
+#[cfg(feature = "embedded-lua")]
+use {
+    super::connection::{admit_frame, ConnectionId},
+    super::executor_delivery::{ActionSettlement, ACTION_SETTLE},
+    nefor_protocol::PluginOutgoing,
+    std::time::Instant,
+};
 
 pub(super) const EXECUTOR_APPEND: &str = "engine.executor.append";
 pub(super) const EXECUTOR_APPEND_OUTCOME: &str = "engine.executor.append_outcome";
@@ -34,6 +39,7 @@ pub(super) fn executor_line(mut line: String) -> Result<String, AdmissionError> 
 pub(crate) enum AppendOperation {
     Event(Map<String, Value>),
     Raw(RawAppend),
+    #[cfg(feature = "embedded-lua")]
     ActionSettlement(ActionSettlement),
 }
 
@@ -100,6 +106,7 @@ impl DrainRange {
         })
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn follows(&self, after: usize) -> bool {
         self.after == after
             && self.rows.split_last().is_some_and(|(last, intervening)| {
@@ -130,6 +137,7 @@ pub enum UnknownReason {
 }
 
 impl UnknownReason {
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn as_str(&self) -> &'static str {
         match self {
             Self::Deadline => "deadline",
@@ -139,6 +147,7 @@ impl UnknownReason {
 }
 
 /// These errors are local: no frame was produced and nothing was submitted.
+#[cfg(feature = "embedded-lua")]
 #[derive(Debug, thiserror::Error)]
 pub enum BeginError {
     #[error("an append is already pending")]
@@ -153,6 +162,7 @@ pub enum BeginError {
     InvalidFrame(#[from] AdmissionError),
 }
 
+#[cfg(feature = "embedded-lua")]
 #[derive(Debug, Default)]
 #[must_use]
 pub struct Observation<'a> {
@@ -162,6 +172,7 @@ pub struct Observation<'a> {
     pub settlement: Option<AppendOutcome>,
 }
 
+#[cfg(feature = "embedded-lua")]
 struct Pending {
     id: u64,
     raw: bool,
@@ -171,6 +182,7 @@ struct Pending {
 
 /// Bind once to the locally identified engine stdio connection, never to a
 /// name supplied by a peer. Create a fresh matcher for a different connection.
+#[cfg(feature = "embedded-lua")]
 pub struct AppendMatcher {
     connection: ConnectionId,
     last_id: u64,
@@ -178,6 +190,7 @@ pub struct AppendMatcher {
     closed: bool,
 }
 
+#[cfg(feature = "embedded-lua")]
 impl AppendMatcher {
     pub fn new(connection: ConnectionId) -> Self {
         Self {
@@ -299,6 +312,7 @@ impl AppendMatcher {
     }
 }
 
+#[cfg(feature = "embedded-lua")]
 pub(crate) fn encode_request(
     id: u64,
     operation: AppendOperation,
@@ -332,10 +346,12 @@ pub(crate) fn encode_request(
     }
 }
 
+#[cfg(feature = "embedded-lua")]
 pub(super) fn decode_receipt(line: &str, id: u64, raw: bool) -> Option<AppendOutcome> {
     decode_outcome(line, id, raw, false)
 }
 
+#[cfg(feature = "embedded-lua")]
 fn decode_outcome(line: &str, id: u64, raw: bool, action: bool) -> Option<AppendOutcome> {
     let envelope = Envelope::parse_line(line).ok()?;
     let Body::Event(body) = envelope.body else {

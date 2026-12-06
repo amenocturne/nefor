@@ -557,6 +557,12 @@ pub(super) fn install_nefor_surface(
     Ok(nefor)
 }
 
+/// Configs and their native Lua modules are part of the trusted host.
+pub(super) fn new_composition_lua() -> Lua {
+    // SAFETY: this is the trusted composition VM, including C module loaders.
+    unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1032,10 +1038,4 @@ mod tests {
         let tally: i64 = h.lua.globals().get("tally").unwrap();
         assert_eq!(tally, 1, "second handler must still run after first errors");
     }
-}
-
-/// Configs and their native Lua modules are part of the trusted host.
-pub(super) fn new_composition_lua() -> Lua {
-    // SAFETY: this is the trusted composition VM, including C module loaders.
-    unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) }
 }

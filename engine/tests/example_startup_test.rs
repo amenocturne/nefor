@@ -181,10 +181,7 @@ async fn example_reports_lead_workflow_capability_loss() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        output.stdout,
-        b"fixture: lead-workflow capability loss reported\n"
-    );
+    assert_eq!(output.stdout, b"fixture: both capability losses reported\n");
 }
 
 #[tokio::test]

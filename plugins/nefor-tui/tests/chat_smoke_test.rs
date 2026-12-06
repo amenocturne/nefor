@@ -2,6 +2,22 @@
 mod chat_harness;
 
 use nefor_tui::engine::Engine;
+use serde_json::{Map as JsonMap, Value as JsonValue};
+
+fn render_str(engine: &mut Engine) -> String {
+    engine
+        .render_if_dirty()
+        .expect("render")
+        .map(|bytes| String::from_utf8(bytes).expect("ansi is utf-8"))
+        .unwrap_or_default()
+}
+
+fn dispatch_event_from(engine: &mut Engine, source: &str, body: JsonValue) {
+    let map: JsonMap<String, JsonValue> = body.as_object().expect("event body").clone();
+    engine
+        .dispatch_envelope_from(&map, source)
+        .expect("dispatch event");
+}
 
 #[test]
 fn chat_lua_loads_and_renders_initial_frame() {
@@ -30,7 +46,6 @@ fn chat_lua_loads_and_renders_initial_frame() {
 
 #[test]
 fn private_new_keeps_the_edited_prompt_across_activation_without_submitting() {
-    use chat_harness::dispatch_event_from;
     use nefor_tui::input::KeyMessage;
     use serde_json::json;
 
@@ -44,7 +59,7 @@ fn private_new_keeps_the_edited_prompt_across_activation_without_submitting() {
     engine.take_emit_queue();
     // The terminal pump paints the current controlled value before each action.
     let key = |engine: &mut Engine, name: &str| {
-        chat_harness::render_str(engine);
+        render_str(engine);
         engine
             .handle_key(KeyMessage {
                 name: name.into(),
@@ -67,7 +82,7 @@ fn private_new_keeps_the_edited_prompt_across_activation_without_submitting() {
         dispatch_event_from(engine, "sessions", frame);
     };
     start(&mut engine, "old", "first", None);
-    chat_harness::render_str(&mut engine);
+    render_str(&mut engine);
     engine.handle_paste("/new").unwrap();
     key(&mut engine, "enter");
     assert_eq!(draft(&engine), "", "the old command must not be carried");
@@ -100,7 +115,7 @@ fn private_new_keeps_the_edited_prompt_across_activation_without_submitting() {
     );
     assert_eq!(draft(&engine), "caféx");
     // The cursor must still be before x, on a valid boundary after é.
-    chat_harness::render_str(&mut engine);
+    render_str(&mut engine);
     engine.handle_paste(" au lait").unwrap();
     key(&mut engine, "delete");
     assert_eq!(draft(&engine), "café au lait");

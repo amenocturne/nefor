@@ -3,7 +3,9 @@
 
 use std::num::NonZeroUsize;
 
-use nefor_protocol::{Body, Envelope, PluginName, Timestamp};
+#[cfg(feature = "embedded-lua")]
+use nefor_protocol::Body;
+use nefor_protocol::{Envelope, PluginName, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
@@ -38,6 +40,7 @@ impl PeerInput {
         )
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn decode(line: &str) -> Option<Self> {
         let env = Envelope::parse_line(line).ok()?;
         let Body::Event(mut body) = env.body else {
@@ -90,6 +93,7 @@ impl LogFrame {
         )
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn decode(line: &str) -> Option<Self> {
         let env = Envelope::parse_line(line).ok()?;
         let Body::Event(mut body) = env.body else {
@@ -108,6 +112,7 @@ impl LogFrame {
 /// The executor retains only validation state, never another log. Poison the
 /// cursor on a discontinuity so catching a Lua error cannot reopen admission.
 #[derive(Default)]
+#[cfg(feature = "embedded-lua")]
 pub(crate) enum ReplayCursor {
     #[default]
     Start,
@@ -116,7 +121,9 @@ pub(crate) enum ReplayCursor {
     Failed,
 }
 
+#[cfg(feature = "embedded-lua")]
 impl ReplayCursor {
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn observe(&mut self, frame: Option<&LogFrame>) -> bool {
         let next = match (&*self, frame) {
             (Self::Start, Some(LogFrame::SnapshotEnd { through: 0 })) => Self::Live(0),
@@ -144,10 +151,12 @@ impl ReplayCursor {
         !matches!(self, Self::Failed)
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn at_live_tail(&self, through: usize) -> bool {
         matches!(self, Self::Live(last) if *last == through)
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn is_live(&self) -> bool {
         matches!(self, Self::Live(_))
     }

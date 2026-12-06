@@ -294,7 +294,7 @@ do
     if peer ~= gate.name then return deliver(peer, payload) end
     forwarded[#forwarded + 1] = nefor.json.decode(payload).body.kind
   end
-  prepare(gate.resolve_instruction_scope, function(ok, err) started = assert(ok, err and err.message) end)
+  prepare(gate.resolve_instruction_scope, function(ok, prepare_err) started = assert(ok, prepare_err and prepare_err.message) end)
   assert(not started and not pcall(notice, root))
   actions.receive_msg(request, false)
   assert(native.capability == "git_worktree_root")

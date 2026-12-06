@@ -1449,7 +1449,7 @@ local function new(opts, test_hooks)
       })
     end
 
-    for load_id, pending in pairs(state.pending_mag_load) do
+    for _, pending in pairs(state.pending_mag_load) do
       invalidate_pending_mag_loads(pending.firing_id)
       emit_tool_result_err(pending.firing_id, "mag: authority lost: " .. message)
     end

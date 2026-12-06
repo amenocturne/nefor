@@ -17,6 +17,7 @@ pub(super) struct PluginsRequest {
 }
 
 impl PluginsRequest {
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn encode(&self) -> Result<String, AdmissionError> {
         let body = Map::from_iter([
             ("kind".into(), PLUGINS.into()),
@@ -53,6 +54,7 @@ impl PluginsResponse {
         executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn decode(line: &str) -> Option<Self> {
         let envelope = Envelope::parse_line(line).ok()?;
         if envelope.from != PluginName::engine() {

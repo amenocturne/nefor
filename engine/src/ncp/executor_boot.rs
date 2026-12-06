@@ -26,9 +26,11 @@ pub(crate) enum SeedOutcome {
     Unavailable,
 }
 
+#[cfg(feature = "embedded-lua")]
 pub(crate) const SEED_UNAVAILABLE: &str = "cannot seed a nonempty log";
 
 impl SeedRequest {
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn encode(&self) -> Result<String, AdmissionError> {
         let mut frame = body(SEED_LOG);
         frame.insert("request_id".into(), self.request_id.get().into());
@@ -62,6 +64,7 @@ impl SeedReceipt {
         Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line()
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn decode(line: &str) -> Option<Self> {
         let envelope = Envelope::parse_line(line).ok()?;
         if envelope.from != PluginName::engine() {
@@ -98,6 +101,7 @@ pub(crate) enum RegisterOutcome {
 }
 
 impl RegisterRequest {
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn encode(&self) -> Result<String, AdmissionError> {
         let mut frame = body(REGISTER_PEER);
         frame.insert("request_id".into(), self.request_id.get().into());
@@ -135,6 +139,7 @@ impl RegisterReceipt {
         Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line()
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn decode(line: &str) -> Option<Self> {
         let envelope = Envelope::parse_line(line).ok()?;
         if envelope.from != PluginName::engine() {
@@ -155,6 +160,7 @@ pub(super) const LOCAL_SPAWN_ACK: &str = "engine.executor.local_spawn_ack";
 
 // The request carries no command or child identity. The broker only latches
 // uncertainty before the executor is allowed to create a local process.
+#[cfg(feature = "embedded-lua")]
 pub(crate) fn encode_local_spawn(id: NonZeroU64) -> Result<String, AdmissionError> {
     let mut frame = body(LOCAL_SPAWN);
     frame.insert("request_id".into(), id.get().into());
@@ -174,6 +180,7 @@ pub(super) fn local_spawn_ack(id: NonZeroU64) -> String {
     Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line()
 }
 
+#[cfg(feature = "embedded-lua")]
 pub(super) fn decode_local_spawn_ack(line: &str) -> Option<NonZeroU64> {
     let env = Envelope::parse_line(line).ok()?;
     if env.from != PluginName::engine() {
@@ -202,6 +209,7 @@ pub(crate) struct LogTailRequest {
 }
 
 impl LogTailRequest {
+    #[cfg(feature = "embedded-lua")]
     pub(crate) fn encode(&self) -> Result<String, AdmissionError> {
         let mut frame = body(LOG_TAIL);
         frame.insert("request_id".into(), self.request_id.get().into());
@@ -234,6 +242,7 @@ impl LogTailReceipt {
         Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line()
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn decode(line: &str) -> Option<Self> {
         let envelope = Envelope::parse_line(line).ok()?;
         if envelope.from != PluginName::engine() {
@@ -274,6 +283,7 @@ impl LogTailOutcome {
         executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line())
     }
 
+    #[cfg(feature = "embedded-lua")]
     pub(super) fn decode(line: &str) -> Option<Self> {
         let envelope = Envelope::parse_line(line).ok()?;
         if envelope.from != PluginName::engine() {
@@ -300,6 +310,7 @@ fn matches(body: Body, kind: &str) -> bool {
     matches!(body, Body::Event(b) if b.len() == 1 && b.get("kind").and_then(Value::as_str) == Some(kind))
 }
 
+#[cfg(feature = "embedded-lua")]
 pub(crate) fn ready_line() -> String {
     PluginOutgoing::event(body(BOOT_READY)).to_line()
 }
@@ -312,6 +323,7 @@ pub(super) fn accepted_line() -> String {
     Envelope::event(PluginName::engine(), Timestamp::now(), body(BOOT_ACCEPTED)).to_line()
 }
 
+#[cfg(feature = "embedded-lua")]
 pub(super) fn is_accepted(line: &str) -> bool {
     Envelope::parse_line(line)
         .is_ok_and(|msg| msg.from == PluginName::engine() && matches(msg.body, BOOT_ACCEPTED))

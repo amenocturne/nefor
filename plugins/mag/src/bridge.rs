@@ -320,7 +320,7 @@ impl CapabilityBridge {
         recorded
     }
 
-    pub fn accept_tool_result(&mut self, source: &str, id: &str) -> bool {
+    pub(crate) fn accept_tool_result(&mut self, source: &str, id: &str) -> bool {
         let Some(file) = self.files.get(id) else {
             if self.gate_calls.contains(id) {
                 return source == self.gate && self.gate_calls.remove(id);
