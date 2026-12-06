@@ -38,8 +38,8 @@ setup:
 # Complete bounded default lane for ordinary local verification.
 test: test-default
 
-# Formatting plus fast tests; use before committing ordinary scoped changes.
-check: fmt-check test-docs test-fast check-test-lanes test-tty-isolation
+# Formatting, clippy (as in CI), plus fast tests; use before committing ordinary scoped changes.
+check: fmt-check lint test-docs test-fast check-test-lanes test-tty-isolation
 
 # Exercise the test owner and recipe guards with synthetic processes only.
 test-tty-isolation:
@@ -247,7 +247,7 @@ test-integration: test-release-bundle test-tui-scenarios
 
 # Clippy across the workspace with warnings promoted to errors — matches CI.
 lint:
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Format every Rust file with rustfmt, every markdown file with prettier.
 fmt: fmt-rust

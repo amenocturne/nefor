@@ -930,6 +930,18 @@ fn publish_arrival_file(
     result
 }
 
+fn ok_or_err(lua: &Lua, result: std::io::Result<()>) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    match result {
+        Ok(()) => t.set("ok", true)?,
+        Err(e) => {
+            t.set("ok", false)?;
+            t.set("error", e.to_string())?;
+        }
+    }
+    Ok(t)
+}
+
 #[cfg(test)]
 mod arrival_file_tests {
     use super::*;
@@ -955,16 +967,4 @@ mod arrival_file_tests {
         assert_eq!(std::fs::read(destination).unwrap(), expected);
         assert_eq!(root.path().read_dir().unwrap().count(), 1);
     }
-}
-
-fn ok_or_err(lua: &Lua, result: std::io::Result<()>) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
-    match result {
-        Ok(()) => t.set("ok", true)?,
-        Err(e) => {
-            t.set("ok", false)?;
-            t.set("error", e.to_string())?;
-        }
-    }
-    Ok(t)
 }

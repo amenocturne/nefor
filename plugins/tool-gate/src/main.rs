@@ -511,7 +511,7 @@ async fn dispatch_from(
                             .is_some_and(|suffix| !suffix.is_empty())
                 });
                 let creator_policy = invocation.get("creator_policy");
-                if !actor.is_some_and(|actor| !actor.is_empty())
+                if actor.is_none_or(|actor| actor.is_empty())
                     || actor != body.get("from").and_then(Value::as_str)
                     || capability != body.get("id").and_then(Value::as_str)
                     || !scoped

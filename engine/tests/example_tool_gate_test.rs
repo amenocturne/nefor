@@ -404,7 +404,7 @@ fn tool_gate_wrapper_swaps_huge_tool_result_output_to_summary() {
     assert!(dump_path.starts_with(scope_dir));
     assert!(dump_path.ends_with("call-big.txt"));
     assert!(dump_path.exists(), "dump file missing at {dump_path:?}");
-    let on_disk = std::fs::read_to_string(&dump_path).expect("read dump");
+    let on_disk = std::fs::read_to_string(dump_path).expect("read dump");
     assert_eq!(
         on_disk,
         "PAYLOAD-LINE\n".repeat(5000),

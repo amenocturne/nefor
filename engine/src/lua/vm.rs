@@ -969,7 +969,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        let entries = vec![
+        let entries = [
             entry(r#"{"body":{"kind":"chat.input"}}"#),
             entry(r#"{"body":{"kind":"chat.message.append"}}"#),
             entry(r#"{"body":{"kind":"unrelated.kind"}}"#),
