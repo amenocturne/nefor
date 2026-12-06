@@ -4329,6 +4329,61 @@ mod tests {
         assert!(regs.pending.is_empty() && !regs.incomplete);
     }
 
+    #[test]
+    fn reply_handled_live_leaves_nothing_to_drain_or_forward() {
+        let shared = shared_state();
+        let writer = |name: &str| {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            let connection = ConnectionId::next();
+            lock_shared(&shared)
+                .conns
+                .insert(pn(name), ConnectedWriter { connection, sender });
+            (connection, receiver)
+        };
+        let (backend, _backend_rx) = writer("backend");
+        let (owner, mut owner_rx) = writer("owner");
+        let scope = |id: &str, kind: &str| -> SettlementScope {
+            serde_json::from_value(json!({
+                "owner": "writes", "id": id, "drain": true,
+                "matches": [{"pointer": "/kind", "value": kind}, {"pointer": "/id", "value": id}],
+            }))
+            .unwrap()
+        };
+        let mut regs = ActionRegistrations::default();
+        regs.deliver(&shared, pn("owner"), scope("w", "recorded"), None);
+        regs.deliver(
+            &shared,
+            pn("backend"),
+            scope("x", "result"),
+            Some("run".into()),
+        );
+        // The live reply is captured on the way in, then Lua handles it and
+        // retires both registrations before cutoff.
+        regs.observe(
+            backend,
+            &PluginOutgoing::event(
+                json!({"kind": "result", "id": "x"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .to_line(),
+        );
+        regs.retire(&pn("backend"), &scope("x", "").id);
+        regs.retire(&pn("owner"), &scope("w", "").id);
+        assert!(!regs.begin_drain());
+        assert!(regs.pending.is_empty() && regs.ready.is_empty());
+        assert!(!regs.holds(owner) && !regs.incomplete);
+        assert!(regs.take_terminal().is_none());
+        assert!(regs
+            .forward(&shared, &scope("w", "").id, "late".into())
+            .is_err());
+        assert!(
+            owner_rx.try_recv().is_err(),
+            "nothing is forwarded after cutoff"
+        );
+    }
+
     #[tokio::test]
     async fn registered_action_dispatch_binds_the_writer_connection() {
         registered_action_dispatch(false).await;
