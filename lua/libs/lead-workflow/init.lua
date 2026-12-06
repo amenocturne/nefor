@@ -387,16 +387,8 @@ local function new(opts, test_hooks)
     return compose_context(authored, context_opts)
   end
 
-  -- Only an agent given one of this module's MAG tools is taught MAG. A
-  -- template's tools bound at run time are unknown here, so it may be given one.
-  -- No artifact binds them yet: the creator ceiling rejects an index in a
-  -- binding path, and the kernel a binding of the whole list.
-  local function has_mag_tools(actor, params)
-    for _, binding in ipairs(type(actor.parameter_bindings) == "table" and actor.parameter_bindings or {}) do
-      if type(binding) == "table" and type(binding.path) == "table" and binding.path[1] == "tools" then
-        return true
-      end
-    end
+  -- Only an agent given one of this module's MAG tools is taught MAG.
+  local function has_mag_tools(params)
     for _, name in ipairs(type(params.tools) == "table" and params.tools or {}) do
       if tool_source.get(name) then return true end
     end
@@ -457,7 +449,7 @@ local function new(opts, test_hooks)
       local params = type(actor.params) == "table" and actor.params or {}
       if is_llm_actor(actor) then
         local context_opts
-        if not has_mag_tools(actor, params) then
+        if not has_mag_tools(params) then
           context_opts = { mag_context = false }
         elseif entry.kind == "initial" then
           context_opts = { workspace = node_workspace(session_id, run, invocation_of(actor.id)) }
