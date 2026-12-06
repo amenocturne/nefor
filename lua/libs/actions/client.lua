@@ -23,7 +23,7 @@ function M.new(peer)
       return admitted, fault, true
     end,
     retire = function(scope)
-      return pcall(nefor.engine.retire_action, peer, scope)
+      return pcall(nefor.engine.retire_action, peer, scope.id)
     end,
     cancel = function(id)
       return pcall(function() nefor.engine.deliver(peer, encode(cancel { id = id })) end)

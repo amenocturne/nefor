@@ -51,8 +51,8 @@ use crate::ncp::{
     },
     executor_classifier::{Outcome as ClassifierOutcome, Policy as ClassifierPolicy, MAX_INPUT},
     executor_delivery::{
-        ActionDrainFrame, ActionScope, ActionSettlement, DeliveryAdmission, DeliveryOutcome,
-        DirectedDelivery, DrainSubject,
+        ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryOutcome, DirectedDelivery,
+        DrainSubject,
     },
     executor_replay::{LogFrame, PeerInput, ReplayCursor},
     executor_shutdown::{SessionEndSynced, SessionOpening, ShutdownAdmission, ShutdownFinished},
@@ -710,8 +710,15 @@ fn run_owner(
                 move |lua, (target, scope, payload): (String, mlua::Value, String)| {
                     let target =
                         nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
-                    let scope: ActionScope = lua.from_value(scope)?;
-                    action(lua, target, DirectedDelivery::Action { scope, payload })
+                    let settlement = lua.from_value(scope)?;
+                    action(
+                        lua,
+                        target,
+                        DirectedDelivery::Registered {
+                            settlement,
+                            payload,
+                        },
+                    )
                 },
             )?,
         )?;
@@ -763,14 +770,14 @@ fn run_owner(
         let retire = submit.clone();
         engine.set(
             "retire_action",
-            lua.create_function(move |lua, (target, scope): (String, mlua::Value)| {
+            lua.create_function(move |lua, (target, id): (String, mlua::Value)| {
                 let target =
                     nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
                 retire(
                     lua,
                     target,
-                    DirectedDelivery::RetireAction {
-                        scope: lua.from_value(scope)?,
+                    DirectedDelivery::Retire {
+                        id: lua.from_value(id)?,
                     },
                 )
             })?,
@@ -950,10 +957,11 @@ fn run_owner(
                 }
             }
             match frame {
-                ActionDrainFrame::Terminal {
-                    scope,
+                ActionDrainFrame::Captured {
+                    owner,
+                    id,
                     peer,
-                    outcome,
+                    line,
                 } => {
                     if Instant::now() >= deadline {
                         return Err(mlua::Error::runtime("action settlement deadline elapsed"));
@@ -966,16 +974,19 @@ fn run_owner(
                     else {
                         return Err(mlua::Error::runtime("missing action drain prefix"));
                     };
-                    let handler = action_terminals.raw_get::<Function>(scope.actor.as_str())?;
-                    let receipt = handler.call::<Option<Function>>((
-                        lua.to_value(&scope)?,
+                    // The owner interprets the verbatim reply. A receipt callback
+                    // records it, as the owner's own row when one is returned.
+                    let handler = action_terminals.raw_get::<Function>(owner.as_str())?;
+                    let (receipt, row) = handler.call::<(Option<Function>, Option<String>)>((
+                        lua.to_value(&id)?,
                         peer.as_str(),
-                        lua.to_value(&outcome)?,
+                        line,
                     ))?;
                     let decision = ActionSettlement {
                         shutdown_id: expected,
-                        subject: DrainSubject::Action(scope.native_id),
+                        subject: DrainSubject::Settlement(id),
                         record: receipt.is_some(),
+                        row: receipt.is_some().then_some(row).flatten(),
                     };
                     let settled = append.settle_action_blocking(decision, deadline);
                     match (receipt, settled) {
@@ -1023,6 +1034,7 @@ fn run_owner(
                         shutdown_id: expected,
                         subject: DrainSubject::PreparedWrite(sequence),
                         record: eligible,
+                        row: None,
                     };
                     match append.settle_action_blocking(decision, deadline) {
                         Ok(AppendOutcome::ActionRecorded(range)) if eligible => {
@@ -1100,6 +1112,7 @@ fn run_owner(
                             body: lua.from_value(body)?,
                         },
                         record: true,
+                        row: None,
                     };
                     let Ok(AppendOutcome::ActionRecorded(range)) =
                         append.settle_action_blocking(decision, deadline)
@@ -1249,6 +1262,7 @@ fn confirm_drain_receipt(
         shutdown_id,
         subject: DrainSubject::ReceiptConsumed(through),
         record: true,
+        row: None,
     };
     if matches!(
         append.settle_action_blocking(decision, deadline),

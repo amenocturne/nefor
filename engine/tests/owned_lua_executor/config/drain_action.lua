@@ -5,14 +5,14 @@ local ncp, actor = require('core.ncp'), require('core.actor')
 local envelope = require('core.envelope')
 local registered = {}
 local interleaved = mode == 'drain-action-interleaved'
-local function mark_claim(scope, outcome)
+local function mark_claim(caller, peer, reply)
     assert(interleaved or mode == 'drain-action-claim' or mode == 'drain-action-receipt-loss' or mode == 'drain-action-post-sync-error' or mode == 'drain-action-gap' or mode == 'drain-action-callback-error', 'invalid terminal reached the Actions waiter')
-    assert(scope.actor == 'actions' and scope.caller == 'fixture-caller')
-    assert(scope.native_id == registered[scope.action_id])
-    assert(outcome.output == 'written' and outcome.error == nil)
+    assert(caller == 'fixture-caller' and peer == 'basic-tools')
+    assert(registered[reply.id])
+    assert(reply.output == 'written' and reply.error == nil)
     -- Diagnostic witness only: this is not a canonical record or a journal row.
     local file = assert(io.open(dir .. '/terminal-claims', 'a'))
-    assert(file:write(scope.native_id, '\n'))
+    assert(file:write(reply.id, '\n'))
     assert(file:close())
     if mode == 'drain-action-callback-error' then error('fixture callback failure') end
     if mode == 'drain-action-gap' then
@@ -39,15 +39,16 @@ local actions = require('libs.actions.actor').new {
     on_drain_terminal = (mode ~= 'drain-action-cutoff') and mark_claim or nil,
 }
 local deliver_action = assert(nefor.engine.deliver_action)
+local delivered = 0
 nefor.engine.deliver_action = function(peer, scope, payload)
-    assert(not registered[scope.action_id] and peer == 'basic-tools')
-    assert(scope.actor == 'actions' and scope.caller == 'fixture-caller' and (scope.action_id == 'write-once' or (interleaved and scope.action_id == 'write-second')))
-    assert(nefor.json.decode(payload).body.id == scope.native_id)
+    assert(not registered[scope.id] and peer == 'basic-tools' and scope.owner == 'actions')
+    assert(nefor.json.decode(payload).body.id == scope.id)
     deliver_action(peer, scope, payload)
-    registered[scope.action_id] = scope.native_id
+    registered[scope.id] = true
+    delivered = delivered + 1
 end
 local function shutdown()
-    assert(registered['write-once'] and (not interleaved or registered['write-second']))
+    assert(delivered == (interleaved and 2 or 1))
     nefor.engine.shutdown {code = 0, reason = 'action drain fixture', grace_ms = 1800}
 end
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch

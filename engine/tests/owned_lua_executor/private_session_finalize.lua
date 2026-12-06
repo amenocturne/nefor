@@ -34,7 +34,7 @@ end
 if pending then
   local actions = require('libs.actions.actor').new {
     name = 'actions', on_loss = function() end,
-    on_drain_terminal = function(_, outcome) return outcome.output == 'written' end,
+    on_drain_terminal = function(_, _, reply) return reply.output == 'written' end,
     on_drain_receipt = function()
       mark('settled')
       if mode == 'receipt-stall' then

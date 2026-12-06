@@ -35,7 +35,7 @@ function M.new(opts)
 
   local function retire_unresolved(entry)
     -- Cancellation/detachment removes a waiter, not an accepted native effect.
-    if entry.registration and not entry.registration.drain_terminal then retire(entry) end
+    if entry.registration and not entry.registration.drain then retire(entry) end
   end
 
   local function reply(entry, fields)
@@ -168,10 +168,14 @@ function M.new(opts)
       backend.pending[entry.native_id] = entry
       -- Private replies never produce a canonical action.result. Embedded
       -- Lua has no detached drain and keeps the ordinary directed path.
+      -- The engine binds the reply to this connection and matches only these
+      -- exact fields; it interprets nothing else.
       local scope
       if not entry.private and nefor.engine.deliver_action then
-        scope = { actor = name, caller = caller, action_id = id, native_id = entry.native_id,
-          drain_terminal = drain_handler ~= nil and register_terminal ~= nil
+        scope = { owner = name, id = entry.native_id,
+          matches = { { pointer = "/kind", value = native.capability_result.kind },
+                      { pointer = "/id", value = entry.native_id } },
+          drain = drain_handler ~= nil and register_terminal ~= nil
             and (not opts.drain_peer or opts.drain_peer(spec.peer) == true) }
       end
       local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args, scope)
@@ -192,6 +196,15 @@ function M.new(opts)
     end
   end
 
+  -- The same result fields for a live reply and for one captured at cutoff.
+  local function result_fields(entry, body)
+    local fields = { output = body.output, error = body.error }
+    if entry.image_reference and not native.has_error(body) and model_context.is_image_media(body.output) then
+      fields.image_occurrence = envelope.uuid_lite()
+    end
+    return fields
+  end
+
   local function bind_peer(peer)
     assert(not peers[peer], "Action backend already bound: " .. peer)
     local backend = { client = transport.new(peer), state = "starting", pending = {} }
@@ -202,13 +215,7 @@ function M.new(opts)
         if type(body) == "table" then
           local entry = backend.pending[body.id]
           if body.kind == native.capability_result.kind then
-            if entry then
-              local fields = { output = body.output, error = body.error }
-              if entry.image_reference and not native.has_error(body) and model_context.is_image_media(body.output) then
-                fields.image_occurrence = envelope.uuid_lite()
-              end
-              settle(entry, fields, true)
-            end
+            if entry then settle(entry, result_fields(entry, body), true) end
           elseif body.kind == native.capability_stream.kind then
             if entry and entry.private then
               settle(entry, { error_code = "output_rejected", error = "Unexpected stream from read capability" })
@@ -239,20 +246,27 @@ function M.new(opts)
   end
 
   if drain_handler and register_terminal then
-    register_terminal(name, function(scope, peer, outcome)
+    register_terminal(name, function(id, peer, line)
       local backend = peers[peer]
-      local entry = backend and backend.pending[scope.native_id]
+      local entry = backend and backend.pending[id]
       local registration = entry and entry.registration
-      if not registration or not registration.drain_terminal or registration.actor ~= scope.actor
-        or registration.caller ~= scope.caller or registration.action_id ~= scope.action_id then return end
+      if not registration or not registration.drain or registration.id ~= id then return end
+      local ok, frame = pcall(nefor.json.decode, line)
+      local body = ok and type(frame) == "table" and frame.body
+      if type(body) ~= "table" or body.kind ~= native.capability_result.kind or body.id ~= id then return end
       -- This waiter is consumed without native retirement, ordinary reply,
       -- or loss handling. The scoped append is a separate authority.
       remove(entry)
-      if drain_handler(scope, outcome) == true then
-        return function(position)
-          if opts.on_drain_receipt then opts.on_drain_receipt(position) end
-        end
-      end
+      if drain_handler(entry.caller, peer, body) ~= true then return end
+      local fields = result_fields(entry, body)
+      fields.id, fields.caller = entry.id, entry.caller
+      local encoded, row = pcall(nefor.json.encode, {
+        type = "event", from = name, ts = nefor.engine.now(), body = action.result(fields),
+      })
+      if not encoded then return end
+      return function(position)
+        if opts.on_drain_receipt then opts.on_drain_receipt(position) end
+      end, row
     end)
   end
 

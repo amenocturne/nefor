@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use nefor_protocol::prepared_write_drain as write_drain;
 use nefor_protocol::private_executor::{Persistence, Settlement};
 use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 #[cfg(all(unix, feature = "private-broker"))]
@@ -32,9 +32,9 @@ use super::executor_delivery::prepared::{
     self, AssessmentId, PrepareWrite, PreparedExecute, PreparedScope, PreparedTerminal,
 };
 use super::executor_delivery::{
-    decode_native_terminal, ActionDrainFrame, ActionScope, ActionSettlement, DeliveryAdmission,
-    DeliveryRequest, DeliveryResponse, DirectedDelivery, DrainSubject, VerifiedTerminal,
-    ACTION_DRAIN, ACTION_SETTLE, DELIVER, DELIVERY_OUTCOME,
+    peer_event_body, ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryRequest,
+    DeliveryResponse, DirectedDelivery, DrainSubject, SettlementId, SettlementScope, ACTION_DRAIN,
+    ACTION_SETTLE, DELIVER, DELIVERY_OUTCOME,
 };
 use super::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME};
 use super::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG, PEER_INPUT};
@@ -601,11 +601,8 @@ impl ConfigRuntime {
     fn has_unresolved_settlement(&self, shutdown: &VoluntaryShutdown) -> bool {
         self.settlement_unresolved_on_stop
             || self.drain_incomplete()
-            || self
-                .actions
-                .pending
-                .values()
-                .any(|entry| entry.scope.drain_terminal)
+            // Every accepted registration still waiting is unsettled work.
+            || !self.actions.pending.is_empty()
             || !self.actions.ready.is_empty()
             || self.actions.offered.is_some()
             || !self.prepared_writes.pending.is_empty()
@@ -1075,21 +1072,32 @@ impl PreparedWrites {
     }
 }
 
+/// Lua-declared reply registrations. The broker binds each to the connection
+/// it was delivered on and compares replies only by the declared predicates.
 #[derive(Default)]
 struct ActionRegistrations {
+    /// A registration that was outstanding at cutoff ended without a settled
+    /// reply. Work settled or abandoned before cutoff is Lua's own concern.
     incomplete: bool,
-    last_dispatched: Option<NonZeroU64>,
-    pending: HashMap<NonZeroU64, RegisteredAction>,
-    ready: VecDeque<(NonZeroU64, String, VerifiedTerminal)>,
-    offered: Option<VerifiedTerminal>,
+    cut_off: bool,
+    pending: Vec<RegisteredAction>,
+    ready: VecDeque<(SettlementId, String, Captured)>,
+    offered: Option<Captured>,
     ready_bytes: usize,
 }
 
 struct RegisteredAction {
-    scope: ActionScope,
+    scope: SettlementScope,
     peer: ConnectionId,
     name: PluginName,
     captured: bool,
+}
+
+/// A reply captured verbatim on its registered connection.
+struct Captured {
+    id: SettlementId,
+    peer: PluginName,
+    body: Map<String, Value>,
 }
 
 impl ActionRegistrations {
@@ -1097,17 +1105,20 @@ impl ActionRegistrations {
         &mut self,
         shared: &Mutex<BrokerShared>,
         target: PluginName,
-        scope: ActionScope,
+        scope: SettlementScope,
         payload: String,
     ) -> DeliveryAdmission {
         let payload = match admit_frame(payload) {
             Ok(payload) => payload,
             Err(error) => return DeliveryAdmission::NotAdmitted { error },
         };
-        let Some(sequence) = scope.invocation_sequence(&target, &payload) else {
+        if !scope.valid() {
             return DeliveryAdmission::InvalidRequest;
-        };
-        if Some(sequence) <= self.last_dispatched || self.pending.len() >= DEFAULT_QUEUE_CAPACITY {
+        }
+        if self.cut_off
+            || self.pending.len() >= DEFAULT_QUEUE_CAPACITY
+            || self.pending.iter().any(|entry| entry.scope.id == scope.id)
+        {
             return DeliveryAdmission::NotAdmitted {
                 error: AdmissionError::ActionRegistrationRefused,
             };
@@ -1120,109 +1131,121 @@ impl ActionRegistrations {
         };
         // Same route supplies the identity and the writer. Install the slot
         // before publication, and roll it back if the writer refuses enqueue.
-        self.pending.insert(
-            sequence,
-            RegisteredAction {
-                scope,
-                peer: writer.connection,
-                name: target.clone(),
-                captured: false,
-            },
-        );
+        let id = scope.id.clone();
+        self.pending.push(RegisteredAction {
+            scope,
+            peer: writer.connection,
+            name: target.clone(),
+            captured: false,
+        });
         if writer
             .sender
             .send(ConnectionOutbound::Send(with_trailing_newline(payload)))
             .is_err()
         {
-            self.pending.remove(&sequence);
+            self.pending.retain(|entry| entry.scope.id != id);
             return DeliveryAdmission::NotAdmitted {
                 error: AdmissionError::WriterClosed(target.to_string()),
             };
         }
-        self.last_dispatched = Some(sequence);
         DeliveryAdmission::Delivered
     }
 
-    fn retire(&mut self, target: &PluginName, scope: &ActionScope) {
-        let Some(sequence) = scope.native_id.sequence() else {
+    fn retire(&mut self, target: &PluginName, id: &SettlementId) {
+        let Some(index) = self
+            .pending
+            .iter()
+            .position(|entry| &entry.scope.id == id && &entry.name == target)
+        else {
             return;
         };
-        if self
-            .pending
-            .get(&sequence)
-            .is_some_and(|entry| &entry.scope == scope && &entry.name == target)
-        {
-            if let Some(entry) = self.pending.remove(&sequence) {
-                self.incomplete |= entry.scope.drain_terminal && !entry.captured;
-            }
-            if let Some(index) = self.ready.iter().position(|(id, _, _)| *id == sequence) {
-                if let Some((_, line, _)) = self.ready.remove(index) {
-                    self.ready_bytes -= line.len();
-                }
+        let entry = self.pending.remove(index);
+        self.incomplete |= self.cut_off && entry.scope.drain && !entry.captured;
+        if let Some(index) = self.ready.iter().position(|(ready, _, _)| ready == id) {
+            if let Some((_, line, _)) = self.ready.remove(index) {
+                self.ready_bytes -= line.len();
             }
         }
+    }
+
+    /// At cutoff only drain registrations can still settle. Any other accepted
+    /// registration stays unsettled, which the caller reports as unresolved.
+    fn begin_drain(&mut self) -> bool {
+        self.cut_off = true;
+        let before = self.pending.len();
+        self.pending.retain(|entry| entry.scope.drain);
+        before != self.pending.len()
     }
 
     fn forget_peer(&mut self, connection: ConnectionId) {
         // Closing a peer cannot prove an accepted operation finished. Leave
         // captured results available, and retain only the fact of any loss.
+        let cut_off = self.cut_off;
         let incomplete = &mut self.incomplete;
-        self.pending.retain(|_, entry| {
+        self.pending.retain(|entry| {
             let keep = entry.peer != connection || entry.captured;
-            *incomplete |= !keep && entry.scope.drain_terminal;
+            *incomplete |= !keep && cut_off && entry.scope.drain;
             keep
         });
     }
 
     fn observe(&mut self, connection: ConnectionId, line: &str) {
-        if self.pending.is_empty() {
+        if !self
+            .pending
+            .iter()
+            .any(|entry| entry.peer == connection && entry.scope.drain && !entry.captured)
+        {
             return;
         }
-        let Some((id, outcome)) = decode_native_terminal(line) else {
+        let Some(body) = peer_event_body(line) else {
             return;
         };
-        let Some(entry) = self.pending.get_mut(&id).filter(|entry| {
-            entry.peer == connection && entry.scope.drain_terminal && !entry.captured
+        let value = Value::Object(body);
+        let Some(entry) = self.pending.iter_mut().find(|entry| {
+            entry.peer == connection
+                && entry.scope.drain
+                && !entry.captured
+                && entry.scope.matches(&value)
         }) else {
             return;
         };
-        let frame = ActionDrainFrame::Terminal {
-            scope: entry.scope.clone(),
-            peer: entry.name.clone(),
-            outcome: outcome.clone(),
+        let Value::Object(body) = value else {
+            unreachable!("built from an object")
         };
-        let line = match frame.encode() {
-            Ok(line)
-                if self.ready_bytes.saturating_add(line.len())
+        let frame = ActionDrainFrame::Captured {
+            owner: entry.scope.owner.clone(),
+            id: entry.scope.id.clone(),
+            peer: entry.name.clone(),
+            line: line.to_owned(),
+        };
+        let id = entry.scope.id.clone();
+        let frame = match frame.encode() {
+            Ok(frame)
+                if self.ready_bytes.saturating_add(frame.len())
                     <= crate::ncp::connection::MAX_LINE_BYTES =>
             {
-                line
+                frame
             }
             _ => {
-                // The first valid terminal exhausted our bounded buffer. It
+                // The first matching reply exhausted our bounded buffer. It
                 // stays unknown; a smaller later duplicate cannot replace it.
                 self.incomplete = true;
-                self.pending.remove(&id);
+                self.pending.retain(|entry| entry.scope.id != id);
                 return;
             }
         };
         entry.captured = true;
-        self.ready_bytes += line.len();
-        self.ready.push_back((
-            id,
-            line,
-            VerifiedTerminal {
-                scope: entry.scope.clone(),
-                outcome,
-            },
-        ));
+        let peer = entry.name.clone();
+        self.ready_bytes += frame.len();
+        self.ready
+            .push_back((id.clone(), frame, Captured { id, peer, body }));
     }
 
     fn take_terminal(&mut self) -> Option<String> {
-        let (id, line, terminal) = self.ready.pop_front()?;
-        self.offered = Some(terminal);
+        let (id, line, captured) = self.ready.pop_front()?;
+        self.offered = Some(captured);
         self.ready_bytes -= line.len();
-        self.pending.remove(&id);
+        self.pending.retain(|entry| entry.scope.id != id);
         Some(line)
     }
 }
@@ -2967,9 +2990,12 @@ impl Broker {
                     }
                 }
 
-                DirectedDelivery::Action { scope, payload } => {
-                    state.actions.deliver(&self.shared, target, scope, payload)
-                }
+                DirectedDelivery::Registered {
+                    settlement,
+                    payload,
+                } => state
+                    .actions
+                    .deliver(&self.shared, target, settlement, payload),
                 DirectedDelivery::PrepareWrite { prepare } => {
                     state.prepared_writes.prepare(&self.shared, target, prepare)
                 }
@@ -2981,8 +3007,8 @@ impl Broker {
                 DirectedDelivery::PreparedWrite { execute } => {
                     state.prepared_writes.deliver(&self.shared, target, execute)
                 }
-                DirectedDelivery::RetireAction { scope } => {
-                    state.actions.retire(&target, &scope);
+                DirectedDelivery::Retire { id } => {
+                    state.actions.retire(&target, &id);
                     DeliveryAdmission::Delivered
                 }
             }
@@ -3027,6 +3053,7 @@ impl Broker {
                         body,
                     },
                 record,
+                ..
             } => {
                 if record {
                     self.handle_session_end(id, request_id, shutdown_id, after, opening, body);
@@ -3037,6 +3064,7 @@ impl Broker {
                 shutdown_id,
                 subject: DrainSubject::ReceiptConsumed(through),
                 record,
+                ..
             } => {
                 if record {
                     self.confirm_drain_receipt_consumed(id, request_id, shutdown_id, through);
@@ -3077,15 +3105,17 @@ impl Broker {
         };
         let ts = Timestamp::now();
         let payload = match &decision.subject {
-            DrainSubject::Action(id) => {
+            DrainSubject::Settlement(id) => {
                 let offered = &mut state.actions.offered;
-                if !offered
-                    .as_ref()
-                    .is_some_and(|terminal| &terminal.scope.native_id == id)
-                {
+                if !offered.as_ref().is_some_and(|captured| &captured.id == id) {
                     return;
                 }
-                offered.take().map(|terminal| terminal.result(ts.clone()))
+                // Lua authors a row as its own actor; otherwise the captured
+                // peer reply is stored verbatim under that peer's stamp.
+                offered.take().map(|captured| match decision.row.clone() {
+                    Some(row) => row,
+                    None => Envelope::event(captured.peer, ts.clone(), captured.body).to_line(),
+                })
             }
             DrainSubject::PreparedWrite(sequence) => {
                 let offered = &mut state.prepared_writes.recording;
@@ -3630,10 +3660,7 @@ impl Broker {
                     .as_mut()
                     .filter(|exec| exec.connection == connection)?;
                 let draining_actions = executor.config_runtime.as_mut().is_some_and(|state| {
-                    state
-                        .actions
-                        .pending
-                        .retain(|_, entry| entry.scope.drain_terminal);
+                    state.settlement_unresolved_on_stop |= state.actions.begin_drain();
                     state.prepared_writes.begin_drain(wire_deadline);
                     state.drain_incomplete()
                         || !state.actions.pending.is_empty()
@@ -5113,7 +5140,7 @@ mod tests {
                 input_bytes: 0,
             }),
         });
-        fn slots(broker: &Broker) -> &HashMap<NonZeroU64, RegisteredAction> {
+        fn slots(broker: &Broker) -> &Vec<RegisteredAction> {
             &broker
                 .executor
                 .as_ref()
@@ -5124,18 +5151,29 @@ mod tests {
                 .actions
                 .pending
         }
-        let scope = |n| {
+        // Lua's declared expectation; the broker never parses the payload.
+        let scope = |n| -> SettlementScope {
             serde_json::from_value(serde_json::json!({
-                "actor": "actions", "caller": "caller", "action_id": "same-logical-id",
-                "native_id": format!("native-action-{n}"),
+                "owner": "actions", "id": format!("native-action-{n}"),
+                "matches": [
+                    {"pointer": "/kind", "value": "capability.result"},
+                    {"pointer": "/id", "value": format!("native-action-{n}")},
+                ],
             }))
             .unwrap()
         };
+        fn slot(broker: &Broker, n: u64) -> &RegisteredAction {
+            let id = format!("native-action-{n}");
+            slots(broker)
+                .iter()
+                .find(|entry| serde_json::json!(entry.scope.id) == id)
+                .unwrap()
+        }
         let request = |wire_id, native, body_id| DeliveryRequest {
             request_id: NonZeroU64::new(wire_id).unwrap(),
             target: "peer".into(),
-            delivery: DirectedDelivery::Action {
-                scope: scope(native),
+            delivery: DirectedDelivery::Registered {
+                settlement: scope(native),
                 payload: Envelope::event(
                     pn("untrusted-payload-name"),
                     Timestamp::now(),
@@ -5173,7 +5211,12 @@ mod tests {
 
         let (mut old, transport) = make_transport();
         let (original, _) = broker.attach_managed_transport(transport, pn("peer"), false);
-        submit(&mut broker, request(2, 1, 2));
+        // A registration without predicates could match any reply.
+        let mut unmatched = request(2, 1, 1);
+        if let DirectedDelivery::Registered { settlement, .. } = &mut unmatched.delivery {
+            settlement.matches.clear();
+        }
+        submit(&mut broker, unmatched);
         assert!(matches!(
             receipt(&mut owner).await,
             DeliveryAdmission::InvalidRequest
@@ -5184,9 +5227,8 @@ mod tests {
             receipt(&mut owner).await,
             DeliveryAdmission::Delivered
         ));
-        let one = NonZeroU64::new(1).unwrap();
-        assert_eq!(slots(&broker)[&one].peer, original);
-        assert!(slots(&broker)[&one].scope == scope(1));
+        assert_eq!(slot(&broker, 1).peer, original);
+        assert!(slot(&broker, 1).scope == scope(1));
         let line = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut old))
             .await
             .unwrap()
@@ -5207,29 +5249,21 @@ mod tests {
             "no duplicate native invocation"
         );
 
-        // The same name cannot rebind the old slot, or make its id fresh.
+        // A new registration binds the replacement connection, never the old one.
         let (_new, transport) = make_transport();
         let (replacement, _) = broker.attach_managed_transport(transport, pn("peer"), false);
-        submit(&mut broker, request(5, 1, 1));
-        assert!(matches!(
-            receipt(&mut owner).await,
-            DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::ActionRegistrationRefused
-            }
-        ));
         submit(&mut broker, request(6, 2, 2));
         assert!(matches!(
             receipt(&mut owner).await,
             DeliveryAdmission::Delivered
         ));
-        let two = NonZeroU64::new(2).unwrap();
-        assert_eq!(slots(&broker)[&two].peer, replacement);
+        assert_eq!(slot(&broker, 2).peer, replacement);
         submit(
             &mut broker,
             DeliveryRequest {
                 request_id: NonZeroU64::new(7).unwrap(),
                 target: "peer".into(),
-                delivery: DirectedDelivery::RetireAction { scope: scope(2) },
+                delivery: DirectedDelivery::Retire { id: scope(2).id },
             },
         );
         assert!(matches!(
@@ -5262,8 +5296,8 @@ mod tests {
         let (mut original_peer, transport) = make_transport();
         let (original, _) = broker.attach_managed_transport(transport, pn("peer"), false);
         let mut opted_in = request(9, 4, 4);
-        if let DirectedDelivery::Action { scope, .. } = &mut opted_in.delivery {
-            scope.drain_terminal = true;
+        if let DirectedDelivery::Registered { settlement, .. } = &mut opted_in.delivery {
+            settlement.drain = true;
         }
         submit(&mut broker, opted_in);
         assert!(matches!(
@@ -5275,8 +5309,8 @@ mod tests {
             .unwrap()
             .contains("native-action-4"));
         let mut second = request(10, 5, 5);
-        if let DirectedDelivery::Action { scope, .. } = &mut second.delivery {
-            scope.drain_terminal = true;
+        if let DirectedDelivery::Registered { settlement, .. } = &mut second.delivery {
+            settlement.drain = true;
         }
         submit(&mut broker, second);
         assert!(matches!(
@@ -5289,8 +5323,8 @@ mod tests {
             .contains("native-action-5"));
         if lose_third {
             let mut third = request(11, 6, 6);
-            if let DirectedDelivery::Action { scope, .. } = &mut third.delivery {
-                scope.drain_terminal = true;
+            if let DirectedDelivery::Registered { settlement, .. } = &mut third.delivery {
+                settlement.drain = true;
             }
             submit(&mut broker, third);
             assert!(matches!(
@@ -5331,17 +5365,16 @@ mod tests {
             2 + usize::from(lose_third),
             "cutoff must refuse fresh invocations"
         );
-        let terminal = |id: &str, output: &str| {
-            ConnectionInbound::Line(
-                PluginOutgoing::event(
-                    json!({ "kind": "capability.result", "id": id, "output": output })
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                )
-                .to_line(),
+        let terminal_line = |id: &str, output: &str| {
+            PluginOutgoing::event(
+                json!({ "kind": "capability.result", "id": id, "output": output })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
             )
+            .to_line()
         };
+        let terminal = |id: &str, output: &str| ConnectionInbound::Line(terminal_line(id, output));
         broker.dispatch_inbound_batch(
             Some((replacement, terminal("native-action-4", "wrong connection"))),
             0,
@@ -5354,29 +5387,42 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let expected_scope = scope(4);
         match ActionDrainFrame::decode(&line).unwrap() {
-            ActionDrainFrame::Terminal {
-                scope,
+            ActionDrainFrame::Captured {
+                owner,
+                id,
                 peer,
-                outcome,
+                line,
             } => {
+                assert_eq!(owner, pn("actions"));
+                assert!(id == scope(4).id);
                 assert_eq!(peer, pn("peer"));
-                let mut expected = expected_scope;
-                expected.drain_terminal = true;
-                assert!(scope == expected);
-                assert_eq!(json!(outcome), json!({"output":"actual"}));
+                assert_eq!(line, terminal_line("native-action-4", "actual"));
             }
-            _ => panic!("expected a terminal"),
+            _ => panic!("expected a captured reply"),
         }
         assert_eq!(slots(&broker).len(), 1 + usize::from(lose_third));
         // This fixture drives the broker without its select loop. Retire the
         // tracked write as that loop would before pumping the next terminal.
         let replay = broker.executor.as_mut().unwrap().replay.as_mut().unwrap();
         replay.in_flight.take().unwrap().flushed.await.unwrap();
+        // Lua's own row for the first reply; the second is stored verbatim.
+        let lua_row = Envelope::event(
+            pn("actions"),
+            Timestamp::now(),
+            json!({"kind": "action.result", "id": "logical", "output": "actual"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .to_line();
         let settle = |receipt, shutdown, native, extra: Value| {
-            let mut decision =
-                json!({"shutdown_id": shutdown, "subject": {"action": native}, "record": true});
+            let mut decision = json!({
+                "shutdown_id": shutdown, "subject": {"settlement": native}, "record": true,
+            });
+            if native == "native-action-4" {
+                decision["row"] = json!(lua_row);
+            }
             if !extra.is_null() {
                 decision["outcome"] = extra;
             }
@@ -5420,13 +5466,7 @@ mod tests {
         let row = range["rows"][0]["entry"].clone();
         let stored = serde_json::from_value::<LogEntry>(row).unwrap();
         assert_eq!(stored, lock_shared(&shared).event_log[0]);
-        let result = Envelope::parse_line(&stored.payload).unwrap();
-        assert_eq!(result.from, scope(4).actor);
-        let Body::Event(body) = result.body else {
-            panic!("expected action.result");
-        };
-        assert_eq!(body["kind"], "action.result");
-        assert_eq!(body["output"], "actual");
+        assert_eq!(stored.payload, lua_row, "Lua's row is stored as authored");
         broker.dispatch_inbound_batch(
             Some((connection, settle(2, 10, "native-action-4", Value::Null))),
             0,
@@ -5479,7 +5519,7 @@ mod tests {
                     .unwrap()
                     .unwrap()
             ),
-            Some(ActionDrainFrame::Terminal { .. })
+            Some(ActionDrainFrame::Captured { .. })
         ));
         broker.dispatch_inbound_batch(
             Some((connection, settle(3, 10, "native-action-5", Value::Null))),
@@ -5501,7 +5541,16 @@ mod tests {
             .payload
             .contains("engine.plugin_process_terminated"));
         assert_eq!(range.rows[1].entry, guard.event_log[2]);
-        assert!(range.rows[1].entry.payload.contains("second"));
+        // Verbatim: the captured reply under the peer's own stamp.
+        let verbatim = Envelope::parse_line(&range.rows[1].entry.payload).unwrap();
+        assert_eq!(verbatim.from, pn("peer"));
+        let Body::Event(body) = verbatim.body else {
+            panic!("expected the captured event")
+        };
+        assert_eq!(
+            Value::Object(body),
+            json!({"kind": "capability.result", "id": "native-action-5", "output": "second"})
+        );
         range.rows.remove(0);
         assert!(!range.follows(1), "a receipt cannot skip the exit fact");
         drop(guard);

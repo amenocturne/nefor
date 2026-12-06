@@ -18,22 +18,37 @@ pub(super) const DELIVERY_OUTCOME: &str = "engine.executor.delivery_outcome";
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum DirectedDelivery {
-    Single { payload: String },
-    Batch { payloads: Vec<String> },
-    Action { scope: ActionScope, payload: String },
-    RetireAction { scope: ActionScope },
-    PrepareWrite { prepare: prepared::PrepareWrite },
-    DiscardWrite { assessment: prepared::AssessmentId },
-    PreparedWrite { execute: prepared::PreparedExecute },
+    Single {
+        payload: String,
+    },
+    Batch {
+        payloads: Vec<String>,
+    },
+    Registered {
+        settlement: SettlementScope,
+        payload: String,
+    },
+    Retire {
+        id: SettlementId,
+    },
+    PrepareWrite {
+        prepare: prepared::PrepareWrite,
+    },
+    DiscardWrite {
+        assessment: prepared::AssessmentId,
+    },
+    PreparedWrite {
+        execute: prepared::PreparedExecute,
+    },
 }
 
 impl DirectedDelivery {
     pub(crate) fn normalize(&mut self) -> Result<(), AdmissionError> {
         let payloads = match self {
-            Self::Single { payload } | Self::Action { payload, .. } => {
+            Self::Single { payload } | Self::Registered { payload, .. } => {
                 std::slice::from_mut(payload)
             }
-            Self::RetireAction { .. }
+            Self::Retire { .. }
             | Self::PrepareWrite { .. }
             | Self::DiscardWrite { .. }
             | Self::PreparedWrite { .. } => return Ok(()),
@@ -46,56 +61,52 @@ impl DirectedDelivery {
     }
 }
 
-/// The accepting actor's scope. Neither this control nor the native payload
-/// supplies a connection identity; the broker binds it at enqueue.
+/// A Lua-declared expectation for one reply on the delivery's connection.
+/// The broker binds the connection at enqueue and compares only the exact
+/// JSON-pointer predicates; it knows no plugin names or message kinds.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ActionScope {
-    pub actor: PluginName,
-    pub caller: PluginName,
-    pub action_id: ActionId,
-    pub native_id: NativeActionId,
+pub(crate) struct SettlementScope {
+    /// The Lua actor that settles a captured reply.
+    pub owner: PluginName,
+    pub id: SettlementId,
+    pub matches: Vec<Predicate>,
+    /// Whether a reply captured after cutoff is handed to Lua for settlement.
     #[serde(default)]
-    pub drain_terminal: bool,
+    pub drain: bool,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct ActionId(String);
+pub(crate) struct SettlementId(String);
 
+/// Exact match of one value in the reply body; nothing else is interpreted.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct NativeActionId(String);
+#[serde(deny_unknown_fields)]
+pub(crate) struct Predicate {
+    pub pointer: String,
+    pub value: Value,
+}
 
-impl ActionScope {
-    pub(super) fn invocation_sequence(
-        &self,
-        target: &PluginName,
-        payload: &str,
-    ) -> Option<NonZeroU64> {
-        let Envelope {
-            body: Body::Event(body),
-            ..
-        } = Envelope::parse_line(payload).ok()?
-        else {
-            return None;
-        };
-        if self.action_id.0.is_empty()
-            || self.action_id.0.len() > 16 * 1024
-            || body.get("kind")?.as_str()? != format!("{target}.capability.invoke")
-            || body.get("id")?.as_str()? != self.native_id.0
-        {
-            return None;
-        }
-        self.native_id.sequence()
+const MAX_PREDICATES: usize = 16;
+
+impl SettlementScope {
+    pub(super) fn valid(&self) -> bool {
+        !self.id.0.is_empty()
+            && self.id.0.len() <= 16 * 1024
+            && !self.matches.is_empty()
+            && self.matches.len() <= MAX_PREDICATES
+            && self
+                .matches
+                .iter()
+                .all(|p| p.pointer.starts_with('/') && p.pointer.len() <= 1024)
     }
-}
 
-impl NativeActionId {
-    pub(super) fn sequence(&self) -> Option<NonZeroU64> {
-        let suffix = self.0.strip_prefix("native-action-")?;
-        let sequence: NonZeroU64 = suffix.parse().ok()?;
-        (sequence.to_string() == suffix).then_some(sequence)
+    /// Whether `body` (the reply's event body) satisfies every predicate.
+    pub(super) fn matches(&self, body: &Value) -> bool {
+        self.matches
+            .iter()
+            .all(|p| body.pointer(&p.pointer) == Some(&p.value))
     }
 }
 
@@ -176,39 +187,12 @@ impl DeliveryResponse {
     }
 }
 
-// A native terminal carries only its native ID and outcome. All other
-// correlation is recovered from the broker's enqueue registration.
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(untagged)]
-pub(crate) enum TerminalOutcome {
-    Output(Output),
-    Error(Failure),
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Output {
-    output: Value,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Failure {
-    error: String,
-}
-
-pub(super) fn decode_native_terminal(line: &str) -> Option<(NonZeroU64, TerminalOutcome)> {
-    let Body::Event(mut body) = PluginOutgoing::parse_line(line).ok()?.body else {
-        return None;
-    };
-    if body.remove("kind")?.as_str()? != "capability.result" {
-        return None;
+/// The event body of a peer line, for predicate matching.
+pub(super) fn peer_event_body(line: &str) -> Option<Map<String, Value>> {
+    match PluginOutgoing::parse_line(line).ok()?.body {
+        Body::Event(body) => Some(body),
+        _ => None,
     }
-    let id: NativeActionId = serde_json::from_value(body.remove("id")?).ok()?;
-    Some((
-        id.sequence()?,
-        serde_json::from_value(Value::Object(body)).ok()?,
-    ))
 }
 
 pub(super) const ACTION_SETTLE: &str = "engine.executor.action_settle";
@@ -219,12 +203,16 @@ pub(crate) struct ActionSettlement {
     pub shutdown_id: NonZeroU64,
     pub subject: DrainSubject,
     pub record: bool,
+    /// For a captured settlement: a row Lua authors as one of its own actors.
+    /// Absent with `record`, the captured peer line is appended verbatim.
+    #[serde(default)]
+    pub row: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DrainSubject {
-    Action(NativeActionId),
+    Settlement(SettlementId),
     PreparedWrite(NonZeroU64),
     ReceiptConsumed(NonZeroU64),
     SessionEnd {
@@ -234,36 +222,17 @@ pub(crate) enum DrainSubject {
     },
 }
 
-pub(super) struct VerifiedTerminal {
-    pub scope: ActionScope,
-
-    pub outcome: TerminalOutcome,
-}
-
-impl VerifiedTerminal {
-    pub(super) fn result(self, ts: Timestamp) -> String {
-        let mut body = Map::from_iter([
-            ("kind".into(), "action.result".into()),
-            ("id".into(), self.scope.action_id.0.into()),
-            ("caller".into(), self.scope.caller.as_str().into()),
-        ]);
-        match self.outcome {
-            TerminalOutcome::Output(output) => body.insert("output".into(), output.output),
-            TerminalOutcome::Error(failure) => body.insert("error".into(), failure.error.into()),
-        };
-        Envelope::event(self.scope.actor, ts, body).to_line()
-    }
-}
-
 pub(super) const ACTION_DRAIN: &str = "engine.executor.action_drain";
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ActionDrainFrame {
-    Terminal {
-        scope: ActionScope,
+    /// A reply captured on a registered connection, verbatim.
+    Captured {
+        owner: PluginName,
+        id: SettlementId,
         peer: PluginName,
-        outcome: TerminalOutcome,
+        line: String,
     },
     PreparedWrite {
         sequence: NonZeroU64,
