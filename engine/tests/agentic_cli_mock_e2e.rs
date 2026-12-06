@@ -7301,7 +7301,8 @@ end }
     ) {
         // CLI parsing asks for a prompt. Suppress only the copied CLI
         // submitter so observation cannot mutate a resumed conversation.
-        let marker = "startup_request_id, cli_err = require(\"libs.cli\").start {";
+        let marker =
+            "startup_request_id, cli_err, cli_startup_failure = require(\"libs.cli\").start {";
         assert_eq!(source.matches(marker).count(), 1);
         let start = source.find(marker).unwrap();
         let end = source[start..]
