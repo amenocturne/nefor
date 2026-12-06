@@ -35,6 +35,10 @@ impl<'a> Inputs<'a> {
 
 pub const CHILD: &str = "--private-executor-child-v1";
 
+/// Export the resolved directories to every process this one starts.
+///
+/// # Safety
+///
 /// Must be called before starting the runtime or any threads.
 pub unsafe fn export_paths(config: &Path, data: &Path) {
     // SAFETY: the calling entry point runs before starting any threads.

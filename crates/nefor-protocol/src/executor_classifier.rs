@@ -26,7 +26,7 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    pub(crate) fn unavailable(detail: impl Into<String>) -> Self {
+    pub fn unavailable(detail: impl Into<String>) -> Self {
         Self::Unavailable {
             detail: detail.into(),
         }

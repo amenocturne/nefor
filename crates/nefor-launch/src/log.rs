@@ -21,7 +21,7 @@ use tracing_subscriber::util::{SubscriberInitExt, TryInitError};
 use tracing_subscriber::{fmt, EnvFilter, Layer};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LogDestination {
+pub enum LogDestination {
     File(PathBuf),
     Stderr,
 }
@@ -36,7 +36,7 @@ impl std::fmt::Display for LogDestination {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum LogInitError {
+pub enum LogInitError {
     #[error("failed to open log file {path:?}: {source}")]
     OpenFile {
         path: PathBuf,
@@ -51,7 +51,7 @@ pub(crate) enum LogInitError {
 ///
 /// File destinations are used exactly as selected. Their parent directories
 /// are created if needed, and existing files are appended to.
-pub(crate) fn init(destination: &LogDestination) -> Result<(), LogInitError> {
+pub fn init(destination: &LogDestination) -> Result<(), LogInitError> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     let LogDestination::File(log_path) = destination else {
@@ -90,7 +90,7 @@ pub(crate) fn init(destination: &LogDestination) -> Result<(), LogInitError> {
     Ok(())
 }
 
-pub(crate) fn resolve(
+pub fn resolve(
     cli_file: Option<&std::path::Path>,
     data_dir: &std::path::Path,
     get_env: impl Fn(&str) -> Option<String>,
