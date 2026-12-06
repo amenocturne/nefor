@@ -7,8 +7,8 @@
 //!
 //! - translator.outbound — every kind rename direction; nil drops for
 //!   ready/goodbye/hello-without-model; provider tagging on auth.status,
-//!   models.listed, model.set_ack; turn.error → chat.message.append
-//!   (interrupted vs error); chat.complete.result + chat.error
+//!   models.listed, model.set_ack; legacy chat-path stream, stats and
+//!   turn.error drop; chat.complete.result + chat.error
 //!   pass-through (lib leaves the prefixed kind alone so consumers can
 //!   do the agentic-loop coupling themselves).
 //! - translator.inbound — chat.input.submit / chat.interrupt_all /
@@ -184,44 +184,28 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
 // ---------------------------------------------------------------------
 
 #[test]
-fn outbound_renames_stream_delta() {
+fn outbound_drops_unread_legacy_chat_path_events() {
     let lua = lua_with_lib();
-    let kind: String = lua
+    let dropped: bool = lua
         .load(
             r#"
             local t = provider.translator("ollama")
-            local b = t.outbound({
-                type = "event", from = "ollama",
-                body = { kind = "ollama.stream.delta", chat_id = "c1", text = "hi" },
-            })
-            return b.kind
+            for _, kind in ipairs {
+              "ollama.stream.delta", "ollama.stream.end", "ollama.stream.reasoning_delta",
+              "ollama.stream.reasoning_end", "ollama.session.stats", "ollama.turn.error",
+            } do
+              local b = t.outbound({ type = "event", from = "ollama",
+                body = { kind = kind, chat_id = "c1", text = "hi", message = "interrupted" } })
+              if b ~= nil then return false end
+            end
+            return true
             "#,
         )
         .eval()
         .expect("eval");
-    assert_eq!(kind, "chat.stream.delta");
-}
-
-#[test]
-fn outbound_renames_stream_end_drops_finish_reason() {
-    let lua = lua_with_lib();
-    let (kind, finish): (String, Value) = lua
-        .load(
-            r#"
-            local t = provider.translator("ollama")
-            local b = t.outbound({
-                type = "event", from = "ollama",
-                body = { kind = "ollama.stream.end", chat_id = "c1", finish_reason = "stop" },
-            })
-            return b.kind, b.finish_reason
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert_eq!(kind, "chat.stream.end");
     assert!(
-        matches!(finish, Value::Nil),
-        "finish_reason must be cleared"
+        dropped,
+        "no reader consumes legacy chat-path stream, stats or turn errors"
     );
 }
 
@@ -243,46 +227,6 @@ fn outbound_tags_auth_status_with_provider() {
         .expect("eval");
     assert_eq!(kind, "chat.auth.status");
     assert_eq!(provider_name, "ollama");
-}
-
-#[test]
-fn outbound_turn_error_interrupted_synthesizes_system_message() {
-    let lua = lua_with_lib();
-    let (kind, role, text): (String, String, String) = lua
-        .load(
-            r#"
-            local t = provider.translator("ollama")
-            local b = t.outbound({
-                type = "event", from = "ollama",
-                body = { kind = "ollama.turn.error", message = "interrupted" },
-            })
-            return b.kind, b.role, b.text
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert_eq!(kind, "chat.message.append");
-    assert_eq!(role, "system");
-    assert_eq!(text, "[interrupted]");
-}
-
-#[test]
-fn outbound_turn_error_other_synthesizes_error_system_message() {
-    let lua = lua_with_lib();
-    let text: String = lua
-        .load(
-            r#"
-            local t = provider.translator("ollama")
-            local b = t.outbound({
-                type = "event", from = "ollama",
-                body = { kind = "ollama.turn.error", message = "boom" },
-            })
-            return b.text
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert_eq!(text, "Error: boom");
 }
 
 #[test]
@@ -399,7 +343,7 @@ fn outbound_does_not_mutate_caller_body() {
         .load(
             r#"
             local t = provider.translator("ollama")
-            local src = { kind = "ollama.stream.delta", chat_id = "c1" }
+            local src = { kind = "ollama.auth.status", status = "connected" }
             local b = t.outbound({ type = "event", from = "ollama", body = src })
             return src.kind, b.kind
             "#,
@@ -407,10 +351,10 @@ fn outbound_does_not_mutate_caller_body() {
         .eval()
         .expect("eval");
     assert_eq!(
-        orig_kind, "ollama.stream.delta",
+        orig_kind, "ollama.auth.status",
         "caller body must not mutate"
     );
-    assert_eq!(returned_kind, "chat.stream.delta");
+    assert_eq!(returned_kind, "chat.auth.status");
 }
 
 // ---------------------------------------------------------------------

@@ -81,15 +81,12 @@ function M.translator(name)
       if type(body.request_id) ~= "string" or body.request_id == "" then return nil end
       body.kind = kinds.completion_event
       return body
-    elseif k == kinds.stream_delta then
-      body.kind = chat_protocol.stream_delta.kind
-      return body
-    elseif k == kinds.stream_reasoning_delta then
-      body.kind = chat_protocol.stream_reasoning_delta.kind
-      return body
-    elseif k == kinds.stream_reasoning_end then
-      body.kind = chat_protocol.stream_reasoning_end.kind
-      return body
+    elseif k == kinds.stream_delta or k == kinds.stream_reasoning_delta
+        or k == kinds.stream_reasoning_end or k == kinds.stream_end
+        or k == kinds.session_stats or k == kinds.turn_error then
+      -- Legacy chat-path output. Model output, usage and failures reach the
+      -- bus as request-scoped completion events; nothing reads these.
+      return nil
     elseif k == kinds.stream_retry then
       return chat_protocol.toast {
         id     = body.id,
@@ -97,13 +94,6 @@ function M.translator(name)
         level  = "warn",
         ttl_ms = (body.delay_ms or 2000) + 1500,
       }
-    elseif k == kinds.stream_end then
-      body.kind = chat_protocol.stream_end.kind
-      body.finish_reason = nil
-      return body
-    elseif k == kinds.session_stats then
-      body.kind = chat_protocol.session_stats.kind
-      return body
     elseif k == kinds.auth_status then
       body.kind = chat_protocol.auth_status.kind
       body.provider = name
@@ -124,21 +114,6 @@ function M.translator(name)
       body.kind = chat_protocol.compaction_commit.kind
       body.provider = name
       return body
-    elseif k == kinds.turn_error then
-      -- A missing message can happen if the binary emits turn.error for
-      -- an unknown reason; fall back to a generic label rather than
-      -- propagating "nil".
-      local msg = tostring(body.message or "(unknown)")
-      if msg == "interrupted" then
-        return chat_protocol.message_appended {
-          role = "system",
-          text = "[interrupted]",
-        }
-      end
-      return chat_protocol.message_appended {
-        role = "system",
-        text = "Error: " .. msg,
-      }
     elseif k == kinds.hello then
       local model = body.model
       if type(model) == "string" and #model > 0 then

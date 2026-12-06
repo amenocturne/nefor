@@ -10,16 +10,13 @@
 -- Legacy provider events and chat controls are translated by the plugin
 -- library; model output in the example agent uses the request-scoped wire above.
 --
---   <prefix>.stream.delta          → chat.stream.delta
---   <prefix>.stream.end            → chat.stream.end
---   <prefix>.stream.reasoning_*    → chat.stream.reasoning_*
+--   <prefix>.stream.delta / .end / .reasoning_* / session.stats → drop
 --   <prefix>.stream.retry          → chat.toast
---   <prefix>.session.stats         → chat.session.stats
 --   <prefix>.auth.status           → chat.auth.status (+ provider)
 --   <prefix>.models.listed         → chat.models.listed (+ provider)
 --   <prefix>.model.set_ack         → chat.model.set_ack (+ provider)
 --   <prefix>.reasoning.set_ack     → chat.reasoning.set_ack (+ provider)
---   <prefix>.turn.error            → chat.message.append (system)
+--   <prefix>.turn.error            → drop
 --   <prefix>.turn.error {chat_id}  → <prefix>.chat.error
 --   <prefix>.hello                 → forwarded + chat.model.set_ack when model is present
 --   <prefix>.ready                 → drop (after auth.set injection)

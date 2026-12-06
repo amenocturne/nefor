@@ -25,10 +25,4 @@ return {
   compaction_requested = message("chat.compaction.request"),
   compaction_failed = message("chat.compaction.failed"),
   compaction_commit = message("chat.compaction.commit"),
-  stream_delta = message("chat.stream.delta"),
-  stream_reasoning_delta = message("chat.stream.reasoning_delta"),
-  stream_reasoning_end = message("chat.stream.reasoning_end"),
-  stream_end = message("chat.stream.end"),
-  session_stats = message("chat.session.stats"),
-  message_appended = message("chat.message.append"),
 }
