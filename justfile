@@ -39,7 +39,7 @@ setup:
 test: test-default
 
 # Formatting, clippy (as in CI), plus fast tests; use before committing ordinary scoped changes.
-check: fmt-check lint test-docs test-fast check-test-lanes test-tty-isolation
+check: fmt-check lint lint-lua test-docs test-fast check-test-lanes test-tty-isolation
 
 # Exercise the test owner and recipe guards with synthetic processes only.
 test-tty-isolation:
@@ -248,6 +248,11 @@ test-integration: test-release-bundle test-tui-scenarios
 # Clippy across the workspace with warnings promoted to errors — matches CI.
 lint:
     cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# Lint every tracked Lua file with selene (selene.toml, nefor.yml); needs selene
+# built with Lua 5.4 support: cargo install selene --locked --version 0.33.0 --features selene-lib/lua52,selene-lib/lua53,selene-lib/lua54
+lint-lua:
+    git ls-files -z '*.lua' | xargs -0 selene --quiet --no-summary
 
 # Report Cargo dependencies no crate uses (needs cargo-machete; offline).
 lint-deps:

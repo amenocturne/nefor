@@ -1,0 +1,51 @@
+---
+# Selene standard library for nefor: Lua 5.4 syntax on top of selene's lua53
+# library, plus the globals the engine, plugins and test harnesses share.
+name: nefor
+lua_versions:
+  - lua54
+globals:
+  warn:
+    args:
+      - type: "..."
+  # Runtime API tables installed by the engine and the TUI plugin; test
+  # harnesses replace them with stubs.
+  nefor:
+    property: full-write
+  tui:
+    property: full-write
+  # Entry points the engine calls by name after loading a config.
+  dispatch:
+    property: full-write
+  invoke_from_plugin:
+    property: full-write
+  invoke_from_plugin_batch:
+    property: full-write
+  plugin_process_terminated:
+    property: full-write
+  interrupt_requested:
+    property: full-write
+  # Test-harness globals read by name from another file or from Rust.
+  # Flow provider.lua files set these for engine/tests/compaction_process/provider.lua.
+  CASE:
+    property: full-write
+  PROVIDER_NAME:
+    property: full-write
+  DIR:
+    property: full-write
+  # Called from Rust (plugins/mag/tests/support/canonical_conversation.rs).
+  canonical_test_handle:
+    property: full-write
+  # Called by tests/flows/F-plain-turn/mag-overflow/launch-tui.sh.
+  observe_dispatch:
+    property: full-write
+  # Set by the Rust prelude in engine/tests/cooperative_session_resume_integration.rs,
+  # cleared by engine/tests/cooperative_session_resume/receipt_actors.lua.
+  reject_kind:
+    property: full-write
+  # Called by engine/src/ncp/broker.rs tests after loading
+  # tests/lua/lead-workflow/native_exit_same_tail.lua.
+  release_terminal:
+    property: full-write
+  verify_exit_tail:
+    property: full-write

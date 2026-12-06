@@ -1,0 +1,38 @@
+# Lua lint configuration (`just lint-lua`). Starts with dead-code and
+# shadowing checks only; style, global-usage and standard-library checks stay
+# off until the code base is ready for them.
+std = "lua53+nefor"
+# The pre-extraction chat module, kept verbatim as a differential-test oracle
+# (plugins/nefor-tui/tests/chat_test.rs CHAT_PRE_EXTRACTION_ORACLE).
+exclude = ["tests/fixtures/chat-pre-extraction-update.lua"]
+
+[rules]
+unused_variable = "warn"
+shadowing = "warn"
+
+almost_swapped = "allow"
+bad_string_escape = "allow"
+compare_nan = "allow"
+constant_table_comparison = "allow"
+deprecated = "allow"
+divide_by_zero = "allow"
+duplicate_keys = "allow"
+empty_if = "allow"
+empty_loop = "allow"
+global_usage = "allow"
+high_cyclomatic_complexity = "allow"
+if_same_then_else = "allow"
+ifs_same_cond = "allow"
+incorrect_standard_library_use = "allow"
+manual_table_clone = "allow"
+mismatched_arg_count = "allow"
+mixed_table = "allow"
+multiple_statements = "allow"
+must_use = "allow"
+parenthese_conditions = "allow"
+restricted_module_paths = "allow"
+suspicious_reverse_loop = "allow"
+type_check_inside_call = "allow"
+unbalanced_assignments = "allow"
+undefined_variable = "allow"
+unscoped_variables = "allow"
