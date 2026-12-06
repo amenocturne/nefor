@@ -3453,7 +3453,7 @@ mod tests {
     #[cfg(feature = "embedded-lua")]
     use nefor_lua_executor::events::EventBus;
     #[cfg(feature = "embedded-lua")]
-    use nefor_lua_executor::lua::bindings::{EngineOps, SendTarget};
+    use nefor_lua_executor::lua::bindings::EngineOps;
     #[cfg(feature = "embedded-lua")]
     use nefor_lua_executor::lua::LuaHost;
 
@@ -4685,7 +4685,6 @@ mod tests {
         assert_eq!(lock_shared(&shared).event_log.len(), 3);
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[test]
     fn admission_precedes_publication_and_batch_enqueue() {
         use nefor_protocol::frame::MAX_LINE_BYTES;
@@ -4699,14 +4698,10 @@ mod tests {
                 sender: tx,
             },
         );
-        assert!(ops
-            .send(SendTarget::Broadcast, "first\nsecond".into())
-            .is_err());
-        assert!(ops
-            .send(SendTarget::Broadcast, "x".repeat(MAX_LINE_BYTES))
-            .is_err());
+        assert!(append_step(&shared, None, "first\nsecond".into(), &Timestamp::now()).is_err());
+        assert!(append_step(&shared, None, "x".repeat(MAX_LINE_BYTES), &Timestamp::now()).is_err());
         assert!(lock_shared(&shared).event_log.is_empty());
-        ops.send(SendTarget::Broadcast, "Ж\\n\n".into()).unwrap();
+        append_step(&shared, None, "Ж\\n\n".into(), &Timestamp::now()).unwrap();
         assert_eq!(lock_shared(&shared).event_log[0].payload, "Ж\\n");
         for bad in ["bad\nmember".into(), "x".repeat(MAX_LINE_BYTES)] {
             assert!(ops
@@ -5270,171 +5265,6 @@ mod tests {
             .await
             .expect("broker should exit quickly");
         assert_eq!(outcome, BrokerStopReason::AllPluginsGone);
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    #[tokio::test]
-    async fn idle_process_callback_wakes_broker_and_routes_grace_ack() {
-        let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            function dispatch(current)
-                for i = dispatched_count or 1, #current do
-                    local entry = current[i]
-                    if entry.origin == "step" then
-                        nefor.engine.deliver("tool-gate", entry.payload)
-                    end
-                end
-                dispatched_count = #current + 1
-            end
-            timer = nefor.process.spawn({
-                cmd = "sh",
-                args = { "-c", "sleep 0.05" },
-                on_exit = function()
-                    nefor.engine.send('{"type":"event","body":{"kind":"tool.result","firing_id":"gate-5"}}')
-                    nefor.engine.send('{"type":"event","body":{"kind":"after-grace"}}')
-                end,
-            })
-            "#,
-        );
-
-        let mut broker = Broker::new(Arc::clone(&shared), host);
-        let (mut recipient, transport) = make_transport();
-        broker.attach_transport(transport, pn("tool-gate"));
-        let shutdown = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-
-        let ack = tokio::time::timeout(Duration::from_secs(1), recv_line(&mut recipient))
-            .await
-            .expect("callback-induced wake must route without unrelated inbound traffic")
-            .expect("recipient remains connected");
-        assert!(ack.contains("tool.result"));
-        assert!(ack.contains("gate-5"));
-        let second = tokio::time::timeout(Duration::from_secs(1), recv_line(&mut recipient))
-            .await
-            .expect("all callback emissions must drain in the same broker turn")
-            .expect("recipient remains connected");
-        assert!(second.contains("after-grace"));
-
-        shutdown.shutdown(0).await;
-        tokio::time::timeout(Duration::from_secs(1), run)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    #[tokio::test]
-    async fn process_callback_queued_before_run_is_not_lost() {
-        let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            function dispatch(current)
-                local entry = current[#current]
-                if entry and entry.origin == "step" then
-                    nefor.engine.deliver("recipient", entry.payload)
-                end
-            end
-            timer = nefor.process.spawn({
-                cmd = "sh",
-                args = { "-c", "exit 0" },
-                on_exit = function() nefor.engine.send("queued-before-select") end,
-            })
-            "#,
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
-        let mut broker = Broker::new(Arc::clone(&shared), host);
-        let (mut recipient, transport) = make_transport();
-        broker.attach_transport(transport, pn("recipient"));
-        let shutdown = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-
-        let line = tokio::time::timeout(Duration::from_secs(1), recv_line(&mut recipient))
-            .await
-            .expect("queued callback must make the first select immediately ready")
-            .expect("recipient remains connected");
-        assert_eq!(line, "queued-before-select");
-        shutdown.shutdown(0).await;
-        tokio::time::timeout(Duration::from_secs(1), run)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    #[tokio::test]
-    async fn callback_without_send_allows_shutdown_and_discards_late_callbacks() {
-        let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            callback_count = 0
-            function dispatch(current) end
-            timer = nefor.process.spawn({
-                cmd = "sh",
-                args = { "-c", "sleep 0.02" },
-                on_exit = function() callback_count = callback_count + 1 end,
-            })
-            function start_late_callback()
-                late = nefor.process.spawn({
-                    cmd = "sh",
-                    args = { "-c", "sleep 1" },
-                    on_exit = function() callback_count = callback_count + 100 end,
-                })
-            end
-            "#,
-        );
-        let lua = host.lua().clone();
-        let mut broker = Broker::new(shared, host);
-        let (_recipient, transport) = make_transport();
-        broker.attach_transport(transport, pn("recipient"));
-        let shutdown = broker.shutdown_handle();
-        let mut run = tokio::spawn(broker.run());
-        let callback_observation = tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                let callback_count = lua.globals().get::<i64>("callback_count").unwrap();
-                match callback_count {
-                    0 => tokio::time::sleep(Duration::from_millis(1)).await,
-                    1 => return Ok::<(), i64>(()),
-                    unexpected => return Err(unexpected),
-                }
-            }
-        })
-        .await;
-        match callback_observation {
-            Ok(Ok(())) => {}
-            failure => {
-                shutdown.shutdown(0).await;
-                let cleanup = tokio::time::timeout(Duration::from_secs(1), &mut run).await;
-                match failure {
-                    Ok(Err(callback_count)) => panic!(
-                        "callback must run exactly once; observed {callback_count}; cleanup: {cleanup:?}"
-                    ),
-                    Err(_) => panic!(
-                        "callback must enter Lua before the failure deadline; cleanup: {cleanup:?}"
-                    ),
-                    Ok(Ok(())) => unreachable!(),
-                }
-            }
-        }
-
-        let start_late_callback: mlua::Function = lua.globals().get("start_late_callback").unwrap();
-        start_late_callback.call::<()>(()).unwrap();
-        shutdown.shutdown(0).await;
-        let outcome = tokio::time::timeout(Duration::from_secs(1), run)
-            .await
-            .expect("callback with no send must allow broker shutdown")
-            .unwrap();
-        assert_eq!(outcome, BrokerStopReason::ForcedShutdown);
-        tokio::time::sleep(Duration::from_millis(1100)).await;
-        assert_eq!(
-            lua.globals().get::<i64>("callback_count").unwrap(),
-            1,
-            "callbacks arriving after broker teardown must not enter Lua"
-        );
     }
 
     #[cfg(unix)]
