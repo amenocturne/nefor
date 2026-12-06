@@ -159,7 +159,7 @@ end
 --   mkdir -p tmp
 --   baseline=$(mktemp -d tmp/truncation-5515ef56.XXXXXX)
 --   git archive 5515ef56 | tar -x -C "$baseline"
---   harness=engine/tests/example_mag_kernel_test.rs
+--   harness=executor/tests/example_mag_kernel_test.rs
 --   fixture=tests/lua/mag-kernel/tool_truncation_parity_test.lua
 --   cp "$harness" "$baseline/$harness"
 --   cp "$fixture" "$baseline/$fixture"

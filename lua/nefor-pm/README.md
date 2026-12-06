@@ -208,7 +208,7 @@ The installable agent example demonstrates a complete bootstrap in [`examples/ne
 
 Package declarations select code that runs inside the engine's Lua process and may build executables. Pin trusted sources. A build callback is arbitrary config code, not a sandbox. Network/Git/build failures are synchronous startup failures rather than silently falling back to another revision.
 
-Implementation and exhaustive edge-case tests live in [`lua/nefor-pm/init.lua`](init.lua) and `engine/tests/nefor_pm_test.rs`.
+Implementation and exhaustive edge-case tests live in [`lua/nefor-pm/init.lua`](init.lua) and `executor/tests/nefor_pm_test.rs`.
 
 ## External Lua dependencies
 

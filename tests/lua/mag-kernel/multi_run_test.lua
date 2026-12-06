@@ -1,6 +1,6 @@
 -- tests/lua/mag-kernel/multi_run_test.lua — concurrent run contexts
 -- (plugins/mag/lua/mag-kernel/init.lua, the full kernel entry). Driven from
--- engine/tests/example_mag_kernel_test.rs, whose nefor stub queues
+-- executor/tests/example_mag_kernel_test.rs, whose nefor stub queues
 -- `nefor.emit` bodies into the global `__emitted` array.
 --
 -- The contract under test (docs/ir.md, Run contexts): each begin_run creates

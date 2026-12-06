@@ -54,16 +54,6 @@ path = "tests/routed_web_e2e.rs"
 required-features = ["full-tests"]
 
 [[test]]
-name = "nefor_pm_test"
-path = "tests/nefor_pm_test.rs"
-required-features = ["full-tests"]
-
-[[test]]
-name = "example_lead_workflow_test"
-path = "tests/example_lead_workflow_test.rs"
-required-features = ["full-tests"]
-
-[[test]]
 name = "example_sessions_test"
 path = "tests/example_sessions_test.rs"
 required-features = ["full-tests"]
@@ -74,7 +64,6 @@ path = "tests/producer_admission_process_test.rs"
 required-features = ["full-tests"]
 
 [dev-dependencies]
-mag = { workspace = true }
 nefor-tui = { path = "../plugins/nefor-tui" }
 tempfile = "3"
 

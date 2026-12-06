@@ -1,5 +1,5 @@
 -- The approval vocabulary: the policy order and the three decision results.
--- Driven by engine/tests/tool_constructor_test.rs, which sets REPO_ROOT.
+-- Driven by executor/tests/tool_constructor_test.rs, which sets REPO_ROOT.
 
 local approval = require("nefor.tool_approval")
 

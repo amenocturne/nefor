@@ -1,4 +1,4 @@
--- Pattern subset used by tool schemas. Driven by engine/tests/tool_constructor_test.rs.
+-- Pattern subset used by tool schemas. Driven by executor/tests/tool_constructor_test.rs.
 
 local pattern = require("nefor.json_schema.pattern")
 

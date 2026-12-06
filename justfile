@@ -90,11 +90,11 @@ test-fast:
     {{test_guard}} cargo test -p nefor-lua-executor --lib
     {{test_guard}} cargo test -p nefor-launch -p nefor-protocol --features nefor-protocol/io
     {{test_guard}} cargo test -p nefor --test conversation_manager_test
-    {{test_guard}} cargo test -p nefor --test message_type_test
-    {{test_guard}} cargo test -p nefor --test example_tool_gate_test
-    {{test_guard}} cargo test -p nefor --test read_only_tools_test
-    {{test_guard}} cargo test -p nefor --test tool_constructor_test
-    {{test_guard}} cargo test -p nefor --test frontend_lua_test
+    {{test_guard}} cargo test -p nefor-lua-executor --test message_type_test
+    {{test_guard}} cargo test -p nefor-lua-executor --test example_tool_gate_test
+    {{test_guard}} cargo test -p nefor-lua-executor --test read_only_tools_test
+    {{test_guard}} cargo test -p nefor-lua-executor --test tool_constructor_test
+    {{test_guard}} cargo test -p nefor-lua-executor --test frontend_lua_test
     # The file-approval fixture launches these sibling binaries beside nefor.
     {{test_guard}} cargo build --bins -p mag-plugin -p mock-plugin -p basic-tools-plugin -p tool-gate-plugin
     {{test_guard}} cargo test -p nefor --test capability_tools_test
@@ -108,22 +108,22 @@ test-pm-http engine tree scratch:
 
 # Nefor package-manager checkout, locking, local-source, and build behavior.
 test-pm:
-    cargo test -p nefor --features full-tests --test nefor_pm_test
+    cargo test -p nefor-lua-executor --features full-tests --test nefor_pm_test
 
 # Example agent Lua, session, workflow, role, and bundled tool integration tests.
 test-example:
-    cargo test -p nefor --test example_tool_gate_test
+    cargo test -p nefor-lua-executor --test example_tool_gate_test
     cargo test -p nefor --features full-tests --test example_sessions_test
     cargo test -p nefor --test example_startup_test
-    cargo test -p nefor --test example_openai_provider_test
-    cargo test -p nefor --test example_agentic_workflow_test
-    cargo test -p nefor --test example_agentic_cli_test
-    cargo test -p nefor --features full-tests --test example_lead_workflow_test
-    cargo test -p nefor --test example_lead_role_test
-    cargo test -p nefor --test example_mag_kernel_test
-    cargo test -p nefor --test example_ncp_test
-    cargo test -p nefor --test instruction_files_test
-    cargo test -p nefor --test read_only_tools_test
+    cargo test -p nefor-lua-executor --test example_openai_provider_test
+    cargo test -p nefor-lua-executor --test example_agentic_workflow_test
+    cargo test -p nefor-lua-executor --test example_agentic_cli_test
+    cargo test -p nefor-lua-executor --features full-tests --test example_lead_workflow_test
+    cargo test -p nefor-lua-executor --test example_lead_role_test
+    cargo test -p nefor-lua-executor --test example_mag_kernel_test
+    cargo test -p nefor-lua-executor --test example_ncp_test
+    cargo test -p nefor-lua-executor --test instruction_files_test
+    cargo test -p nefor-lua-executor --test read_only_tools_test
 
 # Build only the deterministic headless example agent's runtime processes.
 build-headless:
@@ -136,10 +136,10 @@ test-stock-instruction-git binaries classifier lua_deps:
 # Headless startup, persistence, and non-TTY process acceptance (mock provider only).
 test-headless: build-headless
     just test-engine example_startup_test
-    just test-engine example_agentic_cli_test
+    just test-executor example_agentic_cli_test
     just test-engine example_sessions_test
-    just test-engine example_agentic_workflow_test
-    just test-engine example_lead_workflow_test
+    just test-executor example_agentic_workflow_test
+    just test-executor example_lead_workflow_test
     just test-engine agentic_cli_mock_e2e
 
 # Format Rust without touching unrelated Markdown files.
@@ -149,6 +149,10 @@ fmt-rust:
 # One engine integration target, including Lua contract harnesses.
 test-engine target *args:
     {{test_guard}} cargo test -p nefor --features full-tests --test {{target}} {{args}}
+
+# One Lua executor integration target: in-process Lua contract harnesses.
+test-executor target *args:
+    {{test_guard}} cargo test -p nefor-lua-executor --features full-tests --test {{target}} {{args}}
 
 # Real gate/worktree admission checks require current runtime helpers.
 test-producer-admission: build-headless
@@ -167,7 +171,7 @@ test-provider:
     cargo test -p chatgpt-provider --features full-tests
     cargo test -p generic-provider
     cargo test -p nefor --test openai_provider_lib_test
-    cargo test -p nefor --test example_openai_provider_test
+    cargo test -p nefor-lua-executor --test example_openai_provider_test
 
 # One OpenAI-provider integration target with optional test-runner filters.
 test-openai-provider target="openai_provider_default" *args:

@@ -30,5 +30,21 @@ libc = "0.2"
 sha2 = "0.10"
 tempfile = "3"
 
+[dev-dependencies]
+mag = { workspace = true }
+
+[features]
+full-tests = []
+
+[[test]]
+name = "nefor_pm_test"
+path = "tests/nefor_pm_test.rs"
+required-features = ["full-tests"]
+
+[[test]]
+name = "example_lead_workflow_test"
+path = "tests/example_lead_workflow_test.rs"
+required-features = ["full-tests"]
+
 [lints]
 workspace = true

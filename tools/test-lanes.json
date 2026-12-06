@@ -11,6 +11,7 @@
       "mock-plugin",
       "nefor",
       "nefor-cargo-test-harness",
+      "nefor-lua-executor",
       "nefor-provider-http",
       "nefor-test-watchdog",
       "openai-provider"

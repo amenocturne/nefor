@@ -1,6 +1,6 @@
 -- tests/lua/mag-kernel/fold_test.lua — unit tests for the mag-kernel fold
 -- (plugins/mag/lua/mag-kernel/inventory.lua). Driven from
--- engine/tests/example_mag_kernel_test.rs.
+-- executor/tests/example_mag_kernel_test.rs.
 --
 -- Exercises the fold over scripted modification sequences: normal apply,
 -- duplicate spawn (identical + different spec), kill-on-dead, unknown

@@ -1,5 +1,5 @@
 -- The shipped tool boundary retains repository discovery and ordinary skills.
--- Driven by engine/tests/read_only_tools_test.rs with isolated on-disk fixtures.
+-- Driven by executor/tests/read_only_tools_test.rs with isolated on-disk fixtures.
 
 local function assert_true(cond, msg)
   if not cond then error("assertion failed: " .. (msg or "(no message)"), 2) end

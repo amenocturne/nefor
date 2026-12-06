@@ -1,6 +1,6 @@
 -- tests/lua/agentic-loop/workflow_test.lua — unit tests for the
 -- agentic-loop turn spawner. The Rust harness
--- (`engine/tests/example_agentic_workflow_test.rs`) installs a stub
+-- (`executor/tests/example_agentic_workflow_test.rs`) installs a stub
 -- `nefor.*` surface (json + engine.* + log.* + bus.on_event) so
 -- `require("libs.agentic-loop")` succeeds, then loads this file. Tests drive
 -- the actor by:

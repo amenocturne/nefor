@@ -1,5 +1,5 @@
 -- Rendering of public MAG modules and toolsets by libs.mag-context.
--- Driven by engine/tests/mag_context_test.rs, which supplies `_scratch`.
+-- Driven by executor/tests/mag_context_test.rs, which supplies `_scratch`.
 
 local mag_context = require("libs.mag-context")
 

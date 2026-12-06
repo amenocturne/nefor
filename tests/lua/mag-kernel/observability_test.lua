@@ -1,6 +1,6 @@
 -- tests/lua/mag-kernel/observability_test.lua — unit tests for the mag-kernel
 -- observability layer (modlog.lua, observer.lua, and routing.lua's event +
--- output-persistence seams). Driven from engine/tests/example_mag_kernel_test.rs.
+-- output-persistence seams). Driven from executor/tests/example_mag_kernel_test.rs.
 --
 -- Covers the task's done-when list:
 --   1. a scripted run yields a complete, ordered modification log

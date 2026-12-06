@@ -1,5 +1,5 @@
 -- Tool definition, advertisement, invocation, and settlement. Driven by
--- engine/tests/tool_constructor_test.rs.
+-- executor/tests/tool_constructor_test.rs.
 
 local tool = require("libs.tool")
 local json = nefor.json

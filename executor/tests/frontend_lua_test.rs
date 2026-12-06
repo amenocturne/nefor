@@ -2,7 +2,7 @@
 //!
 //! Each file installs its own `nefor`/`tui` stubs and resolves modules from
 //! the repository root it receives as `arg[1]`, the way `lua <file> <root>`
-//! would run it, but on the engine's embedded Lua 5.4.
+//! would run it, but on the executor's Lua 5.4.
 
 use std::path::PathBuf;
 
@@ -11,7 +11,7 @@ use mlua::Lua;
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("repo root is one level above engine")
+        .expect("repo root is one level above executor")
         .to_path_buf()
 }
 

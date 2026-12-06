@@ -1,6 +1,6 @@
 -- tests/lua/mag-kernel/interrupt_test.lua — the graceful-interrupt core (W1).
 --
--- Driven from `engine/tests/example_mag_kernel_test.rs` (same bare-VM harness
+-- Driven from `executor/tests/example_mag_kernel_test.rs` (same bare-VM harness
 -- as routing_test.lua). Exercises routing.lua's `interrupt` over a real
 -- run-tool → tool-result → sink constellation with the actual factories bound
 -- through the construct hook:

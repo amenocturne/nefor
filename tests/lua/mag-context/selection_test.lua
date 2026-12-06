@@ -4,7 +4,7 @@
 -- factories, conversation projection and the mock provider's request handler;
 -- host bindings and compaction receipts are stubs. Which workers get which is
 -- decided by lead-workflow from their tools (tests/lua/lead-workflow).
--- Driven by engine/tests/mag_context_test.rs, which sets `package.path` and
+-- Driven by executor/tests/mag_context_test.rs, which sets `package.path` and
 -- `_repo_root`.
 
 local handlers = {}

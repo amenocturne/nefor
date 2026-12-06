@@ -1,7 +1,7 @@
 -- Command classification per approval policy, against the fake classifier
 -- beside this file, and the quoting that turns an argument vector into the
 -- command text that is classified. Driven by
--- engine/tests/example_tool_validator_test.rs, which sets FAKE_CLASSIFIER and
+-- executor/tests/example_tool_validator_test.rs, which sets FAKE_CLASSIFIER and
 -- backs `nefor.engine.exec` with real processes.
 
 local tv = require("libs.tool-validator")
