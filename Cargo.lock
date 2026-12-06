@@ -1532,6 +1532,7 @@ dependencies = [
  "libc",
  "mag",
  "mlua",
+ "nefor-launch",
  "nefor-protocol",
  "nefor-tui",
  "serde",
@@ -1551,6 +1552,15 @@ version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nefor-launch"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "thiserror 2.0.18",
+ "tracing-subscriber",
 ]
 
 [[package]]

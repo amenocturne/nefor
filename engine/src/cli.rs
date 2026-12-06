@@ -25,7 +25,7 @@ use clap::{Parser, Subcommand};
     // (so tagged builds report `0.1.5`, between-tag builds report
     // `0.1.5-12-gabcdef`, builds with local changes report `…-dirty`).
     // Falls back to CARGO_PKG_VERSION when no git context is available.
-    version = env!("NEFOR_FULL_VERSION"),
+    version = nefor_launch::version::FULL_VERSION,
     about = "nefor — Lua-composable agent runtime.",
     long_about = "nefor is a plugin broker for composing agent runtimes. The binary ships voiceless — \
                   providers, harnesses, graph orchestration, personas, UIs, and statusline \

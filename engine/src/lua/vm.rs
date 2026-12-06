@@ -545,7 +545,7 @@ pub(super) fn install_nefor_surface(
     stdin_pump: SharedStdinPump,
 ) -> mlua::Result<Table> {
     let nefor = lua.create_table()?;
-    nefor.set("version", env!("NEFOR_VERSION"))?;
+    nefor.set("version", nefor_launch::version::VERSION)?;
     let engine = lua.create_table()?;
     bindings::engine::install_local_engine(lua, &engine, engine_executable)?;
     nefor.set("engine", engine)?;

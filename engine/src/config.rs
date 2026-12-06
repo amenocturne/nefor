@@ -12,8 +12,8 @@
 use std::path::PathBuf;
 
 use crate::cli::Cli;
-use crate::log::LogDestination;
 use nefor::paths::{ConfigDir, DataDir};
+use nefor_launch::log::LogDestination;
 
 /// Typed errors produced during directory resolution.
 #[derive(Debug, thiserror::Error)]
@@ -96,7 +96,7 @@ pub(crate) fn resolve_log_destination_from(
     env: &impl EnvReader,
     data_dir: &DataDir,
 ) -> LogDestination {
-    crate::log::resolve(cli.log_file.as_deref(), data_dir.as_path(), |key| {
+    nefor_launch::log::resolve(cli.log_file.as_deref(), data_dir.as_path(), |key| {
         env.get(key)
     })
 }

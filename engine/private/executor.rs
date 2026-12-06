@@ -5,15 +5,7 @@
 #[path = "../src/generation/child.rs"]
 mod child;
 #[cfg(unix)]
-#[path = "identity.rs"]
-mod identity;
-
-#[cfg(unix)]
-#[path = "../src/generation/launch.rs"]
-mod launch;
-#[cfg(unix)]
-#[path = "../src/log.rs"]
-mod log;
+use nefor_launch::{identity, launch, log};
 
 #[cfg(unix)]
 fn run() -> anyhow::Result<i32> {

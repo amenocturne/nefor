@@ -2,9 +2,8 @@
 
 mod broker;
 mod child;
-mod launch;
 
-use launch::CHILD;
+use nefor_launch::launch::{self, CHILD};
 
 use std::env;
 
@@ -63,7 +62,7 @@ impl Entry {
             log_file: None,
             command: None,
         };
-        crate::log::init(&crate::config::resolve_log_destination(&log_cli, &data_dir))?;
+        nefor_launch::log::init(&crate::config::resolve_log_destination(&log_cli, &data_dir))?;
         let engine_executable = env::current_exe()?.canonicalize()?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -92,7 +91,7 @@ impl Entry {
 }
 
 fn matches_revision(revision: &str) -> bool {
-    let version = env!("NEFOR_FULL_VERSION");
+    let version = nefor_launch::version::FULL_VERSION;
     matches!(revision.len(), 40 | 64)
         && revision
             .bytes()

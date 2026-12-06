@@ -5,16 +5,7 @@
 #[path = "../src/generation/broker.rs"]
 mod broker;
 #[cfg(unix)]
-#[path = "../src/log.rs"]
-mod log;
-
-#[cfg(unix)]
-#[path = "identity.rs"]
-mod identity;
-
-#[cfg(unix)]
-#[path = "../src/generation/launch.rs"]
-mod launch;
+use nefor_launch::{identity, launch, log};
 
 // The prepared package contract belongs to this entry alone, not to the embedded generation.
 #[cfg(unix)]

@@ -7,19 +7,19 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 
-pub(crate) fn require_revision(revision: &str) -> Result<()> {
+pub fn require_revision(revision: &str) -> Result<()> {
     ensure!(
         matches!(revision.len(), 40 | 64)
             && revision
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            && revision == env!("NEFOR_PRIVATE_REVISION"),
+            && revision == crate::version::PRIVATE_REVISION,
         "private launch revision does not match this build"
     );
     Ok(())
 }
 
-pub(crate) fn executable(path: &Path) -> Result<Metadata> {
+pub fn executable(path: &Path) -> Result<Metadata> {
     ensure!(
         path.is_absolute(),
         "private executable must have an absolute canonical path"
@@ -39,11 +39,11 @@ pub(crate) fn executable(path: &Path) -> Result<Metadata> {
     Ok(metadata)
 }
 
-pub(crate) fn distinct(left: &Metadata, right: &Metadata) -> bool {
+pub fn distinct(left: &Metadata, right: &Metadata) -> bool {
     (left.dev(), left.ino()) != (right.dev(), right.ino())
 }
 
-pub(crate) fn not_self(metadata: &Metadata) -> Result<()> {
+pub fn not_self(metadata: &Metadata) -> Result<()> {
     ensure!(
         distinct(metadata, &env::current_exe()?.metadata()?),
         "private executable must not be the current process executable"

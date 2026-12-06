@@ -1,26 +1,24 @@
-//! Inputs shared by the private generation roles.
+//! Private argv shared by the broker and executor roles.
 
 use std::{env, path::Path};
 
-pub(super) fn private_args() -> impl Iterator<Item = std::ffi::OsString> {
+pub fn private_args() -> impl Iterator<Item = std::ffi::OsString> {
     env::args_os().skip(1)
 }
 
-pub(super) fn utf8_args(
-    args: impl Iterator<Item = std::ffi::OsString>,
-) -> anyhow::Result<Vec<String>> {
+pub fn utf8_args(args: impl Iterator<Item = std::ffi::OsString>) -> anyhow::Result<Vec<String>> {
     use anyhow::Context;
     args.map(|arg| arg.into_string().ok().context("non-UTF-8 private argv"))
         .collect()
 }
 
-pub(super) struct Inputs<'a> {
+pub struct Inputs<'a> {
     pub config: &'a Path,
     pub data: &'a Path,
 }
 
 impl<'a> Inputs<'a> {
-    pub(super) fn parse(args: &'a [String]) -> anyhow::Result<(Self, &'a [String])> {
+    pub fn parse(args: &'a [String]) -> anyhow::Result<(Self, &'a [String])> {
         use anyhow::{bail, ensure};
         let [config, data, separator, argv @ ..] = args else {
             bail!("expected private config dir, data dir and --");
@@ -35,10 +33,10 @@ impl<'a> Inputs<'a> {
     }
 }
 
-pub(super) const CHILD: &str = "--private-executor-child-v1";
+pub const CHILD: &str = "--private-executor-child-v1";
 
 /// Must be called before starting the runtime or any threads.
-pub(super) unsafe fn export_paths(config: &Path, data: &Path) {
+pub unsafe fn export_paths(config: &Path, data: &Path) {
     // SAFETY: the calling entry point runs before starting any threads.
     unsafe {
         env::set_var("NEFOR_CONFIG_DIR", config);
