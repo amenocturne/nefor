@@ -202,10 +202,10 @@ actor.spawn {
       nefor.engine.send("  opaque payload \t", "fixture-idle")
       local original = service_lib.new()
       local writer = original:writer()
-      local function fact(kind, fields)
-        fields.event_id = kind
+      local function fact(fact_kind, fields)
+        fields.event_id = fact_kind
         fields.conversation_id = conversation_id
-        fields.kind = kind
+        fields.kind = fact_kind
         local _, err, _, saved = writer:append(fields)
         send { kind = "conversation.fact.recorded", event = assert(saved, err and err.code), session_id = body.session_id }
       end

@@ -89,7 +89,7 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
       for _,e in ipairs(events) do
         if e.body.kind=="conversation.fact.recorded" then replay_facts[#replay_facts+1]=e.body end
       end
-      table.sort(replay_facts,function(a,b) return a.event.sequence<b.event.sequence end)
+      table.sort(replay_facts,function(left,right) return left.event.sequence<right.event.sequence end)
       for _,fact in ipairs(replay_facts) do
         replay_conversation=fact.event.conversation_id
         nefor.engine.send(nefor.json.encode{type="event",from="conversation-manager",ts=nefor.engine.now(),replay=true,body=fact})
@@ -100,13 +100,13 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
       emit{kind="test.replay.done"}
       return
     end
-    local f=assert(io.open(DIR.."/result.json","w")); f:write(nefor.json.encode{events=events,result=b}); f:close()
+    local out=assert(io.open(DIR.."/result.json","w")); out:write(nefor.json.encode{events=events,result=b}); out:close()
     nefor.engine.shutdown{code=0,reason="compaction acceptance complete",grace_ms=1000}
   elseif b.kind=="test.replay.done" then
     local context=assert(service:reader():context(replay_conversation,{provider="gpt",model="gpt-test"}))
     assert(context.compaction and context.policy_state.epoch_id==context.compaction.request_id)
     assert(context.pending_compaction==nil)
-    local f=assert(io.open(DIR.."/result.json","w")); f:write(nefor.json.encode{events=events,result=saved_result,replayed_context=context}); f:close()
+    local out=assert(io.open(DIR.."/result.json","w")); out:write(nefor.json.encode{events=events,result=saved_result,replayed_context=context}); out:close()
     nefor.engine.shutdown{code=0,reason="compaction replay complete",grace_ms=1000}
   end
 end}

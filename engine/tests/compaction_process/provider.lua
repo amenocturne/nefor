@@ -8,9 +8,9 @@ local latest_frozen_user = {}
 local function witness(kind, body)
   local f=assert(io.open(DIR.."/native.jsonl","a")); f:write(nefor.json.encode{kind=kind,body=body},"\n"); f:close()
 end
-local function event(id, event, fields)
+local function event(id, event_name, fields)
   fields = fields or {}
-  fields.request_id=id; fields.event=event; fields.provider=name; fields.model=model
+  fields.request_id=id; fields.event=event_name; fields.provider=name; fields.model=model
   nefor.emit_raw(name..".completion.event",fields)
 end
 nefor.on_ready_ok(function() nefor.emit_raw(name..".hello",{}) end)

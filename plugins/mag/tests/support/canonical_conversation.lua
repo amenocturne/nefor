@@ -8,7 +8,7 @@ local manager = require("libs.conversation-manager.runtime").build{
 nefor.engine = {
   now=function() return "test" end,
   send=capture,
-  deliver=function(name,payload) delivered[#delivered+1]=nefor.json.decode(payload).body end,
+  deliver=function(_name,payload) delivered[#delivered+1]=nefor.json.decode(payload).body end,
 }
 local function provider(name, translator)
   if not providers[name] then
