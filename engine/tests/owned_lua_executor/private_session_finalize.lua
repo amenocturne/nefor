@@ -11,9 +11,11 @@ if mode == 'unconfirmed' or mode == 'invalid-body' then
     register(function(after)
       local record, finalize = bind(after)
       return record, function()
-        local identity, body, sync = finalize()
-        if mode == 'invalid-body' then body.extra = true end
-        return identity, body, function(rows)
+        local row, sync = finalize()
+        -- The engine stores Sessions' row unchanged, so the only invalid row it
+        -- can refuse is one that is not a single frame.
+        if mode == 'invalid-body' then row = row .. '\n{"extra":true}' end
+        return row, function(rows)
           assert(sync(rows))
           mark('sync-withheld')
           return false

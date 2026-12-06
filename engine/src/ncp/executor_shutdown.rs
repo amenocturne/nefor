@@ -91,84 +91,10 @@ impl ShutdownResponse {
 
 pub(super) const SHUTDOWN_FINISHED: &str = "engine.executor.shutdown_finished";
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SessionOpening {
-    pub session_id: uuid::Uuid,
-    pub producer_id: uuid::Uuid,
-    pub writer_opening_id: uuid::Uuid,
-}
-
-impl SessionOpening {
-    pub(super) fn in_prefix(
-        &self,
-        prefix: &[crate::event_log::LogEntry],
-        deadline: std::time::Instant,
-    ) -> bool {
-        let session = json!(self.session_id);
-        let producer = json!(self.producer_id);
-        let opening = json!(self.writer_opening_id);
-        for row in prefix.iter().rev() {
-            if std::time::Instant::now() >= deadline {
-                return false;
-            }
-            if row.historical
-                || row.origin != crate::event_log::Origin::Step
-                || row.target.is_some()
-            {
-                continue;
-            }
-            if !row.payload.contains("sessions.session_") {
-                continue;
-            }
-            let Ok(env) = Envelope::parse_line(&row.payload) else {
-                continue;
-            };
-            if env.from.as_str() != "sessions" {
-                continue;
-            }
-            let Body::Event(body) = env.body else {
-                continue;
-            };
-            if body.get("producer_id") != Some(&producer) {
-                continue;
-            }
-            match body.get("kind").and_then(Value::as_str) {
-                Some("sessions.session_end") => return false,
-                Some("sessions.session_start") => {
-                    return body.get("session_id") == Some(&session)
-                        && body.get("writer_opening_id") == Some(&opening)
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-
-    pub(super) fn end_body(&self) -> Map<String, Value> {
-        Map::from_iter([
-            ("kind".into(), "sessions.session_end".into()),
-            ("session_id".into(), json!(self.session_id)),
-            ("producer_id".into(), json!(self.producer_id)),
-        ])
-    }
-
-    pub(crate) fn matches_end(&self, row: &crate::event_log::LogEntry) -> bool {
-        !row.historical
-            && row.target.is_none()
-            && row.origin == crate::event_log::Origin::Step
-            && Envelope::parse_line(&row.payload).is_ok_and(|env| {
-                env.from.as_str() == "sessions"
-                    && matches!(env.body, Body::Event(body) if body == self.end_body())
-            })
-    }
-}
-
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SessionEndSynced {
     pub position: NonZeroU64,
-    pub opening: SessionOpening,
 }
 
 #[derive(Deserialize)]

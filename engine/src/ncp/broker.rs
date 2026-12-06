@@ -3046,17 +3046,12 @@ impl Broker {
         let decision = match decision {
             ActionSettlement {
                 shutdown_id,
-                subject:
-                    DrainSubject::SessionEnd {
-                        after,
-                        opening,
-                        body,
-                    },
+                subject: DrainSubject::SessionEnd { after },
                 record,
-                ..
+                row,
             } => {
-                if record {
-                    self.handle_session_end(id, request_id, shutdown_id, after, opening, body);
+                if let (true, Some(row)) = (record, row) {
+                    self.handle_session_end(id, request_id, shutdown_id, after, row);
                 }
                 return;
             }
@@ -3245,8 +3240,7 @@ impl Broker {
         request_id: NonZeroU64,
         shutdown_id: NonZeroU64,
         after: usize,
-        opening: executor_shutdown::SessionOpening,
-        body: serde_json::Map<String, Value>,
+        row: String,
     ) {
         let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
             return;
@@ -3276,31 +3270,19 @@ impl Broker {
         // reopen it, even if the row reached the in-memory log or the disk.
         *actions = ActionDrain::FinalizeUnconfirmed;
         executor.last_append_id = Some(request_id);
+        // Only engine process facts may follow the offered prefix. The row is
+        // Sessions' own, stored unchanged; the engine does not read it.
+        if through < after
+            || !lock_shared(&self.shared)
+                .event_log
+                .get(after..)
+                .is_some_and(|tail| tail.iter().all(super::executor_append::is_process_fact))
+            || Instant::now() >= deadline
         {
-            let shared = lock_shared(&self.shared);
-            let log = &shared.event_log;
-            if !log
-                .get(..through)
-                .is_some_and(|prefix| opening.in_prefix(prefix, deadline))
-                || !log
-                    .get(after..)
-                    .is_some_and(|tail| tail.iter().all(super::executor_append::is_process_fact))
-            {
-                return;
-            }
+            return;
         }
         let ts = Timestamp::now();
-        let Ok(owner) = PluginName::new("sessions".to_owned()) else {
-            return;
-        };
-        if body != opening.end_body() {
-            return;
-        }
-        let payload = Envelope::event(owner, ts.clone(), body).to_line();
-        if Instant::now() >= deadline {
-            return;
-        }
-        let Ok(position) = append_step(&self.shared, None, payload, &ts) else {
+        let Ok(position) = append_step(&self.shared, None, row, &ts) else {
             return;
         };
         let Some(range) = super::executor_append::DrainRange::from_log(
@@ -3322,11 +3304,14 @@ impl Broker {
         }
         *actions = ActionDrain::AwaitingSessionSync(executor_shutdown::SessionEndSynced {
             position: range.through,
-            opening,
         });
-        let _ = executor
+        if executor
             .writer
-            .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]));
+            .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]))
+            .is_err()
+        {
+            tracing::warn!("session end receipt not delivered to the executor");
+        }
     }
 
     /// Private NCP event: {kind: engine.executor.append, request_id, event},

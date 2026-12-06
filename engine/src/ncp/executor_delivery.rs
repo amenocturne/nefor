@@ -215,10 +215,9 @@ pub(crate) enum DrainSubject {
     Settlement(SettlementId),
     PreparedWrite(NonZeroU64),
     ReceiptConsumed(NonZeroU64),
+    /// Sessions' own end row (in `row`) after the offered prefix.
     SessionEnd {
         after: usize,
-        opening: super::executor_shutdown::SessionOpening,
-        body: Map<String, Value>,
     },
 }
 

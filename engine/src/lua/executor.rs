@@ -55,7 +55,7 @@ use crate::ncp::{
         DrainSubject,
     },
     executor_replay::{LogFrame, PeerInput, ReplayCursor},
-    executor_shutdown::{SessionEndSynced, SessionOpening, ShutdownAdmission, ShutdownFinished},
+    executor_shutdown::{SessionEndSynced, ShutdownAdmission, ShutdownFinished},
     executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd},
     transport::{BoxedReader, BoxedWriter},
 };
@@ -1087,9 +1087,8 @@ fn run_owner(
                             "Sessions finalization outside the shutdown log prefix",
                         ));
                     }
-                    let (opening, body, sync): (mlua::Value, mlua::Value, Option<Function>) =
-                        finalize.call(())?;
-                    if opening == mlua::Value::Boolean(false) && body.is_nil() && sync.is_none() {
+                    let (row, sync): (mlua::Value, Option<Function>) = finalize.call(())?;
+                    if row == mlua::Value::Boolean(false) && sync.is_none() {
                         if Instant::now() >= deadline {
                             return Err(mlua::Error::runtime(
                                 "Sessions finalization deadline elapsed",
@@ -1103,29 +1102,26 @@ fn run_owner(
                     }
                     let sync =
                         sync.ok_or_else(|| mlua::Error::runtime("missing Sessions sync callback"))?;
-                    let opening: SessionOpening = lua.from_value(opening)?;
+                    let row: String = lua.from_value(row)?;
                     let decision = ActionSettlement {
                         shutdown_id: request_id,
-                        subject: DrainSubject::SessionEnd {
-                            after,
-                            opening: opening.clone(),
-                            body: lua.from_value(body)?,
-                        },
+                        subject: DrainSubject::SessionEnd { after },
                         record: true,
-                        row: None,
+                        row: Some(row.clone()),
                     };
                     let Ok(AppendOutcome::ActionRecorded(range)) =
                         append.settle_action_blocking(decision, deadline)
                     else {
                         return Err(mlua::Error::runtime("session_end append not confirmed"));
                     };
-                    if !range
-                        .rows
-                        .last()
-                        .is_some_and(|row| opening.matches_end(&row.entry))
-                    {
+                    // The engine appends the row verbatim; anything else is not ours.
+                    if !range.rows.last().is_some_and(|stored| {
+                        !stored.entry.historical
+                            && stored.entry.target.is_none()
+                            && stored.entry.payload == row
+                    }) {
                         return Err(mlua::Error::runtime(
-                            "session_end receipt does not match the Sessions opening",
+                            "session_end receipt does not match the authored row",
                         ));
                     }
                     persist_drain_range(
@@ -1141,7 +1137,6 @@ fn run_owner(
                         no_session_journal_after: None,
                         session_end_synced: Some(SessionEndSynced {
                             position: range.through,
-                            opening,
                         }),
                     }));
                 }

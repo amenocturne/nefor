@@ -1100,9 +1100,9 @@ local function new(options, test_hooks)
         assert(bound and same_active_writer() and opening and not state.should_prune_session,
           "Sessions finalization incomplete: no committed writer at cutoff")
         assert(fh:check_path(path))
-        local identity = { session_id = session_id, producer_id = producer_id, writer_opening_id = opening }
-        local body = control_envelope(session_protocol.session_end { session_id = session_id }).body
-        return identity, body, function(entries)
+        -- Sessions authors its own end row; the engine stores it unchanged.
+        local row = nefor.json.encode(control_envelope(session_protocol.session_end { session_id = session_id }))
+        return row, function(entries)
           if not same_active_writer() or not fh:check_path(path) then return false end
           local ok, err = write_rows(fh, entries)
           if ok then ok, err = fh:sync(path) end
