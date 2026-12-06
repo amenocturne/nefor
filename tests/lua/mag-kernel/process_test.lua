@@ -156,7 +156,7 @@ for _, bad in ipairs({
 end
 
 do
-  local messages, emit = capture()
+  local _, emit = capture()
   local instance, error = process.exec.construct("invalid-timeout", typed_params({
     argv={"true"}, cwd="/repo", timeout={present=true,milliseconds=0},
   }), emit)

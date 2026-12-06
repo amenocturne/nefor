@@ -208,14 +208,14 @@ for _, case in ipairs(cases) do
       and settlement.output_path == large.output_path, "settlement must retain the pre-allocation bytes and metadata")
   end
   assert(#messages == #case.results + 2, case.label .. ": continuation message count")
-  for i, result in ipairs(case.results) do
+  for i, case_result in ipairs(case.results) do
     local message, golden = messages[i + 2], case.golden[i]
-    local label = case.label .. " / " .. result.id
-    assert(message.role == "tool" and message.tool_call_id == result.id, label .. ": tool message identity")
+    local label = case.label .. " / " .. case_result.id
+    assert(message.role == "tool" and message.tool_call_id == case_result.id, label .. ": tool message identity")
     local expected = golden
     if type(golden) == "table" then
-      expected = result.output:sub(1, golden[1]) .. "\n\n" .. golden[3] .. "\n\n"
-        .. result.output:sub(golden[2] + 1)
+      expected = case_result.output:sub(1, golden[1]) .. "\n\n" .. golden[3] .. "\n\n"
+        .. case_result.output:sub(golden[2] + 1)
     end
     local actual = message.content
     assert(type(actual) == "string", label .. ": outbound tool content is " .. type(actual))
@@ -239,11 +239,11 @@ if not baseline then
   local short = { id = "denied", name = "read", error = "tool denied by user" }
   local shared = result("ccc", 1050)
   shared.error, shared.output, shared.completion_delivery = shared.output, nil, "async"
-  local cases = {
+  local error_cases = {
     { label = "single-error", results = { no_path } },
     { label = "mixed-error", results = { large, local_large, short, shared, oversized } },
   }
-  for _, case in ipairs(cases) do
+  for _, case in ipairs(error_cases) do
     -- At f00b236d the provider projection used raw prefixed errors and
     -- pre-item-capped successes as inputs to the shared allocator.
     local entries = {}

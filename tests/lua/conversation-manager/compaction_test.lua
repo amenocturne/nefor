@@ -50,7 +50,7 @@ local thresholds = assert(policy.validate({soft_percent=60,step_percent=10,hard_
 eq(policy.preflight(thresholds, context().policy_state, {kind="completed_response",total_tokens=59},100).kind,"Allow")
 local decision = policy.preflight(thresholds,context().policy_state,{kind="completed_response",total_tokens=81},100)
 eq(decision.notice_data.milestone_percent,80)
-local c, appended = add("context_notice_appended", binding("n"))
+local c = add("context_notice_appended", binding("n"))
 eq(context().messages[3].role,"system"); eq(#c.messages,3)
 eq(context().policy_state.notified_through,nil)
 eq(context().policy_state.delivered_notice_id,nil)
@@ -243,10 +243,10 @@ nefor.engine = {
   send = function(payload) published[#published + 1] = json.decode(payload).body end,
 }
 
-local function native_frames(input)
+local function native_frames(baseline_input)
   local t = adapter.translator(provider, {})
   native = {}
-  parity.deliver_baseline(t, input)
+  parity.deliver_baseline(t, baseline_input)
   return native
 end
 
@@ -315,7 +315,7 @@ for _, compatible in ipairs({ true, false }) do
   end
 
   assert_parity("acceptance")
-  local late = case.add_late_facts()
+  local late_facts = case.add_late_facts()
   local live_frames = native_frames(case.live_input())
   local differs = #live_frames ~= #expected
   for i, payload in ipairs(expected) do
@@ -327,7 +327,7 @@ for _, compatible in ipairs({ true, false }) do
   local spec = new_compositor()
   native, published = {}, {}
   notify(spec, delta, nil)
-  notify(spec, delta, late.sequence) -- Same metadata, but the sequence belongs to a different fact.
+  notify(spec, delta, late_facts.sequence) -- Same metadata, but the sequence belongs to a different fact.
   eq(#native, 0)
   assert(#published == 0, "a wrong-sequence notification must not publish a terminal")
   eq(case.live().pending_compaction.request_id, event.request_id)
@@ -354,14 +354,14 @@ for _, compatible in ipairs({ true, false }) do
   assert_parity("rewind and branch replacement")
 
   local unreadable = case.pending_delta(case.admit("unreadable", case.live().history_length))
-  local message = case.prefix_message()
-  local completed_sequence = message.completed_sequence
+  local prefix_msg = case.prefix_message()
+  local completed_sequence = prefix_msg.completed_sequence
   -- Simulate a missing historical closure after a valid acceptance.
-  message.completed_sequence = nil
+  prefix_msg.completed_sequence = nil
   native, published = {}, {}
   notify(spec, unreadable, unreadable.sequence)
   notify(spec, unreadable, unreadable.sequence)
-  message.completed_sequence = completed_sequence
+  prefix_msg.completed_sequence = completed_sequence
   eq(#native, 0)
   eq(#published, 1)
   eq(published[1].kind, "conversation.context.compact.failed")

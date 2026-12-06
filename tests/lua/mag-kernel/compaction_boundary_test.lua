@@ -2,7 +2,6 @@
 local boundary = require("factories.provider-boundary")
 local run_tool = require("factories.run-tool")
 local tool_result = require("factories.tool-result")
-local copy = require("nefor.json_copy").copy
 local Async = dofile(package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel/async_compaction_fixture.lua")
 local thresholds = { soft_percent = 60, step_percent = 10, hard_percent = 90 }
 local function eq(a, b) assert(a == b, tostring(a) .. " ~= " .. tostring(b)) end
@@ -280,7 +279,7 @@ do
   -- A deferred preparation owns its callback until the catalog arrives.
   local preparations = 0
   local delayed, handle
-  t.facet.prepare = function(args, done)
+  t.facet.prepare = function(_args, done)
     preparations = preparations + 1
     delayed = done; handle = { id = "catalog" }; return handle
   end

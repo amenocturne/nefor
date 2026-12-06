@@ -128,9 +128,9 @@ io.open, io.input, io.lines, io.read, io.popen = no_artifact_read, no_artifact_r
   no_artifact_read, no_artifact_read, no_artifact_read
 nefor.fs = setmetatable({}, { __index = function() return no_artifact_read end })
 
-local function collect(rows, opening, done)
+local function collect(frame_rows, open_env, done_env)
   local frames = {}
-  local send, err = cold_open.prepare(rows, opening, done, nil, function(frame) return frame end)
+  local send, err = cold_open.prepare(frame_rows, open_env, done_env, nil, function(frame) return frame end)
   if not send then return frames, nil, err end
   local ok
   ok, err = send(function(frame)
@@ -148,16 +148,16 @@ assert(not matched and #rejected == 0)
 local mismatch, covered = collect(rows, opening, empty_done)
 assert(not covered and #mismatch == 0)
 
-local frames, sent = collect(rows, opening, done)
-assert(sent and #frames == count + 4)
+local frames, full_sent = collect(rows, opening, done)
+assert(full_sent and #frames == count + 4)
 assert(frames[1].body == opening.body and frames[1].ts == 'fresh')
 local completion = frames[#frames]
 assert(completion.from == done.from and completion.ts == done.ts and completion.body == done.body)
 local initial = { entries = {}, runs = {}, usage = {}, input_value = '' }
 local state = initial
 local function apply(body, source)
-  local message = { _event_source = source }
-  for key, value in pairs(body) do message[key] = value end
+  local msg = { _event_source = source }
+  for key, value in pairs(body) do msg[key] = value end
   local effects
   state, effects = update(message, state)
   assert(#effects == 0, 'restoration and notices are display-only')
@@ -266,8 +266,8 @@ for i = 1, 9 do
   for j = 1, i do path[j] = 'node' end
   deep[i] = { path = path, status = 'done', display_count = 0 }
 end
-for _, count in ipairs({ -1, 257, 1.5, '2' }) do
-  reject_nodes({ { path = { 'visible' }, status = 'done', display_count = count } })
+for _, bad_count in ipairs({ -1, 257, 1.5, '2' }) do
+  reject_nodes({ { path = { 'visible' }, status = 'done', display_count = bad_count } })
 end
 reject_nodes({ { path = { 'visible' }, status = 'done' } })
 reject_nodes({ { path = { 'group' }, status = 'done', display_count = 2 }, witness.nodes[2] })
@@ -426,8 +426,8 @@ end
 local fact_line = 5 -- header, saved start, run, saved completion, first fact
 local notice_line
 for i, row in ipairs(rows) do
-  local body = payloads[row.payload].body
-  if body.notice_id == 'saved-first' then notice_line = i + 1; break end
+  local row_body = payloads[row.payload].body
+  if row_body.notice_id == 'saved-first' then notice_line = i + 1; break end
 end
 local no_send, failure = prepare_with(protocol.fact_recorded.kind, 'encoding')
 assert(not no_send and failure:find('session line ' .. fact_line .. ': Cannot encode TUI frame: fixture encoder rejection', 1, true))
@@ -448,7 +448,7 @@ assert(lines[2] == protocol.fact_recorded.kind .. ':request-fresh\n')
 assert(lines[#lines] == sessions.resume_ended.kind .. ':request-fresh\n')
 opening.body.request_id, done.body.request_id = 'request-fresh', 'request-fresh'
 local delivered = {}
-local sent, failure, reported = send_prepared(function(line)
+local pipe_sent, pipe_failure, reported = send_prepared(function(line)
   if #delivered == 2 then return nil, 'closed pipe' end
   delivered[#delivered + 1] = line
   return true
@@ -456,7 +456,7 @@ end, function(frame)
   assert(frame.body.kind == restore.failed and frame.body._restore.request_id == 'request-fresh')
   return true
 end)
-assert(not sent and reported and failure == 'closed pipe')
+assert(not pipe_sent and reported and pipe_failure == 'closed pipe')
 print('cold_open: correlated atomic restore, notices, input gating, live rewind and pre-activation admission passed')
 
 -- Compare display actions from resolved canonical images with the metadata
@@ -478,12 +478,12 @@ for _, call in ipairs({'picture', 'sibling'}) do
   record(id, 'message_started', { message_id = 'tool-' .. call, role = 'tool', tool_call_id = call })
   local result = call == 'picture' and { type = 'media', data = 'never sent', media_type = 'image/png' }
     or string.rep('s', 20000)
-  local body = record(id, 'tool_result_recorded', { exchange_id = call, result = result,
+  local result_body = record(id, 'tool_result_recorded', { exchange_id = call, result = result,
     allocation = 'continuation', original_size = 100000 })
   if call == 'picture' then
-    image_fact = body.event.event_id
+    image_fact = result_body.event.event_id
     -- The durable envelope already holds metadata after producer admission.
-    body.event = image_metadata.recorded_event(body.event)
+    result_body.event = image_metadata.recorded_event(result_body.event)
   end
   record(id, 'message_completed', { message_id = 'tool-' .. call })
 end
@@ -503,9 +503,9 @@ end))
 local resolved = display.reduce(display.new(), protocol.active_changed { conversation_id = id })
 local _, expected = display.reduce(resolved, protocol.snapshot { conversation_id = id, found = true,
   projection = projection.transcript(store:peek(id)) })
-local function output(actions, id)
+local function output(actions, wanted_id)
   for _, action in ipairs(actions) do
-    if action.kind == 'tool_completed' and action.exchange_id == id then return action.output end
+    if action.kind == 'tool_completed' and action.exchange_id == wanted_id then return action.output end
   end
 end
 local actual = display.present_cold(cold)

@@ -262,7 +262,7 @@ end
 
 -- Invalid transitions are table-driven and failed facts never consume sequence.
 local invalid_cases = {
-  { "created required", function(s) end, fact("e", "c", "message_started", { message_id = "m", role = "user" }), "created_required" },
+  { "created required", function(_s) end, fact("e", "c", "message_started", { message_id = "m", role = "user" }), "created_required" },
   { "created twice", function(s) create(s, "c", "lead") end, fact("e", "c", "created"), "created_more_than_once" },
   { "unknown kind", function(s) create(s, "c", "lead") end, fact("e", "c", "wat"), "unknown_event_kind" },
   { "bad role", function(s) create(s, "c", "lead") end, fact("e", "c", "message_started", { message_id = "m", role = "robot" }), "invalid_role" },
@@ -402,7 +402,7 @@ do
       local id = chats[index][1]; local mid = id .. ":m:" .. round
       append(store, fact(id .. ":start:" .. round, id, "message_started", { message_id = mid, role = round % 2 == 0 and "assistant" or "user" }))
     end
-    for index, chat in ipairs(chats) do
+    for _, chat in ipairs(chats) do
       local id = chat[1]; local mid = id .. ":m:" .. round
       append(store, fact(id .. ":chunk:" .. round, id, "content_chunk_appended", { message_id = mid, chunk = { kind = "text", data = id .. ":" .. round } }))
       append(store, fact(id .. ":complete:" .. round, id, "message_completed", { message_id = mid }))

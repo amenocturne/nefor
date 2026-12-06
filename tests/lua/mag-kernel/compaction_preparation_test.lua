@@ -40,8 +40,8 @@ assert(#published==count and #native==1)
 
 -- Inclusion is attested from submitted messages, not from the caller's arbitrary notice ID.
 local strip=false
-translator.complete=function(request,view)
-  return {kind="native.complete",request_id=request.request_id,messages=strip and {} or view.messages}
+translator.complete=function(native_request,view)
+  return {kind="native.complete",request_id=native_request.request_id,messages=strip and {} or view.messages}
 end
 context={messages={{id="notice-message",role="system",chunks={{kind="text",data="usage notice"}}}},watermark=7,history_id={1},
   policy_state={notices={n={message_id="notice-message",epoch_id="e"}}}}

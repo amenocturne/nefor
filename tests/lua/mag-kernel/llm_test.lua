@@ -65,14 +65,6 @@ local function find_last_kind(msgs, kind)
   return nil
 end
 
-local function count_kind(msgs, kind)
-  local count = 0
-  for _, message in ipairs(msgs) do
-    if message.kind == kind then count = count + 1 end
-  end
-  return count
-end
-
 local function conversation(id, facts, json_safe)
   facts = facts or {}
   return {
@@ -90,8 +82,8 @@ local function conversation_messages(facts)
   local service = require("libs.conversation-manager.service").new()
   local writer = service:writer()
   for _, fact in ipairs(facts) do
-    local conversation, err = writer:append(fact)
-    assert(conversation, err and err.code)
+    local appended, err = writer:append(fact)
+    assert(appended, err and err.code)
   end
   local completed = {}
   for _, message in ipairs(service:reader():context(facts[1].conversation_id).messages) do

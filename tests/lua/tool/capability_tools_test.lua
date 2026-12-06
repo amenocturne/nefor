@@ -259,12 +259,12 @@ do
     timeout = { present = false, milliseconds = 0 },
   }, function(body) output[#output + 1] = body end))
   eq(instance.deliver({}).status, "pending", "shell node starts a pending action")
-  local action = output[#output]
-  eq(action.kind, require("nefor.tool_protocol").capability_invoke.kind, "typed capability request")
-  eq(action.class, "action", "shell node declares the direct action contract")
-  local before = #delivered
-  direct { kind = "action.request", id = "shell-action", operation = action.capability, args = action.request }
-  eq(#delivered, before + 1, "exactly one native execution")
+  local shell_action = output[#output]
+  eq(shell_action.kind, require("nefor.tool_protocol").capability_invoke.kind, "typed capability request")
+  eq(shell_action.class, "action", "shell node declares the direct action contract")
+  local shell_before = #delivered
+  direct { kind = "action.request", id = "shell-action", operation = shell_action.capability, args = shell_action.request }
+  eq(#delivered, shell_before + 1, "exactly one native execution")
   local command = delivered[#delivered]
   eq(command.target, request.target, "shell and read_file share the native endpoint")
   eq(command.envelope.body.kind, request.envelope.body.kind, "same typed native request")
@@ -275,35 +275,35 @@ do
     output = { stdout = "fixture", stderr = "", termination = { kind = "code", code = 0 } },
   } } })
   local terminal = assert(last_sent("action.result", "shell-action"))
-  eq(instance.deliver({ kind = "reply", ref = action.ref, result = terminal.output }).status,
+  eq(instance.deliver({ kind = "reply", ref = shell_action.ref, result = terminal.output }).status,
     "ok", "native result settles the shell node")
   eq(output[#output].value.stdout, "fixture", "typed shell result retained")
 end
 
 -- Scope duplicate suppression and cancellation to the originating caller.
 do
-  local function request(caller, id, operation, args)
+  local function caller_request(caller, id, operation, args)
     return raw(caller, action.request { executor = actions.name, id = id, operation = operation, args = args })
   end
   local function cancel(caller, id)
     actions.receive_msg(raw(caller, action.cancel { executor = actions.name, id = id }))
   end
-  local before = #delivered
-  local open = request("first", "shared", "git_worktree_open", { repository = "/r", path = "/p", branch = "" })
+  local dup_before = #delivered
+  local open = caller_request("first", "shared", "git_worktree_open", { repository = "/r", path = "/p", branch = "" })
   actions.receive_msg(replay_control("session_start", true), true)
   actions.receive_msg(replay_control("replay.start"), true)
   actions.receive_msg(open)
   actions.receive_msg(replay_control("replay.end"))
   actions.receive_msg(open, true)
-  eq(#delivered, before, "historical worktree requests are inert")
+  eq(#delivered, dup_before, "historical worktree requests are inert")
   actions.receive_msg(open)
   local first = native_id()
   actions.receive_msg(open)
-  eq(#delivered, before + 1, "same caller cannot replace an outstanding request")
-  actions.receive_msg(request("second", "shared", "git_worktree_open", { repository = "", path = "", branch = "b" }))
+  eq(#delivered, dup_before + 1, "same caller cannot replace an outstanding request")
+  actions.receive_msg(caller_request("second", "shared", "git_worktree_open", { repository = "", path = "", branch = "b" }))
   local second = native_id()
   assert(first ~= second)
-  eq(#delivered, before + 2, "independent caller using same id is dispatched")
+  eq(#delivered, dup_before + 2, "independent caller using same id is dispatched")
   eq(delivered[#delivered].target, "git-worktree", "worktree backend remains distinct")
   basic.from_plugin({ { body = { kind = "capability.result", id = first, output = "wrong peer" } } })
   eq(last_sent(action.result.kind, "shared"), nil, "unrelated backend cannot settle the action")
@@ -330,16 +330,16 @@ do
     { "shell.script", { cwd = "/p", script = "cat", timeout = timeout, stdin = "shell input" } },
     { "process.exec", { cwd = "/p", argv = { "cat" }, timeout = timeout, stdin = "argv input" } },
   }) do
-    local before = #delivered
-    actions.receive_msg(request("first", "process", process[1], process[2]))
-    eq(#delivered, before + 1, "direct invocation uses the process backend")
+    local process_before = #delivered
+    actions.receive_msg(caller_request("first", "process", process[1], process[2]))
+    eq(#delivered, process_before + 1, "direct invocation uses the process backend")
     eq(delivered[#delivered].envelope.body.args.stdin, process[2].stdin, "optional stdin survives validation")
     local id = native_id()
     cancel("second", "process")
-    eq(#delivered, before + 1, "wrong caller cannot cancel")
+    eq(#delivered, process_before + 1, "wrong caller cannot cancel")
     cancel("first", "process")
     cancel("first", "process")
-    eq(#delivered, before + 2, "duplicate cancel sends one native cancel")
+    eq(#delivered, process_before + 2, "duplicate cancel sends one native cancel")
     eq(native_id(), id, "process cancel uses the native correlation")
     basic.from_plugin({ { body = { kind = "capability.result", id = id, error = "cancelled" } } })
     eq(last_sent(action.result.kind, "process"), nil, "late process result cannot settle detached waiter")
@@ -350,18 +350,18 @@ do
     { worktree, "git_worktree_open", { repository = "/r", path = "/p", branch = "b" } },
   }) do
     local spec = operation[1]
-    local before = #delivered
+    local detach_before = #delivered
     direct(action.request { id = "detach", operation = operation[2], args = operation[3] })
     local id = native_id()
     direct(action.cancel { id = "detach" })
-    eq(#delivered, before + 1, "file/Git detachment never sends a native cancel")
-    local count = #sent
+    eq(#delivered, detach_before + 1, "file/Git detachment never sends a native cancel")
+    local detach_count = #sent
     spec.from_plugin({ { body = { kind = "capability.result", id = id, output = "late" } } })
-    eq(#sent, count, "file/Git cancellation drops correlation at the actor")
+    eq(#sent, detach_count, "file/Git cancellation drops correlation at the actor")
     eq(last_sent(action.result.kind, "detach"), nil, "no action settlement for a detached result")
   end
 
-  before = #delivered
+  dup_before = #delivered
   for index, invalid in ipairs({
     { "git_worktree_open", { repository = "/r", branch = "b" } },
     { "shell.script", { cwd = "/p", script = "true", timeout = { present = false, milliseconds = 1 } } },
@@ -371,10 +371,10 @@ do
     { "write_file", { path = "x" } },
   }) do
     local id = "bad-action-" .. index
-    actions.receive_msg(request("first", id, invalid[1], invalid[2]))
+    actions.receive_msg(caller_request("first", id, invalid[1], invalid[2]))
     assert(last_sent(action.result.kind, id).error)
   end
-  eq(#delivered, before, "malformed actions never dispatch")
+  eq(#delivered, dup_before, "malformed actions never dispatch")
 
   local image = { media_type = "image/png", filename = "fixture.png", data = "YQ==" }
   invoke(basic, "image", "read_image", { path = "fixture.png" })
@@ -438,7 +438,6 @@ do
     assert(prepared, name .. " answers the prepare request under " .. policy)
     return prepared.decision, prepared.reason
   end
-  local timeout = { present = false, milliseconds = 0 }
   local delivered_before = #delivered
   local sequence = 0
   local function check(spec, name, args, policy, decision, reason)
@@ -535,7 +534,7 @@ do
     return body
   end
 
-  local before = #delivered
+  local gate_before = #delivered
   local original_prepare = ordered.source.prepare
   local watched = setmetatable({}, { __mode = "v" })
   ordered.source.prepare = function(body)
@@ -545,7 +544,7 @@ do
   prepare("readonly", "ReadOnly")
   ordered.source.prepare = original_prepare
   eq(last_sent("tool.prepared", "readonly").decision, "denied", "ReadOnly denies synchronously")
-  eq(#delivered, before, "synchronous denial sends no native preparation")
+  eq(#delivered, gate_before, "synchronous denial sends no native preparation")
   -- The gate sends only the outer terminal, not a cancel of this assessment.
   collectgarbage("collect")
   eq(watched.args, nil, "synchronous denial releases assessment args before the gate terminal")
@@ -558,28 +557,28 @@ do
   execute("readonly", 1, true)
   eq(last_sent("tool.result", "readonly-outer").error, "Approved write preparation unavailable",
     "late dispatch cannot acquire a denied write")
-  eq(#delivered, before, "denial and late events send no native work")
+  eq(#delivered, gate_before, "denial and late events send no native work")
 
-  before = #delivered
+  gate_before = #delivered
   prepare("cancel-first", "Default")
-  eq(#delivered, before + 1, "Default starts exactly one native preparation")
+  eq(#delivered, gate_before + 1, "Default starts exactly one native preparation")
   native("prepare", "cancel-first", "Default starts native preparation")
   eq(last_sent("tool.prepared", "cancel-first"), nil, "Default waits for native preparation")
   terminal("cancel-first")
-  eq(#delivered, before + 2, "cancel-first delivers exactly one discard")
+  eq(#delivered, gate_before + 2, "cancel-first delivers exactly one discard")
   native("discard", "cancel-first", "cancel-first releases native preparation")
   eq(ordered.source.cancel { id = "cancel-first" }, nil, "cancel-first releases the source call")
   prepared("cancel-first")
   eq(last_sent("tool.prepared", "cancel-first"), nil, "late preparation after cancel is inert")
 
-  before = #delivered
+  gate_before = #delivered
   prepare("allow-first", "Default")
   prepared("allow-first")
   eq(last_sent("tool.prepared", "allow-first").decision, "unsure", "Default publishes the deferred decision")
   allow("allow-first")
   terminal("allow-first")
   execute("allow-first", 2, false)
-  eq(#delivered, before + 2, "detached allow-first sends only prepare and execute")
+  eq(#delivered, gate_before + 2, "detached allow-first sends only prepare and execute")
   local write = native("execute", "allow-first", "detached allow-first still dispatches")
   eq(write.handle, "handle-allow-first", "execution uses the authorized native handle")
   eq(write.args.new_string, "approved edit", "execution uses approved args")
@@ -718,19 +717,19 @@ end
 do
   local binding = require("libs.actions.private-replies").new("actions", "private-reader")
   local raw_frames, fail_send = {}, false
-  local send = nefor.engine.send
+  local saved_send = nefor.engine.send
   nefor.engine.send = function(payload)
     if fail_send then error("simulated append rejection") end
     raw_frames[#raw_frames + 1] = { origin = "step", payload = payload }
   end
-  local function request(id, subscribed)
+  local function private_request(id, subscribed)
     return binding.request(action.request { id = id, executor = "actions", operation = "read_file",
       args = { path = id } }, subscribed)
   end
   fail_send = true
-  eq(request("could-not-send", true), false)
+  eq(private_request("could-not-send", true), false)
   fail_send = false
-  assert(request("could-not-send", true), "failed append releases registration")
+  assert(private_request("could-not-send", true), "failed append releases registration")
   binding.detach("could-not-send")
   local queued = raw_frames[#raw_frames]
   local early = assert(binding.claim(queued, "could-not-send"))
@@ -741,15 +740,15 @@ do
   local pending = {}
   for i = 1, 128 do
     local id = "read-" .. i
-    assert(request(id, true))
+    assert(private_request(id, true))
     pending[i] = assert(binding.claim(raw_frames[#raw_frames], id))
   end
-  eq(request("reply-overflow", true), false)
-  assert(request("no-waiter", false), "reply count cap must not reject an unsubscribed request")
+  eq(private_request("reply-overflow", true), false)
+  assert(private_request("no-waiter", false), "reply count cap must not reject an unsubscribed request")
   local detached = assert(binding.claim(raw_frames[#raw_frames], "no-waiter"))
   assert(binding.finish(detached, action.result { id = "no-waiter", caller = "private-reader", output = "secret" }))
   binding.detach("read-128")
-  assert(request("late-subscription", true), "detach after claim releases reply capacity")
+  assert(private_request("late-subscription", true), "detach after claim releases reply capacity")
   assert(binding.finish(pending[128], action.result { id = "read-128", caller = "private-reader", output = "secret" }))
   local first = action.result { id = "read-1", caller = "private-reader", output = string.rep("a", 4 * 1024 * 1024 - 132 * 1024) }
   assert(binding.finish(pending[1], first))
@@ -766,7 +765,7 @@ do
   eq(binding.take(m2, json.decode(m2.payload).body.token).error_code, "output_rejected")
   eq(binding.take(marker, body.token).output, first.output)
   eq(binding.take(marker, body.token), nil, "marker is one-shot")
-  nefor.engine.send = send
+  nefor.engine.send = saved_send
 end
 
 
@@ -836,7 +835,7 @@ end
 do
   local module = require("libs.compositors.private-tool-replies")
   local frames, invokes = {}, {}
-  local send, deliver = nefor.engine.send, nefor.engine.deliver
+  local saved_send, saved_deliver = nefor.engine.send, nefor.engine.deliver
   nefor.engine.send = function(payload) frames[#frames + 1] = { origin = "step", payload = payload } end
   nefor.engine.deliver = function(target, payload)
     eq(target, "basic-tools")
@@ -846,10 +845,10 @@ do
   local stage = module.new { source = "basic-tools", now = function() return "stamp" end,
     encode = json.encode, check_frame = function() return true end,
     try_send = function() error("late reply must not publish") end, mint = function() ordinal = ordinal + 1; return "private-slot-" .. ordinal end }
-  local losses = 0
-  local function loss() losses = losses + 1 end
-  local actions = require("libs.actions.actor").new { name = "actions", on_loss = loss }
-  local source = tools.basic_actor_spec { binary = "/bin/basic-tools", actions = actions,
+  local loss_count = 0
+  local function loss() loss_count = loss_count + 1 end
+  local private_actions = require("libs.actions.actor").new { name = "actions", on_loss = loss }
+  local source = tools.basic_actor_spec { binary = "/bin/basic-tools", actions = private_actions,
     gate = "gate", max_read_bytes = 1024, ordered_file_approval = true,
     prepared_writes = { cwd = "/fixture", decide = function() return "safe" end },
     private_ordered_read_replies = true, private_file_result_transport = stage, on_capability_lost = loss }
@@ -857,14 +856,14 @@ do
   source.receive_msg(raw("mag", { kind = "basic-tools.file.execute", sequence = 1, id = "private",
     from = "read-node", name = "read_file", subscribed = true, args = { path = "fixture" },
     invocation = { actor_id = "read-node", capability_id = "private" } }))
-  actions.receive_msg(frames[#frames])
+  private_actions.receive_msg(frames[#frames])
   eq(#invokes, 1, "exactly one native read before MAG loss")
   source.receive_msg(raw("gate", { kind = "basic-tools.tool.prepare", id = "write-assess",
     file_approval_id = "write-outer", name = "write_file", approval_policy = "Default",
     args = { path = "pending.txt", new_string = "must not execute" } }))
   eq(#invokes, 2, "private read and pending native write preparation")
   eq(invokes[2].kind, "basic-tools.write.prepare", "write was retained before loss")
-  local before = #frames
+  local frames_before = #frames
   local protocol = require("nefor.session_protocol")
   local function session(kind)
     source.receive_msg(raw("sessions", { kind = kind, session_id = "s", from_resume = true,
@@ -891,8 +890,8 @@ do
   eq(#invokes, 3, "only one discard, no read cancellation or write execution")
   eq(invokes[3].kind, "basic-tools.write.discard", "MAG loss retires pending write")
   eq(invokes[3].id, "write-assess", "discard addresses the pending write")
-  eq(#frames, before, "no post-loss result or marker")
-  eq(losses, 0, "already known MAG loss does not manufacture another loss")
-  nefor.engine.send, nefor.engine.deliver = send, deliver
+  eq(#frames, frames_before, "no post-loss result or marker")
+  eq(loss_count, 0, "already known MAG loss does not manufacture another loss")
+  nefor.engine.send, nefor.engine.deliver = saved_send, saved_deliver
 end
 return true

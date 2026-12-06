@@ -1328,7 +1328,6 @@ do
     end
   end
   -- The advertised pattern and the worded rule accept the same names.
-  local mag_workspace = require("libs.mag-workspace")
   local matches = assert(require("nefor.json_schema.pattern").compile(mag_workspace.SOURCE_PATH_PATTERN))
   for _, file in ipairs({ ".mag", ".magl", "dir/.mag", "notes.txt", "mag", "a.mag/", "inspect.mag",
       "checks/inspect.magl", "a.b.mag", "x.mag.txt", "" }) do
@@ -2192,7 +2191,7 @@ do
   end
   local expected = { table.unpack(run_ids) }; table.sort(expected)
   assert_eq(#stopped, #run_ids, "owner terminates exactly its own runs")
-  for i, run_id in ipairs(run_ids) do
+  for i in ipairs(run_ids) do
     assert_eq(stopped[i], expected[i])
   end
 
@@ -2318,7 +2317,6 @@ do
   end
   local direct = metadata_for(direct_actor, "parent-run")
   local sibling = metadata_for(sibling_actor, "sibling-run")
-  local child = metadata_for(child_actor, direct_id)
 
   _test.calls_clear()
   invoke_tool_with_metadata("direct-status", "mag-status", { run_id = direct_id }, direct)

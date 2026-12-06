@@ -142,7 +142,7 @@ local function assert_import_rejects(rows, code)
     "expected " .. code .. " on the final row, got " .. (ok and "accepted" or tostring(err)))
 end
 
-local function cold_acceptance(scenario)
+local function cold_acceptance(cold_scenario)
   local domain = require("libs.conversation-manager.domain")
   local event_id, local_id, old_token = "image:next", "next-local", "unused-A"
   local old_result = domain.copy(a.result("prior"))
@@ -172,7 +172,7 @@ local function cold_acceptance(scenario)
     return rows
   end
 
-  if scenario == "cold-fresh" or scenario == "cold-late-outcome" or scenario == "cold-duplicate-append" then
+  if cold_scenario == "cold-fresh" or cold_scenario == "cold-late-outcome" or cold_scenario == "cold-duplicate-append" then
     -- Derive the exact writer outcome in an uninterrupted A, but save only
     -- through the valid PNG append. No recorded or rejected outcome is saved.
     local append_index = #a.rows + 1
@@ -187,7 +187,7 @@ local function cold_acceptance(scenario)
     local outcome = a.rows[append_index + 1]
     runtime.validate_import(pending)
     runtime.validate_import({ table.unpack(a.rows, 1, append_index + 1) })
-    if scenario == "cold-fresh" then
+    if cold_scenario == "cold-fresh" then
       -- Derive B's append and acceptance without A's unfinished append, so
       -- a failure in one reader cannot prevent testing the other reader.
       local independent_b = cold_open(base, "producer-B", "opening-B")
@@ -202,7 +202,7 @@ local function cold_acceptance(scenario)
     else
       local b = cold_open(pending, "producer-B", "opening-B")
       assert_state(b, nil, before)
-      if scenario == "cold-late-outcome" then
+      if cold_scenario == "cold-late-outcome" then
         local saved = rows_with_b(pending, b)
         saved[#saved + 1] = outcome
         b.receive(outcome)
@@ -225,7 +225,7 @@ local function cold_acceptance(scenario)
 
   dispatch(a, "next", local_id)
   local reference = { type = "media", media_type = "image/png", filename = "same.png", occurrence = old_token }
-  if scenario == "cold-partial-action" then
+  if cold_scenario == "cold-partial-action" then
     -- A saw the source receipt, but not the gate receipt. Even a matching
     -- gate result on B must not finish the old correlation.
     a.send(output(local_id, old_token, png_a), "actions")
@@ -235,24 +235,24 @@ local function cold_acceptance(scenario)
   end
   local b = cold_open(a.rows, "producer-B", "opening-B")
   assert_state(b, nil, before)
-  if scenario == "cold-partial-action" then
+  if cold_scenario == "cold-partial-action" then
     b.send({ kind = "tool.result", name = "read_image", id = "outer:" .. local_id, output = reference }, "tool-gate")
-  elseif scenario == "cold-duplicate-token" then
+  elseif cold_scenario == "cold-duplicate-token" then
     dispatch(b, "next", local_id)
     b.send(output(local_id, old_token, png_b), "actions")
   else
-    assert(scenario == "cold-unused-action")
+    assert(cold_scenario == "cold-unused-action")
     -- Prove these exact A rows authorize the append before the cut.
     local control_reply = append(a, reference)
     assert(control_reply.kind == "conversation.fact.recorded" and control_reply.image_acceptance.source.token == old_token)
     assert_state(a, png_a, before + 1)
   end
-  local code = scenario == "cold-duplicate-token" and "ambiguous_image_occurrence" or "missing_image_occurrence"
+  local code = cold_scenario == "cold-duplicate-token" and "ambiguous_image_occurrence" or "missing_image_occurrence"
   local reply = append(b, reference)
   assert(reply.kind == "conversation.fact.rejected" and reply.event_id == event_id and reply.code == code,
     "expected " .. code .. ", got " .. tostring(reply.code or reply.kind) .. "; watermark: " .. tostring(b.watermark()))
   assert_state(b, nil, before)
-  if scenario == "cold-partial-action" then
+  if cold_scenario == "cold-partial-action" then
     append_fresh(b)
     runtime.validate_import(rows_with_b(a.rows, b))
   end
@@ -454,10 +454,10 @@ elseif scenario == "cooperative" then
     local function publish(frame)
       local prepared = plan.receipts[frame]
       scheduled(prepared.wire)
-      for _, output in ipairs(prepared.outputs) do derived[#derived + 1] = output end
+      for _, produced in ipairs(prepared.outputs) do derived[#derived + 1] = produced end
       receipts.publish(plan, frame)
     end
-    local function dispatch()
+    local function dispatch_log()
       ncp.dispatch(log, function(env, target, origin, index)
         if not route(env, target, origin) then return false end
         receipts.select(env, origin, index)
@@ -467,21 +467,21 @@ elseif scenario == "cooperative" then
     local encode = bridge.encode_event
     bridge.encode_event = function() error("planned replay was encoded a second time") end
     publish(plan.start)
-    dispatch()
+    dispatch_log()
     for _, frame in ipairs(chunk) do publish(frame) end
     publish(plan.done)
-    dispatch() -- NCP sees completion before the final manager outputs exist.
+    dispatch_log() -- NCP sees completion before the final manager outputs exist.
     local prefix = #log
     local live = runtime.build { now = now, replay_receipts = receipts,
       emit = function() error("projection bypassed its append receipt") end }
     assert(live.read_fold_index)
     for index = 1, prefix do live.receive_msg(log[index], false, index) end
     assert(#derived == #planned and #log == prefix + #derived)
-    for i, output in ipairs(derived) do
+    for i, derived_output in ipairs(derived) do
       assert(log[prefix + i].payload == planned[i][2])
-      scheduled(output.wire)
+      scheduled(derived_output.wire)
     end
-    dispatch()
+    dispatch_log()
     if attaching then
       local ready = json.encode { type = "system", body = { kind = "ready", protocol_version = "0.1" } }
       ncp.invoke_from_plugin(peer, ready)

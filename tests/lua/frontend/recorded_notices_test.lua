@@ -68,17 +68,17 @@ save('mag', lead_b)
 notice('first', lead_b, 'duplicate across producers')
 local second = notice('second', lead_b, 'second admitted text')
 
-local function project(rows)
+local function project(recorded_rows)
   local event = require('core.event')
   local replay = require('libs.sessions.replay')
   local read = recorded_notices.reader('saved')
   local occurrences = {}
-  for index, row in ipairs(rows) do
+  for index, row in ipairs(recorded_rows) do
     if row.historical and replay.broadcast_step(row) then
       local msg = event.decode(row)
       if msg and msg.decoded.type == 'event' then
-        local notice = read(row, msg.decoded)
-        if notice then notice.row_index = index; occurrences[#occurrences + 1] = notice end
+        local recorded = read(row, msg.decoded)
+        if recorded then recorded.row_index = index; occurrences[#occurrences + 1] = recorded end
       end
     end
   end

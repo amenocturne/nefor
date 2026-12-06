@@ -56,7 +56,7 @@ local function harness(factories)
     local make = f.make
     local _, err = reg:register({
       declaration = f.declaration,
-      construct = function(id, params, emit, deps)
+      construct = function(id, _params, emit, _deps)
         local inst = make(id, emit)
         inst.id = id
         emit({ kind = "mag.ready", from = id })

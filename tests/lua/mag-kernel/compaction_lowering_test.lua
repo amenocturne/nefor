@@ -2,7 +2,7 @@
 local factory = require("factories.llm")
 local original = factory.construct
 local captured
-factory.construct = function(id, params, emit, deps)
+factory.construct = function(id, params, _emit, deps)
   captured = { params = params, deps = deps }
   return { id = id, deliver = function() return nil end }
 end

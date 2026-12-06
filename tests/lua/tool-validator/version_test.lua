@@ -46,7 +46,7 @@ local opts = { version = "0.3.0", checksums = { ["x86_64-unknown-linux-gnu"] = s
 local spec = da.release_package(opts)
 opts.version = "0.4.0"
 assert(spec.archive.url:find("/v0.3.0/", 1, true))
-nefor.engine.exec = function(argv, opts)
+nefor.engine.exec = function(argv, _opts)
   assert(argv[1] == path and argv[2] == "--version")
   return { code = 0, stdout = "da 0.3.0\n" }
 end
@@ -68,14 +68,14 @@ assert(not pcall(build, true), "callback type is checked at construction")
 assert(not pcall(build, false), "false is not an absent callback")
 local probes, classifications = 0, 0
 local current_version = "0.2.0"
-nefor.engine.exec = function(argv, opts)
+nefor.engine.exec = function(argv, exec_opts)
   assert(argv[1] == path, "only the configured executable is run; no installs or downloads")
   if argv[2] == "--version" then
     probes = probes + 1
     return { code = 0, stdout = "da " .. current_version }
   end
   classifications = classifications + 1
-  assert(argv[2] == "--ml" and opts.stdin == "git status")
+  assert(argv[2] == "--ml" and exec_opts.stdin == "git status")
   return { code = 0 }
 end
 -- Use the same stock policy and injected version check as the example config.

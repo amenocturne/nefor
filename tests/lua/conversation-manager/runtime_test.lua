@@ -283,7 +283,7 @@ eq(internal_context.messages[4].input_cause, "internal_async_completion",
 eq(internal_context.messages[4].text, "[mag_run(run_id=sub) result] payload",
   "internal completion remains available for agent consumption")
 
-local function snapshot(view, provider, model)
+local function context_view(view, provider, model)
   receive({ kind = "conversation.context.request", request_id = "view-" .. view,
     conversation_id = "replayed", view = view, provider = provider, model = model })
   local reply = last_body()
@@ -293,10 +293,10 @@ local function snapshot(view, provider, model)
 end
 
 local frozen = reader:context("replayed")
-local history = snapshot("history")
+local history = context_view("history")
 eq(#history.messages, 4, "history view preserves the full transcript")
 eq(history.tail_messages, nil, "history view omits the duplicate tail")
-local model = snapshot("model")
+local model = context_view("model")
 eq(model.messages, nil, "model view carries no history without a checkpoint")
 eq(model.tail_messages, nil, "model view carries no tail without a checkpoint")
 eq(model.history_length, 4, "model view keeps the history length")
@@ -363,15 +363,15 @@ eq(#context.tail_messages, 0, "checkpoint tail begins after its cutoff")
 eq(context.compaction.checkpoint.artifact, "provider-owned")
 eq(context.compaction.provider, "chatgpt")
 
-history = snapshot("history")
+history = context_view("history")
 eq(#history.messages, 4, "history view still includes the compacted prefix")
 eq(history.tail_messages, nil)
-model = snapshot("model", "chatgpt", "gpt-5.6-sol")
+model = context_view("model", "chatgpt", "gpt-5.6-sol")
 eq(model.messages, nil, "compacted model view omits full history")
 eq(model.tail_messages, nil, "compacted model view omits its tail")
 eq(model.history_length, 4, "MAG still sees the full history length for cutoffs")
 eq(model.compaction.checkpoint, nil, "coordination does not consume the opaque provider checkpoint")
-local unmatched = snapshot("model", "chatgpt", "other-model")
+local unmatched = context_view("model", "chatgpt", "other-model")
 eq(unmatched.messages, nil, "a model without a matching checkpoint gets no history either")
 eq(unmatched.compaction, nil, "a model without a matching checkpoint sees no checkpoint")
 local local_context = reader:context("replayed")
@@ -878,7 +878,7 @@ do
   local codec = require("nefor.completed_text_projection")
   local chat = require("libs.chat.conversation_projection")
   local lead = require("libs.agentic-loop.conversation_projection")
-  local equal = manager.domain.equal
+  local domain_equal = manager.domain.equal
   local store = manager.new()
   local chat_full = chat.reduce(nil, { kind = "conversation.active.changed", conversation_id = "replayed" })
   local chat_compact = chat_full
@@ -890,14 +890,14 @@ do
 
   local function check(event_id, kind, fields, compact_expected)
     local wire = append_fact(event_id, kind, fields)
-    local recorded = body_at(#emitted - 1).event
+    local recorded_event = body_at(#emitted - 1).event
     local current = actor._internals.get("replayed")
-    assert(store:apply_recorded(recorded))
+    assert(store:apply_recorded(recorded_event))
     assert(store:peek("replayed").last_sequence == current.last_sequence)
-    local expected = projection.change(store:peek("replayed"), recorded)
+    local expected = projection.change(store:peek("replayed"), recorded_event)
     expected = json.decode(json.encode(expected))
     assert((wire.change.completed_text_message ~= nil) == compact_expected, event_id)
-    assert(equal(codec.decode(wire.change), expected), event_id)
+    assert(domain_equal(codec.decode(wire.change), expected), event_id)
     if compact_expected then
       local compact = wire.change.completed_text_message
       assert(wire.change.message == nil and wire.change.context_messages == nil)
@@ -914,10 +914,10 @@ do
     local full_actions, compact_actions
     chat_full, full_actions = chat.reduce(chat_full, full)
     chat_compact, compact_actions = chat.reduce(chat_compact, wire)
-    assert(equal(chat_full, chat_compact) and equal(full_actions, compact_actions), event_id)
+    assert(domain_equal(chat_full, chat_compact) and domain_equal(full_actions, compact_actions), event_id)
     assert(lead_full:apply_delta(full))
     assert(lead_compact:apply_delta(wire))
-    assert(equal(lead_full:history(), lead_compact:history()), event_id)
+    assert(domain_equal(lead_full:history(), lead_compact:history()), event_id)
   end
 
   -- A fresh conversation allows this fixture to exercise actual manager

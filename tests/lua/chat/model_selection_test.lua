@@ -218,8 +218,8 @@ local handlers = require("libs.chat.controller").default_handlers()
 local protocol = require("nefor.session_protocol")
 local start = { session_id = "resumed", producer_id = "recorder-1", resume_id = "resume-1", from_resume = true }
 local active_opening = handlers[protocol.session_start.kind](start, {})
-local function completed(start, state)
-  return handlers[protocol.resume_ended.kind](start, state)
+local function completed(opening_env, state)
+  return handlers[protocol.resume_ended.kind](opening_env, state)
 end
 active_opening = completed(start, active_opening)
 local still_open = selection.acknowledge(selection.request(active_opening, "openrouter", "new-model"), user_ack, lookups)
@@ -248,7 +248,7 @@ local live_reasoning = reasoning_ack({ provider = still_open.provider, effort = 
 eq(live_reasoning.model, still_open.model, "live reasoning does not change the confirmed model")
 eq(live_reasoning.reasoning_effort, "low", "explicit model precedence does not block live reasoning")
 local model_catalog = handlers["chat.models.listed"]
-local function catalog(default, context)
+local function catalog_event(default, context)
   return { provider = "openrouter", models = { "saved-model", "new-model" },
     context_windows = { ["saved-model"] = context },
     model_capabilities = {
@@ -261,18 +261,18 @@ local same_pair_boot = model_ack({ provider = "openrouter", model = "saved-model
   selection_origin = "provider_boot" }, reopened)
 local absent = model_ack(next_ack, same_pair_boot)
 eq(absent.reasoning_effort, nil, "history clears same-pair boot effort even without a catalog")
-local listed = model_catalog(catalog("low", 100000), same_pair_boot)
+local listed = model_catalog(catalog_event("low", 100000), same_pair_boot)
 local restored_with_catalog = model_ack(next_ack, listed)
 eq(restored_with_catalog.reasoning_effort, nil, "loaded catalog cannot fill absent recorded effort")
 restored_with_catalog.popup = { variant = "model_picker", awaiting = { openrouter = true } }
-local refreshed = model_catalog(catalog("high", 200000), restored_with_catalog)
+local refreshed = model_catalog(catalog_event("high", 200000), restored_with_catalog)
 eq(refreshed.reasoning_effort, nil, "catalog refresh cannot fill absent recorded effort")
 eq(refreshed.max_tokens, 200000, "restored tuple still receives context capacity")
 eq(refreshed.model_catalog.openrouter[1], "new-model", "catalog still lists available models")
 eq(refreshed.popup.providers[1].models[2], "saved-model", "picker still shows the catalog")
 eq(refreshed.popup.awaiting.openrouter, nil, "catalog still settles picker loading")
 local changed_effort = reasoning_ack({ provider = "openrouter", effort = "low" }, refreshed)
-eq(model_catalog(catalog("high", 200000), changed_effort).reasoning_effort, "low",
+eq(model_catalog(catalog_event("high", 200000), changed_effort).reasoning_effort, "low",
   "explicit effort still applies and survives a catalog refresh")
 local picked = model_ack(user_ack, selection.request(refreshed, "openrouter", "new-model"))
 eq(picked.reasoning_effort, "medium", "explicit model selection can adopt its cached default")
@@ -280,7 +280,7 @@ eq(model_ack(next_ack, picked), picked, "stale history still cannot undo the exp
 
 local ended = handlers[protocol.session_end.kind](next_opening, refreshed)
 local fresh = handlers[protocol.session_start.kind]({ session_id = "fresh", producer_id = "recorder-3" }, ended)
-eq(model_catalog(catalog("high", 200000), fresh).reasoning_effort, "high",
+eq(model_catalog(catalog_event("high", 200000), fresh).reasoning_effort, "high",
   "a new opening can initialize from catalog defaults again")
 eq(model_ack({ provider = "openrouter", model = "saved-model", reasoning_effort = "medium",
   selection_origin = "provider_boot" }, fresh).reasoning_effort, "medium",

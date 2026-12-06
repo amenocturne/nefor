@@ -57,12 +57,12 @@ local legacy = env(chat.toast { id = 'legacy', text = 'legacy', ttl_ms = 500 })
 local opening = env(session.session_start { session_id = 's', producer_id = 'recorder' }, 'sessions')
 opening.session_control = opening.body.kind
 
-local function check(env, phase)
-  assert(env.from == 'mock-provider' and env.ts == 'stamp' and env.type == 'event')
+local function check(frame, phase)
+  assert(frame.from == 'mock-provider' and frame.ts == 'stamp' and frame.type == 'event')
   local expected = { kind = chat.toast.kind, id = phase, request_id = phase, provider = 'mock-provider',
     text = 'safe ' .. phase, level = 'warn', ttl_ms = 1525 }
-  for k, v in pairs(expected) do assert(env.body[k] == v, k) end
-  for k in pairs(env.body) do assert(expected[k] ~= nil, 'unexpected frontend field: ' .. k) end
+  for k, v in pairs(expected) do assert(frame.body[k] == v, k) end
+  for k in pairs(frame.body) do assert(expected[k] ~= nil, 'unexpected frontend field: ' .. k) end
 end
 
 -- Normal delivery projects on the original report, without mutating it. The

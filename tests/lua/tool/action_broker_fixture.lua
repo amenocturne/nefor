@@ -72,8 +72,8 @@ runtime.spawn {
     elseif kind == "sessions.resume_done" then
       -- Two positional replay windows in the broker log, with real work
       -- between windows (no replay flags on the raw entries).
-      local function replay_control(kind, from_resume)
-        emit("sessions", nil, { kind = "sessions." .. kind, from_resume = from_resume,
+      local function replay_control(control, from_resume)
+        emit("sessions", nil, { kind = "sessions." .. control, from_resume = from_resume,
           session_id = body.session_id, producer_id = body.producer_id, resume_id = "fixture-opening" })
       end
       replay_control("session_start", true)

@@ -279,9 +279,9 @@ do
     failed_delivery(case.count, case.correlations)
     local calls = _test.calls()
     assert_eq(#calls, before + 1, case.label .. " delivery failure still reports actor errors")
-    local body = json.decode(calls[#calls].payload).body
-    assert_eq(body.kind, "actor.handler_failed")
-    assert_eq(body.message, case.label)
+    local failure_body = json.decode(calls[#calls].payload).body
+    assert_eq(failure_body.kind, "actor.handler_failed")
+    assert_eq(failure_body.message, case.label)
   end
 
   nefor.engine.try_send = function()

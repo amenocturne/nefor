@@ -858,8 +858,8 @@ local function test_spawn_accepts_the_four_valid_fields_without_error()
   ncp.spawn({
     name        = "p",
     command     = { "/bin/echo", "hi" },
-    from_plugin = function(envs) end,
-    to_plugin   = function(envs) end,
+    from_plugin = function(_envs) end,
+    to_plugin   = function(_envs) end,
   })
   assert_eq(#spawn_calls, 1, "engine spawn invoked once")
   assert_eq(spawn_calls[1].name, "p", "name forwarded")
@@ -1195,9 +1195,9 @@ local function test_delivery_failures_are_bounded_local_and_not_replayed()
     _test.set_plugins({ "src", "peer" })
     ready_each({ "src", "peer" })
     local effects, attempts = 0, 0
-    ncp._test_set_transforms("peer", { to_plugin = function(envs)
+    ncp._test_set_transforms("peer", { to_plugin = function(_envs)
       attempts = attempts + 1
-      for i = 1, delivered do effects = effects + 1 end
+      for _ = 1, delivered do effects = effects + 1 end
       error(string.rep("diagnostic", 1000))
     end })
     for i = 1, 2 do

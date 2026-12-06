@@ -145,16 +145,16 @@ local function program(with_tools)
       leaves={{port=result,steps={}}},through={}}},
   }
   if with_tools then
-    local input = port("generic-tool.ToolCalls", tool_calls)
+    local tool_input = port("generic-tool.ToolCalls", tool_calls)
     local handle_type = named("nefor.wire.ToolHandle")
     local output = port("generic-tool.ToolHandle", handle_type)
-    input.endpoint, output.endpoint = endpoint("executor"), endpoint("executor")
+    tool_input.endpoint, output.endpoint = endpoint("executor"), endpoint("executor")
     graph.actors[2] = { id = "executor", factory = "run-tool", type_arguments = {},
       evidence = {version=2,identity="nefor.factory.run-tool",arguments={},input=tool_calls,output=handle_type},
       params = { tools = array({"read"}), tool_approval_policy = { constructor = "Default" } },
-      input = input, outputs = { output },
+      input = tool_input, outputs = { output },
     }
-    graph.routes[1] = { id = "calls", from = graph.actors[1].outputs[1], to = input, transforms = {} }
+    graph.routes[1] = { id = "calls", from = graph.actors[1].outputs[1], to = tool_input, transforms = {} }
     graph.nodes[2] = { path = { "executor" }, members = { "executor" } }
   end
   return graph
@@ -460,17 +460,17 @@ assert_eq(kernel.bus_response { id = second.id, result = "late" }, nil)
 -- calls edge supplies a different batch to the same model continuation.
 local function feedback_graph(mismatch)
   local graph = program(true)
-  local model, executor = graph.actors[1], graph.actors[2]
+  local llm_actor, executor = graph.actors[1], graph.actors[2]
   local input = { endpoint = { constructor = "ActorEndpoint", value = { id = "feedback" } },
     wire = executor.outputs[1].wire, type = executor.outputs[1].type, type_id = executor.outputs[1].type_id }
-  local output = { endpoint = input.endpoint, wire = model.input.wire,
-    type = model.input.type, type_id = model.input.type_id }
+  local output = { endpoint = input.endpoint, wire = llm_actor.input.wire,
+    type = llm_actor.input.type, type_id = llm_actor.input.type_id }
   graph.actors[3] = { id = "feedback", factory = "tool-result", type_arguments = {}, params = {},
     evidence = { version = 2, identity = "nefor.factory.tool-result", arguments = {},
       input = input.type, output = output.type }, input = input, outputs = { output } }
   graph.nodes[3] = { path = { "feedback" }, members = { "feedback" } }
   graph.routes[2] = { id = "handle", from = executor.outputs[1], to = input, transforms = {} }
-  graph.routes[3] = { id = "feedback", from = output, to = model.input, transforms = {} }
+  graph.routes[3] = { id = "feedback", from = output, to = llm_actor.input, transforms = {} }
   if mismatch then
     table.remove(graph.routes, 1)
   end
@@ -488,34 +488,34 @@ nefor.fs = {
   end,
 }
 
-local function feedback_test(run_id, mismatch)
+local function feedback_test(test_run_id, mismatch)
   local graph = feedback_graph(mismatch)
-  assert(kernel.begin_run { run_id = run_id, session_id = "s2" }.ok)
-  local started = kernel.start(run_id, graph)
+  assert(kernel.begin_run { run_id = test_run_id, session_id = "s2" }.ok)
+  local started = kernel.start(test_run_id, graph)
   assert(started.ok, started.error)
-  local model = the_invoke(drain_emitted(), run_id)
-  assert_eq(kernel.bus_response { id = model.id, result = { tool_calls = {
+  local fb_model = the_invoke(drain_emitted(), test_run_id)
+  assert_eq(kernel.bus_response { id = fb_model.id, result = { tool_calls = {
     { id = "same", name = "read", args = {} }, { id = "expected", name = "read", args = {} },
-  } } }, run_id)
-  local requests = by_kind(drain_emitted(), "tool.invoke")
+  } } }, test_run_id)
+  local fb_requests = by_kind(drain_emitted(), "tool.invoke")
   if mismatch then
     local input = graph.actors[2].input
     local value = { calls = nefor.json.mark_array({
       { id = "same", name = "read", args = {} }, { id = "returned", name = "read", args = {} },
     }) }
-    local added = kernel.apply(run_id, { types = { [input.type_id] = input.type }, actors = {}, routes = {}, kills = {}, nodes = {}, messages = {
+    local added = kernel.apply(test_run_id, { types = { [input.type_id] = input.type }, actors = {}, routes = {}, kills = {}, nodes = {}, messages = {
       { to = input, transforms = {}, semantic_type = input.type, semantic_type_id = input.type_id,
         content = { kind = input.wire, value = value, semantic_value = value } },
     } })
     assert(added.ok, added.error)
-    requests = by_kind(drain_emitted(), "tool.invoke")
+    fb_requests = by_kind(drain_emitted(), "tool.invoke")
   end
-  assert_eq(#requests, 2)
-  assert_eq(kernel.bus_response { id = requests[2].id, result = "raw second slot" }, run_id)
+  assert_eq(#fb_requests, 2)
+  assert_eq(kernel.bus_response { id = fb_requests[2].id, result = "raw second slot" }, test_run_id)
   assert_eq(#by_kind(drain_emitted(), "mag.diagnostic"), 0)
   if mismatch then
-    assert_eq(kernel.bus_response { id = requests[1].id, result = "preview only",
-      full_tool_output_path = "producer/full.txt" }, run_id)
+    assert_eq(kernel.bus_response { id = fb_requests[1].id, result = "preview only",
+      full_tool_output_path = "producer/full.txt" }, test_run_id)
     local rejected = drain_emitted()
     assert_eq(#by_kind(rejected, "tool.invoke"), 0)
     for _, event in ipairs(by_kind(rejected, "conversation.fact.recorded")) do
@@ -528,7 +528,7 @@ local function feedback_test(run_id, mismatch)
     assert_eq(#unused, 1, "explicit pre-append rejection disposes the fully returned batch")
     assert_eq(unused[1].from, "executor")
     local record = unused[1].diagnostic
-    assert_eq(record.firing_id, requests[1].invocation.tool_slot.firing_id)
+    assert_eq(record.firing_id, fb_requests[1].invocation.tool_slot.firing_id)
     assert_eq(record.reason, "feedback_rejected")
     assert_eq(#record.slots, 2)
     assert_eq(record.slots[1].path, "producer/full.txt")
@@ -537,10 +537,10 @@ local function feedback_test(run_id, mismatch)
     assert_eq(record.slots[2].path, "/settlement-test/s2/mag/runs/feedback-rejected/tool-results/firing%3a2-2.txt")
     assert_eq(files[record.slots[2].path], "raw second slot")
     assert_eq(record.slots[2].output, nil)
-    assert_eq(kernel.bus_response { id = requests[2].id, result = "duplicate" }, nil)
+    assert_eq(kernel.bus_response { id = fb_requests[2].id, result = "duplicate" }, nil)
     assert_eq(files[record.slots[2].path], "raw second slot", "late reply cannot replace the file")
   else
-    local interrupted = kernel.interrupt_run(run_id)
+    local interrupted = kernel.interrupt_run(test_run_id)
     assert(interrupted ~= nil)
     local continued = drain_emitted()
     local prepared = assert(filter(by_kind(continued, "mag.arrival"), function(event)
@@ -548,19 +548,19 @@ local function feedback_test(run_id, mismatch)
     end)[1])
     local refs = prepared.control_metadata.tool_result_refs
     assert_eq(#refs, 2)
-    assert_eq(refs[2].index, requests[2].invocation.tool_slot.index)
-    assert_eq(refs[2].conversation_id, model.args.conversation_id)
+    assert_eq(refs[2].index, fb_requests[2].invocation.tool_slot.index)
+    assert_eq(refs[2].conversation_id, fb_model.args.conversation_id)
     assert_eq(refs[2].tool_call_id, "expected")
     assert_eq(#by_kind(continued, "mag.diagnostic"), 0, "tool interrupt is not a disposition")
     local continuation = the_invoke(continued, "interrupted tool continuation")
-    assert_eq(kernel.bus_response { id = requests[1].id, result = "late tool reply" }, nil)
-    assert_eq(kernel.bus_response { id = continuation.id, error = "ambiguous provider failure" }, run_id)
+    assert_eq(kernel.bus_response { id = fb_requests[1].id, result = "late tool reply" }, nil)
+    assert_eq(kernel.bus_response { id = continuation.id, error = "ambiguous provider failure" }, test_run_id)
     assert_eq(#by_kind(drain_emitted(), "mag.diagnostic"), 0, "failure after append is not a disposition")
     for path in pairs(files) do
       assert(not path:find("feedback-ambiguous/tool-results", 1, true), path)
     end
   end
-  kernel.end_run(run_id)
+  kernel.end_run(test_run_id)
   drain_emitted()
 end
 
@@ -579,8 +579,8 @@ local function wrapped_terminal()
   assert(kernel.begin_run { run_id = run, session_id = "s2" }.ok)
   local started = kernel.start(run, graph)
   assert(started.ok, started.error)
-  local model = the_invoke(drain_emitted(), run)
-  assert_eq(kernel.bus_response { id = model.id, result = {
+  local wt_model = the_invoke(drain_emitted(), run)
+  assert_eq(kernel.bus_response { id = wt_model.id, result = {
     tool_calls = { { id = "wrapped-slot", name = "read", args = {} } },
   } }, run)
   local tool = the_invoke(drain_emitted(), run)
@@ -588,16 +588,16 @@ local function wrapped_terminal()
   assert_eq(kernel.bus_response { id = tool.id, result = body }, run)
   local events = drain_emitted()
   local arrivals = by_kind(events, "mag.arrival")
-  local source, terminal = arrivals[1], arrivals[2]
+  local source, terminal_arrival = arrivals[1], arrivals[2]
   local complete = assert(by_kind(events, "mag.run_complete")[1])
   local live = assert(kernel.take_run_complete(run))
   assert_eq(#arrivals, 2)
   assert_eq(source.from, "executor")
-  assert_eq(terminal.from, "mag.result")
-  assert(source.observation_seq < terminal.observation_seq and terminal.observation_seq < complete.observation_seq)
-  assert_eq(live.result.arrival_id, terminal.arrival_id)
+  assert_eq(terminal_arrival.from, "mag.result")
+  assert(source.observation_seq < terminal_arrival.observation_seq and terminal_arrival.observation_seq < complete.observation_seq)
+  assert_eq(live.result.arrival_id, terminal_arrival.arrival_id)
   assert_eq(live.result.semantic_type_id, graph.result.from.type_id)
-  assert_eq(live.result.constructor_id, terminal.constructor_id)
+  assert_eq(live.result.constructor_id, terminal_arrival.constructor_id)
   assert_eq(live.result.value.constructor, "Wrapped")
   assert_eq(live.result.value.value.results[1].output, body)
   assert_eq(complete.output_path, live.output_path)
@@ -609,7 +609,7 @@ local function wrapped_terminal()
     assert(not encoded:find("terminal full body", 1, true), event.kind .. " echoed the live tool body")
   end
   assert_eq(source.value.kind, "tool_result_status")
-  for _, projected in ipairs({ terminal.value, complete.result }) do
+  for _, projected in ipairs({ terminal_arrival.value, complete.result }) do
     assert_eq(projected.kind, "tool_result_status")
     assert_eq(projected.value.constructor, "Wrapped")
     assert_eq(projected.value.value.results[1].id, "wrapped-slot")
@@ -631,12 +631,12 @@ do
   local observation = require("result-observation").batch("results", value.results)
   for _, position in ipairs({ 0, 1, 2 }) do
     local assembled
-    for slot = 0, 1 do
-      local arrival = require("typed-value").factory({ arrival_id = "slot:" .. slot,
+    for slot_index = 0, 1 do
+      local arrival = require("typed-value").factory({ arrival_id = "slot:" .. slot_index,
         protocol_wire = "fixture", type = descriptor, type_id = semantic.id(descriptor),
-        payload = { value = value }, observation = slot == 0 and observation or nil })
+        payload = { value = value }, observation = slot_index == 0 and observation or nil })
       local steps = { { constructor = "Assemble", value = { inputs = pair.items,
-        output = pair, slot = slot, path = { position }, kind = "product" } } }
+        output = pair, slot = slot_index, path = { position }, kind = "product" } } }
       if position < 2 then
         steps[2] = { constructor = "Project", value = { input = pair, output = descriptor, index = position } }
       end
@@ -657,8 +657,8 @@ do
 end
 
 local persistence = require("libs.output-persistence")
-local function persist_slot(root, run_id, output)
-  return persistence.persist_tool_slot(root, "s2", run_id, "firing:1", 1, output)
+local function persist_slot(root, slot_run_id, output)
+  return persistence.persist_tool_slot(root, "s2", slot_run_id, "firing:1", 1, output)
 end
 local first_path = assert(persist_slot("/settlement-test", "same/run", "one"))
 local second_path = assert(persist_slot("/settlement-test", "same-run", "two"))

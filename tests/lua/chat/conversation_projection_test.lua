@@ -436,15 +436,15 @@ eq(replayed_users[1], "question", "replay preserves the genuine user message")
 -- even when replay has already delivered a subsequent replacement fact.
 do
   local function rewind(replay)
-    local state = projection.new()
+    local rewind_state = projection.new()
     local sequence = 0
     local function fact(kind, event)
       sequence = sequence + 1
       event.kind, event.event_id, event.sequence = kind, "fact-" .. sequence, sequence
       event.conversation_id = "rewind"
-      local actions
-      state, actions = projection.reduce(state, { kind = "conversation.fact.recorded", event = event })
-      eq(#actions, 0, "canonical facts do not duplicate ordinary delta rendering")
+      local fact_actions
+      rewind_state, fact_actions = projection.reduce(rewind_state, { kind = "conversation.fact.recorded", event = event })
+      eq(#fact_actions, 0, "canonical facts do not duplicate ordinary delta rendering")
     end
     local function message(id, role, text, extra)
       local started = extra or {}
@@ -454,7 +454,7 @@ do
       fact("message_completed", { message_id = id })
     end
     fact("created", { provenance = { provider = "mock", model = "offline" } })
-    state = select(1, projection.reduce(state, {
+    rewind_state = select(1, projection.reduce(rewind_state, {
       kind = "conversation.active.changed", conversation_id = "rewind",
     }))
     fact("turn_started", { turn_id = "t1", run_id = "r1" })
@@ -492,37 +492,37 @@ do
       request_id = "removed", provider = "mock", model = "offline",
       latest_response_usage = { kind = "completed_response", total_tokens = 110 },
     })
-    local head = state.facts.conversations.rewind.head
+    local head = rewind_state.facts.conversations.rewind.head
     fact("rewind_committed", { target_history_id = head, expected_head = head })
     local rewind_sequence = sequence
     if replay then
       fact("message_started", { message_id = "u2-replacement", role = "user" })
     end
-    local actions
-    state, actions = projection.reduce(state, {
+    local rewind_actions
+    rewind_state, rewind_actions = projection.reduce(rewind_state, {
       kind = "conversation.projection.delta", conversation_id = "rewind", sequence = rewind_sequence,
       replay = replay, change = { kind = "rewind_committed" },
     })
-    eq(state.pending_edit.text, "second\nline")
-    eq(#state.user_prompts, 1)
-    eq(state.user_prompts[1].message_id, "u1")
-    eq(state.user_prompts[1].text, "first")
-    eq(#state.history_head, #head - 1)
-    eq(state.messages.u2, nil)
-    eq(state.messages["u2-replacement"], nil)
-    eq(actions[1].kind, "snapshot_reset")
-    eq(actions[#actions].kind, "rewind_restored")
-    eq(actions[#actions].pending_edit.text, "second\nline")
-    eq(actions[#actions - 1].kind, "response_usage_restored")
-    eq(actions[#actions - 1].response_usage.request_id, "retained")
-    eq(actions[#actions - 2].kind, "turn_restored")
-    eq(actions[#actions - 2].status, "completed")
-    eq(actions[#actions - 2].terminal.summary, "retained summary")
+    eq(rewind_state.pending_edit.text, "second\nline")
+    eq(#rewind_state.user_prompts, 1)
+    eq(rewind_state.user_prompts[1].message_id, "u1")
+    eq(rewind_state.user_prompts[1].text, "first")
+    eq(#rewind_state.history_head, #head - 1)
+    eq(rewind_state.messages.u2, nil)
+    eq(rewind_state.messages["u2-replacement"], nil)
+    eq(rewind_actions[1].kind, "snapshot_reset")
+    eq(rewind_actions[#rewind_actions].kind, "rewind_restored")
+    eq(rewind_actions[#rewind_actions].pending_edit.text, "second\nline")
+    eq(rewind_actions[#rewind_actions - 1].kind, "response_usage_restored")
+    eq(rewind_actions[#rewind_actions - 1].response_usage.request_id, "retained")
+    eq(rewind_actions[#rewind_actions - 2].kind, "turn_restored")
+    eq(rewind_actions[#rewind_actions - 2].status, "completed")
+    eq(rewind_actions[#rewind_actions - 2].terminal.summary, "retained summary")
     local outputs = {}
-    for _, item in ipairs(actions) do
+    for _, item in ipairs(rewind_actions) do
       if item.kind == "tool_completed" then outputs[item.exchange_id] = item.output end
     end
-    local folded = state.facts.conversations.rewind
+    local folded = rewind_state.facts.conversations.rewind
     local provider = {}
     for _, item in ipairs(canonical.context(folded).messages) do
       if item.role == "tool" then provider[item.tool_call_id] = item.content end
@@ -535,14 +535,14 @@ do
     eq(outputs.empty, "", "rewind displays a genuinely empty result")
     eq(outputs.missing, nil, "rewind does not invent a result body")
     if replay then
-      state, actions = projection.reduce(state, {
+      rewind_state, rewind_actions = projection.reduce(rewind_state, {
         kind = "conversation.projection.delta", conversation_id = "rewind", sequence = sequence,
         replay = true, change = { kind = "message_started", message = {
           id = "u2-replacement", history_id = { 1, 1, 2 }, role = "user",
         } },
       })
-      eq(state.pending_edit, nil)
-      eq(actions[1].kind, "rewind_cleared", "replacement submission clears the replay-restored draft")
+      eq(rewind_state.pending_edit, nil)
+      eq(rewind_actions[1].kind, "rewind_cleared", "replacement submission clears the replay-restored draft")
     end
   end
   rewind(false)

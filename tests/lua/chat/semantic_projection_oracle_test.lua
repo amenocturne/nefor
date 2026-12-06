@@ -346,7 +346,7 @@ do
   local id, sequence = "batch", 0
   local handlers = require("libs.chat.controller").default_handlers()
   local activate = { kind = "conversation.active.changed", conversation_id = id }
-  local live = handlers[activate.kind](activate, { entries = {} })
+  local live_state = handlers[activate.kind](activate, { entries = {} })
   local function tools(state)
     local out = {}
     for _, entry in ipairs(state.entries) do
@@ -361,7 +361,7 @@ do
     local conversation, err, _, recorded = store:append(fact)
     assert(conversation, err and err.code)
     local accepted = { kind = "conversation.fact.recorded", event = recorded }
-    live = handlers[accepted.kind](accepted, live)
+    live_state = handlers[accepted.kind](accepted, live_state)
     assert(not live_context:apply_recorded(recorded, id))
     local delta = { kind = "conversation.projection.delta", conversation_id = id,
       sequence = recorded.sequence, change = canonical_projection.wire_change(store:peek(id), recorded) }
@@ -373,7 +373,7 @@ do
     no_text(delta.change.message)
     for _, message in ipairs(delta.change.context_messages or {}) do no_text(message) end
     for _, message in ipairs(delta.change.context_message_updates or {}) do no_text(message) end
-    live = handlers[delta.kind](delta, live)
+    live_state = handlers[delta.kind](delta, live_state)
     assert(live_context:apply_delta(delta))
     return delta.change
   end
@@ -390,8 +390,8 @@ do
     retained[i] = body:sub(#prefix + 1)
   end
   add("message_completed", { message_id = "assistant" })
-  local expected = model_context.project_tool_contents(inputs)
-  assert(expected[1]:find("Full output: fixture/success", 1, true) and #expected[1] < model_context.ITEM_LIMIT)
+  local expected_contents = model_context.project_tool_contents(inputs)
+  assert(expected_contents[1]:find("Full output: fixture/success", 1, true) and #expected_contents[1] < model_context.ITEM_LIMIT)
   for i = #ids, 1, -1 do
     local name = ids[i]
     add("message_started", { message_id = name, role = "tool", tool_call_id = "call-" .. name })
@@ -408,7 +408,7 @@ do
     assert(change.message.content == nil and (change.message.tool_text_ref == true) == (i == 1),
       "only a ready tool delta references the body")
     if i > 1 then
-      for _, entry in pairs(tools(live)) do
+      for _, entry in pairs(tools(live_state)) do
         assert(entry.output == nil, "no provisional tool completions")
       end
     end
@@ -419,13 +419,13 @@ do
   local provider = canonical_projection.context(conversation)
   local body = snapshot_body(id, snapshot)
   local restored = handlers[activate.kind](activate, { entries = {}, replay_mode = true })
-  local seen, replayed = tools(live), tools(handlers[body.kind](body, restored))
+  local seen, replayed = tools(live_state), tools(handlers[body.kind](body, restored))
   for i, name in ipairs(ids) do
     local position = #ids + 2 - i
-    assert(provider.messages[position].content == expected[i])
-    assert(live_context:history()[position].content == expected[i], "late body updates its ordered history slot")
-    assert(canonical_projection.tool_result_text(conversation, "call-" .. name) == expected[i])
-    assert(seen[name].output == expected[i] and replayed[name].output == expected[i], name)
+    assert(provider.messages[position].content == expected_contents[i])
+    assert(live_context:history()[position].content == expected_contents[i], "late body updates its ordered history slot")
+    assert(canonical_projection.tool_result_text(conversation, "call-" .. name) == expected_contents[i])
+    assert(seen[name].output == expected_contents[i] and replayed[name].output == expected_contents[i], name)
     assert(seen[name].error == (name == "error"))
   end
   assert(seen.error.completion_delivery == "async" and seen.empty.output == "")
@@ -434,12 +434,12 @@ do
   add("tool_exchange_started", { exchange_id = "local", message_id = "local-assistant", tool_name = "read" })
   add("tool_call_completed", { exchange_id = "local", call = { id = "local-call", name = "read", arguments = {} } })
   add("message_completed", { message_id = "local-assistant" })
-  local value = { summary = "local tool value" }
-  add("tool_result_recorded", { exchange_id = "local", result = value })
+  local local_value = { summary = "local tool value" }
+  add("tool_result_recorded", { exchange_id = "local", result = local_value })
   add("message_started", { message_id = "local-message", role = "tool", tool_call_id = "local-call" })
   local change = add("message_completed", { message_id = "local-message" })
-  eq(tools(live)["local"].output, value, "local tool transcript retains its typed result")
-  eq(change.message.content, value, "ordered local history retains its typed result")
+  eq(tools(live_state)["local"].output, local_value, "local tool transcript retains its typed result")
+  eq(change.message.content, local_value, "ordered local history retains its typed result")
 end
 
 print("semantic_projection_oracle_test: all assertions passed")

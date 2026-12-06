@@ -51,10 +51,10 @@ function _G.tui.scroll_position(key)
 end
 function _G.tui.now_ms() return 0 end
 function _G.tui.dimensions() return { width = 120, height = 40 } end
-function _G.tui.virtual_scroll_prepare(key, n, heights, gap) return nil end
-function _G.tui.virtual_scroll_invalidate(key) end
-function _G.tui.copy_to_clipboard(text) end
-function _G.tui.measure(node, width) return 1 end
+function _G.tui.virtual_scroll_prepare(_key, _n, _heights, _gap) return nil end
+function _G.tui.virtual_scroll_invalidate(_key) end
+function _G.tui.copy_to_clipboard(_text) end
+function _G.tui.measure(_node, _width) return 1 end
 
 local function reset_scroll_calls() scroll_calls = {} end
 
@@ -400,7 +400,7 @@ do
       trigger = "@", anchor = "word",
       matches = { { name = "main.lua", is_dir = false } }, cursor = 1,
       body = "src/m", token = "@src/m",
-      apply = function(entry, body, value, token)
+      apply = function(entry, _body, value, token)
         local idx = (value:find(token, 1, true) or 1) - 1
         return value:sub(1, idx) .. "@src/" .. entry.name
       end,

@@ -132,7 +132,7 @@ local function install(h, actors, routes)
   for _, actor in ipairs(actors or {}) do h.actors[actor.id] = actor end
 end
 
-local function route(actor, output, destination, wire, slot)
+local function route(actor, output, destination, _wire, slot)
   local transforms = {}
   local product_position = -1
   if destination.input.type.kind == "product" then
@@ -215,7 +215,7 @@ local function deliver_component(h, id, from, slot, message)
   if assembled then h.router:deliver(id, assembled) end
 end
 
-local function ready(h, inst)
+local function ready(_h, inst)
   inst.emit({ kind = "mag.ready", from = inst.id })
 end
 
@@ -254,7 +254,7 @@ end
 -- ==================================================================
 
 do
-  local descriptor = { kind = "product", items = {
+  local pair_descriptor = { kind = "product", items = {
     { kind = "named", name = "test.A", arguments = {} },
     { kind = "named", name = "test.B", arguments = {} },
   } }
@@ -269,7 +269,7 @@ do
       from = "producer",
       edge_id = "factory",
       type_id = type_id,
-      type = descriptor,
+      type = pair_descriptor,
       constructor_id = type_id,
       protocol_wire = "out.Value",
       product_position = -1,
@@ -321,7 +321,7 @@ do
     got[#got + 1] = activation.messages[1]
     return "ok"
   end)
-  local a = spawn_actor(h, "a", "producer", { ["hop.Ping"] = { { actor = "b", wire = "hop.Ping" } } }, function(self, activation)
+  local a = spawn_actor(h, "a", "producer", { ["hop.Ping"] = { { actor = "b", wire = "hop.Ping" } } }, function(self, _activation)
     -- On its own activation, emit an id-signed output that routes to b.
     self.emit({ kind = "hop.Ping", from = self.id, payload = "hello-from-a" })
     return "ok"
@@ -528,7 +528,7 @@ do
   end)
   -- The dependency edge is a mag.Unit route on the upstream — a route key that
   -- is NOT a declared factory output; the kernel emits it on completion.
-  local t = spawn_actor(h, "t", "task", { ["mag.Unit"] = { { actor = "d", wire = "mag.Unit" } } }, function(self)
+  local t = spawn_actor(h, "t", "task", { ["mag.Unit"] = { { actor = "d", wire = "mag.Unit" } } }, function(_self)
     -- The factory does its work and returns a normal completion. It never
     -- emits mag.Unit and does not know a dependency edge exists.
     return "ok"

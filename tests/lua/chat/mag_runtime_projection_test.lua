@@ -590,7 +590,7 @@ do
 end
 
 do
-  local preview = require("libs.chat.preview_view")
+  local preview_view = require("libs.chat.preview_view")
   local display = require("nefor.tool_display")
   local contract = display.generic("sample")
   local args = { text = "sample text" }
@@ -605,7 +605,7 @@ do
     eq(is_error, false)
     return { label = "Sample display", primary = "sample text" }
   end
-  local widget = preview.activity({ item = { value = {
+  local widget = preview_view.activity({ item = { value = {
     kind = "tool_call", value = { name = "sample", arguments = args },
   } } }, { tool_displays = { sample = contract } })
   display.project, tui = original_project, original_tui

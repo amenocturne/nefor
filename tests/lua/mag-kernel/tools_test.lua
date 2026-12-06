@@ -136,8 +136,8 @@ do
     gen_id = function() sequence = sequence + 1; return "overlap-" .. sequence end,
     bus_emit = emit_bus,
     events = emit_event,
-    invocation_provenance = function(actor, capability)
-      return { actor_id = actor, capability_id = capability }
+    invocation_provenance = function(actor_id, capability)
+      return { actor_id = actor_id, capability_id = capability }
     end,
     output_port = function(_, wire)
       if wire == handle_wire then return { type = handle_type, type_id = nefor.semantic_type.id(handle_type) } end

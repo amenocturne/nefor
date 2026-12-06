@@ -21,7 +21,7 @@ local translator = {
     return { chat_id = chat_id, create = { kind = "p.chat.create", chat_id = chat_id },
       compact = { kind = "p.chat.compact", chat_id = chat_id }, messages = {} }
   end,
-  compaction_outcome = function(body, request)
+  compaction_outcome = function(_body, request)
     return { kind = "completed", request_id = request.request_id, conversation_id = request.conversation_id,
       checkpoint = { provider = "p", model = request.model, format = "alternate.scalar.v1", artifact = "opaque scalar" },
       compatibility = { provider = "p", model = request.model, format = "alternate.scalar.v1" } }
@@ -161,8 +161,8 @@ end
 for _, attaching in ipairs({ false, true }) do
   ncp._reset()
   sent, delivered = {}, {}
-  local spec = new_spec()
-  ncp._test_set_transforms("p", spec)
+  local session_spec = new_spec()
+  ncp._test_set_transforms("p", session_spec)
   local log = {}
   local function drain() ncp.dispatch(log, function() return true end) end
   local function ready()
@@ -188,7 +188,7 @@ for _, attaching in ipairs({ false, true }) do
   assert(#sent == 1 and sent[1].error.code == "compaction_session_changed")
   assert(#delivered == 4 and delivered[3].kind == "p.chat.cancel" and delivered[4].kind == "p.chat.delete")
   assert(#log == 7 and log[3].target == "p", "delivery does not filter or rewrite canonical rows")
-  spec.from_plugin({terminal("session-bound")})
+  session_spec.from_plugin({terminal("session-bound")})
   assert(#sent == 1, "session reset cannot leave a compactor that later publishes success")
 end
 ncp._reset()
@@ -203,8 +203,8 @@ local function queue(origin, from, body)
   log[#log + 1] = { origin = origin, payload = nefor.json.encode({ type = "event", from = from, body = body }) }
 end
 local deliver, inbound = translator.deliver, translator.inbound
-translator.inbound = function(env)
-  if env.body.kind == "test.operation" then return { kind = "test.native-operation" } end
+translator.inbound = function(native_env)
+  if native_env.body.kind == "test.operation" then return { kind = "test.native-operation" } end
 end
 for _, case in ipairs({
   { code = "frame_too_large", phase = "admission", order = "rejected" },
@@ -212,8 +212,8 @@ for _, case in ipairs({
   { code = "writer_closed", phase = "enqueue", order = "fact-first" },
   { code = "unavailable", phase = "enqueue", order = "diagnostic-first" },
 }) do
-  local spec = new_spec()
-  ncp._test_set_transforms("p", { to_plugin = spec.to_plugin })
+  local case_spec = new_spec()
+  ncp._test_set_transforms("p", { to_plugin = case_spec.to_plugin })
   local id = case.code .. ":" .. case.order
   local admission = pending(id)
   sent, delivered = {}, {}
@@ -243,13 +243,13 @@ for _, case in ipairs({
   assert(body.count == 1 and body.correlations[1].kind == "test.operation")
 
   if early_fact then
-    spec.receive_msg(early_fact, false)
+    case_spec.receive_msg(early_fact, false)
     assert(#sent == 2 and #attempts == 1, "Engine fact settles before the diagnostic")
   end
-  spec.receive_msg(diagnostic, false)
+  case_spec.receive_msg(diagnostic, false)
   if case.order == "diagnostic-first" then
     assert(#sent == 2 and #attempts == 1, "closed-writer diagnostic settles before the Engine fact")
-    spec.receive_msg(fact(), false)
+    case_spec.receive_msg(fact(), false)
   end
   ncp.dispatch(log)
   assert(attempts[1] == "test.native-operation")
@@ -264,10 +264,10 @@ for _, case in ipairs({
       and sent[2].resource_id == "temporary:" .. id)
   end
   local settled, writes = #sent, #attempts
-  if case.phase == "enqueue" then spec.receive_msg(diagnostic, false) end
+  if case.phase == "enqueue" then case_spec.receive_msg(diagnostic, false) end
   queue("step", admission.from, admission.body)
   ncp.dispatch(log)
-  spec.from_plugin({terminal(id)})
+  case_spec.from_plugin({terminal(id)})
   assert(#sent == settled and #attempts == writes, "late or duplicate observations are inert")
 end
 translator.deliver, translator.inbound = deliver, inbound

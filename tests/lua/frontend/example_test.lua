@@ -137,9 +137,9 @@ assert(bus[2].target == 'sessions' and bus[2].envelope.from == 'example-agent')
 local request = bus[2].envelope.body
 assert(request.kind == sessions.flush_requested.kind and request.allow_empty_handoff == true
   and request.session_id == 'current' and request.producer_id == 'recorder' and request.request_id)
-local function flushed(index, producer, id, request, flags, from, failure)
+local function flushed(index, producer, id, request_override, flags, from, failure)
   on_flush(row(sessions.flush_done { producer_id = producer, session_id = id, error = failure,
-    request_id = request or bus[index].envelope.body.request_id }, from or 'sessions', flags))
+    request_id = request_override or bus[index].envelope.body.request_id }, from or 'sessions', flags))
 end
 flushed(2, 'other-producer', 'current')
 flushed(2, 'recorder', 'other-session')
@@ -366,7 +366,7 @@ local function inv(cap, actor, extras)
   return value
 end
 local provider_id, tool_id = 'r1/cap-1', 'r1/cap-2'
-local request = provider.invoke_requested { request_id = provider_id, provider = 'mock-plugin',
+local invoke_request = provider.invoke_requested { request_id = provider_id, provider = 'mock-plugin',
   conversation_id = 'c', invocation = inv(provider_id, 'model'), messages = { secret },
   provider_options = { api_key = secret }, context_watermark = 9, system = secret }
 local function delta(extra)
@@ -378,12 +378,12 @@ end
 
 local prepare_empty = install(expected)
 resume_start()
-drops(request, 'mag', { historical = true })
+drops(invoke_request, 'mag', { historical = true })
 event(sessions.replay_start(expected), 'sessions')
 drops(graph.run_started { run_id = 'run', scope = 'r1', session_id = 'current', principal = 'lead' }, 'mag')
-drops(request, 'mag')
+drops(invoke_request, 'mag')
 event(sessions.replay_end(expected), 'sessions')
-drops(request, 'mag') -- live but not active; not deferred
+drops(invoke_request, 'mag') -- live but not active; not deferred
 local opened = sessions.resume_ended(expected)
 opened.replayed = 0
 local opening_body = sessions.session_start(expected)
@@ -392,7 +392,7 @@ prepare_empty({}, {type = 'event', from = 'sessions', ts = 'stamp', body = openi
   {type = 'event', from = 'sessions', ts = 'stamp', body = opened})
 event(opened, 'sessions')
 event(graph.actor_spawned { run_id = 'run', id = 'model' }, 'mag')
-drops(request, 'mag') -- no live run binding survived replay
+drops(invoke_request, 'mag') -- no live run binding survived replay
 emits(graph.run_started { run_id = 'run', scope = 'r1', session_id = 'current', principal = 'lead' }, 'mag')
 for _, pair in ipairs { { 'model', 'llm' }, { 'tools', 'run-tool' } } do
   emits(graph.actor_spawned { run_id = 'run', id = pair[1], factory = pair[2] }, 'mag')
@@ -405,23 +405,23 @@ state = preview.spawn(state, 'other', 'model', 'llm', {}, 1)
 local function reduce(body) state = preview.observe_capability(state, body, 2, true) end
 
 drops(delta {}, 'conversation-manager')
-drops(request, 'conversation-manager')
-drops(request, 'mag', { historical = true })
-drops(request, 'mag', { target = 'nefor-tui' })
-local unknown = provider.invoke_requested(request)
+drops(invoke_request, 'conversation-manager')
+drops(invoke_request, 'mag', { historical = true })
+drops(invoke_request, 'mag', { target = 'nefor-tui' })
+local unknown = provider.invoke_requested(invoke_request)
 unknown.provider = 'other-provider'
 drops(unknown, 'mag')
-local bad = provider.invoke_requested(request)
+local bad = provider.invoke_requested(invoke_request)
 bad.invocation = inv(provider_id, 'model', { run_id = 'other', run_scope = 'r2' })
 drops(bad, 'mag')
 bad.invocation = inv(provider_id, 'missing')
 drops(bad, 'mag')
-local start = emits(request, 'mag')
+local start = emits(invoke_request, 'mag')
 exact(start, { kind = true, request_id = true, provider = true, conversation_id = true, invocation = true })
 exact(start.invocation, { capability_id = true, actor_id = true, run_id = true, run_scope = true })
 assert(preview.observe_capability(state, start, 2) == state) -- not the stock path
 reduce(start)
-drops(request, 'mag')
+drops(invoke_request, 'mag')
 drops(delta {}, 'mock-plugin')
 drops(delta { conversation_id = 'different' }, 'conversation-manager')
 drops(delta { provider = 'different' }, 'conversation-manager')
@@ -461,9 +461,9 @@ drops(tool.addressed('custom-gate', tool.result)(result), 'custom-gate')
 local wrong_stream = tool.stream(stream)
 wrong_stream.invocation = inv(tool_id, 'tools', { run_id = 'other' })
 drops(wrong_stream, 'custom-gate')
-local chunk = emits(stream, 'custom-gate')
-exact(chunk, { kind = true, id = true, stream = true, text = true })
-reduce(chunk)
+local gated_chunk = emits(stream, 'custom-gate')
+exact(gated_chunk, { kind = true, id = true, stream = true, text = true })
+reduce(gated_chunk)
 local done_tool = emits(result, 'custom-gate')
 exact(done_tool, { kind = true, id = true, output = true })
 reduce(done_tool)

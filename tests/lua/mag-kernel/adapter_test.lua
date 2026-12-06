@@ -347,7 +347,7 @@ do
     },
   }))
   transport.wrap(provider)
-  local adapter_messages, adapter_emit = capture()
+  local _, adapter_emit = capture()
   local entry = adapter.construct("fan-in.entry", { schema = product_schema }, function(message)
     adapter_emit(message)
     if message.kind == "generic-provider.ProviderOut" then

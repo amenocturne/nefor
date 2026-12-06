@@ -97,7 +97,7 @@ isolated.event("conversation-manager",completed);isolated.pump();assert(#isolate
 
 -- Detaching a cancelled generation's old handle must not detach the cancel.
 local next_operation=f.request_compaction({conversation_id="other"},result)
-local next_cancel=f.cancel_compaction({request_id=next_operation.id,conversation_id="other"},result)
+f.cancel_compaction({request_id=next_operation.id,conversation_id="other"},result)
 f.detach(next_operation)
 isolated.event("conversation-manager",{kind="conversation.context.compact.cancelled",request_id=next_operation.id,conversation_id="other"})
 isolated.pump();assert(#isolated_results==4)

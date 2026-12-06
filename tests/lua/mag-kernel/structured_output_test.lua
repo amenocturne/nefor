@@ -348,10 +348,10 @@ end
 -- validation, ordinary dispatch or dynamic result production.
 for _, dynamic in ipairs({ false, true }) do
   local a, o, f = make(dynamic)
-  local before, validation_before = nefor.json.encode(files), validations
+  local files_before, validation_before = nefor.json.encode(files), validations
   reply(a, o, {call("self_compact"), call("submit_output"),
     call("write_output", {new_string = '{"content":"must not save"}', validate = true}), call("shell.script")})
-  assert(nefor.json.encode(files) == before and validations == validation_before)
+  assert(nefor.json.encode(files) == files_before and validations == validation_before)
   assert(count(o, "generic-tool.ToolCalls") == 0 and count(o, "nefor.agent.Result") == 0)
   local errors = 0
   for _, fact in ipairs(f) do
@@ -371,7 +371,7 @@ for _, dynamic in ipairs({ false, true }) do
     barrier = function() return { watermark = view.watermark } end,
     prepare = function() return { kind = "Ready", regular_window = 100, capability = { kind = "supported" } } end,
     read = function() return view end,
-    request_compaction = function(request, handle) request.request_id = handle.id; requested = request; view.pending_compaction = request; return { kind = "Accepted" } end,
+    request_compaction = function(compaction_request, handle) compaction_request.request_id = handle.id; requested = compaction_request; view.pending_compaction = compaction_request; return { kind = "Accepted" } end,
   }, record = function(fact)
     view.watermark = view.watermark + 1
     if fact.kind == "response_usage_recorded" then view.latest_response_usage = fact.latest_response_usage end

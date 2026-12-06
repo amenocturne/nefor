@@ -62,7 +62,6 @@ local function silent_log()
 end
 
 local string_type = { kind = "primitive", name = "String" }
-local unit_type = { kind = "primitive", name = "Unit" }
 
 local function endpoint(id)
   return { constructor = "ActorEndpoint", value = { id = id } }
@@ -332,7 +331,7 @@ do
   local delivered = {}
   reg:register({
     declaration = { approval = require("node-approval").inert("test node"),  name = "entry", params = {}, inputs = { input = "seed.In" }, outputs = {} },
-    construct = function(id, params, emit)
+    construct = function(id, _params, emit)
       local i = { id = id }
       i.deliver = function(activation)
         delivered[#delivered + 1] = activation.messages[1].message

@@ -230,10 +230,6 @@ end
 -- its source, entry, and llm seams from this, never hardcodes them).
 local RESULT_TYPE_ID = "sha256:aa6047bf525dee9532563264d6e0d119dd2359ae92013e228bf405f434c4b8cd"
 local AGENT_ERROR_TYPE_ID = "sha256:2324ecf4ddda81471726a55b775bf564c1b3c814f3db279252da16843bfed431"
-local RESULT_CONSTRUCTOR_IDS = {
-  Ok = "sha256:e1bfb90cb2d8f7eeac511131f77680093c131eceb1eb39a50fcfb2eae73de7fd",
-  Error = "sha256:1161ef7727b26a70715789ea377f6a39efb9d897536ecc775946f64477947a5a",
-}
 
 local function primitive(name)
   return { kind = "primitive", name = name }
@@ -2512,14 +2508,14 @@ end
 
 -- Catalog/auth readiness is not snapshot failure. Intake owns the original
 -- identity through program-first admission and late notifications cannot revive it.
-for _, outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
+for _, readiness_outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   fresh_loop()
   local readiness = { status = "pending" }
   agentic_loop._internals.configure { resolve_provider_readiness = function(provider)
     assert_eq(provider, "mock", "readiness belongs to selected provider")
     return readiness
   end }
-  send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "held catalog input", submission_id = "held-" .. outcome })
+  send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "held catalog input", submission_id = "held-" .. readiness_outcome })
   project_pending_conversation(decode_calls())
   local load = find_kind(decode_calls(), "mag.load")
   assert(load, "accepted input requests lead program")
@@ -2528,22 +2524,22 @@ for _, outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "pending catalog does not execute")
   assert_eq(run_model_snapshot_resolutions, 0, "snapshot is deferred until actual admission")
   assert_eq(#agentic_loop._internals.state.pending_user_inputs, 1, "accepted input remains owned")
-  send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "duplicate", submission_id = "held-" .. outcome })
+  send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "duplicate", submission_id = "held-" .. readiness_outcome })
   assert_eq(#agentic_loop._internals.state.pending_user_inputs, 1, "duplicate intake ignored")
-  if outcome == "cancel" then
+  if readiness_outcome == "cancel" then
     send_to_loop("nefor-tui", { kind = "chat.interrupt", drop_queued = true })
-  elseif outcome == "reset" then
+  elseif readiness_outcome == "reset" then
     _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
     project_pending_conversation(decode_calls())
   end
   _test.calls_clear()
-  readiness = outcome == "failed" and { status = "failed", message = "Synthetic catalog failure" }
+  readiness = readiness_outcome == "failed" and { status = "failed", message = "Synthetic catalog failure" }
     or { status = "ready" }
   agentic_loop.provider_readiness_changed("other-provider")
   assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "other provider cannot release queue")
   agentic_loop.provider_readiness_changed("mock")
   local execute = find_kind(decode_calls(), "mag.execute")
-  if outcome == "ready" then
+  if readiness_outcome == "ready" then
     assert(execute, "ready releases accepted input")
     local input = start_host(execute.body, "ready")
     assert_eq(task_prompt(input), "held catalog input", "original text survives readiness")
@@ -2558,27 +2554,27 @@ for _, outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "duplicate ready cannot execute twice")
 end
 
-for _, outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
+for _, readiness_outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   fresh_loop()
   local readiness = { status = "pending" }
   agentic_loop._internals.configure { resolve_provider_readiness = function() return readiness end }
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "catalog first",
-    submission_id = "early-" .. outcome })
+    submission_id = "early-" .. readiness_outcome })
   project_pending_conversation(decode_calls())
   local load = find_kind(decode_calls(), "mag.load")
   assert(load, "lead program remains in flight")
-  if outcome == "cancel" then
+  if readiness_outcome == "cancel" then
     send_to_loop("nefor-tui", { kind = "chat.interrupt" })
-  elseif outcome == "reset" then
+  elseif readiness_outcome == "reset" then
     _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
     project_pending_conversation(decode_calls())
   end
   _test.calls_clear()
-  readiness = outcome == "failed" and { status = "failed", message = "catalog failure" }
+  readiness = readiness_outcome == "failed" and { status = "failed", message = "catalog failure" }
     or { status = "ready" }
   agentic_loop.provider_readiness_changed("mock")
   assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "no program means no dispatch")
-  if outcome == "failed" then
+  if readiness_outcome == "failed" then
     assert(find_kind(decode_calls(), "chat.error.append"), "pre-dispatch failure clears thinking")
     local terminal = find_kind(decode_calls(), "agentic_loop.request_completed")
     assert(terminal, "catalog failure settles accepted request without waiting for program")
@@ -2589,8 +2585,8 @@ for _, outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   send_to_loop("mag", { kind = "mag.loaded", in_reply_to = load.body.id,
     hash = "sha256:test", artifact = program_artifact() })
   local execute = find_kind(decode_calls(), "mag.execute")
-  assert_eq(execute ~= nil, outcome == "ready", "late load cannot revive cancelled/failed/reset input")
-  assert_eq(run_model_snapshot_resolutions, outcome == "ready" and 1 or 0,
+  assert_eq(execute ~= nil, readiness_outcome == "ready", "late load cannot revive cancelled/failed/reset input")
+  assert_eq(run_model_snapshot_resolutions, readiness_outcome == "ready" and 1 or 0,
     "snapshot only at admission")
   assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil,
     "late program cannot duplicate terminal")
