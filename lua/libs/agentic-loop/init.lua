@@ -1690,8 +1690,8 @@ local function new(opts, test_hooks)
   -- ── public API ────────────────────────────────────────────────────────
 
   -- Public API (consumed by cli/init.lua + chat surfaces).
-  function M.submit(text, opts)
-    handle_chat_input_submit({ text = text, submission_id = opts and opts.submission_id })
+  function M.submit(text, submit_opts)
+    handle_chat_input_submit({ text = text, submission_id = submit_opts and submit_opts.submission_id })
     return state.current_run_id
   end
   function M.cancel()      cancel() end

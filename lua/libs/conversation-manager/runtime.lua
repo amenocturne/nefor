@@ -29,12 +29,12 @@ local function nonempty(value)
   return type(value) == "string" and value ~= ""
 end
 
-local function projection_delta(event, change, replay, session_id)
+local function projection_delta(event, change, is_replay, session_id)
   return conversation_protocol.projection_delta {
-    session_id = replay and session_id or nil,
+    session_id = is_replay and session_id or nil,
     conversation_id = event.conversation_id,
     sequence = event.sequence,
-    replay = replay,
+    replay = is_replay,
     change = change,
   }
 end
@@ -346,7 +346,7 @@ function M.build(options)
       if not imported then project_recorded(event, conversation, replay_active(), session_id, publish) end
     end
     if receipt_opening and replay_active() and not imported then
-      receipts.project(receipt_opening, occurrence, apply, function(ts, body) return encode_event(json, ts, body) end)
+      receipts.project(receipt_opening, occurrence, apply, function(ts, receipt_body) return encode_event(json, ts, receipt_body) end)
     else
       apply(send)
     end

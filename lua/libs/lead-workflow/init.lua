@@ -64,11 +64,11 @@ local function run_label_field(required)
   }
 end
 
-local function display_contract(label, primary, fields, result_kind, result_text, result_fields, lifecycle)
+local function display_contract(label, primary, fields, result_kind, result_summary, result_fields, lifecycle)
   return {
     compact = { label = label, primary = primary },
     expanded = { label = label, fields = tool_display.fields(fields) },
-    result = { kind = result_kind, text = result_text, fields = tool_display.fields(result_fields) },
+    result = { kind = result_kind, text = result_summary, fields = tool_display.fields(result_fields) },
     lifecycle = lifecycle,
   }
 end
@@ -241,12 +241,8 @@ local function new(opts, test_hooks)
   local graph_status
   local await_run
   local terminate_graph
-  local emit_verdict_approved
-  local emit_verdict_rejected
-  local emit_verdict_discarded
   local begin_completion_grace
   local cancel_completion_grace
-  local expire_completion_grace
   local take_termination_waiters
   local expire_termination_waiter
 
@@ -2379,14 +2375,14 @@ local function new(opts, test_hooks)
         if entry.origin == "engine" or body.error_kind == "unavailable"
             or body.error_kind == "writer_closed" then return end
       end
-      local invoke_kind = tool_delivery_invocations[peer]
-      if not invoke_kind then return end
+      local peer_invoke_kind = tool_delivery_invocations[peer]
+      if not peer_invoke_kind then return end
       local identified = false
       if kind == ncp_protocol.delivery_failed.kind and body.extent == "none" then
         for _, correlation in ipairs(body.correlations or {}) do
           -- Source and id are supplied by the failed egress, never parsed from
           -- opaque actor identities. The gate owns inner-to-outer rewriting.
-          if correlation.kind == invoke_kind
+          if correlation.kind == peer_invoke_kind
               and type(correlation.id) == "string" then
             identified = true
             emit_as(peer, nil, tool_protocol.result { id = correlation.id,

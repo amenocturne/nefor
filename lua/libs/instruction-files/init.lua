@@ -250,24 +250,24 @@ function M.new(opts)
     return reads and reads[path] and "read" or "unread"
   end
 
-  function S.discover(path, opts)
-    opts = opts or {}
-    local root, resolved_scope, max_depth = resolve_scope(path or ".", opts.scope, opts.cwd)
+  function S.discover(path, discover_opts)
+    discover_opts = discover_opts or {}
+    local root, resolved_scope, max_depth = resolve_scope(path or ".", discover_opts.scope, discover_opts.cwd)
     local files, total = find_instruction_files(root, max_depth)
     local result_files = {}
-    for _, path in ipairs(files) do
-      local read_status = status_for_file(opts.principal, path)
-      if not opts.unread_only or read_status ~= "read" then
+    for _, file_path in ipairs(files) do
+      local read_status = status_for_file(discover_opts.principal, file_path)
+      if not discover_opts.unread_only or read_status ~= "read" then
         result_files[#result_files + 1] = {
-          path = path,
-          relative_path = relative_path(root, path),
-          kind = basename(path),
+          path = file_path,
+          relative_path = relative_path(root, file_path),
+          kind = basename(file_path),
           status = read_status,
         }
       end
     end
     return {
-      scope = opts.scope == "subfolders" and "subfolders" or "auto",
+      scope = discover_opts.scope == "subfolders" and "subfolders" or "auto",
       resolved_scope = resolved_scope,
       root = root,
       status = status_for(total, #files),

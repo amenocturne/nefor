@@ -66,13 +66,6 @@ local RUN_TEARDOWN_REASON = {
   run_failed = true, killed = true, reaped = true,
 }
 
-local function sorted_keys(m)
-  local out = {}
-  for k in pairs(m) do out[#out + 1] = k end
-  table.sort(out)
-  return out
-end
-
 local function fmt_elapsed_ms(ms)
   local seconds = math.max(0, math.floor((ms or 0) / 1000))
   local value, unit

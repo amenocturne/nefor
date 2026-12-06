@@ -13,7 +13,6 @@ local run_panel     = require("libs.chat.run_panel")
 local model_selection = require("libs.chat.model_selection")
 
 local STYLE         = common.STYLE
-local C             = common.C
 local MARKDOWN_THEME = common.MARKDOWN_THEME
 local CURSOR_ROW_STYLE = common.CURSOR_ROW_STYLE
 local compact       = common.compact
@@ -186,13 +185,6 @@ function M.model_picker_rows(popup)
   end
 
   return rows, sections
-end
-
-local function awaiting_count(awaiting)
-  if awaiting == nil then return 0 end
-  local n = 0
-  for _, _ in pairs(awaiting) do n = n + 1 end
-  return n
 end
 
 function M.rewind_picker(state)

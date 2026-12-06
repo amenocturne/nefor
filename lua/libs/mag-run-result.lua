@@ -122,9 +122,9 @@ local function materialize(events, first, before, run_id, ref, value)
       or authored.turn_id ~= invocation.turn_id then
     return nil, "image reference does not match original MAG invocation"
   end
-  local source_name = route.kind:sub(1, -#tool.invoke.kind - 2)
+  local routed_source_name = route.kind:sub(1, -#tool.invoke.kind - 2)
   local reply, reply_index = images.unique(events, first, gate_index, function(body, from)
-    return from == source_name and body.kind == tool.result.kind and body.id == route.body.id
+    return from == routed_source_name and body.kind == tool.result.kind and body.id == route.body.id
   end)
   if not reply then return nil, reply_index end
   if reply_index <= route_index or not same_reference(reply.body.output, value)
@@ -133,7 +133,7 @@ local function materialize(events, first, before, run_id, ref, value)
   end
   local output, source, source_index = images.resolve(events, before, value)
   if not output then return nil, source end
-  if type(source) ~= "table" or source.name ~= source_name or source.id ~= route.body.id
+  if type(source) ~= "table" or source.name ~= routed_source_name or source.id ~= route.body.id
       or source_index <= route_index or source_index >= reply_index then
     return nil, "image reference does not match source invocation"
   end

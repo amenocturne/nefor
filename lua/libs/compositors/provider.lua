@@ -861,11 +861,11 @@ function M.spawn_spec(name, command, opts)
         input = clone_table(input) }
       local first = true
       for waiter_key in pairs(preparation_waiters) do if waiter_key ~= key then first = false end end
-      local ok, failure = true, nil
-      if first then ok, failure = pcall(translator.deliver, { kind = kinds.models_list_requested }) end
+      local ok, delivery_failure = true, nil
+      if first then ok, delivery_failure = pcall(translator.deliver, { kind = kinds.models_list_requested }) end
       if not ok then
         preparation_waiters[key] = nil
-        return { kind = "Error", error = error_value.normalize(failure, "compaction_catalog_failed", "Catalog delivery failed") }
+        return { kind = "Error", error = error_value.normalize(delivery_failure, "compaction_catalog_failed", "Catalog delivery failed") }
       end
     end
     return { kind = "Waiting", request_id = preparation_waiters[key].request_id }
@@ -1145,28 +1145,28 @@ function M.spawn_spec(name, command, opts)
           end
           local ids, compactions, model, identified, incomplete = {}, {}, false, false, false
           if kind == ncp_protocol.delivery_failed.kind and body.extent == "none" then
-            for _, correlation in ipairs(body.correlations or {}) do
-              if correlation.chat_id then
+            for _, failed_correlation in ipairs(body.correlations or {}) do
+              if failed_correlation.chat_id then
                 identified = true
-                if pending_compactions[correlation.chat_id] then compactions[correlation.chat_id] = true end
+                if pending_compactions[failed_correlation.chat_id] then compactions[failed_correlation.chat_id] = true end
               end
-              if correlation.kind == kinds.models_list_requested then
+              if failed_correlation.kind == kinds.models_list_requested then
                 identified = true
                 fail_preparation({ code = "compaction_catalog_failed", message = "Catalog request delivery failed" })
               end
-              if correlation.kind == kinds.model_set then
+              if failed_correlation.kind == kinds.model_set then
                 identified = true
-                incomplete = incomplete or type(correlation.model) ~= "string"
-                model = pending_model_set ~= nil and correlation.model == pending_model_set.model
+                incomplete = incomplete or type(failed_correlation.model) ~= "string"
+                model = pending_model_set ~= nil and failed_correlation.model == pending_model_set.model
               end
-              if correlation.kind == kinds.completion_request and type(correlation.request_id) == "string" then
+              if failed_correlation.kind == kinds.completion_request and type(failed_correlation.request_id) == "string" then
                 identified = true
-                if pending_requests[correlation.request_id] then ids[correlation.request_id] = true end
+                if pending_requests[failed_correlation.request_id] then ids[failed_correlation.request_id] = true end
               end
             end
           end
-          for _, correlation in ipairs(body.correlations or {}) do
-            local resource = cleanup_resources[correlation.chat_id]
+          for _, cleanup_correlation in ipairs(body.correlations or {}) do
+            local resource = cleanup_resources[cleanup_correlation.chat_id]
             if resource then cleanup_failed(resource, { code = "compaction_cleanup_failed", message = "Cleanup delivery failed" }) end
           end
           local unknown = not identified or incomplete
@@ -1340,12 +1340,12 @@ function M.spawn_spec(name, command, opts)
           goto continue
         end
 
-        local body = translator.inbound(env)
-        if body ~= nil then
-          if body.kind == kinds.model_set then
-            pending_model_set = { model = body.model }
+        local inbound_body = translator.inbound(env)
+        if inbound_body ~= nil then
+          if inbound_body.kind == kinds.model_set then
+            pending_model_set = { model = inbound_body.model }
           end
-          translator.deliver(body)
+          translator.deliver(inbound_body)
         end
       end
       ::continue::

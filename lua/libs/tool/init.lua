@@ -733,7 +733,6 @@ function M.actor(opts)
   if type(gate) ~= "string" or gate == "" then
     error("tool.actor: gate must be a non-empty string", 2)
   end
-  local json = nefor.json
   local history = replay.reader()
   local function receive_msg(entry, before_attachment)
     if entry.origin == "step" and entry.target ~= nil then return end

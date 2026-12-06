@@ -716,7 +716,7 @@ handlers.conversation_completed = terminate("completed")
 handlers.conversation_interrupted = terminate("interrupted")
 handlers.conversation_failed = terminate("failed")
 
-handlers.active_selected = function(c, event)
+handlers.active_selected = function(c, _event)
   return c
 end
 

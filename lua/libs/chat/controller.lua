@@ -677,7 +677,7 @@ local function handle_transition_failed(msg, state)
   return transcript.push_entry(next_state, Entry.error("Session switch failed", msg.message, true)), {}
 end
 
-local function handle_resume_loading(msg, state)
+local function handle_resume_loading(_msg, state)
   -- The opening already creates the loading indicator, even on cold resume.
   -- A delayed duplicate must not reset progress or change its identity.
   return state, {}
