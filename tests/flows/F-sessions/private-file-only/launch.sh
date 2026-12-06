@@ -36,13 +36,15 @@ PY
 
 launch() {
   local work=$1 boot_model=$2; shift 2
-  mkdir -p "$work"/{home,data/bin,sessions,cache,config}
-  ln -s "$NEFOR_FLOW_BIN" "$work/data/bin/nefor-engine"
-  ln -s "$CARGO_TARGET_DIR/debug/nefor-tui" "$work/data/bin/nefor-tui"
+  mkdir -p "$work"/{home,sessions,cache,config}
+  # The broker classifies commands only with the attested da from a prepared data root.
+  mkdir -p "$work/data/packages/da/tag-v0%2e3%2e0/bin"
+  cp -L "$NEFOR_FLOW_DA_LINK" "$work/data/packages/da/tag-v0%2e3%2e0/bin/da"
+  : > "$work/data/packages/prepared.lock"
   (cd "$work"; HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
     XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state" NEFOR_DATA_DIR="$work/data" \
-    NEFOR_DEFAULT_MODEL="$boot_model" NEFOR_SESSIONS_DIR="$work/sessions" "$CARGO_TARGET_DIR/debug/nefor-wrapper" \
-    "$work/data" "$fixture" "$fixture/chat/init.lua" -- "$@")
+    NEFOR_DEFAULT_MODEL="$boot_model" NEFOR_SESSIONS_DIR="$work/sessions" "$NEFOR_FLOW_BIN" \
+    --config "$fixture" run "$@")
 }
 launch "$workspace/live" file-origin-model
 shopt -s nullglob

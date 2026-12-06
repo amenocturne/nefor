@@ -1544,21 +1544,23 @@ async fn fresh_engines_end_only_their_own_openings() {
         };
         let output = tokio::time::timeout(
             Duration::from_secs(10),
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
-                .kill_on_drop(true)
-                .stdin(Stdio::null())
-                .env_clear()
-                .env("HOME", scratch.path())
-                .env("FIXTURE_LUA_ROOT", lua_dir())
-                .env("FIXTURE_SESSION_ID", id)
-                .env("NEFOR_LOG_STDERR", "1")
-                .current_dir(scratch.path())
-                .arg("--config")
-                .arg(scratch.path())
-                .arg("--data-dir")
-                .arg(&data)
-                .arg("run")
-                .output(),
+            tokio::process::Command::new(
+                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+            )
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .env_clear()
+            .env("HOME", scratch.path())
+            .env("FIXTURE_LUA_ROOT", lua_dir())
+            .env("FIXTURE_SESSION_ID", id)
+            .env("NEFOR_LOG_STDERR", "1")
+            .current_dir(scratch.path())
+            .arg("--config")
+            .arg(scratch.path())
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("run")
+            .output(),
         )
         .await
         .expect("the resume fixture must terminate")
@@ -1631,21 +1633,23 @@ async fn empty_handoff_requires_a_private_recorder_and_a_targeted_example_step()
         .unwrap();
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(8),
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
-                .kill_on_drop(true)
-                .stdin(std::process::Stdio::null())
-                .env_clear()
-                .env("HOME", scratch.path())
-                .env("FIXTURE_LUA_ROOT", lua_dir())
-                .env("FIXTURE_FLUSH_MODE", mode)
-                .env("NEFOR_LOG_STDERR", "1")
-                .current_dir(scratch.path())
-                .arg("--config")
-                .arg(scratch.path())
-                .arg("--data-dir")
-                .arg(&data)
-                .arg("run")
-                .output(),
+            tokio::process::Command::new(
+                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+            )
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .env_clear()
+            .env("HOME", scratch.path())
+            .env("FIXTURE_LUA_ROOT", lua_dir())
+            .env("FIXTURE_FLUSH_MODE", mode)
+            .env("NEFOR_LOG_STDERR", "1")
+            .current_dir(scratch.path())
+            .arg("--config")
+            .arg(scratch.path())
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("run")
+            .output(),
         )
         .await
         .unwrap_or_else(|_| panic!("{mode} flush fixture did not terminate"))
@@ -1682,20 +1686,22 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
     .unwrap();
     let output = tokio::time::timeout(
         Duration::from_secs(10),
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .env_clear()
-            .env("HOME", scratch.path())
-            .env("FIXTURE_LUA_ROOT", lua_dir())
-            .env("NEFOR_LOG_STDERR", "1")
-            .current_dir(scratch.path())
-            .arg("--config")
-            .arg(scratch.path())
-            .arg("--data-dir")
-            .arg(&data)
-            .arg("run")
-            .output(),
+        tokio::process::Command::new(
+            std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+        )
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .env_clear()
+        .env("HOME", scratch.path())
+        .env("FIXTURE_LUA_ROOT", lua_dir())
+        .env("NEFOR_LOG_STDERR", "1")
+        .current_dir(scratch.path())
+        .arg("--config")
+        .arg(scratch.path())
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("run")
+        .output(),
     )
     .await
     .expect("the live log fixture must terminate")
@@ -1763,21 +1769,23 @@ async fn provider_session_start_is_classified_on_live_dispatch_and_attachment() 
         .unwrap();
         let output = tokio::time::timeout(
             Duration::from_secs(10),
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
-                .kill_on_drop(true)
-                .stdin(Stdio::null())
-                .env_clear()
-                .env("HOME", scratch.path())
-                .env("FIXTURE_LUA_ROOT", lua_dir())
-                .env("FIXTURE_ATTACH", attaching)
-                .env("NEFOR_LOG_STDERR", "1")
-                .current_dir(scratch.path())
-                .arg("--config")
-                .arg(scratch.path())
-                .arg("--data-dir")
-                .arg(scratch.path().join("data"))
-                .arg("run")
-                .output(),
+            tokio::process::Command::new(
+                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+            )
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .env_clear()
+            .env("HOME", scratch.path())
+            .env("FIXTURE_LUA_ROOT", lua_dir())
+            .env("FIXTURE_ATTACH", attaching)
+            .env("NEFOR_LOG_STDERR", "1")
+            .current_dir(scratch.path())
+            .arg("--config")
+            .arg(scratch.path())
+            .arg("--data-dir")
+            .arg(scratch.path().join("data"))
+            .arg("run")
+            .output(),
         )
         .await
         .expect("the provider fixture must terminate")
@@ -1829,7 +1837,9 @@ async fn observe_session_file_actor(
     fs::create_dir(&home).unwrap();
     fs::create_dir_all(data.join("sessions")).unwrap();
     fs::write(config.join("init.lua"), fixture).unwrap();
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"));
+    let mut command = tokio::process::Command::new(
+        std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+    );
     command
         .env_clear()
         .env("HOME", &home)

@@ -109,25 +109,22 @@ fn run_inner(
             .unwrap()
             .success());
     }
+    // The broker classifies commands only with the attested da release from
+    // a prepared data root, so every run uses the real binary. The example
+    // agent's dev package loader still resolves its own `da` package.
+    let real = std::env::var_os("NEFOR_TEST_REAL_DA")
+        .expect("set NEFOR_TEST_REAL_DA to the attested da 0.3.0 executable");
     let da = dir.join("da-fixture/bin");
     std::fs::create_dir_all(&da).unwrap();
     let classifier = da.join("da");
-    // Exit contract: 0 approve, 1 defer, 2 deny. The fixture defers a command
-    // that creates a file and approves everything else. With
-    // NEFOR_TEST_REAL_DA set to a released `da` binary the same tests run
-    // against it instead, with the example agent's own flags.
     let _ = std::fs::remove_file(&classifier);
-    match std::env::var_os("NEFOR_TEST_REAL_DA") {
-        Some(real) => std::os::unix::fs::symlink(real, &classifier).unwrap(),
-        None => {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(
-                &classifier,
-                "#!/bin/sh\nif [ \"${1-}\" = \"--version\" ]; then echo \"da ${NEFOR_TEST_CLASSIFIER_VERSION:-0.3.0}\"; exit 0; fi\ncase \"$(cat)\" in *touch*) exit 1 ;; esac\nprintf 'allow\\n'\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&classifier, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+    std::os::unix::fs::symlink(&real, &classifier).unwrap();
+    let packages = dir.join("data/nefor/packages");
+    let attested = packages.join("da/tag-v0%2e3%2e0/bin/da");
+    if !attested.exists() {
+        std::fs::create_dir_all(attested.parent().unwrap()).unwrap();
+        std::fs::copy(&real, &attested).unwrap();
+        std::fs::write(packages.join("prepared.lock"), "").unwrap();
     }
     // Match the flow fixtures: substitute only the copied classifier's source.
     let packages = dir.join("fixture-config/config/packages.lua");
@@ -473,54 +470,6 @@ fn success(out: &Output) -> String {
     );
     assert!(!out.stdout.contains(&0x1b), "no terminal escapes");
     String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-/// The example verifies its classifier's release version at first use,
-/// before the first command is classified (nefor-pm README, since the
-/// starter's packages stopped carrying a startup verifier in 6218053a).
-/// Even yolo mode cannot dispatch a command a wrong-version classifier
-/// would have judged.
-#[test]
-fn example_rejects_wrong_classifier_version_before_classifying() {
-    if std::env::var_os("NEFOR_TEST_REAL_DA").is_some() {
-        return; // The injected wrong-version fixture is intentionally synthetic.
-    }
-    let dir = isolated_example("wrong-version-");
-    std::fs::write(
-        dir.join("fixture-config/mock-provider/acceptance.lua"),
-        include_str!("agentic_cli_mock_e2e/uncertain_call_provider.lua"),
-    )
-    .unwrap();
-    let output = run_with_env(
-        &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--mode",
-            "yolo",
-            "--format",
-            "json",
-            "--prompt",
-            "workflow",
-        ],
-        &[("NEFOR_TEST_CLASSIFIER_VERSION", "0.2.0")],
-    );
-    let response: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
-    let answer = response["answer"].as_str().unwrap();
-    assert!(
-        answer.contains("expected da 0.3.0") && answer.contains("da 0.2.0"),
-        "{answer}"
-    );
-    let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
-    assert!(
-        !trace.lines().any(|line| {
-            let body = &serde_json::from_str::<serde_json::Value>(line).unwrap()["body"];
-            body["kind"] == "action.request"
-                || (body["kind"] == "mag.execute" && body["invocation_kind"] == "apply")
-        }),
-        "a command was dispatched without a verified classifier"
-    );
-    assert!(!dir.join("uncertain-marker.txt").exists());
 }
 
 fn change_startup_toolsets(dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {

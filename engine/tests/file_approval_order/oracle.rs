@@ -8,7 +8,7 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
         std::env::var_os("NEFOR_APPROVAL_ORACLE_ROOT").map_or_else(super::repo_root, PathBuf::from);
     let bin = std::env::var_os("NEFOR_APPROVAL_ORACLE_BIN").map_or_else(
         || {
-            PathBuf::from(env!("CARGO_BIN_EXE_nefor"))
+            PathBuf::from(env!("CARGO_BIN_EXE_nefor-engine"))
                 .parent()
                 .unwrap()
                 .to_owned()

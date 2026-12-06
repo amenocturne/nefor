@@ -97,21 +97,23 @@ async fn actions_follow_real_broker_replay_and_backend_lifecycle() {
         fs::write(data.join("sessions/saved.jsonl"), saved.join("\n") + "\n").unwrap();
         let output = tokio::time::timeout(
             Duration::from_secs(8),
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
-                .kill_on_drop(true)
-                .stdin(Stdio::null())
-                .env_clear()
-                .env("HOME", scratch.path())
-                .env("FIXTURE_ROOT", &root)
-                .env("FIXTURE_SCENARIO", scenario)
-                .env("NEFOR_LOG_STDERR", "1")
-                .current_dir(scratch.path())
-                .arg("--config")
-                .arg(scratch.path())
-                .arg("--data-dir")
-                .arg(&data)
-                .arg("run")
-                .output(),
+            tokio::process::Command::new(
+                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+            )
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .env_clear()
+            .env("HOME", scratch.path())
+            .env("FIXTURE_ROOT", &root)
+            .env("FIXTURE_SCENARIO", scenario)
+            .env("NEFOR_LOG_STDERR", "1")
+            .current_dir(scratch.path())
+            .arg("--config")
+            .arg(scratch.path())
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("run")
+            .output(),
         )
         .await
         .unwrap_or_else(|_| panic!("{scenario}: action broker fixture timed out"))
@@ -150,20 +152,22 @@ async fn actions_detach_work_on_abrupt_requester_exit() {
     .unwrap();
     let output = tokio::time::timeout(
         Duration::from_secs(8),
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .env_clear()
-            .env("HOME", scratch.path())
-            .env("FIXTURE_ROOT", &root)
-            .env("NEFOR_LOG_STDERR", "1")
-            .current_dir(scratch.path())
-            .arg("--config")
-            .arg(scratch.path())
-            .arg("--data-dir")
-            .arg(scratch.path().join("data"))
-            .arg("run")
-            .output(),
+        tokio::process::Command::new(
+            std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+        )
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .env_clear()
+        .env("HOME", scratch.path())
+        .env("FIXTURE_ROOT", &root)
+        .env("NEFOR_LOG_STDERR", "1")
+        .current_dir(scratch.path())
+        .arg("--config")
+        .arg(scratch.path())
+        .arg("--data-dir")
+        .arg(scratch.path().join("data"))
+        .arg("run")
+        .output(),
     )
     .await
     .expect("action requester loss fixture timed out")
@@ -196,20 +200,22 @@ async fn actions_keep_private_read_replies_out_of_real_action_log() {
     .unwrap();
     let output = tokio::time::timeout(
         Duration::from_secs(8),
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"))
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .env_clear()
-            .env("HOME", scratch.path())
-            .env("FIXTURE_ROOT", &root)
-            .env("NEFOR_LOG_STDERR", "1")
-            .current_dir(scratch.path())
-            .arg("--config")
-            .arg(scratch.path())
-            .arg("--data-dir")
-            .arg(&data)
-            .arg("run")
-            .output(),
+        tokio::process::Command::new(
+            std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+        )
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .env_clear()
+        .env("HOME", scratch.path())
+        .env("FIXTURE_ROOT", &root)
+        .env("NEFOR_LOG_STDERR", "1")
+        .current_dir(scratch.path())
+        .arg("--config")
+        .arg(scratch.path())
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("run")
+        .output(),
     )
     .await
     .expect("private action broker fixture timed out")

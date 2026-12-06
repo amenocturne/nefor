@@ -876,7 +876,7 @@ Some("owned-child-deadline") => {
             let path = |value: &Path| value.to_str().unwrap().to_owned();
             let command = vec![
                 path(
-                    &Path::new(env!("CARGO_BIN_EXE_nefor"))
+                    &Path::new(env!("CARGO_BIN_EXE_nefor-engine"))
                         .with_file_name("nefor-lua-executor")
                         .canonicalize()
                         .unwrap(),
@@ -884,7 +884,7 @@ Some("owned-child-deadline") => {
                 "--private-executor-child-v1".into(),
                 nefor_launch::version::PRIVATE_REVISION.into(),
                 path(
-                    &Path::new(env!("CARGO_BIN_EXE_nefor"))
+                    &Path::new(env!("CARGO_BIN_EXE_nefor-engine"))
                         .canonicalize()
                         .unwrap(),
                 ),

@@ -107,7 +107,9 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
             .expect("mark placeholder executable for startup validation");
     }
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_nefor"));
+    let mut command = tokio::process::Command::new(
+        std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+    );
     command
         .kill_on_drop(true)
         .stdin(Stdio::null())

@@ -1020,7 +1020,7 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
     ];
     let stderr = dir.path().join("stderr");
     let mut child =
-        Command::new(Path::new(env!("CARGO_BIN_EXE_nefor")).with_file_name("mag-plugin"))
+        Command::new(Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("mag-plugin"))
             .arg("--lua-root")
             .arg(root.join("lua"))
             .arg(format!("--data-root={}", dir.path().display()))

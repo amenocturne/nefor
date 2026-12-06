@@ -24,7 +24,8 @@ if fixture == "mag-clean-exit" or fixture == "capability-loss" then
   local session_id = "fixture-session"
   package.preload["libs.sessions"] = function()
     return { new = function()
-      return { name = "sessions", current_id = function() return session_id end, init = function() end }
+      return { name = "sessions", current_id = function() return session_id end, init = function() end,
+        producer_id = function() return "fixture-producer" end }
     end }
   end
 
