@@ -1006,7 +1006,13 @@ fn witness_saturated_compile_queue(after: AfterSaturation) {
     let fifo = project_manifest_fifo(dir.path());
     let pending = dir.path().join("pending");
     fs::create_dir(&pending).unwrap();
-    let source = include_str!("compaction_process/program.mag");
+    // The witness measures queue admission and draining, not compiler speed:
+    // a small graph keeps each compile well inside the reply timeout even
+    // while the target's other process tests compile in parallel.
+    let source = r#"import nefor.artifact as artifacts
+import nefor.graph as graph
+artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begin"), graph.output<String>("result"))]))
+"#;
     fs::write(dir.path().join("main.mag"), source).unwrap();
     let roots = [
         root.join("mag/lib"),
@@ -1048,9 +1054,14 @@ fn witness_saturated_compile_queue(after: AfterSaturation) {
         .map_err(|e| e.to_string())
     };
     let receive = |id: &str, kind: &str| -> Result<Value, String> {
-        let wire = rx
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|e| e.to_string())?;
+        let wire = rx.recv_timeout(Duration::from_secs(5)).map_err(|e| {
+            // Still a failure; measure whether the reply is late or never comes.
+            let late = match rx.recv_timeout(Duration::from_secs(60)) {
+                Ok(wire) => format!("a reply arrived 5-65 s late: {}", wire["body"]),
+                Err(_) => "no reply within 65 s".to_owned(),
+            };
+            format!("{kind} for {id}: {e}; {late}")
+        })?;
         let body = &wire["body"];
         if body["in_reply_to"] != id || body["kind"] != kind {
             return Err(format!("expected {kind} for {id}, received {body}"));
@@ -1131,7 +1142,7 @@ fn witness_saturated_compile_queue(after: AfterSaturation) {
         // On the shutdown path both stdin and the manifest writer stay open.
         let status = exit_rx
             .recv_timeout(Duration::from_secs(5))
-            .map_err(|e| e.to_string());
+            .map_err(|e| format!("MAG exit after shutdown: {e}"));
         drop(held_writer);
         status?.map_err(|e| e.to_string())
     })();
