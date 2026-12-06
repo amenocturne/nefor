@@ -92,6 +92,7 @@ test-fast:
     {{test_guard}} cargo test -p nefor --test example_tool_gate_test
     {{test_guard}} cargo test -p nefor --test read_only_tools_test
     {{test_guard}} cargo test -p nefor --test tool_constructor_test
+    {{test_guard}} cargo test -p nefor --test frontend_lua_test
     # The file-approval fixture launches these sibling binaries beside nefor.
     {{test_guard}} cargo build --bins -p mag-plugin -p mock-plugin -p basic-tools-plugin -p tool-gate-plugin
     {{test_guard}} cargo test -p nefor --test capability_tools_test

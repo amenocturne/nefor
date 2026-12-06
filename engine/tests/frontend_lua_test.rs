@@ -1,0 +1,88 @@
+//! Runs the standalone frontend Lua checks under `tests/lua/frontend/`.
+//!
+//! Each file installs its own `nefor`/`tui` stubs and resolves modules from
+//! the repository root it receives as `arg[1]`, the way `lua <file> <root>`
+//! would run it, but on the engine's embedded Lua 5.4.
+
+use std::path::PathBuf;
+
+use mlua::Lua;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repo root is one level above engine")
+        .to_path_buf()
+}
+
+fn run_frontend_lua(name: &str) {
+    let root = repo_root();
+    let path = root.join("tests/lua/frontend").join(name);
+    let source =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let lua = Lua::new();
+    let arg = lua.create_table().expect("arg table");
+    arg.set(0, path.display().to_string()).expect("arg[0]");
+    arg.set(1, root.display().to_string()).expect("arg[1]");
+    lua.globals().set("arg", arg).expect("set arg");
+    if let Err(error) = lua
+        .load(&source)
+        .set_name(format!("@{}", path.display()))
+        .exec()
+    {
+        panic!("tests/lua/frontend/{name} failed:\n{error}");
+    }
+}
+
+macro_rules! frontend_lua_tests {
+    ($($test:ident => $file:literal,)+) => {
+        $(
+            #[test]
+            fn $test() {
+                run_frontend_lua($file);
+            }
+        )+
+    };
+}
+
+frontend_lua_tests! {
+    actor => "actor_test.lua",
+    cold_open => "cold_open_test.lua",
+    connector => "connector_test.lua",
+    example => "example_test.lua",
+    graph_result_reopen => "graph_result_reopen_test.lua",
+    input_boundary => "input_boundary_test.lua",
+    private_switch => "private_switch_test.lua",
+    recorded_notices => "recorded_notices_test.lua",
+    retry_notice => "retry_notice_test.lua",
+    switch => "switch_test.lua",
+    terminal_ready => "terminal_ready_test.lua",
+}
+
+#[test]
+fn every_frontend_lua_file_has_a_test() {
+    let dir = repo_root().join("tests/lua/frontend");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .expect("read tests/lua/frontend")
+        .map(|entry| entry.expect("dir entry").file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".lua"))
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "actor_test.lua",
+            "cold_open_test.lua",
+            "connector_test.lua",
+            "example_test.lua",
+            "graph_result_reopen_test.lua",
+            "input_boundary_test.lua",
+            "private_switch_test.lua",
+            "recorded_notices_test.lua",
+            "retry_notice_test.lua",
+            "switch_test.lua",
+            "terminal_ready_test.lua",
+        ],
+        "add a test above for each frontend Lua file"
+    );
+}
