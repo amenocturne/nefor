@@ -5085,45 +5085,19 @@ mod tests {
         run.await.unwrap();
     }
 
-    #[cfg(feature = "embedded-lua")]
+    /// Lines a reader accepted before its peer's writer failed reach the
+    /// executor at a log position before the failure fact. The executor
+    /// folds each `PeerInput` at its `through` position, so composition
+    /// sees them first.
     #[tokio::test]
-    async fn accepted_terminal_reaches_composition_before_writer_failure() {
+    async fn accepted_lines_reach_the_executor_before_the_writer_failure_fact() {
         let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            local runs = { finished = "pending", unsettled = "pending" }
-            function invoke_from_plugin(source, line)
-                local body = nefor.json.decode(line).body
-                if source == "mag" and body.kind == "mag.run_result" then
-                    nefor.engine.send(line)
-                elseif source == "peer" then
-                    nefor.engine.send(line)
-                end
-            end
-            local cursor = 0
-            function dispatch(log)
-                for i = cursor + 1, #log do
-                    local entry = log[i]
-                    local body = nefor.json.decode(entry.payload).body
-                    if body.kind == "mag.run_result" and runs[body.run_id] == "pending" then
-                        runs[body.run_id] = body.status
-                    elseif entry.origin == "engine" and body.kind == "engine.plugin_transport_failed" then
-                        for id, status in pairs(runs) do
-                            if status == "pending" then runs[id] = "unknown" end
-                        end
-                        nefor.engine.send(nefor.json.encode({body = {kind = "observed", runs = runs}}))
-                    end
-                    cursor = i
-                end
-            end
-            "#,
-        );
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (mut mag, transport) = make_transport();
         let id = broker.attach_transport(transport, pn("mag"));
-        let (mut peer, transport, peer_exit) = make_transport_with_exit();
+        let (mut peer, transport) = make_transport();
         broker.attach_transport(transport, pn("peer"));
+        let mut owner = install_live_executor(&mut broker, &shared);
 
         let terminal = r#"{"type":"event","body":{"kind":"mag.run_result","run_id":"finished","status":"completed","duration_ms":1}}"#;
         let normal = r#"{"type":"event","body":{"kind":"peer.final"}}"#;
@@ -5144,43 +5118,34 @@ mod tests {
         // Take the writer arm first, without depending on select ordering.
         assert_eq!(broker.writer_rx.try_recv().unwrap(), id);
         assert!(broker.settle_writer_failure(id).await);
-        peer.writer.shutdown().await.unwrap();
-        peer_exit.send(ExitOutcome::CleanExit).unwrap();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(3), broker.run())
-                .await
-                .unwrap(),
-            BrokerStopReason::AllPluginsGone
-        );
 
-        let log = &lock_shared(&shared).event_log;
-        let bodies: Vec<_> = log
+        let facts = engine_facts(&shared);
+        assert_eq!(facts.len(), 1, "{facts:?}");
+        assert_eq!(facts[0]["kind"], "engine.plugin_transport_failed");
+        assert_eq!(facts[0]["plugin"], "mag");
+        assert_eq!(facts[0]["reason"]["kind"], "queue_overflow");
+        let fact_position = lock_shared(&shared)
+            .event_log
             .iter()
-            .map(|entry| {
-                serde_json::from_str::<serde_json::Value>(&entry.payload).unwrap()["body"].clone()
+            .position(|entry| entry.origin == Origin::Plugin(PluginName::engine()))
+            .unwrap();
+        let inputs = executor_inputs(&mut broker, &mut owner).await;
+        let mut seen: Vec<_> = inputs
+            .iter()
+            .flat_map(|input| {
+                assert!(
+                    input.through <= fact_position,
+                    "input at {} folds after the failure fact at {fact_position}",
+                    input.through
+                );
+                input
+                    .lines
+                    .iter()
+                    .map(|line| (input.source.as_str(), line.as_str()))
             })
             .collect();
-        assert_eq!(log.iter().filter(|e| e.payload == terminal).count(), 1);
-        let kinds: Vec<_> = bodies
-            .iter()
-            .map(|body| body["kind"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            &kinds[2..],
-            [
-                "engine.plugin_transport_failed",
-                "observed",
-                "engine.plugin_process_terminated"
-            ]
-        );
-        assert!(kinds[..2].contains(&"mag.run_result") && kinds[..2].contains(&"peer.final"));
-        assert_eq!(bodies[2]["reason"]["kind"], "queue_overflow");
-        assert_eq!(
-            bodies[3]["runs"],
-            serde_json::json!({"finished": "completed", "unsettled": "unknown"})
-        );
-        assert_eq!(bodies[4]["plugin"], "peer");
-        assert_eq!(bodies[4]["outcome"]["kind"], "clean_exit");
+        seen.sort_unstable();
+        assert_eq!(seen, [("mag", terminal), ("peer", normal)]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6372,9 +6337,18 @@ mod tests {
         let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (peer_side, transport) = make_transport();
         let peer_id = broker.attach_transport(transport, pn(peer));
+        let owner = install_live_executor(&mut broker, &shared);
+        (broker, owner, peer_side, peer_id)
+    }
+
+    /// Declare a live-replay owned executor; ordinary peers must already be attached.
+    fn install_live_executor(
+        broker: &mut Broker,
+        shared: &Arc<StdMutex<BrokerShared>>,
+    ) -> MockPlugin {
         let (owner, transport) = make_transport();
         let (connection, writer) = broker.attach_managed_transport(transport, pn("config"), true);
-        lock_shared(&shared).remove_writer(&pn("config"), connection);
+        lock_shared(shared).remove_writer(&pn("config"), connection);
         broker.executor = Some(OwnedExecutor {
             local_spawn_unproven: false,
             connection,
@@ -6392,7 +6366,7 @@ mod tests {
                 input_bytes: 0,
             }),
         });
-        (broker, owner, peer_side, peer_id)
+        owner
     }
 
     /// Feed `lines` from one peer, let them all queue on the inbound channel,
@@ -6413,15 +6387,20 @@ mod tests {
         let (first_id, msg) = broker.inbound_rx.try_recv().unwrap();
         assert_eq!(first_id, id);
         broker.handle_inbound_tick(first_id, msg).await;
+        executor_inputs(&mut broker, &mut owner).await
+    }
+
+    /// Peer input queued for the executor or already written to it, in order.
+    async fn executor_inputs(broker: &mut Broker, owner: &mut MockPlugin) -> Vec<PeerInput> {
         let replay = broker.executor.as_mut().unwrap().replay.as_mut().unwrap();
-        let mut inputs: Vec<PeerInput> = replay.input.drain(..).map(|(_, input)| input).collect();
-        // Frames already handed to the executor writer count too.
+        let mut written = Vec::new();
         while let Ok(Some(line)) =
-            tokio::time::timeout(Duration::from_millis(50), recv_line(&mut owner)).await
+            tokio::time::timeout(Duration::from_millis(50), recv_line(owner)).await
         {
-            inputs.extend(PeerInput::decode(&line));
+            written.extend(PeerInput::decode(&line));
         }
-        inputs
+        written.extend(replay.input.drain(..).map(|(_, input)| input));
+        written
     }
 
     /// A burst read in one tick reaches the executor as one `PeerInput`
