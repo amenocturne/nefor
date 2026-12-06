@@ -152,7 +152,7 @@ return function(service)
 
   local conversation_id, failed_turn, compaction_failure, stage
   local query_kind, snapshots, rejections = {}, {}, {}
-  local history_id, terminal_id, model_id, compaction_id, compaction_delta
+  local history_id, terminal_id, model_id, compaction_id, compaction_delta, compaction_completed, compaction_refresh
   local seed_writer = native_oversized and service:writer()
   local function seed()
     local function append(event_id, kind, fields)
@@ -242,11 +242,18 @@ return function(service)
         and op.conversation_id == conversation_id and b.conversation_id == conversation_id
         and op.status == "pending" and op.trigger == "manual")
       compaction_delta = b.change.request_id
+    elseif b.kind == "conversation.projection.delta" and b.change.kind == "context_compaction_completed" then
+      assert((model_case or recovery_case) and not compaction_completed and b.conversation_id == conversation_id
+        and b.change.request_id == compaction_id and b.change.request_id == compaction_delta)
+      compaction_completed = b.change.request_id
     elseif b.kind == "conversation.fact.recorded" and b.event.event_id == "seed/done" then
       seeded()
     elseif b.kind == "conversation.context.request" then
       assert(not query_kind[b.request_id])
-      if b.request_id:match("^conversation%-context%-") then
+      if b.request_id:match("^conversation%-context%-") and compaction_completed and not compaction_refresh then
+        assert(b.view == "model" and b.conversation_id == conversation_id)
+        compaction_refresh = b.request_id; query_kind[b.request_id] = "compaction_refresh"
+      elseif b.request_id:match("^conversation%-context%-") then
         history_id = b.request_id; query_kind[b.request_id] = "history"
         assert(b.view == "model")
       elseif b.request_id:match("^lead%-terminal%-") then
@@ -258,13 +265,19 @@ return function(service)
       end
     elseif b.kind == "conversation.context.snapshot" then
       local kind = query_kind[b.request_id]
-      if kind == "model" or kind == "history" then
+      if kind == "model" or kind == "history" or kind == "compaction_refresh" then
         assert(b.context.messages == nil and b.context.tail_messages == nil, "model view carries no message lists")
       elseif kind then
         assert(b.context.messages and b.context.tail_messages == nil, "terminal view carries delivery receipts only")
         for _, delivery in ipairs(b.context.messages) do assert(delivery.delivery_id and not delivery.content) end
       end
       snapshots[b.request_id] = true
+      if kind == "compaction_refresh" then
+        assert(b.found and b.conversation_id == conversation_id
+          and b.context.compaction.request_id == compaction_completed)
+        assert(not reader:context(conversation_id, { view = "model" }).pending_compaction)
+        submit("continued")
+      end
     elseif b.kind == "conversation.query.rejected" and b.code == "conversation_context_too_large" then
       assert(query_kind[b.request_id] and not rejections[b.request_id])
       rejections[b.request_id] = b
@@ -306,9 +319,7 @@ return function(service)
       assert(not canonical.pending_compaction and not canonical.compaction)
       finish(b.message, assert(compaction_failure).code)
     elseif b.kind == "chat.compaction.commit" then
-      assert((model_case or recovery_case) and compaction_id == b.request_id and compaction_delta == b.request_id)
-      assert(not reader:context(conversation_id, { view = "model" }).pending_compaction)
-      submit("continued")
+      error("the canonical compaction projection must not emit a duplicate UI success")
     end
   end }
   sessions.init()

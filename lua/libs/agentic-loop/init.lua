@@ -1476,12 +1476,8 @@ local function new(opts, test_hooks)
     if type(pending) == "table" and change_request_id == pending.request_id then
       if change.kind == "context_compaction_completed" then
         state.pending_compaction = nil
-        emit("nefor-tui", chat_protocol.compaction_commit {
-          request_id = change_request_id,
-          provider = state.config.provider,
-          model = state.config.model,
-          display_summary = "Context compacted.",
-        })
+        -- Both frontends display the manager's canonical completion.
+        -- The loop only needs to refresh its context before taking more work.
         request_context("compaction-completed")
       elseif change.kind == "context_compaction_failed" then
         state.pending_compaction = nil

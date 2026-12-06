@@ -132,6 +132,7 @@ function M.start(reader)
     return
   end
 
+  local refresh_id
   actor.spawn { name = "large-session-driver", receive_msg = function(entry)
     local b = nefor.json.decode(entry.payload).body
     if b.kind == "mag.hello" then
@@ -154,9 +155,15 @@ function M.start(reader)
           and op.epoch_id and op.context_watermark < b.sequence)
         pending = c.request_id
       elseif c.kind == "context_compaction_completed" then
-        assert(b.conversation_id == conversation_id and c.request_id == pending and not c.context)
+        assert(not committed and b.conversation_id == conversation_id and c.request_id == pending and not c.context)
         committed = c.request_id
       end
+    elseif b.kind == "conversation.context.request" and committed and not refresh_id then
+      assert(b.view == "model" and b.conversation_id == conversation_id)
+      refresh_id = b.request_id
+    elseif b.kind == "conversation.context.snapshot" and refresh_id and b.request_id == refresh_id then
+      assert(b.found and b.conversation_id == conversation_id and b.context.compaction.request_id == committed)
+      if restart_case then seed("tail", oversized and 17 or 5, 1024 * 1024) else submit("continued") end
     elseif b.kind == "conversation.fact.recorded" and b.event.conversation_id == conversation_id then
       session_id = session_id or assert(b.session_id)
       assert(b.session_id == session_id)
@@ -168,8 +175,7 @@ function M.start(reader)
         continued = b.event.turn_id
       end
     elseif b.kind == "chat.compaction.commit" then
-      assert(committed and b.request_id == committed)
-      if restart_case then seed("tail", oversized and 17 or 5, 1024 * 1024) else submit("continued") end
+      error("the canonical compaction projection must not emit a duplicate UI success")
     elseif b.kind == "agentic_loop.request_completed" then
       assert(b.status == "success" and b.answer == "mock answer", nefor.json.encode(b))
       if b.request_id == "initial" then

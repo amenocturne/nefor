@@ -1624,8 +1624,8 @@ do
     },
   })
   calls = decode_calls()
-  local completed = find_kind(calls, "chat.compaction.commit")
-  assert(completed ~= nil, "manual compaction pending lifecycle completes")
+  assert_eq(agentic_loop._internals.state.pending_compaction, nil, "manual compaction settles from its manager delta")
+  assert_eq(find_kind(calls, "chat.compaction.commit"), nil, "canonical completion needs no TUI receipt")
   local query = find_kind(calls, "conversation.context.request")
   assert(query ~= nil, "completed compaction refreshes universal context")
   send_to_loop("conversation-manager", {
