@@ -24,7 +24,9 @@
 
 -- The executor's role is authoritative, not the presence of a frontend socket.
 local private_executor = nefor.engine.standalone_session_finalization == true
-if private_executor then
+-- Package preparation is a separate one-shot launch: it may fetch and build.
+local prepare_packages = #nefor.runtime.argv == 1 and nefor.runtime.argv[1] == "--prepare-packages"
+if private_executor and not prepare_packages then
   nefor.engine.refuse_sync_processes()
 end
 
@@ -192,13 +194,9 @@ local dev = os.getenv("NEFOR_DEV_DIR")
 if dev == "" then dev = nil end
 specs.nefor.dev = dev
 local argv = nefor.runtime.argv
-local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 local function prepared_error(message)
   return stop_startup { code = "prepared_packages",
-    message = message .. ". Prepare a fresh matching installation outside the private executor." }
-end
-if private_executor and (dev or prepare_packages) then
-  return prepared_error("The private example executor only consumes prepared installed packages")
+    message = message .. ". Run 'nefor run --prepare-packages' for a fresh matching installation." }
 end
 
 local commit = specs.nefor.pin.value
@@ -215,11 +213,11 @@ end
 
 local advice = "Install the matching engine and example agent together."
 if dev then
-  local head = host.run({ "git", "rev-parse", "--verify", "HEAD" }, dev)
-  if head.code ~= 0 then
-    return stop_startup { code = "dev_checkout", message = dev .. ": " .. host.detail(head) }
+  local head, head_err = host.head(dev)
+  if not head then
+    return stop_startup { code = "dev_checkout", message = dev .. ": " .. head_err }
   end
-  commit, advice = head.stdout:gsub("%s+$", ""), "Rebuild the engine from " .. dev .. "."
+  commit, advice = head, "Rebuild the engine from " .. dev .. "."
 end
 if built_at ~= commit then
   return stop_startup { code = "engine_and_package_differ",
@@ -228,12 +226,15 @@ end
 
 local data = nefor.fs.data_root()
 local prepared, selection
-if private_executor or (prepare_packages and not dev) then
+-- Installed launches consume prepared packages; a development checkout and
+-- package preparation run the loader.
+local consume_prepared = private_executor and not dev and not prepare_packages
+if consume_prepared or (prepare_packages and not dev) then
   prepared = dofile(EXAMPLE_ROOT .. "/config/prepared_packages.lua")
   selection = prepared.select(data, specs)
 end
 local runtime, classifier
-if private_executor then
+if consume_prepared then
   local ok, err = prepared.verify(selection, specs)
   if not ok then return prepared_error(err) end
   runtime, classifier = selection.runtime, selection.classifier
@@ -334,12 +335,13 @@ local function bin(name)
     end
     root, remedy = home .. "/.local/share/nefor/bin", "Reinstall the matching engine and plugins with 'just install'."
   elseif specs.executable_layout == "distribution" then
+    -- A distribution ships its plugins beside the engine executable.
     local engine, err = nefor.engine.executable()
-    local prefix = engine and engine:match("^(.*)/bin/[^/]+$")
-    if not prefix then
-      return nil, { code = "nefor_executable_root", message = "Cannot locate shipped plugins from the running engine: " .. (err or engine or "path unavailable") .. ". Keep the engine in its distribution's bin directory." }
+    root = engine and engine:match("^(.*)/[^/]+$")
+    if not root then
+      return nil, { code = "nefor_executable_root", message = "Cannot locate shipped plugins from the running engine: " .. (err or engine or "path unavailable") .. "." }
     end
-    root, remedy = prefix .. "/share/nefor/plugins", "Reinstall the matching engine and its shipped plugins together."
+    remedy = "Reinstall the matching engine and its shipped plugins together."
   else
     return nil, { code = "nefor_executable_root", message = "Unknown Nefor executable layout: " .. tostring(specs.executable_layout) }
   end

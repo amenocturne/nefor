@@ -20,6 +20,43 @@ function M.progress(line)
   io.stderr:flush()
 end
 
+local function read(path)
+  local file = io.open(path, "rb")
+  if not file then return nil end
+  local text = file:read("a")
+  file:close()
+  return text
+end
+
+-- The checkout's HEAD commit, read from Git's files: the executor refuses
+-- synchronous subprocesses, and this runs before any peer exists.
+function M.head(dir)
+  local gitdir = dir .. "/.git"
+  if not fs.is_dir(gitdir) then
+    local target = (read(gitdir) or ""):match("^gitdir: (.-)%s*$")
+    if not target then return nil, gitdir .. ": not a Git directory or link" end
+    gitdir = target:sub(1, 1) == "/" and target or (dir .. "/" .. target)
+  end
+  local common = gitdir
+  local commondir = read(gitdir .. "/commondir")
+  if commondir then
+    commondir = commondir:gsub("%s+$", "")
+    common = commondir:sub(1, 1) == "/" and commondir or (gitdir .. "/" .. commondir)
+  end
+  local head = read(gitdir .. "/HEAD")
+  if not head then return nil, gitdir .. "/HEAD: unreadable" end
+  head = head:gsub("%s+$", "")
+  local ref = head:match("^ref: (.+)$")
+  if not ref then return head end
+  local value = read(gitdir .. "/" .. ref) or read(common .. "/" .. ref)
+  if value then return (value:gsub("%s+$", "")) end
+  for line in (read(common .. "/packed-refs") or ""):gmatch("[^\n]+") do
+    local hash, name = line:match("^(%x+) (.+)$")
+    if name == ref then return hash end
+  end
+  return nil, "unresolved Git ref " .. ref
+end
+
 local function outcome(result)
   if result.ok then return true end
   return nil, result.error
