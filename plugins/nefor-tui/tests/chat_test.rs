@@ -457,6 +457,7 @@ fn fixture_tool_completed(engine: &mut Engine, id: &str, output: JsonValue, erro
     fixture_tool_completed_with_delivery(engine, id, output, error, None);
 }
 
+#[allow(clippy::too_many_arguments)] // one positional fixture row per canonical exchange
 fn fixture_canonical_tool_exchange(
     engine: &mut Engine,
     conversation_id: &str,

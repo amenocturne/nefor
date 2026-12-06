@@ -835,7 +835,7 @@ mod runtime_boundary_contract_tests {
             let (tx, mut rx) = mpsc::channel(2);
             publish_outcome(&tx, &id, outcome).await.unwrap();
             let row = rx.recv().await.unwrap();
-            assert!(row.to_line().len() + 1 <= nefor_plugin_sdk::MAX_FRAME_BYTES);
+            assert!(row.to_line().len() < nefor_plugin_sdk::MAX_FRAME_BYTES);
             let Body::Event(body) = row.body else {
                 panic!("event")
             };
@@ -1006,7 +1006,7 @@ mod runtime_cancellation_and_real_frame_tests {
         let terminal = timeout(Duration::from_secs(15), async {
             loop {
                 let row = rx.recv().await.unwrap();
-                assert!(row.to_line().len() + 1 <= nefor_plugin_sdk::MAX_FRAME_BYTES);
+                assert!(row.to_line().len() < nefor_plugin_sdk::MAX_FRAME_BYTES);
                 let Body::Event(body) = row.body else {
                     panic!("event")
                 };

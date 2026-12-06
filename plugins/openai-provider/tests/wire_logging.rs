@@ -149,13 +149,13 @@ async fn retry_after_deadline_counts_body_time_and_overrides_inner_cap_or_outer_
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0; 8192];
-            socket.read(&mut request).await.unwrap();
+            let _request_len = socket.read(&mut request).await.unwrap();
             socket.write_all(b"HTTP/1.1 429 Fixture\r\nRetry-After: 120\r\nContent-Length: 2\r\nConnection: close\r\n\r\n").await.unwrap();
             body_ready.await.unwrap();
             socket.write_all(b"{}").await.unwrap();
             drop(socket);
             let (mut next, _) = listener.accept().await.unwrap();
-            next.read(&mut request).await.unwrap();
+            let _request_len = next.read(&mut request).await.unwrap();
             let body = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
             next.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         });

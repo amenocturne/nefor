@@ -271,13 +271,13 @@ fn fixture_process_behavior() {
             std::process::exit(7);
         }
         Ok("hang") => {
-            let child = Command::new("sh").args(["-c", "sleep 30"]).spawn().unwrap();
+            let mut child = Command::new("sh").args(["-c", "sleep 30"]).spawn().unwrap();
             fs::write(
                 std::env::var_os("NEFOR_PREPARED_FIXTURE_PID").unwrap(),
                 child.id().to_string(),
             )
             .unwrap();
-            thread::sleep(Duration::from_secs(30));
+            let _ = child.wait();
         }
         Ok("pass") => {
             assert_eq!(

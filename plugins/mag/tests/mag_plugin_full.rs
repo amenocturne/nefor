@@ -408,13 +408,12 @@ pub mod kernel {
         fn compaction_policy_pure_contract() {
             let host = shipped_host();
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/lua/mag-kernel");
-            for file in ["compaction_policy_test.lua"] {
-                host.lua
-                    .load(std::fs::read_to_string(root.join(file)).expect("fixture"))
-                    .set_name(file)
-                    .exec()
-                    .expect("compaction contract");
-            }
+            let file = "compaction_policy_test.lua";
+            host.lua
+                .load(std::fs::read_to_string(root.join(file)).expect("fixture"))
+                .set_name(file)
+                .exec()
+                .expect("compaction contract");
         }
 
         #[test]
@@ -1036,32 +1035,31 @@ pub mod kernel {
                     Some(run)
                 );
             };
-            let assert_inputs =
-                |events: &[Map<String, JsonValue>],
-                 expected: &[(&str, Option<&str>, Option<&str>, Option<&str>)]| {
-                    let messages: Vec<_> = events
-                        .iter()
-                        .filter_map(|e| {
-                            let fact = e.get("fact")?;
-                            let role = fact["role"].as_str()?;
-                            (fact["kind"] == "message_started" && matches!(role, "user" | "tool"))
-                                .then_some((
-                                    role,
-                                    fact["tool_call_id"].as_str(),
-                                    fact["input_cause"].as_str(),
-                                    events
-                                        .iter()
-                                        .filter_map(|e| e.get("fact"))
-                                        .find(|chunk| {
-                                            chunk["kind"] == "content_chunk_appended"
-                                                && chunk["message_id"] == fact["message_id"]
-                                        })
-                                        .and_then(|chunk| chunk["chunk"]["data"].as_str()),
-                                ))
-                        })
-                        .collect();
-                    assert_eq!(messages, expected);
-                };
+            type ExpectedInput<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>);
+            let assert_inputs = |events: &[Map<String, JsonValue>], expected: &[ExpectedInput]| {
+                let messages: Vec<_> = events
+                    .iter()
+                    .filter_map(|e| {
+                        let fact = e.get("fact")?;
+                        let role = fact["role"].as_str()?;
+                        (fact["kind"] == "message_started" && matches!(role, "user" | "tool"))
+                            .then_some((
+                                role,
+                                fact["tool_call_id"].as_str(),
+                                fact["input_cause"].as_str(),
+                                events
+                                    .iter()
+                                    .filter_map(|e| e.get("fact"))
+                                    .find(|chunk| {
+                                        chunk["kind"] == "content_chunk_appended"
+                                            && chunk["message_id"] == fact["message_id"]
+                                    })
+                                    .and_then(|chunk| chunk["chunk"]["data"].as_str()),
+                            ))
+                    })
+                    .collect();
+                assert_eq!(messages, expected);
+            };
 
             ack(invoke("round"));
             completion(invoke("round"), "Finished during the round");
@@ -3839,10 +3837,10 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                 .begin_run(run_id, run_id, None)
                 .expect("begin shell run");
             assert!(begun.ok, "begin failed: {:?}", begun.error);
-            drain_canonical(&host).expect("drain begin event");
+            drain_canonical(host).expect("drain begin event");
             let outcome = host.start(run_id, &modification).expect("start shell run");
             assert!(outcome.ok, "start failed: {:?}", outcome.error);
-            drain_canonical(&host).expect("drain shell start")
+            drain_canonical(host).expect("drain shell start")
         }
 
         fn tool_invoke<'a>(

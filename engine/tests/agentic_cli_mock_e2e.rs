@@ -5356,7 +5356,8 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
             assert_eq!(tool[0]["content"]["data"], PNG);
             let user: Vec<_> = messages
                 .iter()
-                .filter_map(|m| (m["role"] == "user").then(|| m["content"].as_str().unwrap()))
+                .filter(|m| m["role"] == "user")
+                .map(|m| m["content"].as_str().unwrap())
                 .collect();
             let expected = if row["phase"] == "resume" {
                 vec!["open image witness", "fresh image witness"]
@@ -6386,22 +6387,22 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
             .iter()
             .zip(&expected)
             .enumerate()
-            .filter_map(|(i, (entry, (media, terminal)))| {
-                (&entry["action"] != media
+            .filter(|(_, (entry, (media, terminal)))| {
+                &entry["action"] != media
                     || &entry["after"] != media
                     || &entry["mag"] != terminal
                     || !entry["action_error"].is_null()
                     || !entry["after_error"].is_null()
-                    || !entry["mag_error"].is_null())
-                .then(|| {
-                    format!(
-                        "producer {}: action={:?}, action at end={:?}, MAG={:?}",
-                        i + 1,
-                        entry["action_error"],
-                        entry["after_error"],
-                        entry["mag_error"]
-                    )
-                })
+                    || !entry["mag_error"].is_null()
+            })
+            .map(|(i, (entry, _))| {
+                format!(
+                    "producer {}: action={:?}, action at end={:?}, MAG={:?}",
+                    i + 1,
+                    entry["action_error"],
+                    entry["after_error"],
+                    entry["mag_error"]
+                )
             })
             .collect();
         assert!(

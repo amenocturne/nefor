@@ -28,7 +28,7 @@ fn binary_path(target_dir: &Path, binary: &str) -> PathBuf {
         .join(format!("{binary}{}", std::env::consts::EXE_SUFFIX))
 }
 
-pub fn require_prepared_binaries(
+pub(crate) fn require_prepared_binaries(
     test_target: &str,
     names: &[&'static str],
 ) -> HashMap<&'static str, PathBuf> {
