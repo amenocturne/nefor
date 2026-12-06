@@ -123,7 +123,7 @@ test-example:
 
 # Build only the deterministic headless example agent's runtime processes.
 build-headless:
-    cargo build -p nefor -p mag-plugin -p mock-plugin -p tool-gate-plugin -p basic-tools-plugin -p git-worktree-plugin
+    cargo build -p nefor -p mag-plugin -p mock-plugin -p tool-gate-plugin -p basic-tools-plugin -p git-worktree-plugin -p chatgpt-provider
 
 # Headless startup, persistence, and non-TTY process acceptance (mock provider only).
 test-headless: build-headless
