@@ -183,6 +183,15 @@ Some("owned-child-deadline") => {
                     assert_eq!(line.trim_end(), "done");
                     std::process::exit(19);
                 }
+                Some("owned-mag-exit-peer") => {
+                    println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
+                    io::stdout().flush().unwrap();
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line).unwrap();
+                    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["body"]["kind"], "ready_ok");
+                    println!(r#"{{"type":"event","from":"mag","body":{{"kind":"mag.run_result","run_id":"mag-run-finished","status":"completed","duration_ms":1,"result":{{"text":"usable result"}}}}}}"#);
+                    io::stdout().flush().unwrap();
+                }
                 Some("owned-membership-peer") => {
                     let mut line = String::new();
                     io::stdin().read_line(&mut line).unwrap();
@@ -234,6 +243,8 @@ Some("owned-child-deadline") => {
                     timeout(TEST_LIMIT, real_live_subscription()).await.expect("live subscription did not settle");
                     timeout(TEST_LIMIT, real_cascade()).await.expect("handler cascade did not settle");
                     println!("ok: a handler cascade, including a late subscriber, runs to the end without more peer traffic");
+                    timeout(TEST_LIMIT, real_mag_exit()).await.expect("MAG exit fold did not settle");
+                    println!("ok: lead-workflow folds a MAG terminal before that peer's clean exit and loses authority once");
                     println!("ok: live attachment catches up identical occurrences at their canonical cutoffs");
                     for mode in ["subscription-refused", "subscription-timeout", "subscription-eof"] {
                         timeout(TEST_LIMIT, unconfirmed_live_subscription(mode)).await.expect("live attachment outcome did not settle");
@@ -401,6 +412,8 @@ Some("owned-child-deadline") => {
                 "membership.lua"
             } else if mode == "cascade" {
                 "cascade.lua"
+            } else if mode == "mag-exit" {
+                "mag_exit.lua"
             } else {
                 "init.lua"
             });
@@ -549,6 +562,33 @@ Some("owned-child-deadline") => {
             assert_eq!(rows[0].payload, rows[1].payload);
             assert_eq!(rows[1].payload, rows[3].payload);
             assert_eq!(rows[2].payload, "fence");
+        }
+        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
+        assert!(matches!(
+            end.unwrap(),
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                outcome: Some(ExitOutcome::CleanExit),
+                forced: false,
+                ..
+            })
+        ));
+    }
+
+    async fn real_mag_exit() {
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
+        let shutdown = broker.shutdown_handle();
+        let dir = tempfile::tempdir().unwrap();
+        let run = broker.run_with_config_boot(
+            name("config-lua"),
+            delivery_config(dir.path(), "mag-exit"),
+            vec![],
+            Duration::from_secs(2),
+        );
+        tokio::pin!(run);
+        tokio::select! {
+            end = &mut run => panic!("broker stopped before the MAG exit was folded: {end:?}"),
+            () = wait_for_marker(dir.path(), "mag-exit-folded") => {}
         }
         let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
         assert!(matches!(

@@ -43,9 +43,3 @@ globals:
   # cleared by engine/tests/cooperative_session_resume/receipt_actors.lua.
   reject_kind:
     property: full-write
-  # Called by engine/src/ncp/broker.rs tests after loading
-  # tests/lua/lead-workflow/native_exit_same_tail.lua.
-  release_terminal:
-    property: full-write
-  verify_exit_tail:
-    property: full-write
