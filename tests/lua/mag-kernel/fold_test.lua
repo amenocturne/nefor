@@ -269,4 +269,17 @@ do
   assert_eq(inv.state_of("a"), "alive", "the respawned id is alive")
 end
 
+-- ==================================================================
+-- take_operation_collection_seq is bound by new, not by a first get
+-- ==================================================================
+
+do
+  local inv = new_inv()
+  assert_true(inv.apply({ actors = { actor_spec("a", "f") } }).ok, "spawn a")
+  assert_eq(type(inv.take_operation_collection_seq), "function",
+    "the bound method exists before any get")
+  assert_eq(inv.take_operation_collection_seq("a"), nil,
+    "an actor spawned without a private sequence yields none")
+end
+
 print("mag-kernel fold_test: all cases passed")

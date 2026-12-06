@@ -435,9 +435,9 @@ function M.new(opts)
     return M.state_of(self, id)
   end
   self.get = function(id)
-  self.take_operation_collection_seq = function(seq_id) return M.take_operation_collection_seq(self, seq_id) end
     return M.get(self, id)
   end
+  self.take_operation_collection_seq = function(seq_id) return M.take_operation_collection_seq(self, seq_id) end
   self.pairs = function()
     return M.pairs(self)
   end
