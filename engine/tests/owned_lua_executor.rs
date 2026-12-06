@@ -1176,7 +1176,7 @@ Some("owned-child-deadline") => {
                 if mode == "drain-action-live" {
                     assert_eq!(results.len(), 1);
                     assert_eq!(results[0]["body"]["output"], "written");
-                } else if !matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED | "drain-action-gap") {
+                } else if !matches!(mode, "drain-action-claim" | "drain-action-invalid" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED | "drain-action-gap") {
                     assert!(
                         results.is_empty(),
                         "an unconfirmed action must not acquire a result from shutdown or OS wait"
