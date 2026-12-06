@@ -335,6 +335,8 @@ fn large_web_result_uses_generic_gate_persistence_with_retrievable_full_payload(
     let (callback_tx, _callback_rx) = tokio::sync::mpsc::unbounded_channel();
     nefor::lua::bindings::install_process(&lua, &nefor, callback_tx, Default::default())
         .expect("install process");
+    let engine: Table = nefor.get("engine").expect("engine table");
+    nefor::lua::bindings::install_exec(&lua, &engine).expect("install exec");
 
     let rewritten: Table = lua
         .load(
