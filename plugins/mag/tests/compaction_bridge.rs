@@ -99,7 +99,7 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
             message["content"] = message["content"]["value"].clone();
         }
         // Observe parameters at the real factory constructor, retaining its implementation and async boundary.
-        host.lua.load("local factory=require('factories.llm'); local original=factory.construct; captured={}; factory.construct=function(id,params,emit,deps) captured[id]={params=params,root=deps.conversation.is_root,facet=deps.compaction}; return original(id,params,emit,deps) end; package.loaded.init=nil").exec().unwrap();
+        host.lua.load("local factory=require('factories.llm'); captured={}; for _,variant in ipairs({factory,factory.full_turn,factory.prompt_only}) do local original=variant.construct; variant.construct=function(id,params,emit,deps) captured[id]={params=params,root=deps.conversation.is_root,facet=deps.compaction}; return original(id,params,emit,deps) end end; package.loaded.init=nil").exec().unwrap();
         let kernel: mlua::Table = host.lua.load("return require('init')").eval().unwrap();
         let snapshot = host.lua.to_value(&snapshot).unwrap();
         let begin: mlua::Function = kernel.get("begin_run").unwrap();
@@ -124,7 +124,11 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
         let initial = &initial;
         let mut root_graph = initial.clone();
         for actor in root_graph["actors"].as_array_mut().unwrap() {
-            if actor["factory"] == "nefor.factory.llm" {
+            // Agents run text models as model-turn (with tools) or model-prompt.
+            if matches!(
+                actor["factory"].as_str(),
+                Some("nefor.factory.model-turn" | "nefor.factory.model-prompt")
+            ) {
                 actor["params"]["conversation_id"] = serde_json::json!("root");
             }
         }
