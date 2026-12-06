@@ -165,7 +165,7 @@ for _, shape in ipairs({ "{}", "[]" }) do
   else
     handle = { results = nefor.json.decode(shape) }
   end
-  t.actor.deliver({ messages = { { message = { value = { constructor = "Right", value = handle } } } } })
+  t.actor.deliver({ messages = { { message = { value = { constructor = "Right", value = { feedback = handle } } } } } })
   eq(count(t.out, "capability.invoke"), 1)
   if shape == "{}" then
     assert(not t.op())
