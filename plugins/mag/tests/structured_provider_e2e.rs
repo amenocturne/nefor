@@ -264,7 +264,7 @@ async fn next_provider_request_with_facts(
     let mut facts = Vec::new();
     loop {
         let body = next_event(reader, "conversation.provider.invoke.request").await;
-        manager.service(&body, stdin).await;
+        manager.service(&body, stdin, &mut |_| true).await;
         match body.get("kind").and_then(Value::as_str) {
             Some("conversation.fact.append") => {
                 facts.push(body.get("fact").cloned().expect("append carries fact"));
@@ -791,7 +791,7 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
     }
     let result = loop {
         let body = next_event(&mut mag_out, "mag.run_result").await;
-        manager.service(&body, &mut mag_in).await;
+        manager.service(&body, &mut mag_in, &mut |_| true).await;
         if body["kind"] == "mag.run_result" {
             break body;
         }

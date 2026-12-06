@@ -168,7 +168,7 @@ async fn next_mag_kind(
 ) -> Map<String, Value> {
     loop {
         if let Body::Event(body) = outgoing(reader, kind).await.body {
-            manager.service(&body, stdin).await;
+            manager.service(&body, stdin, &mut |_| true).await;
             if body["kind"] == kind {
                 return body;
             }
@@ -624,7 +624,7 @@ nefor.artifact.compile(topology)
         {
             panic!("provider-executed observation activated run-tool: {body:?}");
         }
-        manager.service(&body, &mut mag_in).await;
+        manager.service(&body, &mut mag_in, &mut |_| true).await;
         if kind == Some("conversation.fact.append") {
             facts.push(body["fact"].clone());
         }
