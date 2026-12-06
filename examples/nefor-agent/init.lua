@@ -1209,8 +1209,10 @@ local function open_session()
   return sessions.init(startup.session_id, startup_request_id, resume_id)
 end
 
+-- An import opening validates the whole journal before activation itself;
+-- only a plain cold CLI resume needs the checked open.
 local function open_and_activate()
-  if startup.frontend == "cli" and startup.session_id and not private_channel then
+  if startup.frontend == "cli" and startup.session_id and not import_before_declarations then
     sessions.init_checked(startup.session_id, startup_request_id, resume_id, activate_startup)
   else
     activate_startup(open_session())
