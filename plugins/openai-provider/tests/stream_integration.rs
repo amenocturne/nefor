@@ -291,7 +291,8 @@ async fn chat_stream_retries_sse_transport_loss_before_output() {
     assert_eq!(outcome.full_text, "Recovered");
     assert_eq!(outcome.finish_reason.as_deref(), Some("stop"));
     assert_eq!(progress.len(), 1);
-    assert_eq!(progress[0].status, None);
+    // Diagnostics keep the response status; only the toast omits it.
+    assert_eq!(progress[0].status, Some(200));
     assert_eq!(progress[0].failed_attempt, 1);
 }
 
@@ -2213,8 +2214,9 @@ async fn scripted_retry_ledger(
         tokio::select! {
             biased;
             Some(notice) = progress_rx.recv() => {
+                let delay = notice.next_delay;
                 ledger.push(notice);
-                tokio::time::advance(notice.next_delay).await;
+                tokio::time::advance(delay).await;
             }
             result = &mut completion => break result.expect("completion task"),
         }
