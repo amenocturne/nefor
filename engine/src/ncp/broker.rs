@@ -4939,7 +4939,6 @@ mod tests {
             .collect()
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[cfg(unix)]
     #[tokio::test]
     async fn stubborn_process_transport_failure_is_local_and_reaped_with_actual_os_fact() {
@@ -4956,17 +4955,7 @@ mod tests {
             ("exit-invalid", "printf '\\377\\n'", "read", "invalid_utf8"),
         ] {
             let shared = shared_state();
-            // Explicit test continuation: no process-fact shutdown hook.
-            let host = build_host(
-                &shared,
-                r#"
-                function dispatch(c) end
-                function invoke_from_plugin(source, payload)
-                    nefor.engine.send(source .. ":" .. payload)
-                end
-            "#,
-            );
-            let mut broker = Broker::new(Arc::clone(&shared), host);
+            let mut broker = Broker::new_detached(Arc::clone(&shared));
             std::fs::create_dir_all("tmp").unwrap();
             let dir = tempfile::tempdir_in("tmp").unwrap();
             let pid_file = dir.path().join("pids");
@@ -4995,6 +4984,7 @@ mod tests {
             };
             let healthy_transport = crate::ncp::runner::spawn_plugin(&healthy_spec).unwrap();
             broker.attach_transport(healthy_transport, pn("healthy"));
+            let mut owner = install_live_executor(&mut broker, &shared);
             let ops = BrokerOps::new(Arc::clone(&shared));
             let shutdown = broker.shutdown_handle();
             let run = tokio::spawn(broker.run());
@@ -5043,16 +5033,18 @@ mod tests {
                 Err(AdmissionError::Unavailable(_))
             ));
             ops.deliver(pn("healthy"), "Ж heartbeat".into()).unwrap();
+            // The sibling still answers: its echo reaches the executor as peer input.
             tokio::time::timeout(Duration::from_secs(1), async {
                 loop {
-                    if lock_shared(&shared)
-                        .event_log
-                        .iter()
-                        .any(|entry| entry.payload == "healthy:Ж heartbeat")
-                    {
+                    let line = recv_line(&mut owner)
+                        .await
+                        .expect("executor connection open");
+                    if PeerInput::decode(&line).is_some_and(|input| {
+                        input.source == pn("healthy")
+                            && input.lines.iter().any(|line| line == "Ж heartbeat")
+                    }) {
                         break;
                     }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
