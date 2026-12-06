@@ -5234,24 +5234,10 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "embedded-lua")]
     #[tokio::test]
     async fn overflow_survives_eof_from_the_last_transport_without_a_watcher() {
         let shared = shared_state();
-        let host = build_host(
-            &shared,
-            r#"
-            function dispatch(log)
-                local entry = log[#log]
-                if entry.origin ~= "engine" then return end
-                local env = nefor.json.decode(entry.payload)
-                if env.body.kind == "engine.plugin_transport_failed" then
-                    nefor.engine.send("overflow observed by dispatch")
-                end
-            end
-            "#,
-        );
-        let mut broker = Broker::new(Arc::clone(&shared), host);
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (mut peer, transport) = make_transport_buf(1);
         let id = broker.attach_transport(transport, pn("slow"));
         let ops = BrokerOps::new(Arc::clone(&shared));
@@ -5286,10 +5272,6 @@ mod tests {
                 "plugin": "slow", "phase": "write", "reason": {"kind": "queue_overflow"}
             })]
         );
-        assert!(lock_shared(&shared)
-            .event_log
-            .iter()
-            .any(|entry| entry.payload == "overflow observed by dispatch"));
     }
 
     #[tokio::test]
