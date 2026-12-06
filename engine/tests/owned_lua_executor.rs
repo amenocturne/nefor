@@ -719,7 +719,9 @@ Some("owned-child-deadline") => {
             assert!(read().is_empty(), "another dispatch after executor loss");
             std::process::exit(19);
         }
-        if matches!(mode.as_str(), "drain-action-claim" | "drain-action-invalid") {
+        // The first reply matching the registration settles, as on the live
+        // path; the engine does not validate its shape.
+        if mode == "drain-action-invalid" {
             send(json!({"kind":"capability.result", "id":id, "output":"bad", "error":"also bad"}));
             send(
                 json!({"kind":"capability.result", "id":id, "caller":"fixture-caller", "output":"bad"}),
@@ -1038,7 +1040,7 @@ Some("owned-child-deadline") => {
                 }
                 let stop = run.await.unwrap();
                 let BrokerStopReason::ExecutorEnded(outcome) = stop else { panic!("{stop:?}"); };
-                let should_finish = !matches!(mode, DRAIN_EXECUTOR_LOSS | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-invalid" | "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
+                let should_finish = !matches!(mode, DRAIN_EXECUTOR_LOSS | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
                 assert_eq!(outcome.host_finished, should_finish, "{mode}: {outcome:?}");
                 if mode == DRAIN_EXECUTOR_LOSS {
                     use nefor::ncp::private_broker::RunReport;
@@ -1062,7 +1064,7 @@ Some("owned-child-deadline") => {
                     assert_eq!(outcome.outcome, Some(ExitOutcome::CleanExit));
                     assert!(!outcome.forced);
                 }
-                if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS) {
+                if matches!(mode, "drain-action-claim" | "drain-action-invalid" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS) {
                     let native = std::fs::read_to_string(dir.path().join("reply-written")).unwrap();
                     assert_eq!(std::fs::read_to_string(claim).unwrap(), format!("{native}\n"));
                 } else if mode != DRAIN_INTERLEAVED {
@@ -1111,6 +1113,13 @@ Some("owned-child-deadline") => {
                        "id":"write-once", "output":"written"}}));
                     assert_eq!(saved, results);
                     assert!(!dir.path().join("ordinary-result").exists());
+                } else if mode == "drain-action-invalid" {
+                    // Recorded exactly as the live Actions path would settle it.
+                    assert_eq!(results.len(), 1);
+                    assert_eq!(*results[0], json!({"type":"event", "from":"actions",
+                        "ts":results[0]["ts"], "body":{"kind":"action.result", "caller":"fixture-caller",
+                       "id":"write-once", "output":"bad", "error":"also bad"}}));
+                    assert_eq!(saved, results);
                 } else if mode == DRAIN_INTERLEAVED {
                     let positions: Vec<usize> = std::fs::read_to_string(dir.path().join("terminal-receipt"))
                         .unwrap().lines().map(|line| line.parse().unwrap()).collect();

@@ -6,10 +6,14 @@ local envelope = require('core.envelope')
 local registered = {}
 local interleaved = mode == 'drain-action-interleaved'
 local function mark_claim(caller, peer, reply)
-    assert(interleaved or mode == 'drain-action-claim' or mode == 'drain-action-receipt-loss' or mode == 'drain-action-post-sync-error' or mode == 'drain-action-gap' or mode == 'drain-action-callback-error', 'invalid terminal reached the Actions waiter')
+    assert(interleaved or mode == 'drain-action-claim' or mode == 'drain-action-invalid' or mode == 'drain-action-receipt-loss' or mode == 'drain-action-post-sync-error' or mode == 'drain-action-gap' or mode == 'drain-action-callback-error', 'invalid terminal reached the Actions waiter')
     assert(caller == 'fixture-caller' and peer == 'basic-tools')
     assert(registered[reply.id])
-    assert(reply.output == 'written' and reply.error == nil)
+    if mode == 'drain-action-invalid' then
+        assert(reply.output == 'bad' and reply.error == 'also bad')
+    else
+        assert(reply.output == 'written' and reply.error == nil)
+    end
     -- Diagnostic witness only: this is not a canonical record or a journal row.
     local file = assert(io.open(dir .. '/terminal-claims', 'a'))
     assert(file:write(reply.id, '\n'))
