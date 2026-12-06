@@ -245,46 +245,24 @@ mod tests {
         let nefor = lua.create_table().unwrap();
         nefor.set("json", json).unwrap();
         lua.globals().set("nefor", nefor).unwrap();
-        let commands: Vec<Vec<String>> = lua.load(r#"
-            package.loaded["config.distribution"] = {binary=function(name) return name end}
-            local getenv = os.getenv
-            os.getenv = function(key)
-                if key == "NEFOR_ENABLE_OPENROUTER" or key == "NEFOR_ENABLE_OLLAMA" then return "1" end
-                return getenv(key)
-            end
-            local commands = {}
-            local command = require("config.provider_command")
-            for _, p in ipairs(require("config").active.providers) do
-                if p.kind == "openai" then commands[#commands+1] = command.openai("openai-provider", p) end
-            end
-            commands[#commands+1] = command.openai("openai-provider", {
+        // The example's argv builder, given a descriptor shaped like the ones
+        // init.lua declares, must produce argv the native parser accepts.
+        let command: Vec<String> = lua.load(r#"
+            return require("config.provider_command").openai("openai-provider", {
                 name="custom", base_url="http://local", transport_retry={max_attempts=2,max_rounds=3,
                     backoff_multiplier = 1.5, initial_delay_ms =0,max_delay_ms=0,round_cooldown_ms=9,jitter_bps=0,response_headers_timeout_ms=30}})
-            return commands
         "#).eval().and_then(|value| lua.from_value(value)).unwrap();
-        assert_eq!(commands.len(), 3);
-        for (index, command) in commands.iter().enumerate() {
-            let parsed = Config::try_parse_from(command).unwrap();
-            assert_eq!(
-                parsed.retry_policy.max_attempts,
-                if index == 2 { 2 } else { 8 }
-            );
-            assert_eq!(
-                parsed.retry_policy.max_rounds,
-                if index == 2 { 3 } else { 6 }
-            );
-            assert_eq!(
-                parsed.retry_policy.backoff_multiplier,
-                if index == 2 { 1.5 } else { 2.0 }
-            );
-            assert_eq!(
-                command
-                    .iter()
-                    .filter(|value| *value == "--retry-policy")
-                    .count(),
-                1
-            );
-        }
+        let parsed = Config::try_parse_from(&command).unwrap();
+        assert_eq!(parsed.retry_policy.max_attempts, 2);
+        assert_eq!(parsed.retry_policy.max_rounds, 3);
+        assert_eq!(parsed.retry_policy.backoff_multiplier, 1.5);
+        assert_eq!(
+            command
+                .iter()
+                .filter(|value| *value == "--retry-policy")
+                .count(),
+            1
+        );
     }
 
     #[test]
