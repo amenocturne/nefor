@@ -2133,6 +2133,15 @@ fn load_resolves_submodule_under_plugin_dir() {
 fn lua_with_archive_pm() -> Lua {
     let lua = lua_with_pm();
     lua.load(r#"
+      -- The download path widens cqueues' header line limit around lua-http.
+      package.preload["cqueues.socket"] = function()
+        local maxline = 4096
+        return { setmaxline = function(value)
+          local previous = maxline
+          if value then maxline = value end
+          return previous
+        end }
+      end
       package.preload["http.request"] = function()
         return { new_from_uri = function(url)
           return { go = function()
@@ -2505,6 +2514,14 @@ fn archive_http_transport_closes_resources_on_failures() {
       assert(package.loaded["http.request"] == nil, "HTTP dependency must load lazily")
       local scenario = "success"
       local closes = 0
+      package.preload["cqueues.socket"] = function()
+        local maxline = 4096
+        return {{ setmaxline = function(value)
+          local previous = maxline
+          if value then maxline = value end
+          return previous
+        end }}
+      end
       package.preload["http.request"] = function()
         return {{ new_from_uri = function()
           return {{ go = function()
