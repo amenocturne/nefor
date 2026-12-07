@@ -15,7 +15,7 @@ and passes every token after `run` to the config unchanged. The CLI frontend
 or recovery; the broker inherits stdout and stderr and its exit status is the
 result. Every other launch starts `nefor-tui` on the private channel, with
 recovery after executor loss. The TUI reads the runtime from `NEFOR_RUNTIME_ROOT`,
-then `NEFOR_DEV_DIR`, then the prepared package of the build's commit. In a Cargo
+otherwise from the installed package of the build's commit. In a Cargo
 target directory the same layout holds, so tests run `target/debug/nefor`.
 
 ## Stock startup PTY witness

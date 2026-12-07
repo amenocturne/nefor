@@ -183,12 +183,11 @@ fn wants_terminal(argv: &[String]) -> bool {
         .is_none_or(|pair| pair[1] == "tui")
 }
 
-// The TUI reads the same runtime as the config: an explicit or development
-// checkout, otherwise the prepared package of this build's commit.
+// The TUI reads the same runtime as the config: an explicit runtime root,
+// otherwise the installed package of this build's commit.
 fn selected_runtime(data: &Path, revision: &str) -> PathBuf {
-    ["NEFOR_RUNTIME_ROOT", "NEFOR_DEV_DIR"]
-        .iter()
-        .find_map(|key| env::var_os(key).filter(|v| !v.is_empty()))
+    env::var_os("NEFOR_RUNTIME_ROOT")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| data.join(format!("packages/nefor/commit-{revision}")))
 }

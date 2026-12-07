@@ -9,7 +9,8 @@ run:
     #!/usr/bin/env bash
     set -euo pipefail
     export RUST_LOG=debug
-    export NEFOR_DEV_DIR="{{justfile_directory()}}"
+    # The config installs nefor from this checkout; the TUI reads it too.
+    export NEFOR_DEV_DIR="{{justfile_directory()}}" NEFOR_RUNTIME_ROOT="{{justfile_directory()}}"
     export NEFOR_CONFIG_DIR="{{justfile_directory()}}/examples/nefor-agent"
     cargo build --workspace --locked
     cargo run --bin nefor
@@ -24,7 +25,8 @@ run-example *args:
     export NEFOR_DATA_DIR="${HOME:?HOME must be set}/.local/share/nefor-example"
     export NEFOR_SESSIONS_DIR="$NEFOR_DATA_DIR/sessions"
     export CARGO_TARGET_DIR="$NEFOR_DEV_DIR/target"
-    unset NEFOR_RUNTIME_ROOT NEFOR_EXECUTABLE_ROOT NEFOR_LOG_FILE NEFOR_LOG_STDERR
+    unset NEFOR_EXECUTABLE_ROOT NEFOR_LOG_FILE NEFOR_LOG_STDERR
+    export NEFOR_RUNTIME_ROOT="$NEFOR_DEV_DIR"
     # Optional shared ChatGPT login: manually symlink $NEFOR_DATA_DIR/chatgpt-auth.json
     # to the existing distribution's auth file once. The launcher never creates the link.
     cd "$NEFOR_DEV_DIR"
