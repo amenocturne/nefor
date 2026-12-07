@@ -6710,8 +6710,22 @@ fn assert_linked_image_readback(dir: &Path, id: &str, before_cold: &str, transcr
     let cold_tail = actual_disk
         .strip_prefix(before_cold)
         .expect("cold reopen rewrote the durable prefix");
+    // Executor instruction discovery asks Actions for git_worktree_root;
+    // those lookups are not effects of the reopened history.
+    let lookups: Vec<Value> = rows(cold_tail)
+        .iter()
+        .map(env)
+        .filter(|event| {
+            event["body"]["kind"] == "action.request"
+                && event["body"]["operation"] == "git_worktree_root"
+        })
+        .map(|event| event["body"]["id"].clone())
+        .collect();
     for row in rows(cold_tail) {
         let event = env(&row);
+        if lookups.contains(&event["body"]["id"]) {
+            continue;
+        }
         assert!(
             !matches!(
                 event["body"]["kind"].as_str(),
