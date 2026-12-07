@@ -22,16 +22,31 @@ end
 
 -- Tap actual process delivery, not the pre-routing bus (which also contains
 -- replay copies). Forward the exact line and keep the original return value.
-function nefor.engine.deliver(peer, payload)
-  local sent = deliver(peer, payload)
+local function tap(peer, payload)
   local ev = event.decode { payload = payload }
   local kind = ev and ev.kind or ''
+  -- Executor instruction discovery looks up Git roots through Actions; that
+  -- is not an effect of the reopened history.
+  if ev and ev.body and ev.body.capability == 'git_worktree_root' then return end
   if kind:match('%.completion%.request$') or kind:match('%.capability%.invoke$')
       or kind:match('%.tool%.invoke$') or kind:match('%.tool%.prepare$')
       or kind:match('permission_request$') or kind == 'tool.file_allowed' then
     write('linked-ingress.jsonl', json.encode { phase = phase, peer = peer, payload = payload } .. '\n', 'ab')
   end
+end
+function nefor.engine.deliver(peer, payload)
+  local sent = deliver(peer, payload)
+  tap(peer, payload)
   return sent
+end
+-- Actions deliver a native invoke with a drain registration.
+local deliver_action = nefor.engine.deliver_action
+if deliver_action then
+  function nefor.engine.deliver_action(peer, scope, payload)
+    local sent = deliver_action(peer, scope, payload)
+    tap(peer, payload)
+    return sent
+  end
 end
 
 local function assert_duplicate_request(rows, terminal, reference)
