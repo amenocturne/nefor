@@ -13,7 +13,6 @@ pub mod executor;
 pub mod executor_child;
 
 pub mod log;
-pub mod mode;
 pub mod vm;
 
 pub use error::LuaError;

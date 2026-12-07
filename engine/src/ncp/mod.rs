@@ -38,7 +38,5 @@ pub mod transport;
 
 pub use broker::{Broker, BrokerOps, BrokerShared};
 pub use error::BrokerError;
-pub use nefor_protocol::spawn::{
-    PluginKind, PluginRegistry, PluginSpec, SharedPluginRegistry, TerminalMode,
-};
+pub use nefor_protocol::spawn::{PluginRegistry, PluginSpec, SharedPluginRegistry, TerminalMode};
 pub use runner::spawn_plugin;

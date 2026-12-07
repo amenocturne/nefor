@@ -58,17 +58,6 @@ runtime/readiness/resume/persistence failure 1, usage 2, and interruption 130.
 See the [frontend contract](../../lua/libs/cli/README.md) for composition and
 completion semantics.
 
-## Virtual plugin CLIs
-
-`nefor plugin` lists `cli` entries registered while loading the selected config.
-`nefor plugin <NAME> ...` calls that Lua entry and forwards the remaining argv.
-Clap consumes a standalone `--`; because the engine intercepts outer help, a
-virtual CLI that needs its own help may require:
-
-```sh
-nefor plugin <name> -- --help
-```
-
 ## Directory resolution
 
 Configuration:

@@ -13,12 +13,9 @@ use std::sync::{Arc, Mutex};
 use mlua::{Lua, LuaOptions, RegistryKey, StdLib, Table};
 
 use crate::events::EventBus;
-use crate::lua::bindings::{
-    self, EngineOps, EventSubscriptions, SharedStdinPump, SharedSubscriptions, StdinPump,
-};
+use crate::lua::bindings::{self, EngineOps, EventSubscriptions, SharedSubscriptions};
 use crate::lua::error::LuaError;
 use crate::lua::log::log_entry_to_lua_table;
-use crate::lua::mode::EngineMode;
 use crate::paths::DataDir;
 use nefor_protocol::event_log::LogEntry;
 use nefor_protocol::spawn::SharedPluginRegistry;
@@ -84,9 +81,6 @@ pub struct LuaHost {
     /// by [`LuaHost::dispatch_subscriptions`] right after each step
     /// invocation to fan out matching events.
     subscriptions: SharedSubscriptions,
-    /// Stdin-pump receiver shared with `nefor.io.read_line`. Empty until
-    /// CLI dispatch mode installs a pump via [`LuaHost::attach_stdin_pump`].
-    stdin_pump: SharedStdinPump,
     /// FIFO of Lua callbacks scheduled through `nefor.engine.defer`.
     /// The broker executes at most one per event-loop turn, giving long
     /// operations a cooperative boundary without moving the VM off-thread.
@@ -99,16 +93,11 @@ pub struct LuaHost {
 impl LuaHost {
     /// Construct a new VM and install the full `nefor.*` binding surface.
     ///
-    /// Installs `nefor.engine`, `nefor.events`, `nefor.bus`, `nefor.io`,
+    /// Installs `nefor.engine`, `nefor.events`, `nefor.bus`,
     /// `nefor.log`, `nefor.process`, `nefor.plugins`. The shared plugin
     /// registry is written to by `nefor.plugins.spawn` calls during
     /// `init.lua` and drained by the engine after load. `engine_ops`
     /// provides the routing sink used by `nefor.engine.send`.
-    ///
-    /// The host starts in [`EngineMode::Serve`]; CLI-dispatch callers must
-    /// invoke [`LuaHost::set_mode`] (and re-install bindings that depend
-    /// on the mode, namely `nefor.io`). For the common-case serve path this
-    /// is a no-op.
     pub fn new(
         bus: Arc<EventBus>,
         plugins: SharedPluginRegistry,
@@ -117,7 +106,6 @@ impl LuaHost {
     ) -> Result<Self, LuaError> {
         let lua = new_composition_lua();
         let subscriptions: SharedSubscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
-        let stdin_pump: SharedStdinPump = Arc::new(Mutex::new(StdinPump::empty()));
         let cooperative_tasks = Arc::new(Mutex::new(VecDeque::new()));
         let (runtime_callback_tx, runtime_callback_rx) = tokio::sync::mpsc::unbounded_channel();
         let runtime_processes = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -127,7 +115,6 @@ impl LuaHost {
                 data_dir,
                 || std::env::current_exe().and_then(fs::canonicalize),
                 Arc::clone(&bus),
-                Arc::clone(&stdin_pump),
             )?;
             let engine: Table = nefor.get("engine")?;
             bindings::engine::install_engine_ops(&lua, &engine, Arc::clone(&engine_ops))?;
@@ -154,29 +141,10 @@ impl LuaHost {
             current_log_table: None,
             current_log_mirrored: 0,
             subscriptions,
-            stdin_pump,
             cooperative_tasks,
             runtime_callbacks: Some(runtime_callback_rx),
             runtime_processes,
         })
-    }
-
-    /// Switch the host to the given [`EngineMode`] and re-install
-    /// mode-dependent bindings (`nefor.io`). Idempotent. The bus, log,
-    /// plugin, and engine bindings are mode-independent and are not
-    /// reinstalled.
-    pub fn set_mode(&mut self, mode: EngineMode) {
-        let nefor: Table = match self.lua.globals().get("nefor") {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::error!(error = %e, "set_mode: nefor table missing");
-                return;
-            }
-        };
-        if let Err(e) = bindings::install_io(&self.lua, &nefor, mode, Arc::clone(&self.stdin_pump))
-        {
-            tracing::error!(error = %e, "set_mode: failed to reinstall nefor.io");
-        }
     }
 
     /// Expose parsed startup options to `init.lua` without using process
@@ -192,16 +160,6 @@ impl LuaHost {
         if let Err(error) = result {
             tracing::error!(%error, "failed to install runtime options");
         }
-    }
-
-    /// Install the receiver end of the stdin pump. Used by the engine's
-    /// dispatch path to bridge the binary's stdin to `nefor.io.read_line`.
-    pub fn attach_stdin_pump(&self, rx: tokio::sync::mpsc::UnboundedReceiver<String>) {
-        let mut guard = match self.stdin_pump.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        guard.set_rx(rx);
     }
 
     pub fn run_one_cooperative_task(&self) -> Result<bool, LuaError> {
@@ -447,39 +405,6 @@ impl LuaHost {
     ) {
         bindings::bus::dispatch_subscriptions(&self.lua, &self.subscriptions, end, load_entries);
     }
-
-    /// Invoke the cli function registered under `name` (via
-    /// `nefor.plugins.spawn { cli = ... }`) with `argv` as a 1-indexed
-    /// Lua table. Returns the integer the cli function returned, or 0 if
-    /// it returned nil / a non-integer. Errors raised inside the
-    /// function propagate as a Lua error and are mapped to a non-zero
-    /// exit (1) by the caller.
-    pub fn invoke_cli(&self, name: &str, argv: &[String]) -> Result<i32, LuaError> {
-        let registry: mlua::Table = self
-            .lua
-            .globals()
-            .get(crate::lua::bindings::plugins::CLI_REGISTRY_GLOBAL)
-            .map_err(LuaError::Other)?;
-        let func: mlua::Function = registry.get(name).map_err(LuaError::Other)?;
-
-        let args = self.lua.create_table().map_err(LuaError::Other)?;
-        for (i, a) in argv.iter().enumerate() {
-            args.set(i + 1, self.lua.create_string(a).map_err(LuaError::Other)?)
-                .map_err(LuaError::Other)?;
-        }
-
-        match func.call::<mlua::Value>(args) {
-            Ok(mlua::Value::Integer(n)) => Ok(i32::try_from(n).unwrap_or(0)),
-            Ok(mlua::Value::Number(n)) if n.fract() == 0.0 => {
-                Ok(i32::try_from(n as i64).unwrap_or(0))
-            }
-            Ok(_) => Ok(0),
-            Err(e) => {
-                tracing::error!(plugin = %name, error = %e, "cli function raised");
-                Err(LuaError::Other(e))
-            }
-        }
-    }
 }
 
 pub(super) fn install_runtime_options(
@@ -536,13 +461,12 @@ pub(super) fn load_init_chunk(lua: &Lua, path: &Path) -> Result<(), LuaError> {
 
 /// Build the process-local bindings, without exposing a partial global to config.
 /// The caller adds broker operations, process registration and callback bindings
-/// before publishing this table. In particular, serve-mode IO never reads NCP stdin.
+/// before publishing this table.
 pub(super) fn install_nefor_surface(
     lua: &Lua,
     data_dir: DataDir,
     engine_executable: impl Fn() -> std::io::Result<PathBuf> + Send + Sync + 'static,
     bus: Arc<EventBus>,
-    stdin_pump: SharedStdinPump,
 ) -> mlua::Result<Table> {
     let nefor = lua.create_table()?;
     nefor.set("version", nefor_launch::version::VERSION)?;
@@ -553,7 +477,6 @@ pub(super) fn install_nefor_surface(
     bindings::fs::install_fs(lua, &nefor, data_dir)?;
     bindings::install_json(lua, &nefor)?;
     bindings::install_log(lua, &nefor)?;
-    bindings::install_io(lua, &nefor, EngineMode::Serve, stdin_pump)?;
     Ok(nefor)
 }
 
@@ -760,7 +683,6 @@ mod tests {
             DataDir::new(dir.path().into()),
         )
         .unwrap();
-        host.set_mode(EngineMode::Serve);
         host.set_runtime_options(&["--literal".into(), "a b".into()]);
         host.lua()
             .globals()

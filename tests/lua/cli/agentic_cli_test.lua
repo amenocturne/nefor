@@ -17,7 +17,6 @@ nefor.engine.try_send = function(payload)
   return true
 end
 nefor.engine.shutdown = function(spec) exits[#exits + 1] = spec end
-nefor.io.read_line = function() error("headless must never read stdin") end
 local old_out, old_err = io.stdout, io.stderr
 io.stdout = { write = function(_, s) out[#out + 1] = s end, flush = function() end }
 io.stderr = { write = function(_, s) err[#err + 1] = s end, flush = function() end }

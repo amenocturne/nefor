@@ -78,9 +78,6 @@ fn parse(args: Vec<OsString>) -> Result<Parsed> {
                 cli.argv = args.collect();
                 return Ok(Parsed::Launch(cli));
             }
-            "plugin" => bail!(
-                "`nefor plugin` has no Lua executor route: the executor runs only command peers"
-            ),
             _ => bail!("unexpected argument '{arg}'\n\n{USAGE}"),
         };
         let value = match inline {

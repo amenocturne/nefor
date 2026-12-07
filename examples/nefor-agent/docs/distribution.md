@@ -69,7 +69,6 @@ Nix exposes `nefor`, `nefor-engine`, `nefor-agent`, and a Home Manager module ac
 
 ## Virtual CLIs
 
-A distribution can register Lua `cli` entries and expose them as `nefor plugin <name> ...`. These boot the selected config, so they are part of that distribution. See [CLI reference](../../../docs/reference/cli.md).
 
 ## Compatibility
 

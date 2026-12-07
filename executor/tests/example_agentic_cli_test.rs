@@ -11,8 +11,6 @@
 //!   - `nefor.bus.on_event` — no-op so the install_stream_json_format
 //!     code path doesn't error if invoked at module load (it isn't,
 //!     but cheap insurance).
-//!   - `nefor.io.read_line` — returns nil immediately (we never reach
-//!     the REPL code path).
 //!   - `nefor.engine` — send/now/plugins/exit no-ops.
 //!
 //! With those in place, `require("agentic_cli")` succeeds and
@@ -77,12 +75,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let on_event = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     bus_tbl.set("on_event", on_event)?;
     nefor.set("bus", bus_tbl)?;
-
-    // nefor.io.read_line — always nil. The parser doesn't call this.
-    let io_tbl = lua.create_table()?;
-    let read_line = lua.create_function(|_, _: ()| Ok(Value::Nil))?;
-    io_tbl.set("read_line", read_line)?;
-    nefor.set("io", io_tbl)?;
 
     // nefor.engine — minimal surface. Tests never invoke send/exit, but
     // module-load-time references would fail without these.

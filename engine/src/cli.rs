@@ -1,17 +1,9 @@
 //! Command-line interface — clap derive.
 //!
-//! Two modes:
-//!
-//! - **Serve mode** — `nefor` (no subcommand). Engine boots, spawns
-//!   plugins per `init.lua`, runs the broker until shutdown.
-//! - **CLI dispatch mode** — `nefor plugin [<name> [args...]]`. Engine still
-//!   boots normally (so the spawn registry populates), then either lists the
-//!   plugins that registered a `cli` field or invokes the named plugin's
-//!   `cli` function with the leftover argv.
-//!
-//! `--config` / `--data-dir` are engine flags. `nefor run`
-//! enters serve mode with trailing args exposed unchanged to Lua composition
-//! code.
+//! `nefor` (no subcommand) boots, spawns plugins per `init.lua`, and runs
+//! the broker until shutdown. `--config` / `--data-dir` are engine flags.
+//! `nefor run` does the same with trailing args exposed unchanged to Lua
+//! composition code.
 
 use std::path::PathBuf;
 
@@ -69,40 +61,6 @@ pub(crate) enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-
-    /// Dispatch to a plugin's `cli` entry point. With no plugin name, lists
-    /// plugins that registered a `cli` field. Trailing args are forwarded
-    /// verbatim to the plugin's CLI function.
-    Plugin {
-        /// Name of the plugin to dispatch to. Omitted → list mode.
-        name: Option<String>,
-
-        /// Positional args forwarded to the plugin's `cli` function as a
-        /// 1-indexed Lua table. `--` is consumed by clap and not preserved.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
-}
-
-// EngineMode lives in `nefor_lua_executor::lua::mode` so it can be referenced by the
-// binding modules (which are part of the lib surface) without having
-// `cli` (binary-only) on their import path.
-pub(crate) use nefor_lua_executor::lua::mode::EngineMode;
-
-/// Derive the engine mode from a parsed [`Cli`].
-pub(crate) fn engine_mode_from_cli(cli: &Cli) -> EngineMode {
-    match &cli.command {
-        None => EngineMode::Serve,
-        Some(Command::Run { .. }) => EngineMode::Serve,
-        Some(Command::Plugin { name: None, .. }) => EngineMode::PluginList,
-        Some(Command::Plugin {
-            name: Some(name),
-            args,
-        }) => EngineMode::PluginDispatch {
-            name: name.clone(),
-            args: args.clone(),
-        },
-    }
 }
 
 /// Opaque argv exposed to Lua composition code.
@@ -127,7 +85,6 @@ mod tests {
     fn no_subcommand_is_serve_mode() {
         let cli = Cli::try_parse_from(["nefor"]).expect("parse ok");
         assert!(cli.command.is_none());
-        assert!(matches!(engine_mode_from_cli(&cli), EngineMode::Serve));
     }
 
     #[test]
@@ -137,7 +94,6 @@ mod tests {
             runtime_argv_from_cli(&cli),
             vec!["--session".to_string(), "abc123".to_string()]
         );
-        assert!(matches!(engine_mode_from_cli(&cli), EngineMode::Serve));
     }
 
     #[test]
@@ -161,61 +117,20 @@ mod tests {
     }
 
     #[test]
-    fn plugin_with_no_name_is_list_mode() {
-        let cli = Cli::try_parse_from(["nefor", "plugin"]).expect("parse ok");
-        assert!(matches!(engine_mode_from_cli(&cli), EngineMode::PluginList));
-    }
-
-    #[test]
-    fn plugin_with_name_and_args_parses() {
-        let cli = Cli::try_parse_from(["nefor", "plugin", "foo", "--bar", "baz", "qux"])
-            .expect("parse ok");
-        match engine_mode_from_cli(&cli) {
-            EngineMode::PluginDispatch { name, args } => {
-                assert_eq!(name, "foo");
-                assert_eq!(args, vec!["--bar", "baz", "qux"]);
-            }
-            other => panic!("expected PluginDispatch, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn plugin_short_session_like_arg_is_forwarded() {
-        let cli = Cli::try_parse_from(["nefor", "plugin", "example-cli", "-s", "abc123"])
-            .expect("parse ok");
-        match engine_mode_from_cli(&cli) {
-            EngineMode::PluginDispatch { name, args } => {
-                assert_eq!(name, "example-cli");
-                assert_eq!(args, vec!["-s", "abc123"]);
-            }
-            other => panic!("expected PluginDispatch, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn plugin_with_name_no_args_parses() {
-        let cli = Cli::try_parse_from(["nefor", "plugin", "foo"]).expect("parse ok");
-        match engine_mode_from_cli(&cli) {
-            EngineMode::PluginDispatch { name, args } => {
-                assert_eq!(name, "foo");
-                assert!(args.is_empty());
-            }
-            other => panic!("expected PluginDispatch, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn global_flags_work_with_subcommand() {
-        let cli = Cli::try_parse_from(["nefor", "--config", "/tmp/foo", "plugin", "x"])
-            .expect("parse ok");
+        let cli =
+            Cli::try_parse_from(["nefor", "--config", "/tmp/foo", "run", "x"]).expect("parse ok");
         assert_eq!(
             cli.config.as_deref(),
             Some(std::path::Path::new("/tmp/foo"))
         );
-        assert!(matches!(
-            engine_mode_from_cli(&cli),
-            EngineMode::PluginDispatch { .. }
-        ));
+        assert_eq!(runtime_argv_from_cli(&cli), ["x"]);
+    }
+
+    #[test]
+    fn engine_rejects_removed_plugin_subcommand() {
+        let err = Cli::try_parse_from(["nefor", "plugin"]).expect_err("parse err");
+        assert!(err.to_string().contains("unrecognized subcommand"), "{err}");
     }
 
     #[test]

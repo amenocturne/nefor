@@ -5,52 +5,24 @@
 //! the actual spawn happens after `init.lua` returns, when the engine
 //! enters its run phase (see the engine's `ncp::runner`).
 //!
-//! A spawn entry must declare at least one of:
-//! - `command` — array of strings; an OS subprocess to launch and broker.
-//! - `cli` — Lua function; reachable as `nefor plugin <name>` (no
-//!   subprocess; the function IS the plugin).
-//!
-//! Both fields together are allowed: a normal subprocess plugin that
-//! also exposes a CLI entry point. Neither field is rejected as a
-//! pointless entry per D-10.
+//! A spawn entry declares a `name` and a `command`: an array of strings,
+//! the OS subprocess to launch and broker.
 //!
 //! ```lua
-//! -- Subprocess plugin (the common case):
 //! nefor.plugins.spawn {
 //!   name    = "mock-plugin",
 //!   command = { "./target/release/mock-plugin", "--script", "scenarios/cc-like.lua" },
-//! }
-//!
-//! -- Virtual plugin — CLI-only, no subprocess:
-//! nefor.plugins.spawn {
-//!   name = "say",
-//!   cli  = function(args) print(args[1] or "(empty)") end,
 //! }
 //! ```
 //!
 //! Plugins that need shell features, env variables, or a custom working
 //! directory wrap themselves in a user-chosen wrapper script and expose
 //! that as their `command`. See `docs/plugin-authoring.md`.
-//!
-//! ## CLI registry
-//!
-//! When a spawn includes a `cli` field, the binding stashes the function
-//! into a Lua-resident table at `_NEFOR_CLI[name]`. The engine, after
-//! booting, looks up the plugin name in this table to dispatch
-//! `nefor plugin <name> [args...]`. Storing the function on the Lua side
-//! avoids round-tripping through Rust types and keeps registry-key
-//! lifetimes managed by the VM.
 
 use mlua::{Lua, Table, Value};
 use nefor_protocol::PluginName;
 
-use nefor_protocol::spawn::{PluginKind, PluginSpec, SharedPluginRegistry, TerminalMode};
-
-/// Lua global holding the per-plugin CLI dispatch table. Populated by
-/// `nefor.plugins.spawn` and read by the engine when running
-/// `nefor plugin <name> ...`. Public so the dispatch entry-point in
-/// `main.rs` can locate it without re-stating the literal.
-pub const CLI_REGISTRY_GLOBAL: &str = "_NEFOR_CLI";
+use nefor_protocol::spawn::{PluginSpec, SharedPluginRegistry, TerminalMode};
 
 /// Install `nefor.plugins.spawn` onto `nefor_tbl`.
 pub fn install_plugins(
@@ -59,39 +31,15 @@ pub fn install_plugins(
     plugins: SharedPluginRegistry,
 ) -> mlua::Result<()> {
     let tbl = lua.create_table()?;
-
-    // Pre-create the CLI registry table so the spawn function can write to
-    // it directly. Stored as a global rather than under `nefor.plugins.*`
-    // because the engine's dispatch path looks it up by a stable name and
-    // we don't want a user to accidentally clear it via `nefor.plugins =
-    // ...` in init.lua.
-    let cli_registry = lua.create_table()?;
-    lua.globals().set(CLI_REGISTRY_GLOBAL, cli_registry)?;
-
-    let spawn_fn = lua.create_function(move |lua, opts: Table| {
-        let (spec, cli_fn) = parse_spawn(opts)?;
-        let name = spec.name.clone();
-
-        // Validate via the registry first — `register` enforces the
-        // pointless-entry rule (D-10) so we don't leave a CLI function
-        // dangling in the registry when the spec is rejected.
+    let spawn_fn = lua.create_function(move |_, opts: Table| {
+        let spec = parse_spawn(opts)?;
         let mut guard = match plugins.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
         guard
             .register(spec)
-            .map_err(|e| mlua::Error::runtime(e.to_string()))?;
-        drop(guard);
-
-        // Stash the cli function under `_NEFOR_CLI[name]` so the engine's
-        // dispatch path can find it later. Done after registry success
-        // so a duplicate-name rejection doesn't leak the function.
-        if let Some(f) = cli_fn {
-            let registry: Table = lua.globals().get(CLI_REGISTRY_GLOBAL)?;
-            registry.set(name.as_str(), f)?;
-        }
-        Ok(())
+            .map_err(|e| mlua::Error::runtime(e.to_string()))
     })?;
     tbl.set("spawn", spawn_fn)?;
 
@@ -99,7 +47,7 @@ pub fn install_plugins(
     Ok(())
 }
 
-fn parse_spawn(opts: Table) -> mlua::Result<(PluginSpec, Option<mlua::Function>)> {
+fn parse_spawn(opts: Table) -> mlua::Result<PluginSpec> {
     // Reject the fields that were removed in the runner-broker split
     // with a specific, actionable error message. Better than a
     // generic "unknown field" — we can tell users exactly what to do
@@ -138,7 +86,7 @@ fn parse_spawn(opts: Table) -> mlua::Result<(PluginSpec, Option<mlua::Function>)
     let name = PluginName::new(name_raw)
         .map_err(|e| mlua::Error::runtime(format!("nefor.plugins.spawn: {e}")))?;
 
-    let command: Option<Vec<String>> = match opts.get::<Value>("command")? {
+    let command: Vec<String> = match opts.get::<Value>("command")? {
         Value::Table(t) => {
             let mut out = Vec::new();
             for pair in t.pairs::<i64, Value>() {
@@ -163,23 +111,16 @@ fn parse_spawn(opts: Table) -> mlua::Result<(PluginSpec, Option<mlua::Function>)
                     "nefor.plugins.spawn: 'command' entries must be non-empty strings",
                 ));
             }
-            Some(out)
+            out
         }
-        Value::Nil => None,
+        Value::Nil => {
+            return Err(mlua::Error::runtime(
+                "nefor.plugins.spawn: 'command' is required",
+            ));
+        }
         other => {
             return Err(mlua::Error::runtime(format!(
                 "nefor.plugins.spawn: 'command' must be an array of strings (got {})",
-                other.type_name(),
-            )));
-        }
-    };
-
-    let cli_fn: Option<mlua::Function> = match opts.get::<Value>("cli")? {
-        Value::Function(f) => Some(f),
-        Value::Nil => None,
-        other => {
-            return Err(mlua::Error::runtime(format!(
-                "nefor.plugins.spawn: 'cli' must be a function (got {})",
                 other.type_name(),
             )));
         }
@@ -203,28 +144,11 @@ fn parse_spawn(opts: Table) -> mlua::Result<(PluginSpec, Option<mlua::Function>)
         }
     };
 
-    let kind = match (command, cli_fn.is_some()) {
-        (Some(cmd), false) => PluginKind::Command(cmd),
-        (Some(cmd), true) => PluginKind::Both { command: cmd },
-        (None, true) => PluginKind::Cli,
-        (None, false) => {
-            return Err(mlua::Error::runtime(format!(
-                "spawn entry {:?} has neither command nor cli — pointless",
-                name.as_str(),
-            )));
-        }
-    };
-    if terminal == TerminalMode::Foreground && matches!(kind, PluginKind::Cli) {
-        return Err(mlua::Error::runtime(
-            "nefor.plugins.spawn: 'terminal' requires a subprocess command",
-        ));
-    }
-    let spec = PluginSpec {
+    Ok(PluginSpec {
         name,
         terminal,
-        kind,
-    };
-    Ok((spec, cli_fn))
+        command,
+    })
 }
 
 pub(crate) fn install_boot_plugins(
@@ -236,13 +160,8 @@ pub(crate) fn install_boot_plugins(
     plugins.set(
         "spawn",
         lua.create_function(move |_, opts: Table| {
-            let (spec, _) = parse_spawn(opts)?;
-            match spec.kind {
-                PluginKind::Command(command) => register(spec.name, command, spec.terminal),
-                _ => Err(mlua::Error::runtime(
-                    "config boot accepts only command peers",
-                )),
-            }
+            let spec = parse_spawn(opts)?;
+            register(spec.name, spec.command, spec.terminal)
         })?,
     )?;
     nefor.set("plugins", plugins)
@@ -273,8 +192,7 @@ mod tests {
         let specs = guard.list();
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].name.as_str(), "demo");
-        assert_eq!(specs[0].command(), Some(&["demo-bin".to_string()][..]));
-        assert!(!specs[0].has_cli());
+        assert_eq!(specs[0].command, ["demo-bin".to_string()]);
     }
 
     #[test]
@@ -292,8 +210,8 @@ mod tests {
         let specs = guard.list();
         assert_eq!(specs.len(), 1);
         assert_eq!(
-            specs[0].command(),
-            Some(&["bin".to_string(), "--flag".to_string(), "x".to_string()][..])
+            specs[0].command,
+            ["bin".to_string(), "--flag".to_string(), "x".to_string()]
         );
     }
 
@@ -357,77 +275,13 @@ mod tests {
     }
 
     #[test]
-    fn spawn_rejects_pointless_entry() {
-        // Neither command nor cli: pointless, must error with the named
-        // RegisterError variant's message.
+    fn spawn_requires_a_command() {
         let (lua, _) = setup();
         let err = lua
             .load(r#"nefor.plugins.spawn { name = "p" }"#)
             .exec()
             .expect_err("must error");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("neither command nor cli"),
-            "expected pointless-entry message, got: {msg}",
-        );
-    }
-
-    #[test]
-    fn spawn_with_cli_only_registers_virtual_plugin() {
-        // cli without command: virtual plugin. Registers in the spec list
-        // with PluginKind::Cli, and the function lands in _NEFOR_CLI[name].
-        let (lua, plugins) = setup();
-        lua.load(
-            r#"nefor.plugins.spawn {
-                name = "virtual",
-                cli = function(args) return args end,
-            }"#,
-        )
-        .exec()
-        .expect("ok");
-        {
-            let guard = plugins.lock().unwrap();
-            let specs = guard.list();
-            assert_eq!(specs.len(), 1);
-            assert_eq!(specs[0].name.as_str(), "virtual");
-            assert!(specs[0].command().is_none());
-            assert!(specs[0].has_cli());
-        }
-        // Registry table holds a function under "virtual".
-        let f: mlua::Function = lua
-            .load(r#"return _NEFOR_CLI["virtual"]"#)
-            .eval()
-            .expect("registry lookup");
-        let _ = f;
-    }
-
-    #[test]
-    fn spawn_with_command_and_cli_succeeds() {
-        let (lua, plugins) = setup();
-        lua.load(
-            r#"nefor.plugins.spawn {
-                name = "both",
-                command = { "bin" },
-                cli = function() end,
-            }"#,
-        )
-        .exec()
-        .expect("ok");
-        let guard = plugins.lock().unwrap();
-        let specs = guard.list();
-        assert_eq!(specs.len(), 1);
-        assert!(specs[0].command().is_some());
-        assert!(specs[0].has_cli());
-    }
-
-    #[test]
-    fn spawn_rejects_non_function_cli() {
-        let (lua, _) = setup();
-        let err = lua
-            .load(r#"nefor.plugins.spawn { name = "p", command = { "x" }, cli = 42 }"#)
-            .exec()
-            .expect_err("non-function cli");
-        assert!(err.to_string().contains("'cli' must be a function"));
+        assert!(err.to_string().contains("'command' is required"));
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::ncp::connection::{
 
 use crate::ncp::runner::{self, ExecutorIo};
 use crate::ncp::transport::{ExitOutcome, Transport};
-use crate::ncp::{spawn_plugin, BrokerError, PluginKind, PluginSpec, TerminalMode};
+use crate::ncp::{spawn_plugin, BrokerError, PluginSpec, TerminalMode};
 use nefor_protocol::event_log::{LogEntry, Origin};
 use nefor_protocol::executor_append::{
     AppendOperation, RawAppend, EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME,
@@ -208,7 +208,7 @@ fn register_boot_peer(
         .register(PluginSpec {
             name,
             terminal,
-            kind: PluginKind::Command(request.command),
+            command: request.command,
         })
         .map_err(|error| {
             let reason = error.to_string();
@@ -424,9 +424,6 @@ pub(super) trait EmbeddedDispatch: Send + Sync {
     fn has_runtime_processes(&self) -> bool;
     fn notify_shutdown(&self);
     fn terminate_runtime_processes(&self);
-    // Used only by the embedded CLI entry point, before the loop starts.
-    #[cfg(feature = "embedded-lua")]
-    fn cli_shutdown_request(&self, name: &str, args: &[String]) -> Option<ShutdownRequest>;
 }
 
 /// The broker's single event loop.
@@ -1182,7 +1179,7 @@ impl Broker {
         (id, send_tx)
     }
 
-    #[cfg(any(test, feature = "embedded-lua"))]
+    #[cfg(test)]
     pub(super) fn request_local_shutdown_if_unset(&self, request: ShutdownRequest) {
         if !self.exit_fired.load(std::sync::atomic::Ordering::SeqCst) {
             if let Some(sink) = lock_shared(&self.shared).shutdown_request.clone() {
@@ -1285,7 +1282,6 @@ impl Broker {
         }
         for spec in peers {
             if spec.terminal != TerminalMode::Detached
-                || spec.command().is_none()
                 || spec.name == name
                 || registry.register(spec).is_err()
             {
@@ -1571,7 +1567,7 @@ impl Broker {
         let spec = PluginSpec {
             name,
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(argv),
+            command: argv,
         };
         let transport = runner::spawn(&spec, io)?;
         let (connection, writer) =
@@ -3530,7 +3526,7 @@ mod tests {
             .register(PluginSpec {
                 name: pn("caller"),
                 terminal: TerminalMode::Detached,
-                kind: PluginKind::Command(vec!["fixture".into()]),
+                command: vec!["fixture".into()],
             })
             .unwrap();
         let register = |registry: &mut PluginRegistry, name: &str, command: Vec<String>| {
@@ -3767,7 +3763,7 @@ mod tests {
         let spec = PluginSpec {
             name: pn("survivor"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(shell_argv("kill -STOP $$")),
+            command: shell_argv("kill -STOP $$"),
         };
         let transport = spawn_plugin(&spec).unwrap();
         broker.attach_transport(transport, spec.name);
@@ -4925,7 +4921,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stubborn_process_transport_failure_is_local_and_reaped_with_actual_os_fact() {
-        use nefor_protocol::spawn::{PluginKind, PluginSpec, TerminalMode};
+        use nefor_protocol::spawn::{PluginSpec, TerminalMode};
         for (mode, script, phase, kind) in [
             (
                 "giant",
@@ -4946,24 +4942,24 @@ mod tests {
             let spec = PluginSpec {
                 name: pn(mode),
                 terminal: TerminalMode::Detached,
-                kind: PluginKind::Command(vec![
+                command: vec![
                     "/bin/sh".into(),
                     "-c".into(),
                     script,
                     "fixture".into(),
                     pid_file.to_string_lossy().into_owned(),
-                ]),
+                ],
             };
             let transport = crate::ncp::runner::spawn_plugin(&spec).unwrap();
             broker.attach_transport(transport, pn(mode));
             let healthy_spec = PluginSpec {
                 name: pn("healthy"),
                 terminal: TerminalMode::Detached,
-                kind: PluginKind::Command(vec![
+                command: vec![
                     "/bin/sh".into(),
                     "-c".into(),
                     "while IFS= read -r line; do printf '%s\\n' \"$line\"; done".into(),
-                ]),
+                ],
             };
             let healthy_transport = crate::ncp::runner::spawn_plugin(&healthy_spec).unwrap();
             broker.attach_transport(healthy_transport, pn("healthy"));
@@ -5101,14 +5097,14 @@ mod tests {
         script: &str,
         grace_ms: u64,
     ) -> (BrokerStopReason, serde_json::Value) {
-        use nefor_protocol::spawn::{PluginKind, PluginSpec, TerminalMode};
+        use nefor_protocol::spawn::{PluginSpec, TerminalMode};
 
         let shared = shared_state();
         let mut broker = Broker::new_detached(Arc::clone(&shared));
         let spec = PluginSpec {
             name: pn("observed-child"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+            command: vec!["/bin/sh".into(), "-c".into(), script.into()],
         };
         let transport = crate::ncp::runner::spawn_plugin(&spec).unwrap();
         broker.attach_transport(transport, spec.name);

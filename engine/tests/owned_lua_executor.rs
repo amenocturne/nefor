@@ -21,7 +21,7 @@ mod unix {
         broker::{BrokerStopReason, ConfigBootFailure, ConfigBootRunError, ExecutorRunOutcome},
         runner::spawn_plugin,
         transport::{BoxedReader, BoxedWriter, ExitOutcome},
-        Broker, BrokerOps, BrokerShared, PluginKind, PluginRegistry, PluginSpec, TerminalMode,
+        Broker, BrokerOps, BrokerShared, PluginRegistry, PluginSpec, TerminalMode,
     };
     use nefor_lua_executor::{
         events::EventBus,
@@ -736,7 +736,7 @@ Some("owned-child-deadline") => {
         let transport = spawn_plugin(&PluginSpec {
             name: name("controlled-subscription"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(delivery_config(dir.path(), mode)),
+            command: delivery_config(dir.path(), mode),
         })
         .unwrap();
         let _terminate = transport.terminate;
@@ -1569,7 +1569,7 @@ Some("owned-child-deadline") => {
         let transport = spawn_plugin(&PluginSpec {
             name: name("controlled-native-cleanup"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(delivery_config(dir.path(), "shutdown-native-eof")),
+            command: delivery_config(dir.path(), "shutdown-native-eof"),
         })
         .unwrap();
         let _terminate = transport.terminate;
@@ -1620,7 +1620,7 @@ Some("owned-child-deadline") => {
         let transport = spawn_plugin(&PluginSpec {
             name: name("controlled-shutdown"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(delivery_config(dir.path(), mode)),
+            command: delivery_config(dir.path(), mode),
         })
         .unwrap();
         let _terminate = transport.terminate;
@@ -1963,7 +1963,7 @@ Some("owned-child-deadline") => {
         let transport = spawn_plugin(&PluginSpec {
             name: name("controlled-delivery"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(delivery_config(dir.path(), mode)),
+            command: delivery_config(dir.path(), mode),
         })
         .unwrap();
         let _terminate = transport.terminate;
@@ -2061,7 +2061,7 @@ Some("owned-child-deadline") => {
         let transport = spawn_plugin(&PluginSpec {
             name: name("controlled-config"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(command),
+            command,
         })
         .unwrap();
         let _terminate = transport.terminate;
@@ -2116,11 +2116,11 @@ Some("owned-child-deadline") => {
         let peers = vec![PluginSpec {
             name: name("caller-peer"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command({
+            command: {
                 let mut command = argv("owned-config-peer");
                 command.extend([directory, "caller-launched".into()]);
                 command
-            }),
+            },
         }];
         let shutdown = broker.shutdown_handle();
         let run = broker.run_with_config_boot(
@@ -2425,11 +2425,11 @@ Some("owned-child-deadline") => {
         let spec = PluginSpec {
             name: name("controlled-raw"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(argv(if eof {
+            command: argv(if eof {
                 "owned-child-raw-eof"
             } else {
                 "owned-child-raw-deadline"
-            })),
+            }),
         };
         let transport = spawn_plugin(&spec).unwrap();
         let _terminate = transport.terminate;
@@ -2665,7 +2665,7 @@ Some("owned-child-deadline") => {
         let spec = PluginSpec {
             name: name("blocked-lua"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(command),
+            command,
         };
         let transport = spawn_plugin(&spec).unwrap();
         let _terminate = transport.terminate;
@@ -2735,7 +2735,7 @@ Some("owned-child-deadline") => {
         let spec = PluginSpec {
             name: name("controlled-lua"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(argv(mode)),
+            command: argv(mode),
         };
         let transport = spawn_plugin(&spec).unwrap();
         let _terminate = transport.terminate;

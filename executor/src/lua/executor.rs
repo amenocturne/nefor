@@ -32,7 +32,7 @@ use super::{
         },
         plugins::install_boot_plugins,
         process::{self, RuntimeProcessRegistry},
-        CooperativeTasks, SendTarget, StdinPump,
+        CooperativeTasks, SendTarget,
     },
     log::log_entry_to_lua_table,
     vm::{
@@ -327,7 +327,6 @@ fn run_owner(
         config.data_dir,
         move || config.engine_executable.canonicalize(),
         Arc::clone(&events),
-        Arc::new(Mutex::new(StdinPump::empty())),
     )?;
     lua.set_app_data(ReplayCursor::default());
     lua.set_app_data(OwnAppendFrontier::default());

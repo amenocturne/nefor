@@ -1,14 +1,10 @@
 //! Plugin spawn configuration and registry.
 //!
 //! [`PluginSpec`] captures what `nefor.plugins.spawn { ... }` in `init.lua`
-//! declares: a plugin name plus a [`PluginKind`] — subprocess command, CLI
-//! entry point, or both. The enum makes the "neither" case structurally
-//! unrepresentable (D-10 — every spawn must do something).
+//! declares: a plugin name and the subprocess command that runs it.
 //!
 //! The engine collects these specs during `init.lua` load and hands them
-//! to the broker when it enters the run phase. Virtual plugins (no
-//! `command`) skip subprocess spawning entirely; their `cli` function is
-//! reached through a Lua-side registry installed by the spawn binding.
+//! to the broker when it enters the run phase.
 //!
 //! The runner spawns subprocesses with direct `Command::new(binary)` —
 //! no shell, no env map, no cwd override, and no installation-layout
@@ -27,12 +23,8 @@ pub struct PluginSpec {
     pub name: PluginName,
     /// Relationship between a subprocess and the engine's controlling terminal.
     pub terminal: TerminalMode,
-    /// What this plugin does: subprocess, CLI entry point, or both.
-    /// Replaces the previous `command: Option<Vec<String>>` + `has_cli: bool`
-    /// pair — the old representation allowed an invalid state (neither
-    /// command nor cli) that was caught at runtime. The enum makes it
-    /// unrepresentable at the type level.
-    pub kind: PluginKind,
+    /// The subprocess to launch: `command[0]` with `command[1..]` as args.
+    pub command: Vec<String>,
 }
 
 /// Relationship between a subprocess and the controlling terminal.
@@ -43,34 +35,6 @@ pub enum TerminalMode {
     Detached,
     /// Give the plugin's process group foreground authority for the controlling terminal.
     Foreground,
-}
-
-/// How a plugin is launched. Every variant carries at least one capability,
-/// so the "pointless entry" state is structurally impossible.
-#[derive(Debug, Clone)]
-pub enum PluginKind {
-    /// Subprocess plugin: launch `command[0]` with `command[1..]` as args.
-    Command(Vec<String>),
-    /// Virtual plugin — CLI-only, no subprocess. The cli function lives in
-    /// `_NEFOR_CLI[name]` inside the Lua VM.
-    Cli,
-    /// Subprocess plugin that also exposes a CLI entry point.
-    Both { command: Vec<String> },
-}
-
-impl PluginSpec {
-    /// The exec command, if this spec launches a subprocess.
-    pub fn command(&self) -> Option<&[String]> {
-        match &self.kind {
-            PluginKind::Command(cmd) | PluginKind::Both { command: cmd } => Some(cmd),
-            PluginKind::Cli => None,
-        }
-    }
-
-    /// Whether this spec registered a `cli` function.
-    pub fn has_cli(&self) -> bool {
-        matches!(self.kind, PluginKind::Cli | PluginKind::Both { .. })
-    }
 }
 
 /// Failure modes from [`PluginRegistry::register`].
@@ -119,15 +83,11 @@ impl PluginRegistry {
     }
 
     /// Register a plugin. Rejects duplicate names and empty command arrays.
-    /// The "pointless entry" case (neither command nor cli) is structurally
-    /// impossible — [`PluginKind`] always carries at least one capability.
     pub fn register(&mut self, spec: PluginSpec) -> Result<(), RegisterError> {
-        if let Some(cmd) = spec.command() {
-            if cmd.is_empty() {
-                return Err(RegisterError::EmptyCommand {
-                    name: spec.name.as_str().to_owned(),
-                });
-            }
+        if spec.command.is_empty() {
+            return Err(RegisterError::EmptyCommand {
+                name: spec.name.as_str().to_owned(),
+            });
         }
         if self.specs.iter().any(|s| s.name == spec.name) {
             return Err(RegisterError::DuplicateName(spec.name.as_str().to_owned()));
@@ -150,18 +110,7 @@ impl PluginRegistry {
         &self.specs
     }
 
-    /// Names of plugins that registered a `cli` entry, in registration
-    /// order. Used by `nefor plugin` (no name) to print the menu.
-    pub fn list_with_cli(&self) -> Vec<PluginName> {
-        self.specs
-            .iter()
-            .filter(|s| s.has_cli())
-            .map(|s| s.name.clone())
-            .collect()
-    }
-
-    /// Look up a spec by name. Used by CLI dispatch to confirm a plugin
-    /// exists before invoking its `cli` function.
+    /// Look up a spec by name.
     pub fn find(&self, name: &str) -> Option<&PluginSpec> {
         self.specs.iter().find(|s| s.name.as_str() == name)
     }
@@ -180,15 +129,7 @@ mod tests {
         PluginSpec {
             name: PluginName::new(name).expect("valid"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(vec!["echo".into()]),
-        }
-    }
-
-    fn cli_only_spec(name: &str) -> PluginSpec {
-        PluginSpec {
-            name: PluginName::new(name).expect("valid"),
-            terminal: TerminalMode::Detached,
-            kind: PluginKind::Cli,
+            command: vec!["echo".into()],
         }
     }
 
@@ -196,7 +137,7 @@ mod tests {
         PluginSpec {
             name: PluginName::new(name).expect("valid"),
             terminal: TerminalMode::Foreground,
-            kind: PluginKind::Command(vec!["echo".into()]),
+            command: vec!["echo".into()],
         }
     }
 
@@ -222,7 +163,7 @@ mod tests {
         let empty = PluginSpec {
             name: PluginName::new("p").expect("valid"),
             terminal: TerminalMode::Detached,
-            kind: PluginKind::Command(vec![]),
+            command: vec![],
         };
         let err = r.register(empty).unwrap_err();
         assert_eq!(err, RegisterError::EmptyCommand { name: "p".into() });
@@ -243,36 +184,6 @@ mod tests {
             }
         );
         assert_eq!(registry.list().len(), 1);
-    }
-
-    #[test]
-    fn register_accepts_cli_only_spec() {
-        let mut r = PluginRegistry::new();
-        r.register(cli_only_spec("virtual")).unwrap();
-        assert_eq!(r.list().len(), 1);
-        assert!(r.list()[0].has_cli());
-        assert!(r.list()[0].command().is_none());
-    }
-
-    #[test]
-    fn list_with_cli_filters() {
-        let mut r = PluginRegistry::new();
-        r.register(cmd_spec("only-cmd")).unwrap();
-        r.register(cli_only_spec("only-cli")).unwrap();
-        r.register(PluginSpec {
-            name: PluginName::new("both").expect("valid"),
-            terminal: TerminalMode::Detached,
-            kind: PluginKind::Both {
-                command: vec!["bin".into()],
-            },
-        })
-        .unwrap();
-        let with_cli: Vec<String> = r
-            .list_with_cli()
-            .into_iter()
-            .map(|n| n.as_str().to_owned())
-            .collect();
-        assert_eq!(with_cli, vec!["only-cli".to_string(), "both".to_string()]);
     }
 
     #[test]

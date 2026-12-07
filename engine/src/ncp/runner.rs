@@ -16,9 +16,6 @@ use nefor_protocol::spawn::{PluginSpec, TerminalMode};
 use std::os::fd::AsRawFd as _;
 
 /// Spawn the subprocess explicitly declared by `spec`.
-///
-/// The caller filters virtual specs (`spec.command().is_none()`) before
-/// calling. The runner rejects them rather than guessing what to spawn.
 pub fn spawn_plugin(spec: &PluginSpec) -> Result<Transport, BrokerError> {
     spawn(spec, ExecutorIo::ProtocolStdio)
 }
@@ -30,15 +27,7 @@ pub(super) enum ExecutorIo {
 }
 
 pub(super) fn spawn(spec: &PluginSpec, io: ExecutorIo) -> Result<Transport, BrokerError> {
-    let command = spec.command().ok_or_else(|| BrokerError::Spawn {
-        name: spec.name.as_str().to_owned(),
-        command: Vec::new(),
-        source: std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "spec has no command (virtual plugin must not be subprocess-spawned)",
-        ),
-    })?;
-
+    let command = &spec.command;
     let (binary, args) = command.split_first().ok_or_else(|| BrokerError::Spawn {
         name: spec.name.as_str().to_owned(),
         command: command.to_vec(),
@@ -311,25 +300,9 @@ mod tests {
         let spec = PluginSpec {
             name: PluginName::new("echo-plugin").expect("valid"),
             terminal: TerminalMode::Detached,
-            kind: nefor_protocol::spawn::PluginKind::Command(vec!["echo".into()]),
+            command: vec!["echo".into()],
         };
         assert!(spawn_plugin(&spec).is_ok());
-    }
-
-    #[test]
-    fn spawn_plugin_rejects_virtual_spec() {
-        let spec = PluginSpec {
-            name: PluginName::new("virtual").expect("valid"),
-            terminal: TerminalMode::Detached,
-            kind: nefor_protocol::spawn::PluginKind::Cli,
-        };
-        match spawn_plugin(&spec) {
-            Err(BrokerError::Spawn { source, .. }) => {
-                assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
-            }
-            Err(other) => panic!("expected Spawn err for virtual spec, got {other:?}"),
-            Ok(_) => panic!("expected error for virtual spec"),
-        }
     }
 
     #[cfg(unix)]
@@ -465,7 +438,7 @@ mod tests {
         let spec = PluginSpec {
             name: PluginName::new("terminal-test-plugin").expect("valid"),
             terminal: TerminalMode::Foreground,
-            kind: nefor_protocol::spawn::PluginKind::Command(command),
+            command,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

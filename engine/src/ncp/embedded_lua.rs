@@ -4,9 +4,7 @@ use std::task::{Context, Poll};
 
 use nefor_protocol::PluginName;
 
-use super::broker::{
-    Broker, BrokerOps, BrokerShared, DispatchLog, EmbeddedDispatch, ShutdownRequest,
-};
+use super::broker::{Broker, BrokerOps, BrokerShared, DispatchLog, EmbeddedDispatch};
 use nefor_lua_executor::events::{EventName, EventPayload, SHUTDOWN};
 use nefor_lua_executor::lua::bindings::{process::RuntimeCallbackReceiver, EngineOps, SendTarget};
 use nefor_lua_executor::lua::LuaHost;
@@ -159,22 +157,6 @@ impl EmbeddedDispatch for EmbeddedLua {
     fn terminate_runtime_processes(&self) {
         self.host.terminate_runtime_processes();
     }
-
-    fn cli_shutdown_request(&self, name: &str, args: &[String]) -> Option<ShutdownRequest> {
-        let (code, reason) = match self.host.invoke_cli(name, args) {
-            Ok(0) => return None,
-            Ok(code) => (code, "cli returned"),
-            Err(e) => {
-                tracing::error!(plugin = %name, error = %e, "cli function failed");
-                (1, "cli failed")
-            }
-        };
-        Some(ShutdownRequest {
-            code,
-            reason: reason.into(),
-            grace_ms: 2000,
-        })
-    }
 }
 
 impl Broker {
@@ -189,43 +171,5 @@ impl Broker {
                 mirrored_count: 0,
             })),
         )
-    }
-
-    /// CLI-dispatch entry point. Drives the broker as in [`Broker::run`],
-    /// but invokes the named plugin's `cli` function before entering the
-    /// loop. Returns the exit code requested via `nefor.engine.shutdown`
-    /// (defaults to 0 if the cli returns naturally without calling exit
-    /// and broker shutdown happens via plugin disconnect / ctrl_c).
-    ///
-    /// Invocation ordering:
-    /// 1. Attach was already done by the caller (subprocess plugins
-    ///    spawned + transports wired).
-    /// 2. Call `invoke_cli(name, args)`. Synchronous. The cli function
-    ///    may register handlers via `nefor.bus.on_event`, send
-    ///    envelopes via `nefor.engine.send`, block on
-    ///    `nefor.io.read_line`, and finally call `nefor.engine.shutdown`.
-    /// 3. Drive the run loop. Any handlers registered by the cli
-    ///    function fire as plugin lines arrive; an `engine.shutdown` call
-    ///    (made by the cli itself or any handler) triggers shutdown.
-    pub async fn run_with_cli_dispatch(self, name: &str, args: &[String]) -> i32 {
-        // The cli function runs on the main thread, holding the Lua VM
-        // mutex. This is fine because the broker hasn't entered its run
-        // loop yet — plugin lines queue in inbound_rx and are processed
-        // once we drop into `run`.
-        let Some(host) = &self.embedded else {
-            tracing::error!("embedded CLI dispatch requires a Lua host");
-            return 1;
-        };
-        if let Some(request) = host.cli_shutdown_request(name, args) {
-            self.request_local_shutdown_if_unset(request);
-        }
-        let exit = self.requested_exit_code_handle();
-        let _ = self.run().await;
-        let (code, fired) = exit;
-        if fired.load(std::sync::atomic::Ordering::SeqCst) {
-            code.load(std::sync::atomic::Ordering::SeqCst)
-        } else {
-            0
-        }
     }
 }
