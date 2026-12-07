@@ -376,58 +376,50 @@ fn run_owner(
         let tail = boot_requests.clone();
         let tail_next = Arc::clone(&next);
         let live_tail = Arc::clone(&append);
-        install_bus_with_attachment(
-            &lua,
-            &nefor,
-            Arc::clone(&subscriptions),
-            move |lua, historical| {
-                match lua.app_data_ref::<SubscriptionPhase>().as_deref() {
-                    Some(SubscriptionPhase::Live) if !historical => {
-                        let message = match live_tail
-                            .log_tail_blocking(Instant::now() + append_budget)
-                        {
-                            Ok(Ok(LogTailAdmission::Attached { through })) => return Ok(through),
-                            Ok(Ok(LogTailAdmission::ReplayIncomplete)) => {
-                                "log-tail attachment refused: replay incomplete".into()
-                            }
-                            Ok(Ok(LogTailAdmission::InvalidRequest)) => {
-                                "log-tail attachment refused: invalid request".into()
-                            }
-                            Ok(Err(reason)) => {
-                                format!("log-tail attachment outcome unknown: {}", reason.as_str())
-                            }
-                            Err(error) => format!("log-tail attachment not submitted: {error}"),
-                        };
-                        return Err(mlua::Error::runtime(message));
-                    }
-                    Some(SubscriptionPhase::Live) => {
-                        return Err(mlua::Error::runtime(
-                            "log-tail attachment not submitted: folds register during config boot",
-                        ))
-                    }
-                    Some(SubscriptionPhase::Snapshot) => {
-                        return Err(mlua::Error::runtime(
-                            "log-tail attachment not submitted: snapshot delivery incomplete",
-                        ))
-                    }
-                    None => {} // init.lua, before boot-ready
+        install_bus_with_attachment(&lua, &nefor, Arc::clone(&subscriptions), move |lua| {
+            match lua.app_data_ref::<SubscriptionPhase>().as_deref() {
+                // A fold started late catches up from the local mirror
+                // like an ordinary subscriber (principle 21); both attach
+                // at the broker's live tail.
+                Some(SubscriptionPhase::Live) => {
+                    let message = match live_tail.log_tail_blocking(Instant::now() + append_budget)
+                    {
+                        Ok(Ok(LogTailAdmission::Attached { through })) => return Ok(through),
+                        Ok(Ok(LogTailAdmission::ReplayIncomplete)) => {
+                            "log-tail attachment refused: replay incomplete".into()
+                        }
+                        Ok(Ok(LogTailAdmission::InvalidRequest)) => {
+                            "log-tail attachment refused: invalid request".into()
+                        }
+                        Ok(Err(reason)) => {
+                            format!("log-tail attachment outcome unknown: {}", reason.as_str())
+                        }
+                        Err(error) => format!("log-tail attachment not submitted: {error}"),
+                    };
+                    return Err(mlua::Error::runtime(message));
                 }
-                let (reply, result) = oneshot::channel();
-                submit_boot(
-                    &tail,
-                    &tail_next,
-                    append_budget,
-                    "log-tail attachment",
-                    BootReply::LogTail(reply),
-                    |id| LogTailRequest { request_id: id }.encode(),
-                )?;
-                result.blocking_recv().map_err(|_| {
-                    mlua::Error::runtime(
-                        "log-tail attachment outcome unknown: no matching boot receipt",
-                    )
-                })
-            },
-        )?;
+                Some(SubscriptionPhase::Snapshot) => {
+                    return Err(mlua::Error::runtime(
+                        "log-tail attachment not submitted: snapshot delivery incomplete",
+                    ))
+                }
+                None => {} // init.lua, before boot-ready
+            }
+            let (reply, result) = oneshot::channel();
+            submit_boot(
+                &tail,
+                &tail_next,
+                append_budget,
+                "log-tail attachment",
+                BootReply::LogTail(reply),
+                |id| LogTailRequest { request_id: id }.encode(),
+            )?;
+            result.blocking_recv().map_err(|_| {
+                mlua::Error::runtime(
+                    "log-tail attachment outcome unknown: no matching boot receipt",
+                )
+            })
+        })?;
         install_boot_plugins(&lua, &nefor, move |name, command, terminal| {
             let (reply, result) = oneshot::channel();
             submit_boot(
