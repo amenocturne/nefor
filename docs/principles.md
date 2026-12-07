@@ -38,6 +38,14 @@ Small tools, composed with clear interfaces, over monoliths with configuration s
 
 When tempted to add just one more thing to the engine: write a plugin or Lua library instead.
 
+### The engine carries, configuration limits
+
+The engine moves data losslessly and imposes no load policy of its own. It doesn't drop messages, cap queues, or kill a peer for being slow or loud. Running out of memory or CPU is an acceptable way to fail; silently losing a message is not. When something falls behind, the engine reports it and doesn't punish it.
+
+Our data rates are moderate, and we design for that, not for floods that a sane configuration never produces. When the honest answer to "what if it doesn't fit?" is "it should fit", say so loudly and stop. Tsoding once handled data that didn't fit in memory with an assert that read, roughly, "Lol, buy more RAM". That's an honest answer. A clever fallback that quietly drops data isn't.
+
+Limits belong to configuration. A component of nefor that needs a bound, such as a tool output size or a context budget, takes it from configuration, or exposes it as a parameter that configuration sets. A configuration that floods the bus is a configuration problem: if your wheels fly off at high rpm, that's your build, not the engine. Like `tree /` in a shell, a request runs until it's done, and asking for less is the caller's choice.
+
 ### YAGNI on speculative design
 
 Build only what the current problem requires. Do not design public docs around hypothetical future transports, protocol suites, or compatibility layers until they ship.
