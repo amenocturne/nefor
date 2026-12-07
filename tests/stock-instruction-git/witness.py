@@ -47,8 +47,8 @@ sandbox.write_text('(version 1)\n(allow default)\n(deny network*)\n'
                    '(allow network* (local unix-socket))\n(allow network* (remote unix-socket))\n')
 run_local = ['/usr/bin/sandbox-exec', '-f', sandbox]
 
-# Prepare from actual local artifacts; neither the staged stock init nor its
-# prepared-package verifier is replaced by the fixture.
+# Install the packages from actual local artifacts; the staged stock init is
+# not replaced by the fixture.
 packages = area / 'material/packages'
 runtime = packages / f'nefor/commit-{revision}'
 for folder in ('lua', 'mag'):
@@ -58,22 +58,15 @@ for folder in (root / 'plugins').glob('*/lua'):
 da = packages / 'da/tag-v0%2e3%2e0/bin/da'
 da.parent.mkdir(parents=True)
 shutil.copy2(classifier, da)
-preparer = area / 'preparer'
-preparer.mkdir()
-(preparer / 'init.lua').write_text('''local root = os.getenv("FIXTURE_EXAMPLE") .. "/config/"
-local prepared = dofile(root .. "prepared_packages.lua")
-local specs = dofile(root .. "packages.lua")
-assert(prepared.publish(prepared.select(nefor.fs.data_root(), specs), specs))
-os.exit(0)
-''')
+loader = area / 'material/package-loader' / f'commit-{revision}/package-loader'
+loader.mkdir(parents=True)
+shutil.copy2(root / 'package-loader/load.lua', loader)
 home = area / 'home'
 home.mkdir()
 env = dict(HOME=str(home), PATH='/usr/bin:/bin', TMPDIR=str(area), LANG='C',
            LC_ALL='C', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
            NEFOR_DEFAULT_PROVIDER='mock-plugin', NEFOR_DEFAULT_MODEL='mock-model',
            NEFOR_LUA_DEPENDENCIES_ROOT=str(lua_deps), FIXTURE_EXAMPLE=str(example))
-subprocess.run([*run_local, bin_dir / 'nefor', '--config', preparer, '--data-dir', area / 'material'],
-               cwd=area, env=env, check=True, timeout=15)
 
 
 def git(*args):
@@ -106,6 +99,7 @@ def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
     folder.mkdir()
     data = folder / 'data'
     shutil.copytree(packages, data / 'packages')
+    shutil.copytree(area / 'material/package-loader', data / 'package-loader')
     trace = folder / 'wire'
     environment = dict(env, FIXTURE_TRACE=str(trace), NEFOR_LOG_FILE=str(folder / 'nefor.log'))
     if live:

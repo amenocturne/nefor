@@ -180,14 +180,6 @@ function flowEnv(flow: Flow, root: string, staged: { config: string; localDa: st
   const [home, data, sessions, workspace, temp] =
     ["home", "data", "sessions", "workspace", "tmp"].map(name => join(root, name));
   for (const dir of [home, data, sessions, workspace, temp]) mkdirSync(dir, { recursive: true });
-  // The broker classifies commands only with the attested da from a prepared data root.
-  const attested = join(data, "packages/da/tag-v0%2e3%2e0/bin");
-  if (!existsSync(join(attested, "da"))) {
-    mkdirSync(attested, { recursive: true });
-    copyFileSync(settings.da, join(attested, "da"));
-    chmodSync(join(attested, "da"), 0o755);
-    writeFileSync(join(data, "packages/prepared.lock"), "");
-  }
   const provider = join(flow.dir, "provider.lua");
   const mock = existsSync(provider) ? provider : join(config, "mock-provider/init.lua");
   return {

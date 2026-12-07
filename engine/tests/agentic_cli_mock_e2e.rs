@@ -117,32 +117,24 @@ fn run_inner(
             .unwrap()
             .success());
     }
-    // The broker classifies commands only with the attested da release from
-    // a prepared data root, so every run uses the real binary. The example
-    // agent's dev package loader still resolves its own `da` package.
+    // The config names the classifier it uses: the real da, from a local
+    // package directory instead of its pinned release.
     let real = std::env::var_os("NEFOR_TEST_REAL_DA")
-        .expect("set NEFOR_TEST_REAL_DA to the attested da 0.3.0 executable");
+        .expect("set NEFOR_TEST_REAL_DA to the da 0.3.0 executable");
     let da = dir.join("da-fixture/bin");
     std::fs::create_dir_all(&da).unwrap();
     let classifier = da.join("da");
     let _ = std::fs::remove_file(&classifier);
     std::os::unix::fs::symlink(&real, &classifier).unwrap();
-    let packages = dir.join("data/nefor/packages");
-    let attested = packages.join("da/tag-v0%2e3%2e0/bin/da");
-    if !attested.exists() {
-        std::fs::create_dir_all(attested.parent().unwrap()).unwrap();
-        std::fs::copy(&real, &attested).unwrap();
-        std::fs::write(packages.join("prepared.lock"), "").unwrap();
-    }
-    // Match the flow fixtures: substitute only the copied classifier's source.
-    let packages = dir.join("fixture-config/config/packages.lua");
-    let source = std::fs::read_to_string(&packages).unwrap();
-    let marker = r#"da = { name = "da","#;
+    // Match the flow fixtures: install da from the local directory.
+    let init = dir.join("fixture-config/init.lua");
+    let source = std::fs::read_to_string(&init).unwrap();
+    let marker = r#"nefor = env_path("NEFOR_DEV_DIR"),"#;
     let fixture = serde_json::to_string(&dir.join("da-fixture")).unwrap();
-    let local = format!("{marker} dev = {fixture},");
+    let local = format!("{marker} da = {fixture},");
     if !source.contains(&local) {
         assert_eq!(source.matches(marker).count(), 1);
-        std::fs::write(packages, source.replace(marker, &local)).unwrap();
+        std::fs::write(init, source.replace(marker, &local)).unwrap();
     }
     // Keep the fixture isolated while passing through the prepared native Lua tree.
     let lua_dependencies = std::env::var_os("NEFOR_LUA_DEPENDENCIES_ROOT")

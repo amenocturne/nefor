@@ -37,10 +37,7 @@ PY
 launch() {
   local work=$1 boot_model=$2; shift 2
   mkdir -p "$work"/{home,sessions,cache,config}
-  # The broker classifies commands only with the attested da from a prepared data root.
-  mkdir -p "$work/data/packages/da/tag-v0%2e3%2e0/bin"
-  cp -L "$NEFOR_FLOW_DA_LINK" "$work/data/packages/da/tag-v0%2e3%2e0/bin/da"
-  : > "$work/data/packages/prepared.lock"
+  mkdir -p "$work/data"
   (cd "$work"; HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
     XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state" NEFOR_DATA_DIR="$work/data" \
     NEFOR_DEFAULT_MODEL="$boot_model" NEFOR_SESSIONS_DIR="$work/sessions" "$NEFOR_FLOW_BIN" \

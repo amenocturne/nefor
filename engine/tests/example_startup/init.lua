@@ -7,7 +7,11 @@ local read = dofile
 function dofile(path)
   local value = read(path)
   if path == NEFOR_CONFIG_DIR .. "/config/packages.lua" then
-    value.da.dev = assert(os.getenv("CARGO_TARGET_DIR"))
+    local specs = value
+    value = function(checkouts)
+      checkouts.da = assert(os.getenv("CARGO_TARGET_DIR"))
+      return specs(checkouts)
+    end
   end
   return value
 end

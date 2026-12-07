@@ -3,7 +3,12 @@ local fs = nefor.fs
 local M = {}
 
 function M.run(argv, cwd)
-  local result, err = nefor.engine.exec(argv, { cwd = cwd })
+  local ran, result, err = pcall(nefor.engine.exec, argv, { cwd = cwd })
+  if not ran then
+    -- The standalone executor runs subprocesses only while preparing packages.
+    return { stdout = "", stderr = tostring(result)
+      .. "\nA package is missing. Install it with 'nefor run --prepare-packages'." }
+  end
   -- Startup and the Git loader inspect the host result, even on failure.
   return result or { stdout = "", stderr = err }
 end

@@ -31,14 +31,15 @@ OS-enforced containment of arbitrary descendants is deferred to the
 post-overhaul freeze-and-thaw follow-up; this is not a promise of whole-tree
 termination or a change to the Lua process APIs.
 
-The example composition keeps package preparation outside the recoverable
-generation. [Private package boot](../examples/nefor-agent/docs/installation.md#compatibility)
-verifies local prepared material without fetching, building, or falling back to
-the ordinary package loader inside the executor. On Apple Silicon the
-standalone broker attests the pinned `da` package member before starting the
-stock child. The stock validator sends only exact command bytes and a fixed
-policy preset on the live private connection; it does not run the input or
-fall back to the embedded classifier adapter. Classification waits off the Lua
+The example composition keeps package installation outside the recoverable
+generation: inside the executor the package loader only finds installed
+packages, and a missing one stops startup
+([installation](../examples/nefor-agent/docs/installation.md#compatibility)).
+The broker knows nothing about which classifier the config uses. The stock
+validator sends the classifier command it names (program and flags) and the
+exact command bytes on the live private connection; the broker runs that
+command with those bytes on stdin and reports its exit status as the verdict
+(0 approves, 1 defers, 2 denies). It never runs the input itself. Classification waits off the Lua
 owner, is not replayed or journaled, and the broker observes its direct child
 wait on cancellation or loss. This does not track arbitrary native effects or
 change the ordinary embedded route.
@@ -289,13 +290,14 @@ string, never a fabricated exit code.
 ## Example agent packages
 
 The example agent compares the engine's full build commit with the exact nefor pin
-stamped into the installed config, or with checkout HEAD under `NEFOR_DEV_DIR`.
+stamped into the installed config, or with the checkout's HEAD when
+`init.lua` installs nefor from a local checkout (`NEFOR_DEV_DIR`).
 An unstamped engine or a commit mismatch stops startup before cloning.
 It then clones the pinned Git loader if missing and loads one nefor package
 (Lua, plugin executables and MAG) plus `da`. Builds are declared in the example agent's
 `config/packages.lua`. Nothing updates on startup and no lockfile is written.
 `nefor run --prepare-packages` uses the same path but exits before actors start.
-Clone and build progress goes to stderr; cached and development checkouts are quiet.
+Clone and build progress goes to stderr; cached packages and local checkouts are quiet.
 
 The previous `lua/nefor-pm` loader and its native Lua tree remain for other
 compositions and existing distribution tooling; the example agent no longer loads
@@ -713,9 +715,10 @@ processes created by trusted native modules themselves are outside tracked
 recovery accounting. Standalone compositions that do not opt in retain the
 legacy synchronous calls; a completed report in that mode does not establish
 coverage of those calls. The stock standalone composition selects refusal before
-loading package helpers. It verifies already-prepared packages using native file
-operations, resolves instruction scope through the managed Git peer, and uses the
-broker-owned classifier. Package preparation remains outside the standalone host.
+loading package helpers. It loads installed packages using native file
+operations (a missing one stops startup), resolves instruction scope through
+the managed Git peer, and asks the broker to run the classifier command it
+names. Package preparation (`--prepare-packages`) runs without the refusal.
 The embedded and raw routes retain their existing behavior.
 
 The M7 recovery path is replacement-only, not freeze/thaw of a live Lua VM or

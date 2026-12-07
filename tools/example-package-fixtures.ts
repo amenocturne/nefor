@@ -15,9 +15,9 @@ export function localLoaderGit(repo: string) {
 }
 
 export function useLocalClassifier(config: string, classifier: string) {
-  const path = join(config, "config/packages.lua");
+  const path = join(config, "init.lua");
   const source = readFileSync(path, "utf8");
-  const marker = "da = { name = \"da\",";
+  const marker = "nefor = env_path(\"NEFOR_DEV_DIR\"),";
   if (source.split(marker).length !== 2) throw new Error("local da package fixture seam missing");
-  writeFileSync(path, source.replace(marker, `${marker} dev = ${JSON.stringify(classifier)},`));
+  writeFileSync(path, source.replace(marker, `${marker} da = ${JSON.stringify(classifier)},`));
 }

@@ -75,7 +75,7 @@ mv "$checkout/load.lua.saved" "$checkout/package-loader/load.lua"
 
 specs="$NEFOR_CONFIG_DIR/config/packages.lua"
 cp "$specs" packages.saved
-sed '/^  da = /d' packages.saved > "$specs"
+sed '/^    da = /d' packages.saved > "$specs"
 flow_assert F-startup-05 reject_prepare
 flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: Required example package missing: da' rejected.err
 flow_assert F-startup-05 reject

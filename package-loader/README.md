@@ -4,11 +4,11 @@ The example agent bootstraps this loader from an exact nefor repository commit.
 It checks the package commit against the engine before doing any installation.
 The loader has no engine version policy or native Lua dependencies.
 
-The caller chooses an absolute install root, supplies an ordered list of specs,
-and resolves any development preference to an absolute checkout path (`dev`).
-Every spec requires a non-empty `name` stable for that package. A selected
-development directory is used as-is, without Git, a pin, or a build. A Git
-spec also requires `repo` and
+The caller chooses an absolute install root and supplies an ordered list of
+specs. Every spec requires a non-empty `name` stable for that package. A spec
+is either a local directory (`path`, absolute), used as it is without Git, a
+pin, or a build, or a Git spec. The loader has no modes: which kind each
+package gets is the caller's choice. A Git spec also requires `repo` and
 `pin = { kind = "commit" | "tag", value = ... }`. Commits must be full object
 IDs; tags resolve in `refs/tags/` only. A commit must be available in a normal
 clone of the repository. Specs are trusted: the caller chooses a name suitable
@@ -30,10 +30,10 @@ cwd)` returns a captured process result with `code`, `stdout`, and `stderr`, or
 an empty temporary sibling of the install destination. `rename` and
 `remove_tree` return `true` on success. Filesystem errors return `nil, cause`.
 `host.progress(line)` receives plain lines only when an install or build starts.
-Cached installs and development directories are quiet. Successful loads return
+Cached installs and local directories are quiet. Successful loads return
 the selected paths and existing `lua`, `bin`, and `mag` directories in spec
 order; the caller decides how to use them. Failures return
 `nil, { code, message }`. The code identifies the failure category (`spec`,
-`dev`, `filesystem`, `git`, or `build`); the message includes the package when
+`path`, `filesystem`, `git`, or `build`); the message includes the package when
 known, the failed operation, and the cause, including any captured command
 output. A missing name or Git pin returns a `spec` error without raising.

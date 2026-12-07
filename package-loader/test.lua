@@ -59,7 +59,7 @@ exit 23
   local commit_spec = { name = name, repo = repo, pin = { kind = "commit", value = commit },
     build = { "sh", "./build.sh" } }
   local tag_spec = { name = "tag", repo = repo, pin = { kind = "tag", value = "release/V1" } }
-  local dev_spec = { name = "dev", dev = repo, build = function() error("dev must not build") end }
+  local dev_spec = { name = "dev", path = repo, build = function() error("a local directory must not build") end }
   local specs = { commit_spec, tag_spec, dev_spec }
   local packages, err = load(root, specs, host)
   assert(packages, err and err.message)

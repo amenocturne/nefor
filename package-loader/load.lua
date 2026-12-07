@@ -80,13 +80,13 @@ local function cache_path(root, spec)
 end
 
 local function select_checkout(root, host, spec)
-  if spec.dev then
-    local kind, err = host.fs.kind(spec.dev)
-    if not kind then return nil, failure(spec, "filesystem", "inspect dev checkout", err) end
+  if spec.path then
+    local kind, err = host.fs.kind(spec.path)
+    if not kind then return nil, failure(spec, "filesystem", "inspect local directory", err) end
     if kind ~= "directory" then
-      return nil, failure(spec, "dev", "select checkout", "not a directory: " .. spec.dev)
+      return nil, failure(spec, "path", "select local directory", "not a directory: " .. spec.path)
     end
-    return spec.dev
+    return spec.path
   end
 
   local path, err = cache_path(root, spec)

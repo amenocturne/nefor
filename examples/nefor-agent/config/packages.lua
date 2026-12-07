@@ -1,4 +1,11 @@
--- The checkout is selected by NEFOR_DEV_DIR. Packaging stamps only its copy.
+-- The packages this example needs, each pinned to an exact commit or tag.
+-- The pins are the whole record of what is installed: there is no lock file.
+-- Updating a package is changing its pin here. Packaging stamps the nefor
+-- commit into its copy of this file.
+--
+-- Each package can be installed two ways: from its pinned remote, or from a
+-- local directory used as it is (a checkout you are working on). `package`
+-- below picks one; init.lua passes the local directories it wants used.
 local nefor_commit = nil -- installed nefor commit
 local nefor_layout = "distribution" -- installed executable layout
 local nefor_repo = "https://github.com/amenocturne/nefor.git"
@@ -37,9 +44,17 @@ local function build_da(dir, run)
   ]=], "build-da", url, release[2], da_version })
 end
 
-return {
-  executable_layout = nefor_layout,
-  classifier_version = da_version,
-  nefor = { name = "nefor", repo = nefor_repo, pin = { kind = "commit", value = nefor_commit } },
-  da = { name = "da", repo = "https://github.com/amenocturne/da.git", pin = { kind = "tag", value = "v" .. da_version }, build = build_da },
-}
+-- The local directory when one is given, otherwise the pinned remote.
+local function package(pinned, checkout)
+  if checkout then return { name = pinned.name, path = checkout } end
+  return pinned
+end
+
+return function(checkouts)
+  return {
+    executable_layout = nefor_layout,
+    classifier_version = da_version,
+    nefor = package({ name = "nefor", repo = nefor_repo, pin = { kind = "commit", value = nefor_commit } }, checkouts.nefor),
+    da = package({ name = "da", repo = "https://github.com/amenocturne/da.git", pin = { kind = "tag", value = "v" .. da_version }, build = build_da }, checkouts.da),
+  }
+end

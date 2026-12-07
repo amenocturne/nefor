@@ -34,6 +34,18 @@ local startup
 local lead_workflow
 local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 
+-- Where packages come from (config/packages.lua). A package listed here is
+-- installed from that local directory, as it is, instead of its pinned
+-- remote. NEFOR_DEV_DIR names a nefor checkout to develop against; every
+-- other package stays pinned.
+local function env_path(name)
+  local value = os.getenv(name)
+  if value ~= "" then return value end
+end
+local PACKAGE_CHECKOUTS = {
+  nefor = env_path("NEFOR_DEV_DIR"),
+}
+
 -- Defer duplicate MAG tool-feedback snapshots only when the current session
 -- writer can prove it saved the feedback. Set NEFOR_DEFER_STOCK_TOOL_FEEDBACK=0
 -- to write every snapshot eagerly. The standalone MAG kernel reads the same switch.
@@ -187,105 +199,68 @@ local function stop_startup(err, status)
   os.exit(status or 2)
 end
 
--- Resolve the pinned Nefor runtime and command classifier.
+-- Resolve the Nefor runtime and command classifier (config/packages.lua).
 local host = dofile(EXAMPLE_ROOT .. "/config/package_host.lua")
-local specs = dofile(EXAMPLE_ROOT .. "/config/packages.lua")
-local dev = os.getenv("NEFOR_DEV_DIR")
-if dev == "" then dev = nil end
-specs.nefor.dev = dev
+local specs = dofile(EXAMPLE_ROOT .. "/config/packages.lua")(PACKAGE_CHECKOUTS)
 local argv = nefor.runtime.argv
-local function prepared_error(message)
-  return stop_startup { code = "prepared_packages",
-    message = message .. ". Run 'nefor run --prepare-packages' for a fresh matching installation." }
-end
 
-local commit = specs.nefor.pin.value
-if not dev and not commit then
-  return stop_startup { code = "package_pin_missing", message = "Set NEFOR_DEV_DIR to the checkout or install a stamped example." }
+-- The engine and the nefor package run at the same commit: the pinned one,
+-- or a local checkout's own.
+local commit, advice
+local nefor_checkout = specs.nefor.path
+if nefor_checkout then
+  local head, head_err = host.head(nefor_checkout)
+  if not head then
+    return stop_startup { code = "dev_checkout", message = nefor_checkout .. ": " .. head_err }
+  end
+  commit, advice = head, "Rebuild the engine from " .. nefor_checkout .. "."
+else
+  commit, advice = specs.nefor.pin.value, "Install the matching engine and example agent together."
+  if not commit then
+    return stop_startup { code = "package_pin_missing", message = "Set NEFOR_DEV_DIR to the checkout or install a stamped example." }
+  end
 end
 local version = nefor.engine.version()
 local built_at = version:match("%-g(%x+)$") or version:match("^(%x+)$")
 if not built_at or (#built_at ~= 40 and #built_at ~= 64) then
-  local detail = dev and (". Rebuild the engine from the Git checkout at " .. dev .. " to stamp its commit.")
+  local detail = nefor_checkout and (". Rebuild the engine from the Git checkout at " .. nefor_checkout .. " to stamp its commit.")
     or ("; nefor package commit " .. commit .. ". Install a commit-stamped engine and its matching example agent together.")
   return stop_startup { code = "engine_commit_missing", message = "Engine " .. version .. " has no exact build commit" .. detail }
-end
-
-local advice = "Install the matching engine and example agent together."
-if dev then
-  local head, head_err = host.head(dev)
-  if not head then
-    return stop_startup { code = "dev_checkout", message = dev .. ": " .. head_err }
-  end
-  commit, advice = head, "Rebuild the engine from " .. dev .. "."
 end
 if built_at ~= commit then
   return stop_startup { code = "engine_and_package_differ",
     message = ("Engine %s; nefor package commit %s. %s"):format(version, commit, advice) }
 end
 
+-- Install what is missing and load the packages. The standalone executor
+-- runs no subprocesses after this point, so a launch with a package missing
+-- stops here; 'nefor run --prepare-packages' installs it ahead of time.
 local data = nefor.fs.data_root()
-local prepared, selection
--- Installed launches consume prepared packages; a development checkout and
--- package preparation run the loader.
-local consume_prepared = private_executor and not dev and not prepare_packages
-if consume_prepared or (prepare_packages and not dev) then
-  prepared = dofile(EXAMPLE_ROOT .. "/config/prepared_packages.lua")
-  selection = prepared.select(data, specs)
-end
-local runtime, classifier
-if consume_prepared then
-  local ok, err = prepared.verify(selection, specs)
-  if not ok then return prepared_error(err) end
-  runtime, classifier = selection.runtime, selection.classifier
+local loader
+if nefor_checkout then
+  local path = nefor_checkout .. "/package-loader/load.lua"
+  local chunk, err = loadfile(path)
+  if not chunk then return stop_startup { code = "package_bootstrap", message = err } end
+  loader = chunk()
+  if type(loader) ~= "function" then
+    return stop_startup { code = "package_bootstrap", message = path .. ": expected the loader function" }
+  end
 else
-  if selection then
-    if nefor.fs.exists(selection.lock) or nefor.fs.is_symlink(selection.lock) then
-      local ok, err = prepared.verify(selection, specs)
-      if not ok then return prepared_error(err) end
-      os.exit(0)
-    end
-    -- The ordinary loader reuses directories without verifying them. Never
-    -- turn such an unrecorded cache hit into trusted prepared material.
-    if nefor.fs.is_dir(selection.runtime.path) or nefor.fs.is_dir(selection.classifier.path) then
-      return prepared_error("Existing packages have no prepared lock")
-    end
-  end
-  local loader
-  if dev then
-    local path = dev .. "/package-loader/load.lua"
-    local chunk, err = loadfile(path)
-    if not chunk then return stop_startup { code = "package_bootstrap", message = err } end
-    loader = chunk()
-    if type(loader) ~= "function" then
-      return stop_startup { code = "package_bootstrap", message = path .. ": expected the loader function" }
-    end
-  else
-    local err
-    loader, err = host.bootstrap(data .. "/package-loader", specs.nefor.repo, commit)
-    if not loader then return stop_startup { code = "package_bootstrap", message = err } end
-  end
-  local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da }, host)
-  if package_err then return stop_startup(package_err) end
-  if not packages then
-    return stop_startup { code = "package_bootstrap", message = "Package loader returned no packages or error." }
-  end
-  runtime, classifier = table.unpack(packages)
-  if not runtime or not classifier then
-    local missing = not runtime and "nefor" or "da"
-    return stop_startup { code = "package_bootstrap", message = "Required example package missing: " .. missing }
-  end
-  if prepare_packages then
-    if selection then
-      if runtime.path ~= selection.runtime.path or classifier.path ~= selection.classifier.path then
-        return prepared_error("The loader selected a different package location")
-      end
-      local ok, err = prepared.publish(selection, specs)
-      if not ok then return prepared_error(err) end
-    end
-    os.exit(0)
-  end
+  local err
+  loader, err = host.bootstrap(data .. "/package-loader", specs.nefor.repo, commit)
+  if not loader then return stop_startup { code = "package_bootstrap", message = err } end
 end
+local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da }, host)
+if package_err then return stop_startup(package_err) end
+if not packages then
+  return stop_startup { code = "package_bootstrap", message = "Package loader returned no packages or error." }
+end
+local runtime, classifier = table.unpack(packages)
+if not runtime or not classifier then
+  local missing = not runtime and "nefor" or "da"
+  return stop_startup { code = "package_bootstrap", message = "Required example package missing: " .. missing }
+end
+if prepare_packages then os.exit(0) end
 local exposed, expose_err = host.expose(EXAMPLE_ROOT, runtime)
 if not exposed then return stop_startup(expose_err) end
 local startup_args = require("libs.startup")
@@ -323,12 +298,7 @@ local classifier_args = require("config.classifier")
 local NEFOR_ROOT, LUA_ROOT = runtime.path, runtime.roots.lua
 local function bin(name)
   local root, remedy
-  if dev then
-    local target = os.getenv("CARGO_TARGET_DIR")
-    if not target or target == "" then target = "target" end
-    if target:sub(1, 1) ~= "/" then target = dev .. "/" .. target end
-    root, remedy = target .. "/debug", "Build the checkout with 'just run' or 'just run-example'."
-  elseif specs.executable_layout == "user-install" then
+  if specs.executable_layout == "user-install" then
     local home = os.getenv("HOME")
     if not home or home:sub(1, 1) ~= "/" then
       return nil, { code = "nefor_executable_root", message = "The user install needs an absolute HOME to locate its installed plugins." }

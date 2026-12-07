@@ -24,21 +24,13 @@ verifies the classifier release archive and caches both under `<data-dir>/packag
 The classifier's Linux binaries require glibc 2.39 or newer; x86-64 also requires
 an x86-64-v3 CPU. Intel macOS is not a target for this classifier build.
 
-For the opt-in private source layout, installation runs the embedded
-`run --prepare-packages` before publishing the installation. On a fresh store
-this uses the same pinned loader and writes `packages/prepared.lock` atomically
-only after preparation succeeds. The lock binds the selected revisions and the
-bytes used from them: runtime Lua, MAG, plugin Lua trees and the classifier
-executable. It records local preparation; it is not a signature.
-
-The private Lua executor verifies this exact lock in process before exposing
-any of those package paths or starting the composition. It does not run the
-package loader, Git, the classifier executable, a downloader or a build as
-part of package boot. A missing lock, changed bytes or a missing executable
-stops that boot; prepare a fresh matching installation outside the executor.
-An ordinary cache without the lock is not considered prepared. This check is
-selected by the executor role, not by a frontend socket argument; ordinary
-direct and embedded runs still use the ordinary loader.
+The pins in `config/packages.lua` are the whole record of what is installed;
+there is no lock file. Under the standalone Lua executor, the config runs no
+subprocess once startup begins, so a launch whose packages are missing stops
+with a message saying so. `nefor run --prepare-packages` installs them ahead of
+time with the same loader; the source installer runs it before publishing the
+installation. Installed packages are used as they are, without checking that
+their files have not changed.
 
 The repository includes a Nix flake and Home Manager module, but this route is
 **experimental**: it is not part of the release artifact matrix or the primary
@@ -141,10 +133,11 @@ nefor --config /path/to/config --data-dir /path/to/data \
 
 `NEFOR_LOG_STDERR` takes precedence over every file choice. Explicit file paths are used as selected, including relative paths; the engine creates their parent directories and does not relocate them under the data directory.
 
-`NEFOR_DEV_DIR` is a deliberate live-checkout override used by `just run`, not a
-normal installed-user setting. Once the engine commit matches checkout HEAD,
-the example agent loads `package-loader/load.lua` from that checkout without cloning
-Nefor. Installed distributions may set
+`NEFOR_DEV_DIR` is read at the top of the example's `init.lua`: it names a
+nefor checkout to install nefor from instead of the pinned commit, which is
+how `just run` develops against this repository. Other packages stay pinned.
+Once the engine commit matches checkout HEAD, the example agent loads
+`package-loader/load.lua` from that checkout without cloning Nefor. Installed distributions may set
 `NEFOR_RUNTIME_ROOT` to their immutable runtime checkout.
 
 The engine writes aggregate logs to `<data-dir>/logs/nefor.log` by default.
