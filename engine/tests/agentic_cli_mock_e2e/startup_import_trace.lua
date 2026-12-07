@@ -1,4 +1,8 @@
--- Test-only observation of the staged composition's actual IDs and bus.
+-- Test-only observation of the staged composition's actual IDs and bus,
+-- installed through the example's fixture hook at the session opening.
+return function(phase, value)
+if phase ~= "session-opening" then return value end
+local startup_request_id, resume_id = value.request_id, value.resume_id
 local function trace_opening(body)
   local file = assert(io.open("startup-import-trace.jsonl", "a"))
   assert(file:write(nefor.json.encode(body), "\n"))
@@ -31,3 +35,5 @@ nefor.bus.on_fold(function(entry)
     end)
   end
 end)
+return value
+end

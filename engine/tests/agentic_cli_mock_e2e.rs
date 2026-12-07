@@ -4730,12 +4730,34 @@ fn detached_worker_result_does_not_stop_the_lead() {
 fn stage_example_cold_import(dir: &Path) {
     stage_provider_history_cold_import(dir, true);
 
-    let init = dir.join("fixture-config/init.lua");
-    let source = fs::read_to_string(&init).unwrap();
-    let import = "  return sessions.init_import(startup.session_id, startup_request_id, resume_id, conversation_manager.validate_import)";
-    assert_eq!(source.matches(import).count(), 1);
-    let trace = include_str!("agentic_cli_mock_e2e/startup_import_trace.lua");
-    fs::write(init, source.replace(import, &format!("{trace}\n{import}"))).unwrap();
+    // Observe the opening through the example's fixture hook, keeping any
+    // fixture the test already staged.
+    let config = dir.join("fixture-config");
+    let fixture = config.join("test-fixture.lua");
+    let inner = config.join("test-fixture-inner.lua");
+    if fs::read_to_string(&fixture).is_ok_and(|text| text.contains("startup-import-trace")) {
+        return; // Already staged for this directory.
+    }
+    let inner_hook = if fixture.exists() {
+        fs::rename(&fixture, &inner).unwrap();
+        format!("assert(loadfile({inner:?}))()")
+    } else {
+        "function(_, value) return value end".to_owned()
+    };
+    let trace = config.join("startup-import-trace.lua");
+    fs::write(
+        &trace,
+        include_str!("agentic_cli_mock_e2e/startup_import_trace.lua"),
+    )
+    .unwrap();
+    fs::write(
+        &fixture,
+        format!(
+            "local inner = {inner_hook}\nlocal trace = assert(loadfile({trace:?}))()\n\
+             return function(phase, value) return trace(phase, inner(phase, value)) end\n"
+        ),
+    )
+    .unwrap();
 }
 
 #[test]

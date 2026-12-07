@@ -1238,6 +1238,12 @@ local function open_and_activate()
   end
 end
 
+-- A repository fixture can observe the opening from its first row.
+local opening_ok, opening_err = pcall(require("config.fixture").run, "session-opening",
+  { request_id = startup_request_id, resume_id = resume_id })
+if not opening_ok then
+  return stop_startup { code = "example_fixture_failed", message = tostring(opening_err) }
+end
 if not git_startup then
   open_and_activate()
 elseif import_before_declarations then
