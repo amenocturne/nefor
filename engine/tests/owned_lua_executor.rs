@@ -62,21 +62,18 @@ mod unix {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             match std::env::args().nth(1).as_deref() {
                 Some("owned-child-committed") => {
-                    assert!(matches!(child(include_str!("owned_lua_executor/committed.lua"), Duration::from_secs(4)).await, LuaExecutorEnd::CallbackStopped));
+                    assert!(matches!(child(include_str!("owned_lua_executor/committed.lua")).await, LuaExecutorEnd::CallbackStopped));
                     // Fixture status only; exercise a real nonzero OS wait fact.
                     std::process::exit(23);
                 }
 Some("owned-child-stalled") => std::future::pending::<()>().await,
-Some("owned-child-deadline") => {
-                    assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua"), Duration::from_millis(500)).await, LuaExecutorEnd::CallbackStopped));
-                }
                 Some("owned-child-eof") => {
-                    assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua"), Duration::from_secs(4)).await, LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof))));
+                    assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua")).await, LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof))));
                 }
                 Some(mode @ ("owned-child-blocked" | "owned-child-blocked-eof")) => {
                     let directory = std::env::args().nth(2).unwrap();
                     let source = format!("gate_dir = {}\n{}", json!(directory), include_str!("owned_lua_executor/blocked.lua"));
-                    let end = child(&source, Duration::from_secs(4)).await;
+                    let end = child(&source).await;
                     if mode == "owned-child-blocked-eof" {
                         assert!(matches!(end, LuaExecutorEnd::OwnerUnresponsive(StdioEnd::Read(ReaderEnd::Eof))));
                         std::process::exit(24);
@@ -85,18 +82,11 @@ Some("owned-child-deadline") => {
                 }
                 Some("owned-child-raw") => {
                     let source = format!("{RAW_API}\n{}", include_str!("owned_lua_executor/raw_child.lua"));
-                    assert!(matches!(child(&source, Duration::from_secs(8)).await, LuaExecutorEnd::CallbackStopped));
+                    assert!(matches!(child(&source).await, LuaExecutorEnd::CallbackStopped));
                 }
-                Some(mode @ ("owned-child-raw-deadline" | "owned-child-raw-eof")) => {
-                    let eof = mode.ends_with("eof");
-                    let reason = if eof { "disconnected" } else { "deadline" };
-                    let source = format!("local expected_reason = {reason:?}\n{}", include_str!("owned_lua_executor/raw_unknown.lua"));
-                    let end = child(&source, if eof { Duration::from_secs(4) } else { Duration::from_millis(500) }).await;
-                    if eof {
-                        assert!(matches!(end, LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof))));
-                    } else {
-                        assert!(matches!(end, LuaExecutorEnd::CallbackStopped));
-                    }
+                Some("owned-child-raw-eof") => {
+                    let source = format!("local expected_reason = \"disconnected\"\n{}", include_str!("owned_lua_executor/raw_unknown.lua"));
+                    assert!(matches!(child(&source).await, LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof))));
                 }
                 Some("owned-delivery-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
@@ -251,7 +241,7 @@ Some("owned-child-deadline") => {
                         timeout(TEST_LIMIT, config_boot(mode)).await.expect("config boot did not settle");
                         println!("ok: owned config boot ({mode})");
                     }
-                    for mode in ["tail-eof", "tail-timeout"] {
+                    for mode in ["tail-eof"] {
                         timeout(TEST_LIMIT, missing_tail_receipt(mode)).await.expect("attachment did not settle");
                         println!("ok: {mode} leaves attachment unknown, with no retry or readiness");
                     }
@@ -265,7 +255,7 @@ Some("owned-child-deadline") => {
                     timeout(TEST_LIMIT, real_mag_exit()).await.expect("MAG exit fold did not settle");
                     println!("ok: lead-workflow folds a MAG terminal before that peer's clean exit and loses authority once");
                     println!("ok: live attachment catches up identical occurrences at their canonical cutoffs");
-                    for mode in ["subscription-refused", "subscription-timeout", "subscription-eof"] {
+                    for mode in ["subscription-refused", "subscription-eof"] {
                         timeout(TEST_LIMIT, unconfirmed_live_subscription(mode)).await.expect("live attachment outcome did not settle");
                         println!("ok: {mode} did not install a handler or retry");
                     }
@@ -274,7 +264,7 @@ Some("owned-child-deadline") => {
                     println!("ok: owned Lua requested shutdown and reaped its native child; receipt, OS waits and drain are separate");
                     timeout(TEST_LIMIT, native_cleanup_after_eof()).await.expect("detached native cleanup on EOF did not settle");
                     println!("ok: detached Lua cooperatively stops and reaps its owned native child on EOF");
-                    for mode in ["shutdown-timeout", "shutdown-eof"] {
+                    for mode in ["shutdown-eof"] {
                         timeout(TEST_LIMIT, missing_shutdown_reply(mode)).await.expect("unconfirmed shutdown did not settle");
                         println!("ok: {mode} leaves shutdown unknown, with no retry");
                     }
@@ -286,16 +276,14 @@ Some("owned-child-deadline") => {
                     println!("ok: real detached Lua sees live membership and OS exit without an embedded host");
                     timeout(TEST_LIMIT, real_directed_delivery()).await.expect("directed admission did not settle");
                     println!("ok: real Lua directed single/batch, typed refusals, exact peer bytes and no delivery rows");
-                    for mode in ["delivery-controlled", "delivery-eof", "delivery-timeout"] {
+                    for mode in ["delivery-controlled", "delivery-eof"] {
                         timeout(TEST_LIMIT, controlled_directed_delivery(mode)).await.expect("controlled delivery did not settle");
                         println!("ok: {mode} correlates only actual outcomes, without retry or callback reentry");
                     }
                     timeout(TEST_LIMIT, raw_send_parity()).await.expect("raw send parity did not finish");
                     println!("ok: same embedded and detached Lua send contract, ordered rows and exact targeted bytes");
-                    for eof in [false, true] {
-                        timeout(TEST_LIMIT, raw_unknown(eof)).await.expect("unconfirmed raw send did not finish");
-                        println!("ok: missing raw receipt (eof={eof}) raises unknown after one submission");
-                    }
+                    timeout(TEST_LIMIT, raw_unknown()).await.expect("unconfirmed raw send did not finish");
+                    println!("ok: missing raw receipt raises unknown after one submission");
                     timeout(TEST_LIMIT, blocked_callback(false)).await.expect("blocked Lua prevented pipe progress");
                     println!("ok: real stdio advanced while synchronous Lua exec was blocked; callbacks ran in order after settlement");
                     timeout(TEST_LIMIT, blocked_callback(true)).await.expect("blocked Lua prevented EOF shutdown");
@@ -304,7 +292,7 @@ Some("owned-child-deadline") => {
                     println!("ok: owned Lua child, authoritative row, ordered history/live, OS status and drain");
                     timeout(TEST_LIMIT, stalled_pipe()).await.expect("stalled child was not reaped");
                     println!("ok: blocked replay pipe is waited for, shutdown still ends it and actual wait reports signal");
-                    for (mode, reason) in [("owned-child-deadline", "deadline"), ("owned-child-eof", "disconnected")] {
+                    for (mode, reason) in [("owned-child-eof", "disconnected")] {
                         timeout(TEST_LIMIT, controlled_endpoint(mode, reason)).await.expect("endpoint and Lua child did not finish");
                         println!("ok: {reason} is unknown with one submission");
                     }
@@ -464,17 +452,6 @@ Some("owned-child-deadline") => {
                 ExecutorConfig {
                     data_dir: DataDir::new(dir.clone()),
                     engine_executable: "/bin/sh".into(),
-                    append_budget: if matches!(
-                        mode.as_str(),
-                        "tail-timeout"
-                            | "delivery-timeout"
-                            | "shutdown-timeout"
-                            | "subscription-timeout"
-                    ) {
-                        Duration::from_millis(500)
-                    } else {
-                        Duration::from_secs(2)
-                    },
                     shutdown_grace: Duration::from_millis(250),
                 },
             )
@@ -496,8 +473,6 @@ Some("owned-child-deadline") => {
             run(Box::pin(reader), Box::pin(writer)).await
         };
         match end {
-            Ok(LuaExecutorEnd::Transport(StdioEnd::BootRequestDeadline))
-                if mode == "tail-timeout" => {}
             Ok(LuaExecutorEnd::ShutdownFinished)
                 if mode == "shutdown-real" || mode.starts_with("drain-action-") => {}
             Ok(LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof)))
@@ -1645,9 +1620,6 @@ Some("owned-child-deadline") => {
                 .await
                 .unwrap();
         }
-        if mode == "shutdown-timeout" {
-            wait_for_marker(dir.path(), "unknown").await;
-        }
         drop(writer);
         assert_eq!(
             reads.next_line().await.unwrap(),
@@ -2256,7 +2228,7 @@ Some("owned-child-deadline") => {
         }
     }
 
-    async fn child(source: &str, budget: Duration) -> LuaExecutorEnd {
+    async fn child(source: &str) -> LuaExecutorEnd {
         // Unlike Tokio's blocking stdio adapters, a quiet pipe here is
         // pollable and cannot keep the child runtime alive on teardown.
         let reader =
@@ -2279,7 +2251,6 @@ Some("owned-child-deadline") => {
                 data_dir: DataDir::new(dir.path().into()),
                 // A fixture identity deliberately distinct from the Lua child's executable.
                 engine_executable: "/bin/sh".into(),
-                append_budget: budget,
                 shutdown_grace: Duration::from_secs(1),
             },
         )
@@ -2413,24 +2384,18 @@ Some("owned-child-deadline") => {
         }
     }
 
-    async fn raw_unknown(eof: bool) {
+    async fn raw_unknown() {
         let spec = PluginSpec {
             name: name("controlled-raw"),
             terminal: TerminalMode::Detached,
-            command: argv(if eof {
-                "owned-child-raw-eof"
-            } else {
-                "owned-child-raw-deadline"
-            }),
+            command: argv("owned-child-raw-eof"),
         };
         let transport = spawn_plugin(&spec).unwrap();
         let _terminate = transport.terminate;
         let mut reads = BufReader::new(transport.reader).lines();
-        let mut writer = Some(transport.writer);
+        let mut writer = transport.writer;
         let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
         writer
-            .as_mut()
-            .unwrap()
             .write_all(format!("{marker}\n").as_bytes())
             .await
             .unwrap();
@@ -2443,9 +2408,7 @@ Some("owned-child-deadline") => {
                 "raw": {"payload": "exact  bytes", "target": "peer"}
             })
         );
-        if eof {
-            drop(writer.take());
-        }
+        drop(writer);
         assert_eq!(reads.next_line().await.unwrap(), None, "no retry");
         assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
     }
@@ -2733,8 +2696,8 @@ Some("owned-child-deadline") => {
         let _terminate = transport.terminate;
         let mut reads = BufReader::new(transport.reader).lines();
         let mut writes = transport.writer;
-        let through = usize::from(reason != "deadline");
-        if through == 1 {
+        let through = 1;
+        {
             // Make the last valid snapshot position depend on what was read,
             // not on the marker itself.
             let history = log_delivery(json!({"phase": "historical", "position": 1,
@@ -2780,7 +2743,6 @@ Some("owned-child-deadline") => {
                 .unwrap();
             drop(writes);
         }
-        // For the deadline leg hold the pipe open and send no receipt.
         assert_eq!(
             reads.next_line().await.unwrap(),
             None,

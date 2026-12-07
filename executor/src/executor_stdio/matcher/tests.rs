@@ -35,12 +35,12 @@ fn expired_attempt_does_not_settle_the_next_one() {
     let now = Instant::now();
     let expires = now + Duration::from_secs(1);
     assert!(matches!(
-        matcher.begin(effect(), now, now),
+        matcher.begin(effect(), now, Some(now)),
         Err(BeginError::Expired)
     ));
-    matcher.begin(effect(), now, expires).unwrap();
+    matcher.begin(effect(), now, Some(expires)).unwrap();
     assert!(matches!(
-        matcher.begin(effect(), now, expires),
+        matcher.begin(effect(), now, Some(expires)),
         Err(BeginError::Pending)
     ));
     assert_eq!(matcher.disconnect(other, now), None);
@@ -55,7 +55,7 @@ fn expired_attempt_does_not_settle_the_next_one() {
     assert_eq!(matcher.expire(expires), None);
 
     matcher
-        .begin(effect(), expires, expires + Duration::from_secs(1))
+        .begin(effect(), expires, Some(expires + Duration::from_secs(1)))
         .unwrap();
     let reject = receipt(
         "engine",
@@ -71,7 +71,7 @@ fn expired_attempt_does_not_settle_the_next_one() {
     assert_eq!(matcher.observe(conn, &reject, expires).settlement, None);
     assert_eq!(matcher.disconnect(conn, expires), None);
     assert!(matches!(
-        matcher.begin(effect(), now, expires),
+        matcher.begin(effect(), now, Some(expires)),
         Err(BeginError::Closed)
     ));
 }
@@ -91,7 +91,7 @@ fn typed_raw_rejection_settles_only_a_matching_raw_request() {
             }),
         )
     };
-    matcher.begin(effect(), now, deadline).unwrap();
+    matcher.begin(effect(), now, Some(deadline)).unwrap();
     assert_eq!(
         matcher
             .observe(conn, &rejected("engine", 1), now)
@@ -106,7 +106,7 @@ fn typed_raw_rejection_settles_only_a_matching_raw_request() {
                 target: None,
             }),
             deadline,
-            deadline + Duration::from_secs(1),
+            Some(deadline + Duration::from_secs(1)),
         )
         .unwrap();
     assert_eq!(

@@ -9,7 +9,7 @@ use nefor_protocol::PluginName;
 use serde_json::{Map, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore, TryAcquireError};
-use tokio::time::{sleep_until, timeout_at, Instant};
+use tokio::time::{sleep_until, Instant};
 
 pub mod matcher;
 
@@ -37,7 +37,6 @@ use nefor_protocol::frame::{ConnectionId, ConnectionInbound, ReaderEnd, WriterEn
 pub(crate) struct BootRequest {
     pub(crate) id: NonZeroU64,
     pub(crate) line: String,
-    pub(crate) deadline: Instant,
     pub(crate) reply: BootReply,
 }
 
@@ -80,7 +79,9 @@ enum Operation {
 
 struct Request {
     operation: Operation,
-    deadline: Instant,
+    /// `None` waits for the receipt until the connection ends. Only a
+    /// deadline the config chose (a classifier budget, a shutdown grace) is set.
+    deadline: Option<Instant>,
     slot: OwnedSemaphorePermit,
 }
 
@@ -93,17 +94,21 @@ pub struct AppendClient {
 }
 
 impl AppendClient {
-    /// A busy or closed connection never enqueues a second submission. The
-    /// absolute deadline includes time between enqueue and the first write.
-    pub async fn append(&self, event: Map<String, Value>, deadline: Instant) -> Reply {
+    /// A busy or closed connection never enqueues a second submission. A
+    /// deadline, if any, includes time between enqueue and the first write.
+    pub async fn append(&self, event: Map<String, Value>, deadline: Option<Instant>) -> Reply {
         self.submit(AppendOperation::Event(event), deadline)?
             .await
             .unwrap_or(Ok(AppendOutcome::Unknown(UnknownReason::Disconnected)))
     }
 
     /// Only for a synchronous owner thread, never the driver's runtime.
-    /// The driver settles the one-shot on receipt, deadline or disconnect.
-    pub(crate) fn append_blocking(&self, event: Map<String, Value>, deadline: Instant) -> Reply {
+    /// The driver settles the one-shot on receipt, a set deadline or disconnect.
+    pub(crate) fn append_blocking(
+        &self,
+        event: Map<String, Value>,
+        deadline: Option<Instant>,
+    ) -> Reply {
         self.submit_blocking(AppendOperation::Event(event), deadline)
     }
 
@@ -111,7 +116,7 @@ impl AppendClient {
         &self,
         payload: String,
         target: Option<String>,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Reply {
         self.submit_blocking(
             AppendOperation::Raw(RawAppend { payload, target }),
@@ -122,12 +127,12 @@ impl AppendClient {
     pub(crate) fn settle_action_blocking(
         &self,
         decision: nefor_protocol::executor_delivery::ActionSettlement,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Reply {
         self.submit_blocking(AppendOperation::ActionSettlement(decision), deadline)
     }
 
-    fn submit_blocking(&self, operation: AppendOperation, deadline: Instant) -> Reply {
+    fn submit_blocking(&self, operation: AppendOperation, deadline: Option<Instant>) -> Reply {
         self.submit(operation, deadline)?
             .blocking_recv()
             .unwrap_or(Ok(AppendOutcome::Unknown(UnknownReason::Disconnected)))
@@ -136,7 +141,7 @@ impl AppendClient {
     fn submit(
         &self,
         operation: AppendOperation,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Result<oneshot::Receiver<Reply>, BeginError> {
         let (reply, result) = oneshot::channel();
         self.enqueue(Operation::Append(operation, reply), deadline)?;
@@ -147,7 +152,7 @@ impl AppendClient {
         &self,
         target: String,
         delivery: DirectedDelivery,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> DeliveryReply {
         let (reply, result) = oneshot::channel();
         self.enqueue(Operation::Deliver(target, delivery, reply), deadline)?;
@@ -156,7 +161,7 @@ impl AppendClient {
             .unwrap_or(Ok(DeliveryOutcome::Unknown(UnknownReason::Disconnected)))
     }
 
-    pub(crate) fn plugins_blocking(&self, deadline: Instant) -> PluginsReply {
+    pub(crate) fn plugins_blocking(&self, deadline: Option<Instant>) -> PluginsReply {
         let (reply, result) = oneshot::channel();
         self.enqueue(Operation::Plugins(reply), deadline)?;
         result
@@ -164,7 +169,7 @@ impl AppendClient {
             .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
     }
 
-    pub(crate) fn log_tail_blocking(&self, deadline: Instant) -> LogTailReply {
+    pub(crate) fn log_tail_blocking(&self, deadline: Option<Instant>) -> LogTailReply {
         let (reply, result) = oneshot::channel();
         self.enqueue(Operation::LogTail(reply), deadline)?;
         result
@@ -172,7 +177,7 @@ impl AppendClient {
             .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
     }
 
-    pub(crate) fn local_spawn_blocking(&self, deadline: Instant) -> bool {
+    pub(crate) fn local_spawn_blocking(&self, deadline: Option<Instant>) -> bool {
         let (reply, result) = oneshot::channel();
         self.enqueue(Operation::LocalSpawn(reply), deadline).is_ok()
             && result.blocking_recv() == Ok(true)
@@ -184,7 +189,7 @@ impl AppendClient {
         reason: String,
         grace_ms: u64,
         finalize_session: bool,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> ShutdownReply {
         let (reply, result) = oneshot::channel();
         self.enqueue(
@@ -215,13 +220,13 @@ impl AppendClient {
         let (cancel, canceled) = oneshot::channel();
         self.send_request(
             Operation::Classify(argv, budget, input, reply, canceled),
-            Instant::now() + budget,
+            Some(Instant::now() + budget),
             slot,
         )?;
         Ok((cancel, result))
     }
 
-    fn enqueue(&self, operation: Operation, deadline: Instant) -> Result<(), BeginError> {
+    fn enqueue(&self, operation: Operation, deadline: Option<Instant>) -> Result<(), BeginError> {
         if self.requests.is_closed() {
             return Err(BeginError::Closed);
         }
@@ -237,7 +242,7 @@ impl AppendClient {
     fn send_request(
         &self,
         operation: Operation,
-        deadline: Instant,
+        deadline: Option<Instant>,
         slot: OwnedSemaphorePermit,
     ) -> Result<(), BeginError> {
         self.requests
@@ -262,7 +267,6 @@ pub enum StdioEnd {
     WriteDeadline,
     DeliveryClosed,
     BootProtocol,
-    BootRequestDeadline,
 }
 
 pub struct ExecutorStdio {
@@ -504,15 +508,7 @@ async fn drive_boot_request(
     writer: &mut BoxedWriter,
     frames: &mut mpsc::Receiver<(ConnectionId, ConnectionInbound)>,
 ) -> Result<(), StdioEnd> {
-    let BootRequest {
-        id,
-        line,
-        deadline,
-        reply,
-    } = request;
-    if Instant::now() >= deadline {
-        return Err(StdioEnd::BootRequestDeadline);
-    }
+    let BootRequest { id, line, reply } = request;
     let exchange = async {
         WriteFrame { line, offset: 0 }
             .send(writer)
@@ -524,12 +520,23 @@ async fn drive_boot_request(
         };
         Ok(line)
     };
-    let line = timeout_at(deadline, exchange)
-        .await
-        .map_err(|_| StdioEnd::BootRequestDeadline)??;
-    if Instant::now() >= deadline {
-        return Err(StdioEnd::BootRequestDeadline);
-    }
+    // A boot request waits for its receipt as long as the connection lives;
+    // one that waits long is reported, not ended.
+    let line = {
+        use nefor_protocol::executor_lag::{REPORT_AFTER, REPORT_EVERY};
+        let since = Instant::now();
+        tokio::pin!(exchange);
+        let mut report = tokio::time::interval_at(since + REPORT_AFTER, REPORT_EVERY);
+        loop {
+            tokio::select! {
+                line = &mut exchange => break line?,
+                _ = report.tick() => tracing::warn!(
+                    waiting_ms = since.elapsed().as_millis() as u64,
+                    "a config boot request is still waiting for the broker's receipt"
+                ),
+            }
+        }
+    };
     match reply {
         BootReply::RawAppend(reply) => {
             let outcome = nefor_protocol::executor_append::decode_receipt(&line, id.get(), true)
@@ -604,7 +611,10 @@ enum PendingReply {
 }
 
 struct Pending {
-    deadline: Instant,
+    deadline: Option<Instant>,
+    /// When the request was taken, to report one that waits long.
+    since: Instant,
+    reported: Option<Instant>,
     reply: PendingReply,
     slot: Option<OwnedSemaphorePermit>,
     write: Option<WriteFrame>,
@@ -654,6 +664,23 @@ impl Pending {
     }
 }
 
+/// A request waits for its receipt as long as the connection lives. One that
+/// waits long is reported, so a stuck broker stays visible; it is not ended.
+fn report_waiting(active: &mut Pending) {
+    use nefor_protocol::executor_lag::{REPORT_AFTER, REPORT_EVERY};
+    let now = Instant::now();
+    let waiting = now.saturating_duration_since(active.since);
+    if waiting < REPORT_AFTER || active.reported.is_some_and(|at| now < at + REPORT_EVERY) {
+        return;
+    }
+    active.reported = Some(now);
+    tracing::warn!(
+        waiting_ms = waiting.as_millis() as u64,
+        writing = active.write.is_some(),
+        "an executor request is still waiting for the broker's receipt"
+    );
+}
+
 fn is_runtime_control(line: &str) -> bool {
     serde_json::from_str::<Value>(line).ok().is_some_and(|env| {
         matches!(
@@ -677,12 +704,16 @@ fn is_runtime_control(line: &str) -> bool {
     })
 }
 
+fn open(deadline: Option<Instant>) -> bool {
+    deadline.is_none_or(|at| Instant::now() < at)
+}
+
 fn begin_runtime_request(
     last_id: &mut u64,
-    deadline: Instant,
+    deadline: Option<Instant>,
     encode: impl FnOnce(NonZeroU64) -> Result<String, nefor_protocol::frame::AdmissionError>,
 ) -> Result<(NonZeroU64, String), BeginError> {
-    if Instant::now() >= deadline {
+    if !open(deadline) {
         return Err(BeginError::Expired);
     }
     let request_id = last_id
@@ -750,7 +781,7 @@ async fn drive(
             }
             continue;
         }
-        let deadline = pending.as_ref().map(|p| p.deadline);
+        let deadline = pending.as_ref().and_then(|p| p.deadline);
         let accepting = pending.is_none() && writer.is_some() && requests_open;
         let classify_active = classification.is_some();
         let write = pending.as_mut().and_then(|p| p.write.as_mut());
@@ -758,7 +789,10 @@ async fn drive(
         tokio::select! {
             biased;
             // Ahead of the reader, so a flood cannot hide its own backlog.
-            _ = lag_check.tick() => deliveries.report_lag(),
+            _ = lag_check.tick() => {
+                deliveries.report_lag();
+                if let Some(active) = pending.as_mut() { report_waiting(active); }
+            }
             () = async { if let Some(at) = deadline { sleep_until(at).await; } }, if deadline.is_some() => {
                 if let Some(active) = pending.as_mut() {
                     if active.write.is_some() { break StdioEnd::WriteDeadline; }
@@ -790,11 +824,11 @@ async fn drive(
                 if let Some(active) = classification.take() {
                     let _ = active.reply.send(ClassificationOutcome::Unavailable { detail: failure.into() });
                     if accepted_shutdown.is_none() {
-                        if let Ok((_, line)) = begin_runtime_request(&mut last_runtime_id, Instant::now() + std::time::Duration::from_secs(2), |id| classify::cancel(id, active.id)) {
+                        if let Ok((_, line)) = begin_runtime_request(&mut last_runtime_id, None, |id| classify::cancel(id, active.id)) {
                             // Use the ordinary serialized writer, not a second pipe writer.
                             pending = Some(Pending {
                                 reply: PendingReply::ClassifierWrite, slot: None,
-                                deadline: Instant::now() + std::time::Duration::from_secs(2),
+                                deadline: None, since: Instant::now(), reported: None,
                                 write: Some(WriteFrame { line, offset: 0 }),
                             });
                         }
@@ -819,14 +853,14 @@ async fn drive(
                             continue;
                         }
                         if let Some(Pending { deadline, reply: PendingReply::Deliver(request_id, _, outcome), .. }) = &mut pending {
-                            if id == connection && outcome.is_none() && Instant::now() < *deadline {
+                            if id == connection && outcome.is_none() && open(*deadline) {
                                 if let Some(response) = DeliveryResponse::decode(&line).filter(|response| response.request_id == *request_id) {
                                     *outcome = Some(DeliveryOutcome::Admission(response.admission));
                                 }
                             }
                         }
                         if let Some(Pending { deadline, reply: PendingReply::Shutdown(request_id, _, outcome), .. }) = &mut pending {
-                            if id == connection && outcome.is_none() && Instant::now() < *deadline {
+                            if id == connection && outcome.is_none() && open(*deadline) {
                                 if let Some(response) = ShutdownResponse::decode(&line).filter(|response| response.request_id == *request_id) {
                                     if matches!(response.admission, ShutdownAdmission::Accepted | ShutdownAdmission::AcceptedDrainingActions) {
                                         accepted_shutdown = Some(response.request_id);
@@ -836,20 +870,20 @@ async fn drive(
                             }
                         }
                         if let Some(Pending { deadline, reply: PendingReply::Plugins(request_id, _, outcome), .. }) = &mut pending {
-                            if id == connection && outcome.is_none() && Instant::now() < *deadline {
+                            if id == connection && outcome.is_none() && open(*deadline) {
                                 if let Some(response) = PluginsResponse::decode(&line).filter(|response| response.request_id == *request_id) {
                                     *outcome = Some(Ok(response.names));
                                 }
                             }
                         }
                         if let Some(Pending { deadline, reply: PendingReply::LocalSpawn(request_id, _, ack), .. }) = &mut pending {
-                            if id == connection && Instant::now() < *deadline
+                            if id == connection && open(*deadline)
                                 && nefor_protocol::executor_boot::decode_local_spawn_ack(&line) == Some(*request_id) {
                                 *ack = Some(true);
                             }
                         }
                         if let Some(Pending { deadline, reply: PendingReply::LogTail(request_id, _, outcome), .. }) = &mut pending {
-                            if id == connection && outcome.is_none() && Instant::now() < *deadline {
+                            if id == connection && outcome.is_none() && open(*deadline) {
                                 if let Some(response) = LogTailOutcome::decode(&line).filter(|response| response.request_id == *request_id) {
                                     *outcome = Some(Ok(response.admission));
                                 }
@@ -918,8 +952,9 @@ async fn drive(
                         }
                         match begin_runtime_request(&mut last_runtime_id, deadline, |id| classify::classify(id, argv, budget.as_millis().try_into().unwrap_or(u64::MAX), input)) {
                             Ok((id, line)) => {
-                                classification = Some(Classification { id, deadline, reply, canceled: Some(canceled), _slot: slot });
-                                pending = Some(Pending { reply: PendingReply::ClassifierWrite, slot: None, deadline, write: Some(WriteFrame { line, offset: 0 }) });
+                                let at = deadline.unwrap_or_else(|| Instant::now() + budget);
+                                classification = Some(Classification { id, deadline: at, reply, canceled: Some(canceled), _slot: slot });
+                                pending = Some(Pending { reply: PendingReply::ClassifierWrite, slot: None, deadline, since: Instant::now(), reported: None, write: Some(WriteFrame { line, offset: 0 }) });
                                 continue;
                             }
                             Err(err) => {
@@ -932,7 +967,7 @@ async fn drive(
                         Ok((id, line)) => (line, PendingReply::LocalSpawn(id, reply, None)),
                         Err(_) => { drop(slot); let _ = reply.send(false); continue; }
                     },
-                    Operation::Append(operation, reply) => match matcher.begin_operation(operation, Instant::now().into_std(), deadline.into_std()) {
+                    Operation::Append(operation, reply) => match matcher.begin_operation(operation, Instant::now().into_std(), deadline.map(Instant::into_std)) {
                         Ok(line) => (line, PendingReply::Append(reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },
@@ -954,7 +989,8 @@ async fn drive(
                     },
                 };
                 pending = Some(Pending {
-                    reply, slot: Some(slot), deadline, write: Some(WriteFrame { line, offset: 0 }),
+                    reply, slot: Some(slot), deadline, since: Instant::now(), reported: None,
+                    write: Some(WriteFrame { line, offset: 0 }),
                 });
             }
         }

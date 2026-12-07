@@ -12,7 +12,6 @@ if mode ~= 'subscription-real' then
         if log[#log].payload == 'register' then
             local expected = ({
                 ['subscription-eof'] = 'attachment outcome unknown: disconnected',
-                ['subscription-timeout'] = 'attachment outcome unknown: deadline',
                 ['subscription-refused'] = 'attachment refused: invalid request',
             })[mode]
             fails(nefor.bus.on_entry, expected)

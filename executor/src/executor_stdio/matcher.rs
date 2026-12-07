@@ -43,7 +43,7 @@ struct Pending {
     id: u64,
     raw: bool,
     action: bool,
-    deadline: Instant,
+    deadline: Option<Instant>,
 }
 
 /// Bind once to the locally identified engine stdio connection, never to a
@@ -66,7 +66,8 @@ impl AppendMatcher {
     }
 
     /// Start one explicit attempt and return its LF-terminated frame once.
-    /// The absolute deadline covers submission as well as receipt. A write or
+    /// A deadline, if set, covers submission as well as receipt; `None` waits
+    /// for the receipt until the connection ends. A write or
     /// flush success does not settle it. On write failure, or a possibly partial
     /// write at timeout, retire the transport and report disconnect; do not
     /// resume the write on that stream or submit the frame again.
@@ -74,7 +75,7 @@ impl AppendMatcher {
         &mut self,
         event: Map<String, Value>,
         now: Instant,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Result<String, BeginError> {
         self.begin_operation(AppendOperation::Event(event), now, deadline)
     }
@@ -83,7 +84,7 @@ impl AppendMatcher {
         &mut self,
         operation: AppendOperation,
         now: Instant,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Result<String, BeginError> {
         if self.closed {
             return Err(BeginError::Closed);
@@ -91,7 +92,7 @@ impl AppendMatcher {
         if self.pending.is_some() {
             return Err(BeginError::Pending);
         }
-        if now >= deadline {
+        if deadline.is_some_and(|at| now >= at) {
             return Err(BeginError::Expired);
         }
         let id = self.last_id.checked_add(1).ok_or(BeginError::Exhausted)?;
@@ -109,7 +110,7 @@ impl AppendMatcher {
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        self.pending.as_ref().map(|pending| pending.deadline)
+        self.pending.as_ref().and_then(|pending| pending.deadline)
     }
 
     #[must_use]

@@ -6,7 +6,7 @@ local function mark(name)
     local f = assert(io.open(dir .. '/' .. name, 'w'))
     assert(f:close())
 end
-if mode == 'tail-eof' or mode == 'tail-timeout' then
+if mode == 'tail-eof' then
     local ok, err = pcall(nefor.bus.on_fold, function() mark('unexpected-handler') end, true)
     assert(not ok and tostring(err):find('log-tail attachment outcome unknown', 1, true), tostring(err))
     mark('tail-unknown')

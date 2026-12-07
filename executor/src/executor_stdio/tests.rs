@@ -66,7 +66,7 @@ async fn paired(
         let mut lines = Vec::new();
         let deadline = Instant::now() + budget;
         let outcome = {
-            let append = client.append(effect(), deadline);
+            let append = client.append(effect(), Some(deadline));
             tokio::pin!(append);
             if check_busy {
                 // The peer emits FIRST only after reading the submission and
@@ -79,7 +79,7 @@ async fn paired(
                 assert_eq!(line.as_deref(), Some(FIRST));
                 lines.extend(line);
                 assert!(matches!(
-                    client.append(effect(), deadline).await,
+                    client.append(effect(), Some(deadline)).await,
                     Err(BeginError::Pending)
                 ));
             }
@@ -175,13 +175,13 @@ async fn deadline_during_partial_write_retires_both_halves() {
     let (driver, client, _deliveries) = ExecutorStdio::new(Box::pin(reader), Box::pin(writer));
     let run_client = async {
         let outcome = client
-            .append(effect(), Instant::now() + Duration::from_millis(100))
+            .append(effect(), Some(Instant::now() + Duration::from_millis(100)))
             .await
             .unwrap();
         assert_eq!(outcome, AppendOutcome::Unknown(UnknownReason::Deadline));
         assert!(matches!(
             client
-                .append(effect(), Instant::now() + Duration::from_secs(5))
+                .append(effect(), Some(Instant::now() + Duration::from_secs(5)))
                 .await,
             Err(BeginError::Closed)
         ));
@@ -214,7 +214,6 @@ async fn boot_seed_requires_a_matching_engine_receipt_and_never_resends() {
         let seed = BootRequest {
             id: NonZeroU64::new(1).unwrap(),
             line: "request\n".into(),
-            deadline: Instant::now() + std::time::Duration::from_secs(2),
             reply: BootReply::Seed { through: 1, reply },
         };
         let exchange = async {
@@ -255,7 +254,7 @@ async fn boot_registration_receipt_requires_id_origin_and_operation() {
         drive_boot_request, BootReply, BootRequest, RegisterOutcome, RegisterReceipt, SeedOutcome,
         SeedReceipt,
     };
-    use std::{num::NonZeroU64, time::Duration};
+    use std::num::NonZeroU64;
     use tokio::io::AsyncBufReadExt;
 
     let id = NonZeroU64::MIN;
@@ -293,7 +292,6 @@ async fn boot_registration_receipt_requires_id_origin_and_operation() {
         let request = BootRequest {
             id,
             line: "register\n".into(),
-            deadline: Instant::now() + Duration::from_secs(2),
             reply: BootReply::Register(reply),
         };
         let exchange = async {
@@ -369,7 +367,7 @@ async fn classification_does_not_occupy_the_ordinary_writer_and_cancel_is_correl
             .await
             .unwrap();
         let append = client
-            .submit(AppendOperation::Event(effect()), expires)
+            .submit(AppendOperation::Event(effect()), Some(expires))
             .unwrap();
         let line = lines.next_line().await.unwrap().unwrap();
         assert!(line.contains("engine.executor.append"));
@@ -450,7 +448,7 @@ async fn a_stalled_consumer_loses_no_frame_and_replies_still_settle() {
         let append = client
             .submit(
                 AppendOperation::Event(effect()),
-                Instant::now() + Duration::from_secs(5),
+                Some(Instant::now() + Duration::from_secs(5)),
             )
             .unwrap();
         let line = lines.next_line().await.unwrap().unwrap();

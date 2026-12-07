@@ -17,7 +17,6 @@ pub(super) async fn example_agent_child() {
         ExecutorConfig {
             data_dir,
             engine_executable,
-            append_budget: Duration::from_secs(2),
             shutdown_grace: Duration::from_secs(1),
         },
     )

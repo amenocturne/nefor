@@ -59,9 +59,8 @@ end
 
 function dispatch(log)
     local last = log[#log]
-    if (mode == 'shutdown-eof' or mode == 'shutdown-timeout') and last and last.payload == 'request-close' then
-        local reason = mode == 'shutdown-eof' and 'disconnected' or 'deadline'
-        fails(request, 'shutdown admission unknown: ' .. reason)
+    if mode == 'shutdown-eof' and last and last.payload == 'request-close' then
+        fails(request, 'shutdown admission unknown: disconnected')
         mark('unknown')
     end
 end

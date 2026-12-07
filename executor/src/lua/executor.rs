@@ -88,7 +88,6 @@ pub enum ProcessCleanupFailure {
 pub struct ExecutorConfig {
     pub data_dir: DataDir,
     pub engine_executable: PathBuf,
-    pub append_budget: Duration,
     pub shutdown_grace: Duration,
 }
 
@@ -278,7 +277,6 @@ async fn run_source(
 fn submit_boot(
     requests: &mpsc::Sender<BootRequest>,
     next: &AtomicU64,
-    budget: Duration,
     operation: &str,
     reply: BootReply,
     encode: impl FnOnce(NonZeroU64) -> Result<String, nefor_protocol::frame::AdmissionError>,
@@ -290,16 +288,10 @@ fn submit_boot(
         .ok_or_else(|| {
             mlua::Error::runtime(format!("{operation} not submitted: request IDs exhausted"))
         })?;
-    let deadline = Instant::now() + budget;
     let line = encode(id)
         .map_err(|error| mlua::Error::runtime(format!("{operation} not submitted: {error}")))?;
     requests
-        .try_send(BootRequest {
-            id,
-            line,
-            deadline,
-            reply,
-        })
+        .try_send(BootRequest { id, line, reply })
         .map_err(|_| {
             mlua::Error::runtime(format!(
                 "{operation} not submitted: config boot is not open"
@@ -331,7 +323,6 @@ fn run_owner(
     lua.set_app_data(ReplayCursor::default());
     lua.set_app_data(OwnAppendFrontier::default());
     lua.set_app_data(VoluntaryShutdown::default());
-    let append_budget = config.append_budget;
     let engine = nefor.get::<Table>("engine")?;
     let subscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
     let tasks = Arc::new(Mutex::new(VecDeque::new()));
@@ -353,7 +344,6 @@ fn run_owner(
             submit_boot(
                 &seed,
                 &seed_next,
-                append_budget,
                 "seed",
                 BootReply::Seed { through, reply },
                 |id| {
@@ -381,8 +371,7 @@ fn run_owner(
                 // like an ordinary subscriber (principle 21); both attach
                 // at the broker's live tail.
                 Some(SubscriptionPhase::Live) => {
-                    let message = match live_tail.log_tail_blocking(Instant::now() + append_budget)
-                    {
+                    let message = match live_tail.log_tail_blocking(None) {
                         Ok(Ok(LogTailAdmission::Attached { through })) => return Ok(through),
                         Ok(Ok(LogTailAdmission::ReplayIncomplete)) => {
                             "log-tail attachment refused: replay incomplete".into()
@@ -411,7 +400,6 @@ fn run_owner(
             submit_boot(
                 &tail,
                 &tail_next,
-                append_budget,
                 "log-tail attachment",
                 BootReply::LogTail(reply),
                 |id| LogTailRequest { request_id: id }.encode(),
@@ -427,7 +415,6 @@ fn run_owner(
             submit_boot(
                 &boot_requests,
                 &next,
-                append_budget,
                 "registration",
                 BootReply::Register(reply),
                 |id| {
@@ -462,7 +449,7 @@ fn run_owner(
             Arc::clone(processes),
             move |lua| {
                 let acknowledged = if log_is_live(lua) {
-                    live.local_spawn_blocking(Instant::now() + append_budget)
+                    live.local_spawn_blocking(None)
                 } else if let Some((requests, next)) = boot
                     .as_ref()
                     .filter(|_| lua.app_data_ref::<SubscriptionPhase>().is_none())
@@ -471,7 +458,6 @@ fn run_owner(
                     submit_boot(
                         requests,
                         next,
-                        append_budget,
                         "local spawn",
                         BootReply::LocalSpawn(reply),
                         nefor_protocol::executor_boot::encode_local_spawn,
@@ -505,7 +491,7 @@ fn run_owner(
             SendTarget::Targeted(name) => Some(name.as_str().to_owned()),
         };
         let outcome = if log_is_live(lua) {
-            raw.raw_append_blocking(payload, target, Instant::now() + append_budget)
+            raw.raw_append_blocking(payload, target, None)
         } else if let Some((requests, next)) = boot_append
             .as_ref()
             .filter(|_| lua.app_data_ref::<SubscriptionPhase>().is_none())
@@ -514,7 +500,6 @@ fn run_owner(
             submit_boot(
                 requests,
                 next,
-                append_budget,
                 "append",
                 BootReply::RawAppend(reply),
                 |id| {
@@ -621,7 +606,7 @@ fn run_owner(
                 reason,
                 grace_ms,
                 drain_finalization_selected(&consent)?,
-                Instant::now() + append_budget,
+                None,
             ) {
                 Ok(Ok((request_id, ShutdownAdmission::Accepted))) => {
                     lua.set_app_data(VoluntaryShutdown::Finish(request_id));
@@ -654,7 +639,7 @@ fn run_owner(
                 return Ok(Vec::new());
             }
             membership
-                .plugins_blocking(Instant::now() + append_budget)
+                .plugins_blocking(None)
                 .map_err(|error| {
                     mlua::Error::runtime(format!("plugin list not submitted: {error}"))
                 })?
@@ -674,11 +659,7 @@ fn run_owner(
                     ));
                 }
                 delivery.normalize().map_err(mlua::Error::external)?;
-                match client.deliver_blocking(
-                    target.to_string(),
-                    delivery,
-                    Instant::now() + append_budget,
-                ) {
+                match client.deliver_blocking(target.to_string(), delivery, None) {
                     Ok(DeliveryOutcome::Admission(DeliveryAdmission::Delivered)) => Ok(()),
                     Ok(DeliveryOutcome::Admission(DeliveryAdmission::NotAdmitted { error })) => {
                         Err(mlua::Error::external(error))
@@ -768,8 +749,7 @@ fn run_owner(
                 ));
             }
             let event = lua.from_value::<Map<String, Value>>(mlua::Value::Table(event))?;
-            let deadline = Instant::now() + append_budget;
-            match ordinary_append.append_blocking(event, deadline) {
+            match ordinary_append.append_blocking(event, None) {
                 Ok(AppendOutcome::Appended(position)) => {
                     record_append(lua, position)?;
                     Ok((Some(position.get()), None, None))
@@ -990,7 +970,7 @@ fn run_owner(
                             row: None,
                             forward: Some(forward),
                         };
-                        match append.settle_action_blocking(decision, deadline) {
+                        match append.settle_action_blocking(decision, Some(deadline)) {
                             Ok(AppendOutcome::Forwarded) => continue,
                             _ => return Err(mlua::Error::runtime("drain forward not confirmed")),
                         }
@@ -1002,7 +982,7 @@ fn run_owner(
                         row: receipt.is_some().then_some(row).flatten(),
                         forward: None,
                     };
-                    let settled = append.settle_action_blocking(decision, deadline);
+                    let settled = append.settle_action_blocking(decision, Some(deadline));
                     match (receipt, settled) {
                         (Some(receipt), Ok(AppendOutcome::ActionRecorded(range))) => {
                             persist_drain_range(
@@ -1076,7 +1056,7 @@ fn run_owner(
                         forward: None,
                     };
                     let Ok(AppendOutcome::ActionRecorded(range)) =
-                        append.settle_action_blocking(decision, deadline)
+                        append.settle_action_blocking(decision, Some(deadline))
                     else {
                         return Err(mlua::Error::runtime("session_end append not confirmed"));
                     };
@@ -1227,7 +1207,7 @@ fn confirm_drain_receipt(
         forward: None,
     };
     if matches!(
-        append.settle_action_blocking(decision, deadline),
+        append.settle_action_blocking(decision, Some(deadline)),
         Ok(AppendOutcome::DrainReceiptConsumed)
     ) {
         Ok(())
