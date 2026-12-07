@@ -24,6 +24,8 @@ nefor.bus.on_fold(function(entry)
   end
   local event = decode_event(entry)
   if not event or not watched[event.kind] then return end
+  -- Executor instruction discovery asks Actions for Git roots; not an effect.
+  if event.kind == "action.request" and event.body.operation == "git_worktree_root" then return end
   trace_opening(event.body)
   if event.kind == "sessions.transition_failed" and event.body.resume_id == resume_id then
     nefor.bus.on_fold(function(late)

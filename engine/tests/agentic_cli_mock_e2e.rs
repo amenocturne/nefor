@@ -6665,8 +6665,22 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
         .unwrap();
     assert_eq!(last["role"], "user");
     assert_eq!(last["content"], FRESH);
+    // The journal now keeps the boot prefix, which includes executor
+    // instruction discovery's git_worktree_root lookups; those are not effects.
+    let lookups: Vec<Value> = rows(tail)
+        .iter()
+        .map(|row| decode(row))
+        .filter(|event| {
+            event["body"]["kind"] == "action.request"
+                && event["body"]["operation"] == "git_worktree_root"
+        })
+        .map(|event| event["body"]["id"].clone())
+        .collect();
     for row in rows(tail) {
         let event = decode(&row);
+        if lookups.contains(&event["body"]["id"]) {
+            continue;
+        }
         assert!(!matches!(
             event["body"]["kind"].as_str(),
             Some("action.request" | "action.result" | "basic-tools.file.execute")
