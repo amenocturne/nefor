@@ -11,10 +11,19 @@ compile_graph(agents.agent<Unit, TextAnswer>("read-only-reviewer", agents.AgentC
 local probe = [=[
 import nefor.{ShellScriptParams, Timeout, compile_graph, script}
 compile_graph(script("read-only-probe", ShellScriptParams {
-  script: "printf '%%s\\n' %s > %s; cat %s",
+  script: "%s",
   cwd: ".", timeout: Timeout.Seconds(5),
 }))
 ]=]
+-- The attested ReadOnly classifier approves plain output and defers anything
+-- it does not recognise; it has no deny verdict. A destructive command must
+-- still never run, so those rows aim at a directory the launcher created.
+local function command(task, marker)
+  local verdict = task:match('%-(%a+)$')
+  if verdict == 'allowed' then return "printf '%s\\\\n' " .. task end
+  if verdict == 'destructive' then return 'rm -rf readonly-' .. task .. '-target' end
+  return "printf '%s\\\\n' " .. task .. " > " .. marker .. "; cat " .. marker
+end
 local function decode(text)
   if type(text) == 'table' then return text end
   local ok, value = pcall(nefor.json.decode, text)
@@ -32,7 +41,7 @@ local function respond(request)
   if task then
     if last.role == 'user' then
       local marker = 'readonly-' .. task .. '.txt'
-      return mock.tool_call('mag-apply', {file = 'probe.mag', content = probe:format(task, marker, marker)})
+      return mock.tool_call('mag-apply', {file = 'probe.mag', content = probe:format(command(task, marker))})
     end
     if last.role == 'tool' and last.name == 'mag-apply' then
       local receipt = decode(last.content)
@@ -44,7 +53,7 @@ local function respond(request)
       local reason = text:find('not shown to be read-only', 1, true) and 'uncertain'
         or text:find('forbidden by the command classifier', 1, true) and 'denied'
       if reason and text:find('your approval policy is ReadOnly', 1, true)
-          and text:find('readonly-' .. task .. '.txt', 1, true) then
+          and text:find('readonly-' .. task, 1, true) then
         return mock.text('ReadOnly refused ' .. task .. ': ' .. reason)
       end
       return mock.error('Unexpected worker tool result: ' .. text)
