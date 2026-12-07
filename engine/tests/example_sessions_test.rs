@@ -2045,22 +2045,100 @@ async fn gate_instruction_memory_reopens_without_old_instruction_files() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
-#[path = "support/example_provider_settings.rs"]
-mod example_provider_settings;
+// The example agent's own openrouter settings, as its startup builds them:
+// boot the real example (with openrouter as its provider) until its actors
+// would start, and record the settings it hands to the provider command.
+async fn example_openrouter_settings() -> String {
+    use std::{process::Stdio, time::Duration};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let example = scratch.path().join("example");
+    assert!(std::process::Command::new("/bin/cp")
+        .arg("-R")
+        .arg(example_dir())
+        .arg(&example)
+        .status()
+        .unwrap()
+        .success());
+    let _ = std::fs::remove_file(example.join("config/local.lua"));
+    std::fs::write(
+        example.join("config/local.lua"),
+        "return { provider = 'openrouter' }\n",
+    )
+    .unwrap();
+    let da = scratch.path().join("da");
+    std::fs::create_dir_all(da.join("bin")).unwrap();
+    let settings = scratch.path().join("openrouter-settings.json");
+    let fixture = scratch.path().join("fixture.lua");
+    std::fs::write(
+        &fixture,
+        format!(
+            r#"
+return function(phase, value)
+  if phase == "package-checkouts" then value.da = {da:?} end
+  if phase == "composition-start" then
+    local command = require("config.provider_command")
+    local openai = command.openai
+    command.openai = function(binary, p)
+      if p.name == "openrouter" then
+        local f = assert(io.open({settings:?}, "w"))
+        assert(f:write(nefor.json.encode(p))); assert(f:close())
+      end
+      return openai(binary, p)
+    end
+  elseif phase == "actor-start" then
+    os.exit(0)
+  end
+  return value
+end
+"#
+        ),
+    )
+    .unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(
+            std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+        )
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .env_clear()
+        .current_dir(scratch.path())
+        .env("HOME", scratch.path())
+        .env("NEFOR_DEV_DIR", repo_root())
+        .env("PATH", std::env::var_os("PATH").expect("Git on PATH"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("NEFOR_TEST_EXAMPLE_FIXTURE", &fixture)
+        .arg("--config")
+        .arg(&example)
+        .arg("--data-dir")
+        .arg(scratch.path().join("data"))
+        .arg("run")
+        .args(["--frontend", "cli", "--prompt", "fixture prompt"])
+        .output(),
+    )
+    .await
+    .expect("the example must stop before its actors start")
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json = std::fs::read_to_string(settings).expect("the example built openrouter settings");
+    format!("return {{ nefor.json.decode({json:?}) }}\n")
+}
 
 #[tokio::test]
 async fn configured_openrouter_session_total_reopens_from_the_session_file_alone() {
     use serde_json::{json, Value};
     use std::{fs, path::Path};
 
-    fn disposable_config(root: &Path) {
+    fn disposable_config(root: &Path, settings: &str) {
         let config = root.join("example/config");
         fs::create_dir_all(&config).unwrap();
-        fs::write(
-            config.join("provider_settings.lua"),
-            example_provider_settings::declaration_chunk(),
-        )
-        .unwrap();
+        fs::write(config.join("provider_settings.lua"), settings).unwrap();
         for name in ["defaults.lua", "preferences.lua"] {
             fs::copy(example_dir().join("config").join(name), config.join(name)).unwrap();
         }
@@ -2087,7 +2165,8 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
     let fixture = include_str!("../../tests/lua/sessions/openrouter_ledger_process.lua");
     let report = "openrouter-observed.json";
     let live_root = tempfile::tempdir().unwrap();
-    disposable_config(live_root.path());
+    let settings = example_openrouter_settings().await;
+    disposable_config(live_root.path(), &settings);
     let live = observe_session_file_actor(live_root.path(), "live", None, fixture, report).await;
     let id = live["session_id"].as_str().unwrap();
     let path = format!("data/sessions/{id}.jsonl");
@@ -2139,7 +2218,7 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
     let mut ids = std::collections::BTreeSet::from([live["query_id"].as_str().unwrap().to_owned()]);
     for phase in ["framed", "cold"] {
         let root = tempfile::tempdir().unwrap();
-        disposable_config(root.path());
+        disposable_config(root.path(), &settings);
         let actual =
             observe_session_file_actor(root.path(), phase, Some((id, &bytes)), fixture, report)
                 .await;
