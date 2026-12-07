@@ -864,8 +864,17 @@ local function new(options, test_hooks)
       state.writer_opening_id = writer_opening_id
       state.current_session_file = fh
       state.should_prune_session = not had_content
-      -- An imported opening is seeded at boot; it keeps no live boot prefix.
-      state.boot_pending, state.boot_overflowed = nil, nil
+      -- Live rows that preceded activation belong to this opening, in log
+      -- order, before its opening facts.
+      local prefix = take_boot_prefix()
+      if #prefix > 0 and not persistence_error then
+        local written, write_error = write_rows(fh, prefix)
+        if written then
+          observe_flushed_rows(prefix, target_session_id, writer_opening_id)
+        else
+          persistence_failed(write_error)
+        end
+      end
     end
     if validate_import then
       local function activate()
