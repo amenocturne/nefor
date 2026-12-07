@@ -133,6 +133,8 @@ local function replay_step(row, session_id, json_null)
   end
 end
 
+local BOOT_PREFIX_LIMIT = 4096
+
 local function new(options, test_hooks)
   local sessions_dir = type(options) == "table" and options.root
   if type(sessions_dir) ~= "string" or sessions_dir == "" then
@@ -161,6 +163,11 @@ local function new(options, test_hooks)
     -- Discard the prefix if the startup-only session never gets a submit.
     pending = {},
     should_prune_session = true,
+
+    -- The live bus starts before the first opening: under the owned executor
+    -- the session opens after boot, while peers already advertise. The
+    -- generation's first opening keeps that prefix, in log order.
+    boot_pending = {},
 
     initialised = false,
     shutting_down = false,
@@ -367,6 +374,16 @@ local function new(options, test_hooks)
   local function persist_envelope(entry, kind)
     if not state.current_session_path and state.checked_pending then
       state.checked_pending[#state.checked_pending + 1] = entry
+      return
+    end
+    if not state.current_session_path and state.boot_pending then
+      if #state.boot_pending >= BOOT_PREFIX_LIMIT then
+        -- Keep no partial prefix: a journal must not start mid-stream.
+        if nefor.log then nefor.log.warn("sessions: boot prefix exceeded its limit; not journaled", {}) end
+        state.boot_pending = nil
+      else
+        state.boot_pending[#state.boot_pending + 1] = entry
+      end
       return
     end
     if not state.current_session_path or persistence_error then return end
@@ -834,6 +851,8 @@ local function new(options, test_hooks)
       state.writer_opening_id = writer_opening_id
       state.current_session_file = fh
       state.should_prune_session = not had_content
+      -- An imported opening is seeded at boot; it keeps no live boot prefix.
+      state.boot_pending = nil
     end
     if validate_import then
       local function activate()
@@ -955,7 +974,8 @@ local function new(options, test_hooks)
     -- Boot traffic that arrives during the scan belongs to this opening, as
     -- it would with an unchecked writer opened at boot. A rejected scan
     -- discards it with the opening.
-    state.checked_pending = {}
+    state.checked_pending = state.boot_pending or {}
+    state.boot_pending = nil
     local generation = state.replay_generation
     local offset, line_number = 0, 0
     local function read_row()
@@ -1064,6 +1084,8 @@ local function new(options, test_hooks)
     state.writer_opening_id = identify_opening and uuid_v4() or nil
     state.current_session_file = nil
     state.should_prune_session = true
+    -- Written with the first submit, like every row before it.
+    state.pending, state.boot_pending = state.boot_pending or {}, nil
     send_control(session_protocol.session_start { session_id = id, request_id = request_id })
     if nefor.log then nefor.log.info("sessions.init: session opened", { session_id = id, path = acquired.path }) end
     return id
