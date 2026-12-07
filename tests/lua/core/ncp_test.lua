@@ -504,7 +504,10 @@ local function test_from_plugin_callback_error_emits_transform_error()
     end
   end
   assert_true(found ~= nil, "transform_error reply to source")
-  assert_eq(found.body.code, "transform_error", "transform_error code")
+  -- A §8 code the plugin parses; the cause stays in the message.
+  assert_eq(found.body.code, "host_error", "host_error code")
+  assert_true(found.body.message:find("transform_error", 1, true) ~= nil, "names transform_error")
+  assert_true(found.body.message:find("boom", 1, true) ~= nil, "carries the Lua error")
 end
 
 local function test_replayed_events_pass_through_from_plugin_callback()

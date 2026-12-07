@@ -643,8 +643,11 @@ local function deliver_event_batch_from(source, envs)
   if hook then
     local ok, err = pcall(hook, envs)
     if not ok then
-      deliver_error(source, "transform_error",
-        "from_plugin callback raised: " .. tostring(err))
+      -- The plugin's output was not published. Report it loudly here and
+      -- with a code the plugin can parse.
+      local message = "transform_error: from_plugin callback raised: " .. tostring(err)
+      if nefor.log then nefor.log.error("ncp: plugin output dropped", { plugin = source, error = message }) end
+      deliver_error(source, "host_error", message)
     end
     return
   end

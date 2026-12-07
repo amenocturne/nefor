@@ -72,6 +72,10 @@ pub enum ErrorCode {
     QueueOverflow,
     /// Plugin exceeded per-connection rate limits.
     RateLimited,
+    /// The host failed while handling this plugin's output (for example its
+    /// Lua ingress callback raised). The message names the failure; the
+    /// plugin's output was not published.
+    HostError,
 }
 
 /// Delivery-fact pair identifying the message that caused an [`ErrorCode`].
@@ -130,6 +134,7 @@ mod tests {
             ErrorCode::UnknownKind,
             ErrorCode::QueueOverflow,
             ErrorCode::RateLimited,
+            ErrorCode::HostError,
         ] {
             let json = serde_json::to_string(&code).expect("serialize");
             let back: ErrorCode = serde_json::from_str(&json).expect("parse");
