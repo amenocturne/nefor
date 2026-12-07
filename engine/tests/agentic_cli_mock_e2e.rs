@@ -3047,7 +3047,9 @@ end
     let header = "{\"_session\":true,\"session_id\":\"corrupt\"}\n";
     let valid = format!(
         "{header}{}",
-        "{\"origin\":\"plugin\",\"payload\":\"ignored\",\"ts\":0}\n".repeat(130)
+        // An import checks each row's shape before it reaches the bad line.
+        "{\"origin\":\"plugin\",\"payload\":\"ignored\",\"ts\":\"2026-04-23T12:00:00.000Z\"}\n"
+            .repeat(130)
     );
     for (bytes, message) in [
         (
@@ -4052,9 +4054,6 @@ end}
     let files = format!("{old_path}\n{new_path}");
     for phase in ["framed", "cold"] {
         let dir = isolated_example("instructions-reopen-");
-        if phase == "cold" {
-            stage_provider_history_cold_import(&dir);
-        }
         stage(&dir);
         let log = dir.join(&relative_log);
         fs::create_dir_all(log.parent().unwrap()).unwrap();
@@ -4644,8 +4643,6 @@ fn add_fixture_layer(dir: &Path, name: &str, source: &str) {
 }
 
 fn stage_example_cold_import(dir: &Path) {
-    stage_provider_history_cold_import(dir);
-
     add_fixture_layer(
         dir,
         "startup-import-trace",
@@ -5197,16 +5194,6 @@ fn use_ordinary_file_gate(dir: &Path) {
     );
 }
 
-// Open a headless resume through the shipped cold-import entry point, without
-// installing a connector or moving the real CLI readiness ordering.
-fn stage_provider_history_cold_import(dir: &Path) {
-    add_fixture_layer(
-        dir,
-        "import-opening",
-        include_str!("agentic_cli_mock_e2e/import_opening.lua"),
-    );
-}
-
 // Providers read the shared conversation reader, and a shadow compares each
 // request with one lowered from a local history.
 fn stage_provider_stock_shadow(dir: &Path) {
@@ -5401,9 +5388,7 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
     assert_resume("legacy chunk replay", &before);
     assert_shadow(3, "framed");
     fs::write(&path, &before).unwrap();
-    if shadow || owned {
-        stage_provider_history_cold_import(&dir);
-    } else {
+    if !(shadow || owned) {
         stage_example_cold_import(&dir);
     }
     let cold_seed = if shadow || owned {
@@ -7137,12 +7122,6 @@ fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
 }
 
 fn stage_actor_probe(dir: &Path, phase: &str) {
-    if matches!(
-        phase,
-        "cold" | "rewind" | "compact-cold" | "compact-continue" | "edited-cold" | "edited-continue"
-    ) {
-        stage_provider_history_cold_import(dir);
-    }
     let config = dir.join("fixture-config");
     fs::write(
         config.join("actor-probe.lua"),
@@ -7496,7 +7475,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         let actual = report(&dir);
         assert_eq!(actual["session_id"], id);
         assert_ne!(actual["producer_id"], rewound["producer_id"]);
-        assert_eq!(actual["from_import"], phase == "cold");
+        assert_eq!(actual["from_import"], true, "{phase}");
         assert_passive(&actual, phase);
         assert_eq!(actual["manager"]["active"], conversation, "{phase}");
         let reply = &actual["manager_reply"];
@@ -7599,7 +7578,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         let actual = report(&dir);
         assert_eq!(actual["session_id"], id);
         assert_ne!(actual["producer_id"], edited["producer_id"]);
-        assert_eq!(actual["from_import"], phase != "edited-framed");
+        assert_eq!(actual["from_import"], true, "{phase}");
         assert_passive(&actual, phase);
         assert_eq!(actual["manager"], edited["manager"], "{phase}");
         assert_eq!(actual["loop"], edited["loop"], "{phase}");
@@ -7756,7 +7735,7 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
         }
         assert_eq!(actual["session_id"], id);
         assert_ne!(actual["producer_id"], live["producer_id"]);
-        assert_eq!(actual["from_import"], phase != "compact-framed");
+        assert_eq!(actual["from_import"], true, "{phase}");
         assert_eq!(actual["submitted"], 0, "{phase}");
         for field in ["effects", "native_work"] {
             assert!(
@@ -8009,9 +7988,6 @@ fn terminal_mag_file_only_witness() {
     let prompt = format!("Inspect terminal witness {run_id} {sibling_id}");
     for phase in ["framed", "cold"] {
         let dir = stage();
-        if phase == "cold" {
-            stage_provider_history_cold_import(&dir);
-        }
         let log = dir.join(relative_log);
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         fs::write(&log, &bytes).unwrap();

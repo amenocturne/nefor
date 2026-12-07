@@ -450,8 +450,7 @@ local provider_peers = {}
 -- Every opening of the wrapper's TUI and every CLI resume reads the saved
 -- rows as a seeded import: they start the log before any peer starts, and
 -- actors fold them. A new CLI session opens live.
-local import_opening = fixture("import-opening",
-  private_channel ~= nil or (startup.frontend == "cli" and startup.session_id ~= nil))
+local import_opening = private_channel ~= nil or (startup.frontend == "cli" and startup.session_id ~= nil)
 local observe_mag_writer_row
 local sessions, sessions_err = sessions_factory.new {
   root = sessions_root,
