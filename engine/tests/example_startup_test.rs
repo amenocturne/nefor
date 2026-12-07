@@ -101,12 +101,13 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
     ] {
         // Under the executor, peers registered during boot start before the
         // session opens, so they must be the real binaries.
-        let built = std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name(plugin);
+        let built =
+            std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor")).with_file_name(plugin);
         std::os::unix::fs::symlink(built, target.join("debug").join(plugin))
             .expect("link built plugin");
     }
     let mut command = tokio::process::Command::new(
-        std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+        std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor")).with_file_name("nefor"),
     );
     command
         .kill_on_drop(true)

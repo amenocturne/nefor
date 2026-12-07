@@ -1530,11 +1530,8 @@ dependencies = [
  "clap",
  "futures",
  "libc",
- "mlua",
  "nefor-launch",
- "nefor-lua-executor",
  "nefor-protocol",
- "nefor-tui",
  "serde",
  "serde_json",
  "tempfile",
@@ -1570,6 +1567,7 @@ dependencies = [
  "libc",
  "mag",
  "mlua",
+ "nefor",
  "nefor-launch",
  "nefor-protocol",
  "serde",
@@ -1579,6 +1577,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

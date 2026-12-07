@@ -7,7 +7,7 @@
 //!   and no installation-layout discovery. Exposes a
 //!   [`Transport`](transport::Transport) to the broker.
 //! - **Broker** (`broker`) — stamps inbound lines, appends published entries to
-//!   its in-memory dispatch log, drives embedded dispatch or the detached
+//!   its in-memory dispatch log, drives the standalone
 //!   executor exchange, and routes
 //!   outbound deliveries to connection writers. It owns no session ID or
 //!   persistent session log and leaves ordinary envelope parsing, system-message
@@ -27,8 +27,6 @@ pub mod broker;
 #[cfg(all(unix, feature = "private-broker"))]
 mod classifier;
 pub mod connection;
-#[cfg(feature = "embedded-lua")]
-mod embedded_lua;
 pub mod error;
 #[cfg(unix)]
 #[doc(hidden)]

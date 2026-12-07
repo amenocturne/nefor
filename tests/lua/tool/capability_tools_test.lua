@@ -1,5 +1,5 @@
 -- basic-tools and git-worktree tool definitions and their capability wrapper.
--- Driven by engine/tests/capability_tools_test.rs.
+-- Driven by executor/tests/capability_tools_lua_test.rs.
 
 local json = nefor.json
 local json_data = require("nefor.json_copy")

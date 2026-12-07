@@ -5,8 +5,10 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "nefor engine — NCP broker and Lua plugin host."
+description = "nefor engine — NCP message broker and process owner."
 default-run = "nefor-engine"
+# Lua-backed integration targets in tests/ are registered by the executor crate.
+autotests = false
 
 [dependencies]
 nefor-protocol = { path = "../crates/nefor-protocol", features = ["io"] }
@@ -18,8 +20,6 @@ anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 futures = { workspace = true }
-mlua = { workspace = true, optional = true }
-nefor-lua-executor = { path = "../executor", optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"
@@ -27,16 +27,12 @@ libc = "0.2"
 tiny_http = "0.12"
 
 [features]
-default = ["embedded-lua", "private-broker"]
-embedded-lua = ["dep:mlua", "dep:nefor-lua-executor"]
+default = ["private-broker"]
 private-broker = []
-# Also run the tests that launch the separately built `nefor-lua-executor`
-# (build it first with `cargo build -p nefor-lua-executor`).
-private-executor = ["embedded-lua"]
-full-tests = ["embedded-lua"]
+private-executor = []
+full-tests = []
 
-# The Lua host of this binary is the embedded path that the executor replaced;
-# it remains only as the composition identity passed to the executor.
+# Composition identity passed to the executor; not a launch command.
 [[bin]]
 name = "nefor-engine"
 path = "src/main.rs"
@@ -48,18 +44,8 @@ test = false
 bench = false
 
 [[test]]
-name = "agentic_cli_mock_e2e"
-path = "tests/agentic_cli_mock_e2e.rs"
-required-features = ["full-tests"]
-
-[[test]]
 name = "routed_web_e2e"
 path = "tests/routed_web_e2e.rs"
-required-features = ["full-tests"]
-
-[[test]]
-name = "example_sessions_test"
-path = "tests/example_sessions_test.rs"
 required-features = ["full-tests"]
 
 [[test]]
@@ -68,7 +54,6 @@ path = "tests/producer_admission_process_test.rs"
 required-features = ["full-tests"]
 
 [dev-dependencies]
-nefor-tui = { path = "../plugins/nefor-tui" }
 tempfile = "3"
 
 [[test]]
@@ -76,11 +61,21 @@ name = "compaction_process"
 path = "tests/compaction_process.rs"
 required-features = ["full-tests"]
 
-[[test]]
-name = "owned_lua_executor"
-path = "tests/owned_lua_executor.rs"
-harness = false
-required-features = ["full-tests"]
-
 [lints]
 workspace = true
+
+[[test]]
+name = "example_lead_workflow_contract_test"
+path = "tests/example_lead_workflow_contract_test.rs"
+
+[[test]]
+name = "logging_output_test"
+path = "tests/logging_output_test.rs"
+
+[[test]]
+name = "native_lua_module_test"
+path = "tests/native_lua_module_test.rs"
+
+[[test]]
+name = "capability_tools_test"
+path = "tests/capability_tools_test.rs"

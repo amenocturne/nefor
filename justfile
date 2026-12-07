@@ -41,7 +41,23 @@ setup:
 test: test-default
 
 # Formatting, clippy (as in CI), plus fast tests; use before committing ordinary scoped changes.
-check: fmt-check lint lint-lua test-docs test-fast check-test-lanes test-tty-isolation
+check: check-engine-boundary fmt-check lint lint-lua test-docs test-fast check-test-lanes test-tty-isolation
+
+# The engine brokers messages and processes; only the executor loads config.
+check-engine-boundary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    deps=$(cargo tree --locked -p nefor --all-features --target all -e normal,build,dev --prefix none --format '{p}')
+    if grep -E '^mlua(-sys)? ' <<< "$deps"; then
+        echo "The engine must not depend on mlua" >&2
+        exit 1
+    fi
+    if grep -rnF 'init.lua' engine/src engine/private; then
+        echo "The engine must not load Lua config" >&2
+        exit 1
+    else
+        test "$?" -eq 1
+    fi
 
 # Exercise the test owner and recipe guards with synthetic processes only.
 test-tty-isolation:
@@ -91,14 +107,15 @@ test-fast:
     {{test_guard}} cargo test -p nefor --lib
     {{test_guard}} cargo test -p nefor-lua-executor --lib
     {{test_guard}} cargo test -p nefor-launch -p nefor-protocol --features nefor-protocol/io
-    {{test_guard}} cargo test -p nefor --test conversation_manager_test
+    {{test_guard}} cargo test -p nefor-lua-executor --test conversation_manager_test
     {{test_guard}} cargo test -p nefor-lua-executor --test message_type_test
     {{test_guard}} cargo test -p nefor-lua-executor --test example_tool_gate_test
     {{test_guard}} cargo test -p nefor-lua-executor --test read_only_tools_test
     {{test_guard}} cargo test -p nefor-lua-executor --test tool_constructor_test
     {{test_guard}} cargo test -p nefor-lua-executor --test frontend_lua_test
     # The file-approval fixture launches these sibling binaries beside nefor.
-    {{test_guard}} cargo build --bins -p mag-plugin -p mock-plugin -p basic-tools-plugin -p tool-gate-plugin
+    {{test_guard}} cargo build --bins -p nefor -p nefor-wrapper -p nefor-lua-executor -p mag-plugin -p mock-plugin -p basic-tools-plugin -p tool-gate-plugin
+    {{test_guard}} cargo test -p nefor-lua-executor --test capability_tools_lua_test
     {{test_guard}} cargo test -p nefor --test capability_tools_test
     {{test_guard}} cargo test -p tool-gate-plugin
     {{test_guard}} cargo test -p git-worktree-plugin
@@ -115,8 +132,8 @@ test-pm:
 # Example agent Lua, session, workflow, role, and bundled tool integration tests.
 test-example:
     cargo test -p nefor-lua-executor --test example_tool_gate_test
-    cargo test -p nefor --features full-tests --test example_sessions_test
-    cargo test -p nefor --test example_startup_test
+    cargo test -p nefor-lua-executor --features full-tests --test example_sessions_test
+    cargo test -p nefor-lua-executor --test example_startup_test
     cargo test -p nefor-lua-executor --test example_openai_provider_test
     cargo test -p nefor-lua-executor --test example_agentic_workflow_test
     cargo test -p nefor-lua-executor --test example_agentic_cli_test
@@ -129,7 +146,7 @@ test-example:
 
 # Build only the deterministic headless example agent's runtime processes.
 build-headless:
-    cargo build -p nefor -p mag-plugin -p mock-plugin -p tool-gate-plugin -p basic-tools-plugin -p git-worktree-plugin -p chatgpt-provider
+    cargo build -p nefor -p nefor-wrapper -p nefor-lua-executor -p mag-plugin -p mock-plugin -p tool-gate-plugin -p basic-tools-plugin -p git-worktree-plugin -p chatgpt-provider
 
 # Physical no-IP mock startup and live Git Actions check (Apple Silicon only).
 test-stock-instruction-git binaries classifier lua_deps:
@@ -137,12 +154,12 @@ test-stock-instruction-git binaries classifier lua_deps:
 
 # Headless startup, persistence, and non-TTY process acceptance (mock provider only).
 test-headless: build-headless
-    just test-engine example_startup_test
+    just test-executor example_startup_test
     just test-executor example_agentic_cli_test
-    just test-engine example_sessions_test
+    just test-executor example_sessions_test
     just test-executor example_agentic_workflow_test
     just test-executor example_lead_workflow_test
-    just test-engine agentic_cli_mock_e2e
+    just test-executor agentic_cli_mock_e2e
 
 # Format Rust without touching unrelated Markdown files.
 fmt-rust:
@@ -162,7 +179,7 @@ test-producer-admission: build-headless
 
 # Provider Lua lowering and private-wire contract, without sockets or provider calls.
 test-provider-lua *args:
-    cargo test -p nefor --test openai_provider_lib_test {{args}}
+    cargo test -p nefor-lua-executor --test openai_provider_lib_test {{args}}
 
 # Provider/API translation tests; may need local socket binding permissions.
 test-provider:
@@ -172,7 +189,7 @@ test-provider:
     cargo test -p openai-provider --features full-tests --test completion_dispatch
     cargo test -p chatgpt-provider --features full-tests
     cargo test -p generic-provider
-    cargo test -p nefor --test openai_provider_lib_test
+    cargo test -p nefor-lua-executor --test openai_provider_lib_test
     cargo test -p nefor-lua-executor --test example_openai_provider_test
 
 # One OpenAI-provider integration target with optional test-runner filters.

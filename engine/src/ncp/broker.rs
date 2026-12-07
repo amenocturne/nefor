@@ -1,13 +1,13 @@
 //! Broker — central state + event loop.
 //!
 //! Owns peer transports, process accounting, and the canonical in-memory log.
-//! Ordinary ingress stays raw until composition publishes it. In-process and
-//! detached publication share the same append point; directed delivery only
+//! Ordinary ingress stays raw until composition publishes it. Directed delivery only
 //! enqueues a frame. Session persistence and policy are composition concerns.
 
 use std::collections::{HashMap, VecDeque};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -37,14 +37,12 @@ use nefor_protocol::executor_boot::{
 };
 use nefor_protocol::executor_delivery::{
     peer_event_body, ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryRequest,
-    DeliveryResponse, DirectedDelivery, DrainSubject, SettlementId, SettlementScope, ACTION_DRAIN,
-    ACTION_SETTLE, DELIVER, DELIVERY_OUTCOME,
+    DeliveryResponse, DirectedDelivery, DrainSubject, SettlementId, SettlementScope, ACTION_SETTLE,
+    DELIVER,
 };
 use nefor_protocol::executor_lag::{LagStep, LagWatch};
-use nefor_protocol::executor_membership::{
-    PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME,
-};
-use nefor_protocol::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG, PEER_INPUT};
+use nefor_protocol::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS};
+use nefor_protocol::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG};
 use nefor_protocol::executor_shutdown::{self, ShutdownAdmission, ShutdownResponse};
 use nefor_protocol::frame::{admit_frame, AdmissionError};
 use nefor_protocol::frame::{ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd};
@@ -231,38 +229,6 @@ fn seed_empty_log(log: &mut Vec<LogEntry>, entries: Vec<LogEntry>) -> bool {
 }
 
 impl BrokerOps {
-    #[cfg(feature = "embedded-lua")]
-    pub(super) fn try_seed_log(&self, entries: Vec<LogEntry>) -> bool {
-        let mut guard = lock_shared(&self.shared);
-        !guard.replay_declared && seed_empty_log(&mut guard.event_log, entries)
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    pub(super) fn bus_log_len(&self) -> usize {
-        lock_shared(&self.shared).event_log.len()
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    pub(super) fn request_shutdown(&self, code: i32, reason: String, grace_ms: u64) {
-        let sink = {
-            let guard = match self.shared.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            guard.shutdown_request.clone()
-        };
-        match sink {
-            Some(s) => s.request(ShutdownRequest {
-                code,
-                reason,
-                grace_ms,
-            }),
-            None => {
-                tracing::warn!(code, %reason, grace_ms, "engine shutdown called before broker installed a sink; ignoring");
-            }
-        }
-    }
-
     pub(super) fn plugins(&self) -> Vec<PluginName> {
         // Snapshot the connected set under the lock, then drop it. Callers
         // (Lua `nefor.engine.plugins()`) iterate the snapshot without holding
@@ -273,15 +239,6 @@ impl BrokerOps {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.conns.keys().cloned().collect()
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    pub(super) fn append(
-        &self,
-        target: Option<PluginName>,
-        payload: String,
-    ) -> Result<usize, AdmissionError> {
-        append_step(&self.shared, target, payload, &Timestamp::now())
     }
 
     pub(super) fn deliver(
@@ -388,49 +345,9 @@ struct ConnectionRecord {
     terminate: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
-/// Read access to the broker's canonical history. Never hold the lock while
-/// dispatching: an embedded handler can append to the same log.
-#[cfg(feature = "embedded-lua")]
-#[derive(Clone, Copy)]
-pub(super) struct DispatchLog<'a>(&'a Mutex<BrokerShared>);
-
-#[cfg(feature = "embedded-lua")]
-impl DispatchLog<'_> {
-    #[cfg(feature = "embedded-lua")]
-    pub(super) fn len(self) -> usize {
-        lock_shared(self.0).event_log.len()
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    pub(super) fn read(
-        self,
-        range: impl std::slice::SliceIndex<[LogEntry], Output = [LogEntry]>,
-    ) -> Vec<LogEntry> {
-        lock_shared(self.0).event_log[range].to_vec()
-    }
-}
-
-/// Work the shared broker may drive in-process. Detached routing uses no hooks.
-/// Implementations must not block waiting for external work during a turn.
-pub(super) trait EmbeddedDispatch: Send + Sync {
-    fn peer_batch(&self, name: &PluginName, lines: &[String]);
-    #[cfg(feature = "embedded-lua")]
-    fn dispatch_pending(&self, log: DispatchLog<'_>) -> bool;
-    #[cfg(feature = "embedded-lua")]
-    fn drain_dispatch(&mut self, log: DispatchLog<'_>);
-    // Pending must not consume work; Ready means one bounded callback turn ran.
-    fn poll_callback_turn(&mut self, cx: &mut Context<'_>) -> Poll<()>;
-    fn has_deferred_work(&self) -> bool;
-    fn run_deferred_work(&self);
-    fn has_runtime_processes(&self) -> bool;
-    fn notify_shutdown(&self);
-    fn terminate_runtime_processes(&self);
-}
-
 /// The broker's single event loop.
 pub struct Broker {
     shared: Arc<Mutex<BrokerShared>>,
-    pub(super) embedded: Option<Box<dyn EmbeddedDispatch>>,
     conns_by_id: HashMap<ConnectionId, ConnectionRecord>,
     executor: Option<OwnedExecutor>,
     #[cfg(all(unix, feature = "private-broker"))]
@@ -956,13 +873,6 @@ impl Broker {
     /// Broker-only construction for the explicitly declared config executor.
     /// Use `run_with_config_boot` to launch it.
     pub fn new_detached(shared: Arc<Mutex<BrokerShared>>) -> Self {
-        Self::with_dispatch(shared, None)
-    }
-
-    pub(super) fn with_dispatch(
-        shared: Arc<Mutex<BrokerShared>>,
-        embedded: Option<Box<dyn EmbeddedDispatch>>,
-    ) -> Self {
         // Shared inbound/exit channels sized to tolerate brief bursts from
         // many plugins. 1024 each matches §6's per-connection default.
         let (inbound_tx, inbound_rx) = mpsc::channel(1024);
@@ -987,7 +897,6 @@ impl Broker {
 
         Self {
             shared,
-            embedded,
             conns_by_id: HashMap::new(),
             executor: None,
             #[cfg(all(unix, feature = "private-broker"))]
@@ -1088,7 +997,6 @@ impl Broker {
         // Use the shared drain so wrapper `to_plugin` callbacks fire on the
         // synthetic engine envelope (and any envelopes they publish in
         // turn).
-        self.drain_pending_dispatch();
     }
 
     /// Clone a handle the caller can hold to request shutdown from outside
@@ -1228,7 +1136,7 @@ impl Broker {
                         Settlement::Unresolved
                     }
                     Some(_) => Settlement::NoOutstanding,
-                    // The embedded executor test/ownership path has no scoped broker registrations.
+                    // The standalone executor test/ownership path has no scoped broker registrations.
                     None => Settlement::NoOutstanding,
                 },
                 forced: stop == BrokerStopReason::ForcedShutdown,
@@ -1323,7 +1231,7 @@ impl Broker {
             executor.config_runtime = Some(ConfigRuntime::default());
         }
         for spec in registry.drain() {
-            // Match embedded serve: a participating spawn failure is logged,
+            // A participating spawn failure is logged,
             // and does not undo a successful boot or retry the command.
             match spawn_plugin(&spec) {
                 Ok(transport) => {
@@ -1462,7 +1370,7 @@ impl Broker {
                 }
                 .encode()
             } else {
-                // Same append frontier as the embedded subscription binding, not
+                // The subscription starts at the append frontier, not
                 // the replay watermark. Nothing about this read seals config boot.
                 let guard = lock_shared(&self.shared);
                 LogTailReceipt {
@@ -1896,19 +1804,12 @@ impl Broker {
                 self.account_exit(id).await;
             }
             self.drain_engine_envelopes();
-            if self.has_pending_dispatch() {
-                self.drain_pending_dispatch();
-            }
 
             // Cooperative close gets one grace window. After it expires,
             // terminate every still-owned process tree and keep consuming exit
             // watchers so teardown cannot turn children into unaccounted work.
             if shutdown_deadline.is_some_and(|deadline| Instant::now() >= deadline)
-                && (!self.conns_by_id.is_empty()
-                    || self
-                        .embedded
-                        .as_ref()
-                        .is_some_and(|host| host.has_runtime_processes()))
+                && !self.conns_by_id.is_empty()
             {
                 escalated = true;
                 self.force_terminate_all().await;
@@ -1924,36 +1825,13 @@ impl Broker {
                 return BrokerStopReason::ForcedShutdown;
             }
 
-            // Run one deferred Lua continuation per broker turn while live.
-            // Each continuation may publish one bounded replay chunk;
-            // draining its tail now makes progress visible before the next
-            // chunk runs.
-            if let Some(host) = self
-                .embedded
-                .as_ref()
-                .filter(|host| shutdown_grace.is_none() && host.has_deferred_work())
-            {
-                host.run_deferred_work();
-                self.drain_pending_dispatch();
-            }
-
             if shutdown_grace.is_some() && self.accepted_ingress_remaining.is_some() {
                 self.close_unneeded_drain_writers();
             }
             self.pump_replay();
             self.report_executor_lag();
 
-            let dispatch_pending = self.has_pending_dispatch();
-            // Close and process accounting keep their existing deadlines;
-            // only pending log delivery can defer this early return.
-            if shutdown_grace.is_some()
-                && self.conns_by_id.is_empty()
-                && !self
-                    .embedded
-                    .as_ref()
-                    .is_some_and(|host| host.has_runtime_processes())
-                && !dispatch_pending
-            {
+            if shutdown_grace.is_some() && self.conns_by_id.is_empty() {
                 return if escalated {
                     BrokerStopReason::ForcedShutdown
                 } else {
@@ -1964,19 +1842,11 @@ impl Broker {
             // If no shutdown in flight and all connections have quietly
             // left, return. This handles the "empty config" case (no
             // plugins spawned) and the "last plugin exited" case.
-            if shutdown_grace.is_none() && self.conns_by_id.is_empty() && !dispatch_pending {
+            if shutdown_grace.is_none() && self.conns_by_id.is_empty() {
                 return BrokerStopReason::AllPluginsGone;
             }
 
-            let mut sleep_dur = if dispatch_pending
-                || (shutdown_grace.is_none()
-                    && self
-                        .embedded
-                        .as_ref()
-                        .is_some_and(|host| host.has_deferred_work()))
-            {
-                Duration::ZERO
-            } else if forced_exit_deadline.is_some() {
+            let mut sleep_dur = if forced_exit_deadline.is_some() {
                 Duration::from_millis(10)
             } else if let Some(deadline) = shutdown_deadline {
                 deadline.saturating_duration_since(Instant::now())
@@ -2036,10 +1906,6 @@ impl Broker {
                 if result.is_err() { self.stop_replay("writer_closed"); }
                 else if let Some(replay) = self.executor.as_mut().and_then(|executor| executor.replay.as_mut()) { replay.in_flight = None; }
             }
-            () = std::future::poll_fn(|cx| self.embedded.as_mut().map_or(Poll::Pending, |host| host.poll_callback_turn(cx))),
-                if shutdown_grace.is_none() && self.embedded.is_some() => {
-                            self.drain_pending_dispatch();
-                        }
                         Some((conn_id, msg)) = self.inbound_rx.recv() => {
                             self.handle_inbound_tick(conn_id, msg).await;
                         }
@@ -2089,12 +1955,6 @@ impl Broker {
     /// Closed-connection messages still fire one-by-one — at most one per
     /// connection id, and the teardown path is order-sensitive so it stays
     /// outside the batched line group.
-    ///
-    /// Bus-tail dispatch (`drain_pending_dispatch`) runs ONCE at the end
-    /// of the tick after every wrapper has had its `from_plugin(envs)`
-    /// invocation. Pre-refactor it ran per-line, so an N-line burst paid
-    /// N drains; now N lines burst → 1 drain → 1 dispatch tick walks
-    /// whatever was published across the whole batch.
     async fn handle_inbound_tick(&mut self, first_id: ConnectionId, first_msg: ConnectionInbound) {
         // Keep ordinary turns bounded so a busy producer cannot starve lifecycle work.
         const MAX_INBOUND_PER_TURN: usize = 256;
@@ -2118,7 +1978,6 @@ impl Broker {
         let mut closed_msgs: Vec<(ConnectionId, ReaderEnd)> = Vec::new();
 
         // Closing outbound delivery does not invalidate lines accepted from the reader.
-        let detached = self.embedded.is_none();
         let owned_connection = self.executor.as_ref().map(|executor| executor.connection);
         let accepted = &mut self.accepted_ingress_remaining;
         // Mirror only registered terminals before the cutoff: an ordinary
@@ -2171,10 +2030,7 @@ impl Broker {
                                 || decode_action_settlement(&line).is_some())) =>
                 {
                     let name = record.name.clone();
-                    if let Some((_, _, lines)) =
-                        batched
-                            .iter_mut()
-                            .find(|(peer, n, _)| if detached { *peer == id } else { n == &name })
+                    if let Some((_, _, lines)) = batched.iter_mut().find(|(peer, _, _)| *peer == id)
                     {
                         lines.push(line);
                     } else {
@@ -2223,16 +2079,9 @@ impl Broker {
                 .as_ref()
                 .is_none_or(|exec| exec.connection != id)
             {
-                if self.embedded.is_some() {
-                    self.dispatch_plugin_lines(&name, &lines);
-                } else {
-                    self.queue_executor_input(name, lines);
-                }
+                self.queue_executor_input(name, lines);
                 continue;
             }
-            // Legacy executor traffic (e.g. ready) keeps its place relative
-            // to private requests, without splitting any ordinary peer batch.
-            let mut raw = Vec::new();
             for line in lines {
                 let parsed = serde_json::from_str::<Value>(&line).ok();
                 let body = parsed.as_ref().and_then(|env| env.get("body"));
@@ -2297,8 +2146,6 @@ impl Broker {
                         }
                     }
                     Some(EXECUTOR_APPEND) => {
-                        self.dispatch_plugin_lines(&name, &raw);
-                        raw.clear();
                         if let Some(request_id) = body
                             .and_then(|b| b.get("request_id"))
                             .and_then(Value::as_u64)
@@ -2319,8 +2166,6 @@ impl Broker {
                             self.handle_classifier(id, kind, body);
                         }
                     }
-                    #[cfg(all(unix, feature = "private-broker"))]
-                    Some(classifier::OUTCOME) => {}
                     Some(
                         kind @ (DELIVER
                         | PLUGINS
@@ -2340,43 +2185,10 @@ impl Broker {
                             self.handle_executor_runtime(id, request_id, &line, kind);
                         }
                     }
-                    Some(
-                        DELIVERY_OUTCOME | PLUGINS_OUTCOME | executor_shutdown::SHUTDOWN_OUTCOME,
-                    ) if self
-                        .executor
-                        .as_ref()
-                        .is_some_and(|exec| exec.config_runtime.is_some()) => {}
-                    // A child never supplies its own append outcome.
-                    Some(
-                        EXECUTOR_APPEND_OUTCOME
-                        | EXECUTOR_LOG
-                        | PEER_INPUT
-                        | ACTION_DRAIN
-                        | BOOT_READY
-                        | BOOT_ACCEPTED
-                        | SEED_LOG
-                        | SEED_OUTCOME
-                        | REGISTER_PEER
-                        | REGISTER_OUTCOME
-                        | executor_boot::LOG_TAIL
-                        | executor_boot::LOG_TAIL_RECEIPT
-                        | executor_boot::LOG_TAIL_OUTCOME,
-                    ) => {}
-                    _ if self
-                        .executor
-                        .as_ref()
-                        .is_some_and(|exec| exec.replay.is_some()) => {}
-                    _ => raw.push(line),
+                    _ => {}
                 }
             }
-            self.dispatch_plugin_lines(&name, &raw);
         }
-
-        // After every peer's batch has fired, drain any new tail entries
-        // through dispatch + subscriptions ONCE so wrapper `to_plugin`
-        // callbacks (and any `nefor.bus.on_event` listeners) fire on
-        // whatever was published this tick.
-        self.drain_pending_dispatch();
 
         closed_msgs
     }
@@ -2406,14 +2218,6 @@ impl Broker {
                 lines,
             },
         ));
-    }
-
-    fn dispatch_plugin_lines(&self, name: &PluginName, lines: &[String]) {
-        if let Some(host) = &self.embedded {
-            if !lines.is_empty() {
-                host.peer_batch(name, lines);
-            }
-        }
     }
 
     #[cfg(all(unix, feature = "private-broker"))]
@@ -3016,29 +2820,6 @@ impl Broker {
         }
     }
 
-    // Only an embedded Lua host has dispatch to drain.
-    #[cfg(feature = "embedded-lua")]
-    fn has_pending_dispatch(&self) -> bool {
-        self.embedded
-            .as_ref()
-            .is_some_and(|host| host.dispatch_pending(DispatchLog(&self.shared)))
-    }
-
-    #[cfg(not(feature = "embedded-lua"))]
-    fn has_pending_dispatch(&self) -> bool {
-        false
-    }
-
-    #[cfg(feature = "embedded-lua")]
-    fn drain_pending_dispatch(&mut self) {
-        if let Some(host) = &mut self.embedded {
-            host.drain_dispatch(DispatchLog(&self.shared));
-        }
-    }
-
-    #[cfg(not(feature = "embedded-lua"))]
-    fn drain_pending_dispatch(&mut self) {}
-
     fn forget_action_peer(&mut self, id: ConnectionId) {
         if let Some(executor) = self.executor.as_mut() {
             let Some(state) = executor.config_runtime.as_mut() else {
@@ -3337,24 +3118,6 @@ impl Broker {
         if let Some(service) = &mut self.classifier {
             service.close();
         }
-        // Emit `shutdown` on the engine-internal lifecycle bus BEFORE closing
-        // any connection. Lua subscribers (the example agent's
-        // `sessions.handle_shutdown`) fire synchronously here, so they can
-        // emit `sessions.session_end` onto the NCP bus while every plugin's
-        // writer queue is still open. Order matters — once `force_close`
-        // runs the writer tasks drain + exit and any later sessions.* event
-        // would arrive after EOF.
-        if let Some(host) = &self.embedded {
-            host.notify_shutdown();
-        }
-        // Lifecycle subscribers publish through `nefor.engine.send`, which
-        // only appends to the bus log. Route that tail before queuing Close
-        // so peers observe final session events before EOF.
-        self.drain_pending_dispatch();
-        if let Some(host) = &self.embedded {
-            host.terminate_runtime_processes();
-        }
-
         self.close_unneeded_drain_writers();
     }
 
@@ -3380,9 +3143,6 @@ impl Broker {
     }
 
     async fn force_terminate_all(&mut self) {
-        if let Some(host) = &self.embedded {
-            host.terminate_runtime_processes();
-        }
         let ids: Vec<_> = self.conns_by_id.keys().copied().collect();
         for id in ids {
             self.settle_writer_failure(id).await;

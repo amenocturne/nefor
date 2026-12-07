@@ -66,7 +66,7 @@ run() (
     }
 )
 if [ "${4:-}" = tui ]; then
-    . "$root/engine/tests/owned_lua_executor/example_agent_tui.sh"
+    . "$root/executor/tests/owned_lua_executor/example_agent_tui.sh"
     exit
 fi
 for format in text json; do

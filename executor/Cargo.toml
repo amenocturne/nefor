@@ -32,10 +32,15 @@ sha2 = "0.10"
 tempfile = "3"
 
 [dev-dependencies]
+tracing-subscriber = { workspace = true }
+nefor = { path = "../engine" }
 mag = { workspace = true }
 
 [features]
+default = ["private-broker"]
 full-tests = []
+private-executor = []
+private-broker = []
 
 [[test]]
 name = "nefor_pm_test"
@@ -49,3 +54,23 @@ required-features = ["full-tests"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "owned_lua_executor"
+path = "tests/owned_lua_executor.rs"
+harness = false
+required-features = ["full-tests"]
+
+[[test]]
+name = "example_startup_test"
+path = "../engine/tests/example_startup_test.rs"
+
+[[test]]
+name = "example_sessions_test"
+path = "../engine/tests/example_sessions_test.rs"
+required-features = ["full-tests"]
+
+[[test]]
+name = "agentic_cli_mock_e2e"
+path = "../engine/tests/agentic_cli_mock_e2e.rs"
+required-features = ["full-tests"]

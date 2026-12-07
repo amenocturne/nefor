@@ -21,16 +21,11 @@ mod unix {
         broker::{BrokerStopReason, ConfigBootFailure, ConfigBootRunError, ExecutorRunOutcome},
         runner::spawn_plugin,
         transport::{BoxedReader, BoxedWriter, ExitOutcome},
-        Broker, BrokerOps, BrokerShared, PluginRegistry, PluginSpec, TerminalMode,
+        Broker, BrokerShared, PluginSpec, TerminalMode,
     };
     use nefor_lua_executor::{
-        events::EventBus,
         executor_stdio::StdioEnd,
-        lua::{
-            bindings::{EngineOps, SendTarget},
-            executor::{self, ExecutorConfig, LuaExecutorEnd},
-            LuaHost,
-        },
+        lua::executor::{self, ExecutorConfig, LuaExecutorEnd},
         paths::DataDir,
     };
     use nefor_protocol::{
@@ -270,8 +265,8 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                         timeout(TEST_LIMIT, missing_shutdown_reply(mode)).await.expect("unconfirmed shutdown did not settle");
                         println!("ok: {mode} leaves shutdown unknown, with no retry");
                     }
-                    timeout(TEST_LIMIT, actor_turn_parity()).await.expect("actor turn did not settle");
-                    println!("ok: one admitted peer input drives the same actor, defer and native callbacks in both hosts");
+                    timeout(TEST_LIMIT, actor_turn()).await.expect("actor turn did not settle");
+                    println!("ok: one admitted peer input drives the actor, defer and native callbacks in the executor");
                     timeout(TEST_LIMIT, real_peer_ingress()).await.expect("detached ingress did not settle");
                     println!("ok: owned peer stdout reaches the original NCP wrapper in detached Lua");
                     timeout(TEST_LIMIT, real_membership()).await.expect("detached membership did not settle");
@@ -282,8 +277,8 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                         timeout(TEST_LIMIT, controlled_directed_delivery(mode)).await.expect("controlled delivery did not settle");
                         println!("ok: {mode} correlates only actual outcomes, without retry or callback reentry");
                     }
-                    timeout(TEST_LIMIT, raw_send_parity()).await.expect("raw send parity did not finish");
-                    println!("ok: same embedded and detached Lua send contract, ordered rows and exact targeted bytes");
+                    timeout(TEST_LIMIT, raw_send_contract()).await.expect("raw send contract did not finish");
+                    println!("ok: executor Lua send contract, ordered rows and exact targeted bytes");
                     timeout(TEST_LIMIT, raw_unknown()).await.expect("unconfirmed raw send did not finish");
                     println!("ok: missing raw receipt raises unknown after one submission");
                     timeout(TEST_LIMIT, blocked_callback(false)).await.expect("blocked Lua prevented pipe progress");
@@ -941,15 +936,15 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             let path = |value: &Path| value.to_str().unwrap().to_owned();
             let command = vec![
                 path(
-                    &Path::new(env!("CARGO_BIN_EXE_nefor-engine"))
-                        .with_file_name("nefor-lua-executor")
+                    &Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"))
                         .canonicalize()
                         .unwrap(),
                 ),
                 "--private-executor-child-v1".into(),
                 nefor_launch::version::PRIVATE_REVISION.into(),
                 path(
-                    &Path::new(env!("CARGO_BIN_EXE_nefor-engine"))
+                    &Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"))
+                        .with_file_name("nefor-engine")
                         .canonicalize()
                         .unwrap(),
                 ),
@@ -1635,16 +1630,10 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         );
     }
 
-    async fn actor_turn_parity() {
-        let embedded = actor_turn(false).await;
-        let detached = actor_turn(true).await;
-        assert_eq!(embedded, detached);
-    }
-
-    async fn actor_turn(detached: bool) -> Vec<Value> {
+    async fn actor_turn() {
         let dir = tempfile::tempdir().unwrap();
         let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let stop = if detached {
+        let stop = {
             let broker = Broker::new_detached(Arc::clone(&shared));
             let shutdown = broker.shutdown_handle();
             let until_peer_exit = async {
@@ -1672,51 +1661,21 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                 () = until_peer_exit => {}
             }
             run.await.unwrap()
-        } else {
-            let plugins = Arc::new(Mutex::new(PluginRegistry::new()));
-            let mut host = LuaHost::new(
-                Arc::new(EventBus::new()),
-                Arc::clone(&plugins),
-                Arc::new(BrokerOps::new(Arc::clone(&shared))),
-                DataDir::new(dir.path().into()),
-            )
-            .unwrap();
-            host.set_runtime_options(&[
-                "actor-turn".into(),
-                dir.path().display().to_string(),
-                std::env::current_exe().unwrap().display().to_string(),
-            ]);
-            host.load_init(
-                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/owned_lua_executor/config/actor_turn.lua"),
-            )
-            .await
-            .unwrap();
-            host.cache_dispatch().unwrap();
-            let mut broker = Broker::new(Arc::clone(&shared), host);
-            let specs = plugins.lock().unwrap().drain();
-            assert_eq!(specs.len(), 1);
-            broker.attach_transport(spawn_plugin(&specs[0]).unwrap(), specs[0].name.clone());
-            broker.run().await
         };
-        if detached {
-            assert!(
-                matches!(
-                    stop,
-                    BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                        outcome: Some(ExitOutcome::CleanExit),
-                        forced: false,
-                        ..
-                    })
-                ),
-                "{stop:?}"
-            );
-        } else {
-            assert!(matches!(stop, BrokerStopReason::AllPluginsGone), "{stop:?}");
-        }
+        assert!(
+            matches!(
+                stop,
+                BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                    outcome: Some(ExitOutcome::CleanExit),
+                    forced: false,
+                    ..
+                })
+            ),
+            "{stop:?}"
+        );
         let state = shared.lock().unwrap();
         let rows = &state.event_log;
-        assert_eq!(rows.len(), if detached { 7 } else { 6 }, "{rows:?}");
+        assert_eq!(rows.len(), 7, "{rows:?}");
         let kinds = [
             "fixture.admitted",
             "fixture.deferred",
@@ -1738,10 +1697,6 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             exit["body"]["outcome"],
             json!({"kind":"exit_code", "code":19})
         );
-        rows[..kinds.len()]
-            .iter()
-            .map(|row| serde_json::from_str(&row.payload).unwrap())
-            .collect()
     }
 
     async fn real_peer_ingress() {
@@ -1811,12 +1766,22 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         );
     }
 
+    fn publish_fixture_row(shared: &Mutex<BrokerShared>, payload: &str) -> usize {
+        let mut state = shared.lock().unwrap();
+        state.event_log.push(LogEntry {
+            ts: Timestamp::now().to_iso8601(),
+            historical: false,
+            origin: Origin::Step,
+            target: None,
+            payload: payload.into(),
+        });
+        state.event_log.len()
+    }
+
     async fn real_membership() {
         let shared = Arc::new(Mutex::new(BrokerShared::new()));
         let broker = Broker::new_detached(Arc::clone(&shared));
-        let ops = BrokerOps::new(Arc::clone(&shared));
-        ops.send(SendTarget::Broadcast, "membership-start".into())
-            .unwrap();
+        publish_fixture_row(&shared, "membership-start");
         let dir = tempfile::tempdir().unwrap();
         let shutdown = broker.shutdown_handle();
         let run = broker.run_with_config_boot(
@@ -1858,17 +1823,8 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
     }
 
     async fn real_directed_delivery() {
-        let (shared, _, broker) = fixture_broker(
-            r#"
-            function dispatch(log) end
-            function invoke_from_plugin(source, line)
-                assert(source == 'delivery-peer')
-                assert(line == 'route')
-                nefor.engine.send(line)
-            end
-        "#,
-        )
-        .await;
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
         let dir = tempfile::tempdir().unwrap();
         let shutdown = broker.shutdown_handle();
         let (end, ()) = tokio::join!(
@@ -2043,7 +1999,8 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
     const AFTER: &str = r#"{"body":{"kind":"fixture.after"}}"#;
 
     async fn seed_frames() {
-        let (shared, _ops, broker) = fixture_broker("function dispatch(log) end").await;
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
         let dir = tempfile::tempdir().unwrap();
         let mut executor = argv("owned-config-child");
         executor.extend([
@@ -2094,16 +2051,8 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
     }
 
     async fn config_boot(mode: &str) {
-        let (shared, ops, broker) = fixture_broker(
-            r#"
-            function dispatch(log) end
-            function invoke_from_plugin(source, line)
-                assert(source == 'config-input')
-                nefor.engine.send(line)
-            end
-        "#,
-        )
-        .await;
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
         let dir = tempfile::tempdir().unwrap();
         let directory = dir.path().display().to_string();
         let mut executor = argv(if mode == "wrong-phase" {
@@ -2145,10 +2094,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                         for marker in ["launched", "caller-launched", "second-launched"] {
                             assert!(!dir.path().join(marker).exists());
                         }
-                        assert_eq!(
-                            ops.send(SendTarget::Broadcast, payload.into()).unwrap(),
-                            position
-                        );
+                        assert_eq!(publish_fixture_row(&shared, payload), position);
                         std::fs::write(dir.path().join(release), "").unwrap();
                     }
                 }
@@ -2291,10 +2237,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             pipe::Sender::from_owned_fd(io::stdout().as_fd().try_clone_to_owned().unwrap())
                 .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let source = format!(
-            "{}\n{source}",
-            include_str!("../../executor/tests/fixtures/local_surface.lua")
-        );
+        let source = format!("{}\n{source}", include_str!("fixtures/local_surface.lua"));
         executor::run(
             Box::pin(reader),
             Box::pin(writer),
@@ -2330,47 +2273,16 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         Envelope::event(from, Timestamp::now(), event.as_object().unwrap().clone()).to_line()
     }
 
-    async fn fixture_broker(source: &str) -> (Arc<Mutex<BrokerShared>>, Arc<BrokerOps>, Broker) {
+    async fn raw_send_contract() {
         let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let ops = Arc::new(BrokerOps::new(Arc::clone(&shared)));
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = LuaHost::new(
-            Arc::new(EventBus::new()),
-            Arc::new(Mutex::new(PluginRegistry::new())),
-            ops.clone(),
-            DataDir::new(dir.path().into()),
-        )
-        .unwrap();
-        host.exec_str("broker-fixture.lua", source).unwrap();
-        host.cache_dispatch().unwrap();
-        let broker = Broker::new(Arc::clone(&shared), host);
-        (shared, ops, broker)
-    }
-
-    async fn raw_send_parity() {
-        let routing = r#"
-            local next_row = 1
-            function dispatch(log)
-                for i = next_row, #log do
-                    local row = log[i]
-                    if row.target then nefor.engine.deliver(row.target, row.payload) end
-                end
-                next_row = #log + 1
-            end
-        "#;
-        let (embedded, _, _) = fixture_broker(&format!(
-            "{RAW_API}\n{routing}\nnefor.engine.send('replay')\nsends()"
-        ))
-        .await;
-        let (detached, ops, mut broker) = fixture_broker(routing).await;
-        ops.seed_log(vec![LogEntry {
+        shared.lock().unwrap().event_log.push(LogEntry {
             ts: Timestamp::now().to_iso8601(),
             historical: true,
             origin: Origin::Step,
             target: None,
             payload: "replay".into(),
-        }])
-        .unwrap();
+        });
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (peer, engine) = duplex(4096);
         let (reader, writer) = split(engine);
         broker.attach_transport(
@@ -2415,10 +2327,8 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                 classifier_wait_unconfirmed: false,
             })
         );
-        let embedded = embedded.lock().unwrap();
-        let detached = detached.lock().unwrap();
-        assert_eq!(embedded.event_log.len(), 5);
-        let appends: Vec<_> = detached
+        let state = shared.lock().unwrap();
+        let appends: Vec<_> = state
             .event_log
             .iter()
             .filter(|row| row.origin == Origin::Step)
@@ -2428,12 +2338,17 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             5,
             "no rejected, historical or receipt duplicates"
         );
-        for (index, (detached, embedded)) in
-            appends.into_iter().zip(&embedded.event_log).enumerate()
-        {
-            assert_eq!(detached.payload, embedded.payload);
-            assert_eq!(detached.target, embedded.target);
-            assert_eq!(detached.historical, index == 0);
+        let expected = [
+            ("replay".into(), None),
+            ("plain".into(), None),
+            ("truthy".into(), None),
+            ("  {\"raw\": \"ø\"}  \0tail".into(), Some(name("peer"))),
+            ("\0".repeat(3 * 1024 * 1024), None),
+        ];
+        for (index, (row, (payload, target))) in appends.into_iter().zip(expected).enumerate() {
+            assert_eq!(row.payload, payload);
+            assert_eq!(row.target, target);
+            assert_eq!(row.historical, index == 0);
         }
     }
 
@@ -2467,16 +2382,8 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
     }
 
     async fn real_broker() {
-        let (shared, ops, mut broker) = fixture_broker(
-            r#"
-        function dispatch(log) end
-        function invoke_from_plugin(source, line)
-            assert(source == 'mock-input')
-            nefor.engine.send(line)
-        end
-    "#,
-        )
-        .await;
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let executor = name("lua-worker");
         let prior = LogEntry {
             ts: Timestamp::now().to_iso8601(),
@@ -2488,7 +2395,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                 json!({"kind": "fixture.input", "delta": 5}),
             ),
         };
-        ops.seed_log(vec![prior]).unwrap();
+        shared.lock().unwrap().event_log.push(prior);
         let (peer, engine) = duplex(4096);
         let (reader, writer) = split(engine);
         broker.attach_transport(
@@ -2504,17 +2411,13 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let connection = broker
             .declare_lua_executor_with_replay(executor.clone(), argv("owned-child-committed"))
             .unwrap();
-        assert!(ops.deliver(executor.clone(), "legacy data".into()).is_err());
         let (peer_reader, mut peer_writer) = split(peer);
         let mock = async {
             let live = envelope(
                 PluginName::engine(),
                 json!({"kind": "fixture.input", "delta": 7}),
             );
-            peer_writer
-                .write_all(format!("{live}\n").as_bytes())
-                .await
-                .unwrap();
+            publish_fixture_row(&shared, &live);
             let mut reader = BufReader::new(peer_reader).lines();
             assert_eq!(reader.next_line().await.unwrap(), None);
             peer_writer.shutdown().await.unwrap();
@@ -2556,55 +2459,22 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
     }
 
     async fn stalled_pipe() {
-        let (shared, ops, mut broker) = fixture_broker(
-            r#"
-        local next_row = 1
-        function dispatch(log)
-            for i = next_row, #log do
-                if log[i].payload == 'fixture.admitted' then
-                    nefor.engine.deliver('survivor', 'published')
-                end
-            end
-            next_row = #log + 1
-        end
-        function invoke_from_plugin(source, line) nefor.engine.send(line) end
-    "#,
-        )
-        .await;
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
         let shutdown = broker.shutdown_handle();
-        ops.seed_log(vec![LogEntry {
+        shared.lock().unwrap().event_log.push(LogEntry {
             ts: Timestamp::now().to_iso8601(),
             historical: true,
             origin: Origin::Step,
             target: None,
             payload: "x".repeat(1024 * 1024),
-        }])
-        .unwrap();
-        let (peer, engine) = duplex(4096);
-        let (reader, writer) = split(engine);
-        broker.attach_transport(
-            nefor::ncp::transport::Transport {
-                reader: Box::pin(reader),
-                writer: Box::pin(writer),
-                stderr: None,
-                exit: None,
-                terminate: None,
-            },
-            name("survivor"),
-        );
+        });
         let connection = broker
             .declare_lua_executor_with_replay(name("stalling-lua"), argv("owned-child-stalled"))
             .unwrap();
-        let (reader, mut writer) = split(peer);
         let mock = async {
-            let mut lines = BufReader::new(reader).lines();
-            // Live publication can make progress while a snapshot frame is
-            // blocked in the child's pipe. It shares the canonical log.
-            writer.write_all(b"fixture.admitted\n").await.unwrap();
-            assert_eq!(
-                lines.next_line().await.unwrap().as_deref(),
-                Some("published")
-            );
+            // Publish directly at the broker log: the stalled executor cannot route peer ingress.
+            publish_fixture_row(&shared, "fixture.admitted");
             // Past the old 2 s write deadline the stalled executor is still
             // attached: a slow reader is reported, never cut off.
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -2616,8 +2486,6 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                 .any(|row| row.payload.contains("engine.plugin_transport_failed")));
             // Shutdown keeps its own deadline and still ends the child.
             shutdown.shutdown(200).await;
-            assert_eq!(lines.next_line().await.unwrap(), None);
-            writer.shutdown().await.unwrap();
         };
         let (end, ()) = tokio::join!(broker.run(), mock);
         assert_eq!(

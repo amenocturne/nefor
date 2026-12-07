@@ -1074,7 +1074,8 @@ async fn fresh_engines_end_only_their_own_openings() {
         let output = tokio::time::timeout(
             Duration::from_secs(10),
             tokio::process::Command::new(
-                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"))
+                    .with_file_name("nefor"),
             )
             .kill_on_drop(true)
             .stdin(Stdio::null())
@@ -1151,7 +1152,8 @@ async fn empty_handoff_requires_a_private_recorder_and_a_targeted_example_step()
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(8),
             tokio::process::Command::new(
-                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"))
+                    .with_file_name("nefor"),
             )
             .kill_on_drop(true)
             .stdin(std::process::Stdio::null())
@@ -1204,7 +1206,7 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
     let output = tokio::time::timeout(
         Duration::from_secs(10),
         tokio::process::Command::new(
-            std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+            std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor")).with_file_name("nefor"),
         )
         .kill_on_drop(true)
         .stdin(Stdio::null())
@@ -1298,7 +1300,8 @@ async fn provider_session_start_is_classified_on_live_dispatch_and_attachment() 
         let output = tokio::time::timeout(
             Duration::from_secs(10),
             tokio::process::Command::new(
-                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"))
+                    .with_file_name("nefor"),
             )
             .kill_on_drop(true)
             .stdin(Stdio::null())
@@ -1344,7 +1347,7 @@ async fn observe_session_file_actor(
     fs::create_dir_all(data.join("sessions")).unwrap();
     fs::write(config.join("init.lua"), fixture).unwrap();
     let mut command = tokio::process::Command::new(
-        std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+        std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor")).with_file_name("nefor"),
     );
     command
         .env_clear()
@@ -1570,7 +1573,7 @@ end
     let output = tokio::time::timeout(
         Duration::from_secs(10),
         tokio::process::Command::new(
-            std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
+            std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor")).with_file_name("nefor"),
         )
         .kill_on_drop(true)
         .stdin(Stdio::null())
