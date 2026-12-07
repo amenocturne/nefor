@@ -9,8 +9,11 @@ use std::{
     fmt,
     fs::OpenOptions,
     future::{ready, Future},
-    os::unix::fs::OpenOptionsExt,
-    path::Path,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
+    path::{Path, PathBuf},
     process::{ExitCode, ExitStatus, Stdio},
     time::Duration,
 };
@@ -285,6 +288,65 @@ fn supervise_plan(plan: Plan<'_>, frontend: Option<std::process::Command>) -> Re
     Err(error)
 }
 
+/// Bytes `sockaddr_un.sun_path` holds on this platform, including the NUL.
+fn sun_path_capacity() -> usize {
+    // SAFETY: sockaddr_un is plain data, and all zeroes is a valid value.
+    let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_path.len()
+}
+
+fn socket_fits(path: &Path) -> bool {
+    path.as_os_str().as_bytes().len() < sun_path_capacity()
+}
+
+/// A fresh directory only this user can enter, for the private channel.
+fn private_directory(root: &Path) -> Result<tempfile::TempDir> {
+    let directory = tempfile::Builder::new()
+        .prefix("nefor-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in(root)?;
+    let metadata = std::fs::symlink_metadata(directory.path())?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let user = unsafe { libc::geteuid() };
+    ensure!(
+        metadata.is_dir() && metadata.uid() == user && metadata.mode() & 0o777 == 0o700,
+        "socket directory {} is not private to this user",
+        directory.path().display()
+    );
+    Ok(directory)
+}
+
+/// The channel socket's directory and path. A long temporary root (a deep
+/// TMPDIR) can push the path past `sun_path`; the directory then goes under
+/// the short `fallback` root instead, with the same privacy checks.
+fn socket_directory(root: &Path, fallback: &Path) -> Result<(tempfile::TempDir, PathBuf)> {
+    let directory = private_directory(root)?;
+    let path = if root.is_relative() {
+        root.join(
+            directory
+                .path()
+                .file_name()
+                .context("missing socket directory name")?,
+        )
+    } else {
+        directory.path().to_path_buf()
+    }
+    .join("channel");
+    if socket_fits(&path) {
+        return Ok((directory, path));
+    }
+    drop(directory);
+    let directory = private_directory(fallback)?;
+    let path = directory.path().join("channel");
+    ensure!(
+        socket_fits(&path),
+        "no socket path fits sun_path ({} bytes): {}",
+        sun_path_capacity(),
+        path.display()
+    );
+    Ok((directory, path))
+}
+
 async fn run(frontend: Option<std::process::Command>, plan: &Plan<'_>) -> Result<()> {
     let mut signals = ShutdownSignals {
         terminate: signal(SignalKind::terminate())?,
@@ -371,22 +433,7 @@ async fn run_engines(
         Plan::Existing(_, ChannelArgument::DetachedStaging(_)) | Plan::Matched(..)
     );
     loop {
-        // A short path matters on Darwin (sockaddr_un.sun_path is 104 bytes).
-        let directory = tempfile::Builder::new()
-            .prefix("nefor-")
-            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .tempdir_in(socket_root)?;
-        let path = if socket_root.is_relative() {
-            socket_root.join(
-                directory
-                    .path()
-                    .file_name()
-                    .context("missing socket directory name")?,
-            )
-        } else {
-            directory.path().to_path_buf()
-        }
-        .join("channel");
+        let (directory, path) = socket_directory(socket_root, Path::new("/tmp"))?;
         let listener = UnixListener::bind(&path)?;
         let report_path = directory.path().join("executor-status");
         let (mut command, initial_args) = match plan {
@@ -782,6 +829,32 @@ mod tests {
         let result = generation.await;
         assert!(matches!(result, Err(error) if error.to_string() == DRAIN_TIMEOUT));
     }
+    #[test]
+    fn channel_socket_moves_to_the_short_root_when_tmpdir_is_too_long() {
+        let base = tempfile::tempdir().unwrap();
+        let mut long = base.path().to_path_buf();
+        while long.as_os_str().len() <= sun_path_capacity() {
+            long.push("a-deep-temporary-directory");
+        }
+        fs::create_dir_all(&long).unwrap();
+        let short = tempfile::tempdir_in("/tmp").unwrap();
+        let (directory, path) = socket_directory(&long, short.path()).unwrap();
+        assert!(
+            directory.path().starts_with(short.path()),
+            "{}",
+            path.display()
+        );
+        assert!(socket_fits(&path));
+        assert_eq!(
+            fs::metadata(directory.path()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // A root that fits keeps the socket there.
+        let (directory, _) = socket_directory(short.path(), &long).unwrap();
+        assert!(directory.path().starts_with(short.path()));
+    }
+
     #[test]
     fn report_preserves_observations_without_granting_replacement() {
         use nefor_protocol::private_executor::{
