@@ -74,34 +74,59 @@ pub enum LogFrame {
     },
 }
 
+// Log frames carry every row, so they are encoded and decoded straight from
+// and into their types, never through a `serde_json::Value` copy of a row.
+#[derive(Serialize)]
+struct LogLine<'a> {
+    #[serde(rename = "type")]
+    message: &'static str,
+    from: &'static str,
+    ts: String,
+    body: LogBody<'a>,
+}
+
+#[derive(Serialize)]
+struct LogBody<'a> {
+    kind: &'static str,
+    delivery: &'a LogFrame,
+}
+
+#[derive(Deserialize)]
+struct LogLineIn {
+    #[serde(rename = "type")]
+    message: String,
+    from: String,
+    #[serde(rename = "ts")]
+    _ts: serde::de::IgnoredAny,
+    body: LogBodyIn,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogBodyIn {
+    kind: String,
+    delivery: LogFrame,
+}
+
 impl LogFrame {
     pub fn encode(&self) -> Result<String, AdmissionError> {
-        executor_line(
-            Envelope::event(
-                PluginName::engine(),
-                Timestamp::now(),
-                Map::from_iter([
-                    ("kind".into(), EXECUTOR_LOG.into()),
-                    // LogFrame only contains JSON primitives, structs and strings.
-                    ("delivery".into(), serde_json::json!(self)),
-                ]),
-            )
-            .to_line(),
-        )
+        let line = LogLine {
+            message: "event",
+            from: "engine",
+            ts: Timestamp::now().to_iso8601(),
+            body: LogBody {
+                kind: EXECUTOR_LOG,
+                delivery: self,
+            },
+        };
+        // LogFrame only contains JSON primitives, structs and strings.
+        executor_line(serde_json::to_string(&line).unwrap_or_else(|_| String::from("{}")))
     }
 
     pub fn decode(line: &str) -> Option<Self> {
-        let env = Envelope::parse_line(line).ok()?;
-        let Body::Event(mut body) = env.body else {
-            return None;
-        };
-        if env.from != PluginName::engine()
-            || body.len() != 2
-            || body.get("kind")?.as_str()? != EXECUTOR_LOG
-        {
-            return None;
-        }
-        serde_json::from_value(body.remove("delivery")?).ok()
+        let parsed: LogLineIn = serde_json::from_str(line).ok()?;
+        (parsed.message == "event" && parsed.from == "engine" && parsed.body.kind == EXECUTOR_LOG)
+            .then_some(parsed.body.delivery)
     }
 }
 

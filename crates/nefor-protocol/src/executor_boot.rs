@@ -28,22 +28,57 @@ pub enum SeedOutcome {
 
 pub const SEED_UNAVAILABLE: &str = "cannot seed a nonempty log";
 
+// A seed carries a whole session, so it is encoded and decoded straight
+// from and into its rows, never through a `serde_json::Value` copy.
+#[derive(Serialize)]
+struct SeedLine<'a> {
+    #[serde(rename = "type")]
+    message: &'static str,
+    body: SeedBody<'a>,
+}
+
+#[derive(Serialize)]
+struct SeedBody<'a> {
+    kind: &'static str,
+    request_id: NonZeroU64,
+    rows: &'a [LogEntry],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedLineIn {
+    #[serde(rename = "type")]
+    message: String,
+    body: SeedBodyIn,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedBodyIn {
+    kind: String,
+    request_id: NonZeroU64,
+    rows: Vec<LogEntry>,
+}
+
 impl SeedRequest {
     pub fn encode(&self) -> Result<String, AdmissionError> {
-        let mut frame = body(SEED_LOG);
-        frame.insert("request_id".into(), self.request_id.get().into());
-        frame.insert("rows".into(), serde_json::json!(&self.rows));
-        executor_line(PluginOutgoing::event(frame).to_line())
+        let line = SeedLine {
+            message: "event",
+            body: SeedBody {
+                kind: SEED_LOG,
+                request_id: self.request_id,
+                rows: &self.rows,
+            },
+        };
+        executor_line(serde_json::to_string(&line).unwrap_or_else(|_| String::from("{}")))
     }
 
     pub fn decode(line: &str) -> Option<Self> {
-        let Body::Event(mut frame) = PluginOutgoing::parse_line(line).ok()?.body else {
-            return None;
-        };
-        if frame.remove("kind")?.as_str()? != SEED_LOG {
-            return None;
-        }
-        serde_json::from_value(Value::Object(frame)).ok()
+        let parsed: SeedLineIn = serde_json::from_str(line).ok()?;
+        (parsed.message == "event" && parsed.body.kind == SEED_LOG).then_some(Self {
+            request_id: parsed.body.request_id,
+            rows: parsed.body.rows,
+        })
     }
 }
 
