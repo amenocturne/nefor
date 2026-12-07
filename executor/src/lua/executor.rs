@@ -1436,13 +1436,12 @@ enum SubscriptionPhase {
 
 #[derive(Clone, Copy)]
 enum SyncProcessPolicy {
-    Eligible,
-    CompatibilityUsed,
+    Allow,
     Refuse,
 }
 
 fn install_sync_process_refusal(lua: &Lua, engine: &Table) -> mlua::Result<()> {
-    lua.set_app_data(SyncProcessPolicy::Eligible);
+    lua.set_app_data(SyncProcessPolicy::Allow);
     let globals = lua.globals();
     let os = globals.get::<Table>("os")?;
     let io = globals.get::<Table>("io")?;
@@ -1456,10 +1455,7 @@ fn install_sync_process_refusal(lua: &Lua, engine: &Table) -> mlua::Result<()> {
         let guarded = lua.create_function(move |lua, args: mlua::MultiValue| {
             let policy = lua.app_data_ref::<SyncProcessPolicy>().map(|policy| *policy);
             match policy {
-                Some(SyncProcessPolicy::Eligible) => {
-                    lua.set_app_data(SyncProcessPolicy::CompatibilityUsed);
-                }
-                Some(SyncProcessPolicy::CompatibilityUsed) => {}
+                Some(SyncProcessPolicy::Allow) => {}
                 Some(SyncProcessPolicy::Refuse) | None => {
                     return Err(mlua::Error::runtime(format!(
                         "{name}: synchronous subprocess calls are disabled by this standalone composition"
@@ -1478,17 +1474,10 @@ fn install_sync_process_refusal(lua: &Lua, engine: &Table) -> mlua::Result<()> {
                     "nefor.engine.refuse_sync_processes: must opt in during config boot",
                 ));
             }
-            let policy = lua.app_data_ref::<SyncProcessPolicy>().map(|policy| *policy);
-            match policy {
-                Some(SyncProcessPolicy::Eligible) => {
-                    lua.set_app_data(SyncProcessPolicy::Refuse);
-                    Ok(())
-                }
-                Some(SyncProcessPolicy::Refuse) => Ok(()),
-                Some(SyncProcessPolicy::CompatibilityUsed) | None => Err(mlua::Error::runtime(
-                    "nefor.engine.refuse_sync_processes: must opt in before using synchronous subprocess bindings",
-                )),
-            }
+            // A config may run subprocesses during boot (installing packages)
+            // and then opt in; everything after the opt-in is refused.
+            lua.set_app_data(SyncProcessPolicy::Refuse);
+            Ok(())
         })?,
     )
 }

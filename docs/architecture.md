@@ -698,23 +698,22 @@ deadlines use the in-process `nefor.process.after(delay_ms, callback)` timer
 the Lua owner just like a process callback.
 
 A standalone composition that uses only owned process operations can call
-`nefor.engine.refuse_sync_processes()` at the start of `init.lua`, before
-loading packages or running composition helpers. The opt-in is permanent for
-that VM. The host refuses `nefor.engine.exec`, `os.execute`, and `io.popen`
-before they can launch, including through aliases saved before opt-in. The
-opt-in itself raises after any call to those bindings or after config boot;
-a late opt-in cannot establish a history without untracked launches. The
+`nefor.engine.refuse_sync_processes()` during config boot. The opt-in is
+permanent for that VM. The host then refuses `nefor.engine.exec`, `os.execute`,
+and `io.popen` before they can launch, including through aliases saved before
+opt-in. Calls made before the opt-in (installing packages) are allowed. The
+opt-in raises after config boot. The
 embedded and direct hosts do not expose this opt-in.
 
 This policy is not a sandbox: trusted native Lua loading remains available, and
 processes created by trusted native modules themselves are outside tracked
 recovery accounting. Standalone compositions that do not opt in retain the
 legacy synchronous calls; a completed report in that mode does not establish
-coverage of those calls. The stock standalone composition selects refusal before
-loading package helpers. It loads installed packages using native file
-operations (a missing one stops startup), resolves instruction scope through
-the managed Git peer, and asks the broker to run the classifier command it
-names. Package preparation (`--prepare-packages`) runs without the refusal.
+coverage of those calls. The stock standalone composition installs missing
+packages with git and their build steps (stopping startup with their output on
+failure), then selects refusal. After that it resolves instruction scope
+through the managed Git peer and asks the broker to run the classifier command
+it names. Package preparation (`--prepare-packages`) exits before the opt-in.
 The embedded and raw routes retain their existing behavior.
 
 The M7 recovery path is replacement-only, not freeze/thaw of a live Lua VM or

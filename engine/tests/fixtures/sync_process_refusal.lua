@@ -34,7 +34,9 @@ else
   local pipe = assert(popen('printf test', 'r'))
   assert(pipe:read('a') == 'test')
   assert(pipe:close())
-  rejected(refuse, 'must opt in before using synchronous subprocess bindings')
+  -- A config may install packages with subprocesses during boot, then opt in.
+  refuse()
+  exercise('compat-boot')
 end
 
 function dispatch() end
@@ -46,7 +48,7 @@ local started = false
 function invoke_from_plugin_batch()
   if started then return end
   started = true
-  if mode == 'guarded' then exercise('live') end
+  exercise('live')
   rejected(refuse, 'must opt in during config boot')
   nefor.engine.shutdown { code = 0, reason = 'sync process fixture', grace_ms = 1000 }
 end

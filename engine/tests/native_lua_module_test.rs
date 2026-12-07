@@ -132,10 +132,15 @@ async fn standalone_sync_process_refusal_is_opt_in_and_pre_effect() {
         if mode == "guarded" {
             assert_eq!(status.drain, Drain::Completed);
             assert!(status.allows_replacement());
-            for phase in ["boot", "live"] {
-                for binding in ["exec", "execute", "popen"] {
-                    assert!(!root.join(format!("{phase}-{binding}")).exists());
-                }
+        }
+        let refused = if mode == "guarded" {
+            ["boot", "live"]
+        } else {
+            ["compat-boot", "live"]
+        };
+        for phase in refused {
+            for binding in ["exec", "execute", "popen"] {
+                assert!(!root.join(format!("{phase}-{binding}")).exists());
             }
         }
     }

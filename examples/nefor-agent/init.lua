@@ -23,12 +23,8 @@
 -- launch waits for the live Git instruction scope before activating the
 -- session or admitting a prompt.
 
--- Package preparation is a separate one-shot launch: it may fetch and build.
--- Every other launch runs no subprocess from Lua; the engine runs them.
+-- Package preparation is a one-shot launch that installs packages and exits.
 local prepare_packages = #nefor.runtime.argv == 1 and nefor.runtime.argv[1] == "--prepare-packages"
-if not prepare_packages then
-  nefor.engine.refuse_sync_processes()
-end
 
 local startup
 local lead_workflow
@@ -237,9 +233,9 @@ if built_at ~= commit then
     message = ("Engine %s; nefor package commit %s. %s"):format(version, commit, advice) }
 end
 
--- Install what is missing and load the packages. The standalone executor
--- runs no subprocesses after this point, so a launch with a package missing
--- stops here; 'nefor run --prepare-packages' installs it ahead of time.
+-- Install what is missing and load the packages. Every launch installs a
+-- missing package here with git and its build step, and stops with their
+-- output if that fails; 'nefor run --prepare-packages' does it ahead of time.
 local data = nefor.fs.data_root()
 local loader
 if nefor_checkout then
@@ -266,6 +262,8 @@ if not runtime or not classifier then
   return stop_startup { code = "package_bootstrap", message = "Required example package missing: " .. missing }
 end
 if prepare_packages then os.exit(0) end
+-- From here on Lua runs no subprocess itself; the engine runs them.
+nefor.engine.refuse_sync_processes()
 local exposed, expose_err = host.expose(EXAMPLE_ROOT, runtime)
 if not exposed then return stop_startup(expose_err) end
 local startup_args = require("libs.startup")

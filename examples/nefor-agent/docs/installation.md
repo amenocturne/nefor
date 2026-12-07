@@ -25,10 +25,9 @@ The classifier's Linux binaries require glibc 2.39 or newer; x86-64 also require
 an x86-64-v3 CPU. Intel macOS is not a target for this classifier build.
 
 The pins in `config/packages.lua` are the whole record of what is installed;
-there is no lock file. Under the standalone Lua executor, the config runs no
-subprocess once startup begins, so a launch whose packages are missing stops
-with a message saying so. `nefor run --prepare-packages` installs them ahead of
-time with the same loader; the source installer runs it before publishing the
+there is no lock file. A launch installs missing packages at startup, and stops
+with git's or the build step's output if that fails. `nefor run
+--prepare-packages` installs them ahead of time with the same loader; the source installer runs it before publishing the
 installation. Installed packages are used as they are, without checking that
 their files have not changed.
 
