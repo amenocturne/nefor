@@ -179,8 +179,7 @@ fn wants_terminal(argv: &[String]) -> bool {
         return false;
     }
     argv.windows(2)
-        .filter(|pair| pair[0] == "--frontend")
-        .last()
+        .rfind(|pair| pair[0] == "--frontend")
         .is_none_or(|pair| pair[1] == "tui")
 }
 
