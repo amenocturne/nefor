@@ -339,28 +339,54 @@ fn run_owner(
         let seed_next = Arc::clone(&next);
         let seed = boot_requests.clone();
         install_seed(&lua, &engine, move |rows| {
-            let through = rows.len();
-            let (reply, result) = oneshot::channel();
-            submit_boot(
-                &seed,
-                &seed_next,
-                "seed",
-                BootReply::Seed { through, reply },
-                |id| {
-                    SeedRequest {
-                        request_id: id,
-                        rows,
+            // A seed larger than one line goes as several frames; the broker
+            // installs it whole when the last one arrives.
+            let frames = SeedRequest::frames(
+                rows,
+                nefor_protocol::executor_append::MAX_EXECUTOR_LINE_BYTES,
+            );
+            let count = frames.len();
+            let mut sent = 0;
+            for (index, rows) in frames.into_iter().enumerate() {
+                sent += rows.len();
+                let more = index + 1 < count;
+                let (reply, result) = oneshot::channel();
+                submit_boot(
+                    &seed,
+                    &seed_next,
+                    "seed",
+                    BootReply::Seed {
+                        through: sent,
+                        reply,
+                    },
+                    |id| {
+                        SeedRequest {
+                            request_id: id,
+                            rows,
+                            more,
+                        }
+                        .encode()
+                    },
+                )?;
+                match result.blocking_recv() {
+                    Ok(SeedOutcome::Continued { .. }) if more => {}
+                    Ok(SeedOutcome::Seeded { .. }) if !more => {}
+                    Ok(SeedOutcome::Unavailable) => {
+                        return Err(mlua::Error::runtime(SEED_UNAVAILABLE))
                     }
-                    .encode()
-                },
-            )?;
-            match result.blocking_recv() {
-                Ok(SeedOutcome::Seeded { .. }) => Ok(()),
-                Ok(SeedOutcome::Unavailable) => Err(mlua::Error::runtime(SEED_UNAVAILABLE)),
-                Err(_) => Err(mlua::Error::runtime(
-                    "seed outcome unknown: no matching boot receipt",
-                )),
+                    Ok(_) => {
+                        return Err(mlua::Error::runtime(
+                            "seed outcome does not match its frame",
+                        ))
+                    }
+                    Err(_) => {
+                        return Err(mlua::Error::runtime(
+                            "seed outcome unknown: no matching boot receipt",
+                        ))
+                    }
+                }
             }
+            Ok(())
         })?;
         let tail = boot_requests.clone();
         let tail_next = Arc::clone(&next);

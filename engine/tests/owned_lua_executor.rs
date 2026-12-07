@@ -241,6 +241,8 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                         timeout(TEST_LIMIT, config_boot(mode)).await.expect("config boot did not settle");
                         println!("ok: owned config boot ({mode})");
                     }
+                    timeout(TEST_LIMIT, seed_frames()).await.expect("framed seed did not settle");
+                    println!("ok: a seed larger than one executor line spans frames and lands whole");
                     for mode in ["tail-eof"] {
                         timeout(TEST_LIMIT, missing_tail_receipt(mode)).await.expect("attachment did not settle");
                         println!("ok: {mode} leaves attachment unknown, with no retry or readiness");
@@ -2039,6 +2041,57 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
 
     const BEFORE: &str = r#"{"body":{"kind":"fixture.before"}}"#;
     const AFTER: &str = r#"{"body":{"kind":"fixture.after"}}"#;
+
+    async fn seed_frames() {
+        let (shared, _ops, broker) = fixture_broker("function dispatch(log) end").await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut executor = argv("owned-config-child");
+        executor.extend([
+            dir.path().display().to_string(),
+            "seed-frames".into(),
+            std::env::current_dir()
+                .unwrap()
+                .canonicalize()
+                .unwrap()
+                .display()
+                .to_string(),
+        ]);
+        let shutdown = broker.shutdown_handle();
+        let run = broker.run_with_config_boot(name("config-lua"), executor, vec![]);
+        let witness = async {
+            while !dir.path().join("seed-frames").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            shutdown.shutdown(1000).await;
+        };
+        let (end, ()) = tokio::try_join!(run, async {
+            witness.await;
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(
+            end,
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                outcome: Some(ExitOutcome::CleanExit),
+                ..
+            })
+        ));
+        let state = shared.lock().unwrap();
+        let seeded: Vec<_> = state
+            .event_log
+            .iter()
+            .take_while(|row| row.historical)
+            .collect();
+        assert_eq!(
+            seeded
+                .iter()
+                .map(|row| row.payload.as_bytes()[0])
+                .collect::<Vec<_>>(),
+            b"1234567"
+        );
+        let bytes: usize = seeded.iter().map(|row| row.payload.len()).sum();
+        assert!(bytes > nefor_protocol::executor_append::MAX_EXECUTOR_LINE_BYTES);
+    }
 
     async fn config_boot(mode: &str) {
         let (shared, ops, broker) = fixture_broker(

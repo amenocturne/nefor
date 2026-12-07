@@ -547,7 +547,9 @@ async fn drive_boot_request(
             let receipt = SeedReceipt::decode(&line)
                 .filter(|receipt| receipt.request_id == id)
                 .ok_or(StdioEnd::BootProtocol)?;
-            if matches!(receipt.outcome, SeedOutcome::Seeded { through: actual } if actual != through)
+            if matches!(receipt.outcome,
+                SeedOutcome::Seeded { through: actual } | SeedOutcome::Continued { received: actual }
+                    if actual != through)
             {
                 return Err(StdioEnd::BootProtocol);
             }

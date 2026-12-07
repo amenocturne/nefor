@@ -54,7 +54,10 @@ Rust SDK producers use `nefor_plugin_sdk::checked_send(&sender, message).await`,
 A config can call `nefor.engine.seed_log(rows)` before its first publication.
 It accepts an ordered array of existing `{ts, origin, target?, payload}` rows
 all at once, or rejects the batch without publishing it. It does not stamp,
-route to subprocesses, or parse payloads. `nefor.bus.on_fold(handler)` visits
+route to subprocesses, or parse payloads. Under the executor, a batch larger
+than one executor line goes to the broker as several seed frames, each marked
+with whether more follow; the broker installs the rows only when the last
+frame arrives, and accepts no other boot request in between. `nefor.bus.on_fold(handler)` visits
 this prefix and the live tail through the same ordered cursor, including on
 late attachment. Imported entries have `entry.historical == true` in Lua;
 this metadata is not part of the recorded row and is independent of

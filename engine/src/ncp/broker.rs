@@ -1349,6 +1349,8 @@ impl Broker {
         let mut lag = LagWatch::default();
         let mut ticks = tokio::time::interval(Duration::from_secs(1));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Rows of a seed that spans frames, held until its last frame.
+        let mut seeding: Option<Vec<LogEntry>> = None;
         loop {
             let line = tokio::select! {
                 biased;
@@ -1371,6 +1373,9 @@ impl Broker {
                 },
             };
             if executor_boot::is_ready(&line) {
+                if seeding.is_some() {
+                    return Err(ConfigBootFailure::WrongFrame);
+                }
                 break;
             }
             let local_spawn = executor_boot::decode_local_spawn(&line);
@@ -1405,6 +1410,10 @@ impl Broker {
                 return Err(ConfigBootFailure::WrongFrame);
             }
             last_request = Some(id);
+            // A seed's frames come back to back; nothing else interleaves.
+            if seeding.is_some() && seed.is_none() {
+                return Err(ConfigBootFailure::WrongFrame);
+            }
             let receipt = if local_spawn.is_some() {
                 let executor = self
                     .executor
@@ -1420,13 +1429,21 @@ impl Broker {
                 for row in &mut request.rows {
                     row.historical = true;
                 }
-                let mut guard = lock_shared(&self.shared);
-                let outcome = if seed_empty_log(&mut guard.event_log, request.rows) {
-                    SeedOutcome::Seeded {
-                        through: guard.event_log.len(),
-                    }
+                let mut rows = seeding.take().unwrap_or_default();
+                rows.append(&mut request.rows);
+                let outcome = if request.more {
+                    let received = rows.len();
+                    seeding = Some(rows);
+                    SeedOutcome::Continued { received }
                 } else {
-                    SeedOutcome::Unavailable
+                    let mut guard = lock_shared(&self.shared);
+                    if seed_empty_log(&mut guard.event_log, rows) {
+                        SeedOutcome::Seeded {
+                            through: guard.event_log.len(),
+                        }
+                    } else {
+                        SeedOutcome::Unavailable
+                    }
                 };
                 SeedReceipt {
                     request_id: id,

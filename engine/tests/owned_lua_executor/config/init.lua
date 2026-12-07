@@ -13,6 +13,18 @@ if mode == 'tail-eof' then
     function dispatch() error('dispatch before ready') end
     return
 end
+if mode == 'seed-frames' then
+    -- More than one executor line holds: the seed spans frames.
+    local rows = {}
+    for i = 1, 7 do
+        rows[i] = {ts = '2026-04-23T12:00:00.000Z', origin = 'step', payload = i .. string.rep('x', 15 * 1024 * 1024)}
+    end
+    assert(select('#', nefor.engine.seed_log(rows)) == 0)
+    function dispatch(log)
+        if #log >= 7 and log[7].historical then mark('seed-frames') end
+    end
+    return
+end
 local saved = {ts = '2026-04-23T12:00:00.000Z', origin = 'config-input', target = 'saved-peer', payload = 'saved'}
 local function peer(name, marker)
     return {name = name, command = {fixture, 'owned-config-peer', dir, marker}}
