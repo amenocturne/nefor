@@ -2796,15 +2796,23 @@ mock.serve { respond = function(request)
   if last.role == "user" then
     return mock.tool_call("mag-apply", {file="stop.mag",content=[=[
       import nefor.{compile_graph, script, ShellScriptParams, Timeout}
-      compile_graph(script("stoppable", ShellScriptParams {script: "echo $$ > action.pid; exec sleep 30", cwd: ".", timeout: Timeout.Seconds(35)}))
+      compile_graph(script("stoppable", ShellScriptParams {script: "exec sleep 31.7", cwd: ".", timeout: Timeout.Seconds(35)}))
     ]=]})
   end
   if last.name == "mag-apply" then
     local receipt = type(last.content) == "table" and last.content or nefor.json.decode(last.content)
     if receipt.status ~= "executing" then return mock.error("Expected running workflow") end
-    local pid = io.open("action.pid", "r")
+    -- The real classifier approves only a script that writes nothing, so the
+    -- fixture, not the script, records the started process.
+    local pid
+    for _ = 1, 150 do
+      local found = io.popen("/usr/bin/pgrep -f 'sleep 31[.]7'")
+      pid = found:read("*l"); found:close()
+      if pid then break end
+      os.execute("sleep 0.02")
+    end
     if not pid then return mock.error("Expected real process to have started") end
-    pid:close()
+    local f = assert(io.open("action.pid", "w")); f:write(pid, "\n"); f:close()
     return mock.tool_call("mag-terminate", {run_id=receipt.run_id})
   end
   if last.name == "mag-terminate" then return mock.text("Cancelled the running action") end
