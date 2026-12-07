@@ -27,12 +27,16 @@ impl Outcome {
     }
 }
 
+/// `budget_ms` is the config's limit for one classification; the engine holds none.
 pub fn classify(
     id: NonZeroU64,
     argv: Vec<String>,
+    budget_ms: u64,
     stdin: Vec<u8>,
 ) -> Result<String, AdmissionError> {
-    encode(json!({"kind": CLASSIFY, "request_id": id, "argv": argv, "stdin": stdin}))
+    encode(json!({
+        "kind": CLASSIFY, "request_id": id, "argv": argv, "budget_ms": budget_ms, "stdin": stdin,
+    }))
 }
 
 pub fn cancel(id: NonZeroU64, target: NonZeroU64) -> Result<String, AdmissionError> {

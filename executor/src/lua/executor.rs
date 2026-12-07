@@ -1339,7 +1339,13 @@ fn install_classifier(
     engine.set(
         "classify_private_command",
         lua.create_function(
-            move |lua, (argv, input, callback): (Vec<String>, mlua::String, Function)| {
+            move |lua,
+                  (argv, input, budget_ms, callback): (
+                Vec<String>,
+                mlua::String,
+                u64,
+                Function,
+            )| {
                 if !log_is_live(lua)
                     || !matches!(VoluntaryShutdown::current(lua), VoluntaryShutdown::Idle)
                 {
@@ -1347,6 +1353,9 @@ fn install_classifier(
                 }
                 if argv.first().is_none_or(String::is_empty) {
                     return Err(mlua::Error::runtime("invalid classifier command"));
+                }
+                if budget_ms == 0 {
+                    return Err(mlua::Error::runtime("invalid classifier budget"));
                 }
                 let bytes = input.as_bytes();
                 if bytes.is_empty() || bytes.len() > MAX_INPUT {
@@ -1367,11 +1376,7 @@ fn install_classifier(
                 // Construct the Lua cancellation handle before admission can start work.
                 let cancel = cancel?;
                 let (signal, reply) = client
-                    .classify(
-                        argv,
-                        bytes.to_vec(),
-                        Instant::now() + Duration::from_secs(5),
-                    )
+                    .classify(argv, Duration::from_millis(budget_ms), bytes.to_vec())
                     .map_err(|err| {
                         mlua::Error::runtime(format!("classifier request not submitted: {err:?}"))
                     })?;

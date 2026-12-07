@@ -63,7 +63,13 @@ type ShutdownReply = Result<Result<(NonZeroU64, ShutdownAdmission), UnknownReaso
 type ClassifyReply = oneshot::Sender<ClassificationOutcome>;
 
 enum Operation {
-    Classify(Vec<String>, Vec<u8>, ClassifyReply, oneshot::Receiver<()>),
+    Classify(
+        Vec<String>,
+        std::time::Duration,
+        Vec<u8>,
+        ClassifyReply,
+        oneshot::Receiver<()>,
+    ),
     LocalSpawn(oneshot::Sender<bool>),
     LogTail(oneshot::Sender<LogTailReply>),
     Shutdown(i32, String, u64, bool, oneshot::Sender<ShutdownReply>),
@@ -193,8 +199,8 @@ impl AppendClient {
     pub(crate) fn classify(
         &self,
         argv: Vec<String>,
+        budget: std::time::Duration,
         input: Vec<u8>,
-        deadline: Instant,
     ) -> Result<
         (
             oneshot::Sender<()>,
@@ -208,8 +214,8 @@ impl AppendClient {
         let (reply, result) = oneshot::channel();
         let (cancel, canceled) = oneshot::channel();
         self.send_request(
-            Operation::Classify(argv, input, reply, canceled),
-            deadline,
+            Operation::Classify(argv, budget, input, reply, canceled),
+            Instant::now() + budget,
             slot,
         )?;
         Ok((cancel, result))
@@ -905,12 +911,12 @@ async fn drive(
                     continue;
                 }
                 let (line, reply) = match operation {
-                    Operation::Classify(argv, input, reply, canceled) => {
+                    Operation::Classify(argv, budget, input, reply, canceled) => {
                         if !config || classification.is_some() {
                             let _ = reply.send(ClassificationOutcome::Unavailable { detail: "classifier is busy or unavailable".into() });
                             continue;
                         }
-                        match begin_runtime_request(&mut last_runtime_id, deadline, |id| classify::classify(id, argv, input)) {
+                        match begin_runtime_request(&mut last_runtime_id, deadline, |id| classify::classify(id, argv, budget.as_millis().try_into().unwrap_or(u64::MAX), input)) {
                             Ok((id, line)) => {
                                 classification = Some(Classification { id, deadline, reply, canceled: Some(canceled), _slot: slot });
                                 pending = Some(Pending { reply: PendingReply::ClassifierWrite, slot: None, deadline, write: Some(WriteFrame { line, offset: 0 }) });
@@ -971,7 +977,7 @@ async fn drive(
 
 fn refuse_closed_request(operation: Operation) {
     match operation {
-        Operation::Classify(_, _, reply, _) => {
+        Operation::Classify(_, _, _, reply, _) => {
             let _ = reply.send(ClassificationOutcome::Unavailable {
                 detail: "classifier is closed".into(),
             });

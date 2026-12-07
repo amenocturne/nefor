@@ -28,7 +28,7 @@ fn da_argv(da: &str, policy: &str) -> Vec<String> {
         .collect()
 }
 
-fn classifier_fixture(budget: Duration) -> (Broker, ConnectionId, MockPlugin) {
+fn classifier_fixture() -> (Broker, ConnectionId, MockPlugin) {
     let shared = shared_state();
     let mut broker = Broker::new_detached(Arc::clone(&shared));
     let (peer, transport) = make_transport();
@@ -44,12 +44,15 @@ fn classifier_fixture(budget: Duration) -> (Broker, ConnectionId, MockPlugin) {
         config_runtime: Some(ConfigRuntime::default()),
         replay: Some(ExecutorReplay::new(0, true)),
     });
-    broker.classifier = Some(classifier::Service::new(budget));
+    broker.classifier = Some(classifier::Service::new());
     (broker, connection, peer)
 }
 
-fn classification(id: u64, argv: &[String], stdin: &[u8]) -> Value {
-    json!({"kind": classifier::CLASSIFY, "request_id": id, "argv": argv, "stdin": stdin})
+const BUDGET: Duration = Duration::from_secs(5);
+
+fn classification(id: u64, argv: &[String], budget: Duration, stdin: &[u8]) -> Value {
+    json!({"kind": classifier::CLASSIFY, "request_id": id, "argv": argv,
+        "budget_ms": budget.as_millis() as u64, "stdin": stdin})
 }
 
 fn classifier_frame(body: &Value) -> String {
@@ -71,7 +74,7 @@ async fn classifier_reply(peer: &mut MockPlugin, id: u64) -> Value {
 #[tokio::test]
 async fn owned_classifier_matches_both_released_profiles_without_running_stdin() {
     let Some(da) = released_da() else { return };
-    let (broker, _, mut peer) = classifier_fixture(Duration::from_secs(5));
+    let (broker, _, mut peer) = classifier_fixture();
     let marker = std::path::Path::new("x");
     assert!(
         !marker.exists(),
@@ -110,6 +113,7 @@ async fn owned_classifier_matches_both_released_profiles_without_running_stdin()
                 let request = classifier_frame(&classification(
                     id,
                     &da_argv(&da, policy),
+                    BUDGET,
                     input.as_bytes(),
                 ));
                 send_line(&mut peer, &request).await;
@@ -129,7 +133,7 @@ async fn owned_classifier_matches_both_released_profiles_without_running_stdin()
         id += 1;
         send_line(
             &mut peer,
-            &classifier_frame(&classification(id, &da_argv(&da, "Default"), b"\xff")),
+            &classifier_frame(&classification(id, &da_argv(&da, "Default"), BUDGET, b"\xff")),
         )
         .await;
         let outcome = classifier_reply(&mut peer, id).await;
@@ -186,8 +190,8 @@ async fn owned_classifier_reaps_on_deadline_cancel_cutoff_and_executor_loss() {
     ] {
         let Some(da) = released_da() else { return };
         let read_only = da_argv(&da, "ReadOnly");
-        let (mut broker, connection, mut peer) = classifier_fixture(budget);
-        let request = classification(1, &read_only, b"ls");
+        let (mut broker, connection, mut peer) = classifier_fixture();
+        let request = classification(1, &read_only, budget, b"ls");
         broker.handle_classifier(connection, classifier::CLASSIFY, &request);
         let pid = stop_owned_classifier(&broker);
         // Refreshing or canceling the wrong occurrence cannot change this child.
@@ -203,7 +207,7 @@ async fn owned_classifier_reaps_on_deadline_cancel_cutoff_and_executor_loss() {
             broker.handle_classifier(
                 connection,
                 classifier::CLASSIFY,
-                &classification(3, &read_only, b"ls"),
+                &classification(3, &read_only, budget, b"ls"),
             );
         } else if reason == "shutdown" {
             broker.request_local_shutdown_if_unset(ShutdownRequest {
@@ -219,7 +223,7 @@ async fn owned_classifier_reaps_on_deadline_cancel_cutoff_and_executor_loss() {
             broker.handle_classifier(
                 connection,
                 classifier::CLASSIFY,
-                &classification(3, &read_only, b"ls"),
+                &classification(3, &read_only, budget, b"ls"),
             );
             assert_eq!(
                 classifier_reply(&mut peer, 3).await["detail"],
@@ -274,15 +278,17 @@ fn owned_classifier_refuses_malformed_requests() {
     let id = NonZeroU64::MIN;
     let exact = b"ls\r\n\0\xff";
     let argv = ["classifier".to_string(), "--flag".to_string()];
-    let request = classifier::Request::decode(id, &classification(1, &argv, exact)).unwrap();
+    let request = classifier::Request::decode(id, &classification(1, &argv, BUDGET, exact)).unwrap();
     assert_eq!(request.stdin, exact);
     assert_eq!(request.argv, argv);
-    assert!(classifier::Request::decode(id, &classification(1, &[], b"ls")).is_err());
+    assert_eq!(request.budget, BUDGET);
+    assert!(classifier::Request::decode(id, &classification(1, &argv, Duration::ZERO, b"ls")).is_err());
+    assert!(classifier::Request::decode(id, &classification(1, &[], BUDGET, b"ls")).is_err());
     assert!(
-        classifier::Request::decode(id, &classification(1, &[String::new()], b"ls")).is_err()
+        classifier::Request::decode(id, &classification(1, &[String::new()], BUDGET, b"ls")).is_err()
     );
-    assert!(classifier::Request::decode(id, &classification(1, &argv, b"")).is_err());
-    let mut extra = classification(1, &argv, b"ls");
+    assert!(classifier::Request::decode(id, &classification(1, &argv, BUDGET, b"")).is_err());
+    let mut extra = classification(1, &argv, BUDGET, b"ls");
     extra["cwd"] = json!("/");
     assert!(classifier::Request::decode(id, &extra).is_err());
 }

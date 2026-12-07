@@ -344,8 +344,8 @@ async fn classification_does_not_occupy_the_ordinary_writer_and_cancel_is_correl
         let (cancel, mut reply) = client
             .classify(
                 vec!["da".into(), "--read-only".into()],
+                Duration::from_secs(5),
                 vec![b'x', 0xff],
-                expires,
             )
             .unwrap();
         let classify: Value =
@@ -353,7 +353,7 @@ async fn classification_does_not_occupy_the_ordinary_writer_and_cancel_is_correl
         assert_eq!(
             classify["body"],
             json!({"kind": classify::CLASSIFY,
-            "request_id": 1, "argv": ["da", "--read-only"], "stdin": [120,255]})
+            "request_id": 1, "argv": ["da", "--read-only"], "budget_ms": 5000, "stdin": [120,255]})
         );
 
         let wrong = json!({"type":"event", "from":"engine", "body": {

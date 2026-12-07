@@ -2,8 +2,8 @@
 //! names, feed it the command text on stdin, and report its verdict.
 //!
 //! The live executor supplies its next runtime request ID, the classifier's
-//! argv (program and flags, chosen by the config) and exact stdin (a JSON
-//! array of octets). The verdict is the classifier contract the config's
+//! argv (program and flags, chosen by the config), the config's time budget
+//! for this classification and exact stdin (a JSON array of octets). The verdict is the classifier contract the config's
 //! tool-validator documents: exit 0 approves, 1 defers, 2 denies. A cancel uses a fresh runtime request
 //! ID and names the outstanding classification ID; only the classification
 //! receives an outcome. These frames are neither journaled nor replayed. On
@@ -37,13 +37,14 @@ const REAP_BUDGET: Duration = Duration::from_secs(2);
 pub(super) struct Request {
     pub request_id: NonZeroU64,
     pub argv: Vec<String>,
+    pub budget: Duration,
     pub stdin: Vec<u8>,
 }
 
 impl Request {
     pub(super) fn decode(id: NonZeroU64, body: &serde_json::Value) -> Result<Self, Outcome> {
         let invalid = || Outcome::unavailable("invalid classifier request");
-        if body.as_object().is_none_or(|body| body.len() != 4) {
+        if body.as_object().is_none_or(|body| body.len() != 5) {
             return Err(invalid());
         }
         let argv = Vec::<String>::deserialize(body.get("argv").ok_or_else(invalid)?)
@@ -51,6 +52,12 @@ impl Request {
         if argv.first().is_none_or(String::is_empty) {
             return Err(invalid());
         }
+        let budget = body
+            .get("budget_ms")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|ms| *ms > 0)
+            .map(Duration::from_millis)
+            .ok_or_else(invalid)?;
         let stdin = body.get("stdin").ok_or_else(invalid)?;
         if stdin
             .as_array()
@@ -62,6 +69,7 @@ impl Request {
         Ok(Self {
             request_id: id,
             argv,
+            budget,
             stdin,
         })
     }
@@ -99,7 +107,6 @@ fn observe(status: ExitStatus, stderr: Vec<u8>) -> Outcome {
 }
 
 pub(super) struct Service {
-    budget: Duration,
     flight: Option<Flight>,
     unconfirmed: Option<Child>,
     closed: bool,
@@ -116,9 +123,8 @@ struct Flight {
 }
 
 impl Service {
-    pub(super) fn new(budget: Duration) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            budget,
             flight: None,
             unconfirmed: None,
             closed: false,
@@ -137,7 +143,7 @@ impl Service {
         if request.stdin.is_empty() || request.stdin.len() > MAX_INPUT {
             return Err(Outcome::unavailable("invalid classifier stdin length"));
         }
-        let deadline = Instant::now() + self.budget;
+        let deadline = Instant::now() + request.budget;
         // Both children inherit the broker's launch cwd and environment. In
         // particular the action's cwd is not part of this private exchange.
         let (program, args) = request

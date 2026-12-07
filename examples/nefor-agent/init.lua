@@ -175,6 +175,9 @@ end
 -- the gate still applies the current mode and caller's policy.
 local approval_settings = {
   command_fastpaths = {},
+  -- How long one command classification may take before it counts as
+  -- failed (the classifier is a local process; `da --ml` loads a model).
+  classifier_timeout_ms = 5000,
   -- Writes are assessed against the actual working directory and these
   -- additional, physically resolved directories (none in the stock example).
   additional_write_folders = {},
@@ -628,7 +631,9 @@ if private_executor then
   -- classifier command named here and reports its verdict.
   local submit = nefor.engine.classify_private_command
   validator_options.submit = function(command, stdin)
-    return coroutine.yield(function(done) return submit(command, stdin, done) end)
+    return coroutine.yield(function(done)
+      return submit(command, stdin, approval_settings.classifier_timeout_ms, done)
+    end)
   end
 else
   validator_options.classifier_check = function(path)

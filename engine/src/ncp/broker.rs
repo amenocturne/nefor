@@ -1193,7 +1193,7 @@ impl Broker {
 
     #[cfg(all(unix, feature = "private-broker"))]
     pub(super) fn with_classifier(mut self) -> Self {
-        self.classifier = Some(classifier::Service::new(Duration::from_secs(5)));
+        self.classifier = Some(classifier::Service::new());
         self
     }
 
