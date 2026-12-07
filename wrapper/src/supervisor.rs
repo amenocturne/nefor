@@ -538,7 +538,13 @@ async fn run_engines(
             Ok(None) if detached && confirmed.is_none() => Some(None),
             Ok(None) if detached => {
                 let wait = child.try_wait()?.context("missing broker wait")?;
-                (!wait.success()).then(|| Some(EngineExit(wait).to_string()))
+                match confirmed {
+                    _ if wait.success() => None,
+                    // The config asked to end with this status and the
+                    // executor confirmed it: an ordinary exit, not a loss.
+                    Some(code) if wait.code() == Some(code) => return Err(EngineExit(wait).into()),
+                    _ => Some(Some(EngineExit(wait).to_string())),
+                }
             }
             Ok(None) => None,
         };
