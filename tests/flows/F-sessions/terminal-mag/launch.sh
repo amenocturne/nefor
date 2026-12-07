@@ -85,7 +85,9 @@ tail -n "+$((prefix_lines + 1))" "$workspace/reopened/sessions/$name" | jq -es \
     if ($kind | type) != "string" then true else
       (if ($kind | startswith("mag.")) then .body.run_id != $run and .body.run_id != $sibling else true end) and
       ($kind != "mag.execute" or .from != "lead-workflow") and
-      ($kind != "chat.steer" and $kind != "action.request" and $kind != "mag.resume_actor" and $kind != "mag.deferred_reply") and
+      ($kind != "chat.steer" and $kind != "mag.resume_actor" and $kind != "mag.deferred_reply") and
+      # Executor instruction discovery asks Actions for the Git root at startup; not a resumed effect.
+      ($kind != "action.request" or .body.operation == "git_worktree_root") and
       ($kind | endswith(".capability.invoke") | not) and
       .body.input_cause != "internal_async_completion" and (if (.body.message | type) == "object" then .body.message.input_cause != "internal_async_completion" else true end)
     end)
