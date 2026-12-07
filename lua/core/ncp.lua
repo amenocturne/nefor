@@ -89,6 +89,7 @@ local ncp_protocol = require("nefor.ncp_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local json = nefor.json
 local json_data = require("nefor.json_copy")
+local utf8_prefix = require("nefor.utf8_prefix")
 local replay = require("libs.sessions.replay")
 local private_action_marker = require("nefor.action_protocol").pending_result_kind
 local private_tool_marker = require("nefor.tool_protocol").pending_result_kind
@@ -276,11 +277,7 @@ end
 -- Diagnostics are bus-local and bounded: never send them through the egress
 -- path which failed, or replay a callback whose partial effects are unknown.
 local function bounded_diagnostic(value)
-  local text = tostring(value)
-  local stop = math.min(#text, 512)
-  while stop > 0 and stop < #text and text:byte(stop + 1) >= 128
-      and text:byte(stop + 1) < 192 do stop = stop - 1 end
-  return text:sub(1, stop)
+  return (utf8_prefix.take(tostring(value), 512))
 end
 
 local function delivery_failed(target, phase, extent, err, envs, error_kind, positioned_callback)

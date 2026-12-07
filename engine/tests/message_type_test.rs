@@ -26,3 +26,14 @@ fn typed_actor_dispatch_over_core_runtime() -> mlua::Result<()> {
         .set_name("tests/lua/nefor/actor_test.lua")
         .exec()
 }
+
+#[test]
+fn utf8_prefix_cuts_on_character_boundaries() -> mlua::Result<()> {
+    let lua = Lua::new();
+    let lua_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lua");
+    let package: mlua::Table = lua.globals().get("package")?;
+    package.set("path", format!("{}/?.lua", lua_root.display()))?;
+    lua.load(include_str!("../../tests/lua/nefor/utf8_prefix_test.lua"))
+        .set_name("tests/lua/nefor/utf8_prefix_test.lua")
+        .exec()
+}

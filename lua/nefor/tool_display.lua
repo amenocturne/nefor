@@ -1,6 +1,7 @@
 -- Strict declarative presentation contract for chat tools. Live catalogs own
 -- specialized compact/expanded choices; uncataloged semantic tools use the
 -- generic contract below.
+local utf8_prefix = require("nefor.utf8_prefix")
 local M = {}
 
 function M.fields(values)
@@ -284,14 +285,6 @@ local function json_text(value)
   return ok and encoded or fallback_structured_text(value)
 end
 
-local function utf8_prefix(value, cap)
-  if #value <= cap then return value, false end
-  local finish = cap
-  while finish > 0 and value:byte(finish + 1) and value:byte(finish + 1) >= 0x80
-      and value:byte(finish + 1) <= 0xBF do finish = finish - 1 end
-  return value:sub(1, finish), true
-end
-
 local function bounded_text(value, lines, bytes)
   local text = tostring(value)
   local kept, count = {}, 0
@@ -302,7 +295,7 @@ local function bounded_text(value, lines, bytes)
   local rendered = table.concat(kept, "\n")
   local clipped_lines = count > lines
   local clipped_bytes
-  rendered, clipped_bytes = utf8_prefix(rendered, bytes)
+  rendered, clipped_bytes = utf8_prefix.take(rendered, bytes)
   if clipped_lines or clipped_bytes then rendered = rendered .. "\n…" end
   return rendered
 end
