@@ -6444,7 +6444,7 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
     // instruction discovery's git_worktree_root lookups; those are not effects.
     let lookups: Vec<Value> = rows(tail)
         .iter()
-        .map(|row| decode(row))
+        .map(decode)
         .filter(|event| {
             event["body"]["kind"] == "action.request"
                 && event["body"]["operation"] == "git_worktree_root"
