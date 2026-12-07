@@ -63,17 +63,25 @@ fn processes() -> Vec<(u32, u32, u32, String)> {
         .collect()
 }
 
-fn plugin_process(parent: u32, executable: &str) -> Option<(u32, u32)> {
-    processes()
-        .into_iter()
-        .find_map(|(pid, ppid, pgid, command)| {
-            let binary = command
-                .split_whitespace()
-                .nth(3)
-                .and_then(|path| Path::new(path).file_name())
-                .and_then(|name| name.to_str());
-            (ppid == parent && binary == Some(executable)).then_some((pid, pgid))
-        })
+// Plugins are children of the broker, which the public `nefor` launches.
+fn plugin_process(launcher: u32, executable: &str) -> Option<(u32, u32)> {
+    let table = processes();
+    let mut descendants = std::collections::HashSet::from([launcher]);
+    while let Some(pid) = table
+        .iter()
+        .find(|(pid, ppid, _, _)| descendants.contains(ppid) && !descendants.contains(pid))
+        .map(|(pid, _, _, _)| *pid)
+    {
+        descendants.insert(pid);
+    }
+    table.into_iter().find_map(|(pid, ppid, pgid, command)| {
+        let binary = command
+            .split_whitespace()
+            .nth(3)
+            .and_then(|path| Path::new(path).file_name())
+            .and_then(|name| name.to_str());
+        (descendants.contains(&ppid) && binary == Some(executable)).then_some((pid, pgid))
+    })
 }
 
 fn group_is_empty(group: u32) -> bool {
