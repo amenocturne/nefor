@@ -5589,11 +5589,13 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
         if shadow || owned {
             assert_transit_delta(tail, "fresh image witness", 1);
         }
+        // The journal keeps the boot prefix, which holds executor instruction
+        // discovery's git_worktree_root lookups; those are not effects.
         assert!(
             !bodies(tail).iter().any(|b| matches!(
                 b["kind"].as_str(),
                 Some("tool.invoke" | "action.request" | "conversation.diagnostic")
-            )),
+            ) && b["operation"] != "git_worktree_root"),
             "{phase}"
         );
     };
@@ -8298,13 +8300,18 @@ fn terminal_mag_file_only_witness() {
                     "{phase}: old kernel traffic: {event}"
                 );
             }
+            // The journal keeps the boot prefix, which holds executor
+            // instruction discovery's git_worktree_root lookups.
+            let lookup = body["operation"] == "git_worktree_root"
+                || body["capability"] == "git_worktree_root";
             assert!(
-                !matches!(
-                    kind,
-                    "action.request" | "mag.resume_actor" | "mag.deferred_reply"
-                ) && !kind.ends_with(".capability.invoke")
-                    && body["input_cause"] != "internal_async_completion"
-                    && body["message"]["input_cause"] != "internal_async_completion",
+                lookup
+                    || !matches!(
+                        kind,
+                        "action.request" | "mag.resume_actor" | "mag.deferred_reply"
+                    ) && !kind.ends_with(".capability.invoke")
+                        && body["input_cause"] != "internal_async_completion"
+                        && body["message"]["input_cause"] != "internal_async_completion",
                 "{phase}: replayed effect: {event}"
             );
             assert!(
