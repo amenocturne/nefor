@@ -52,15 +52,8 @@ local function relative_folders(folders)
   return relative
 end
 
--- Startup lists both absolute and relative folders. Project notices use only
--- relative folders and appear on entry into a different scope.
-function M.project_notice(folders, startup_cwd)
-  local relative = relative_folders(folders)
-  if #relative == 0 then return nil end
-  local startup_root = require("libs.instruction-files").resolve_scope(startup_cwd, nil, startup_cwd)
-  return project_notice_for(relative, startup_root)
-end
-
+-- Project notices use only relative folders and appear on entry into a
+-- different scope.
 -- Compose the notice before providers are constructed. After live Git hello,
 -- call prepare once with gate_spec.resolve_instruction_scope. Do not admit the
 -- first prompt until prepare succeeds; on error use the startup failure path.

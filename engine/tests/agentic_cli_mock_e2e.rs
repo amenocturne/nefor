@@ -126,16 +126,32 @@ fn run_inner(
     let classifier = da.join("da");
     let _ = std::fs::remove_file(&classifier);
     std::os::unix::fs::symlink(&real, &classifier).unwrap();
-    // Match the flow fixtures: install da from the local directory.
-    let init = dir.join("fixture-config/init.lua");
-    let source = std::fs::read_to_string(&init).unwrap();
-    let marker = r#"nefor = env_path("NEFOR_DEV_DIR"),"#;
-    let fixture = serde_json::to_string(&dir.join("da-fixture")).unwrap();
-    let local = format!("{marker} da = {fixture},");
-    if !source.contains(&local) {
-        assert_eq!(source.matches(marker).count(), 1);
-        std::fs::write(init, source.replace(marker, &local)).unwrap();
-    }
+    // Match the flow fixtures: the example's fixture hook installs da from
+    // the local directory, applies the isolated example's trace, then the
+    // test's own layers.
+    let harness = dir.join("harness-fixture.lua");
+    std::fs::write(
+        &harness,
+        format!(
+            r#"
+local function layer(path, phase, value)
+  local f = io.open(path, "rb")
+  if not f then return value end
+  f:close()
+  return assert(loadfile(path))()(phase, value)
+end
+return function(phase, value)
+  if phase == "package-checkouts" then value.da = {da:?} end
+  value = layer({trace:?}, phase, value)
+  return layer({layers:?}, phase, value)
+end
+"#,
+            da = dir.join("da-fixture"),
+            trace = dir.join("isolated-trace.lua"),
+            layers = dir.join("fixture-config/test-fixture.lua"),
+        ),
+    )
+    .unwrap();
     // Keep the fixture isolated while passing through the prepared native Lua tree.
     let lua_dependencies = std::env::var_os("NEFOR_LUA_DEPENDENCIES_ROOT")
         .filter(|path| !path.is_empty())
@@ -177,10 +193,7 @@ fn run_inner(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    let fixture = fixture_config.join("test-fixture.lua");
-    if fixture.is_file() {
-        cmd.env("NEFOR_TEST_EXAMPLE_FIXTURE", &fixture);
-    }
+    cmd.env("NEFOR_TEST_EXAMPLE_FIXTURE", &harness);
     for (key, value) in extra_env {
         cmd.env(key, value);
     }
@@ -486,21 +499,19 @@ fn example_rejects_object_tool_lists_before_session_activation() {
         change_startup_toolsets(&dir, |sets| {
             sets[set]["tools"] = serde_json::json!({});
         });
-        let init = dir.join("fixture-config/init.lua");
-        let original = std::fs::read_to_string(&init).unwrap();
-        std::fs::write(
-            init,
-            format!(
-                "{}\n{original}",
+        add_fixture_layer(
+            &dir,
+            "unexpected-submit",
+            &format!(
+                "return function(phase, value)\n  if phase == \"composition-start\" then\n{}\n  end\n  return value\nend\n",
                 r#"
 nefor.bus.on_event("chat.input.submit", function()
   local file = assert(io.open("unexpected-submit", "w"))
   file:close()
 end)
-"#,
+"#
             ),
-        )
-        .unwrap();
+        );
         let output = run(&dir, &["--frontend", "cli", "--prompt", "must not submit"]);
         assert!(
             !dir.join("data/nefor/sessions").exists(),
@@ -706,25 +717,21 @@ fn run_inspection_artifact_unlink(native: bool) {
         include_str!("agentic_cli_mock_e2e/inspection_artifact_observer.lua"),
     )
     .unwrap();
-    let init = config.join("init.lua");
-    let mut code = std::fs::read_to_string(&init).unwrap();
-    let legacy = "private_tool_result_lookup_only = true";
-    assert_eq!(code.matches(legacy).count(), 1);
     if native {
         std::fs::write(
             config.join("private_inspector_peer.lua"),
             include_str!("agentic_cli_mock_e2e/private_inspection_artifact_peer.lua"),
         )
         .unwrap();
-        code = stage_private_inspector_bridge(code);
-        write_raw_fixture_tap(&init, code);
+        stage_private_inspector_bridge(&dir);
+        stage_raw_append_tap(&dir);
     } else {
         // Separately test the reusable legacy manager compatibility path.
-        let code = code.replace(legacy, "private_tool_result_lookup_only = false");
-        let marker = "local prepare_import\nif private_channel then";
-        assert_eq!(code.matches(marker).count(), 1);
-        let tap = r#"assert(loadfile(EXAMPLE_ROOT .. "/inspection_artifact_observer.lua"))()"#;
-        std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
+        add_fixture_layer(
+            &dir,
+            "shared-tool-result-lookup",
+            include_str!("agentic_cli_mock_e2e/shared_tool_result_lookup.lua"),
+        );
     }
     let start = "visible-artifact-prefix\n";
     let tail = "\nonly-in-dump-tail\n";
@@ -883,63 +890,20 @@ fn example_stock_unrelated_near_limit_reply_cannot_spend_matched_writer_proof() 
     run_canonical_tool_result_resume(true, true, StockFeedbackWitness::Interleaved);
 }
 
-fn stage_private_inspector_bridge(mut code: String) -> String {
-    for (old, new) in [
-        (
-            r#"inspector_transport = startup.frontend == "tui" and require"#,
-            "inspector_transport = require",
-        ),
-        (
-            "local local_frontend_actors = {}",
-            r#"local local_frontend_actors = {}
-do
-  local inspector_peer = require("libs.compositors.chat_bridge").spawn_spec({
-    executables["mock-plugin"], "--script", EXAMPLE_ROOT .. "/private_inspector_peer.lua",
-    "--lua-root", LUA_ROOT,
-  }, inspector_transport)
-  inspector_peer.terminal = nil
-  local_frontend_actors[1] = inspector_peer
-end"#,
-        ),
-        (
-            "    required_plugins = {",
-            "    required_plugins = {\n      \"nefor-tui\",",
-        ),
-        (
-            "actor.install()",
-            r#"do
-  local protocol = require("nefor.conversation_protocol")
-  local sequence = 0
-  nefor.bus.on_event(protocol.inspector_request_pending.kind, function(row, attached)
-    if attached or row.historical then return end
-    sequence = sequence + 1
-    require("core.envelope").emit_as("fixture-inspector-fence", nil, {
-      kind = "fixture.inspector_fence", occurrence = sequence,
-    })
-  end)
-end
-actor.install()"#,
-        ),
-    ] {
-        assert_eq!(code.matches(old).count(), 1, "fixture hook {old}");
-        code = code.replace(old, new);
-    }
-    code
+fn stage_private_inspector_bridge(dir: &Path) {
+    add_fixture_layer(
+        dir,
+        "inspector-bridge",
+        include_str!("agentic_cli_mock_e2e/inspector_bridge.lua"),
+    );
 }
 
-fn write_raw_fixture_tap(init: &Path, code: String) {
-    let marker = "local prepare_import\nif private_channel then";
-    assert_eq!(code.matches(marker).count(), 1);
-    let tap = r#"
-local json = nefor.json
-nefor.bus.on_entry(function(entry, before_attachment)
-  if before_attachment or entry.historical then return end
-  local f = assert(io.open('raw-append-bus.jsonl', 'ab'))
-  assert(f:write(json.encode({ts=entry.ts,origin=entry.origin,target=entry.target,payload=entry.payload}), '\n'))
-  assert(f:close())
-end)
-"#;
-    std::fs::write(init, code.replace(marker, &format!("{tap}\n{marker}"))).unwrap();
+fn stage_raw_append_tap(dir: &Path) {
+    add_fixture_layer(
+        dir,
+        "raw-append-tap",
+        include_str!("agentic_cli_mock_e2e/raw_append_tap.lua"),
+    );
 }
 
 fn run_canonical_tool_result_resume(
@@ -954,8 +918,6 @@ fn run_canonical_tool_result_resume(
         include_str!("agentic_cli_mock_e2e/tool_resume_provider.lua"),
     )
     .unwrap();
-    let init = config.join("init.lua");
-    let mut code = std::fs::read_to_string(&init).unwrap();
     if native_inspector {
         std::fs::write(
             config.join("private_inspector_peer.lua"),
@@ -978,79 +940,16 @@ fn run_canonical_tool_result_resume(
 "#;
         assert_eq!(before.matches(needle).count(), 1);
         std::fs::write(provider, before.replace(needle, &format!("{wait}{needle}"))).unwrap();
-        code = stage_private_inspector_bridge(code);
+        stage_private_inspector_bridge(&dir);
     }
     if feedback != StockFeedbackWitness::Eager {
-        let spawn = "local startup_actors = {";
-        let probe = r#"
-local original_mag_wire = nefor.engine.deliver
-local original_frame_check = nefor.engine.check_frame
-local unrelated, causal = "fixture-unrelated-writer-context", nil
-local frame_limit = 16 * 1024 * 1024
-if os.getenv("NEFOR_TEST_INTERLEAVE_WRITER_READ") == "1" then
-  local original_ingress, original_egress = mag.from_plugin, mag.to_plugin
-  mag.from_plugin = function(envs)
-    for _, env in ipairs(envs) do
-      local b = env.body
-      if not causal and b.kind == "conversation.context.request" and b.writer_event_ids then
-        causal = b.request_id
-        local request, injected = {}, {}
-        for k, v in pairs(env) do injected[k] = v end
-        for k, v in pairs(b) do if k ~= "writer_event_ids" then request[k] = v end end
-        request.request_id = unrelated
-        injected.body = request
-        original_ingress({ injected })
-      end
-      original_ingress({ env })
-    end
-  end
-  mag.to_plugin = function(envs)
-    for i, env in ipairs(envs) do
-      local b = env.body
-      if b.kind == "conversation.context.snapshot" and b.request_id == unrelated then
-        assert(env.from == "conversation-manager" and b.found == true)
-        local copy, nested = {}, {}
-        for k, v in pairs(env) do copy[k] = v end
-        for k, v in pairs(b) do nested[k] = v end
-        copy.body = nested
-        local function encode()
-          return nefor.json.encode({ type = copy.type, from = copy.from, ts = copy.ts, body = nested })
-        end
-        -- Pad only the private native test frame, not the manager or saved log.
-        nested.fixture_padding = ""
-        nested.fixture_padding = string.rep("p", frame_limit - 1 - #encode())
-        local baseline = encode()
-        assert(#baseline + 1 == frame_limit and original_frame_check(baseline))
-        envs[i] = copy
-      end
-    end
-    return original_egress(envs)
-  end
-end
-nefor.engine.check_frame = function(wire)
-  local decoded = nefor.json.decode(wire)
-  if decoded.body and decoded.body.writer_flush_receipts then
-    local f = assert(io.open("writer-carrier.preflight", "ab")); f:write(decoded.body.request_id or "other", "\n"); assert(f:close())
-    if os.getenv("NEFOR_TEST_REFUSE_WRITER_HINT") == "1" then return nil, { code = "frame_too_large" } end
-  end
-  return original_frame_check(wire)
-end
-nefor.engine.deliver = function(peer, wire)
-  if peer == "mag" then
-    local body = nefor.json.decode(wire).body
-    local f = assert(io.open("writer-carrier.egress", "ab"))
-    f:write(nefor.json.encode({ kind = body.kind, evidence = body.writer_flush_receipts and #body.writer_flush_receipts or 0,
-      request_id = body.request_id, matched = causal ~= nil and body.request_id == causal,
-      bytes = #wire + 1, conversation_id = body.conversation_id }), "\n")
-    assert(f:close())
-  end
-  return original_mag_wire(peer, wire)
-end
-"#;
-        assert_eq!(code.matches(spawn).count(), 1);
-        code = code.replace(spawn, &format!("{probe}\n{spawn}"));
+        add_fixture_layer(
+            &dir,
+            "writer-carrier-probe",
+            include_str!("agentic_cli_mock_e2e/writer_carrier_probe.lua"),
+        );
     }
-    write_raw_fixture_tap(&init, code);
+    stage_raw_append_tap(&dir);
     let fixtures: Vec<_> = (1..=4)
         .map(|i| {
             let path = format!("settlement-input-{i}.txt");
@@ -2231,13 +2130,12 @@ fn isolated_example(prefix: &str) -> PathBuf {
         .status()
         .unwrap()
         .success());
-    let init = dir.join("fixture-config/init.lua");
-    let original = std::fs::read_to_string(&init).unwrap();
+    // The trace registers during boot, through the harness fixture.
     std::fs::write(
-        init,
-        format!(
-            "{original}\n{}",
-            r#"
+        dir.join("isolated-trace.lua"),
+        r#"
+return function(phase, value)
+  if phase ~= "session-opening" then return value end
 nefor.bus.on_event("*", function(entry)
   local ok, env = pcall(nefor.json.decode, entry.payload or "")
   local body = ok and type(env) == "table" and env.body
@@ -2258,8 +2156,9 @@ or body.kind == "tool.prepared" then
     f:write(nefor.json.encode({from=env.from,body=body}), "\n"); f:close()
   end
 end)
-"#
-        ),
+  return value
+end
+"#,
     )
     .unwrap();
     dir
@@ -2268,12 +2167,11 @@ end)
 #[test]
 fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
     let dir = isolated_example("tool-output-admission-");
-    let init = dir.join("fixture-config/init.lua");
-    let original = std::fs::read_to_string(&init).unwrap();
-    std::fs::write(
-        &init,
-        format!(
-            "{original}\n{}",
+    add_fixture_layer(
+        &dir,
+        "read-observers",
+        &format!(
+            "return function(phase, value)\n  if phase == \"session-opening\" then\n{}\n  end\n  return value\nend\n",
             r#"
 nefor.bus.on_event("actor.handler_failed", function(entry)
   local f = assert(io.open("read-actor-faults.jsonl", "a"))
@@ -2284,13 +2182,13 @@ local function observe_read(phase, id, turn_id, output, failed)
   f:write(nefor.json.encode({phase=phase, id=id, turn_id=turn_id, output=output, failed=failed}), "\n"); f:close()
 end
 local started_reads = {}
-agentic_loop.on_tool_start(function(id, name, _, turn_id)
+value.agentic_loop.on_tool_start(function(id, name, _, turn_id)
   if name == "read_file" then
     started_reads[id] = true
     observe_read("start", id, turn_id)
   end
 end)
-agentic_loop.on_tool_end(function(id, output, failed, turn_id)
+value.agentic_loop.on_tool_end(function(id, output, failed, turn_id)
   if started_reads[id] then observe_read("end", id, turn_id, output, failed) end
 end)
 local deliver = nefor.engine.deliver
@@ -2312,8 +2210,7 @@ nefor.engine.deliver = function(target, payload, ...)
 end
 "#
         ),
-    )
-    .unwrap();
+    );
     let read_wires = || {
         std::fs::read_to_string(dir.join("read-wire.jsonl"))
             .unwrap()
@@ -3093,12 +2990,11 @@ fn cold_cli_rejects_bad_jsonl_without_opening_a_session() {
     use serde_json::Value;
 
     let dir = isolated_example("cold-cli-invalid-");
-    let init = dir.join("fixture-config/init.lua");
-    let original = std::fs::read_to_string(&init).unwrap();
-    std::fs::write(
-        &init,
-        format!(
-            "{}\n{original}",
+    add_fixture_layer(
+        &dir,
+        "cold-resume-trace",
+        &format!(
+            "return function(phase, value)\n  if phase == \"composition-start\" then\n{}\n  end\n  return value\nend\n",
             r#"
 do
   -- Record only what a rejected resume must not produce: session lifecycle,
@@ -3157,8 +3053,7 @@ do
 end
 "#
         ),
-    )
-    .unwrap();
+    );
     let root = dir.join("data/nefor/sessions");
     std::fs::create_dir_all(&root).unwrap();
     let journal = root.join("corrupt.jsonl");
@@ -3244,8 +3139,6 @@ fn routed_replay_reader_fault_closes_cli_and_reader_without_submission() {
     );
     let first: serde_json::Value = serde_json::from_str(&success(&first)).unwrap();
     let session = first["session_id"].as_str().unwrap();
-    let init = dir.join("fixture-config/init.lua");
-    let original = std::fs::read_to_string(&init).unwrap();
     // Fail the physical file-reader boundary deterministically after size sampling.
     // The real sessions handler and NCP/CLI routing remain untouched.
     let shim = r#"
@@ -3264,7 +3157,13 @@ if os.getenv("REPLAY_READER_FAULT") == "1" then
   end
 end
 "#;
-    std::fs::write(init, format!("{shim}\n{original}")).unwrap();
+    add_fixture_layer(
+        &dir,
+        "replay-reader-fault",
+        &format!(
+            "return function(phase, value)\n  if phase == \"composition-start\" then\n{shim}\n  end\n  return value\nend\n"
+        ),
+    );
     std::fs::write(dir.join("boundary-trace.jsonl"), "").unwrap();
     let fault = run_with_env(
         &dir,
@@ -3599,24 +3498,23 @@ fn check_uncertain_call(probe: &str, prepare_kind: &str, tool: &str, reason: &st
                 .push("write_file".into());
             std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
             stage_native_write_trace(&dir);
-            let init = dir.join("fixture-config/init.lua");
-            let source = std::fs::read_to_string(&init).unwrap();
-            std::fs::write(
-                init,
-                format!(
-                    "{source}\n{}",
-                    r#"
-            assert(loadfile(EXAMPLE_ROOT .. '/trace-native-writes.lua'))()(basic_tools.name, function(row)
-              local f = assert(io.open('native-write-trace.jsonl', 'a'))
-              assert(f:write(nefor.json.encode(row), '\n')); assert(f:close())
-            end)
-            "#
-                ),
-            )
-            .unwrap();
             // Real containment is categorical. Inject uncertainty after native
             // preparation for this one fixture destination only.
             stage_write_policy_fixture(&dir, "uncertain-marker");
+            add_fixture_layer(
+                &dir,
+                "native-write-trace",
+                r#"
+return function(phase, value)
+  if phase ~= "session-opening" then return value end
+  assert(loadfile(NEFOR_CONFIG_DIR .. '/trace-native-writes.lua'))()(value.basic_tools, function(row)
+    local f = assert(io.open('native-write-trace.jsonl', 'a'))
+    assert(f:write(nefor.json.encode(row), '\n')); assert(f:close())
+  end)
+  return value
+end
+"#,
+            );
         }
         std::fs::write(
             dir.join("fixture-config/mock-provider/acceptance.lua"),
@@ -4164,7 +4062,7 @@ end}
     for phase in ["framed", "cold"] {
         let dir = isolated_example("instructions-reopen-");
         if phase == "cold" {
-            stage_provider_history_cold_import(&dir, true);
+            stage_provider_history_cold_import(&dir);
         }
         stage(&dir);
         let log = dir.join(&relative_log);
@@ -4755,7 +4653,7 @@ fn add_fixture_layer(dir: &Path, name: &str, source: &str) {
 }
 
 fn stage_example_cold_import(dir: &Path) {
-    stage_provider_history_cold_import(dir, true);
+    stage_provider_history_cold_import(dir);
 
     add_fixture_layer(
         dir,
@@ -5300,103 +5198,37 @@ fn ordinary_gate_file_image_is_recorded_once_and_restored_without_effects() {
 }
 
 fn use_ordinary_file_gate(dir: &Path) {
-    let init = dir.join("fixture-config/init.lua");
-    let source = std::fs::read_to_string(&init).unwrap();
     stage_write_policy_fixture(dir, "ordinary-image");
-    for marker in [
-        "  ordered_file_approval = true,\n",
-        "tool_gate_argv[#tool_gate_argv + 1] = \"--file-tool-source\"\n",
-        "tool_gate_argv[#tool_gate_argv + 1] = file_backend\n",
-        "  \"--file-tool-source\", file_backend,\n",
-    ] {
-        assert_eq!(source.matches(marker).count(), 1, "{marker}");
-    }
-    let source = source
-        .replace("  ordered_file_approval = true,\n", "")
-        .replace(
-            "tool_gate_argv[#tool_gate_argv + 1] = \"--file-tool-source\"\n",
-            "",
-        )
-        .replace("tool_gate_argv[#tool_gate_argv + 1] = file_backend\n", "")
-        .replace("  \"--file-tool-source\", file_backend,\n", "");
-    std::fs::write(init, source).unwrap();
+    add_fixture_layer(
+        dir,
+        "ordinary-file-gate",
+        include_str!("agentic_cli_mock_e2e/ordinary_file_gate.lua"),
+    );
 }
 
-// Opt the disposable headless example agent into the shipped cold-seed entry point,
-// without installing a connector or moving the real CLI readiness ordering.
-fn stage_provider_history_cold_import(dir: &Path, owned: bool) {
-    let init = dir.join("fixture-config/init.lua");
-    let mut source = std::fs::read_to_string(&init).unwrap();
-    for (from, to, count) in [
-        (
-            "read_imported = private_channel ~= nil,",
-            "read_imported = true,",
-            2,
-        ),
-        if owned {
-            (
-                "import_opening = private_channel and resume_id,",
-                "import_opening = resume_id,",
-                3,
-            )
-        } else {
-            (
-                "EXAMPLE_ROOT, private_channel and resume_id, resume_id ~= nil)",
-                "EXAMPLE_ROOT, resume_id, resume_id ~= nil)",
-                1,
-            )
-        },
-        (
-            "local import_before_declarations = private_channel and startup.session_id ~= nil",
-            "local import_before_declarations = startup.session_id ~= nil",
-            1,
-        ),
-        (
-            "return sessions.init(startup.session_id, startup_request_id, resume_id)",
-            "return sessions.init_import(startup.session_id, startup_request_id, resume_id, conversation_manager.validate_import)",
-            1,
-        ),
-    ] {
-        assert_eq!(source.matches(from).count(), count, "{from}");
-        source = source.replace(from, to);
-    }
-    std::fs::write(init, source).unwrap();
+// Open a headless resume through the shipped cold-import entry point, without
+// installing a connector or moving the real CLI readiness ordering.
+fn stage_provider_history_cold_import(dir: &Path) {
+    add_fixture_layer(
+        dir,
+        "import-opening",
+        include_str!("agentic_cli_mock_e2e/import_opening.lua"),
+    );
 }
 
-// Stage only the disposable example config. Once owned history ships, the
-// physical witness uses it as-is and only the shadow rebuilds the shared oracle.
-fn stage_example_provider_history_mode(dir: &Path, owned: bool) {
-    let init = dir.join("fixture-config/init.lua");
-    let mut source = std::fs::read_to_string(&init).unwrap();
-    let reader = "local conversation_reader = conversation_service:reader()";
-    let service =
-        "local conversation_service = require(\"libs.conversation-manager.service\").new()";
-    let shared = "conversations = conversation_reader,";
-    let private = "own_history = true, import_opening = private_channel and resume_id,";
-    let actual_owned = source.matches(private).count() == 3;
-    assert_eq!(
-        source.matches(shared).count(),
-        if actual_owned { 0 } else { 3 }
+// Providers read the shared conversation reader, and a shadow compares each
+// request with one lowered from a local history.
+fn stage_provider_stock_shadow(dir: &Path) {
+    std::fs::write(
+        dir.join("fixture-config/provider-stock-shadow.lua"),
+        include_str!("provider_history_witness/stock-shadow.lua"),
+    )
+    .unwrap();
+    add_fixture_layer(
+        dir,
+        "provider-stock-shadow",
+        include_str!("agentic_cli_mock_e2e/provider_stock_shadow_layer.lua"),
     );
-    assert_eq!(source.matches(reader).count(), usize::from(!actual_owned));
-    assert_eq!(
-        source.matches(private).count(),
-        if actual_owned { 3 } else { 0 }
-    );
-    if actual_owned == owned {
-        return;
-    }
-    if owned {
-        source = source
-            .replace(&format!("{reader}\n"), "")
-            .replace(shared, private);
-    } else {
-        assert_eq!(source.matches(service).count(), 1);
-        source = source
-            .replace(service, &format!("{service}\n{reader}"))
-            .replace(private, shared);
-    }
-    std::fs::write(init, source).unwrap();
 }
 
 fn assert_example_file_image(direct: bool, history_mode: &str) {
@@ -5408,22 +5240,8 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
     let dir = isolated_example("img-");
     let trace = dir.join("fixture-config/provider-shadow-wire.jsonl");
-    if shadow || owned {
-        stage_example_provider_history_mode(&dir, owned);
-    }
     if shadow {
-        let config = dir.join("fixture-config");
-        fs::write(
-            config.join("provider-stock-shadow.lua"),
-            include_str!("provider_history_witness/stock-shadow.lua"),
-        )
-        .unwrap();
-        let init = config.join("init.lua");
-        let source = fs::read_to_string(&init).unwrap();
-        let marker = "local provider = require(\"libs.compositors.provider\")";
-        assert_eq!(source.matches(marker).count(), 1);
-        fs::write(init, source.replace(marker, r#"local provider = dofile(EXAMPLE_ROOT .. "/provider-stock-shadow.lua")(
-          require("libs.compositors.provider"), EXAMPLE_ROOT, private_channel and resume_id, resume_id ~= nil)"#)).unwrap();
+        stage_provider_stock_shadow(&dir);
     }
     let assert_shadow = |count: usize, expected: &str| {
         if !shadow {
@@ -5593,7 +5411,7 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
     assert_shadow(3, "framed");
     fs::write(&path, &before).unwrap();
     if shadow || owned {
-        stage_provider_history_cold_import(&dir, owned);
+        stage_provider_history_cold_import(&dir);
     } else {
         stage_example_cold_import(&dir);
     }
@@ -6118,16 +5936,14 @@ fn assert_standalone_image_terminal(direct: bool) {
         fs::write(dir.join(name), [IMAGE_WITNESS_BYTES, suffix].concat()).unwrap();
     }
     stage_example_cold_import(&dir);
-    let init = dir.join("fixture-config/init.lua");
-    let source = fs::read_to_string(&init).unwrap();
-    fs::write(
-        &init,
-        format!(
-            "{source}\n{}",
+    add_fixture_layer(
+        &dir,
+        "image-cold-prefix",
+        &format!(
+            "return function(phase, value)\n  if phase == \"session-opening\" then\n{}\n  end\n  return value\nend\n",
             include_str!("agentic_cli_mock_e2e/image_cold_prefix.lua")
         ),
-    )
-    .unwrap();
+    );
 
     let resumed = run(
         &dir,
@@ -6420,8 +6236,6 @@ fn standalone_image_occurrence_survives_cold_reopen() {
 
     let dir = stage_linked_image();
     let input = dir.join("witness.png");
-    let init = dir.join("fixture-config/init.lua");
-    let original = fs::read_to_string(&init).unwrap();
     install_linked_image_barrier(&dir);
     let live = run(
         &dir,
@@ -6444,9 +6258,7 @@ fn standalone_image_occurrence_survives_cold_reopen() {
     assert_eq!(fs::read(&input).unwrap(), IMAGE_WITNESS_BYTES);
     fs::write(&input, replacement).unwrap();
 
-    fs::write(&init, original).unwrap();
     stage_example_cold_import(&dir);
-    install_linked_image_barrier(&dir);
     let cold = run(
         &dir,
         &[
@@ -7338,7 +7150,7 @@ fn stage_actor_probe(dir: &Path, phase: &str) {
         phase,
         "cold" | "rewind" | "compact-cold" | "compact-continue" | "edited-cold" | "edited-continue"
     ) {
-        stage_provider_history_cold_import(dir, true);
+        stage_provider_history_cold_import(dir);
     }
     let config = dir.join("fixture-config");
     fs::write(
@@ -7394,15 +7206,10 @@ end
         ),
     );
     if phase.starts_with("compact-") {
-        // Provider construction has no fixture phase yet; this one splice remains.
-        let init = config.join("init.lua");
-        let mut source = fs::read_to_string(&init).unwrap();
-        let marker = "translator = require(\"openai-provider\").translator,";
-        assert_eq!(source.matches(marker).count(), 2);
-        source = source.replacen(
-            marker,
-            "translator = require(\"chatgpt-provider\").translator, tool_gate = tool_settings.gate,",
-            1,
+        add_fixture_layer(
+            dir,
+            "compact-translator",
+            include_str!("agentic_cli_mock_e2e/compact_translator.lua"),
         );
         fs::write(
             config.join("mock-provider/acceptance.lua"),
@@ -7417,7 +7224,6 @@ end
             ),
         )
         .unwrap();
-        fs::write(init, source).unwrap();
     }
 }
 
@@ -8213,7 +8019,7 @@ fn terminal_mag_file_only_witness() {
     for phase in ["framed", "cold"] {
         let dir = stage();
         if phase == "cold" {
-            stage_provider_history_cold_import(&dir, true);
+            stage_provider_history_cold_import(&dir);
         }
         let log = dir.join(relative_log);
         fs::create_dir_all(log.parent().unwrap()).unwrap();

@@ -4,9 +4,6 @@ use std::path::PathBuf;
 
 use mlua::{Function, Lua, Table, Value};
 
-#[path = "support/example_provider_settings.rs"]
-mod example_provider_settings;
-
 fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
@@ -1240,59 +1237,13 @@ fn adapter_preparation_waits_for_observed_regular_capacity_without_polling() {
 }
 
 #[test]
-fn example_openai_command_encodes_selected_or_custom_policy_once() {
+fn example_openai_command_encodes_a_custom_policy_once() {
     let lua = Lua::new();
     install_stub_nefor(&lua).unwrap();
     set_package_path(&lua).unwrap();
-    lua.globals()
-        .set(
-            "example_provider_settings",
-            lua.load(example_provider_settings::declaration_chunk())
-                .into_function()
-                .unwrap(),
-        )
-        .unwrap();
     lua.load(
         r#"
-      local getenv = os.getenv
-      os.getenv = function(key)
-        if key == "NEFOR_ENABLE_OPENROUTER" or key == "NEFOR_ENABLE_OLLAMA"
-          or key == "NEFOR_ENABLE_CHATGPT" then return "1" end
-        return getenv(key)
-      end
-      local providers = example_provider_settings()
       local command = require("config.provider_command")
-      local selected
-      local seen = 0
-      for _, p in ipairs(providers) do
-        if p.kind == "openai" then
-          seen = seen + 1
-          assert(p.transport_retry)
-          if selected then assert(p.transport_retry == selected) end
-          selected = p.transport_retry
-          local argv = command.openai("/bin/openai-provider", p)
-          local count = 0
-          for i, value in ipairs(argv) do
-            if value == "--retry-policy" then
-              count = count + 1
-              local policy = nefor.json.decode(argv[i+1])
-              assert(policy.max_attempts == 8 and policy.max_rounds == 6)
-              assert(policy.backoff_multiplier == 2 and policy.initial_delay_ms == 500 and policy.max_delay_ms == 30000)
-              assert(policy.round_cooldown_ms == 60000 and policy.jitter_bps == 1000)
-              assert(policy.response_headers_timeout_ms == 120000)
-            end
-          end
-          assert(count == 1)
-        else
-          assert(p.transport_retry == nil)
-          if p.kind == "chatgpt" then
-            for _, arg in ipairs(command.chatgpt("/bin/chatgpt-provider", p)) do
-              assert(arg ~= "--retry-policy")
-            end
-          end
-        end
-      end
-      assert(seen == 2)
       local p = {name="custom",base_url="http://local",model="m",extra_args={"--future","v"},
         transport_retry={max_attempts=1,max_rounds=2,backoff_multiplier = 2, initial_delay_ms =0,max_delay_ms=0,
           round_cooldown_ms=9,jitter_bps=0,response_headers_timeout_ms=30}}

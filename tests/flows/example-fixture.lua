@@ -38,7 +38,10 @@ end
 return function(phase, value)
   local id = os.getenv("NEFOR_FLOW_ID")
   local dir = assert(os.getenv("NEFOR_FLOW_DIR"))
-  if phase == "actor-start" then
+  if phase == "package-checkouts" then
+    -- Install da from the flow's local directory, not its pinned release.
+    value.da = assert(os.getenv("NEFOR_FLOW_LOCAL_DA"))
+  elseif phase == "actor-start" then
     if id == "F-busy-and-cancel/in-flight-tool" then
       local _, basic = actor_step(value, "basic-tools")
       dofile(dir .. "/cancel-hook.lua")(basic.actors[1])

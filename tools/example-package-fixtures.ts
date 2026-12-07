@@ -1,6 +1,3 @@
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-
 // Leave the production coordinate and pin untouched; Git uses the local object
 // database as a clone source. --no-local in the loader still uses upload-pack.
 export function localLoaderGit(repo: string) {
@@ -14,10 +11,12 @@ export function localLoaderGit(repo: string) {
   };
 }
 
-export function useLocalClassifier(config: string, classifier: string) {
-  const path = join(config, "init.lua");
-  const source = readFileSync(path, "utf8");
-  const marker = "nefor = env_path(\"NEFOR_DEV_DIR\"),";
-  if (source.split(marker).length !== 2) throw new Error("local da package fixture seam missing");
-  writeFileSync(path, source.replace(marker, `${marker} da = ${JSON.stringify(classifier)},`));
+// The example's fixture hook (config/fixture.lua) installs da from a local
+// directory instead of its pinned release.
+export function localClassifierFixture(classifier: string) {
+  return `return function(phase, value)
+  if phase == "package-checkouts" then value.da = ${JSON.stringify(classifier)} end
+  return value
+end
+`;
 }

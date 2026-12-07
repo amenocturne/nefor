@@ -43,12 +43,7 @@ fn example_startup_parser_and_mode_application() {
         &root.join("tests/lua/nefor-agent/startup_readiness_test.lua"),
     );
 
-    let init = std::fs::read_to_string(root.join("examples/nefor-agent/init.lua"))
-        .expect("read example agent init");
-    assert!(
-        !init.contains("state-tracking") && !init.contains("state_tracking"),
-        "example agent composition must not import or spawn personal state tracking"
-    );
+    // The example cannot require a library the shared tree does not ship.
     assert!(
         !root.join("lua/libs/state-tracking").exists(),
         "personal state-tracking library must not ship in the shared Lua tree"
@@ -101,6 +96,8 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         "basic-tools",
         "mag-plugin",
         "nefor-tui",
+        "openai-provider",
+        "chatgpt-provider",
     ] {
         // Under the executor, peers registered during boot start before the
         // session opens, so they must be the real binaries.
@@ -125,6 +122,10 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         .env("GIT_ALLOW_PROTOCOL", "file")
         .env("NEFOR_STARTUP_FIXTURE", fixture)
         .env("NEFOR_STARTUP_EXAMPLE", &example)
+        .env(
+            "NEFOR_TEST_EXAMPLE_FIXTURE",
+            root.join("engine/tests/example_startup/fixture.lua"),
+        )
         .arg("--config")
         .arg(root.join("engine/tests/example_startup"))
         .arg("--data-dir")
@@ -178,7 +179,11 @@ async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
 
 #[tokio::test]
 async fn example_reports_lead_workflow_capability_loss() {
-    let output = run_example("capability-loss", &[]).await;
+    let output = run_example(
+        "capability-loss",
+        &["--frontend", "cli", "--prompt", "fixture prompt"],
+    )
+    .await;
     assert!(
         output.status.success(),
         "{}",
@@ -210,6 +215,24 @@ async fn engine_selects_model_from_authored_shared_defaults() {
 }
 
 #[tokio::test]
+async fn example_openai_providers_share_one_encoded_retry_policy() {
+    let output = run_example(
+        "provider-retry",
+        &["--frontend", "cli", "--prompt", "fixture prompt"],
+    )
+    .await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        output.stdout,
+        b"fixture: provider commands share one retry policy\n"
+    );
+}
+
+#[tokio::test]
 async fn bad_config_prevents_composition() {
     let output = run_example("bad-config", &[]).await;
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -234,7 +257,11 @@ async fn unknown_provider_is_an_init_failure_not_a_usage_error() {
 
 #[tokio::test]
 async fn clean_mag_exit_without_transport_failure_settles_outstanding_request() {
-    let output = run_example("mag-clean-exit", &[]).await;
+    let output = run_example(
+        "mag-clean-exit",
+        &["--frontend", "cli", "--prompt", "fixture prompt"],
+    )
+    .await;
     assert!(
         output.status.success(),
         "{}",

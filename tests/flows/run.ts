@@ -1,4 +1,4 @@
-import { localLoaderGit, useLocalClassifier } from "../../tools/example-package-fixtures";
+import { localLoaderGit } from "../../tools/example-package-fixtures";
 import { createHash } from "node:crypto";
 import {
   accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
@@ -84,7 +84,7 @@ function trackedExampleFiles(): string[] {
   return result.stdout.toString().split("\0").filter(Boolean);
 }
 
-function stageExample(config: string, files: string[], localDa: string) {
+function stageExample(config: string, files: string[]) {
   for (const path of files) {
     const source = join(repo, path);
     if (!lstatSync(source).isFile()) throw new Error(`example agent file is not a regular file: ${path}`);
@@ -92,7 +92,6 @@ function stageExample(config: string, files: string[], localDa: string) {
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(source, dest);
   }
-  useLocalClassifier(config, localDa);
 }
 
 function runTui(flow: Flow, root: string, env: Record<string, string>, driver: string) {
@@ -208,6 +207,8 @@ function flowEnv(flow: Flow, root: string, staged: { config: string; localDa: st
     NEFOR_FLOW_WORKSPACE: workspace,
     NEFOR_FLOW_DATA: data,
     NEFOR_FLOW_DA_LINK: join(localDa, "bin/da"),
+    // example-fixture.lua installs da from this local directory.
+    NEFOR_FLOW_LOCAL_DA: localDa,
     NEFOR_FLOW_PROVIDER: mock,
     NEFOR_FLOW_ASSERTIONS: join(flows, "assertions.sh"),
     NEFOR_FLOW_ASSERTION_LOG: join(root, "assertions.log"),
@@ -221,7 +222,7 @@ function prepareExample(root: string, files: string[], da: string) {
   const localDa = join(root, "local-da");
   mkdirSync(join(localDa, "bin"), { recursive: true });
   symlinkSync(da, join(localDa, "bin/da"));
-  stageExample(config, files, localDa);
+  stageExample(config, files);
   return { config, localDa };
 }
 

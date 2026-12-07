@@ -18,7 +18,6 @@ end
 
 return {
   context = function() return '' end,
-  project_notice = function() return function() end end,
   deferred_project_notice = function() return nil end,
   build = function(_, gate, instruction_cwd, actions)
     return source.build {

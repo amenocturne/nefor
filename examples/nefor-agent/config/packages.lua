@@ -53,7 +53,6 @@ end
 return function(checkouts)
   return {
     executable_layout = nefor_layout,
-    classifier_version = da_version,
     nefor = package({ name = "nefor", repo = nefor_repo, pin = { kind = "commit", value = nefor_commit } }, checkouts.nefor),
     da = package({ name = "da", repo = "https://github.com/amenocturne/da.git", pin = { kind = "tag", value = "v" .. da_version }, build = build_da }, checkouts.da),
   }
