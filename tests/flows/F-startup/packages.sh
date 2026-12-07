@@ -79,10 +79,12 @@ flow_assert F-startup-05 grep -Fxq "nefor: filesystem: Package \"nefor\": inspec
 bundle="$fixture/release with space"
 plugins="$bundle/share/nefor/plugins"
 mkdir -p "$bundle/bin" "$plugins"
-cp "$NEFOR_FLOW_BIN" "$bundle/bin/nefor"
-for name in tool-gate basic-tools git-worktree mag-plugin mock-plugin; do
+# As tools/bundle-release.sh lays it out: nefor and its private programs sit
+# with the plugins, and bin/nefor links there.
+for name in nefor nefor-engine nefor-private-broker nefor-lua-executor tool-gate basic-tools git-worktree mag-plugin mock-plugin; do
   cp "$CARGO_TARGET_DIR/debug/$name" "$plugins/$name"
 done
+ln -s ../share/nefor/plugins/nefor "$bundle/bin/nefor"
 cat > "$fixture/bin/cargo" <<'TRIPWIRE'
 #!/bin/sh
 printf '%s\n' "$0 $*" >> "$PACKAGE_BUILD_LOG"
@@ -128,8 +130,8 @@ cp -R "$fixture/installed" "$fixture/user-config"
 "$repo/tools/stamp-example-packages.sh" --user-install "$fixture/user-config/config/packages.lua"
 export HOME="$fixture/home"
 mkdir -p "$fixture/user-prefix/bin" "$HOME/.local/share/nefor/bin"
-cp "$bundle/bin/nefor" "$fixture/user-prefix/bin/nefor"
 cp "$plugins/"* "$HOME/.local/share/nefor/bin/"
+ln -s "$HOME/.local/share/nefor/bin/nefor" "$fixture/user-prefix/bin/nefor"
 NEFOR_CONFIG_DIR="$fixture/user-config" flow_assert F-startup-05 turn "$fixture/user-prefix/bin/nefor" \
   > "$fixture/stdout" 2> "$fixture/stderr"
 flow_assert F-startup-05 jq -e '.answer == "Startup turn answered."' "$fixture/stdout"
