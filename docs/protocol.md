@@ -104,9 +104,7 @@ when present it must be a non-empty string.
 
 The example agent switches sessions only through its supervised frontend.
 Its private handoff retires the old engine before booting the replacement;
-there is no live session-switch request on NCP. A direct TUI launch can
-select a session at startup but needs the `nefor` launcher to switch after
-startup.
+there is no live session-switch request on NCP.
 
 A replay chunk is framed by broadcast `event` envelopes from the Lua
 session actor with matching session, producer, opening, and optional request

@@ -47,9 +47,7 @@ why in the same TUI. The prior engine is already gone; `/resume` and `/new`
 retry from the unopened replacement without flushing a nonexistent writer.
 
 
-Unsupervised direct TUI resume admits the saved frames, projected conversation
-frames, and routed peer bytes before opening the writer. Both TUI paths
-validate the frozen bytes with the same stamped envelope parser used by the TUI. Publication can still
+The TUI path validates the frozen bytes with the same stamped envelope parser used by the TUI. Publication can still
 fail later. The recorder closes that writer and publishes the matching failure;
 peers can leave even a partial chunk without a fabricated end or completion.
 Already appended rows remain real history. The startup prompt waits for the
