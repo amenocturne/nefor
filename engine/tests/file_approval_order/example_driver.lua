@@ -7,7 +7,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
   local popup, seen, holding, released = nil, 0, false, false
   local route = dispatch
   local delivery = nefor.engine.deliver
-  nefor.engine.deliver = function(peer, payload)
+  local function observe(peer, payload)
     if peer == backend then
       local body = nefor.json.decode(payload).body
       if body.kind == backend .. '.write.execute' then
@@ -16,7 +16,18 @@ return function(case, session, roots, gate, backend, agentic_loop)
       end
       assert(not (body.kind == backend .. '.capability.invoke' and body.capability == 'write_file'))
     end
+  end
+  nefor.engine.deliver = function(peer, payload)
+    observe(peer, payload)
     return delivery(peer, payload)
+  end
+  -- A drained write execute is delivered with a reply registration.
+  local deliver_action = nefor.engine.deliver_action
+  if deliver_action then
+    nefor.engine.deliver_action = function(peer, scope, payload)
+      observe(peer, payload)
+      return deliver_action(peer, scope, payload)
+    end
   end
   local function event(entry)
     local ok, env = pcall(nefor.json.decode, entry.payload)
