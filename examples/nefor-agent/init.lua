@@ -1239,8 +1239,11 @@ local function open_and_activate()
 end
 
 -- A repository fixture can observe the opening from its first row.
-local opening_ok, opening_err = pcall(require("config.fixture").run, "session-opening",
-  { request_id = startup_request_id, resume_id = resume_id })
+local opening_ok, opening_err = pcall(require("config.fixture").run, "session-opening", {
+  session_id = startup.session_id, producer_id = sessions.producer_id(),
+  request_id = startup_request_id, resume_id = resume_id,
+  sessions_root = sessions_root, current_session_id = sessions.current_id,
+})
 if not opening_ok then
   return stop_startup { code = "example_fixture_failed", message = tostring(opening_err) }
 end

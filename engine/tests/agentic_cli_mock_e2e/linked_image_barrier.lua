@@ -1,9 +1,14 @@
+-- Installed through the example's fixture hook at the session opening.
+return function(fixture_phase, value)
+if fixture_phase ~= 'session-opening' then return value end
+local sessions_root = value.sessions_root
+local sessions = { current_id = value.current_session_id }
+local phase = value.session_id and 'cold' or 'live'
 local event = require('core.event')
 local envelope = require('core.envelope')
 local read_mag = require('libs.mag-run-result').read
 local read_action = require('libs.action-image').read
 local json = nefor.json
-local phase = startup.session_id and 'cold' or 'live'
 local deliver, shutdown, example = nefor.engine.deliver, nefor.engine.shutdown, dispatch
 local finish
 
@@ -125,4 +130,6 @@ function dispatch(log)
     snapshot(log)
     shutdown(opts)
   end
+end
+return value
 end

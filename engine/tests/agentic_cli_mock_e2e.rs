@@ -4354,18 +4354,24 @@ end }
 "#,
     )
     .unwrap();
-    let init = dir.join("fixture-config/init.lua");
-    let original = std::fs::read_to_string(&init).unwrap();
-    std::fs::write(&init, format!("{original}{}", r#"
-local stopped = false
-nefor.bus.on_event("conversation.fact.recorded", function(entry)
-  local event = nefor.json.decode(entry.payload).body.event
-  if not stopped and event.kind == "turn_started" and event.actor_id == "lead-model" then
-    stopped = true
-    require("core.envelope").emit(nil, { kind = "chat.interrupt", turn_id = event.turn_id, drop_queued = true })
-  end
-end)
-"#)).unwrap();
+    add_fixture_layer(
+        &dir,
+        "interrupt-first-turn",
+        r#"
+return function(phase, value)
+  if phase ~= "actor-start" then return value end
+  local stopped = false
+  nefor.bus.on_event("conversation.fact.recorded", function(entry)
+    local event = nefor.json.decode(entry.payload).body.event
+    if not stopped and event.kind == "turn_started" and event.actor_id == "lead-model" then
+      stopped = true
+      require("core.envelope").emit(nil, { kind = "chat.interrupt", turn_id = event.turn_id, drop_queued = true })
+    end
+  end)
+  return value
+end
+"#,
+    );
     let interrupted = run(
         &dir,
         &[
@@ -4377,7 +4383,8 @@ end)
             old_prompt,
         ],
     );
-    std::fs::write(init, original).unwrap();
+    // The resumed run uses the stock composition.
+    std::fs::remove_file(dir.join("fixture-config/test-fixture.lua")).unwrap();
     let result: serde_json::Value = serde_json::from_slice(&interrupted.stdout).unwrap();
     assert_eq!(result["status"], "interrupted", "{interrupted:?}");
     let session = result["session_id"].as_str().unwrap();
@@ -4727,37 +4734,42 @@ fn detached_worker_result_does_not_stop_the_lead() {
     );
 }
 
-fn stage_example_cold_import(dir: &Path) {
-    stage_provider_history_cold_import(dir, true);
-
-    // Observe the opening through the example's fixture hook, keeping any
-    // fixture the test already staged.
+// Stage one repository fixture layer through the example's hook, keeping the
+// layers staged before it. A layer returns `function(phase, value) -> value`.
+// Staging the same layer twice is a no-op.
+fn add_fixture_layer(dir: &Path, name: &str, source: &str) {
     let config = dir.join("fixture-config");
     let fixture = config.join("test-fixture.lua");
-    let inner = config.join("test-fixture-inner.lua");
-    if fs::read_to_string(&fixture).is_ok_and(|text| text.contains("startup-import-trace")) {
-        return; // Already staged for this directory.
+    let layer = config.join(format!("fixture-{name}.lua"));
+    if layer.exists() {
+        return;
     }
-    let inner_hook = if fixture.exists() {
+    fs::write(&layer, source).unwrap();
+    let previous = if fixture.exists() {
+        let inner = config.join(format!("fixture-before-{name}.lua"));
         fs::rename(&fixture, &inner).unwrap();
         format!("assert(loadfile({inner:?}))()")
     } else {
         "function(_, value) return value end".to_owned()
     };
-    let trace = config.join("startup-import-trace.lua");
-    fs::write(
-        &trace,
-        include_str!("agentic_cli_mock_e2e/startup_import_trace.lua"),
-    )
-    .unwrap();
     fs::write(
         &fixture,
         format!(
-            "local inner = {inner_hook}\nlocal trace = assert(loadfile({trace:?}))()\n\
-             return function(phase, value) return trace(phase, inner(phase, value)) end\n"
+            "local previous = {previous}\nlocal layer = assert(loadfile({layer:?}))()\n\
+             return function(phase, value) return layer(phase, previous(phase, value)) end\n"
         ),
     )
     .unwrap();
+}
+
+fn stage_example_cold_import(dir: &Path) {
+    stage_provider_history_cold_import(dir, true);
+
+    add_fixture_layer(
+        dir,
+        "startup-import-trace",
+        include_str!("agentic_cli_mock_e2e/startup_import_trace.lua"),
+    );
 }
 
 #[test]
@@ -6402,16 +6414,11 @@ fn stage_linked_image() -> PathBuf {
 }
 
 fn install_linked_image_barrier(dir: &Path) {
-    let init = dir.join("fixture-config/init.lua");
-    let source = fs::read_to_string(&init).unwrap();
-    let activation = "local prepare_import\nif private_channel then\n";
-    assert_eq!(source.matches(activation).count(), 1);
-    let barrier = include_str!("agentic_cli_mock_e2e/linked_image_barrier.lua");
-    fs::write(
-        init,
-        source.replace(activation, &format!("{barrier}\n{activation}")),
-    )
-    .unwrap();
+    add_fixture_layer(
+        dir,
+        "linked-image-barrier",
+        include_str!("agentic_cli_mock_e2e/linked_image_barrier.lua"),
+    );
 }
 
 #[test]
@@ -7369,39 +7376,35 @@ end }
 "#,
     )
     .unwrap();
-    let init = config.join("init.lua");
-    let mut source = fs::read_to_string(&init).unwrap();
-    let marker = "local actor          = require(\"core.actor\")";
-    assert_eq!(source.matches(marker).count(), 1);
-    source = source.replace(
-        marker,
+    // The probe wraps actor and plugin spawning at boot, learns the opening,
+    // and a passive phase replaces only the CLI submitter, all through the
+    // example's fixture hook.
+    add_fixture_layer(
+        dir,
+        "actor-probe",
         &format!(
-            "{marker}\nlocal expect_actor_opening = dofile(EXAMPLE_ROOT .. '/actor-probe.lua')"
+            r#"
+local passive = {{ live = false, continue = false, ['compact-live'] = false,
+  ['compact-continue'] = false, ['edited-continue'] = false }}
+return function(phase, value)
+  if phase == "actor-start" then ACTOR_PROBE_EXPECT = dofile({probe:?}) end
+  if phase == "cli-frontend" and passive[os.getenv("NEFOR_TEST_FILE_ONLY_PHASE")] ~= false then
+    return function() return 'passive-file-only-observation' end
+  end
+  if phase == "session-opening" then
+    ACTOR_PROBE_EXPECT {{ session_id = value.session_id, producer_id = value.producer_id,
+      resume_id = value.resume_id, request_id = value.request_id }}
+  end
+  return value
+end
+"#,
+            probe = config.join("actor-probe.lua"),
         ),
     );
-    if !matches!(
-        phase,
-        "live" | "continue" | "compact-live" | "compact-continue" | "edited-continue"
-    ) {
-        // CLI parsing asks for a prompt. Suppress only the copied CLI
-        // submitter so observation cannot mutate a resumed conversation.
-        let marker =
-            "startup_request_id, cli_err, cli_startup_failure = require(\"libs.cli\").start {";
-        assert_eq!(source.matches(marker).count(), 1);
-        let start = source.find(marker).unwrap();
-        let end = source[start..]
-            .find("  if cli_err then return stop_startup(cli_err) end")
-            .unwrap()
-            + start;
-        source.replace_range(
-            start..end,
-            "startup_request_id = 'passive-file-only-observation'\n",
-        );
-    }
-    let marker = "  agentic_loop.expect_startup_resume {";
-    assert_eq!(source.matches(marker).count(), 1);
-    source = source.replace(marker, &format!("  expect_actor_opening {{ session_id = startup.session_id, producer_id = sessions.producer_id(), resume_id = resume_id, request_id = startup_request_id }}\n{marker}"));
     if phase.starts_with("compact-") {
+        // Provider construction has no fixture phase yet; this one splice remains.
+        let init = config.join("init.lua");
+        let mut source = fs::read_to_string(&init).unwrap();
         let marker = "translator = require(\"openai-provider\").translator,";
         assert_eq!(source.matches(marker).count(), 2);
         source = source.replacen(
@@ -7422,8 +7425,8 @@ end }
             ),
         )
         .unwrap();
+        fs::write(init, source).unwrap();
     }
-    fs::write(init, source).unwrap();
 }
 
 #[test]
