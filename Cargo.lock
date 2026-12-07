@@ -1572,6 +1572,7 @@ dependencies = [
  "mlua",
  "nefor-launch",
  "nefor-protocol",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",

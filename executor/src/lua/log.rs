@@ -23,6 +23,15 @@ use nefor_protocol::event_log::{LogEntry, Origin};
 /// A missing `target` comes through as Lua `nil` (not the string `"nil"`) so
 /// `e.target == nil` in Lua is the idiomatic broadcast check.
 pub fn log_entry_to_lua_table(lua: &Lua, e: &LogEntry) -> mlua::Result<Table> {
+    log_entry_to_lua_table_with(lua, e, lua.create_string(&e.payload)?)
+}
+
+/// Like [`log_entry_to_lua_table`], with the payload string already in Lua.
+pub fn log_entry_to_lua_table_with(
+    lua: &Lua,
+    e: &LogEntry,
+    payload: mlua::String,
+) -> mlua::Result<Table> {
     let tbl = lua.create_table()?;
     tbl.set("ts", lua.create_string(&e.ts)?)?;
     let origin_str = match &e.origin {
@@ -34,7 +43,7 @@ pub fn log_entry_to_lua_table(lua: &Lua, e: &LogEntry) -> mlua::Result<Table> {
         Some(t) => tbl.set("target", lua.create_string(t.as_str())?)?,
         None => tbl.set("target", Value::Nil)?,
     }
-    tbl.set("payload", lua.create_string(&e.payload)?)?;
+    tbl.set("payload", payload)?;
     if e.historical {
         tbl.set("historical", true)?;
     }

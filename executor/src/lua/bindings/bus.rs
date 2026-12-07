@@ -26,7 +26,7 @@ use mlua::{Function, Lua, RegistryKey, Table, Value};
 
 use nefor_protocol::event_log::LogEntry;
 
-use super::super::log::log_entry_to_lua_table;
+use super::super::log::log_entry_to_lua_table_with;
 
 /// One subscription kept in the registry. The function lives in the Lua
 /// registry so its lifetime tracks the VM, not Rust references; we hold
@@ -238,8 +238,16 @@ pub(crate) fn dispatch_subscriptions<'a>(
         return;
     };
     let entries = load_entries(start..end);
+    let filtered = snap.iter().any(|sub| sub.pattern.is_some());
     for (index, entry) in (start..end).zip(entries.iter()) {
-        let kind = extract_body_kind(&entry.payload);
+        // Every subscriber gets its own table, but they share the payload
+        // string: a large row is copied into Lua once, not once per handler.
+        let mut payload = None;
+        let kind = if filtered {
+            extract_body_kind(&entry.payload)
+        } else {
+            None
+        };
         for sub in &snap {
             if (entry.historical && !sub.historical)
                 || index < sub.next_entry
@@ -257,7 +265,15 @@ pub(crate) fn dispatch_subscriptions<'a>(
                     continue;
                 }
             };
-            let env = match log_entry_to_lua_table(lua, entry) {
+            let shared = match &payload {
+                Some(shared) => Ok(shared),
+                None => lua
+                    .create_string(&entry.payload)
+                    .map(|created| &*payload.insert(created)),
+            };
+            let env = match shared
+                .and_then(|shared| log_entry_to_lua_table_with(lua, entry, shared.clone()))
+            {
                 Ok(t) => t,
                 Err(e) => {
                     tracing::error!(error = %e, "failed to convert entry for handler");
@@ -281,10 +297,20 @@ pub(crate) fn dispatch_subscriptions<'a>(
 /// any failure to parse, missing fields, or non-string `kind` — the
 /// dispatch path treats such entries as "no kind to match" and moves on.
 pub(crate) fn extract_body_kind(payload: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(payload).ok()?;
-    let body = v.get("body")?;
-    let kind = body.get("kind")?;
-    kind.as_str().map(|s| s.to_owned())
+    // Scan past everything but `body.kind` without building it.
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        body: Option<Body>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Body {
+        kind: Option<serde_json::Value>,
+    }
+    let envelope: Envelope = serde_json::from_str(payload).ok()?;
+    match envelope.body?.kind? {
+        serde_json::Value::String(kind) => Some(kind),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
