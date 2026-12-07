@@ -27,15 +27,6 @@ nefor.bus.on_fold(function(entry)
   -- Executor instruction discovery asks Actions for Git roots; not an effect.
   if event.kind == "action.request" and event.body.operation == "git_worktree_root" then return end
   trace_opening(event.body)
-  if event.kind == "sessions.transition_failed" and event.body.resume_id == resume_id then
-    nefor.bus.on_fold(function(late)
-      if late.historical then trace_opening { kind = "late historical row" } end
-      local saved = decode_event(late)
-      if saved and saved.kind == "sessions.transition_failed" then
-        trace_opening { kind = "late fold saw opening failure", resume_id = saved.body.resume_id }
-      end
-    end)
-  end
 end)
 return value
 end

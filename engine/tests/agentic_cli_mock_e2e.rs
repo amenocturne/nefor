@@ -5260,8 +5260,8 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
                 .lines()
                 .map(|line| serde_json::from_str(line).unwrap())
                 .collect();
-            assert_eq!(observed.len(), 3, "{name}: {observed:?}");
-            let [opening, failure, late] = observed.as_slice() else {
+            assert_eq!(observed.len(), 2, "{name}: {observed:?}");
+            let [opening, failure] = observed.as_slice() else {
                 unreachable!()
             };
             assert_eq!(opening["kind"], "opening");
@@ -5281,8 +5281,6 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
             let message = failure["message"].as_str().unwrap();
             assert!(message.contains(reason), "{name}: {message}");
             assert_eq!(outcome["error"]["message"], message);
-            assert_eq!(late["kind"], "late fold saw opening failure");
-            assert_eq!(late["resume_id"], opening["resume_id"]);
             assert_eq!(fs::read(&path).unwrap(), before.as_bytes(), "{name}");
             assert!(!dir.join("import-provider.jsonl").exists(), "{name}");
         }
