@@ -837,6 +837,7 @@ fn run_owner(
     // admits rows or determines attachment positions.
     let mut rows = Vec::<LogEntry>::new();
     let mut drain_prefix: Option<DrainPrefix> = None;
+    let mut waiting: Option<(OwnerInput, usize)> = None;
     loop {
         if deliveries.is_closed() {
             break;
@@ -877,9 +878,38 @@ fn run_owner(
                 }));
             }
         }
-        let callbacks_ready = matches!(shutdown, VoluntaryShutdown::Idle)
-            && log_is_live(&lua)
-            && !fold_pending(&lua, &callback, rows.len());
+        let live_and_idle = matches!(shutdown, VoluntaryShutdown::Idle) && log_is_live(&lua);
+        let callbacks_ready = live_and_idle && !fold_pending(&lua, &callback, rows.len());
+        // Fairness rule for native callbacks and classifications. Handlers
+        // that append while folding their own rows can keep an own-append
+        // fold pending at every turn, so "no fold pending" alone starves
+        // timers. A callback noticed while a fold is pending is held with the
+        // own-append frontier of that moment. It runs once every row up to
+        // that frontier is folded, before any further wire input, even if
+        // handlers have appended more since. It still runs only with a live
+        // log, outside shutdown, and between turns, never inside a fold.
+        if live_and_idle && waiting.is_none() && !callbacks_ready {
+            let frontier = lua.app_data_ref::<OwnAppendFrontier>().map_or(0, |f| f.0);
+            if let Ok(first) = callbacks.try_recv() {
+                waiting = Some((OwnerInput::Native(first), frontier));
+            } else if let Ok(classification) = classifications.try_recv() {
+                waiting = Some((OwnerInput::Classification(classification), frontier));
+            }
+        }
+        if live_and_idle
+            && waiting
+                .as_ref()
+                .is_some_and(|(_, mark)| rows.len() >= *mark)
+        {
+            match waiting.take().map(|(input, _)| input) {
+                Some(OwnerInput::Native(first)) => {
+                    process::invoke_callback_turn(&lua, &mut callbacks, first);
+                }
+                Some(OwnerInput::Classification(classification)) => classification.invoke(&lua),
+                _ => {}
+            }
+            continue;
+        }
         // Wait for either source without entering Lua from the pipe driver or
         // a native process task. During replay, native callbacks stay queued.
         let input = tokio::runtime::Handle::current().block_on(async {
