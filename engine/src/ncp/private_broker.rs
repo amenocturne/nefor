@@ -1,9 +1,6 @@
 //! Drive one owned config child and report the detached broker's observations.
 
-use std::{
-    sync::{atomic::Ordering, Arc, Mutex},
-    time::Duration,
-};
+use std::sync::{atomic::Ordering, Arc, Mutex};
 
 use nefor_protocol::{
     private_executor::{Drain, ExecutorWait, Persistence, Settlement, Status},
@@ -89,7 +86,6 @@ pub async fn run(
     shared: Arc<Mutex<BrokerShared>>,
     name: PluginName,
     command: Vec<String>,
-    boot_budget: Duration,
 ) -> RunReport {
     let broker = Broker::new_detached(shared);
     // The config names the classifier command in each request.
@@ -98,7 +94,7 @@ pub async fn run(
     let (code, selected) = broker.requested_exit_code_handle();
     let interrupt = broker.interrupt_handle();
     let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
-    let running = broker.run_with_config_boot_inheriting_output(name, command, vec![], boot_budget);
+    let running = broker.run_with_config_boot_inheriting_output(name, command, vec![]);
     tokio::pin!(running);
     let stop = if let Ok(mut signal) = signal {
         tokio::select! {

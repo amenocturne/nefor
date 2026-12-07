@@ -40,6 +40,7 @@ use nefor_protocol::executor_delivery::{
     DeliveryResponse, DirectedDelivery, DrainSubject, SettlementId, SettlementScope, ACTION_DRAIN,
     ACTION_SETTLE, DELIVER, DELIVERY_OUTCOME,
 };
+use nefor_protocol::executor_lag::{LagStep, LagWatch};
 use nefor_protocol::executor_membership::{
     PluginsRequest, PluginsResponse, PLUGINS, PLUGINS_OUTCOME,
 };
@@ -891,7 +892,6 @@ struct ReplayWrite {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConfigBootFailure {
-    Deadline,
     WrongFrame,
     Disconnected,
     AcceptanceWrite,
@@ -1246,9 +1246,8 @@ impl Broker {
         name: PluginName,
         argv: Vec<String>,
         peers: Vec<PluginSpec>,
-        budget: Duration,
     ) -> Result<BrokerStopReason, ConfigBootRunError> {
-        self.run_config_boot(name, argv, peers, budget, ExecutorIo::ProtocolStdio)
+        self.run_config_boot(name, argv, peers, ExecutorIo::ProtocolStdio)
             .await
     }
 
@@ -1262,9 +1261,8 @@ impl Broker {
         name: PluginName,
         argv: Vec<String>,
         peers: Vec<PluginSpec>,
-        budget: Duration,
     ) -> Result<BrokerStopReason, ConfigBootRunError> {
-        self.run_config_boot(name, argv, peers, budget, ExecutorIo::InheritOutput)
+        self.run_config_boot(name, argv, peers, ExecutorIo::InheritOutput)
             .await
     }
 
@@ -1273,7 +1271,6 @@ impl Broker {
         name: PluginName,
         argv: Vec<String>,
         peers: Vec<PluginSpec>,
-        budget: Duration,
         io: ExecutorIo,
     ) -> Result<BrokerStopReason, ConfigBootRunError> {
         let mut registry = super::PluginRegistry::new();
@@ -1288,26 +1285,18 @@ impl Broker {
                 return Err(ConfigBootRunError::InvalidPlan);
             }
         }
-        let deadline = tokio::time::Instant::now() + budget;
         let allow_foreground = match io {
             ExecutorIo::ProtocolStdio => false,
             #[cfg(unix)]
             ExecutorIo::InheritOutput => true,
         };
         let connection = self.declare_executor(name.clone(), argv, true, io)?;
-        let ready = tokio::time::timeout_at(
-            deadline,
-            self.config_boot_exchange(connection, deadline, &name, &mut registry, allow_foreground),
-        )
-        .await
-        .unwrap_or(Err(ConfigBootFailure::Deadline));
-        let ready = ready.and_then(|()| {
-            if tokio::time::Instant::now() >= deadline {
-                Err(ConfigBootFailure::Deadline)
-            } else {
-                Ok(())
-            }
-        });
+        // Config boot has no deadline of its own: it ends when the config
+        // finishes or fails, or when the executor exits. A long boot (for
+        // example installing packages) is reported, never cut off.
+        let ready = self
+            .config_boot_exchange(connection, &name, &mut registry, allow_foreground)
+            .await;
         if let Err(reason) = ready {
             // EOF can precede a natural nonzero wait. Give that status a
             // bounded chance to arrive before asking the runner to kill.
@@ -1351,16 +1340,29 @@ impl Broker {
     async fn config_boot_exchange(
         &mut self,
         connection: ConnectionId,
-        deadline: tokio::time::Instant,
         executor_name: &PluginName,
         registry: &mut super::PluginRegistry,
         allow_foreground: bool,
     ) -> Result<(), ConfigBootFailure> {
         let mut last_request = None;
+        let started = Instant::now();
+        let mut lag = LagWatch::default();
+        let mut ticks = tokio::time::interval(Duration::from_secs(1));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let line = tokio::select! {
                 biased;
                 _ = self.shutdown_rx.recv() => return Err(ConfigBootFailure::Shutdown),
+                _ = ticks.tick() => {
+                    if let LagStep::Behind { oldest } = lag.observe(Instant::now(), Some(started.elapsed())) {
+                        tracing::warn!(
+                            executor = %executor_name,
+                            elapsed_ms = oldest.as_millis() as u64,
+                            "config boot is still running"
+                        );
+                    }
+                    continue;
+                }
                 frame = self.inbound_rx.recv() => match frame {
                     Some((id, ConnectionInbound::Line(line))) if id == connection => line,
                     Some((id, ConnectionInbound::Closed { reason: ReaderEnd::Eof })) if id == connection => return Err(ConfigBootFailure::Disconnected),
@@ -1403,9 +1405,6 @@ impl Broker {
                 return Err(ConfigBootFailure::WrongFrame);
             }
             last_request = Some(id);
-            if tokio::time::Instant::now() >= deadline {
-                return Err(ConfigBootFailure::Deadline);
-            }
             let receipt = if local_spawn.is_some() {
                 let executor = self
                     .executor
@@ -1422,9 +1421,6 @@ impl Broker {
                     row.historical = true;
                 }
                 let mut guard = lock_shared(&self.shared);
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(ConfigBootFailure::Deadline);
-                }
                 let outcome = if seed_empty_log(&mut guard.event_log, request.rows) {
                     SeedOutcome::Seeded {
                         through: guard.event_log.len(),
@@ -1452,9 +1448,6 @@ impl Broker {
                 // Same append frontier as the embedded subscription binding, not
                 // the replay watermark. Nothing about this read seals config boot.
                 let guard = lock_shared(&self.shared);
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(ConfigBootFailure::Deadline);
-                }
                 LogTailReceipt {
                     request_id: id,
                     through: guard.event_log.len(),
@@ -1467,6 +1460,13 @@ impl Broker {
                 _ = self.shutdown_rx.recv() => return Err(ConfigBootFailure::Shutdown),
                 result = flushed => result.map_err(|_| ConfigBootFailure::AcceptanceWrite)?,
             }
+        }
+        if let LagStep::CaughtUp { after } = lag.observe(Instant::now(), None) {
+            tracing::info!(
+                executor = %executor_name,
+                elapsed_ms = after.as_millis() as u64,
+                "config boot finished"
+            );
         }
         let through = lock_shared(&self.shared).event_log.len();
         let replay = self
@@ -1754,7 +1754,7 @@ impl Broker {
     /// and whether its pipe still accepts writes (busy) or has accepted
     /// nothing for a while (its process is not reading).
     fn report_executor_lag(&mut self) {
-        use nefor_protocol::executor_lag::{LagStep, REPORT_AFTER};
+        use nefor_protocol::executor_lag::REPORT_AFTER;
         let log_len = lock_shared(&self.shared).event_log.len();
         let Some(replay) = self
             .executor

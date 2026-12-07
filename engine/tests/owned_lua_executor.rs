@@ -571,7 +571,6 @@ Some("owned-child-deadline") => {
             name("config-lua"),
             delivery_config(dir.path(), "subscription-real"),
             vec![],
-            Duration::from_secs(2),
         );
         tokio::pin!(run);
         tokio::select! {
@@ -609,7 +608,6 @@ Some("owned-child-deadline") => {
             name("config-lua"),
             delivery_config(dir.path(), "mag-exit"),
             vec![],
-            Duration::from_secs(2),
         );
         tokio::pin!(run);
         tokio::select! {
@@ -636,7 +634,6 @@ Some("owned-child-deadline") => {
             name("config-lua"),
             delivery_config(dir.path(), "cascade"),
             vec![],
-            Duration::from_secs(2),
         );
         tokio::pin!(run);
         tokio::select! {
@@ -675,7 +672,6 @@ Some("owned-child-deadline") => {
             name("config-lua"),
             delivery_config(dir.path(), "timer-flood"),
             vec![],
-            Duration::from_secs(2),
         );
         tokio::pin!(run);
         let fired = dir.path().join("timer-fired");
@@ -705,7 +701,6 @@ Some("owned-child-deadline") => {
             name("config-lua"),
             delivery_config(dir.path(), "peer-flood"),
             vec![],
-            Duration::from_secs(2),
         );
         tokio::pin!(run);
         let complete = dir.path().join("flood-complete");
@@ -990,12 +985,7 @@ Some("owned-child-deadline") => {
                 path(&std::env::current_exe().unwrap()),
             ];
             let shared = Arc::new(Mutex::new(BrokerShared::new()));
-            let running = private_broker::run(
-                Arc::clone(&shared),
-                name("config-lua"),
-                command,
-                Duration::from_secs(3),
-            );
+            let running = private_broker::run(Arc::clone(&shared), name("config-lua"), command);
             tokio::pin!(running);
             let report = timeout(TEST_LIMIT, async {
                 if mode == "pending" {
@@ -1147,7 +1137,6 @@ Some("owned-child-deadline") => {
                     name("config-lua"),
                     delivery_config(dir.path(), mode),
                     vec![],
-                    Duration::from_secs(2),
                 );
                 tokio::pin!(run);
                 let claim = dir.path().join("terminal-claims");
@@ -1416,7 +1405,6 @@ Some("owned-child-deadline") => {
                 name("config-lua"),
                 delivery_config(&reopen, "drain-action-reopen"),
                 vec![],
-                Duration::from_secs(2),
             )
             .await
             .unwrap_or_else(|error| {
@@ -1508,7 +1496,6 @@ Some("owned-child-deadline") => {
             name("config-lua"),
             delivery_config(dir.path(), "shutdown-real"),
             vec![],
-            Duration::from_secs(2),
         );
         tokio::pin!(run);
         let while_peer_is_alive = async {
@@ -1704,7 +1691,6 @@ Some("owned-child-deadline") => {
                 name("config-lua"),
                 delivery_config(dir.path(), "actor-turn"),
                 vec![],
-                Duration::from_secs(2),
             );
             tokio::pin!(run);
             tokio::select! {
@@ -1800,7 +1786,6 @@ Some("owned-child-deadline") => {
             name("config-lua"),
             delivery_config(dir.path(), "ingress"),
             vec![],
-            Duration::from_secs(2),
         );
         tokio::pin!(run);
         let peer_exit = async {
@@ -1864,7 +1849,6 @@ Some("owned-child-deadline") => {
             name("config-lua"),
             delivery_config(dir.path(), "membership"),
             vec![],
-            Duration::from_secs(2),
         );
         tokio::pin!(run);
         tokio::select! {
@@ -1917,8 +1901,7 @@ Some("owned-child-deadline") => {
             broker.run_with_config_boot(
                 name("config-lua"),
                 delivery_config(dir.path(), "delivery-real"),
-                vec![],
-                Duration::from_secs(2)
+                vec![]
             ),
             async {
                 loop {
@@ -2123,12 +2106,7 @@ Some("owned-child-deadline") => {
             },
         }];
         let shutdown = broker.shutdown_handle();
-        let run = broker.run_with_config_boot(
-            name("config-lua"),
-            executor,
-            peers,
-            Duration::from_secs(2),
-        );
+        let run = broker.run_with_config_boot(name("config-lua"), executor, peers);
         if matches!(mode, "fresh" | "seeded" | "attachment") {
             let witness = async {
                 if mode == "attachment" {
@@ -2216,12 +2194,26 @@ Some("owned-child-deadline") => {
             };
             assert_eq!(payloads, expected);
         } else {
+            let run = async {
+                if mode != "stall" {
+                    return run.await;
+                }
+                // A long boot is reported, never cut off: it is still running
+                // well past any former budget and ends only on shutdown.
+                tokio::pin!(run);
+                assert!(
+                    timeout(Duration::from_secs(4), &mut run).await.is_err(),
+                    "a stalled boot must not end by itself"
+                );
+                let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
+                end
+            };
             let Err(ConfigBootRunError::Boot(error)) = run.await else {
                 panic!("expected boot failure");
             };
             match mode {
                 "stall" => {
-                    assert_eq!(error.reason, ConfigBootFailure::Deadline);
+                    assert_eq!(error.reason, ConfigBootFailure::Shutdown);
                     assert_eq!(error.outcome, Some(ExitOutcome::Signal(libc::SIGKILL)));
                 }
                 "wrong-phase" => {

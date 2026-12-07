@@ -46,7 +46,7 @@ pub(super) async fn example_agent(tui: bool) {
     command.extend([init, data, engine]);
     command.extend(args);
     let report =
-        nefor::ncp::private_broker::run(Arc::clone(&shared), name("config-lua"), command, TEST_LIMIT)
+        nefor::ncp::private_broker::run(Arc::clone(&shared), name("config-lua"), command)
             .await;
     if tui {
         eprintln!("{report:?}");
@@ -131,7 +131,7 @@ pub(super) async fn output_fixture() {
         "/bin/sh".into(),
     ]);
     command.extend(["".into(), "--literal=空 白".into(), "line\nnext".into()]);
-    let report = nefor::ncp::private_broker::run(Arc::clone(&shared), name("config-lua"), command, Duration::from_secs(3)).await;
+    let report = nefor::ncp::private_broker::run(Arc::clone(&shared), name("config-lua"), command).await;
     assert_eq!(fixture_status(&report), Some(17), "{report:?}");
     assert!(!shared.lock().unwrap().event_log.iter().any(|row| row.payload.contains("boot_ready")));
     drop(dir);
@@ -201,7 +201,7 @@ end
         ("forced", Some(0), true, ExitOutcome::CleanExit, true),
     ] {
         let report = timeout(TEST_LIMIT, nefor::ncp::private_broker::run(
-            Arc::new(Mutex::new(BrokerShared::new())), name("config-lua"), command(mode), TEST_LIMIT,
+            Arc::new(Mutex::new(BrokerShared::new())), name("config-lua"), command(mode),
         )).await.unwrap();
         assert_eq!(report.requested_status, requested, "{report:?}");
         assert!(matches!(&report.stop, Ok(BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
@@ -249,7 +249,7 @@ pub(super) async fn wrapper_status_fixture() {
     let mut command = argv("example-agent-child");
     command.extend([init.display().to_string(), args[3].clone(), "/bin/sh".into(), expected.into()]);
     let report = nefor::ncp::private_broker::run(
-        Arc::new(Mutex::new(BrokerShared::new())), name("config-lua"), command, TEST_LIMIT,
+        Arc::new(Mutex::new(BrokerShared::new())), name("config-lua"), command,
     ).await;
     let mut output = std::fs::File::create_new(report_path).unwrap();
     writeln!(output, "{}", serde_json::to_string(&report.status()).unwrap()).unwrap();

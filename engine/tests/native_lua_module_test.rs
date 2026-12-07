@@ -121,7 +121,6 @@ async fn standalone_sync_process_refusal_is_opt_in_and_pre_effect() {
                 Arc::new(Mutex::new(BrokerShared::new())),
                 PluginName::new("config-lua").unwrap(),
                 command,
-                Duration::from_secs(3),
             ),
         )
         .await

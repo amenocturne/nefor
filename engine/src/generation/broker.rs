@@ -5,7 +5,6 @@ use std::{
     io::{self, Write},
     os::fd::{AsFd, AsRawFd},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use anyhow::{ensure, Context, Result};
@@ -27,7 +26,6 @@ pub(super) fn run_command(
             Arc::new(Mutex::new(BrokerShared::new())),
             PluginName::new("config-lua")?,
             command,
-            Duration::from_secs(30),
         )),
         output,
     )
