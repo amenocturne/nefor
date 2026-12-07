@@ -24,14 +24,7 @@ fn classifier_fixture(
         shutdown: VoluntaryShutdown::Unrequested,
         last_append_id: None,
         config_runtime: Some(ConfigRuntime::default()),
-        replay: Some(ExecutorReplay {
-            through: 0,
-            sent: 0,
-            marker_sent: true,
-            in_flight: None,
-            input: VecDeque::new(),
-            input_bytes: 0,
-        }),
+        replay: Some(ExecutorReplay::new(0, true)),
     });
     broker.classifier = Some(classifier::Service::new(da, budget));
     (broker, connection, peer)

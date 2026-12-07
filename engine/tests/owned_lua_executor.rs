@@ -303,7 +303,7 @@ Some("owned-child-deadline") => {
                     timeout(TEST_LIMIT, real_broker()).await.expect("broker and Lua child did not finish");
                     println!("ok: owned Lua child, authoritative row, ordered history/live, OS status and drain");
                     timeout(TEST_LIMIT, stalled_pipe()).await.expect("stalled child was not reaped");
-                    println!("ok: blocked replay pipe fails closed and actual wait reports signal");
+                    println!("ok: blocked replay pipe is waited for, shutdown still ends it and actual wait reports signal");
                     for (mode, reason) in [("owned-child-deadline", "deadline"), ("owned-child-eof", "disconnected")] {
                         timeout(TEST_LIMIT, controlled_endpoint(mode, reason)).await.expect("endpoint and Lua child did not finish");
                         println!("ok: {reason} is unknown with one submission");
@@ -2550,17 +2550,20 @@ Some("owned-child-deadline") => {
     async fn stalled_pipe() {
         let (shared, ops, mut broker) = fixture_broker(
             r#"
+        local next_row = 1
         function dispatch(log)
-            for _, row in ipairs(log) do
-                if row.payload:find('"write_deadline"', 1, true) then
-                    nefor.engine.deliver('survivor', 'cutoff')
+            for i = next_row, #log do
+                if log[i].payload == 'fixture.admitted' then
+                    nefor.engine.deliver('survivor', 'published')
                 end
             end
+            next_row = #log + 1
         end
         function invoke_from_plugin(source, line) nefor.engine.send(line) end
     "#,
         )
         .await;
+        let shutdown = broker.shutdown_handle();
         ops.seed_log(vec![LogEntry {
             ts: Timestamp::now().to_iso8601(),
             historical: true,
@@ -2590,8 +2593,21 @@ Some("owned-child-deadline") => {
             // Live publication can make progress while a snapshot frame is
             // blocked in the child's pipe. It shares the canonical log.
             writer.write_all(b"fixture.admitted\n").await.unwrap();
-            assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("cutoff"));
-            writer.write_all(b"fixture.late\n").await.unwrap();
+            assert_eq!(
+                lines.next_line().await.unwrap().as_deref(),
+                Some("published")
+            );
+            // Past the old 2 s write deadline the stalled executor is still
+            // attached: a slow reader is reported, never cut off.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            assert!(!shared
+                .lock()
+                .unwrap()
+                .event_log
+                .iter()
+                .any(|row| row.payload.contains("engine.plugin_transport_failed")));
+            // Shutdown keeps its own deadline and still ends the child.
+            shutdown.shutdown(200).await;
             assert_eq!(lines.next_line().await.unwrap(), None);
             writer.shutdown().await.unwrap();
         };
@@ -2615,15 +2631,7 @@ Some("owned-child-deadline") => {
         assert!(!state
             .event_log
             .iter()
-            .any(|row| row.payload == "fixture.late"));
-        assert_eq!(
-            state
-                .event_log
-                .iter()
-                .filter(|row| row.payload.contains("write_deadline"))
-                .count(),
-            1
-        );
+            .any(|row| row.payload.contains("write_deadline")));
     }
 
     fn log_delivery(delivery: Value) -> String {

@@ -850,17 +850,45 @@ impl ActionRegistrations {
     }
 }
 
+/// The longest the broker sleeps while it holds anything for the executor,
+/// so lag is still reported when nothing else wakes it.
+const LAG_CHECK: Duration = Duration::from_millis(500);
+
+/// The private ordered stream to the Lua executor. Nothing here has a cap:
+/// peer input waits in `input` for as long as the executor takes, and a write
+/// the pipe does not accept is waited for, not timed out. When the executor
+/// falls behind, [`Broker::report_executor_lag`] says how far and how long.
 struct ExecutorReplay {
     through: usize,
     sent: usize,
     marker_sent: bool,
     in_flight: Option<ReplayWrite>,
-    input: VecDeque<(usize, PeerInput)>,
+    /// Peer batches for the executor, each with when it was queued and its size.
+    input: VecDeque<(Instant, usize, PeerInput)>,
     input_bytes: usize,
+    /// When log rows were last seen waiting, and the log length then. Those
+    /// rows are at least that old until `sent` passes the length.
+    rows_mark: Option<(Instant, usize)>,
+    lag: nefor_protocol::executor_lag::LagWatch,
+}
+
+impl ExecutorReplay {
+    fn new(through: usize, marker_sent: bool) -> Self {
+        Self {
+            through,
+            sent: 0,
+            marker_sent,
+            in_flight: None,
+            input: VecDeque::new(),
+            input_bytes: 0,
+            rows_mark: None,
+            lag: Default::default(),
+        }
+    }
 }
 
 struct ReplayWrite {
-    deadline: Instant,
+    since: Instant,
     flushed: oneshot::Receiver<()>,
 }
 
@@ -1553,14 +1581,7 @@ impl Broker {
             // Legacy name-addressed deliveries cannot impersonate log control
             // frames or duplicate the canonical stream on this connection.
             guard.remove_writer(&spec.name, connection);
-            ExecutorReplay {
-                through: guard.event_log.len(),
-                sent: 0,
-                marker_sent: false,
-                in_flight: None,
-                input: VecDeque::new(),
-                input_bytes: 0,
-            }
+            ExecutorReplay::new(guard.event_log.len(), false)
         });
         self.executor = Some(OwnedExecutor {
             local_spawn_unproven: false,
@@ -1608,10 +1629,7 @@ impl Broker {
         {
             return;
         }
-        if let Some(write) = &replay.in_flight {
-            if Instant::now() >= write.deadline {
-                self.stop_replay("write_deadline");
-            }
+        if replay.in_flight.is_some() {
             return;
         }
         // Interleave with the canonical log without logging raw ingress.
@@ -1621,9 +1639,9 @@ impl Broker {
             && replay
                 .input
                 .front()
-                .is_some_and(|(_, input)| input.through == replay.sent);
+                .is_some_and(|(_, _, input)| input.through == replay.sent);
         let (line, frame) = if input {
-            let (bytes, input) = replay.input.pop_front().expect("checked front");
+            let (_, bytes, input) = replay.input.pop_front().expect("checked front");
             replay.input_bytes -= bytes;
             (input.encode(), None)
         } else if cutoff.is_some_and(|through| replay.marker_sent && replay.sent >= through) {
@@ -1718,10 +1736,11 @@ impl Broker {
             self.stop_replay("writer_closed");
             return;
         }
-        // Bound broker-side replay to one encoded row, even when the child
+        // Keep one encoded row in the writer at a time, even when the child
         // stops reading and other peers keep appending to the canonical log.
+        // A write that waits is reported as lag, never timed out.
         replay.in_flight = Some(ReplayWrite {
-            deadline: Instant::now() + Duration::from_secs(2),
+            since: Instant::now(),
             flushed,
         });
         match frame {
@@ -1730,6 +1749,71 @@ impl Broker {
                 replay.sent = position.get()
             }
             None => {}
+        }
+    }
+
+    /// Report an executor that falls behind: log rows not yet written to it,
+    /// peer batches and bytes waiting for it, how long it has been behind,
+    /// and whether its pipe still accepts writes (busy) or has accepted
+    /// nothing for a while (its process is not reading).
+    fn report_executor_lag(&mut self) {
+        use nefor_protocol::executor_lag::{LagStep, REPORT_AFTER};
+        let log_len = lock_shared(&self.shared).event_log.len();
+        let Some(replay) = self
+            .executor
+            .as_mut()
+            .and_then(|executor| executor.replay.as_mut())
+        else {
+            return;
+        };
+        let now = Instant::now();
+        let rows = log_len.saturating_sub(replay.sent);
+        replay.rows_mark = match replay.rows_mark {
+            _ if rows == 0 => None,
+            Some((_, upto)) if replay.sent >= upto => Some((now, log_len)),
+            None => Some((now, log_len)),
+            mark => mark,
+        };
+        let rows_age = replay
+            .rows_mark
+            .map(|(at, _)| now.saturating_duration_since(at));
+        let input_age = replay
+            .input
+            .front()
+            .map(|(queued, ..)| now.saturating_duration_since(*queued));
+        let behind = rows_age.max(input_age);
+        match replay.lag.observe(now, behind) {
+            LagStep::Quiet => {}
+            LagStep::Behind { oldest } => {
+                let write_waiting = replay
+                    .in_flight
+                    .as_ref()
+                    .map(|write| now.saturating_duration_since(write.since));
+                let behind_ms = oldest.as_millis() as u64;
+                let write_waiting_ms = write_waiting.map(|wait| wait.as_millis() as u64);
+                let (peer_batches, peer_bytes) = (replay.input.len(), replay.input_bytes);
+                if write_waiting.is_some_and(|wait| wait >= REPORT_AFTER) {
+                    tracing::error!(
+                        rows, peer_batches, peer_bytes, behind_ms, ?write_waiting_ms,
+                        "the Lua executor is behind and is not reading its input: its process may be stopped"
+                    );
+                } else {
+                    tracing::warn!(
+                        rows,
+                        peer_batches,
+                        peer_bytes,
+                        behind_ms,
+                        ?write_waiting_ms,
+                        "the Lua executor is behind but still reading its input"
+                    );
+                }
+            }
+            LagStep::CaughtUp { after } => {
+                tracing::warn!(
+                    after_ms = after.as_millis() as u64,
+                    "the Lua executor caught up"
+                );
+            }
         }
     }
 
@@ -1843,6 +1927,7 @@ impl Broker {
                 self.close_unneeded_drain_writers();
             }
             self.pump_replay();
+            self.report_executor_lag();
 
             let dispatch_pending = self.has_pending_dispatch();
             // Close and process accounting keep their existing deadlines;
@@ -1900,17 +1985,21 @@ impl Broker {
                 matches!(executor.shutdown, VoluntaryShutdown::Awaiting { .. })
                     || (shutdown_grace.is_none() && self.accepted_ingress_remaining.is_none())
             });
+            // Lag is checked on every turn; this caps the sleep so a stalled
+            // executor is still reported when nothing else happens.
+            if self
+                .executor
+                .as_ref()
+                .and_then(|executor| executor.replay.as_ref())
+                .is_some_and(|replay| replay.in_flight.is_some() || !replay.input.is_empty())
+            {
+                sleep_dur = sleep_dur.min(LAG_CHECK);
+            }
             let replay_write = self
                 .executor
                 .as_mut()
                 .and_then(|executor| executor.replay.as_mut())
                 .and_then(|replay| replay.in_flight.as_mut());
-            if let Some(write) = &replay_write {
-                if replay_active {
-                    sleep_dur =
-                        sleep_dur.min(write.deadline.saturating_duration_since(Instant::now()));
-                }
-            }
             let classifier = async {
                 #[cfg(all(unix, feature = "private-broker"))]
                 if let Some(service) = &mut self.classifier {
@@ -2290,21 +2379,12 @@ impl Broker {
         else {
             return;
         };
-        const MAX_BATCHES: usize = 32;
-        const MAX_BYTES: usize = nefor_protocol::frame::MAX_LINE_BYTES;
-        let bytes = lines.iter().fold(0usize, |total, line| {
-            total
-                .saturating_add(line.len())
-                .saturating_add(std::mem::size_of::<String>())
-        });
-        if replay.input.len() >= MAX_BATCHES || replay.input_bytes.saturating_add(bytes) > MAX_BYTES
-        {
-            self.stop_replay("peer_input_overflow");
-            return;
-        }
+        // No cap: a slow executor is reported, never cut off (principle 52).
+        let bytes = lines.iter().map(String::len).sum::<usize>();
         let through = lock_shared(&self.shared).event_log.len();
         replay.input_bytes += bytes;
         replay.input.push_back((
+            Instant::now(),
             bytes,
             PeerInput {
                 source,
@@ -4025,14 +4105,7 @@ mod tests {
             shutdown: VoluntaryShutdown::Unrequested,
             last_append_id: None,
             config_runtime: Some(ConfigRuntime::default()),
-            replay: Some(ExecutorReplay {
-                through: 0,
-                sent: 0,
-                marker_sent: true,
-                in_flight: None,
-                input: VecDeque::new(),
-                input_bytes: 0,
-            }),
+            replay: Some(ExecutorReplay::new(0, true)),
         });
         fn slots(broker: &Broker) -> &Vec<RegisteredAction> {
             &broker
@@ -5258,14 +5331,7 @@ mod tests {
             shutdown: VoluntaryShutdown::Unrequested,
             last_append_id: None,
             config_runtime: Some(ConfigRuntime::default()),
-            replay: Some(ExecutorReplay {
-                through: 0,
-                sent: 0,
-                marker_sent: true,
-                in_flight: None,
-                input: VecDeque::new(),
-                input_bytes: 0,
-            }),
+            replay: Some(ExecutorReplay::new(0, true)),
         });
         owner
     }
@@ -5300,7 +5366,7 @@ mod tests {
         {
             written.extend(PeerInput::decode(&line));
         }
-        written.extend(replay.input.drain(..).map(|(_, input)| input));
+        written.extend(replay.input.drain(..).map(|(_, _, input)| input));
         written
     }
 
