@@ -243,9 +243,9 @@ function M.dump(chat_id, call_id, output, args)
   -- Result IDs can repeat after a MAG restart or in another engine. Reserve
   -- a directory atomically so neither payloads nor sidecars can overwrite
   -- a previous result, even when multiple engines share the data root.
-  local reserved, err = nefor.engine.exec({ "mktemp", "-d", "dump.XXXXXX" }, { cwd = scope_dir })
-  if err then return nil, nil, err end
-  local dump_dir = scope_dir .. "/" .. reserved.stdout:gsub("\n$", "")
+  -- No subprocess: the standalone executor refuses synchronous exec.
+  local dump_dir, err = nefor.fs.temp_dir(scope_dir)
+  if not dump_dir then return nil, nil, err end
   local stem = dump_dir .. "/" .. cid
   local path = stem .. ".txt"
   local ok, write_err = write_file(path, payload)

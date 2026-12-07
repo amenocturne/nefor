@@ -27,11 +27,11 @@ return function(continuation_request, batch)
         probes[#probes + 1] = path
         return os.execute("test -e " .. quote(path)) == true
       end,
+      temp_dir = function(parent)
+        return (command("mktemp -d " .. quote(parent .. "/.tmp-XXXXXX")):gsub("\n$", ""))
+      end,
     }
-    nefor.engine = { exec = function(argv, opts)
-      assert(table.concat(argv, " ") == "mktemp -d dump.XXXXXX")
-      return { stdout = command("cd " .. quote(opts.cwd) .. " && mktemp -d dump.XXXXXX") }
-    end, now = function() return "fixture" end }
+    nefor.engine = { now = function() return "fixture" end }
     nefor.log = { info = function() end }
     package.path = root .. "/plugins/tool-gate/lua/?/init.lua;" .. root .. "/plugins/tool-gate/lua/?.lua;" .. package.path
     local input = batch[1]

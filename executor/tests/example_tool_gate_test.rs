@@ -76,7 +76,7 @@ fn small_string_output_does_not_dump() {
 #[test]
 fn large_output_writes_full_contents_to_file_and_returns_summary() {
     // The load-bearing assertion: 50 KiB of output → file exists at
-    // <NEFOR_DATA_DIR>/tool-results/<chat_id>/dump.XXXXXX/<call_id>.txt with the
+    // <NEFOR_DATA_DIR>/tool-results/<chat_id>/.tmp-XXXXXX/<call_id>.txt with the
     // EXACT original bytes; the returned summary names the path and
     // includes the "Output written to" + "use `grep` … to extract
     // more" framing that the model reads to decide its next move.
