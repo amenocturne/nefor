@@ -243,6 +243,8 @@ Some("owned-child-deadline") => {
                     timeout(TEST_LIMIT, real_live_subscription()).await.expect("live subscription did not settle");
                     timeout(TEST_LIMIT, real_cascade()).await.expect("handler cascade did not settle");
                     println!("ok: a handler cascade, including a late subscriber, runs to the end without more peer traffic");
+                    timeout(TEST_LIMIT, timer_during_flood()).await.expect("timer flood did not settle");
+                    println!("ok: a pending timer fires during a flood of the composition's own appends");
                     timeout(TEST_LIMIT, real_mag_exit()).await.expect("MAG exit fold did not settle");
                     println!("ok: lead-workflow folds a MAG terminal before that peer's clean exit and loses authority once");
                     println!("ok: live attachment catches up identical occurrences at their canonical cutoffs");
@@ -412,6 +414,8 @@ Some("owned-child-deadline") => {
                 "membership.lua"
             } else if mode == "cascade" {
                 "cascade.lua"
+            } else if mode == "timer-flood" {
+                "timer_flood.lua"
             } else if mode == "mag-exit" {
                 "mag_exit.lua"
             } else {
@@ -636,6 +640,38 @@ Some("owned-child-deadline") => {
                 ..
             })
         ));
+    }
+
+    // A native timer must get a turn while the composition keeps appending and
+    // folding its own rows; otherwise every grace timer and timeout starves.
+    async fn timer_during_flood() {
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
+        let shutdown = broker.shutdown_handle();
+        let dir = tempfile::tempdir().unwrap();
+        let run = broker.run_with_config_boot(
+            name("config-lua"),
+            delivery_config(dir.path(), "timer-flood"),
+            vec![],
+            Duration::from_secs(2),
+        );
+        tokio::pin!(run);
+        let fired = dir.path().join("timer-fired");
+        let ended = dir.path().join("flood-ended");
+        tokio::select! {
+            end = &mut run => panic!("broker stopped during the flood: {end:?}"),
+            () = async {
+                while !fired.exists() && !ended.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        assert!(
+            !ended.exists() && fired.exists(),
+            "the 20 ms timer waited for the whole 3000-row flood"
+        );
+        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
+        end.unwrap();
     }
 
     async fn unconfirmed_live_subscription(mode: &str) {
